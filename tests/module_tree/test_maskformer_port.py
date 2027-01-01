@@ -22,7 +22,7 @@ from gptqmodel.models.definitions.mask2former import Mask2FormerQModel
 from gptqmodel.models.definitions.maskformer import MaskFormerQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.mask2former.configuration import Mask2FormerConfig
-from gptqmodel.models.ports.mask2former.modeling import Mask2FormerForUniversalSegmentation
+from gptqmodel.models.ports.mask2former.modeling import Mask2FormerForUniversalSegmentation, Mask2FormerModel
 from gptqmodel.models.ports.maskformer.configuration import MaskFormerConfig
 from gptqmodel.models.ports.maskformer.modeling import MaskFormerForInstanceSegmentation, MaskFormerModel
 from gptqmodel.models.ports.maskformer.processing import MaskFormerImageProcessor
@@ -67,7 +67,7 @@ _SECOND = {
 }
 _VARIANTS = pytest.mark.parametrize(
     ("model_cls", "options"),
-    [(MaskFormerForInstanceSegmentation, _TINY), (MaskFormerModel, _TINY), (Mask2FormerForUniversalSegmentation, _SECOND)],
+    [(MaskFormerForInstanceSegmentation, _TINY), (MaskFormerModel, _TINY), (Mask2FormerForUniversalSegmentation, _SECOND), (Mask2FormerModel, _SECOND)],
 )
 _TARGETS = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.up", "mlp.down"}
 
@@ -182,6 +182,7 @@ def test_maskformer_packed_reload(tmp_path, method, model_cls, options):
     saved = tmp_path / "packed"
     wrapper.save(saved)
     loaded = GPTQModel.load(saved, hub=HubConfig(offline=True), placement=PlacementConfig(device="cpu"), **loading)
+    assert type(loaded.model) is model_cls
     assert {k for k, v in loaded.model.named_modules() if isinstance(v, BaseQuantLinear)} == {
         f"encoder.stages.3.layers.{i}.{name}" for i in range(2) for name in _TARGETS
     }
@@ -198,7 +199,7 @@ def test_maskformer_checkpoint_and_rectangular_logits(tmp_path, model_cls, optio
 
     config = getattr(oracle, model_cls.config_class.__name__)(**options, attn_implementation="eager")
     reference = getattr(oracle, model_cls.__name__)(config).eval()
-    if model_cls is Mask2FormerForUniversalSegmentation:
+    if model_cls in (Mask2FormerForUniversalSegmentation, Mask2FormerModel):
         reference.save_pretrained(tmp_path)
         native, report = model_cls.load(tmp_path, local_files_only=True, output_loading_info=True)
         # Newer oracle exports include a classifier-only norm absent from the released backbone.
@@ -212,6 +213,12 @@ def test_maskformer_checkpoint_and_rectangular_logits(tmp_path, model_cls, optio
     x = torch.randn(1, 3, 96, 128)
     expected = reference(x)
     actual = native(x)
+    if model_cls is Mask2FormerModel:
+        assert not hasattr(native, "class_predictor")
+        assert not hasattr(native, "criterion")
+        assert len(actual.masks_queries_logits) == options["decoder_layers"]
+        torch.testing.assert_close(dict(actual), dict(expected), atol=1e-4, rtol=1e-4)
+        return
     for key in (
         "class_queries_logits",
         "masks_queries_logits",

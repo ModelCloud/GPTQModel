@@ -249,7 +249,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SegFormer B0](#segformer-b0), [MiT-B0](#mit-b0), [MiT-B0 features](#mit-b0-features) | `segformer` |
 | [LightGlue SuperPoint](#lightglue-superpoint) | `lightglue` |
 | [MaskFormer Swin Tiny](#maskformer-swin-tiny) | `maskformer` |
-| [Mask2Former Swin Tiny](#mask2former-swin-tiny) | `mask2former` |
+| [Mask2Former Swin Tiny and standalone features](#mask2former-swin-tiny) | `mask2former` |
 | [UperNet ConvNeXt Tiny](#upernet-convnext-tiny) | `upernet` |
 | [SuperGlue Outdoor](#superglue-outdoor) | `superglue` |
 | [GLPN KITTI depth and features](#glpn-kitti) | `glpn` |
@@ -2609,6 +2609,12 @@ GPTQ and plain AWQ pack 12 projections in the final Swin stage. The deformable p
 masked query decoder and prediction heads stay dense. Start with FP16 compute and 4-bit groups
 of 16. Verify pixel labels on representative images
 after packing because the masks influence subsequent attention decisions.
+
+For standalone features, set `architectures` to `["Mask2FormerModel"]` in a local copy
+of the release config. Use the image processor and pass `pixel_values` to the loaded model.
+It returns the final encoder, pixel decoder and query states plus the initial mask logits
+and one mask prediction per query decoder layer. The mask predictor guides attention and
+stays dense. Class labels require the segmentation variant.
 
 ### MaskFormer Swin Tiny
 

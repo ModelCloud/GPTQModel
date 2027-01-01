@@ -7,6 +7,8 @@ from ..swin.checkpoint import checkpoint_key as swin_key
 
 
 def checkpoint_key(name):
+    if name.startswith(("pixel_level_module.", "transformer_module.")):
+        name = "model." + name
     if name.startswith("model.pixel_level_module.encoder."):
         tail = name.removeprefix("model.pixel_level_module.encoder.")
         if tail.startswith("hidden_states_norms.stage"):
