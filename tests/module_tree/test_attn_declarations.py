@@ -78,3 +78,26 @@ def test_attn_routes_are_accepted_by_the_implementation(model_type):
         assert FEATURE(backend.value) in port.attn_features
     for backend in caps.attention:
         assert port._check_and_adjust_attn_implementation(backend.value) == backend.value
+
+
+def test_hrm_text_flash_requires_causal_mask():
+    from gptqmodel.models.auto import select_model_definition
+
+    config = _auto_config("hrm_text")
+    assert config.prefix_lm
+    default = GPTQModel.capabilities("hrm_text")
+    assert default.attention == {ATTN.EAGER, ATTN.SDPA, ATTN.FLEX}
+    assert GPTQModel.capabilities("hrm_text", config=config) == default
+    flash = {ATTN.FLASH2, ATTN.FLASH3, ATTN.FLASH4}
+    for backend in flash:
+        with pytest.raises(ValueError, match="does not support"):
+            default.validate("hrm_text", backend)
+
+    config.prefix_lm = False
+    causal = GPTQModel.capabilities("hrm_text", config=config)
+    assert causal.attention == default.attention | flash
+    definition = select_model_definition("hrm_text", config)
+    with torch.device("meta"):
+        port = definition.loader.build(config)
+    for backend in flash:
+        assert port._check_and_adjust_attn_implementation(backend.value) == backend.value

@@ -17,7 +17,7 @@ class Chunk:
 
 class HrmTextQModel(LoopedLayerCaptureMixin, BaseQModel):
     TRAITS = frozenset({caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+    SUPPORTS = caps.SDPA_FLEX
 
     awq_groups_from_tree_order = True
 
@@ -61,3 +61,10 @@ class HrmTextQModel(LoopedLayerCaptureMixin, BaseQModel):
         ],
     ]
 
+
+
+class HrmTextCausalQModel(HrmTextQModel):
+    """Pure causal masks can use FlashAttention without the PrefixLM overlay."""
+
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
