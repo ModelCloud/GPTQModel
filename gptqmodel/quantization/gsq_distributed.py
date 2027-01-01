@@ -6,13 +6,55 @@
 """Explicit distributed collectives for staged GSQ reconstruction training."""
 
 import hashlib
+import itertools
 from collections.abc import Mapping
 
 import torch
 import torch.distributed as dist
 
 
-_REDUCE_CHUNK_ELEMENTS = 16 * 1024 * 1024
+_BROADCAST_CHUNK_BYTES = 16 * 1024 * 1024
+_REDUCE_CHUNK_ELEMENTS = 4 * 1024 * 1024
+
+
+def _expanded_dimensions(tensor):
+    return tuple(dimension for dimension, (size, stride)
+                 in enumerate(zip(tensor.shape, tensor.stride())) if size > 1 and stride == 0)
+
+
+def _tile_shape(shape, budget):
+    """Return the largest row-major tile within ``budget`` elements."""
+    sizes = [1] * len(shape)
+    remaining = max(1, budget)
+    for dimension in range(len(shape) - 1, -1, -1):
+        take = min(shape[dimension], max(1, remaining))
+        sizes[dimension] = take
+        remaining = max(1, remaining // max(1, take))
+    return tuple(sizes)
+
+
+def _tile_slices(shape, tile):
+    counts = [(size + step - 1) // step for size, step in zip(shape, tile)]
+    for index in itertools.product(*(range(count) for count in counts)):
+        yield tuple(slice(position * step, min((position + 1) * step, size))
+                    for position, step, size in zip(index, tile, shape))
+
+
+def _compact_view(tensor, device):
+    """Move a tensor while preserving compact zero-stride expansions."""
+    expanded = _expanded_dimensions(tensor)
+    target = tensor
+    for dimension in expanded:
+        target = target.narrow(dimension, 0, 1)
+    compact = target.to(device)
+    return compact.expand(tensor.shape) if expanded else compact
+
+
+def _compact_empty(shape, dtype, device, expanded):
+    base_shape = tuple(1 if dimension in expanded else size
+                       for dimension, size in enumerate(shape))
+    storage = torch.empty(base_shape, dtype=dtype, device=device)
+    return storage.expand(shape) if expanded else storage
 
 
 class GSQDistributed:
@@ -96,16 +138,46 @@ class GSQDistributed:
         for dimension, (size, stride) in enumerate(zip(tensor.shape, tensor.stride())):
             if size > 1 and stride == 0:
                 target = target.narrow(dimension, 0, 1)
-        contiguous = target.contiguous()
-        flat = contiguous.reshape(-1).view(torch.uint8)
-        for start in range(0, flat.numel(), _REDUCE_CHUNK_ELEMENTS):
-            destination = flat[start:start + _REDUCE_CHUNK_ELEMENTS]
-            payload = destination.to(self._collective_device)
-            dist.broadcast(payload, src=self._global_rank(0), group=self.group)
-            if payload.device != destination.device:
-                destination.copy_(payload)
-        if not target.is_contiguous():
-            target.copy_(contiguous)
+        if target.numel() == 0:
+            return
+        if target.is_contiguous():
+            flat = target.reshape(-1).view(torch.uint8)
+            for start in range(0, flat.numel(), _BROADCAST_CHUNK_BYTES):
+                destination = flat[start:start + _BROADCAST_CHUNK_BYTES]
+                payload = destination.to(self._collective_device)
+                dist.broadcast(payload, src=self._global_rank(0), group=self.group)
+                if payload.device != destination.device:
+                    destination.copy_(payload)
+            return
+        # Strided tensors stream bounded row-major tiles instead of first
+        # materializing a full contiguous copy on every rank.
+        budget = max(1, _BROADCAST_CHUNK_BYTES // max(1, target.element_size()))
+        tile = _tile_shape(target.shape, budget)
+        for slices in _tile_slices(target.shape, tile):
+            view = target[slices]
+            direct = view.is_contiguous() and view.device == self._collective_device
+            if self.is_primary:
+                if direct:
+                    payload = view.reshape(-1).view(torch.uint8)
+                else:
+                    buffer = torch.empty(view.shape, dtype=view.dtype,
+                                         device=self._collective_device)
+                    buffer.copy_(view)
+                    payload = buffer.reshape(-1).view(torch.uint8)
+                dist.broadcast(payload, src=self._global_rank(0), group=self.group)
+                if not direct:
+                    del payload, buffer
+            else:
+                if direct:
+                    payload = view.reshape(-1).view(torch.uint8)
+                else:
+                    buffer = torch.empty(view.shape, dtype=view.dtype,
+                                         device=self._collective_device)
+                    payload = buffer.reshape(-1).view(torch.uint8)
+                dist.broadcast(payload, src=self._global_rank(0), group=self.group)
+                if not direct:
+                    view.copy_(buffer)
+                    del payload, buffer
 
     @torch.no_grad()
     def sync_quantizers(self, quantizers):
@@ -127,8 +199,7 @@ class GSQDistributed:
                                      ('buffer', quantizer.named_buffers())):
                     for tensor_name, tensor in sorted(values):
                         tensor_meta = self._tensor_metadata(tensor)
-                        expanded = tuple(dimension for dimension, (size, stride)
-                                         in enumerate(zip(tensor.shape, tensor.stride())) if size > 1 and stride == 0)
+                        expanded = _expanded_dimensions(tensor)
                         metadata.append((name, kind, tensor_name, tensor_meta, tensor.requires_grad, expanded))
                         tensors.append(tensor)
         except Exception as exc:  # noqa: BLE001 - every rank must receive validation failures
@@ -175,11 +246,12 @@ class GSQDistributed:
 
         Each rank contributes ``count / global_count`` of its mean gradient
         and reported mean loss. FP16/BF16 gradients reduce in FP32, in chunks
-        bounded by 16M elements; FP32 and FP64 retain their arithmetic dtype.
+        bounded by 4M elements; FP32 and FP64 retain their arithmetic dtype.
         The result is written back to each parameter's existing gradient dtype.
-        An identically missing gradient is skipped; inconsistent missing
-        gradients, parameter metadata or invalid inputs fail on every rank.
-        Nonfinite inputs/results likewise raise on all ranks before returning.
+        Strided gradients stream bounded tiles without a full-size copy. An
+        identically missing gradient is skipped; inconsistent missing gradients,
+        parameter metadata or invalid inputs fail on every rank. Nonfinite
+        inputs/results likewise raise on all ranks before returning.
 
         Optimizer parameter order must identify the same parameters on every
         rank; shapes alone cannot identify reordered equal-shaped parameters.
@@ -210,23 +282,38 @@ class GSQDistributed:
         self._agree('reduce_update', (metadata, None if loss is None else loss.dtype), error)
         result, fraction = self._weighted_loss(loss, count)
         finite = torch.isfinite(loss) & torch.isfinite(result)
-        for gradient in gradients:
-            # Noncontiguous gradients need a contiguous copy in their native
-            # dtype, but never a full-size promoted FP32 copy of BF16 logits.
-            flat = gradient.detach().reshape(-1)
-            dtype = torch.float32 if gradient.dtype in (torch.float16, torch.bfloat16) else gradient.dtype
-            weight = fraction.to(dtype)
+
+        def reduce_flat(flat, dtype, weight):
             for start in range(0, flat.numel(), _REDUCE_CHUNK_ELEMENTS):
                 destination = flat[start:start + _REDUCE_CHUNK_ELEMENTS]
                 reduced = destination.to(device=self._collective_device, dtype=dtype, copy=True)
-                finite.logical_and_(torch.isfinite(reduced).all())
                 reduced.mul_(weight)
                 dist.all_reduce(reduced, op=dist.ReduceOp.SUM, group=self.group)
-                rounded = reduced.to(gradient.dtype)
-                finite.logical_and_(torch.isfinite(rounded).all())
-                destination.copy_(rounded)
-            if not gradient.is_contiguous():
-                gradient.copy_(flat.reshape(gradient.shape))
+                destination.copy_(reduced)
+                finite.logical_and_(
+                    torch.isfinite(destination).all().to(self._collective_device))
+                del reduced
+
+        for gradient in gradients:
+            dtype = torch.float32 if gradient.dtype in (torch.float16, torch.bfloat16) else gradient.dtype
+            weight = fraction.to(dtype)
+            if gradient.numel() == 0:
+                continue
+            if gradient.is_contiguous():
+                flat = gradient.detach().reshape(-1)
+                reduce_flat(flat, dtype, weight)
+                continue
+            # Strided gradients stream bounded native-dtype tiles instead of
+            # materializing one full contiguous copy before reduction.
+            shape = tuple(gradient.shape)
+            tile = _tile_shape(shape, _REDUCE_CHUNK_ELEMENTS)
+            for slices in _tile_slices(shape, tile):
+                view = gradient[slices]
+                buffer = torch.empty(view.shape, dtype=gradient.dtype, device=gradient.device)
+                buffer.copy_(view)
+                reduce_flat(buffer.reshape(-1), dtype, weight)
+                view.copy_(buffer)
+                del buffer
         self.check_finite(finite)
         return result.to(self.device)
 
@@ -279,17 +366,19 @@ class GSQDistributed:
         def describe(value):
             if isinstance(value, torch.Tensor):
                 shape, dtype = self._tensor_metadata(value)
+                expanded = _expanded_dimensions(value)
                 index = len(tensors)
                 tensors.append(value.detach().resolve_conj().resolve_neg())
-                return 'tensor', index, shape, dtype
+                return 'tensor', index, shape, dtype, expanded
             if value is None or isinstance(value, (bool, int, float, str, bytes)):
-                return 'value', value, None, None
+                return 'value', value, None, None, None
             if isinstance(value, dict):
                 if any(key is not None and not isinstance(key, (bool, int, float, str, bytes)) for key in value):
                     raise TypeError('GSQ primary_call dict keys must be primitives')
-                return 'dict', [(key, describe(item)) for key, item in value.items()], None, None
+                return 'dict', [(key, describe(item)) for key, item in value.items()], None, None, None
             if isinstance(value, (list, tuple)):
-                return 'tuple' if isinstance(value, tuple) else 'list', [describe(item) for item in value], None, None
+                return ('tuple' if isinstance(value, tuple) else 'list',
+                        [describe(item) for item in value], None, None, None)
             raise TypeError(f'Unsupported GSQ primary_call result type: {type(value).__name__}')
 
         envelope = None
@@ -304,15 +393,15 @@ class GSQDistributed:
             raise RuntimeError(f'GSQ distributed primary_call failed on rank 0: {description}')
 
         def restore(node):
-            kind, payload, shape, dtype = node
+            kind, payload, shape, dtype, expanded = node
             if kind == 'value':
                 return payload
             if kind == 'tensor':
                 index = payload
                 if self.is_primary:
-                    tensors[index] = tensors[index].to(self.device).contiguous()
+                    tensors[index] = _compact_view(tensors[index], self.device)
                 else:
-                    tensors.append(torch.empty(shape, dtype=dtype, device=self.device))
+                    tensors.append(_compact_empty(shape, dtype, self.device, expanded))
                 return tensors[index]
             if kind == 'dict':
                 return {key: restore(item) for key, item in payload}

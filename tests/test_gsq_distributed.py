@@ -6,6 +6,7 @@
 """Independent distributed GSQ arithmetic and collective-failure regressions."""
 
 import random
+import weakref
 from datetime import timedelta
 from unittest.mock import patch
 
@@ -13,9 +14,55 @@ import pytest
 import torch
 import torch.distributed as dist
 import torch.multiprocessing as mp
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel.quantization import gsq_distributed
 from gptqmodel.quantization.gsq_distributed import GSQDistributed
+
+
+class _LiveBytesProbe(TorchDispatchMode):
+    """Track peak live bytes of fresh tensors, ignoring caller-owned inputs."""
+
+    def __init__(self, ignore=()):
+        super().__init__()
+        self._refs = {}
+        self.peak = 0
+        self._ignore = {
+            tensor.untyped_storage().data_ptr()
+            for tensor in ignore
+            if isinstance(tensor, torch.Tensor) and tensor.numel() > 0
+        }
+
+    def _clean(self):
+        for ptr in [ptr for ptr, (ref, _) in self._refs.items() if ref() is None]:
+            del self._refs[ptr]
+
+    def _track(self, result):
+        if isinstance(result, torch.Tensor):
+            items = [result]
+        elif isinstance(result, (tuple, list)):
+            items = [item for item in result if isinstance(item, torch.Tensor)]
+        else:
+            items = []
+        self._clean()
+        for tensor in items:
+            if tensor.numel() == 0:
+                continue
+            storage = tensor.untyped_storage()
+            ptr = storage.data_ptr()
+            if ptr in self._refs or ptr in self._ignore:
+                continue
+            self._refs[ptr] = (weakref.ref(storage), storage.nbytes())
+
+    def live_bytes(self):
+        self._clean()
+        return sum(size for _, size in self._refs.values())
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        result = func(*args, **(kwargs or {}))
+        self._track(result)
+        self.peak = max(self.peak, self.live_bytes())
+        return result
 
 
 def _same_error(context, fn, match):
@@ -123,6 +170,10 @@ def _sync_and_primary(context):
         name: {**dict(module.named_parameters()), **dict(module.named_buffers())}
         for name, module in quantizers.items()
     })
+    # W2 candidates expand a four-value level bank; primary_call must preserve
+    # that compact storage instead of materializing the expanded rows.
+    root_candidates = root_state['2']['candidates']
+    assert root_candidates.untyped_storage().nbytes() == 4 * root_candidates.element_size()
     context.sync_quantizers(quantizers)
     assert candidates.untyped_storage().data_ptr() == pointer
     assert candidates.untyped_storage().nbytes() == storage_bytes
@@ -165,6 +216,7 @@ def _sync_and_primary(context):
 
     with patch.object(dist, 'broadcast_object_list', side_effect=observe):
         result = context.primary_call(initialize)
+    assert result['expanded'].untyped_storage().nbytes() == 3 * result['expanded'].element_size()
     assert calls == ([0] if context.is_primary else [])
     assert result['records'][1] == (None, True, 17, 1.25, 'ok', b'bytes')
     assert result['containers'] == ({}, [], ())
@@ -293,6 +345,135 @@ def _failures(context):
     assert context.mean_loss(2., 3) == 2.
 
 
+def _compact_primary(context):
+    shape = (4, 1024, 1024)
+
+    def bank():
+        return {'bank': torch.arange(4., dtype=torch.float32).reshape(4, 1, 1).expand(shape)}
+
+    probe = _LiveBytesProbe()
+    with probe:
+        result = context.primary_call(bank)
+    tensor = result['bank']
+    assert tensor.shape == shape
+    assert tensor.untyped_storage().nbytes() == 4 * tensor.element_size()
+    assert probe.peak <= 1024**2, f"primary_call peak {probe.peak / 1024**2:.1f} MiB"
+    expected = torch.arange(4., dtype=torch.float32).reshape(4, 1, 1).expand(shape)
+    assert torch.equal(tensor, expected)
+
+
+def _strided_broadcast(context):
+    rows, cols = 4096, 2048
+    source = torch.arange(rows * cols, dtype=torch.float32).reshape(rows, cols)
+    expected = source.t()
+    module = torch.nn.Module()
+    tensor = (source * (context.rank + 1)).t()
+    assert not tensor.is_contiguous()
+    module.register_buffer('strided', tensor, persistent=False)
+    probe = _LiveBytesProbe(ignore=(tensor, source, expected))
+    with probe:
+        context.sync_quantizers({'module': module})
+    assert torch.equal(module.strided, expected)
+    assert module.strided.stride() == tensor.stride()
+    assert probe.peak <= 24 * 1024**2, f"broadcast peak {probe.peak / 1024**2:.1f} MiB"
+
+
+def _bounded_reduction(context):
+    device = context.device
+    size = 8_000_003
+    dtype = torch.bfloat16
+    parameter = torch.nn.Parameter(torch.zeros(size, dtype=dtype, device=device))
+    value = 1.25 if context.rank == 0 else 3.5
+    parameter.grad = torch.full((size,), value, dtype=dtype, device=device)
+    optimizer = torch.optim.SGD([parameter], lr=.125)
+    count = 1 if context.rank == 0 else 3
+    reported = torch.tensor(1.5 if context.rank == 0 else 3.5, dtype=dtype, device=device)
+    probe = _LiveBytesProbe(ignore=(parameter, parameter.grad))
+    with probe:
+        actual = context.reduce_update(optimizer, reported, count)
+    expected_grad = torch.tensor(1.25 * .25 + 3.5 * .75, dtype=dtype, device=device)
+    expected_loss = 1.5 * .25 + 3.5 * .75
+    assert parameter.grad.min().item() == expected_grad.item()
+    assert parameter.grad.max().item() == expected_grad.item()
+    assert actual.item() == expected_loss
+    assert probe.peak <= 48 * 1024**2, f"reduction peak {probe.peak / 1024**2:.1f} MiB"
+
+
+def _strided_reduction(context):
+    device = context.device
+    rows, cols = 1000, 8000
+    base = torch.zeros(rows, cols, dtype=torch.float32, device=device)
+    parameter = torch.nn.Parameter(base.t())
+    value = 1.25 if context.rank == 0 else 3.5
+    parameter.grad = torch.full((rows, cols), value, dtype=torch.float32, device=device).t()
+    stride = parameter.grad.stride()
+    assert not parameter.grad.is_contiguous()
+    optimizer = torch.optim.SGD([parameter], lr=.125)
+    count = 1 if context.rank == 0 else 3
+    reported = torch.tensor(1.5 if context.rank == 0 else 3.5, dtype=torch.float32, device=device)
+    probe = _LiveBytesProbe(ignore=(parameter, parameter.grad))
+    with probe:
+        actual = context.reduce_update(optimizer, reported, count)
+    expected_grad = torch.tensor(1.25 * .25 + 3.5 * .75, dtype=torch.float32, device=device)
+    expected_loss = 1.5 * .25 + 3.5 * .75
+    assert not parameter.grad.is_contiguous()
+    assert parameter.grad.stride() == stride
+    assert parameter.grad.min().item() == expected_grad.item()
+    assert parameter.grad.max().item() == expected_grad.item()
+    assert actual.item() == expected_loss
+    assert probe.peak <= 80 * 1024**2, f"strided reduction peak {probe.peak / 1024**2:.1f} MiB"
+
+
+def _chunked_parity(context):
+    device = context.device
+    rows, cols = 7, 37
+    patterns = [
+        torch.tensor([(index % 17 - 8) / 16 for index in range(rows * cols)], dtype=torch.float64),
+        torch.tensor([(index % 13 - 6) / 16 for index in range(rows * cols)], dtype=torch.float64),
+    ]
+    losses = (1.25, 2.75)
+    counts = (1, 3)
+    for dtype in (torch.float16, torch.bfloat16, torch.float32, torch.float64):
+        expected_value = (patterns[0] * .25 + patterns[1] * .75).reshape(rows, cols)
+        expected_loss = losses[0] * .25 + losses[1] * .75
+        for transposed in (False, True):
+            filled = patterns[context.rank].reshape(rows, cols).to(device=device, dtype=dtype)
+            if transposed:
+                parameter = torch.nn.Parameter(torch.zeros((cols, rows), dtype=dtype, device=device).t())
+                parameter.grad = filled.t().contiguous().t()
+                stride = parameter.grad.stride()
+                assert not parameter.grad.is_contiguous()
+            else:
+                parameter = torch.nn.Parameter(torch.zeros(rows * cols, dtype=dtype, device=device))
+                parameter.grad = filled.reshape(-1)
+                stride = parameter.grad.stride()
+            optimizer = torch.optim.SGD([parameter], lr=.125)
+            reported = torch.tensor(losses[context.rank], dtype=dtype, device=device)
+            with patch.object(gsq_distributed, '_REDUCE_CHUNK_ELEMENTS', 53):
+                actual = context.reduce_update(optimizer, reported, counts[context.rank])
+            expected = expected_value.to(device=device, dtype=dtype)
+            if transposed:
+                assert not parameter.grad.is_contiguous()
+                assert parameter.grad.stride() == stride
+            else:
+                expected = expected.reshape(-1)
+            torch.testing.assert_close(parameter.grad, expected, rtol=0, atol=0)
+            assert actual.item() == expected_loss
+
+    # Nonfinite values in a later tiled chunk must still fail on every rank
+    # before the optimizer can step.
+    size = 7 * 37
+    parameter = torch.nn.Parameter(torch.ones(size, dtype=torch.float32, device=device))
+    parameter.grad = torch.ones(size, dtype=torch.float32, device=device)
+    if context.rank:
+        parameter.grad[-1] = float('nan')
+    optimizer = torch.optim.SGD([parameter], lr=.5)
+    with patch.object(gsq_distributed, '_REDUCE_CHUNK_ELEMENTS', 53):
+        _same_error(context, lambda: context.reduce_update(
+            optimizer, torch.tensor(1., device=device), 3), 'nonfinite')
+    assert torch.equal(parameter, torch.ones(size, dtype=torch.float32, device=device))
+
+
 def _worker(rank, world_size, rendezvous, backend, case):
     torch.set_num_threads(1)
     device = torch.device('cuda', rank) if backend == 'nccl' else torch.device('cpu')
@@ -327,6 +508,16 @@ def _worker(rank, world_size, rendezvous, backend, case):
             _validation_and_documents(context)
         if case in ('failures', 'gpu'):
             _failures(context)
+        if case == 'compact':
+            _compact_primary(context)
+        if case == 'broadcast':
+            _strided_broadcast(context)
+        if case == 'reduction':
+            _bounded_reduction(context)
+        if case == 'strided':
+            _strided_reduction(context)
+        if case == 'parity':
+            _chunked_parity(context)
         context.barrier()
     finally:
         dist.destroy_process_group()
@@ -353,6 +544,13 @@ def test_requires_explicit_initialized_group(monkeypatch):
 @pytest.mark.skipif(not dist.is_gloo_available(), reason='Gloo is unavailable')
 def test_gloo_primitives(tmp_path, case):
     _spawn(tmp_path, case, world_size=3 if case == 'subgroup' else 2)
+
+
+@pytest.mark.timeout(180)
+@pytest.mark.parametrize('case', ['compact', 'broadcast', 'reduction', 'strided', 'parity'])
+@pytest.mark.skipif(not dist.is_gloo_available(), reason='Gloo is unavailable')
+def test_gloo_bounded_scratch(tmp_path, case):
+    _spawn(tmp_path, case, world_size=2)
 
 
 @pytest.mark.cuda
