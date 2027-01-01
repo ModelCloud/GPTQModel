@@ -2573,7 +2573,12 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
             # Keep products with the smallest nonzero FP8 code out of the FP32
             # subnormal range whenever a row needs shifting. The low-magnitude
             # part uses a positive shift so even the smallest BF16 input survives.
-            small = (restore_chunk > 1) & (magnitude < restore_chunk * min_activation)
+            # Keep only one magnitude and one comparison tile live at peak.
+            shifted = restore_chunk > 1
+            below = magnitude < restore_chunk * min_activation
+            del magnitude
+            small = shifted & below
+            del below
             large_chunk = large_part[start:stop]
             large_chunk.copy_(chunk)
             large_chunk.masked_fill_(small, 0.0)
@@ -2582,6 +2587,7 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
             small_chunk.copy_(chunk)
             small_chunk.masked_fill_(~small, 0.0)
             small_chunk.mul_(_LEAN_SMALL_ACTIVATION_BOOST)
+            del small
         return combined, restore
 
     def _recover_cpu_bf16(self, output: torch.Tensor, x: torch.Tensor, bias: torch.Tensor) -> torch.Tensor:
