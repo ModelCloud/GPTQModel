@@ -53,3 +53,13 @@ class LayoutLMv3QAModel(LayoutLMv3QModel):
         LayoutLMv3QModel.loader,
         model_class="gptqmodel.models.ports.layoutlmv3.modeling.LayoutLMv3ForQuestionAnswering",
     )
+
+
+class LayoutLMv3SequenceQModel(LayoutLMv3QModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        LayoutLMv3QModel.loader,
+        model_class="gptqmodel.models.ports.layoutlmv3.modeling.LayoutLMv3ForSequenceClassification",
+    )

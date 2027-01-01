@@ -232,7 +232,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [LayoutLM Base, document QA and token classification](#layoutlm-base) | `layoutlm` |
 | [LXMERT encoder](#lxmert-encoder), [LXMERT VQA](#lxmert-vqa) | `lxmert` |
 | [VisualBERT encoder](#visualbert-encoder), [VisualBERT VQA](#visualbert-vqa), [VisualBERT NLVR2](#visualbert-nlvr2), [VisualBERT VCR](#visualbert-vcr) | `visual_bert` |
-| [LayoutLMv3 Base](#layoutlmv3-base), [FUNSD token classification](#layoutlmv3-funsd), [document QA](#layoutlmv3-document-qa) | `layoutlmv3` |
+| [LayoutLMv3 Base](#layoutlmv3-base), [FUNSD token classification](#layoutlmv3-funsd), [document QA](#layoutlmv3-document-qa), [RVL-CDIP](#layoutlmv3-rvl-cdip) | `layoutlmv3` |
 | [BridgeTower retrieval, masked tokens and joint features](#bridgetower-retrieval) | `bridgetower` |
 | [ViLT encoder](#vilt-encoder), [ViLT VQA](#vilt-vqa), [ViLT NLVR2](#vilt-nlvr2), [ViLT retrieval](#vilt-retrieval) | `vilt` |
 | [GroupViT text](#groupvit-text) | `groupvit_text_model` |
@@ -2289,6 +2289,15 @@ tokens and any visual positions. Handle page selection and OCR externally.
 
 GPTQ and plain AWQ pack the 72 encoder projections and retain both span head
 projections in their original compute precision.
+
+### LayoutLMv3 RVL-CDIP
+
+Load the [RVL-CDIP document classifier](https://huggingface.co/gordonlim/layoutlmv3-base-finetuned-rvlcdip/tree/d049bf0112a891583ea4c43b259023ddd1374a34)
+with `model = GPTQModel.load("gordonlim/layoutlmv3-base-finetuned-rvlcdip")`.
+Supply [LayoutLMv3 Base](#layoutlmv3-base) inputs for calibration and inference.
+The classifier reads the first encoder state and returns `model.model(**inputs).logits`
+with shape `[batch, 16]`. GPTQ and plain AWQ pack all 72 encoder projections
+and keep both classifier projections dense.
 
 ### VisualBERT NLVR2
 
