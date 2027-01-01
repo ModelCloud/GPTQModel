@@ -57,7 +57,7 @@ def source_weight_out_in(linear: torch.nn.Module) -> torch.Tensor:
 
 
 _AWQ_PACK_TILE_BYTES = 4 * 1024 * 1024
-_AWQ_REPACK_GENERIC_TILE_BYTES = 16 * 1024 * 1024
+_AWQ_REPACK_TILE_BYTES = 16 * 1024 * 1024
 
 
 def _pack_exllama_4bit_weight(iweights: torch.Tensor, out: torch.Tensor | None = None) -> torch.Tensor:
@@ -198,15 +198,22 @@ def _repack_divisible_weight(qweight: torch.Tensor, bits: int) -> torch.Tensor:
     full_groups = rows // pack_num
     if full_groups:
         in_view = qweight[: full_groups * pack_num].view(full_groups, pack_num, words)
-        for lane in range(pack_num):
-            codes = torch.bitwise_right_shift(in_view[:, lane, :].unsqueeze(-1), shifts)
-            codes.bitwise_and_(mask)
-            if lane:
-                codes.bitwise_left_shift_(lane * bits)
-                out_view[:full_groups].bitwise_or_(codes)
-            else:
-                out_view[:full_groups].copy_(codes)
-            del codes
+        # Each lane expands to one INT32 per output column. Finish all
+        # lanes of a tile before moving on to keep the output hot in cache.
+        tile_groups = max(1, _AWQ_REPACK_TILE_BYTES // (cols * 4))
+        for start in range(0, full_groups, tile_groups):
+            stop = min(start + tile_groups, full_groups)
+            chunk = in_view[start:stop]
+            target = out_view[start:stop]
+            for lane in range(pack_num):
+                codes = torch.bitwise_right_shift(chunk[:, lane, :].unsqueeze(-1), shifts)
+                codes.bitwise_and_(mask)
+                if lane:
+                    codes.bitwise_left_shift_(lane * bits)
+                    target.bitwise_or_(codes)
+                else:
+                    target.copy_(codes)
+                del codes
     if full_groups < groups:
         tail = qweight[full_groups * pack_num :]
         last = out_view[full_groups]
@@ -264,7 +271,7 @@ def _repack_generic_weight(qweight: torch.Tensor, bits: int) -> torch.Tensor:
     blocks = math.ceil(cols / 32)
     padded_words = blocks * bits
     bytes_per_row = (cols + padded_words + math.ceil(cols * bits / 32)) * 4
-    tile_rows = (_AWQ_REPACK_GENERIC_TILE_BYTES // max(bytes_per_row, 1)) // 32 * 32
+    tile_rows = (_AWQ_REPACK_TILE_BYTES // max(bytes_per_row, 1)) // 32 * 32
     if tile_rows < 32:
         tile_rows = 32
     if tile_rows > rows:
