@@ -22,9 +22,8 @@ from torch.nn import Module
 from gptqmodel_torch.awq import _awq_round_quotient, awq_affine_codes
 from gptqmodel_torch.awq_quantize import (
     _awq_affine_qparams,
-    _awq_bound_affine_codes,
+    _awq_bound_affine_into,
     _awq_round_affine_codes,
-    _quantize_affine_groups,
 )
 from gptqmodel_torch.awq_search import (
     ScaleSearchError,
@@ -137,6 +136,12 @@ _OSAQ_HESSIAN_CHUNK_BYTES = 16 * 1024 * 1024
 #: candidate or reducing a master weight's column maxima during scale search.
 #: 4M FP32 elements is 16 MiB; larger weights reduce one row tile at a time.
 _AWQ_SYMMETRIC_TILE_ELEMENTS = 4 * 1024 * 1024
+
+#: Element budget for one transient plane while staging an affine AWQ
+#: candidate.  An affine tile can hold a rounded code plane beside a FP32
+#: pack/replay plane and the FP16 replay output, so the smaller 1M-element
+#: budget keeps their combined scratch near 16 MiB.
+_AWQ_AFFINE_TILE_ELEMENTS = 1024 * 1024
 
 
 class _AWQScaleGroupError(ValueError):
@@ -591,10 +596,16 @@ class _AWQTokenRowOwner:
         return list(range(len(inputs)))
 
 
-def _awq_strategy_bounds_typed(
-    values: torch.Tensor, strategy: FallbackStrategy, sigma: float
+def _awq_strategy_bounds_tile(
+    values: torch.Tensor,
+    strategy: FallbackStrategy,
+    sigma: float,
+    compute_dtype: Optional[torch.dtype] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
-    """Select a fallback strategy's per-row interval in ``values``' dtype."""
+    """Select one row tile's fallback interval, widening the tile if asked."""
+
+    if compute_dtype is not None and compute_dtype != values.dtype:
+        values = values.to(dtype=compute_dtype)
 
     if strategy is FallbackStrategy.MIDPOINT:
         return (
@@ -614,6 +625,40 @@ def _awq_strategy_bounds_typed(
         deviation = values.std(dim=1, keepdim=True, unbiased=False).clamp(min=1e-8)
         return center - sigma * deviation, center + sigma * deviation
     raise ValueError(f"Unsupported AWQ fallback strategy: {strategy}")
+
+
+def _awq_strategy_bounds_typed(
+    values: torch.Tensor,
+    strategy: FallbackStrategy,
+    sigma: float,
+    compute_dtype: Optional[torch.dtype] = None,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Select a fallback strategy's per-row interval in ``values``' dtype.
+
+    MEAN and MEDIAN subtract the row center from every group element before
+    taking the maximum magnitude.  On a large weight that ``(values - center)``
+    plane is weight-sized.  Each flattened group row is independent, so the
+    same arithmetic runs on bounded row tiles; the interval tensors keep their
+    original shape and dtype.
+    """
+
+    if values.ndim < 2 or values.numel() <= _AWQ_SYMMETRIC_TILE_ELEMENTS:
+        return _awq_strategy_bounds_tile(values, strategy, sigma, compute_dtype)
+    leading = values.shape[0]
+    row_elements = max(values.numel() // max(leading, 1), 1)
+    tile_rows = max(1, _AWQ_SYMMETRIC_TILE_ELEMENTS // row_elements)
+    if tile_rows >= leading:
+        return _awq_strategy_bounds_tile(values, strategy, sigma, compute_dtype)
+    minimums = []
+    maximums = []
+    for start in range(0, leading, tile_rows):
+        end = min(start + tile_rows, leading)
+        minimum, maximum = _awq_strategy_bounds_tile(
+            values[start:end], strategy, sigma, compute_dtype
+        )
+        minimums.append(minimum)
+        maximums.append(maximum)
+    return torch.cat(minimums, dim=0), torch.cat(maximums, dim=0)
 
 
 def _awq_strategy_bounds(
@@ -645,7 +690,9 @@ def _awq_strategy_bounds(
         # The input itself is already wide or non-finite; there is no wider
         # arithmetic left to try.
         return minimum, maximum
-    return _awq_strategy_bounds_typed(w.to(wide), strategy, sigma)
+    # Widen one row tile at a time instead of materializing a full widened
+    # weight plane before recomputing the overflowing interval.
+    return _awq_strategy_bounds_typed(w, strategy, sigma, compute_dtype=wide)
 
 
 def _awq_scaled_offset_replay(
@@ -801,6 +848,197 @@ def _awq_abs_amax_dim0(weight: torch.Tensor) -> torch.Tensor:
     return column_max
 
 
+def _awq_abs_amax_tiled(weight: torch.Tensor) -> torch.Tensor:
+    """Global ``weight.abs().amax()`` reduced in bounded leading-axis tiles.
+
+    The clip search checks the whole weight's magnitude against the safe range
+    before it decides whether the symmetric grid guards can be skipped.  A
+    single ``abs().amax()`` materializes a full weight-sized magnitude plane;
+    reducing row tiles and combining with ``torch.maximum`` preserves NaN
+    propagation and the exact scalar result.
+    """
+
+    if weight.ndim == 0 or weight.numel() <= _AWQ_SYMMETRIC_TILE_ELEMENTS:
+        return weight.abs().amax()
+    leading = weight.shape[0]
+    row_elements = max(weight.numel() // max(leading, 1), 1)
+    tile_rows = max(1, _AWQ_SYMMETRIC_TILE_ELEMENTS // row_elements)
+    if tile_rows >= leading:
+        return weight.abs().amax()
+    result = None
+    for start in range(0, leading, tile_rows):
+        tile_max = weight[start : start + tile_rows].abs().amax()
+        result = tile_max if result is None else torch.maximum(result, tile_max)
+    return result
+
+
+def _awq_abs_amax_last_dim(weight: torch.Tensor) -> torch.Tensor:
+    """``weight.abs().amax(dim=-1)`` reduced in bounded leading-axis tiles."""
+
+    if weight.ndim == 0 or weight.numel() <= _AWQ_SYMMETRIC_TILE_ELEMENTS:
+        return weight.abs().amax(dim=-1)
+    leading = weight.shape[0]
+    row_elements = max(weight.numel() // max(leading, 1), 1)
+    tile_rows = max(1, _AWQ_SYMMETRIC_TILE_ELEMENTS // row_elements)
+    if tile_rows >= leading:
+        return weight.abs().amax(dim=-1)
+    parts = []
+    for start in range(0, leading, tile_rows):
+        parts.append(weight[start : start + tile_rows].abs().amax(dim=-1))
+    return torch.cat(parts, dim=0)
+
+
+def _awq_abs_amax_tokens(feature: torch.Tensor) -> torch.Tensor:
+    """Clip-search activation magnitude maxima reduced in token-axis tiles."""
+
+    if feature.ndim != 4 or feature.numel() <= _AWQ_SYMMETRIC_TILE_ELEMENTS:
+        return feature.abs().amax(dim=(0, 1, 3))
+    tokens = int(feature.shape[1])
+    if tokens <= 0:
+        return feature.abs().amax(dim=(0, 1, 3))
+    per_token = max(feature.numel() // tokens, 1)
+    tile_tokens = max(1, _AWQ_SYMMETRIC_TILE_ELEMENTS // per_token)
+    if tile_tokens >= tokens:
+        return feature.abs().amax(dim=(0, 1, 3))
+    result = None
+    for start in range(0, tokens, tile_tokens):
+        tile_max = feature[:, start : start + tile_tokens].abs().amax(dim=(0, 1, 3))
+        result = tile_max if result is None else torch.maximum(result, tile_max)
+    return result
+
+
+def _awq_all_finite_tiled(
+    tensor: torch.Tensor, *, tile_elements: int = _AWQ_SYMMETRIC_TILE_ELEMENTS
+) -> bool:
+    """``torch.isfinite(tensor).all()`` without a full-size boolean plane."""
+
+    if tensor.numel() <= tile_elements or tensor.ndim == 0:
+        return bool(torch.isfinite(tensor).all())
+    rows = int(tensor.shape[0])
+    if rows <= 0:
+        return bool(torch.isfinite(tensor).all())
+    row_elements = max(tensor.numel() // rows, 1)
+    tile_rows = max(1, tile_elements // row_elements)
+    if tile_rows >= rows:
+        return bool(torch.isfinite(tensor).all())
+    finite = torch.ones((), dtype=torch.bool, device=tensor.device)
+    for start in range(0, rows, tile_rows):
+        tile_ok = torch.isfinite(tensor[start : start + tile_rows]).all()
+        torch.logical_and(finite, tile_ok, out=finite)
+    return bool(finite)
+
+
+def _awq_codes_within_bounds(
+    codes: torch.Tensor,
+    code_lo: torch.Tensor,
+    code_hi: torch.Tensor,
+    group_map: torch.Tensor,
+) -> bool:
+    """Check per-group code bounds one bounded output-row tile at a time."""
+
+    rows, columns = codes.shape
+    tile_rows = max(
+        1, _AWQ_AFFINE_TILE_ELEMENTS // max(int(columns), 1)
+    )
+    inside = torch.ones((), dtype=torch.bool, device=codes.device)
+    for start in range(0, rows, tile_rows):
+        end = min(start + tile_rows, rows)
+        rows_slice = slice(start, end)
+        tile_codes = codes[rows_slice]
+        lo = code_lo[rows_slice].index_select(1, group_map)
+        hi = code_hi[rows_slice].index_select(1, group_map)
+        outside = (tile_codes < lo) | (tile_codes > hi)
+        torch.logical_and(inside, ~outside.any(), out=inside)
+    return bool(inside)
+
+
+def _awq_codes_round_trip(
+    weight: torch.Tensor,
+    codes: torch.Tensor,
+    stored_scales: torch.Tensor,
+    zeros_logical: torch.Tensor,
+    group_index: int,
+    max_code: int,
+) -> bool:
+    """Check ``awq_affine_codes(weight) == codes`` in bounded row tiles."""
+
+    rows, columns = weight.shape
+    tile_rows = max(
+        1, _AWQ_AFFINE_TILE_ELEMENTS // max(int(columns), 1)
+    )
+    matched = torch.ones((), dtype=torch.bool, device=weight.device)
+    for start in range(0, rows, tile_rows):
+        end = min(start + tile_rows, rows)
+        rows_slice = slice(start, end)
+        recovered = awq_affine_codes(
+            weight[rows_slice],
+            stored_scales[rows_slice],
+            zeros_logical[rows_slice],
+            group_index,
+            max_code,
+        )
+        equal = (
+            recovered.to(dtype=torch.int64)
+            == codes[rows_slice].to(dtype=torch.int64)
+        )
+        torch.logical_and(matched, equal.all(), out=matched)
+    return bool(matched)
+
+
+def _awq_gather_rows(
+    parts: List[torch.Tensor], indices: torch.Tensor
+) -> torch.Tensor:
+    """Gather rows named by concatenated-part ``indices`` without a full cat."""
+
+    if not parts:
+        return indices.new_empty((0, 0))
+    width = int(parts[0].shape[1])
+    dtype = parts[0].dtype
+    device = parts[0].device
+    if int(indices.numel()) == 0:
+        return torch.empty((0, width), dtype=dtype, device=device)
+    selected = torch.empty(
+        (int(indices.numel()), width), dtype=dtype, device=device
+    )
+    start = 0
+    for part in parts:
+        count = int(part.shape[0])
+        if count <= 0:
+            continue
+        end = start + count
+        mask = (indices >= start) & (indices < end)
+        if bool(mask.any()):
+            local = indices[mask] - start
+            selected[mask] = part.index_select(0, local)
+        start = end
+    return selected
+
+
+def _awq_w_wq_diff(
+    source_weight: torch.Tensor, wq: torch.Tensor, *, fp16_diff: bool
+) -> torch.Tensor:
+    """Return the EoRA weight delta in the checkpoint's requested precision.
+
+    The FP32 branch previously widened both operands into two full FP32
+    planes before subtracting into a third.  When the source already is FP32
+    the subtraction result is the only plane; otherwise the source is widened
+    once into the result plane and the quantized weight is subtracted into it.
+    """
+
+    if fp16_diff:
+        return source_weight - wq
+    if source_weight.dtype == torch.float32 and wq.dtype != torch.float64:
+        return source_weight - wq
+    if wq.dtype in (torch.float16, torch.bfloat16, torch.float32):
+        diff = source_weight.to(dtype=torch.float32)
+        diff.sub_(wq)
+        return diff
+    return (
+        source_weight.to(dtype=torch.float32)
+        - wq.to(dtype=torch.float32)
+    )
+
+
 def _awq_symmetric_bound_flags(
     entries: List[Optional[Tuple[torch.Tensor, torch.dtype]]],
     candidate_abs: Optional[torch.Tensor],
@@ -900,6 +1138,84 @@ def _awq_stage_symmetric_rows(
             bound = _awq_symmetric_code_bound(scales, max_int, decode_dtype)
             torch.clamp(dst_tile, -bound, bound, out=dst_tile)
         dst_tile.mul_(scales)
+
+
+def _awq_stage_affine_rows(
+    src_view: torch.Tensor,
+    dst_view: torch.Tensor,
+    *,
+    scales: torch.Tensor,
+    zeros: torch.Tensor,
+    bits: int,
+    repair: bool,
+    scaled_offset: bool,
+    pack_out: Optional[torch.Tensor] = None,
+    stored_scales: Optional[torch.Tensor] = None,
+    offsets: Optional[torch.Tensor] = None,
+) -> None:
+    """Stage an asymmetric AWQ grid into ``dst_view`` in bounded row tiles.
+
+    The previous asymmetric path materialized the full rounded code plane, the
+    full FP32 pack plane and, for GEMV-fast/LLM-AWQ, a full FP32 replay plane
+    beside its FP16 output.  Each flattened group row is independent, so the
+    same arithmetic runs one row tile at a time.  When ``src_view`` and
+    ``dst_view`` alias the live weight, each tile rounds its source rows before
+    overwriting them.  ``pack_out`` optionally receives the exact FP32
+    reconstruction the packer expects, written in place.
+    """
+
+    rows, row_elements = src_view.shape
+    tile_rows = max(
+        1, _AWQ_AFFINE_TILE_ELEMENTS // max(row_elements, 1)
+    )
+    max_code = (1 << int(bits)) - 1
+    if scaled_offset:
+        if stored_scales is None:
+            stored_scales = scales.to(torch.float16)
+        if offsets is None:
+            offsets = scaled_zero_offset(
+                stored_scales, zeros, validate=False
+            )
+    for start in range(0, rows, tile_rows):
+        end = min(start + tile_rows, rows)
+        rows_slice = slice(start, end)
+        src_tile = src_view[rows_slice]
+        dst_tile = dst_view[rows_slice]
+        scale_tile = scales[rows_slice]
+        zero_tile = zeros[rows_slice]
+        codes_tile = _awq_round_affine_codes(
+            src_tile, scale_tile, zero_tile, max_code
+        )
+        if repair:
+            _awq_bound_affine_into(
+                codes_tile, zero_tile, scale_tile, max_code
+            )
+        if scaled_offset:
+            stored_tile = stored_scales[rows_slice]
+            offset_tile = offsets[rows_slice]
+            # ``codes_tile.float()`` aliases the codes when they are already
+            # FP32; copy so the in-place FMA below cannot mutate them before
+            # the pack plane reads them.
+            replay = codes_tile.to(dtype=torch.float32, copy=True)
+            replay.mul_(stored_tile.float())
+            replay.add_(offset_tile.float())
+            replay = replay.to(torch.float16)
+            dst_tile.copy_(replay)
+            del replay
+            if pack_out is not None:
+                pack_tile = pack_out[rows_slice]
+                pack_tile.copy_(codes_tile)
+                pack_tile.sub_(zero_tile.float())
+                pack_tile.mul_(stored_tile.float())
+        else:
+            dst_tile.copy_(codes_tile)
+            dst_tile.sub_(zero_tile)
+            dst_tile.mul_(scale_tile)
+            if pack_out is not None:
+                pack_tile = pack_out[rows_slice]
+                pack_tile.copy_(codes_tile)
+                pack_tile.sub_(zero_tile.float())
+                pack_tile.mul_(scale_tile.float())
 
 
 #: Sentinel for "the model's declared position limit has not been resolved yet".
@@ -2115,15 +2431,15 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         # Only the lowest ``cap`` candidates can ever reach the final sample:
         # the final budget never exceeds this bound, so a candidate ranked
         # beyond it already has ``cap`` lower-priority candidates ahead of it.
-        rows = torch.cat([part[0] for part in candidates], dim=0)
         priorities = torch.cat([part[1] for part in candidates])
         sources = torch.cat([part[2] for part in candidates])
         row_indices = torch.cat([part[3] for part in candidates])
         keep = torch.topk(priorities, cap, largest=False).indices
+        rows = _awq_gather_rows([part[0] for part in candidates], keep)
         candidates.clear()
         candidates.append(
             (
-                rows.index_select(0, keep),
+                rows,
                 priorities.index_select(0, keep),
                 sources.index_select(0, keep),
                 row_indices.index_select(0, keep),
@@ -2243,36 +2559,58 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
             # captures), so a resize must keep every row the reservoir already
             # held; rebuilding from ``inputs`` cannot, because the provenance
             # list is materialized only at replay (#5284).
-            carried = None
+            previous_buffer = None
+            previous_used = 0
+            previous_priorities = None
+            previous_sources = None
+            previous_rows = None
             if buffer is not None and buffer.shape[1] == rows.shape[1]:
                 previous_used = int(entry.get("reservoir_used", 0))
                 if previous_used > 0:
-                    order = torch.arange(previous_used)
-                    if previous_used > budget_cap:
-                        order = torch.topk(
-                            entry["reservoir_priorities"][:previous_used],
-                            budget_cap,
-                            largest=False,
-                        ).indices
-                        order, _ = torch.sort(order, stable=True)
-                    carried = (
-                        buffer[:previous_used].index_select(0, order).clone(),
-                        entry["reservoir_priorities"][:previous_used].index_select(0, order).clone(),
-                        entry["reservoir_sources"][:previous_used].index_select(0, order).clone(),
-                        entry["reservoir_rows"][:previous_used].index_select(0, order).clone(),
-                    )
+                    previous_buffer = buffer
+                    previous_priorities = entry["reservoir_priorities"]
+                    previous_sources = entry["reservoir_sources"]
+                    previous_rows = entry["reservoir_rows"]
             buffer = rows.new_empty((budget_cap, rows.shape[1]))
+            priority_buffer = torch.empty((budget_cap,), dtype=torch.float64)
+            source_buffer = torch.empty((budget_cap,), dtype=torch.int64)
+            row_buffer = torch.empty((budget_cap,), dtype=torch.int64)
             entry["reservoir_buffer"] = buffer
-            entry["reservoir_priorities"] = torch.empty((budget_cap,), dtype=torch.float64)
-            entry["reservoir_sources"] = torch.empty((budget_cap,), dtype=torch.int64)
-            entry["reservoir_rows"] = torch.empty((budget_cap,), dtype=torch.int64)
+            entry["reservoir_priorities"] = priority_buffer
+            entry["reservoir_sources"] = source_buffer
+            entry["reservoir_rows"] = row_buffer
             entry["reservoir_used"] = 0
-            if carried is not None:
-                carried_used = int(carried[0].shape[0])
-                buffer[:carried_used] = carried[0]
-                entry["reservoir_priorities"][:carried_used] = carried[1]
-                entry["reservoir_sources"][:carried_used] = carried[2]
-                entry["reservoir_rows"][:carried_used] = carried[3]
+            if previous_buffer is not None and previous_used > 0:
+                if previous_used > budget_cap:
+                    order = torch.topk(
+                        previous_priorities[:previous_used],
+                        budget_cap,
+                        largest=False,
+                    ).indices
+                    order, _ = torch.sort(order, stable=True)
+                    carried_used = int(order.numel())
+                    torch.index_select(
+                        previous_buffer, 0, order,
+                        out=buffer[:carried_used],
+                    )
+                    torch.index_select(
+                        previous_priorities[:previous_used], 0, order,
+                        out=priority_buffer[:carried_used],
+                    )
+                    torch.index_select(
+                        previous_sources[:previous_used], 0, order,
+                        out=source_buffer[:carried_used],
+                    )
+                    torch.index_select(
+                        previous_rows[:previous_used], 0, order,
+                        out=row_buffer[:carried_used],
+                    )
+                else:
+                    carried_used = previous_used
+                    buffer[:carried_used] = previous_buffer[:carried_used]
+                    priority_buffer[:carried_used] = previous_priorities[:carried_used]
+                    source_buffer[:carried_used] = previous_sources[:carried_used]
+                    row_buffer[:carried_used] = previous_rows[:carried_used]
                 entry["reservoir_used"] = carried_used
             else:
                 # A module can capture a plan-matched batch first and fall out
@@ -2397,8 +2735,9 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         provenance = entry.get("provenance") or []
         if not inputs or not provenance:
             return
-        rows = torch.cat([t.reshape(-1, t.shape[-1]) for t in inputs], dim=0)
-        if rows.shape[0] != len(provenance):
+        row_parts = [t.reshape(-1, t.shape[-1]) for t in inputs]
+        total_rows = sum(int(part.shape[0]) for part in row_parts)
+        if total_rows != len(provenance):
             # Unaligned capture state cannot be relabelled safely; drop it.
             entry["inputs"] = []
             entry.pop("provenance", None)
@@ -2406,7 +2745,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
 
         counts = entry.get("batch_row_counts") or []
         keys = entry.get("priority_keys") or []
-        priorities = torch.empty((rows.shape[0],), dtype=torch.float64)
+        priorities = torch.empty((total_rows,), dtype=torch.float64)
         per_source: Dict[int, torch.Tensor] = {}
         for index, (source, row) in enumerate(provenance):
             source = int(source)
@@ -2419,14 +2758,15 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
                 per_source[source] = self._reservoir_priorities(seed_key, max(count, row + 1))
             priorities[index] = per_source[source][row]
 
-        if rows.shape[0] > budget_cap:
+        if total_rows > budget_cap:
             keep = torch.topk(priorities, budget_cap, largest=False).indices
-            dropped = torch.ones((rows.shape[0],), dtype=torch.bool)
+            dropped = torch.ones((total_rows,), dtype=torch.bool)
             dropped[keep] = False
             dropped = dropped.nonzero(as_tuple=False).flatten()
+            dropped_rows = _awq_gather_rows(row_parts, dropped)
             self._remember_reservoir_candidates(
                 entry,
-                rows.index_select(0, dropped),
+                dropped_rows,
                 priorities.index_select(0, dropped),
                 torch.tensor(
                     [int(provenance[int(index)][0]) for index in dropped.tolist()],
@@ -2437,12 +2777,22 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
                     dtype=torch.int64,
                 ),
             )
-            rows = rows.index_select(0, keep)
+            del dropped_rows
+            selected = _awq_gather_rows(row_parts, keep)
+            used = int(selected.shape[0])
+            entry["reservoir_buffer"][:used] = selected
+            del selected
             priorities = priorities[keep]
             provenance = [provenance[int(index)] for index in keep.tolist()]
-
-        used = int(rows.shape[0])
-        entry["reservoir_buffer"][:used] = rows
+        else:
+            used = total_rows
+            buffer = entry["reservoir_buffer"]
+            offset = 0
+            for part in row_parts:
+                count = int(part.shape[0])
+                if count > 0:
+                    buffer[offset:offset + count] = part
+                offset += count
         entry["reservoir_priorities"][:used] = priorities
         entry["reservoir_sources"][:used] = torch.tensor(
             [int(source) for source, _row in provenance], dtype=torch.int64
@@ -2465,7 +2815,6 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
             # cap may belong in the final sample. The budget is final now:
             # keep its lowest priorities over the whole capture stream (#5384).
             budget_cap = int(buffer.shape[0])
-            rows = torch.cat([buffer[:used]] + [part[0] for part in candidates], dim=0)
             priorities = torch.cat(
                 [entry["reservoir_priorities"][:used]] + [part[1] for part in candidates]
             )
@@ -2478,8 +2827,13 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
             keep = torch.topk(
                 priorities, min(budget_cap, int(priorities.numel())), largest=False
             ).indices
+            old_used = used
             used = int(keep.numel())
-            buffer[:used] = rows.index_select(0, keep)
+            rows = _awq_gather_rows(
+                [buffer[:old_used]] + [part[0] for part in candidates], keep
+            )
+            buffer[:used] = rows
+            del rows
             entry["reservoir_priorities"][:used] = priorities.index_select(0, keep)
             entry["reservoir_sources"][:used] = sources.index_select(0, keep)
             entry["reservoir_rows"][:used] = row_indices.index_select(0, keep)
@@ -5584,8 +5938,8 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
             if dtype_product > product_limit:
                 # Each group ranks its candidates independently. A large
                 # activation in one group cannot protect small scores elsewhere.
-                peak_weight = w_all.detach().abs().amax(dim=-1).float()
-                peak_input = input_feat.detach().abs().amax(dim=(0, 1, 3)).to(device=device, dtype=torch.float32)
+                peak_weight = _awq_abs_amax_last_dim(w_all.detach()).float()
+                peak_input = _awq_abs_amax_tokens(input_feat.detach()).to(device=device, dtype=torch.float32)
                 peak_product = peak_weight * peak_input
                 # Keep headroom for a residual substantially smaller than its
                 # dot product before squaring it. Exactly zero groups have no
@@ -5650,7 +6004,8 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         # its extrema, affine span and largest finite grid endpoint all have
         # headroom, including metadata rounding at the input dtype.
         range_is_safe = (
-            not sym and bool(w_all.detach().abs().amax() <= torch.finfo(w_all.dtype).max / 4)
+            not sym
+            and bool(_awq_abs_amax_tiled(w_all.detach()) <= torch.finfo(w_all.dtype).max / 4)
         )
 
         def alloc_scratch(rows):
@@ -5863,6 +6218,9 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         decode_dtype = _awq_symmetric_decode_dtype(input_dtype, effective_format)
         symmetric_amplitude = None
         symmetric = False
+        affine_scales = None
+        affine_zeros = None
+        affine_repair = False
         if strategy is not FallbackStrategy.RTN:
             minimum, maximum = _awq_strategy_bounds(w, strategy)
             if sym:
@@ -5874,8 +6232,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
                 symmetric = True
             else:
                 minimum, maximum = affine_range_with_zero(minimum, maximum)
-                max_int = 2**bits - 1
-                scales, zeros, repair = _awq_affine_qparams(
+                affine_scales, affine_zeros, affine_repair = _awq_affine_qparams(
                     w,
                     bits,
                     scaled_zero_offset=scaled_offset,
@@ -5883,12 +6240,12 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
                     maximum=maximum,
                     storage_dtype=decode_dtype,
                 )
-                codes = _awq_round_affine_codes(w, scales, zeros, max_int)
-                if repair:
-                    codes = _awq_bound_affine_codes(codes, zeros, scales, max_int)
         elif not sym:
-            codes, scales, zeros = _quantize_affine_groups(
-                w, bits, scaled_zero_offset=scaled_offset, storage_dtype=decode_dtype
+            affine_scales, affine_zeros, affine_repair = _awq_affine_qparams(
+                w,
+                bits,
+                scaled_zero_offset=scaled_offset,
+                storage_dtype=decode_dtype,
             )
         else:
             symmetric = True
@@ -5915,17 +6272,44 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
             w = staged
 
         if not sym:
+            scales = affine_scales
+            zeros = affine_zeros
+            rows, row_elements = w.shape
+            staged = torch.empty(w.shape, dtype=input_dtype, device=w.device)
+            stored_scales = None
+            offsets = None
             if scaled_offset:
                 # Replay follows the stored offset, but the packer recovers
                 # preselected codes from a pure integer-origin grid.
                 stored_scales = scales.to(torch.float16)
-                pack_weight = ((codes.float() - zeros.float()) * stored_scales.float()).reshape(org_w_shape)
-                w = _awq_scaled_offset_replay(codes, stored_scales, zeros).to(input_dtype)
+                offsets = scaled_zero_offset(
+                    stored_scales, zeros, validate=False
+                )
+                need_pack = True
             else:
-                if narrowing_loses_codes(input_dtype, bits, sym):
-                    # BF16 replay cannot round-trip every 8-bit affine code.
-                    pack_weight = ((codes.float() - zeros.float()) * scales.float()).reshape(org_w_shape)
-                w = (codes - zeros) * scales
+                need_pack = narrowing_loses_codes(input_dtype, bits, sym)
+            pack_view = (
+                torch.empty(
+                    (rows, row_elements), dtype=torch.float32, device=w.device
+                )
+                if need_pack
+                else None
+            )
+            _awq_stage_affine_rows(
+                w,
+                staged,
+                scales=scales,
+                zeros=zeros,
+                bits=bits,
+                repair=affine_repair,
+                scaled_offset=scaled_offset,
+                pack_out=pack_view,
+                stored_scales=stored_scales,
+                offsets=offsets,
+            )
+            w = staged
+            if pack_view is not None:
+                pack_weight = pack_view.reshape(org_w_shape)
             zeros = zeros.view(org_w_shape[0], -1)
 
         # A single host read covers every guard. Non-finite scales and NaN
@@ -6018,7 +6402,6 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         effective_format = self.qcfg.format if format is None else format
         decode_dtype = _awq_symmetric_decode_dtype(dst_view.dtype, effective_format)
         if not sym:
-            max_int = 2 ** bits - 1
             scaled_offset = effective_format in (FORMAT.GEMV_FAST, FORMAT.LLM_AWQ)
             scales, zeros, repair = _awq_affine_qparams(
                 src_view,
@@ -6027,16 +6410,15 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
                 range_is_safe=range_is_safe,
                 storage_dtype=decode_dtype,
             )
-
-            codes = _awq_round_affine_codes(src_view, scales, zeros, max_int)
-            if repair:
-                codes = _awq_bound_affine_codes(codes, zeros, scales, max_int)
-            if scaled_offset:
-                dst_view.copy_(_awq_scaled_offset_replay(codes, scales, zeros))
-            else:
-                dst_view.copy_(codes)
-                dst_view.sub_(zeros)
-                dst_view.mul_(scales)
+            _awq_stage_affine_rows(
+                src_view,
+                dst_view,
+                scales=scales,
+                zeros=zeros,
+                bits=bits,
+                repair=repair,
+                scaled_offset=scaled_offset,
+            )
         else:
             # The clip search clamps the block by a bound it already knows, so
             # the symmetric magnitude it needs is `min(|w|.amax(), bound)`. That
@@ -7356,10 +7738,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
             group_map = torch.zeros(
                 original_cols, device=codes.device, dtype=torch.long
             )
-        code_lo_cols = code_lo.index_select(1, group_map)
-        code_hi_cols = code_hi.index_select(1, group_map)
-        outside = (codes < code_lo_cols) | (codes > code_hi_cols)
-        if bool(outside.any()):
+        if not _awq_codes_within_bounds(codes, code_lo, code_hi, group_map):
             raise ValueError(
                 f"AWQ DRQ initial codes for `{module_label}` fall outside the "
                 "stored or replay dtype range."
@@ -7387,7 +7766,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         work_dtype = torch.float64 if cfg.dtype == "float64" else torch.float32
         tolerance = 0.01 if cfg.tolerance is None else float(cfg.tolerance)
         result = refine_drq(
-            weight=weight_for_quant[:, :original_cols].detach().float(),
+            weight=weight_for_quant[:, :original_cols].detach(),
             codes=codes,
             scales=stored_scales,
             zeros=zeros_logical,
@@ -7409,30 +7788,36 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
             code_hi=code_hi,
             offsets=offsets,
         )
-        refined_wq = result.weight.to(dtype=wq.dtype)
-        if not bool(torch.isfinite(refined_wq).all()):
+        result_codes = result.codes
+        result_weight = result.weight
+        diagnostics = dict(result.diagnostics)
+        del result
+        refined_wq = result_weight.to(dtype=wq.dtype)
+        if not _awq_all_finite_tiled(refined_wq):
             raise ValueError(
                 f"AWQ DRQ refined weight for `{module_label}` overflows {wq.dtype}."
             )
-        refined_pack = result.weight.to(dtype=torch.float32)
+        refined_pack = result_weight.to(dtype=torch.float32)
         if offsets is not None:
             # The packer recovers codes on the integer-origin scale grid and
-            # writes the separately rounded offset for inference.
-            centered = result.codes - zeros_logical.index_select(1, group_map)
-            refined_pack = centered * scales_wide.index_select(1, group_map)
-        recovered = awq_affine_codes(
+            # writes the separately rounded offset for inference.  Compute
+            # the centered reconstruction in place on the owned plane instead
+            # of materializing a second full FP32 intermediate.
+            refined_pack = result_codes.clone()
+            refined_pack.sub_(zeros_logical.index_select(1, group_map))
+            refined_pack.mul_(scales_wide.index_select(1, group_map))
+        if not _awq_codes_round_trip(
             refined_pack,
+            result_codes,
             stored_scales,
             zeros_logical,
             group_index,
             max_code,
-        )
-        if not torch.equal(recovered.to(dtype=torch.int64), result.codes.to(dtype=torch.int64)):
+        ):
             raise ValueError(
                 f"AWQ DRQ refined codes for `{module_label}` do not round-trip through the AWQ packer."
             )
 
-        diagnostics = dict(result.diagnostics)
         diagnostics["module"] = module_label
         diagnostics["layer_index"] = getattr(named_module, "layer_index", None)
         named_module.state["drq_diagnostics"] = diagnostics
@@ -7547,8 +7932,11 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
                     else wq.shape[1]
                 )
                 groups = torch.arange(wq.shape[1], device=wq.device, dtype=torch.int32) // group_size
+                # GSQ converts its teacher chunks to FP32 internally; pass the
+                # source view so a half-precision weight does not allocate a
+                # full FP32 teacher plane before the solver starts.
                 fitted = refine_affine_scalar(
-                    wq, scales, zeros, groups, target=weight_for_quant.detach().float(),
+                    wq, scales, zeros, groups, target=weight_for_quant.detach(),
                     bits=module_bits, config=gsq,
                     packing={FORMAT.GEMM: "awq_gemm", FORMAT.GEMV: "awq_gemv",
                              FORMAT.GEMV_FAST: "awq_gemv_fast", FORMAT.LLM_AWQ: "awq_gemv_fast"}[module_format],
@@ -7621,12 +8009,12 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
             del scales, zeros
 
             if self.calculate_w_wq_diff:
-                if named_module.weight.data.dtype == torch.float16:
-                    # diff in float16
-                    w_wq_diff = linear_layer.weight.data - wq
-                else:
-                    # diff in float32
-                    w_wq_diff = linear_layer.weight.data.to(dtype=torch.float32) - wq.to(dtype=torch.float32)
+                source_weight = linear_layer.weight.data
+                w_wq_diff = _awq_w_wq_diff(
+                    source_weight,
+                    wq,
+                    fp16_diff=named_module.weight.data.dtype == torch.float16,
+                )
 
                 named_module.state.update({
                     "w_wq_diff": w_wq_diff,

@@ -364,3 +364,124 @@ with bitwise parity over dtypes, bits, group sizes, guard branches, supplied
 `abs_max` and in-place staging, plus an independent FP64 safe-grid oracle and
 allocation bounds. The benchmark is
 [scripts/bench_awq_search_symmetric_scratch.py](../scripts/bench_awq_search_symmetric_scratch.py).
+
+## 5. Residual quantization scratch
+
+The scale search and symmetric staging above are not the only AWQ processor
+paths that materialized full weight planes. The remaining transient allocations
+were bounded without changing the staged values, packed codes, or selected
+scales:
+
+- **Asymmetric staging** (`_awq_stage_affine_rows`) stages the affine grid one
+  `_AWQ_AFFINE_TILE_ELEMENTS` (1M elements) row tile at a time. It previously
+  built the full rounded code plane, the full FP32 pack plane, and the full
+  FP32 replay plane beside the FP16 replay output. The staged weight and
+  optional FP32 `pack_weight` are bitwise identical; `src == dst` aliasing is
+  handled per tile.
+- **Fallback intervals** (`_awq_strategy_bounds_typed`) compute MEAN, MEDIAN and
+  STDCLIP intervals per row tile. The old `(values - center).abs()` plane was
+  weight-sized, and the overflow retry widened the whole weight to FP32 before
+  recomputing.
+- **Clip range guard** (`_awq_abs_amax_tiled`) reduces the whole-weight
+  `abs().amax()` comparison in row tiles before the clip workspace is
+  allocated. Peak/input reductions used by the overflow guard
+  (`_awq_abs_amax_last_dim`, `_awq_abs_amax_tokens`) are tiled as well.
+- **EoRA weight delta** (`_awq_w_wq_diff`) writes the FP32 difference into one
+  plane instead of casting both operands into two full planes beside the
+  result. The FP16 branch is unchanged.
+- **DRQ hand-off** (`_apply_drq_to_module`) passes the native source weight to
+  `refine_drq`, checks finiteness in bounded tiles, computes the centered
+  offset reconstruction in place on the owned FP32 plane, and checks the
+  packer round trip in bounded row tiles.
+- **GSQ hand-off** passes the source weight view to `refine_affine_scalar`,
+  which converts its teacher chunks to FP32 internally, instead of pre-casting
+  a full FP32 teacher plane.
+- **Reservoir materialization and resize** gather only the surviving rows
+  instead of concatenating the full candidate buffer, and copy carried rows
+  directly into the new storage rather than cloning them first.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-plane residual scratch"]
+        W0["weight [out, in]"] --> C0["full codes / clamp / bound plane"]
+        C0 --> P0["full FP32 pack and replay planes"]
+        W0 --> F0["(w - center).abs() full fallback plane"]
+        W0 --> R0["full abs().amax() clip range plane"]
+        W0 --> E0["two FP32 casts + result for EoRA diff"]
+        W0 --> D0["full FP32 DRQ/GSQ teacher and round-trip planes"]
+        R0 --> RES0["full concatenated reservoir rows + index_select"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded residual scratch"]
+        W1["weight [out, in]"] --> T1["row tile <= 1M elements"]
+        T1 --> C1["tile codes; repair; replay and pack writes"]
+        W1 --> F1["row tile <= 4M elements: interval only"]
+        W1 --> R1["row tile <= 4M elements: abs amax"]
+        W1 --> E1["one FP32 plane: cast source, sub_(wq)"]
+        W1 --> D1["native dtype hand-off; tiled finite and round-trip checks"]
+        R1 --> RES1["gather surviving rows per part"]
+    end
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Asymmetric staging | Full code, FP32 pack and FP32 replay planes | 1M-element row tiles; staged output and `pack_weight` bitwise identical |
+| Fallback interval | Full `(values - center).abs()` plane; full widened retry | 4M-element row tiles; bitwise identical intervals |
+| Clip range guard | Full `abs().amax()` plane before clip workspace | 4M-element row tiles; same safe-range verdict |
+| EoRA diff | Two FP32 casts plus the FP32 result | One FP32 plane, in-place subtraction; bitwise identical |
+| DRQ hand-off | Full FP32 source cast, full finite mask and centered plane | Native dtype hand-off, tiled finite check, in-place centered plane |
+| GSQ hand-off | Full FP32 teacher plane | Native source view; solver converts its own chunks |
+| Reservoir | Full `torch.cat` of kept rows and candidates, cloned resize rows | Per-part row gather; direct copy into the resized buffer |
+
+### Measurements
+
+Measured on 2027-01-01 on a shared host with an RTX 4090
+(`CUDA_VISIBLE_DEVICES=0`), `torch 2.15.0+cu132`, load average 24-31, and the
+alternating A/B protocol in `scripts/bench_ab.py`. CUDA peaks are the
+synchronized `torch.cuda.max_memory_allocated` delta above live inputs; CPU
+peaks are live storage from the `TorchDispatchMode` probe. Shape is
+4096x2048 FP16, 4-bit, group 128, GEMV_FAST; reservoir rows use hidden 2048,
+capacity 1024, 512 used rows and two 1024-row candidate parts.
+
+| Device | Operation | Peak before | Peak after | Latency before | Latency after |
+| --- | --- | ---: | ---: | ---: | ---: |
+| RTX 4090 | asymmetric stage | 80.62 MiB | **8.38 MiB** | 453.1 us | 671.1 us |
+| RTX 4090 | asymmetric pseudo-quantize | 112.62 MiB | **72.38 MiB** | 514.3 us | 1041.1 us |
+| RTX 4090 | clip range guard | 16.00 MiB | **8.00 MiB** | 24.3 us | 34.6 us |
+| RTX 4090 | fallback bounds MEAN | 32.01 MiB | **16.01 MiB** | 81.5 us | 125.4 us |
+| RTX 4090 | fallback bounds MEDIAN | 32.01 MiB | **16.01 MiB** | 246.8 us | 274.2 us |
+| RTX 4090 | EoRA diff (BF16) | 96.00 MiB | **32.00 MiB** | 191.4 us | **44.4 us** |
+| RTX 4090 | reservoir gather rows | 14.00 MiB | **5.62 MiB** | 16.4 us | 236.0 us |
+| CPU | asymmetric stage | 80.62 MiB | **8.38 MiB** | 410.3 ms | 864.6 ms |
+| CPU | asymmetric pseudo-quantize | 112.50 MiB | **72.38 MiB** | 377.5 ms | 1004.1 ms |
+| CPU | clip range guard | 16.00 MiB | **8.00 MiB** | 11.2 ms | 23.4 ms |
+| CPU | fallback bounds MEAN | 32.01 MiB | **16.01 MiB** | 32.2 ms | 59.5 ms |
+| CPU | fallback bounds MEDIAN | 32.01 MiB | **16.01 MiB** | 29.1 ms | 45.9 ms |
+| CPU | EoRA diff (BF16) | 96.00 MiB | **32.00 MiB** | 23.6 ms | **18.0 ms** |
+| CPU | reservoir gather rows | 14.00 MiB | **5.60 MiB** | 22.4 ms | 33.6 ms |
+
+The asymmetric staging and interval tiling trade 0.4-0.9x throughput for
+3-10x lower transient memory on these shapes. The CPU measurements were taken
+on a heavily loaded host (load average 24) and are reported as observed rather
+than as speed claims. The reservoir materialization path is one-time per
+module at replay; its per-part gather is slower than one `torch.cat`, but
+avoids a full candidate copy on every layer.
+
+Additional peak tests in
+[tests/test_awq_processor_residual_scratch.py](../tests/test_awq_processor_residual_scratch.py)
+cover the remaining paths: EoRA `apply_quant` 1024x1024 BF16 fell from
+14.0 MiB to **8.0 MiB**; the DRQ hand-off at 512x512 FP16 fell from 12.9 MiB to
+**9.0 MiB**; reservoir materialization at hidden 2048 fell from 14.1 MiB to
+**~6.0 MiB**, and resizing 512 to 1024 rows fell from 6.0 MiB to **4.0 MiB**.
+The GSQ hand-off keeps the BF16 source dtype instead of allocating a full FP32
+teacher plane.
+
+Limitations: only the RTX 4090 was measured; RTX 5090, ROCm, MPS and Tenstorrent
+hardware were not run. The clip peak test passes `max_shrink=0.0` on CPU to
+isolate the range guard, and the full clip search is covered by the existing
+consistency suite plus a tiled-range oracle. The DRQ peak test substitutes a
+deterministic fake `refine_drq` so it measures the processor hand-off, not the
+DRQ solver. The EoRA and GSQ peaks are for the processor's staging paths.
