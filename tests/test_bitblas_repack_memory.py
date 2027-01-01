@@ -888,7 +888,7 @@ def test_bitblas_gptq_repack_fallback_peak_memory_bounded():
     module.repack_from_gptq(source)
     torch.cuda.synchronize()
     peak = torch.cuda.max_memory_allocated() - base
-    # Allow the code plane, one bounded transpose tile and metadata.
+    # Allow the code plane and quantization metadata.
     assert peak <= 17 * MiB, f"GPTQ fallback peak {peak / MiB:.2f} MiB exceeds 17 MiB"
 
 
@@ -978,3 +978,15 @@ def test_bitblas_awq_transform_chunk_lifetime(target):
     assert torch.equal(codes.cpu(), expected)
     # The wide tile may overlap with only one 2 MiB byte tile.
     assert scratch <= 10 * MiB + 4096, scratch
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")
+@pytest.mark.parametrize("bits", [2, 4])
+def test_bitblas_unpack_transposed_weight_without_copy(bits):
+    words = torch.randint(-(2**31), 2**31 - 1, (512, 514), dtype=torch.int32, device="cuda")[:, 1:]
+    torch.cuda.reset_peak_memory_stats()
+    base = torch.cuda.memory_allocated()
+    codes = unpack_gptq_qweight(words.t(), bits)
+    scratch = torch.cuda.max_memory_allocated() - base - codes.nbytes
+    assert torch.equal(codes.cpu(), _oracle_gptq_codes(words, bits, False))
+    assert scratch <= 4096, scratch
