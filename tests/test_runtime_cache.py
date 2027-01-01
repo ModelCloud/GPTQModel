@@ -425,3 +425,28 @@ def test_fp8_batch_expansion_and_selection_preserve_history(device):
     torch.testing.assert_close(actual[0], torch.cat((k, -k), dim=2))
     torch.testing.assert_close(actual[1], torch.cat((v, -v), dim=2))
     assert layer.get_seq_length() == 2
+
+
+@pytest.mark.parametrize("device", _DEVICES)
+@pytest.mark.parametrize("kind", [cache.LinearAttnLayer, cache.LinearAttnAndFullAttnLayer,
+                                  cache.LinearAttnAndSlidingWindowAttnLayer])
+def test_linear_batch_transforms_preserve_rollback(kind, device):
+    layer = kind(sliding_window=8)
+    history = cache.Cache(layers=[layer])
+    layer.activate_past_recording(2)
+    x = torch.tensor([1., 2.], device=device).view(2, 1, 1, 1)
+    for state in (x, x + 3):
+        if kind is not cache.LinearAttnLayer:
+            layer.update(state, -state)
+        layer.update_conv_state(state.flatten(2))
+        layer.update_recurrent_state(state)
+    history.batch_repeat_interleave(2)
+    history.batch_select_indices(torch.tensor([3, 0, 2]))
+    expected = x[[1, 0, 1]]
+    torch.testing.assert_close(layer.recurrent_states[0], expected + 3)
+    history.crop(-1)
+    torch.testing.assert_close(layer.recurrent_states[0], expected)
+    torch.testing.assert_close(layer.conv_states[0], expected.flatten(2))
+    if kind is not cache.LinearAttnLayer:
+        torch.testing.assert_close(layer.keys, expected)
+        torch.testing.assert_close(layer.values, -expected)
