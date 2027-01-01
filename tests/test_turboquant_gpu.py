@@ -22,6 +22,7 @@ from gptqmodel.models.ports.native.llama.modeling_llama import (
 from gptqmodel.utils.turboquant import (
     TurboQuantConfig,
     _pack_codes,
+    _quantize_prod,
     make_turboquant_cache,
 )
 
@@ -195,3 +196,31 @@ def test_pack_codes_narrow_cuda_scratch(bits):
     for dtype in (torch.int32, torch.uint8, torch.bool):
         tail = codes[:2, :, ::2][..., :-1].to(dtype)
         assert torch.equal(_pack_codes(tail.cuda(), bits).cpu(), _pack_codes(tail, bits))
+
+
+def test_qjl_key_quantization_bounds_index_scratch(monkeypatch):
+    x = torch.randn(1, 8, 1024, 128, dtype=torch.float16)
+    centroids = torch.linspace(-0.25, 0.25, 8)
+    bounds = (centroids[1:] + centroids[:-1]) / 2
+    signs = torch.randn(128).sign()
+    sketch = torch.randn(128).sign()
+    args = (x, centroids, bounds, signs, sketch)
+    cuda_args = tuple(t.cuda() for t in args)
+    torch.cuda.reset_peak_memory_stats()
+    baseline = torch.cuda.memory_allocated()
+    actual = _quantize_prod(*cuda_args)
+    peak = torch.cuda.max_memory_allocated() - baseline
+    assert actual[0].dtype == torch.int32
+    # Three FP32 planes, INT32 indices and per-row statistics.
+    assert peak <= 17 * x.numel(), peak
+    # Re-run with the original INT64 bucketize and advanced indexing path.
+    bucketize = torch.bucketize
+
+    def wide_bucketize(values, edges, **kwargs):
+        return bucketize(values, edges)
+
+    monkeypatch.setattr(torch, "bucketize", wide_bucketize)
+    expected = _quantize_prod(*cuda_args)
+    assert expected[0].dtype == torch.int64
+    for a, b in zip(actual, expected):
+        assert torch.equal(a, b)
