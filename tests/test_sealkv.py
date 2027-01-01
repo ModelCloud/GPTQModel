@@ -2915,3 +2915,27 @@ def test_sealkv_sink_extension_owns_rows_without_staging_clones(tokens):
     for result in (output, layer.materialize()):
         torch.testing.assert_close(result, expected, rtol=0, atol=0)
     assert sum(event.cpu_memory_usage for event in profile.key_averages() if event.key == "aten::clone") == 0
+
+
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
+@pytest.mark.parametrize("key_bits", [2, 4])
+@torch.inference_mode()
+def test_sealkv_split_block_released_before_tail_copy(key_bits):
+    from gptqmodel.utils import sealkv_cuda
+
+    config = LlamaConfig(hidden_size=1024, head_dim=128, num_attention_heads=8, num_hidden_layers=1)
+    layer = make_kv_quant_cache(config, SealKVConfig(bits=KVBitsConfig(key_bits, 2))).layers[0]
+    key, value = torch.randn(2, 4, 8, 385, 128, dtype=torch.bfloat16, device="cuda")
+    if not sealkv_cuda.supported(key):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
+    # Leave one row past the sink so the first sealed block spans both inputs.
+    layer.update(key[..., :129, :], value[..., :129, :])
+    args = key[..., 129:, :], value[..., 129:, :]
+    reference = layer._seal({"k": key[..., 128:144, :], "v": value[..., 128:144, :]})
+    layer._stage(*args)
+    peak, chunks = _peak_delta(lambda: layer._stage(*args))
+    torch.testing.assert_close(chunks[1], reference, rtol=0, atol=0)
+    torch.testing.assert_close(chunks[2], {"k": key[..., 144:, :], "v": value[..., 144:, :]}, rtol=0, atol=0)
+    # Allow allocator rounding, but no overlap with even one 128 KiB scratch operand.
+    live = _unique_tensor_bytes([*chunks[1].values(), *chunks[2].values()])
+    assert peak * MIB < live + 128 * 1024
