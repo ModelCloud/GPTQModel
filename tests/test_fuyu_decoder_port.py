@@ -3,6 +3,8 @@ import torch
 import transformers
 
 from gptqmodel.models.ports.fuyu import FuyuConfig, FuyuForCausalLM
+from gptqmodel_torch.attention_keys import canonicalize_attn_key
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
 
 
 def test_patch_prefill_cached_decode_and_generation():
@@ -11,13 +13,17 @@ def test_patch_prefill_cached_decode_and_generation():
                   "image_token_id": 40, "patch_size": 2, "attn_implementation": "eager"}
     ref = transformers.FuyuForCausalLM(transformers.FuyuConfig(**params)).eval()
     local = FuyuForCausalLM(FuyuConfig(**params)).eval()
-    local.load_state_dict(ref.state_dict(), strict=True)
+    weights = {canonicalize_checkpoint_leaf(canonicalize_attn_key(k)): v for k, v in ref.state_dict().items()}
+    local.load_state_dict(weights, strict=True)
     ids = torch.tensor([[1, 40, 40, 3]])
     image = torch.randn(2, 12)
     predictions = []
     for model in (ref, local):
         outputs = model(ids, pixel_values=image, use_cache=True)
-        next_token = model(ids[:, -1:], cache=outputs.cache)
+        if model is ref:
+            next_token = model(ids[:, -1:], past_key_values=outputs.past_key_values)
+        else:
+            next_token = model(ids[:, -1:], cache=outputs.cache)
         encoded = model.model.get_image_features(image)
         projected = model(ids, mm_encoder_outputs={"image": encoded})
         torch.testing.assert_close(projected.logits, outputs.logits)
