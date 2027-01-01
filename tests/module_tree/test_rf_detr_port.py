@@ -21,7 +21,7 @@ from gptqmodel import (
 )
 from gptqmodel.models.ports.rf_detr.checkpoint import checkpoint_key
 from gptqmodel.models.ports.rf_detr.configuration import RfBackboneConfig, RfDetrConfig
-from gptqmodel.models.ports.rf_detr.modeling import QueryAttn, RfDetrForObjectDetection, refine
+from gptqmodel.models.ports.rf_detr.modeling import QueryAttn, RfDetrForObjectDetection, RfDetrModel, refine
 from gptqmodel.models.ports.rf_detr.segmentation import RfDetrForInstanceSegmentation
 
 
@@ -42,7 +42,7 @@ def test_release_and_box_updates():
 
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-@pytest.mark.parametrize("detector", [RfDetrForObjectDetection, RfDetrForInstanceSegmentation])
+@pytest.mark.parametrize("detector", [RfDetrModel, RfDetrForObjectDetection, RfDetrForInstanceSegmentation])
 def test_windowed_encoder_reload(tmp_path, method, detector):
     backbone = RfBackboneConfig(
         image_size=64,
@@ -98,6 +98,16 @@ def test_windowed_encoder_reload(tmp_path, method, detector):
         before = wrapper(pixel_values=x)
         after = loaded(pixel_values=x)
         assert type(loaded.model) is detector
+        if detector is RfDetrModel:
+            assert not any(key.startswith(("class_embed.", "bbox_embed.")) for key in loaded.model.state_dict())
+            assert after.backbone_features.shape == (2, 64, 8, 8)
+            assert after.enc_outputs_class.shape == (2, 8, 64)
+            assert after.enc_outputs_coord_logits.shape == (2, 8, 4)
+            assert after.intermediate_hidden_states.shape == (2, 2, 8, 64)
+            torch.testing.assert_close(after.last_hidden_state, after.intermediate_hidden_states[-1])
+            torch.testing.assert_close(after.init_reference_points, after.intermediate_reference_points.squeeze(0))
+            torch.testing.assert_close(dict(after), dict(before), atol=0, rtol=0)
+            return
         if detector is RfDetrForInstanceSegmentation:
             assert after.pred_masks.shape == (2, 8, 16, 16)
             torch.testing.assert_close(after.pred_masks, before.pred_masks)
