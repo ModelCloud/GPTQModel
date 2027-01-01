@@ -92,6 +92,11 @@ class GPTVQLinear(WeightOnlyQuantLinear):
 
     # At most 2^20 FP32 values of decoded weight per tile.
     DECODE_TILE_VALUES = 1 << 20
+    # Bound the FP32 activation widening to an 8 MiB row chunk. Low-precision
+    # prefill batches split into at most eight chunks so small decode calls
+    # keep the original single GEMM.
+    ACTIVATION_CHUNK_BYTES = 8 << 20
+    ACTIVATION_MAX_CHUNKS = 8
 
     @classmethod
     def checkpoint_tensor_rules(cls, module_config):
@@ -518,33 +523,39 @@ class GPTVQLinear(WeightOnlyQuantLinear):
         if not self._packed_validated:
             self._validate_loaded_state()
         dtype = x.dtype
-        flat = x.reshape(rows, self.in_features).to(torch.float32)
+        flat_x = x.reshape(rows, self.in_features)
         rows_per_tile = max(
             self.group_rows,
             (self.DECODE_TILE_VALUES // max(1, self.in_features) // self.group_rows) * self.group_rows,
         )
-        if self.out_features <= rows_per_tile:
-            with fp32_epilogue_context(x.device.type):
-                weight = self._decoded_rows(0, self.out_features)
-                out = torch.nn.functional.linear(flat, weight)
-                if self.bias is not None:
-                    out = out + self.bias
-                del weight
-            del flat
-            return out.reshape(*x.shape[:-1], self.out_features).to(dtype)
+        budget_rows = max(
+            1, self.ACTIVATION_CHUNK_BYTES // max(1, self.in_features * 4)
+        )
+        if dtype == torch.float32 or rows <= budget_rows:
+            chunk_rows = rows
+        else:
+            chunks = min(
+                self.ACTIVATION_MAX_CHUNKS,
+                (rows + budget_rows - 1) // budget_rows,
+            )
+            chunk_rows = (rows + chunks - 1) // chunks
         # Stage each wide tile directly into the visible output instead of
-        # retaining every tile for a second full-size concatenation.
+        # retaining every tile or a full FP32 activation plane beside it.
         out = torch.empty((rows, self.out_features), dtype=dtype, device=x.device)
         with fp32_epilogue_context(x.device.type):
             for start in range(0, self.out_features, rows_per_tile):
                 stop = min(start + rows_per_tile, self.out_features)
                 weight = self._decoded_rows(start, stop)
-                y = torch.nn.functional.linear(flat, weight)
-                if self.bias is not None:
-                    y = y + self.bias[start:stop]
-                out[:, start:stop].copy_(y)
-                del weight, y
-        del flat
+                bias_tile = None if self.bias is None else self.bias[start:stop]
+                for row_start in range(0, rows, chunk_rows):
+                    row_stop = min(row_start + chunk_rows, rows)
+                    flat = flat_x[row_start:row_stop].to(torch.float32)
+                    y = torch.nn.functional.linear(flat, weight)
+                    if bias_tile is not None:
+                        y.add_(bias_tile)
+                    out[row_start:row_stop, start:stop].copy_(y)
+                    del flat, y
+                del weight
         return out.reshape(*x.shape[:-1], self.out_features)
 
     def extra_repr(self) -> str:

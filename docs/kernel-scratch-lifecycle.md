@@ -23997,3 +23997,151 @@ the caching allocator and the 64 MiB finiteness budget; solver accuracy was
 verified on the 1024x4096 fixture and not re-swept over every recipe.  The
 draft PR keeps the prior EoRA lifecycle tests passing, but no full-model
 end-to-end AQLM quantization run was executed here.
+
+## GPTVQ processor and prefill scratch
+
+The GPTVQ processor and `GPTVQLinear` prefill path still materialized
+full-projection transient planes around replay staging and activation
+widening.  The change bounds each transient without changing packed payloads,
+decoded weights, forward dtype or inference tolerances.
+
+```mermaid
+flowchart TD
+    subgraph OLD_GPTVQ_R20["Before: full processor diff and prefill activation planes"]
+        W0["module weight"] --> C0["weight.to(float32)"]
+        R0["replay weight"] --> C1["replay.to(float32)"]
+        C0 --> D0["w - wq FP32 difference"]
+        C1 --> D0
+        R0 --> CPY0["replay.to(CPU, copy=True)"]
+        D0 --> H0["module state"]
+        CPY0 --> H0
+        F0["prefill activation fp16/bf16"] --> FW0["full FP32 activation widen"]
+        FW0 --> G0["wide GEMM per output tile"]
+        G0 --> B0["y = y + bias"]
+        B0 --> O0["full FP32 small output cast or tile copy"]
+        H0 --> FZ0["submodule_finalize CPU copy beside FP32 diff"]
+    end
+    style C0 fill:#ffccc7,stroke:#cf1322
+    style C1 fill:#ffccc7,stroke:#cf1322
+    style CPY0 fill:#ffccc7,stroke:#cf1322
+    style FW0 fill:#ffccc7,stroke:#cf1322
+    style B0 fill:#ffccc7,stroke:#cf1322
+    style O0 fill:#ffccc7,stroke:#cf1322
+    style FZ0 fill:#ffccc7,stroke:#cf1322
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW_GPTVQ_R20["After: bounded GPTVQ processor and prefill scratch"]
+        W1["module weight"] --> C1["to(float32, copy=True)"]
+        C1 --> D1["in-place sub(replay)"]
+        R1["replay weight on device"] --> D1
+        R1 --> S1["stage device storage for EoRA"]
+        D1 --> H1["module state diff"]
+        S1 --> H1
+        H1 --> F1["submodule_finalize pops diff first"]
+        F1 --> M1["move replay weight to CPU and pack"]
+        A1["prefill activation"] --> RC1["row chunks <= 8 MiB, at most 8"]
+        RC1 --> G1["wide GEMM per output tile and row chunk"]
+        T1["packed payload"] --> DEC1["bounded decode tile"]
+        DEC1 --> G1
+        G1 --> B1["in-place y.add_(bias)"]
+        B1 --> O1["copy into activation-dtype output slice"]
+        A0["empty batch or bad width"] -.->|"empty returns, bad width raises"| ERR1["no decode performed"]
+    end
+    style C1 fill:#d9f7be,stroke:#237804
+    style D1 fill:#d9f7be,stroke:#237804
+    style S1 fill:#d9f7be,stroke:#237804
+    style RC1 fill:#d9f7be,stroke:#237804
+    style B1 fill:#d9f7be,stroke:#237804
+    style O1 fill:#d9f7be,stroke:#237804
+    style ERR1 fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Processor difference | `weight.to(float32) - replay.to(float32)` held two widened planes beside the result | `to(float32, copy=True)` then in-place `sub_(replay)` in one owned FP32 plane; the source is never mutated |
+| Replay staging | Full CPU copy of the replay weight beside the device tensor | Device storage is staged for EoRA; without EoRA, `submodule_finalize` moves it to CPU before packing |
+| Finalize ordering | CPU copy materialized while the FP32 EoRA difference was still resident | `w`, `w_wq_diff` and `wq` are popped first; the difference is released before the CPU copy |
+| Prefill activation widening | Whole low-precision activation batch widened to FP32 beside the output | 8 MiB FP32 row chunks (at most eight chunks); FP32 inputs and small batches keep one GEMM |
+| Bias add | `y = y + bias` allocated a second FP32 tile (or full small output) | In-place `y.add_(bias)` |
+| Output staging | Small outputs allocated FP32 and cast to a second output; large outputs copied per tile | One activation-dtype output buffer filled tile by tile in both paths |
+
+Measured with an alternating-process harness (six interleaved rounds per
+device, base and candidate processes alternating order) against base
+`0ce3da097` on the same tree.  GPU runs used an idle NVIDIA GeForce RTX 4090
+(`CUDA_VISIBLE_DEVICES=0`, 1 MiB used, 0% utilization); the host was shared
+(`320` CPUs, load average 32-83 during the runs, other round-20 agents on other
+GPUs).  CPU runs used `torch.set_num_threads(8)`.  Each round used the
+benchmark scripts' repeated synchronized calls; peak is the live-storage probe
+and CUDA peak is `max_memory_allocated - baseline`.  The noise floor is the
+wider arm IQR/median, floored at 3%.
+
+CPU, 8 threads, shared host:
+
+| Case | Device | Peak before | Peak after | Peak change | Median before | Median after | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `GPTVQLinear` 4096x4096 M=1 | CPU | 8.09 MiB | 8.07 MiB | -0.2% | 41.61 ms | 38.41 ms | within 22.8% noise |
+| `GPTVQLinear` 4096x4096 M=2048 | CPU | 56.06 MiB | **28.50 MiB** | -49.2% | 153.84 ms | 171.11 ms | +11.2%, within 14.8% noise |
+| Processor diff/replay 2048x2048 FP16 | CPU | 48.00 MiB | **16.00 MiB** | -66.7% | 5.81 ms | 4.85 ms | within 84.5% noise (bimodal allocator) |
+
+RTX 4090:
+
+| Case | Device | Peak before | Peak after | Peak change | CUDA peak before | CUDA peak after | Median before | Median after | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ----: | ----: | --- |
+| `GPTVQLinear` 4096x4096 M=1 | RTX 4090 | 8.59 MiB | 8.57 MiB | -0.2% | 12.15 MiB | 12.15 MiB | 1.77 ms | 1.84 ms | +4.0%, within 8.0% noise |
+| `GPTVQLinear` 4096x4096 M=2048 | RTX 4090 | 56.56 MiB | **28.50 MiB** | -49.6% | 62.13 MiB | **36.63 MiB** | 3.26 ms | 3.28 ms | +0.5%, within 3.0% noise |
+| Processor diff/replay 2048x2048 FP16 | RTX 4090 | 48.00 MiB | **16.00 MiB** | -66.7% | 48.00 MiB | **16.00 MiB** | 0.555 ms | 0.031 ms | 17.9x, effect |
+
+The prefill peak now holds the activation-dtype output (16 MiB at M=2048),
+the bounded activation chunk (8 MiB), one decoded weight tile (4 MiB) and one
+FP32 tile result.  The processor now owns only the 16 MiB FP32 difference
+plane.  The M=1 path keeps one GEMM and its existing peak.  CPU latencies
+varied widely on the shared host (load average 32-83); the 11.2% M=2048
+difference is inside the 14.8% measured noise floor.  Chunking changes the
+GEMM M dimension on CUDA, so the last fp16/bf16 rounding bit can differ from
+the unchunked reference by up to one output ULP on some shapes (for example
+0.5 at fp16); the independent FP64 oracle tests gate every dtype and device
+within the existing tolerance, and FP32 inputs keep the original single GEMM.
+
+The regression tests are in
+[`tests/test_gptvq_quant_memory.py`](../tests/test_gptvq_quant_memory.py),
+[`tests/test_gptvq_linear.py`](../tests/test_gptvq_linear.py) and
+[`tests/test_aqlm_gptvq_forward_memory.py`](../tests/test_aqlm_gptvq_forward_memory.py).
+On unmodified base `0ce3da097` the new assertions fail as: processor diff
+peaks 48.00 MiB over 20 MiB on CPU and CUDA; staged replay is a CPU copy
+(pointer mismatch on CPU, CPU device vs CUDA on GPU); prefill forward peaks
+56.06 MiB CPU / 56.56 MiB CUDA over 32 MiB; and the low-precision prefill
+oracle test observes one `aten.mm` call instead of the expected two chunks
+(FP32 control passes).  The FP32 source-non-mutation and FP32 oracle controls
+pass on base.  All targeted nodes pass on the change.  The independent FP64
+oracle covers the chunked forward over FP16, BF16 and FP32 inputs; the
+processor parity checks are bitwise for the FP32 difference and replay weight.
+
+Commands:
+
+```bash
+# CPU (shared host, 8 threads):
+CUDA_VISIBLE_DEVICES="" PYTHONPATH=. /root/venv/bin/python \
+  tests/benchmark/bench_gptvq_processor_memory.py --threads 8
+CUDA_VISIBLE_DEVICES="" PYTHONPATH=. /root/venv/bin/python \
+  tests/benchmark/bench_aqlm_gptvq_forward_memory.py --device cpu --threads 8 \
+  --scenarios gptvq_forward_m1,gptvq_forward_m2048
+
+# RTX 4090 device 0:
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=. /root/venv/bin/python \
+  tests/benchmark/bench_gptvq_processor_memory.py --device cuda --threads 8
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=. /root/venv/bin/python \
+  tests/benchmark/bench_aqlm_gptvq_forward_memory.py --device cuda --threads 8 \
+  --scenarios gptvq_forward_m1,gptvq_forward_m2048
+```
+
+The alternating harness invoked both trees' benchmark scripts six times per
+device with the arm order reversed on alternate rounds and reported medians and
+IQR/median noise floors.
+
+Limitations: measured on CPU and one RTX 4090 only; ROCm, MPS, XPU and other
+GPU architectures were not re-run.  The CUDA forward rounding may differ from
+the unchunked path in the last output bit as noted above.  Full-model GPTVQ
+quantize/save/reload was exercised by `tests/test_gptvq_e2e.py`; EoRA was not
+run end-to-end on GPTVQ in this round.

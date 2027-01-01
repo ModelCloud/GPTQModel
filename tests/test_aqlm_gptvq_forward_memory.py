@@ -325,6 +325,25 @@ def test_gptvq_forward_peak_scratch_is_bounded(device):
 
 
 @pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("rows", [2048])
+def test_gptvq_prefill_forward_peak_scratch_is_bounded(device, rows):
+    module = _gptvq_module(device)
+    x = torch.randn(
+        (rows, 4096),
+        dtype=torch.float16,
+        generator=torch.Generator().manual_seed(107),
+    ).to(device)
+    peak = _measure_peak(
+        device,
+        lambda: module(x),
+        ignore=(x, *module.buffers()),
+    )
+    # Base: 56.06 MiB CPU / 56.56 MiB CUDA from widening the whole prefill
+    # activation plane to FP32 beside the output and decoded weight tile.
+    assert peak < 32.0, f"{device} GPTVQ prefill forward peak {peak:.2f} MiB"
+
+
+@pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize(
     ("rows", "limit_mib"),
     [(1024, 11.0), (2048, 23.0)],

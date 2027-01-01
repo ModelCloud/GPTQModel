@@ -74,10 +74,13 @@ The paper's formula `log2(k)/d + k*d*8/group_size` gives 2.125; the extra
 
 `GPTVQLinear` keeps only the packed buffers and bias. Forward decodes output
 row tiles in FP32 on the current Torch stream, performs the reduction in FP32,
-adds the FP32 bias once, and casts back to the input dtype. The first eager
+adds the FP32 bias once in place, and writes each tile directly into an output
+buffer of the activation dtype. Low-precision prefill batches split the FP32
+activation widening into bounded row chunks (an 8 MiB budget, at most eight
+chunks), while FP32 inputs and small batches keep one GEMM. The first eager
 forward fixes the activation dtype; graph capture, compilation and training are
-not supported. Forward runs with gradient recording disabled and releases
-its decoded tiles after use.
+not supported. Forward runs with gradient recording disabled and releases its
+decoded tiles and activation chunks after use.
 
 `decode_gptvq_weight` validates once and always unpacks and gathers bounded
 row-block chunks directly into a preallocated output, for standalone decodes
@@ -98,13 +101,22 @@ for the quantization lifecycle and contract, and
 [AQLM and GPTVQ inference scratch](kernel-scratch-lifecycle.md#aqlm-and-gptvq-inference-scratch)
 for the decode/forward lifecycle and measured peaks.
 
+`GPTVQProcessor` builds `w - wq` in one owned FP32 plane: it copies the source
+weight into FP32 and subtracts the replay weight in place, so the two widening
+copies never coexist. When EoRA is requested, the replay weight is staged on
+its device instead of materializing a second full CPU copy beside the device
+tensor; `submodule_finalize` releases the EoRA difference before moving the
+replay weight to CPU and packing. See
+[GPTVQ processor and prefill scratch](kernel-scratch-lifecycle.md#gptvq-processor-and-prefill-scratch)
+for the processor and prefill lifecycle, bounds and measurements.
+
 | Kernel contract | `GPTVQLinear` |
 | --- | --- |
 | Dispatch | `METHOD.GPTVQ` and `FORMAT.GPTVQ` select `BACKEND.GPTVQ_TORCH` through `AUTO` or explicit selection. CPU, CUDA and ROCm use the same portable Torch path. |
 | Shapes | `in_features` is divisible by 256 and `out_features` by 8. The full width is required; partial groups are rejected. All batch sizes share the path, and empty batches bypass decoding. |
 | Layout | Group-major UINT8 nibble stream, INT8 centroid table and FP32 per-group scale. The module declares its checkpoint tensor rules and validates loaded buffers. |
 | Numerics | FP32 decode, reduction and bias addition for FP16, BF16 and FP32 activations. The output uses the input dtype. |
-| Resources | Decoded tiles target at most 1,048,576 FP32 values and align to complete row groups. Tiles are released after the reduction; the module retains only the packed payload and bias. |
+| Resources | Decoded tiles target at most 1,048,576 FP32 values and align to complete row groups; low-precision prefill activation chunks target an 8 MiB FP32 budget (at most eight chunks). Tiles and chunks are released after their reduction; the module retains only the packed payload and bias. |
 | Runtime | Eager Torch operations on the current stream. Graph capture, compilation and training are unsupported. |
 
 ## Configuration
