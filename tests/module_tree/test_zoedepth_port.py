@@ -191,3 +191,13 @@ def test_padding_and_rectangular_relative_bias_match_reference():
     output = processor.post_process_depth_estimation(actual, [(60, 85)])
     wanted = external.post_process_depth_estimation(target, source_sizes=[(60, 85)])
     torch.testing.assert_close(output[0]["predicted_depth"], wanted[0]["predicted_depth"])
+
+
+def test_zoedepth_defaults_follow_released_preprocessing():
+    from gptqmodel.models.ports.zoedepth.processing import ZoeDepthImageProcessor
+
+    pixels = torch.full((3, 240, 320), 255, dtype=torch.uint8)
+    expected = ZoeDepthImageProcessor.load(_FIXTURE)(pixels, return_tensors="pt").pixel_values
+    actual = ZoeDepthImageProcessor()(pixels, return_tensors="pt").pixel_values
+    torch.testing.assert_close(actual, expected)
+    assert ZoeDepthImageProcessor().size == {"height": 384, "width": 512}
