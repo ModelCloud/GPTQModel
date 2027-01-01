@@ -695,6 +695,19 @@ in FP32 range before restoring the scale to its original units. If the
 deviation is zero, a unit divisor keeps encoder inputs finite for a zero row
 and the stored zero scale makes the decoded residual exactly zero.
 
+### SealKV Torch codec seal scratch
+
+The Torch fallback codec in `gptqmodel_torch/kv_codec.py` normalizes the
+private residual plane in place during inference instead of keeping residual,
+conditioned and normalized FP32 planes live together, and derives the residual
+peak without an `abs()` copy. A differentiable input keeps the out-of-place
+path so gradients are unchanged. `_encode` walks coordinates in reverse order
+instead of flipping the batch, packs each row chunk directly into uint8 bytes,
+and `_pack_codes` uses the INT32 word path on CPU as well as CUDA. The sealed
+payload stays bitwise identical. The mechanism, before/after table and
+measurements live in
+[KV codec seal staging and paged-stream row groups](kernel-scratch-lifecycle.md#kv-codec-seal-staging-and-paged-stream-row-groups).
+
 ### SealKV update failure and retry
 
 `SealKVLayer.update` publishes new chunks and advances the sequence length

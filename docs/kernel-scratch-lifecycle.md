@@ -24839,6 +24839,134 @@ Audited without code changes:
   writable page when it grows; the page is the cache's own storage and its
   transient copy is bounded by one page.
 
+## KV codec seal staging and paged-stream row groups
+
+The Torch KV codec's seal path (`gptqmodel_torch/kv_codec.py`) kept the
+residual, gain-conditioned and normalized FP32 planes live together, added an
+`abs()` copy to find the residual peak, and flipped each Viterbi batch before
+unbinding its coordinates. `_encode` also concatenated every chunk's INT64
+symbol plane and packed the full batch in one call. `_pack_codes` widened CPU
+codes to INT64 before shifting them into bytes. In
+`gptqmodel_torch/paged_stream.py`, `read_stream` staged half of the request
+rows beside the output regardless of row size.
+
+Inference seal now owns its residual plane and normalizes it in place with
+`mul_(gain)` and `mul_(2).div_(safe_rho)`, while the peak comes from
+`maximum(amax, -amin)` without the `abs()` copy. A differentiable input keeps
+the original out-of-place path so gradients stay unchanged. `_encode` walks
+the coordinate tuple in reverse order instead of flipping the batch, and packs
+each row chunk directly into uint8 bytes. `_pack_codes` uses the INT32 word
+path on CPU as well as CUDA, and `read_stream` caps its staged row group at
+12 MiB while preserving the previous dtype, shape, promotion and gradient
+fallbacks.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Before: full-plane seal and encode staging"]
+        A1["seal_rows"] --> B1["residual plane"]
+        B1 --> C1["abs copy and conditioned plane"]
+        C1 --> D1["normalized plane"]
+        D1 --> E1["_encode flip copy"]
+        E1 --> F1["INT64 symbols per chunk"]
+        F1 --> G1["cat all chunks then _pack_codes"]
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW["After: owned residual plane and per-chunk bytes"]
+        A2["seal_rows"] --> B2{"Differentiable input?"}
+        B2 -->|Yes| C2["out-of-place path"]
+        B2 -->|No| D2["residual.mul_(gain)"]
+        D2 --> E2["residual.mul_(2).div_(safe_rho)"]
+        E2 --> F2["_encode reverse unbind"]
+        F2 --> G2["pack each row chunk to bytes"]
+        G2 --> H2["cat bytes"]
+        C2 --> F2
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph OLD2["Before: half-batch row staging"]
+        A3["read_stream batch"] --> B3["cat pages per request"]
+        B3 --> C3["hold batch/2 rows"]
+        C3 --> D3["stack rows into result"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW2["After: 12 MiB row group cap"]
+        A4["read_stream batch"] --> B4["cat one request row"]
+        B4 --> C4{"Grad, dtype or shape fallback?"}
+        C4 -->|Yes| D4["_stack_stream"]
+        C4 -->|No| E4["group rows up to 12 MiB"]
+        E4 --> F4["stack group into result"]
+    end
+    classDef fallback fill:#fef3c7,stroke:#b45309,color:#78350f
+    class D4 fallback
+```
+
+Measured with `python -m scripts.bench_kv_codec_scratch --device cuda:0
+--rounds 8 --iters 5 --stream-rounds 12 --stream-iters 30` on an idle RTX 5090
+(GPU 2, torch 2.15.0+cu132). Peak is `torch.cuda.max_memory_allocated() -
+torch.cuda.memory_allocated()` around one call; latency is the
+`scripts/bench_ab.py` interleaved median. `scripts/bench_ab.py --self-check`
+reported a 3.0% noise floor, and every latency row stayed within its measured
+3.0-6.5% noise floor. The CPU pack row is the peak live storage from
+`tests/test_kv_codec_scratch.py`'s TorchDispatchMode tracker.
+
+| Measurement | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| Seal page 8x16x128 K2 peak | 2.84 MiB | 2.63 MiB | -0.21 MiB |
+| Seal page 8x16x128 K3 peak | 1.73 MiB | 1.51 MiB | -0.22 MiB |
+| Seal page 8x16x128 K4 peak | 1.17 MiB | 0.95 MiB | -0.22 MiB |
+| Seal prefill 4x8x16x128 K2 peak | 4.23 MiB | 2.86 MiB | -1.37 MiB |
+| Seal prefill 4x8x16x128 K3 peak | 3.20 MiB | 1.75 MiB | -1.45 MiB |
+| Seal prefill 4x8x16x128 K4 peak | 2.69 MiB | 1.19 MiB | -1.50 MiB |
+| Encode prefill 4x8x16x128 K2 peak | 3.44 MiB | 2.56 MiB | -0.88 MiB |
+| Encode prefill 4x8x16x128 K3 peak | 2.41 MiB | 1.45 MiB | -0.96 MiB |
+| Encode prefill 4x8x16x128 K4 peak | 1.89 MiB | 0.90 MiB | -0.99 MiB |
+| Paged stream B4 x 4096 x 256, 8 MiB result | 12.00 MiB | 12.00 MiB | 0.00 MiB |
+| Paged stream B8 x 4096 x 512, 32 MiB result | 48.00 MiB | 44.00 MiB | -4.00 MiB |
+| Paged stream B16 x 4096 x 512, 64 MiB result | 96.00 MiB | 76.00 MiB | -20.00 MiB |
+| CPU `_pack_codes` 256 x 8 x 128 INT64, K4 live storage | 4.46 MB | 3.28 MB | -1.18 MB |
+
+Seal and encode medians remained 51-55 ms for the 512-row prefill shape and
+13-14 ms for the 128-row page shape, within run noise. Paged stream medians
+were 0.20 ms, 0.39 ms and 0.78 ms for B4, B8 and B16, also within noise. The
+sealed codes, packed means, steps and scales stay bitwise identical to the
+previous implementation, and the CPU INT32 word path produces the same packed
+bytes.
+
+The regression is `tests/test_kv_codec_scratch.py` plus
+`tests/test_paged_stream_scratch.py`, `tests/test_turboquant.py` and
+`tests/test_sealkv.py`. `test_kv_codec_scratch.py` compares pack, encode and
+seal outputs bitwise against independent reference implementations over widths
+8-128, bits 2-4, decode page and 512-row prefill shapes on CPU and CUDA; it
+also pins the differentiable seal path, reconstructs sealed rows through an
+FP64 dense-Hadamard oracle, and checks the seal, encode, CPU pack and
+paged-stream scratch budgets. On base `5e9fdd47e`, 14 memory-budget nodes fail
+at the intended assertions while the 66 parity and control nodes pass; the
+branch passes all 80 nodes, with the 6 large CPU encode parity nodes skipped
+on both.
+
+Audited without code changes:
+
+- `gptqmodel_torch/paged_kv.py` `_page_attn` operates on one page-sized score
+  tile and `_merge_pages` only keeps the query-sized result; no full-cache
+  staging remains.
+- `gptqmodel_torch/paged_kv_cuda.py` allocates only the query-sized output and
+  a small pointer table per request; the page storage stays in the sealed
+  allocation.
+- `gptqmodel_torch/compressed_cache.py` retains the earlier bounded dense and
+  page merge staging; its single-page path indexes stored rows directly.
+- `append_stream` in `gptqmodel_torch/paged_stream.py` still copies one
+  writable page when it grows; that copy is bounded by one page.
+- `gptqmodel/utils/kv_cache.py` only estimates config shapes and byte counts;
+  it allocates no tensors and holds no cache state.
+
 ## Quantizer shrink-grid workspace
 
 `Quantizer.find_params` and `Quantizer.fit_weight` score the GPTQ/QQQ MSE
