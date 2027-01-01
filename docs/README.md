@@ -389,6 +389,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [EXL3 Python fallback scratch](kernel-scratch-lifecycle.md#exl3-python-fallback-scratch)
 - [OSTQuant training, fusion, WOMI and retraction scratch](kernel-scratch-lifecycle.md#ostquant-training-and-fusion-scratch)
 - [Row-tiled projection fusion and verification logits](kernel-scratch-lifecycle.md#row-tiled-projection-fusion-and-verification-logits)
+- [Residual trainer projection and straight-through scratch](kernel-scratch-lifecycle.md#residual-trainer-projection-and-straight-through-scratch)
 - [BitBLAS conversion module lifetime and FP8 lean-prescale launch scratch](kernel-scratch-lifecycle.md#bitblas-conversion-module-lifetime-and-fp8-lean-prescale-launch-scratch)
 - [BitBLAS affine pack and weight-transform fallback scratch](kernel-scratch-lifecycle.md#bitblas-affine-pack-and-weight-transform-fallback-scratch)
 - [Humming conversion and wider-activation staging](kernel-scratch-lifecycle.md#humming-conversion-and-wider-activation-staging)

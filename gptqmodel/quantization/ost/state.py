@@ -664,28 +664,37 @@ def _iter_layer_weight_tensors(
         compute,
         destination: Optional[torch.Tensor],
     ) -> torch.Tensor:
-        parts: List[torch.Tensor] = []
-        for start, end in bounds:
-            chunk = compute(source, start, end)
-            if cast_projection:
-                chunk = chunk.to(storage_dtype)
-            if destination is not None:
-                if axis == 0:
-                    destination[start:end].copy_(chunk)
-                else:
-                    destination[:, start:end].copy_(chunk)
-                del chunk
-                continue
-            parts.append(chunk)
-            del chunk
+        out_dtype = storage_dtype if cast_projection else dtype
+
+        def cast(chunk: torch.Tensor) -> torch.Tensor:
+            return chunk.to(storage_dtype) if cast_projection else chunk
+
+        def write(target: torch.Tensor, chunk: torch.Tensor, start: int, end: int) -> None:
+            if axis == 0:
+                target[start:end].copy_(chunk)
+            else:
+                target[:, start:end].copy_(chunk)
+
         if destination is not None:
+            for start, end in bounds:
+                chunk = cast(compute(source, start, end))
+                write(destination, chunk, start, end)
+                del chunk
             return destination
-        if not parts:
-            out_dtype = storage_dtype if cast_projection else dtype
+        if not bounds:
             return source.new_empty(source.shape, dtype=out_dtype)
-        if len(parts) == 1:
-            return parts[0]
-        return torch.cat(parts, dim=axis)
+        if len(bounds) == 1:
+            start, end = bounds[0]
+            return cast(compute(source, start, end))
+        # Fill one preallocated storage-dtype plane tile by tile. Holding the
+        # tiles in a list and concatenating them would keep both the tile list
+        # and the concatenated projection live at once.
+        result = source.new_empty(source.shape, dtype=out_dtype)
+        for start, end in bounds:
+            chunk = cast(compute(source, start, end))
+            write(result, chunk, start, end)
+            del chunk
+        return result
 
     def row_bounds(source: torch.Tensor, *, multiple: int = 1) -> List[Tuple[int, int]]:
         return _chunk_bounds(source.shape[0], source.shape[1], multiple=multiple)
@@ -693,7 +702,16 @@ def _iter_layer_weight_tensors(
     def column_bounds(source: torch.Tensor, *, multiple: int = 1) -> List[Tuple[int, int]]:
         return _chunk_bounds(source.shape[1], source.shape[0], multiple=multiple)
 
-    dest = destinations if destinations is not None else (None,) * 7
+    projections = []
+
+    def register(
+        index: int,
+        source: torch.Tensor,
+        axis: int,
+        bounds: List[Tuple[int, int]],
+        compute,
+    ) -> None:
+        projections.append((index, source, axis, bounds, compute))
 
     q_bounds = row_bounds(layer.q_proj.weight)
 
@@ -705,10 +723,7 @@ def _iter_layer_weight_tensors(
         chunk.mul_(s_norm_qkv)
         return chunk
 
-    weight = run_projection(layer.q_proj.weight, 0, q_bounds, q_chunk, dest[0])
-    weight = finish(weight)
-    yield weight
-    del weight, q_bounds
+    register(0, layer.q_proj.weight, 0, q_bounds, q_chunk)
 
     k_bounds = row_bounds(layer.k_proj.weight)
 
@@ -720,10 +735,7 @@ def _iter_layer_weight_tensors(
         chunk.mul_(s_norm_qkv)
         return chunk
 
-    weight = run_projection(layer.k_proj.weight, 0, k_bounds, k_chunk, dest[1])
-    weight = finish(weight)
-    yield weight
-    del weight, k_bounds
+    register(1, layer.k_proj.weight, 0, k_bounds, k_chunk)
 
     v_bounds = row_bounds(layer.v_proj.weight, multiple=layer.head_dim)
 
@@ -741,10 +753,7 @@ def _iter_layer_weight_tensors(
         ).reshape(end - start, layer.hidden_size)
         return chunk
 
-    weight = run_projection(layer.v_proj.weight, 0, v_bounds, v_chunk, dest[2])
-    weight = finish(weight)
-    yield weight
-    del weight, v_bounds
+    register(2, layer.v_proj.weight, 0, v_bounds, v_chunk)
 
     o_bounds = column_bounds(layer.o_proj.weight, multiple=layer.head_dim)
 
@@ -761,10 +770,7 @@ def _iter_layer_weight_tensors(
         chunk = chunk.reshape(layer.hidden_size, width)
         return r.transpose(0, 1) @ chunk
 
-    weight = run_projection(layer.o_proj.weight, 1, o_bounds, o_chunk, dest[3])
-    weight = finish(weight)
-    yield weight
-    del weight, o_bounds
+    register(3, layer.o_proj.weight, 1, o_bounds, o_chunk)
 
     gate_bounds = row_bounds(layer.gate_proj.weight)
 
@@ -775,10 +781,7 @@ def _iter_layer_weight_tensors(
         chunk.mul_(s_norm_upgate)
         return chunk
 
-    weight = run_projection(layer.gate_proj.weight, 0, gate_bounds, gate_chunk, dest[4])
-    weight = finish(weight)
-    yield weight
-    del weight, gate_bounds
+    register(4, layer.gate_proj.weight, 0, gate_bounds, gate_chunk)
 
     up_bounds = row_bounds(layer.up_proj.weight)
 
@@ -790,10 +793,7 @@ def _iter_layer_weight_tensors(
         chunk.mul_(s_norm_upgate)
         return chunk
 
-    weight = run_projection(layer.up_proj.weight, 0, up_bounds, up_chunk, dest[5])
-    weight = finish(weight)
-    yield weight
-    del weight, up_bounds
+    register(5, layer.up_proj.weight, 0, up_bounds, up_chunk)
 
     down_bounds = column_bounds(layer.down_proj.weight)
 
@@ -802,10 +802,32 @@ def _iter_layer_weight_tensors(
         chunk.mul_(s_up_down[start:end].view(1, -1))
         return r.transpose(0, 1) @ chunk
 
-    weight = run_projection(layer.down_proj.weight, 1, down_bounds, down_chunk, dest[6])
-    weight = finish(weight)
-    yield weight
-    del weight, down_bounds
+    register(6, layer.down_proj.weight, 1, down_bounds, down_chunk)
+
+    if destinations is not None:
+        for index, source, axis, bounds, compute in projections:
+            weight = run_projection(source, axis, bounds, compute, destinations[index])
+            yield finish(weight)
+            del weight
+        return
+
+    # Training holds all seven storage-dtype projections until functional_call
+    # consumes the layer. Compute the largest projections first so the small
+    # ones accumulate after the large working planes have been released, and
+    # yield in canonical q/k/v/o/gate/up/down order.
+    results: List[Optional[torch.Tensor]] = [None] * 7
+    order = sorted(
+        range(len(projections)),
+        key=lambda position: projections[position][1].numel(),
+        reverse=True,
+    )
+    for position in order:
+        index, source, axis, bounds, compose = projections[position]
+        weight = run_projection(source, axis, bounds, compose, None)
+        results[index] = finish(weight)
+        del weight
+    for weight in results:
+        yield weight
 
 
 def _layer_weight_tensors(

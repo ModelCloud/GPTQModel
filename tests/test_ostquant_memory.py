@@ -12,6 +12,7 @@ import pytest
 import torch
 import torch.nn as nn
 from torch.profiler import ProfilerActivity, profile
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel.quantization.config import GPTQConfig, OstQuantConfig
 from gptqmodel.quantization.ost import apply as ost_apply
@@ -66,6 +67,56 @@ def _peak(device, fn):
     if str(device).startswith("cuda"):
         return _cuda_peak(fn)
     return _cpu_peak(fn)
+
+
+class _LiveStorageProbe(TorchDispatchMode):
+    """Peak live storage bytes of tensors created by one measured call."""
+
+    def __init__(self, ignore=()):
+        super().__init__()
+        self._refs = {}
+        self._ignore = {
+            tensor.untyped_storage().data_ptr()
+            for tensor in ignore
+            if isinstance(tensor, torch.Tensor) and tensor.numel() > 0
+        }
+        self.peak = 0
+
+    def _clean(self):
+        for pointer in [key for key, (ref, _) in self._refs.items() if ref() is None]:
+            del self._refs[pointer]
+
+    def _track(self, result):
+        if isinstance(result, torch.Tensor):
+            items = [result]
+        elif isinstance(result, (tuple, list)):
+            items = [item for item in result if isinstance(item, torch.Tensor)]
+        else:
+            items = []
+        self._clean()
+        for tensor in items:
+            if tensor.numel() == 0:
+                continue
+            storage = tensor.untyped_storage()
+            pointer = storage.data_ptr()
+            if pointer in self._refs or pointer in self._ignore:
+                continue
+            self._refs[pointer] = (weakref.ref(storage), storage.nbytes())
+        self.peak = max(self.peak, sum(size for _, size in self._refs.values()))
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        result = func(*args, **(kwargs or {}))
+        self._track(result)
+        return result
+
+
+def _live_peak(fn, ignore=()):
+    probe = _LiveStorageProbe(ignore)
+    with probe:
+        result = fn()
+    peak = probe.peak
+    del result
+    return peak
 
 
 class _Owner:
@@ -304,6 +355,137 @@ def test_layer_weight_scratch_is_bounded(device, fake_quant, bound_mib):
         ),
     )
     assert peak <= bound_mib * _MIB, f"layer weight scratch {peak / _MIB:.1f} MiB exceeded {bound_mib} MiB"
+
+
+@pytest.mark.parametrize("device", _DEVICES)
+def test_fake_quant_ste_scratch_is_bounded(device):
+    """The straight-through residual must not allocate a full weight plane."""
+
+    weight = torch.randn(4096, 11008, dtype=torch.float16, device=device)
+    peak = _live_peak(
+        lambda: fake_quantize_weight(
+            weight, bits=4, group_size=-1, sym=True
+        ),
+        ignore=[weight],
+    )
+    assert peak <= 140 * _MIB, (
+        f"fake-quant straight-through scratch {peak / _MIB:.1f} MiB exceeded 140 MiB"
+    )
+
+
+@pytest.mark.parametrize(
+    ("device", "hidden", "inter", "heads", "kv_heads", "plain_bound", "fake_bound"),
+    [
+        ("cpu", 1024, 4096, 8, 4, 52, 67),
+        pytest.param(
+            "cuda",
+            4096,
+            11008,
+            32,
+            8,
+            400,
+            450,
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(), reason="accelerator unavailable"
+            ),
+        ),
+    ],
+)
+def test_layer_weight_ordered_tiling_scratch_is_bounded(
+    device, hidden, inter, heads, kv_heads, plain_bound, fake_bound
+):
+    """Projection preallocation and large-first ordering bound layer scratch."""
+
+    layer = _layer_fixture(
+        device,
+        hidden=hidden,
+        inter=inter,
+        heads=heads,
+        kv_heads=kv_heads,
+        head_dim=128,
+        dtype=torch.float16,
+    )
+    r_res = torch.eye(hidden, device=device, dtype=torch.float32)
+    ignore = [
+        layer.q_proj.weight,
+        layer.k_proj.weight,
+        layer.v_proj.weight,
+        layer.o_proj.weight,
+        layer.gate_proj.weight,
+        layer.up_proj.weight,
+        layer.down_proj.weight,
+        layer.w_in,
+        layer.w_post,
+        layer.r_ov,
+        layer.s_norm_qkv,
+        layer.s_norm_upgate,
+        layer.s_qk,
+        layer.s_ov,
+        layer.s_up_down,
+        r_res,
+    ]
+    for fake_quant, bound_mib in ((False, plain_bound), (True, fake_bound)):
+        peak = _live_peak(
+            lambda: _layer_weight_tensors(
+                layer,
+                r_res,
+                layer.s_norm_qkv,
+                layer.s_norm_upgate,
+                layer.s_qk,
+                layer.s_ov,
+                layer.s_up_down,
+                layer.r_ov,
+                fake_quant=fake_quant,
+                bits=4,
+                group_size=128,
+                sym=True,
+                mse=0.0,
+                grid_budget=None,
+            ),
+            ignore=ignore,
+        )
+        assert peak <= bound_mib * _MIB, (
+            f"layer weight scratch {peak / _MIB:.1f} MiB exceeded "
+            f"{bound_mib} MiB (fake_quant={fake_quant})"
+        )
+
+
+@pytest.mark.parametrize("device", _DEVICES)
+def test_fake_quant_ste_chunking_matches_reference_and_gradient(
+    device, monkeypatch
+):
+    torch.manual_seed(7)
+    dense = torch.randn(24, 40, dtype=torch.float16, device=device)
+    strided_source = torch.randn(48, 80, dtype=torch.float16, device=device)
+    strided = strided_source[::2, ::2]
+    expected = [
+        fake_quantize_weight(value, bits=4, group_size=8, sym=True)
+        for value in (dense, strided)
+    ]
+    monkeypatch.setattr(fake_quant_mod, "_FAKE_QUANT_CHUNK_ELEMENTS", 40)
+
+    for weight, reference in zip((dense, strided), expected, strict=True):
+        control = fake_quantize_weight(weight, bits=4, group_size=8, sym=True)
+        assert not control.requires_grad
+        torch.testing.assert_close(control, reference, rtol=0, atol=0)
+
+    dense_leaf = dense.detach().clone().requires_grad_(True)
+    actual = fake_quantize_weight(dense_leaf, bits=4, group_size=8, sym=True)
+    torch.testing.assert_close(actual.detach(), expected[0], rtol=0, atol=0)
+    grad_out = torch.randn_like(actual)
+    actual.backward(grad_out)
+    torch.testing.assert_close(dense_leaf.grad, grad_out, rtol=0, atol=0)
+
+    strided_leaf = strided_source.detach().clone().requires_grad_(True)
+    actual = fake_quantize_weight(
+        strided_leaf[::2, ::2], bits=4, group_size=8, sym=True
+    )
+    torch.testing.assert_close(actual.detach(), expected[1], rtol=0, atol=0)
+    grad_out = torch.randn_like(actual)
+    actual.backward(grad_out)
+    expected_grad = torch.zeros_like(strided_leaf)
+    expected_grad[::2, ::2] = grad_out
+    torch.testing.assert_close(strided_leaf.grad, expected_grad, rtol=0, atol=0)
 
 
 @pytest.mark.parametrize(
