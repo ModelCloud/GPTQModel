@@ -159,3 +159,27 @@ flowchart LR
 flowchart LR
     A[Packed words] --> B[Shift into output lanes] --> C[Mask output in place] --> D[Restore axis order]
 ```
+
+## Affine product validation
+
+Machete checks whether dequantized GPTQ and AWQ products fit the scale dtype before installing packed weights. Each decoded INT32 tile belongs to the validator. When each column has one INT32 zero point, the validator can subtract that row directly from the tile. The packed checkpoint and zero points remain read-only.
+
+| Stage | Before | After |
+|---|---|---|
+| INT32 zero per column | Allocate a second INT32 tile | Subtract in place |
+| Other affine inputs | Use Torch promotion and broadcasting | Unchanged |
+| Range check | Reduce absolute differences and reject nonfinite scaled maxima | Unchanged |
+
+```mermaid
+flowchart LR
+    A[Decode tile] --> B[Allocate difference tile] --> C[Release codes] --> D[Check scaled maxima]
+```
+
+```mermaid
+flowchart LR
+    A[Decode tile] --> B{One INT32 zero per column?}
+    B -->|Yes| C[Subtract in place]
+    B -->|No| D[Allocate promoted difference]
+    C --> E[Check scaled maxima]
+    D --> E
+```
