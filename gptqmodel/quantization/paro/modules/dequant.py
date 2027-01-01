@@ -87,11 +87,6 @@ def paro_dequantize(
     assert 0 <= col_start <= col_stop <= N
     assert col_start % 8 == 0 and col_stop % 8 == 0
 
-    # The dequant kernel uses dense offsets for all packed operands.
-    qweight = qweight.contiguous()
-    scales = scales.contiguous()
-    qzeros = qzeros.contiguous()
-
     word_start = col_start // 8
     tile_words = (col_stop - col_start) // 8
     result = torch.empty(
@@ -103,6 +98,10 @@ def paro_dequantize(
 
     if not tile_words:
         return result
+    # The dequant kernel uses dense offsets for all packed operands.
+    qweight = qweight.contiguous()
+    scales = scales.contiguous()
+    qzeros = qzeros.contiguous()
     # Large 16-bit outputs are bandwidth bound. On GB10 Triton can still
     # win there, especially with FP32 scales. Keep standalone CUDA usable.
     prefer_triton = result.element_size() == 2 and result.numel() > 16_777_216

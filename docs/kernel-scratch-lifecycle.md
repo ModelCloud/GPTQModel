@@ -25654,6 +25654,110 @@ that also fail on the base tree.  The benchmark was run only on an RTX 4090;
 RTX 5090, ROCm, MPS, CPU peak measurements for the GPU cases, and full-model
 quantization runs were not executed.
 
+## Paro optimizer rotation and dequant empty-range scratch
+
+`optimize_paro_linear` routes layer-scope optimization through the portable
+non-fused rotation (`fused_rotation=False`).  That Python path used to clone the
+whole activation or weight plane at every Givens stage and retain each stage's
+gathered pair operands for autograd backward, so its transient peak grew with
+`krot`.  On a 4096x14336 FP32 layer, one forward+backward rotation peaked at
+3.6 GiB; even the forward-only call peaked at 1.0 GiB for a 224 MiB output.
+The path now rotates row tiles in place and uses one autograd node that keeps
+only the input operands and recomputes each stage's exact input plane during
+backward in bounded scratch.  The recomputation and gradient algebra preserve
+the original expression order, so every output and gradient stays bitwise
+identical.  `init_quantizer` and `_export_runtime_state` now run their
+transformed-weight projection under `no_grad`, taking the tiled path instead of
+building a discarded graph.
+
+In the same scope, `paro_dequantize` used to call `.contiguous()` on the packed
+`qweight`, `scales` and `qzeros` before checking whether the requested output
+column range was empty.  An empty range (`col_start == col_stop`, the zero-width
+tile boundary used by the dense tile planners) therefore copied the whole
+packed operands and returned a zero-width tensor.  The empty-range return now
+happens before any contiguous staging.  Non-empty ranges still stage
+non-contiguous operands once, and the fused Triton GEMM still copies only
+non-contiguous inputs; contiguous packed inference buffers allocate only the
+requested output.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: per-stage full-plane clone and saved operands"]
+        X1["x or weight plane"] --> S1["scale multiply full plane"]
+        S1 --> C1["clone full plane per Givens stage"]
+        C1 --> G1["gather xi and xj full half-planes"]
+        G1 --> E1["multiply and add full half-planes"]
+        E1 --> N1["next full plane"]
+        N1 --> C1
+        G1 -.->|"retained for backward"| B1["krot saved stage planes"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: tiled work plane and recomputed backward"]
+        X2["x or weight plane"] --> T2["row tile up to 8 MiB"]
+        T2 --> W2["scaled work tile"]
+        W2 --> R2["in-place Givens stage"]
+        R2 --> M2{"more stages?"}
+        M2 -- "Yes" --> R2
+        M2 -- "No" --> O2["copy tile into output plane"]
+        O2 --> T2
+        W2 -.->|"custom autograd node saves only operands"| B2["backward: recompute stage input plane<br/>and sweep grad in place"]
+    end
+```
+
+| Area | Before | After |
+| --- | --- | --- |
+| Non-fused rotation forward | Full-plane scale multiply plus one full-plane clone per Givens stage | One 8 MiB row tile rotated in place; required output plane written once |
+| Non-fused rotation backward | Saved gathered pair operands per stage (one full plane per stage) | Saved input operands only; stage input plane recomputed bitwise in bounded planes |
+| Optimizer export/init projection | Built an autograd graph that was immediately detached | Runs under `no_grad` through the tiled rotation path |
+| Empty dequant column range | Staged contiguous copies of `qweight`, `scales`, `qzeros` before returning an empty tile | Returns the empty output before any contiguous copy |
+| Non-empty dequant and Triton GEMM | Requested output plus contiguous staging only for non-contiguous operands | Unchanged; no new full-plane allocation |
+
+Measured with
+`CUDA_VISIBLE_DEVICES=0 PYTHONPATH=. /root/venv/bin/python scripts/bench_paro_optimizer_rotation_scratch.py`
+through the alternating `scripts/bench_ab.py` protocol.  The shared host had
+GPU 0 idle and other agents on GPUs 2/4; GPU 0 was an RTX 4090 (SM 8.9) with
+torch `2.15.0+cu132` and Triton 3.9.0.  The A/A self-check reported a 3.0%
+noise floor, and every output digest matched bitwise between arms.
+
+| Case | Shape | Peak before | Peak after | Median before | Median after | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| Rotation forward, FP32, krot 8 | 2048x4096 | 144.30 MiB | 64.38 MiB | 2.991 ms | 2.042 ms | 1.465x faster |
+| Rotation forward+backward, FP32, krot 8 | 2048x4096 | 544.40 MiB | 208.45 MiB | 21.497 ms | 14.167 ms | 1.517x faster |
+| Rotation forward, FP32, krot 8 | 4096x14336 | 1009.04 MiB | 257.25 MiB | 33.484 ms | 14.902 ms | 2.247x faster |
+| Rotation forward+backward, FP32, krot 8 | 4096x14336 | 3683.40 MiB | 1345.56 MiB | 204.857 ms | 180.772 ms | 1.133x faster |
+| Empty dequant column range, non-contiguous operands | 4096x8192 packed | 17.12 MiB | 0.00 MiB | 0.0253 ms | 0.0064 ms | 3.972x faster |
+| `optimize_paro_linear`, one rotation epoch, FP32 | 1024x2048 | 147.67 MiB | 60.53 MiB | 18.416 ms | 17.369 ms | 1.060x faster (4.6% noise) |
+
+The optimizer row used
+`--shapes 1024x2048 --modes optimize --rounds 10 --iters 4 --warmup 2`; the
+rotation and dequant rows used `--rounds 8 --iters 5 --warmup 2` (and
+`--rounds 4 --iters 1 --warmup 0` for the 4096x14336 forward+backward row).
+The remaining forward+backward peak at 4096x14336 is the required gradient and
+output planes plus the bounded stage temporaries; no persistent cache is kept.
+
+The regressions live in
+[`tests/kernels/test_paro_optimizer_rotation_scratch.py`](../tests/kernels/test_paro_optimizer_rotation_scratch.py)
+and
+[`tests/kernels/test_paro_memory.py`](../tests/kernels/test_paro_memory.py).
+They pin bitwise forward and gradient parity against the pre-change expression
+for FP32/FP16/BF16, partial pair schedules, non-contiguous inputs, empty rows,
+zero-pair identity, and forced multi-tile rows; the peak bounds cover the
+forward/gradient rotation, one optimizer epoch, and the empty dequant range.
+On unmodified base `6c0b7254c`, the new peak tests fail at 144.3 MiB (limit 100),
+576.5 MiB (limit 320), 147.7 MiB (limit 90) and 17.1 MiB (limit 4), while the
+bitwise parity controls pass.
+
+Limitations: measured on one RTX 4090; RTX 5090, ROCm, MPS and TT hardware were
+not run.  Non-contiguous packed dequant inputs still stage one contiguous copy
+for a non-empty column range, and the fused Triton GEMM still stages a
+contiguous copy of a non-contiguous activation; contiguous inference buffers do
+not copy.  The rotation backward recomputes earlier stages, trading extra
+elementwise passes for memory; on the measured shapes it remained faster than
+the clone-based graph.
+
 ## Tetra solver and rotation scratch
 
 `Tetra.quantize` previously widened the layer weight to FP32 in

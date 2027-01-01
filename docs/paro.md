@@ -220,6 +220,8 @@ flowchart TD
 | Triton dense plan with another dtype mismatch | Full source-dtype weight, then a full target-dtype copy | 32 MiB source-dtype decode tiles stream into one target-dtype buffer |
 | Wide row batches in the dense fallbacks | Full FP32 activation and product planes for every flattened row | Bounded row chunks written into one preallocated activation-dtype output; see [Paro and SINQ wide row-chunked reductions](kernel-scratch-lifecycle.md#paro-and-sinq-wide-row-chunked-reductions) |
 | Unfused rotation fallback (`apply_paro_rotation_vectorized`) | 8 MiB work tile plus a full-tile clone and expression planes per Givens stage: 44.2 MiB scratch for a 64 MiB output | Two reusable 4 MiB result/product planes, in-place scatter and explicit tile release: 24.2 MiB scratch for the same output; see [Paro rotation fallback tile plane reuse](kernel-scratch-lifecycle.md#paro-rotation-fallback-tile-plane-reuse) |
+| Optimizer non-fused rotation (`_apply_rotation`, `fused_rotation=False`) | Full-plane scale multiply, full-plane clone per Givens stage and per-stage saved pair operands: 544.4 MiB peak for 2048x4096 FP32 krot 8 | 8 MiB row tiles rotated in place and stage inputs recomputed during backward: 208.45 MiB peak for the same call; see [Paro optimizer rotation and dequant empty-range scratch](kernel-scratch-lifecycle.md#paro-optimizer-rotation-and-dequant-empty-range-scratch) |
+| Empty Paro dequant column range | Staged contiguous copies of packed `qweight`, `scales` and `qzeros` before returning a zero-width tile | Returns the empty output before any contiguous copy; non-empty ranges keep the existing staged copy only for non-contiguous operands |
 
 Each in-place epilogue is bitwise identical to the previous out-of-place
 expression because it performs the same FP32 addition before the single
@@ -445,6 +447,40 @@ The regression tests live in
 [tests/kernels/test_paro_calibration_scratch.py](../tests/kernels/test_paro_calibration_scratch.py).
 On the unmodified base `568add2b6`, the four peak tests fail and the 25
 correctness tests pass; the branch passes all 29.
+
+## Optimizer rotation and dequant empty-range scratch
+
+Layer-scope Paro optimization uses the portable non-fused rotation
+(`fused_rotation=False`).  The old implementation scaled the whole weight plane
+and cloned it for every Givens stage, retaining each stage's gathered pair
+operands for autograd.  The new path rotates an 8 MiB row tile in place and
+uses a custom autograd node that keeps only the input operands and recomputes
+each stage's input plane during backward.  The forward value and every
+parameter gradient are bitwise identical to the previous expression.  The
+quantizer bootstrap and export projection also run under `torch.no_grad`, so
+they take the bounded forward path instead of building a discarded graph.
+
+`paro_dequantize` now returns an empty column range before calling
+`.contiguous()` on the packed operands; the fused Triton GEMM and non-empty
+dequant paths keep their previous staging behavior and allocate only the
+requested output for contiguous buffers.
+
+The diagrams, full before/after table, measurements and regression coverage
+are in
+[Paro optimizer rotation and dequant empty-range scratch](kernel-scratch-lifecycle.md#paro-optimizer-rotation-and-dequant-empty-range-scratch).
+
+| Contract field | Paro optimizer rotation and dequant |
+| --- | --- |
+| Operation | Non-fused forward/inverse Givens rotation in the optimizer and empty-range packed dequantization |
+| Regimes | Optimizer weight and activation planes from 1 to 4096 rows and hidden widths through 14336; FP32/FP16/BF16; group sizes 32/64/128 and `-1`; dequantization column ranges including empty boundaries |
+| Dispatch domain | `_apply_rotation(..., fused_rotation=False)` uses the tiled/autograd node path; `fused_rotation=True` keeps the fused rotation path; `paro_dequantize` returns early when `col_start == col_stop` |
+| Layouts | Row-independent `(rows, hidden)` activation/weight plane, per-group pair indices and angles; packed AWQ `(K, N/8)` operands with 8-column aligned ranges |
+| Numerics | Bitwise identical forward and gradients to the pre-change non-fused expression; dequant output unchanged for non-empty ranges |
+| Determinism | Fixed row-tile and stage order; no atomics or re-associated reductions; repeated runs bitwise identical |
+| Arch coverage | Measured on SM 8.9 (RTX 4090); CPU parity tests cover FP32/FP16/BF16; RTX 5090, ROCm and MPS were not run |
+| Resources | 8 MiB rotation work tile; backward holds the required gradient/output planes plus bounded stage scratch; empty dequant allocates no packed-operand copy |
+| Runtime contract | No host sync or data-dependent branch; no graph-capture change; layer-scope `fused_rotation=False` remains selected through the existing config |
+| Selectability | `fused_rotation=False` selects the bounded rotation; `paro_dequantize(..., col_start=x, col_stop=x)` exercises the empty-range path; no environment switch added |
 
 ## GSQ Paro basis and affine export scratch
 
