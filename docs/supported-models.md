@@ -2071,6 +2071,13 @@ for calibration and inference. The model returns the unprojected feature map
 in `last_hidden_state` and its spatial mean in `pooler_output`. It requires
 no tokenizer and packs the same 12 final-stage projections.
 
+For an embedding in CLAP’s shared projection space, set `architectures`
+to `["ClapAudioModelWithProjection"]` instead. Keep the `audio_projection`
+weights alongside the audio encoder. The model returns the feature map and
+the unnormalized `audio_embeds` vector (512 values per clip on the linked
+releases). Normalize that vector before computing cosine scores. GPTQ and
+plain AWQ keep both projection layers dense.
+
 ### FLAVA
 
 Load [facebook/flava-full](https://huggingface.co/facebook/flava-full/tree/51e2b5fac49169959b01da7f3708d8e0d8d7304a)
