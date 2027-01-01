@@ -218,7 +218,11 @@ def replay_rows(codes, packed_mean, step, scale, bits, book, signs, dtype):
     symbols = _unpack_codes(codes, bits, signs.numel())
     index = symbols.clone()
     for offset in range(1, (10 + bits - 1) // bits):
-        index |= symbols.roll(-offset, -1) << (offset * bits)
-    mean = _unpack_codes(packed_mean, 4, signs.numel()) - 8
-    rotated = book[index & 1023] * scale + mean * step.float()
+        # Shift the private roll result without allocating another index plane.
+        index |= symbols.roll(-offset, -1).bitwise_left_shift_(offset * bits)
+    del symbols
+    index.bitwise_and_(1023)
+    mean = _unpack_codes(packed_mean, 4, signs.numel()).sub_(8)
+    rotated = book[index] * scale + mean * step.float()
+    del index, mean
     return _rotate(rotated, signs).to(dtype)
