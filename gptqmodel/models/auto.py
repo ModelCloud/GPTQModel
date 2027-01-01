@@ -433,7 +433,7 @@ from .definitions.videomae import VideoMAEQModel, videomae_definition  # noqa: E
 from .definitions.vivit import VivitQModel, vivit_definition  # noqa: E402
 from .definitions.timesformer import TimesformerFeaturesQModel, TimesformerQModel  # noqa: E402
 from .definitions.vit_mae import ViTMAEFeaturesQModel, ViTMAEQModel  # noqa: E402
-from .definitions.clip import CLIPQModel, CLIPTextQModel, CLIPVisionFeaturesQModel, CLIPVisionQModel  # noqa: E402
+from .definitions.clip import CLIPQModel, CLIPTextProjectionQModel, CLIPTextQModel, CLIPVisionFeaturesQModel, CLIPVisionQModel  # noqa: E402
 from .definitions.xclip import XCLIPQModel, XCLIPVisionQModel  # noqa: E402
 from .definitions.flava import FlavaQModel  # noqa: E402
 from .definitions.altclip import AltCLIPQModel, AltCLIPVisionQModel  # noqa: E402
@@ -1371,8 +1371,12 @@ def select_model_definition(model_type: str, config) -> type:
     # supplies an explicit model definition/module tree.
     definition = MODEL_MAP_CASEFOLD.get(model_type, BaseQModel)
 
-    if model_type == "clip_text_model" and getattr(config, "architectures", None) not in (None, [], ["CLIPTextModel"]):
-        raise ValueError("Standalone CLIP text checkpoints require CLIPTextModel")
+    if model_type == "clip_text_model":
+        architectures = getattr(config, "architectures", None)
+        if architectures == ["CLIPTextModelWithProjection"]:
+            return CLIPTextProjectionQModel
+        if architectures not in (None, [], ["CLIPTextModel"]):
+            raise ValueError("Standalone CLIP text checkpoints require CLIPTextModel or CLIPTextModelWithProjection")
     if model_type == "clip_vision_model":
         architectures = getattr(config, "architectures", None)
         if architectures == ["CLIPVisionModel"]:
