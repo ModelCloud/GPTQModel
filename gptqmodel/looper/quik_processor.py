@@ -77,6 +77,21 @@ class QuikProcessor(GPTQProcessor):
             return weight.t()
         return weight
 
+    @staticmethod
+    def _w_minus_wq_fp32(weight: torch.Tensor, replay_wq: torch.Tensor) -> torch.Tensor:
+        """Build the FP32 ``w - wq`` plane without widening both operands.
+
+        ``copy_`` and ``sub_`` convert the narrow operands directly into the
+        result plane, so the elementwise result matches
+        ``weight.float() - replay_wq.float()`` bitwise without allocating two
+        additional full-size FP32 planes.
+        """
+
+        diff = torch.empty(weight.shape, dtype=torch.float32, device=weight.device)
+        diff.copy_(weight)
+        diff.sub_(replay_wq)
+        return diff
+
     def process(
         self,
         module: NamedModule,
@@ -99,12 +114,12 @@ class QuikProcessor(GPTQProcessor):
 
         replay_wq = self._replay_weight(module, result.quantized_weight)
         if self.calculate_w_wq_diff:
-            w_wq_diff = (
-                module.weight.data.to(dtype=torch.float32)
-                - replay_wq.to(dtype=torch.float32)
-            )
+            w_wq_diff = self._w_minus_wq_fp32(module.weight.data, replay_wq)
         else:
             w_wq_diff = None
+        # The replay weight replaces the dense source weight immediately. The
+        # old source is not needed after the EoRA difference above.
+        module.weight.data = replay_wq
 
         result = self._result_to_cpu(result)
 
@@ -112,7 +127,10 @@ class QuikProcessor(GPTQProcessor):
             module.state["quik_result"] = result
             if self.calculate_w_wq_diff:
                 module.state["w_wq_diff"] = w_wq_diff
-                module.state["wq"] = replay_wq.detach().to(device=CPU, copy=True)
+                # EoRA consumes the reconstructed weight before finalization.
+                # Reuse the live replay storage instead of copying the full
+                # weight to host and back during the EoRA pass.
+                module.state["wq"] = replay_wq.detach()
 
         self.record_stat_row(
             module,
@@ -121,8 +139,6 @@ class QuikProcessor(GPTQProcessor):
             damp=f"{result.stats.get('damp', 0.0):.5f}",
             duration=duration,
         )
-
-        module.weight.data = replay_wq
 
     def submodule_finalize(self, module: NamedModule, model: BaseQModel, **kwargs):
         del kwargs
