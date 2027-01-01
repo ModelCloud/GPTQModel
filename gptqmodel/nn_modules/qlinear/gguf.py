@@ -640,6 +640,17 @@ def _gguf_roundf(values: np.ndarray) -> np.ndarray:
 
 
 def _gguf_quantize_q2_0(blocks: np.ndarray) -> np.ndarray:
+    # Bound the scaled values and roundf temporaries without changing the block arithmetic.
+    chunk = 2048
+    if len(blocks) <= chunk:
+        return _quantize_q2_0_chunk(blocks)
+    packed = np.empty((len(blocks), _GGUF_TYPE_INFO["Q2_0"]["type_size"]), dtype=np.uint8)
+    for start in range(0, len(blocks), chunk):
+        packed[start:start + chunk] = _quantize_q2_0_chunk(blocks[start:start + chunk])
+    return packed
+
+
+def _quantize_q2_0_chunk(blocks: np.ndarray) -> np.ndarray:
     d = _clamp_fp16_scale(np.abs(blocks).max(axis=-1, keepdims=True))
     with np.errstate(divide="ignore"):
         inv_d = np.where(d == 0, 0, 1.0 / d)

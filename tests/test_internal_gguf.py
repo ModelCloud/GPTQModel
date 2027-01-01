@@ -615,14 +615,21 @@ def test_gguf_affine_pack_bounds_rounding_scratch(pack, center):
         np.testing.assert_array_equal(boundary[:, 8:12] & 15, [[0, 0, 1, 15]] * 2)
 
 
-def test_gguf_q8_0_pack_bounds_rounding_scratch():
-    blocks = np.random.default_rng(58).standard_normal((32769, 32), dtype=np.float32)
+@pytest.mark.parametrize("pack,width,chunk", [
+    (gguf_qlinear._gguf_quantize_q8_0, 32, 4096),
+    (gguf_qlinear._gguf_quantize_q2_0, 64, 2048),
+])
+def test_gguf_pack_bounds_roundf_scratch(pack, width, chunk):
+    blocks = np.random.default_rng(58).standard_normal((8 * chunk + 1, width), dtype=np.float32)
     blocks[::257] = 0
     # Unit scale on both sides of the chunk boundary and in the final block.
-    rows = [4095, 4096, -1]
-    blocks[rows, :5] = [127, -1.5, -0.5, 0.5, 1.5]
+    rows = [chunk - 1, chunk, -1]
+    if width == 32:
+        blocks[rows, :5] = [127, -1.5, -0.5, 0.5, 1.5]
+    else:
+        blocks[rows] = 0
+        blocks[rows, :4] = [-0.5, 0, 0.5, 1]
     blocks.flags.writeable = False
-    pack = gguf_qlinear._gguf_quantize_q8_0
     expected = np.concatenate([pack(part) for part in np.array_split(blocks, 17)])
 
     tracemalloc.start()
@@ -638,4 +645,8 @@ def test_gguf_q8_0_pack_bounds_rounding_scratch():
     assert peak - baseline < 4 * 1024 * 1024
     np.testing.assert_array_equal(actual, expected)
     np.testing.assert_array_equal(actual[rows, :2].view(np.float16), [[1]] * 3)
-    np.testing.assert_array_equal(actual[rows, 2:7].view(np.int8), [[127, -2, -1, 1, 2]] * 3)
+    if width == 32:
+        np.testing.assert_array_equal(actual[rows, 2:7].view(np.int8), [[127, -2, -1, 1, 2]] * 3)
+    else:
+        # Q2_0 encodes the four lanes as 0, 1, 2, 2 from least significant to most.
+        np.testing.assert_array_equal(actual[rows, 2], [0b10100100] * 3)
