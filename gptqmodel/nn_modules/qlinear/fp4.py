@@ -416,6 +416,7 @@ class TorchFP4Linear(ForwardDtypeLockMixin, nn.Module):
                 # ``copy_`` rounds straight to the activation dtype, so the wide
                 # piece never overlaps a second full-precision output.
                 output[:, start:stop].copy_(piece)
+                del tile, piece
         return output.reshape(out_shape)
 
     def _cpu_forward(self, x: torch.Tensor, bias: Optional[torch.Tensor]) -> torch.Tensor:

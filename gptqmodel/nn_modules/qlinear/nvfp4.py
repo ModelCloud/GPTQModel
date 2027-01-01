@@ -360,6 +360,7 @@ class NVFP4Linear(WeightOnlyQuantLinear):
             tile = self._decode_tile(start, stop, dtype)
             piece = torch.mm(flat_x, tile.t())
             output[:, start:stop].copy_(piece)
+            del tile, piece
         if bias is not None:
             output.add_(bias.to(device=output.device, dtype=dtype))
         return output.reshape(*x.shape[:-1], self.out_features)
