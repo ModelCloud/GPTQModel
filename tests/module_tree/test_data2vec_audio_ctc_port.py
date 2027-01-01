@@ -17,36 +17,42 @@ from gptqmodel import (
     OffloadConfig,
     PlacementConfig,
 )
-from gptqmodel.models.definitions.data2vec_audio import Data2VecAudioCTCQModel, Data2VecAudioEncoderQModel
+from gptqmodel.models.definitions.data2vec_audio import (
+    Data2VecAudioClassificationQModel,
+    Data2VecAudioCTCQModel,
+    Data2VecAudioEncoderQModel,
+)
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.data2vec_audio.configuration import Data2VecAudioConfig
-from gptqmodel.models.ports.data2vec_audio.modeling import Data2VecAudioForCTC
+from gptqmodel.models.ports.data2vec_audio.modeling import Data2VecAudioForCTC, Data2VecAudioForSequenceClassification
 from gptqmodel.models.ports.wav2vec2.checkpoint import checkpoint_key
 from gptqmodel.models.ports.wav2vec2.processing import Wav2Vec2FeatureExtractor
 
 
-@pytest.mark.parametrize(("width", "layers", "count", "digest"), [
-    (768, 12, 232, "e3bbc7476baa745318fb62a91c7ee14711e98aecf238d6a4f49887a5a737d2e6"),
-    (1024, 24, 424, "1ee8a69e32a507e974c8ad44ca5f754b5f15e6be78fadf67c0e7f2165ddc2bf1"),
+@pytest.mark.parametrize(("width", "layers", "count", "digest", "definition", "model_class"), [
+    (768, 12, 232, "e3bbc7476baa745318fb62a91c7ee14711e98aecf238d6a4f49887a5a737d2e6", Data2VecAudioCTCQModel, Data2VecAudioForCTC),
+    (1024, 24, 424, "1ee8a69e32a507e974c8ad44ca5f754b5f15e6be78fadf67c0e7f2165ddc2bf1", Data2VecAudioCTCQModel, Data2VecAudioForCTC),
+    (768, 12, 234, "58dd453413675de57e91b658d086cc81151b7f10d09d2f75261928463fd6334d",
+     Data2VecAudioClassificationQModel, Data2VecAudioForSequenceClassification),
 ])
-def test_released_checkpoint_inventory(width, layers, count, digest):
+def test_released_checkpoint_inventory(width, layers, count, digest, definition, model_class):
     config = Data2VecAudioConfig(
         hidden_size=width, intermediate_size=4 * width, num_attention_heads=width // 64,
-        num_hidden_layers=layers, do_stable_layer_norm=width == 1024,
+        num_hidden_layers=layers, num_labels=10, do_stable_layer_norm=width == 1024,
     )
     with torch.device("meta"):
-        model = Data2VecAudioForCTC(config)
+        model = model_class(config)
     shapes = {name: list(weight.shape) for name, weight in model.state_dict().items()}
     assert len(shapes) == count
     assert hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest() == digest
 
-    plan = ModulePlan.from_tree(Data2VecAudioCTCQModel.module_tree)
+    plan = ModulePlan.from_tree(definition.module_tree)
     layer = model.data2vec_audio.encoder.layers[0]
     owners = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
     specs = [plan.find(name) for name in owners]
     assert all(spec is not None and (spec.quantize or "!" in spec.flags) for spec in specs)
     assert sum(spec.quantize for spec in specs) == 6
-    assert Data2VecAudioCTCQModel.awq_fold_declarations(None, layer) == []
+    assert definition.awq_fold_declarations(None, layer) == []
 
 
 def settings(**options):
@@ -198,3 +204,35 @@ def test_standalone_encoder_round_trip(tmp_path, encoder_checkpoint, method):
     features = dense.feature_projection.layernorm(dense.feature_encoder(batch.input_values.bfloat16()))
     torch.testing.assert_close(output.extract_features, features)
     torch.testing.assert_close(packed.model.encoder.position_embedding.state_dict(), dense.encoder.position_embedding.state_dict())
+
+
+@pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
+@torch.no_grad()
+def test_classifier_round_trip(tmp_path, method):
+    config = Data2VecAudioConfig(**settings(
+        architectures=["Data2VecAudioForSequenceClassification"], classifier_proj_size=16,
+        num_labels=3, use_weighted_layer_sum=True,
+    ))
+    classifier = Data2VecAudioForSequenceClassification(config).eval()
+    classifier.layer_weights.copy_(torch.tensor([1., 2., 3.]))
+    classifier.save(tmp_path)
+    Wav2Vec2FeatureExtractor(return_attention_mask=True).save(tmp_path)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"),
+                   offload=OffloadConfig(enabled=False), fallback=None)
+    options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH}
+    model = GPTQModel.load(tmp_path, quantization=quant, **options)
+    assert type(model) is Data2VecAudioClassificationQModel
+    rows = [model.processor(signal, sampling_rate=16000) for signal in waveforms()]
+    model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    batch = model.processor(waveforms(), sampling_rate=16000)
+    logits = model(**batch).logits
+    assert logits.shape == (2, 3) and torch.isfinite(logits).all()
+    model.save(tmp_path / "packed")
+    packed = GPTQModel.load(tmp_path / "packed", placement=PlacementConfig(device="cpu"), **options)
+    assert type(packed) is Data2VecAudioClassificationQModel
+    for layer in packed.model.data2vec_audio.encoder.layers:
+        assert sum(hasattr(module, "qweight") for module in layer.modules()) == 6
+    for name, value in classifier.state_dict().items():
+        if name.startswith(("classifier.", "projector.", "layer_weights")):
+            torch.testing.assert_close(packed.model.state_dict()[name], value.bfloat16(), atol=0, rtol=0)
+    torch.testing.assert_close(packed(**packed.processor(waveforms(), sampling_rate=16000)).logits, logits, atol=0, rtol=0)

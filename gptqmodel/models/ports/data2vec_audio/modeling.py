@@ -1,12 +1,12 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Data2Vec Audio CTC with stacked grouped positional convolutions."""
+"""Data2Vec Audio with stacked grouped positional convolutions."""
 
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
 
-from ..wav2vec2.modeling import Wav2Vec2Encoder, Wav2Vec2ForCTC, Wav2Vec2Model
+from ..wav2vec2.modeling import Wav2Vec2Encoder, Wav2Vec2ForCTC, Wav2Vec2ForSequenceClassification, Wav2Vec2Model
 from .configuration import Data2VecAudioConfig
 
 
@@ -49,6 +49,12 @@ class Data2VecAudioModel(Wav2Vec2Model):
 
 
 class Data2VecAudioForCTC(Wav2Vec2ForCTC):
+    config_class = Data2VecAudioConfig
+    base_model_prefix = "data2vec_audio"
+    acoustic_model_class = Data2VecAudioModel
+
+
+class Data2VecAudioForSequenceClassification(Wav2Vec2ForSequenceClassification):
     config_class = Data2VecAudioConfig
     base_model_prefix = "data2vec_audio"
     acoustic_model_class = Data2VecAudioModel
