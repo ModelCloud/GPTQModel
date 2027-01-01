@@ -680,3 +680,36 @@ def test_gguf_ternary_pack_bounds_rounding_scratch(pack, first_byte):
     np.testing.assert_array_equal(actual, expected)
     np.testing.assert_array_equal(actual[rows, -2:].view(np.float16), [[1]] * 3)
     np.testing.assert_array_equal(actual[rows, 0], [first_byte] * 3)
+
+
+def test_gguf_q8_1_pack_bounds_rounding_scratch():
+    blocks = np.random.default_rng(60).standard_normal((32769, 32), dtype=np.float32)
+    blocks[::257] = 0
+    rows = [4095, 4096, -1]
+    blocks[rows] = 0
+    blocks[rows, :4] = [127, -0.5, 0.5, 1.5]
+    blocks.flags.writeable = False
+    pack = gguf_qlinear._gguf_quantize_q8_1
+    expected = np.concatenate([pack(part) for part in np.array_split(blocks, 17)])
+
+    tracemalloc.start()
+    try:
+        baseline, _ = tracemalloc.get_traced_memory()
+        tracemalloc.reset_peak()
+        actual = pack(blocks)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert peak - baseline < 5 * 1024 * 1024
+    np.testing.assert_array_equal(actual, expected)
+    np.testing.assert_array_equal(actual[rows, :4].view(np.float16), [[1, 129]] * 3)
+    np.testing.assert_array_equal(actual[rows, 4:8].view(np.int8), [[127, -1, 1, 2]] * 3)
+
+
+def test_gguf_q8_1_pack_preserves_global_field_validation_order():
+    blocks = np.zeros((4097, 32), dtype=np.float32)
+    blocks[0] = 3000  # Only the scale-sum overflows.
+    blocks[-1] = 1e7  # Scale errors take priority, even in the final chunk.
+    with pytest.raises(ValueError, match="block 4096 of 4097"):
+        gguf_qlinear._gguf_quantize_q8_1(blocks)
