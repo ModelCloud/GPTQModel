@@ -277,6 +277,10 @@
       "definition": "XCLIPVisionQModel",
       "reason": "XCLIP has no qualified fusion profile for the bidirectional vision encoder."
     },
+    "siglip_text_model": {
+      "definition": "SiglipTextQModel",
+      "reason": "Standalone SigLIP text blocks have no qualified fusion profile."
+    },
     "siglip_vision_model": {
       "definition": "SiglipVisionQModel",
       "reason": "Standalone SigLIP vision blocks have no qualified fusion profile."

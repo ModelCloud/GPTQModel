@@ -214,6 +214,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [X-CLIP vision encoder](#x-clip-vision-encoder) | `xclip_vision_model` |
 | [X-CLIP Base](#x-clip-base) | `xclip` |
 | [SigLIP Base](#siglip-base) | `siglip` |
+| [SigLIP text encoder](#siglip-text-encoder) | `siglip_text_model` |
 | [SigLIP vision encoder](#siglip-vision-encoder) | `siglip_vision_model` |
 | [SigLIP2 vision encoder](#siglip2-vision-encoder) | `siglip2_vision_model` |
 | [FLAVA](#flava) | `flava` |
@@ -1951,6 +1952,15 @@ Calibrate with image-only rows such as `dict(model.processor(image))`.
 GPTQ and plain AWQ pack the four attention and two MLP projections in each
 of 12 vision blocks. The text tower, embedding layers, norms, both output
 projections and logit scale stay dense. No AWQ scales are folded.
+
+### SigLIP text encoder
+
+Extract the `text_config` object from [SigLIP Base](#siglip-base) into a local
+`config.json` and set `architectures` to `["SiglipTextModel"]`. Keep the
+text weights with or without the `text_model.` prefix. Supply pretokenized
+`input_ids` and `attention_mask` tensors from Tokenicer. The projection
+reads the final position, so preserve the original padding length. GPTQ
+and plain AWQ pack six encoder linears per block and keep the projection dense.
 
 ### SigLIP vision encoder
 
