@@ -2463,6 +2463,79 @@ PYTHONPATH=. python -m pytest tests/test_gpu_vector_norm.py \
   tests/test_gpu_vector_norm_memory.py -q
 ```
 
+#### Non-contiguous and explicit-dtype vector-norm fallbacks
+
+The bounded fallback also covers explicit low-precision output dtypes equal to
+the input dtype and non-contiguous 2-D inputs.  `_requested_dtype` validates
+the requested output dtype; the feature-axis native path accepts `dtype`
+equal to the input dtype and casts its single per-column result.  Non-contiguous
+2-D calls use the contiguous parent layout when one exists (`_transpose_parent`)
+or fixed 4 Mi-element row/column tiles and chunks: transposed last-axis views
+route through native `feature_norm` on the parent (or row tiles for FP64
+output), transposed FP64 feature-axis views use native row norms for
+`ord=2`/`+inf` or row chunks otherwise, low-precision transposed global FP64
+reductions use native or chunked global reductions, and row-sliced views use
+the bounded tiles.  Row-strided non-FP64 last-axis calls, FP32/FP64-input
+feature axes, N-D/middle axes, `out`, autograd, autocast, compiled and
+functorch calls remain on Torch.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: non-contiguous and explicit-dtype calls reach Torch"]
+        A["linalg_dispatch vector_norm"] --> B{"try_gpu matched?"}
+        B -- yes --> C["Measured native envelope"]
+        B -- no --> D["vector_norm_fallback"]
+        D --> E{"Existing contiguous feature or FP64 cell?"}
+        E -- yes --> F["Existing native or tiled fallback"]
+        E -- no --> G["Torch vector_norm"]
+        G --> H["Full-plane temporary<br/>96-512 MiB at 4096x8192"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: parent layout and bounded 4 Mi-element tiles"]
+        A["linalg_dispatch vector_norm"] --> B{"try_gpu matched?"}
+        B -- yes --> C["Measured native envelope"]
+        B -- no --> D["vector_norm_fallback"]
+        D --> E{"valid requested dtype<br/>and large enough?"}
+        E -- no --> T["Torch vector_norm"]
+        E -- yes --> F{"2-D feature layout?"}
+        F -- yes --> G["Native feature_norm<br/>FP32 or FP64 accumulator"]
+        F -- no --> H{"non-contiguous 2-D?"}
+        H -- no --> I["Existing contiguous FP64 path"]
+        H -- yes --> J{"dtype float64?"}
+        J -- yes --> K["_noncontiguous_2d_fp64_norm<br/>parent native, 4 Mi tiles or chunks"]
+        J -- no --> L{"last axis and stride(0) == 1?"}
+        L -- yes --> M["_noncontiguous_2d_last_norm<br/>native on parent or tiled last axis"]
+        L -- no --> T
+    end
+    classDef fallback fill:#fde2e2,stroke:#b91c1c,color:#7f1d1d
+    class T fallback
+```
+
+Measured on RTX 4090 and RTX 5090 with torch 2.15.0+cu132; every case is
+`4096x8192` elements (33.55M), peak is the
+`torch.cuda.max_memory_allocated` delta for one call, and latency is the
+interleaved `bench_ab.ab` median (`rounds=6`, `iters=20`, warmup 5, per-case
+noise floor 3.0–4.4%).  The full 13-case table and reproduction commands are
+in
+[non-contiguous vector-norm fallback scratch](kernel-scratch-lifecycle.md#non-contiguous-vector-norm-fallback-scratch).
+
+| Workload | RTX 4090 before → after | RTX 5090 before → after |
+| --- | ---: | ---: |
+| FP16 feature `ord=1`, explicit `dtype=float16` | 96.02 MiB / 32.3 µs → 0.05 MiB / 61.1 µs | 128.02 MiB / 27.4 µs → 0.05 MiB / 54.2 µs |
+| Transposed FP16 last-axis `ord=1`, `dtype=None` | 96.01 MiB / 36.9 µs → 0.02 MiB / 69.6 µs | 128.01 MiB / 28.5 µs → 0.02 MiB / 54.2 µs |
+| Transposed FP16 last-axis `ord=1`, `dtype=float64` | 448.03 MiB / 665.7 µs → 0.03 MiB / 124.5 µs | 512.03 MiB / 392.7 µs → 0.03 MiB / 120.3 µs |
+| Transposed FP16 feature `ord=2`, `dtype=float64` | 256.06 MiB / 664.3 µs → 0.06 MiB / 141.5 µs | 256.06 MiB / 387.1 µs → 0.06 MiB / 108.4 µs |
+| Row-sliced FP16 feature `ord=1`, `dtype=float64` | 448.06 MiB / 665.4 µs → 0.06 MiB / 125.5 µs | 512.06 MiB / 396.2 µs → 0.06 MiB / 108.0 µs |
+
+Regression tests assert bounded peaks and compare against an independent FP64
+Torch oracle in
+[`tests/test_gpu_vector_norm_memory.py`](../tests/test_gpu_vector_norm_memory.py).
+The benchmark harness is
+[`scripts/bench_vector_norm_layout.py`](../scripts/bench_vector_norm_layout.py).
+
 ### Blocked FP64 QR panel scratch
 
 `qr_blocked` previously retained one WY update buffer per panel, totaling
