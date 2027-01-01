@@ -6836,6 +6836,24 @@ is `s * branches + b`. Broadcasting assigns the same error to that position
 as the previous repetition. The destination reduction and tie order stay
 unchanged. A full 64-row FP32 batch avoids a 64 × 1024 error copy.
 
+## SealKV CUDA replay destination
+
+| Ungrouped nonempty read without the native driver | Before | After |
+| --- | --- | --- |
+| Dense destination | Allocate an unused output alongside the returned tensor | Use the tensor returned by `replay_rows` |
+
+```mermaid
+flowchart TD
+    A["sealkv_cuda.replay validates inputs"] --> B{"Grouped read"}
+    B -->|Yes| C["Validate and reuse caller destination"]
+    B -->|No| D{"Empty or native driver available"}
+    D -->|Yes| E["Allocate destination for empty return or native launch"]
+    D -->|No| F["Return replay_rows result directly"]
+```
+
+The host allocation check saves one output tensor during ungrouped fallback
+replay. Validation, device placement and kernel selection stay unchanged.
+
 ## SealKV Torch replay scratch
 
 | Stage in `replay_rows` | Before | After on CPU and CUDA at 65,536 symbols or more |
