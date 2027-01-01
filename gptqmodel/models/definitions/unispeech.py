@@ -8,7 +8,7 @@ from gptqmodel import capabilities as caps
 
 from ..local import DecoderCheckpointLoader
 from ..ports.wav2vec2.checkpoint import checkpoint_key, encoder_checkpoint_key
-from .wav2vec2 import Wav2Vec2CTCQModel, Wav2Vec2EncoderQModel
+from .wav2vec2 import Wav2Vec2ClassificationQModel, Wav2Vec2CTCQModel, Wav2Vec2EncoderQModel
 
 
 class UniSpeechCTCQModel(Wav2Vec2CTCQModel):
@@ -22,6 +22,18 @@ class UniSpeechCTCQModel(Wav2Vec2CTCQModel):
         checkpoint_key_for_load=checkpoint_key,
     )
     module_tree = ["unispeech", *Wav2Vec2CTCQModel.module_tree[1:]]
+
+
+class UniSpeechClassificationQModel(Wav2Vec2ClassificationQModel):
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        Wav2Vec2ClassificationQModel.loader,
+        config_class=UniSpeechCTCQModel.loader.config_class,
+        model_class="gptqmodel.models.ports.unispeech.modeling.UniSpeechForSequenceClassification",
+    )
+    module_tree = UniSpeechCTCQModel.module_tree
 
 
 def _encoder_key(name):
@@ -45,4 +57,6 @@ class UniSpeechEncoderQModel(Wav2Vec2EncoderQModel):
 def unispeech_definition(architectures):
     if tuple(architectures or ()) == ("UniSpeechModel",):
         return UniSpeechEncoderQModel
+    if tuple(architectures or ()) == ("UniSpeechForSequenceClassification",):
+        return UniSpeechClassificationQModel
     return UniSpeechCTCQModel

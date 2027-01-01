@@ -18,7 +18,12 @@ from gptqmodel import (
     OffloadConfig,
     PlacementConfig,
 )
-from gptqmodel.models.definitions.unispeech import UniSpeechCTCQModel, UniSpeechEncoderQModel, unispeech_definition
+from gptqmodel.models.definitions.unispeech import (
+    UniSpeechClassificationQModel,
+    UniSpeechCTCQModel,
+    UniSpeechEncoderQModel,
+    unispeech_definition,
+)
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.unispeech.configuration import UniSpeechConfig
 from gptqmodel.models.ports.unispeech.modeling import UniSpeechForCTC, UniSpeechModel
@@ -175,7 +180,8 @@ def test_unispeech_quantization_round_trip(tmp_path, checkpoint, method):
     })
 
 
-def test_only_explicit_unispeech_encoder_skips_ctc():
+def test_unispeech_task_selection():
+    assert unispeech_definition(["UniSpeechForSequenceClassification"]) is UniSpeechClassificationQModel
     assert unispeech_definition(None) is UniSpeechCTCQModel
     assert unispeech_definition(["UniSpeechForCTC", "UniSpeechModel"]) is UniSpeechCTCQModel
     assert unispeech_definition(["UniSpeechModel"]) is UniSpeechEncoderQModel
@@ -190,21 +196,26 @@ def test_unispeech_encoder_round_trip(tmp_path, method):
 
 
 @torch.no_grad()
-def test_unispeech_encoder_attention_routes():
+@pytest.mark.parametrize("definition", [UniSpeechEncoderQModel, UniSpeechClassificationQModel])
+def test_unispeech_attention_routes(definition):
     from gptqmodel.capabilities import ATTN, TRAIT, capabilities_for
 
-    caps = capabilities_for(UniSpeechEncoderQModel, "unispeech")
+    caps = capabilities_for(definition, "unispeech")
     assert caps.traits == {TRAIT.AUDIO}
     assert caps.attention == {ATTN.EAGER, ATTN.SDPA}
     with pytest.raises(ValueError, match="does not support"):
         caps.validate("unispeech", ATTN.FLASH2)
 
-    config = UniSpeechConfig(**_config(architectures=["UniSpeechModel"]))
-    encoder = UniSpeechEncoderQModel.loader.build(config).eval()
+    config = UniSpeechConfig(**_config(architectures=[definition.loader.model_class.split(".")[-1]]))
+    encoder = definition.loader.build(config).eval()
     batch = Wav2Vec2FeatureExtractor(return_attention_mask=True)(_waves(), sampling_rate=16000)
     expected = encoder(**batch)
     encoder.set_attn_implementation("sdpa")
     assert encoder.config.resolved_attn == "sdpa"
     actual = encoder(**batch)
+    if definition is UniSpeechClassificationQModel:
+        torch.testing.assert_close(actual.logits, expected.logits)
+        _check_encoder_plan(encoder.unispeech, definition)
+        return
     torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state)
     torch.testing.assert_close(actual.extract_features, expected.extract_features)
