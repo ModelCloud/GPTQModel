@@ -528,13 +528,15 @@ def rebuild_gptq_qweight(module) -> torch.Tensor:
         codes = restored
     pack_factor = module.pack_factor
     out_features = module.out_features
-    grouped = codes.t().reshape(-1, pack_factor, out_features).to(torch.int32)
-    shifts = torch.arange(pack_factor, dtype=torch.int32, device=codes.device) * module.bits
+    # Widen just one nibble lane at a time while rebuilding checkpoint words.
+    grouped = codes.t().reshape(-1, pack_factor, out_features)
     packed = torch.zeros(
         (grouped.shape[0], out_features), dtype=torch.int32, device=codes.device
     )
     for index in range(pack_factor):
-        packed.bitwise_or_(grouped[:, index, :] << shifts[index])
+        lane = grouped[:, index, :].to(torch.int32)
+        packed.bitwise_or_(lane.bitwise_left_shift_(index * module.bits))
+        del lane
     return packed
 
 
