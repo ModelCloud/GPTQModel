@@ -341,6 +341,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [CPTC native MMA split-K partial](kernel-scratch-lifecycle.md#cptc-native-mma-split-k-partial)
 - [CPTC YAQA Hessian sketch scratch](kernel-scratch-lifecycle.md#cptc-yaqa-hessian-sketch-scratch)
 - [Paro and SINQ wide row-chunked reductions](kernel-scratch-lifecycle.md#paro-and-sinq-wide-row-chunked-reductions)
+- [SINQ codebook packing scratch](kernel-scratch-lifecycle.md#sinq-codebook-packing-scratch)
 - [Paro calibration pseudo-quantize and export scratch](kernel-scratch-lifecycle.md#paro-calibration-pseudo-quantize-and-export-scratch)
 - [Paro grouped best-state snapshot scratch](kernel-scratch-lifecycle.md#paro-grouped-best-state-snapshot-scratch)
 - [Paro STE backward scratch](kernel-scratch-lifecycle.md#paro-ste-backward-scratch)
