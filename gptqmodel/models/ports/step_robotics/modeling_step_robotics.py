@@ -10,6 +10,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.llava import _ImageTokenDecoder
 from gptqmodel_torch.model_nodes import describe_multimodal_model, inherit_module_node
 from gptqmodel_torch.nn import rotate_adjacent_pairs
 
@@ -362,6 +363,7 @@ class Step3VL10BForCausalLM(
         pixel_values: torch.Tensor | None,
         patch_pixel_values: torch.Tensor | None,
         num_patches: torch.Tensor | None,
+        slots: torch.Tensor | None = None,
     ) -> torch.Tensor:
         vision_dtype = self.model.vision_model.patch_embedding.weight.dtype
 
@@ -415,6 +417,13 @@ class Step3VL10BForCausalLM(
                 f"{crop_features.shape[0]} != {total_crops}"
             )
 
+        if slots is not None and slots.size(0) > 1:
+            overview = global_features.size(1) if global_features is not None else 0
+            crop = crop_features.size(1) if crop_features is not None else 0
+            _ImageTokenDecoder.validate_media_groups(
+                slots, (overview + count * crop for count in patch_counts),
+                "Each prompt must contain complete image groups including crops",
+            )
         parts: list[torch.Tensor] = []
         offset = 0
         for index, count in enumerate(patch_counts):
@@ -510,10 +519,8 @@ class Step3VL10BForCausalLM(
             inputs_embeds is None
             and (pixel_values is not None or patch_pixel_values is not None)
         ):
-            features = self._visual_features(
-                pixel_values, patch_pixel_values, num_patches
-            )
             slots = input_ids.eq(self.config.image_token_id)
+            features = self._visual_features(pixel_values, patch_pixel_values, num_patches, slots)
             feature_count = int(features.shape[0])
             slot_count = int(slots.sum().item())
             if slot_count != feature_count:

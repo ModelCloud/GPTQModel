@@ -1127,3 +1127,17 @@ def test_nested_images_must_match_each_prompt():
 
     with pytest.raises(ValueError, match="image group"):
         processor(images=[[image], []], text=texts, padding=True)
+
+
+@torch.inference_mode()
+def test_complete_image_groups_per_prompt():
+    path = _artifact("image-groups")
+    _write_fixture_checkpoint(path)
+    model, _ = _load_fixture_checkpoint(path)
+    pixels = _fixture_inputs()["pixel_values"][:1]
+    token = model.config.image_token_id
+    ids = torch.tensor([[1, token, token, token, token], [1] * 5])
+    assert model(input_ids=ids, pixel_values=pixels, use_cache=False).logits.isfinite().all()
+    ids[0, 4], ids[1, 1] = 1, token
+    with pytest.raises(ValueError, match="complete image groups"):
+        model(input_ids=ids, pixel_values=pixels, use_cache=False)
