@@ -365,4 +365,5 @@ def test_int8_checkpoint_inverse_peak(ragged):
         ignore=module.buffers(),
     )
     assert torch.equal(actual, expected)
-    assert peak <= 5 * expected.nbytes, peak
+    # Final words, signed rows and one widened lane, plus small permutation metadata.
+    assert peak <= 3 * expected.nbytes + 65536, peak
