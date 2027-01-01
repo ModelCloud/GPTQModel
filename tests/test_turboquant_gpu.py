@@ -23,6 +23,7 @@ from gptqmodel.utils.turboquant import (
     TurboQuantConfig,
     _pack_codes,
     _quantize_prod,
+    _unpack_codes,
     make_turboquant_cache,
 )
 
@@ -224,3 +225,32 @@ def test_qjl_key_quantization_bounds_index_scratch(monkeypatch):
     assert expected[0].dtype == torch.int64
     for a, b in zip(actual, expected):
         assert torch.equal(a, b)
+
+
+@pytest.mark.parametrize("use_qjl", [False, True])
+@pytest.mark.parametrize("bits", [2, 3, 4])
+def test_replay_cuda_index_scratch(bits, use_qjl):
+    policy = TurboQuantConfig(bits=KVBitsConfig(bits, bits), use_qjl=use_qjl)
+    layer = make_turboquant_cache(_config(), policy).layers[0]
+    key = torch.randn(1, 8, 1024, 128, device="cuda", dtype=torch.float16)
+    expected = layer.update(key, -key)
+    torch.cuda.reset_peak_memory_stats()
+    baseline = torch.cuda.memory_allocated()
+    actual = layer.materialize()
+    peak = torch.cuda.max_memory_allocated() - baseline
+    # QJL replay holds three FP32 buffers and a byte sketch. Without
+    # QJL, allow final keys and two four-byte planes plus row metadata.
+    assert peak <= (13.5 if use_qjl else 11) * key.numel(), peak
+    for got, want in zip(actual, expected):
+        assert torch.equal(got, want)
+
+
+@pytest.mark.parametrize("bits", [1, 2, 3, 4])
+def test_replay_int32_unpack_matches_byte_oracle(bits):
+    # Include a negative signed word for four bits, and a padded tail.
+    packed = torch.tensor([255] * bits + [0x8F, 0x43, 0x21, 0xB7][:bits], dtype=torch.uint8)
+    word = int.from_bytes(bytes(packed.tolist()), "little")
+    expected = [(word >> (i * bits)) & ((1 << bits) - 1) for i in range(15)]
+    actual = _unpack_codes(packed.cuda(), bits, 15, out_int32=True)
+    assert actual.dtype == torch.int32
+    assert actual.tolist() == expected

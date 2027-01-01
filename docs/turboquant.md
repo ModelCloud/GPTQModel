@@ -206,6 +206,26 @@ flowchart LR
 
 ### Readout scratch
 
+| TurboQuant replay | Before | After |
+| --- | --- | --- |
+| CUDA key and value indices | INT64 with advanced indexing | INT32 with `index_select` |
+| Other devices | INT64 | INT64 |
+
+```mermaid
+flowchart TD
+    A["TurboQuantLayer.materialize"] --> B{"CUDA tensor"}
+    B -->|Yes| C["_unpack_codes with INT32 words"]
+    B -->|No| D["_unpack_codes with INT64 words"]
+    C --> E["Gather centroids with index_select"]
+    D --> F["Gather by advanced indexing"]
+    E --> G["Release indices before inverse rotation"]
+    F --> G
+```
+
+Eight codes of one to four bits fit in a 32-bit word. The mask after
+each right shift removes sign extension, including for words with bit 31
+set. Packed cache bytes and FP32 reconstruction are unchanged.
+
 | During value unpacking | Previous readout | Current readout |
 | --- | --- | --- |
 | Live dense keys | FP32 until values were ready | Final cache dtype |
