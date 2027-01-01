@@ -418,6 +418,17 @@ def _quantize_q4_0_chunk(blocks: np.ndarray) -> np.ndarray:
 
 
 def _gguf_quantize_q4_1(blocks: np.ndarray) -> np.ndarray:
+    # Bound the FP64 rounding temporaries without changing the block arithmetic.
+    chunk = 4096
+    if len(blocks) <= chunk:
+        return _quantize_q4_1_chunk(blocks)
+    packed = np.empty((len(blocks), _GGUF_TYPE_INFO["Q4_1"]["type_size"]), dtype=np.uint8)
+    for start in range(0, len(blocks), chunk):
+        packed[start:start + chunk] = _quantize_q4_1_chunk(blocks[start:start + chunk])
+    return packed
+
+
+def _quantize_q4_1_chunk(blocks: np.ndarray) -> np.ndarray:
     n_blocks = blocks.shape[0]
     block_size = _GGUF_TYPE_INFO["Q4_1"]["block_size"]
 
