@@ -259,6 +259,12 @@ def _dequantize_mse(
     return _restore_scale(_unrotate(gathered, signs, consume=True), rms)
 
 
+def _unpack_qjl(packed: torch.Tensor, width: int) -> torch.Tensor:
+    """Expand each sketch byte into eight binary signs for FP32 replay."""
+    shifts = torch.arange(8, dtype=torch.uint8, device=packed.device)
+    return (packed.unsqueeze(-1) >> shifts).bitwise_and_(1).flatten(-2)[..., :width]
+
+
 def _dequantize_prod(
     indices: torch.Tensor,
     rms: torch.Tensor,
@@ -273,6 +279,8 @@ def _dequantize_prod(
     mse_reconstruction = _unrotate(gathered, signs, consume=True)
     del gathered
     qjl = qjl_bits.to(torch.float32, copy=True)
+    # Drop the expanded byte sketch before allocating inverse Hadamard scratch.
+    del qjl_bits
     if torch.is_grad_enabled() and qjl.requires_grad:
         qjl = qjl * 2.0 - 1.0
     else:
@@ -550,24 +558,18 @@ class TurboQuantLayer(CacheLayerMixin):
             key_rms = key_rms.abs()
         if self._use_qjl:
             key_residual_norm = self._packed_field("k_residual_norm").to(torch.float32)
-            # Each sketch byte holds eight signs. These are arithmetic
-            # operands, so they need no int64 index plane during replay.
-            packed = self._packed_field("k_qjl")
-            shifts = torch.arange(8, dtype=torch.uint8, device=packed.device)
-            key_qjl = (packed.unsqueeze(-1) >> shifts).bitwise_and_(1).flatten(-2)[..., :self.head_dim]
-            del packed
             keys = _dequantize_prod(
                 _unpack_codes(
                     self._packed_field("k_indices"), self._key_mse_bits, self.head_dim, out_int32=narrow
                 ),
                 key_rms,
                 key_residual_norm,
-                key_qjl,
+                _unpack_qjl(self._packed_field("k_qjl"), self.head_dim),
                 self._key_centroids,
                 self._mse_signs,
                 self._qjl_signs,
             )
-            del key_residual_norm, key_qjl
+            del key_residual_norm
         else:
             keys = _dequantize_mse(
                 _unpack_codes(
