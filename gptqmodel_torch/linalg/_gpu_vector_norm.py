@@ -397,10 +397,13 @@ def _chunked_global_norm(x: torch.Tensor, ord, keepdim: bool):
     ord_value = float(ord)
     tile = _NORM_TILE_ELEMENTS
     if ord_value == 0.0:
+        # Count with an INT32 reduction.  The integer count is exact and
+        # order-independent, so the FP64 result is bitwise identical to
+        # summing the whole chunk, without widening each chunk to INT64.
         accumulator = torch.zeros((), dtype=torch.float64, device=x.device)
         for start in range(0, total, tile):
             chunk = flat[start : start + tile]
-            accumulator = accumulator + chunk.ne(0).sum().to(torch.float64)
+            accumulator = accumulator + (chunk != 0).sum(dtype=torch.int32).to(torch.float64)
         result = accumulator
     elif ord_value == 1.0:
         accumulator = torch.zeros((), dtype=torch.float64, device=x.device)
@@ -408,6 +411,7 @@ def _chunked_global_norm(x: torch.Tensor, ord, keepdim: bool):
             wide = flat[start : start + tile].to(torch.float64)
             wide.abs_()
             accumulator = accumulator + wide.sum()
+            del wide
         result = accumulator
     elif ord_value == 3.0:
         accumulator = torch.zeros((), dtype=torch.float64, device=x.device)
@@ -415,6 +419,7 @@ def _chunked_global_norm(x: torch.Tensor, ord, keepdim: bool):
             wide = flat[start : start + tile].to(torch.float64)
             wide.abs_().pow_(ord_value)
             accumulator = accumulator + wide.sum()
+            del wide
         result = accumulator.pow(1.0 / ord_value)
     else:
         return None
@@ -426,14 +431,17 @@ def vector_norm_fallback(x: torch.Tensor, ord=2, dim=None, keepdim=False, *, dty
 
     Torch's CUDA ``vector_norm`` materializes a full-plane temporary for a
     non-last-axis reduction or a float64 result.  The native feature kernel
-    reads the input directly and writes one scalar per column; for FP64
-    output, last-axis and global reductions tile the reduced dimension or
-    chunk the global reduction only for orders measured faster than Torch.
-    Every other call keeps Torch's exact semantics.
+    reads the input directly and writes one scalar per column for every valid
+    order on low-precision FP32-output requests.  For FP64 output, feature,
+    last-axis and global reductions use the native or tiled/chunked paths for
+    orders measured faster than Torch, with bounded chunk lifetime.  Every
+    other call keeps Torch's exact semantics.
     """
 
     if dtype != torch.float64:
-        # The measured feature-axis L2 path is unchanged from the base.
+        # The native feature kernel reads low-precision inputs directly and
+        # writes one scalar per column, so every valid order avoids Torch's
+        # full-plane widening on large feature-axis inputs.
         if (
             not kwargs
             and out is None
@@ -448,7 +456,7 @@ def vector_norm_fallback(x: torch.Tensor, ord=2, dim=None, keepdim=False, *, dty
             and x.stride(1) == 1
             and x.stride(0) >= x.shape[1]
             and type(ord) in (int, float)
-            and float(ord) == 2.0
+            and not (type(ord) is float and math.isnan(ord))
             and type(keepdim) is bool
             and dtype in (None, torch.float32)
             and not x.requires_grad
@@ -465,7 +473,7 @@ def vector_norm_fallback(x: torch.Tensor, ord=2, dim=None, keepdim=False, *, dty
             except KernelBuildError:
                 pass
             else:
-                result = kernel.feature_norm(x, keepdim, 2.0, torch.float32)
+                result = kernel.feature_norm(x, keepdim, float(ord), torch.float32)
                 return result.to(x.dtype) if dtype is None else result
         return None
 

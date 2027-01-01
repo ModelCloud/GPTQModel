@@ -437,6 +437,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Tenstorrent block-float prefill and dense fallback scratch](kernel-scratch-lifecycle.md#tenstorrent-block-float-prefill-and-dense-fallback-scratch)
 - [GPU linear algebra scratch](kernel-scratch-lifecycle.md#feature-axis-norm-fallbacks-and-cpu-exceptional-rows)
 - [General vector-norm fallbacks and FP64 output](kernel-scratch-lifecycle.md#general-vector-norm-fallbacks-and-fp64-output)
+- [Native LU and vector-norm scratch](kernel-scratch-lifecycle.md#native-lu-and-vector-norm-scratch)
 - [Compact QR reflector workspace](kernel-scratch-lifecycle.md#compact-qr-reflector-workspace)
 - [Jacobi SVD shared-column workspace](kernel-scratch-lifecycle.md#jacobi-svd-shared-column-workspace)
 - [Host FP64 Cholesky scratch](kernel-scratch-lifecycle.md#host-fp64-cholesky-scratch)

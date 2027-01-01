@@ -226,6 +226,27 @@ def test_feature_axis_padded_columns_and_keepdim(device, dtype):
     torch.testing.assert_close(actual, oracle, rtol=1e-10, atol=0)
 
 
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("order", [0, 1, 2, 3, math.inf, -math.inf, -2])
+@pytest.mark.parametrize("requested", [None, torch.float32])
+def test_feature_axis_non_l2_fallback_bounded(device, dtype, order, requested):
+    rows, width = 2048, 4096
+    x = torch.randn((rows, width), device=device, dtype=dtype)
+    peak, actual = _cuda_peak_allocated_delta(
+        lambda: linalg_dispatch("vector_norm", x, ord=order, dim=0, dtype=requested)
+    )
+    # Torch widens the full low-precision matrix to an FP32 plane here.
+    assert peak < 2 * 1024 * 1024
+    assert actual.shape == (width,)
+    if requested is None:
+        reference = torch.linalg.vector_norm(x, ord=order, dim=0, dtype=None)
+        assert actual.dtype == dtype
+        _assert_matches_oracle(actual, reference)
+    else:
+        oracle = torch.linalg.vector_norm(x.double(), ord=order, dim=0, dtype=torch.float64)
+        torch.testing.assert_close(actual, oracle.float(), rtol=1e-5, atol=0, equal_nan=True)
+
+
 def test_fallback_contract_cases_unchanged(device):
     from gptqmodel_torch.linalg._gpu_vector_norm import vector_norm_fallback
 
@@ -247,7 +268,7 @@ def test_fallback_contract_cases_unchanged(device):
     x64 = torch.randn((2048, 2048), device=device, dtype=torch.float64)
     nd = torch.randn((16, 64, 4096), device=device, dtype=torch.float16)
 
-    assert vector_norm_fallback(large, ord=1, dim=0, dtype=torch.float32) is None
+    assert vector_norm_fallback(large, ord=1, dim=0, dtype=torch.float32) is not None
     assert vector_norm_fallback(large32, ord=2, dim=0, dtype=torch.float32) is None
     assert vector_norm_fallback(x64, ord=2, dim=0, dtype=None) is None
     assert vector_norm_fallback(x64, ord=2, dim=0, dtype=torch.float64) is None
@@ -272,6 +293,34 @@ def test_fallback_contract_cases_unchanged(device):
     assert actual is out
     expected = torch.linalg.vector_norm(x, ord=1, dim=0, dtype=torch.float32)
     torch.testing.assert_close(out, expected, rtol=1e-5, atol=0)
+
+
+@pytest.mark.parametrize("order", [0, 1, 3])
+def test_global_chunked_norm_releases_previous_wide_plane(device, order):
+    rows, width = 4096, 4096
+    x = torch.randn((rows, width), device=device, dtype=torch.float16)
+    peak, actual = _cuda_peak_allocated_delta(
+        lambda: linalg_dispatch("vector_norm", x, ord=order, dim=None, dtype=torch.float64)
+    )
+    # Counting reduces with INT32 instead of widening to INT64; the FP64
+    # order planes release each tile before the next allocation instead of
+    # holding two at once.
+    assert peak < (24 if order == 0 else 40) * 1024 * 1024
+    flat = x.reshape(-1)
+    tile = 4 << 20
+    if order == 0:
+        expected = 0
+        for start in range(0, flat.numel(), tile):
+            expected += (flat[start : start + tile] != 0).sum().item()
+        assert actual.item() == float(expected)
+    elif order == 1:
+        expected = 0.0
+        for start in range(0, flat.numel(), tile):
+            expected += flat[start : start + tile].to(torch.float64).abs().sum().item()
+        assert actual.item() == expected
+    else:
+        oracle = torch.linalg.vector_norm(x.double(), ord=order, dim=None, dtype=torch.float64)
+        torch.testing.assert_close(actual, oracle, rtol=1e-12, atol=0)
 
 
 @pytest.mark.parametrize("tail", [0, 1, 257])

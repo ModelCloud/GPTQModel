@@ -1629,6 +1629,15 @@ single-RHS systems using independent eight-lane groups.
 | R9700 single-RHS FP32 systems through order 8 | One system per wave | Four independent systems per wave |
 | Qualified RTX 5090 LU | PyTorch | Native `sm_120` extension selected on the input device |
 
+On the non-register shared-LU path, each RHS substitution now stages its
+running solution in the output column instead of a per-thread local array.
+That removes the 64–256 byte local-memory stack from the shared-LU kernels
+(the register path keeps its array to avoid FP32 regressions) and is bitwise
+identical to the previous substitution.  On the RTX 4090 at batch 32,768 it
+removes about 0.5 ms from the FP32 order-24 inverse and about 0.2 ms from the
+FP64 order-24 inverse; see
+[native LU and vector-norm scratch](kernel-scratch-lifecycle.md#native-lu-and-vector-norm-scratch).
+
 ```mermaid
 flowchart TD
     D[linalg_dispatch] --> G{Measured device and operands}
@@ -2273,13 +2282,19 @@ large feature-axis inputs without that full widening:
 
 | Input | Before | After |
 | --- | --- | --- |
-| Large low-precision L2, `dtype=None` or `float32` | Torch widens the full input to FP32 | Native `feature_norm` reads FP16/BF16 directly and writes one FP32 value per column; `dtype=None` casts back to the input dtype |
-| Large low-precision, `dtype=torch.float64` | Torch widens the full input to FP64 | Columns tile at `_FEATURE_NORM_TILE_ELEMENTS` (1 Mi-element), each tile calls Torch, and the outputs concatenate |
+| Large low-precision feature-axis, `dtype=None` or `float32` (any valid order) | Torch widens the full input to FP32 | Native `feature_norm` reads FP16/BF16 directly and writes one FP32 value per column; `dtype=None` casts back to the input dtype |
+| Large low-precision, `dtype=torch.float64` | Torch widens the full input to FP64 | Native `feature_norm` accumulates in FP64 (rows above 8192 split into partials); base 1 Mi-element column tiles only when the native kernel is unavailable |
 | Small inputs, explicit `out`, autograd, autocast, compiled or functorch calls | Torch | Torch (unchanged) |
 
-The fallback starts at 8 MiB of FP32-equivalent input and only replaces the
-full FP64 cast when the tiled peak is smaller than the whole operand.  It
-leaves `vector_norm_supported` and the measured speed envelope unchanged.
+The fallback starts at 8 MiB of FP32-equivalent input and keeps the full FP64
+cast bounded through native FP64 accumulation or the 1 Mi-element column-tile
+fallback.  It leaves `vector_norm_supported` and the measured speed envelope
+unchanged.
+The same native path covers non-L2 feature-axis orders (`0`, `1`, `3`, `±inf`
+and finite `p`) for `dtype=None` or `float32`: on `4096x8192` it removes the
+96–128 MiB FP32 widening for about 0.03 ms of extra latency, the same
+memory-first trade-off as the L2 fallback.  See
+[native LU and vector-norm scratch](kernel-scratch-lifecycle.md#native-lu-and-vector-norm-scratch).
 
 ```mermaid
 flowchart LR
@@ -2297,10 +2312,10 @@ flowchart LR
         A["linalg_dispatch vector_norm"] --> B{"try_gpu result?"}
         B -- yes --> C["Native envelope kernel"]
         B -- no --> D["vector_norm_fallback"]
-        D --> E{"Large feature-axis<br/>low-precision L2?"}
+        D --> E{"Large feature-axis<br/>low-precision (any order)?"}
         E -- yes --> F["feature_norm reads FP16/BF16<br/>writes one FP32 value per column"]
         E -- no --> G{"dtype=float64 and large?"}
-        G -- yes --> H["Tile columns at 1 Mi-element<br/>Torch per tile, then concatenate"]
+        G -- yes --> H["Native FP64 feature_norm<br/>or 1 Mi-element column tiles if unavailable"]
         G -- no --> I["Original Torch call"]
         D -. Unsupported layout or call contract .-> I
     end
@@ -2315,7 +2330,7 @@ reduction.
 | Scratch | Before | After |
 | --- | --- | --- |
 | CPU exceptional rows | One `index_select` copy of all flagged rows | Bounded 1 Mi-element chunks |
-| CUDA feature-axis L2 widening | Full FP32 or FP64 input plane | Native direct read or tiled Torch calls |
+| CUDA feature-axis widening (any order) | Full FP32 or FP64 input plane | Native direct read or tiled Torch calls |
 
 Measured on RTX 4090 and RTX 5090 (torch 2.15.0+cu132); peak is the
 `torch.cuda.max_memory_allocated` delta for one call and latency is the median
@@ -2346,26 +2361,32 @@ PYTHONPATH=. python scripts/bench_torch_linalg_scratch.py cuda_vnorm
 
 #### General vector-norm fallback and FP64 output
 
-The vector-norm fallback now extends bounded memory only to cells measured at
-least as fast as the base commit; cells that measured slower stay on Torch.
-The measured `try_gpu` envelope and `vector_norm_supported` predicate are
-unchanged.
+The vector-norm fallback extends bounded memory to FP64-output cells measured
+at least as fast as the base commit and to low-precision feature-axis cells of
+every order, where the native kernel trades a small fixed latency increase for
+removing a full-plane widening.  The measured `try_gpu` envelope and
+`vector_norm_supported` predicate are unchanged.
 
 - Feature axis (2D `dim=0`/`-2`): the existing FP16/BF16 L2 path for
-  `dtype=None` or `float32` is unchanged.  For `dtype=torch.float64`,
-  FP16/BF16/FP32 inputs use the native `feature_norm` kernel for every order
-  (`0`, `1`, `2`, `±inf`, finite `p`), accumulating in FP64 and splitting rows
-  above 8192 into a bounded partial buffer.  If the native kernel is unavailable
-  on a low-precision input, the base 1 Mi-element column tile remains; FP32 or
-  FP64 inputs and N-D feature axes fall back to Torch.
+  `dtype=None` or `float32` now covers every valid order, routing large
+  low-precision inputs to the native `feature_norm` kernel.  For
+  `dtype=torch.float64`, FP16/BF16/FP32 inputs use the native `feature_norm`
+  kernel for every order (`0`, `1`, `2`, `±inf`, finite `p`), accumulating in
+  FP64 and splitting rows above 8192 into a bounded partial buffer.  If the
+  native kernel is unavailable on a low-precision input, the base 1 Mi-element
+  column tile remains; FP32 or FP64 inputs and N-D feature axes fall back to
+  Torch.
 - Last axis (last dimension of a contiguous operand, at least 3×4 Mi elements):
   `ord=2`/`+inf` use the native FP64 accumulator when aligned, otherwise row
   tiles at 4 Mi elements; `ord=0`, `1`, `-inf` row-tile at 4 Mi elements.  Other
   orders, including `3`, `4`, negative orders and generic `p`, stay on Torch.
 - Global (`dim=None`, including 1D and N-D contiguous inputs, at least 3×4 Mi
   elements): `ord=2`/`+inf` use the native FP64 kernel; `ord=0`, `1`, `3` chunk
-  the FP64 accumulation at 4 Mi elements.  Negative orders, `-inf`, `4` and
-  generic `p` stay on Torch, as do non-contiguous global reductions.
+  the accumulation at 4 Mi elements.  `ord=0` reduces each chunk in INT32
+  (20 MiB peak instead of 36 MiB); `ord=1` and `3` release each FP64 plane
+  before allocating the next (32 MiB instead of 64 MiB).  Negative orders,
+  `-inf`, `4` and generic `p` stay on Torch, as do non-contiguous global
+  reductions.
 - Small inputs, middle axes, `out`, autograd, autocast, compiled calls and
   functorch transforms keep Torch's path.  A cheap shape rejection keeps those
   Torch-only cells at base latency.
@@ -2377,13 +2398,13 @@ flowchart TD
         B -- yes --> C["Measured native envelope"]
         B -- no --> D["vector_norm_fallback"]
         D --> E{"dtype float64?"}
-        E -- no --> F{"2D low-precision L2?"}
+        E -- no --> F{"2D low-precision, any valid order?"}
         F -- yes --> G["Native feature_norm FP32 accumulator"]
         F -- no --> T["Torch vector_norm"]
         E -- yes --> H{"input dtype and axis"}
         H -- "FP16/BF16/FP32, 2D feature axis" --> I["Native FP64 feature_norm<br/>all orders; base column tiles if native unavailable"]
         H -- "last axis, ord 2 or +inf" --> J["Native FP64 vector_norm<br/>row tiles if alignment fails"]
-        H -- "last axis ord 0/1/-inf, global ord 0/1/3" --> K["4 Mi-element row tiles or global chunks"]
+        H -- "last axis ord 0/1/-inf, global ord 0/1/3" --> K["4 Mi-element row tiles; global chunks release each plane"]
         H -- "other orders, FP64 input, N-D feature, middle axis, small" --> T
         I -- "FP32 input" --> T
     end
@@ -2395,28 +2416,32 @@ flowchart TD
 | --- | --- |
 | Operation | Vector p-norm reduction over a 2D feature axis, last axis, or all elements; no fused prologue or epilogue |
 | Regimes | Quantization-time linear algebra reductions; small matrix regime `512x4096` (2 Mi elements) and large `4096x8192` / `8192x16384` (32–128 Mi elements). Not a token decode/prefill GEMM kernel |
-| Dispatch domain | `linalg_dispatch` calls `try_gpu` first; when it returns `None`, the generalized fallback applies only on CUDA with `dtype=torch.float64` and an FP16/BF16/FP32 input, no `out`/kwargs/autograd/autocast/compile/functorch, and at least 8 MiB of FP32-equivalent input for the feature axis or `3 × 4 Mi` elements for last/global reductions. The existing FP16/BF16 L2 path for `dtype=None`/`float32` is unchanged. Feature-axis native requires a supported device (`sm_89`, `sm_120`, `gfx1201`); last/global native requires a contiguous operand, `numel <= INT32_MAX`, width and storage offset multiples of 4, and 16-byte aligned base pointer. Last-axis row tiles apply to ord 0, 1, -inf and as the alignment fallback for ord 2/+inf; global chunks apply only to ord 0, 1, 3. All other orders, FP64 inputs, N-D feature axes, middle axes, non-contiguous globals, and small inputs stay on Torch |
+| Dispatch domain | `linalg_dispatch` calls `try_gpu` first; when it returns `None`, the generalized fallback applies only on CUDA with an FP16/BF16 input (or any input for the FP64-output path), no `out`/kwargs/autograd/autocast/compile/functorch, and at least 8 MiB of FP32-equivalent input for the feature axis or `3 × 4 Mi` elements for last/global reductions. For low-precision feature-axis inputs with `dtype=None` or `torch.float32`, every valid order (`0`, `1`, `2`, `±inf`, finite `p`) uses the native kernel; `dtype=torch.float64` accepts FP16/BF16/FP32 inputs. Feature-axis native requires a supported device (`sm_89`, `sm_120`, `gfx1201`); last/global native requires a contiguous operand, `numel <= INT32_MAX`, width and storage offset multiples of 4, and 16-byte aligned base pointer. Last-axis row tiles apply to ord 0, 1, -inf and as the alignment fallback for ord 2/+inf; global chunks apply only to ord 0, 1, 3. Other orders, FP32/FP64 feature inputs, N-D feature axes, middle axes, non-contiguous globals, and small inputs stay on Torch |
 | Layouts | Feature-axis accepts 2D row-major matrices with unit column stride and `stride(0) >= width`, including padded columns; last-axis/global tiled and native paths require contiguous layout. Outputs match Torch shapes for `keepdim`; no persistent cache |
-| Numerics | FP32 accumulator for the legacy FP16/BF16 L2 path and FP64 accumulator for FP64 outputs; orders as listed above; NaN, ±inf, signed zero and special values follow Torch semantics. Independent FP64 Torch oracles gate feature-axis outputs at `rtol <= 1e-10` (FP64 output) and `1e-5` (FP32 output); last/global tiled and chunked outputs match at `1e-10` (FP64) |
+| Numerics | FP32 accumulator for low-precision FP32/in-dtype feature outputs and FP64 accumulator for FP64 outputs; orders as listed above; NaN, ±inf, signed zero and special values follow Torch semantics. Independent FP64 Torch oracles gate feature-axis outputs at `rtol <= 1e-10` (FP64 output) and `1e-5` (FP32 output); last/global tiled and chunked outputs match at `1e-10` (FP64). Global `ord=0` counting is exact integer arithmetic and `ord=1` chunk sums are bitwise unchanged |
 | Determinism | Fixed block, tile and chunk order; no atomics; repeated runs produce bitwise-identical output |
 | Arch coverage | RTX 4090 (`sm_89`) and RTX 5090 (`sm_120`) run; Radeon AI PRO R9700 (`gfx1201`) is declared but not run on this host |
-| Resources | `feature_norm` direct path uses `32 x 8` shared accumulators (`1 KiB` FP32 or `2 KiB` FP64) and no global scratch; rows above 8192 allocate `ceil(rows / 256) * columns` partials (about 1/256 of the input elements). Native last/global `vector_norm` allocates at most 1024 FP64 partials (`8 KiB`). Last-axis row tiles and global chunks use 4 Mi-element tiles: measured peaks are `32.03 MiB` for last-axis tiles and `36–64 MiB` for global chunks (vs `256–1024 MiB` full-plane Torch). The base feature column tile remains at 1 Mi elements (`< 40 MiB` peak) |
+| Resources | `feature_norm` direct path uses `32 x 8` shared accumulators (`1 KiB` FP32 or `2 KiB` FP64) and no global scratch; rows above 8192 allocate `ceil(rows / 256) * columns` partials (about 1/256 of the input elements). Native last/global `vector_norm` allocates at most 1024 FP64 partials (`8 KiB`). Last-axis row tiles and global chunks use 4 Mi-element tiles: measured peaks are `32.03 MiB` for last-axis tiles and `20 MiB` (`ord=0`) or `32 MiB` (`ord=1`/`3`) for global chunks (vs `256–1024 MiB` full-plane Torch). The base feature column tile remains at 1 Mi elements (`< 40 MiB` peak) |
 | Runtime contract | All kernels and fallback tiles launch on the caller's stream; no host synchronization or data-dependent host branch; existing measured fast-path CUDA graph replay is unchanged; fallback multi-launch tiling is not newly claimed for graph capture |
-| Selectability | No environment switch. Shape, order, dtype and layout arguments select native, tiled, chunked or Torch. The benchmark script's `--legacy-feature-module` loads the base JIT extension to reproduce the prior native L2 path for A/B. Cells that measured slower than Torch (FP32-output feature reductions, FP64-input feature tiling, last-axis ord 3/4, global negative orders and generic p) stay on Torch |
+| Selectability | No environment switch. Shape, order, dtype and layout arguments select native, tiled, chunked or Torch. The benchmark script's `--legacy-feature-module` loads the base JIT extension to reproduce the prior native L2 path for A/B. Cells that measured slower than Torch and do not bound a large transient plane (FP32/FP64-input feature reductions, last-axis ord 3/4, global negative orders and generic p) stay on Torch |
 
-Measured on RTX 4090 and RTX 5090 with torch 2.15.0+cu132; all 47 benchmark
-cells are faster than the base commit or within the 3–6% interleaved A/B noise
-floor.  Representative cells (full table in
+Measured on RTX 4090 and RTX 5090 with torch 2.15.0+cu132; every FP64-output
+cell is faster than the base commit or within the 3–6% interleaved A/B noise
+floor, while low-precision feature-axis non-L2 cells trade 22–33 µs for
+removing a 96–128 MiB FP32 plane.  Representative cells (full table in
 [kernel scratch lifecycle](kernel-scratch-lifecycle.md#general-vector-norm-fallbacks-and-fp64-output)):
 
 | Workload | RTX 4090 before → after | RTX 5090 before → after |
 | --- | ---: | ---: |
 | 4096x8192 FP16 feature ord2 `dtype=float64` | 24.06 MiB / 542.9 µs → 0.06 MiB / 125.1 µs | 24.06 MiB / 546.6 µs → 0.06 MiB / 106.5 µs |
 | 4096x8192 FP32 feature ord2 `dtype=float64` | 448.06 MiB / 729.0 µs → 0.06 MiB / 454.4 µs | 512.06 MiB / 432.9 µs → 0.06 MiB / 147.4 µs |
+| 4096x8192 FP16 feature ord1 `dtype=float32` | 96.03 MiB / 36.6 µs → 0.03 MiB / 58.0 µs | 128.03 MiB / 29.9 µs → 0.03 MiB / 51.5 µs |
 | 4096x8192 FP16 last-axis ord2 `dtype=float64` | 256.03 MiB / 662.5 µs → 0.03 MiB / 131.5 µs | 256.03 MiB / 383.6 µs → 0.03 MiB / 101.1 µs |
 | 4096x8192 FP16 last-axis ord1 `dtype=float64` | 256.03 MiB / 662.5 µs → 32.03 MiB / 280.9 µs | 256.03 MiB / 384.0 µs → 32.03 MiB / 213.7 µs |
 | 4096x4096 FP16 global ord2 `dtype=float64` | 128.00 MiB / 339.2 µs → 0.01 MiB / 74.3 µs | 128.00 MiB / 182.7 µs → 0.01 MiB / 64.8 µs |
-| 4096x4096 FP16 global ord1 `dtype=float64` | 128.00 MiB / 338.7 µs → 64.00 MiB / 281.9 µs | 128.00 MiB / 180.3 µs → 64.00 MiB / 184.2 µs (within noise) |
+| 4096x4096 FP16 global ord0 `dtype=float64` | 128.00 MiB / 340.8 µs → 20.00 MiB / 125.6 µs | 128.00 MiB / 184.9 µs → 20.00 MiB / 131.1 µs |
+| 4096x4096 FP16 global ord1 `dtype=float64` | 128.00 MiB / 338.7 µs → 32.00 MiB / 224.4 µs | 128.00 MiB / 180.3 µs → 32.00 MiB / 186.1 µs |
+| 4096x4096 FP16 global ord3 `dtype=float64` | 128.00 MiB / 2624.5 µs → 32.00 MiB / 299.8 µs | 128.00 MiB / 1899.1 µs → 32.00 MiB / 239.6 µs |
 | 8192x16384 FP16 global ord2 `dtype=float64` | 1024.01 MiB / 2582.6 µs → 0.01 MiB / 483.1 µs | 1024.01 MiB / 1605.2 µs → 0.01 MiB / 398.7 µs |
 
 Regression tests in
