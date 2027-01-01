@@ -230,9 +230,9 @@ class Phi4MMAudioLayer(nn.Module):
 
 
 class AudioEncoder(native.Phi4MultimodalAudioModel):
-    def __init__(self, source):
+    def __init__(self, config, *, source):
         nn.Module.__init__(self)
-        self.config = source.config
+        self.config = config
         self.encoder_embedding = source.encoder_embedding
         self.embed = source.embed
         self.relative_attn_bias_layer = source.relative_attn_bias_layer
@@ -269,7 +269,7 @@ class AudioEmbedding(native.Phi4MultimodalAudioEmbedding):
         self.config = source.config
         self.layer_idx = source.layer_idx
         self.drop = source.drop
-        self.encoder = AudioEncoder(source.encoder)
+        self.encoder = AudioEncoder(source.encoder.config, source=source.encoder)
         self.audio_projection = nn.ModuleDict(
             {
                 "speech": nn.Sequential(source.up_proj_for_speech, nn.GELU(), source.down_proj_for_speech),

@@ -10,8 +10,9 @@ from torch.nn import functional as F
 from gptqmodel import CalibrationConfig, OffloadConfig
 from gptqmodel.models.definitions.phi4 import Phi4MMGPTQ
 from gptqmodel.models.local import LocalModelLoader
+from gptqmodel.models.ports.native.phi4_multimodal.audio_encoder import Phi4MultimodalAudioEmbedding
 from gptqmodel.models.ports.phi4.configuration_phi4 import Phi4MMConfig
-from gptqmodel.models.ports.phi4.modeling_phi4 import Phi4MMForCausalLM
+from gptqmodel.models.ports.phi4.modeling_phi4 import AudioEmbedding, Phi4MMForCausalLM
 from gptqmodel.utils.artifact_security import UnsafeModelArtifactError
 from tests.port_assets import iter_port_assets, read_port_asset
 
@@ -332,6 +333,16 @@ def test_nonconstant_image_features_and_decoder_match_independent_source_equatio
             ids, input_mode=1, input_image_embeds=pixels.flip(-1), image_sizes=sizes, image_attention_mask=mask
         ).logits
         assert (actual - changed).abs().max() > 1e-5
+
+
+def test_audio_wrapper_preserves_native_config_and_weights():
+    config = _config()
+    source = Phi4MultimodalAudioEmbedding(config)
+    encoder = AudioEmbedding(source).encoder
+    assert encoder.config is config.audio_config
+    assert encoder.embed is source.encoder.embed
+    assert encoder.encoder_embedding is source.encoder.encoder_embedding
+    assert encoder.encoders[0].conv is source.encoder.encoders[0].conv
 
 
 @pytest.mark.parametrize("frames", [24, 4008])
