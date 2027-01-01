@@ -11,6 +11,7 @@ the previous full-width INT32/INT64/FP32 transient planes on CPU and CUDA.
 from __future__ import annotations
 
 import math
+import sys
 import weakref
 
 import pytest
@@ -855,3 +856,15 @@ def test_allspark_pack_rejects_broadcast_grid(field):
         module.pack(linear, **grid)
     for name, tensor in original.items():
         assert getattr(module, name) is tensor
+
+
+@pytest.mark.skipif(sys.byteorder != "little", reason="direct byte packing requires little-endian storage")
+@pytest.mark.parametrize("width", [31, 32, 33, 2048])
+@pytest.mark.parametrize("dtype", [torch.int32, torch.uint8])
+def test_pack_awq_bytes_allocates_only_packed_storage(width, dtype):
+    codes = torch.randint(-256, 512, (width, 16), dtype=torch.int32).to(dtype).T
+    expected = _pack_contiguous_oracle(codes, 8)
+    with _AllocationProbe([codes]) as probe:
+        packed = _pack_contiguous(codes, 8)
+    assert torch.equal(packed, expected)
+    assert probe.peak_bytes == packed.nbytes
