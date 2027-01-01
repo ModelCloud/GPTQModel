@@ -4,6 +4,7 @@ from torch.nn import functional as F
 
 from ..depth_anything.processing import DepthAnythingImageProcessor, DepthAnythingProcessor
 from ..runtime import BatchFeature
+from ..runtime.image_utils import PILImageResampling
 
 
 def padding(height, width):
@@ -11,6 +12,10 @@ def padding(height, width):
 
 
 class ZoeDepthImageProcessor(DepthAnythingImageProcessor):
+    image_mean = [0.5] * 3
+    image_std = [0.5] * 3
+    size = {"height": 384, "width": 512}
+    resample = PILImageResampling.BILINEAR
     do_pad = True
     ensure_multiple_of = 32
 
