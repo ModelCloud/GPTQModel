@@ -450,3 +450,30 @@ def test_linear_batch_transforms_preserve_rollback(kind, device):
     if kind is not cache.LinearAttnLayer:
         torch.testing.assert_close(layer.keys, expected)
         torch.testing.assert_close(layer.values, -expected)
+
+
+@pytest.mark.parametrize("device", _DEVICES)
+def test_groupwise_cache_batch_transforms_preserve_prefix_and_residual(device):
+    class IntegerLayer(cache.QuantizedLayer):
+        def _quantize(self, tensor, axis):
+            return tensor.to(torch.int8)
+
+        def _dequantize(self, tensor):
+            return tensor.float()
+
+    layer = IntegerLayer(residual_length=2)
+    x = torch.tensor([1., 2.], device=device).reshape(2, 1, 1, 1)
+    layer.update(x, -x)
+    layer.batch_repeat_interleave(2)
+    expanded = x.repeat_interleave(2, 0)
+    layer.update(expanded + 10, -expanded - 10)
+    layer.batch_select_indices(torch.tensor([3, 0, 2]))
+    selected = x[[1, 0, 1]]
+    expected = torch.cat((selected, selected + 10, selected + 20), dim=2)
+    actual = layer.update(selected + 20, -selected - 20)
+    torch.testing.assert_close(actual, (expected, -expected))
+    # The residual was flushed. Reorder again to check the new packed prefix.
+    layer.batch_repeat_interleave(2)
+    last = selected.repeat_interleave(2, 0)
+    expected = torch.cat((expected.repeat_interleave(2, 0), last), dim=2)
+    torch.testing.assert_close(layer.update(last, -last), (expected, -expected))
