@@ -114,7 +114,9 @@ def test_groupvit_reference_parity(dtype):
             pixel_values=pixel_values, input_ids=input_ids, attention_mask=attention_mask, output_segmentation=True
         )
     for name in ("logits_per_image", "image_embeds", "text_embeds", "segmentation_logits"):
-        torch.testing.assert_close(actual[name], expected[name], atol=0, rtol=0)
+        # Tiny FP32 reduction differences are amplified by both segmentation logit scales.
+        atol = {"image_embeds": 1e-6, "text_embeds": 1e-6, "logits_per_image": 4e-6, "segmentation_logits": 4e-5}
+        torch.testing.assert_close(actual[name], expected[name], atol=atol[name] if dtype == torch.float32 else 0, rtol=0)
 
 
 def test_groupvit_defaults_to_eager_and_rejects_sdpa():
@@ -220,3 +222,15 @@ def test_groupvit_vision_rejects_missing_pooling_stage():
 
     with pytest.raises(ValueError, match="pooling stage"):
         GroupViTVisionConfig(depths=[6, 3])
+
+
+def test_groupvit_vision_matches_joint_tower():
+    config = GroupViTConfig(**_PARITY_CONFIG)
+    joint = GroupViTModel(config).eval()
+    standalone = GroupViTVisionModel(config.vision_config).eval()
+    standalone.vision_model.load_state_dict(joint.vision_model.state_dict())
+    pixels = torch.randn(2, 3, 8, 8, generator=torch.Generator().manual_seed(42))
+    with torch.inference_mode():
+        output = standalone(pixel_values=pixels)
+        torch.testing.assert_close(output.last_hidden_state, joint.vision_model(pixels, routes=[]), atol=0, rtol=0)
+        torch.testing.assert_close(output.pooler_output, joint.vision_model(pixels), atol=0, rtol=0)
