@@ -1084,6 +1084,25 @@ def _quantize_rtn(weight: torch.Tensor) -> NVFP4QuantResult:
     )
 
 
+def _calibrated_loss_terms(
+    weight: torch.Tensor, replay: torch.Tensor, hessian: torch.Tensor
+) -> tuple[float, float]:
+    """Return the FP64 error and energy with one quadratic form live at a time."""
+    metric = hessian.double()
+    error_sum = metric.new_zeros(())
+    energy_sum = metric.new_zeros(())
+    for source_rows, replay_rows in zip(weight.split(256), replay.split(256), strict=True):
+        # Only the fresh matrix product is overwritten. The source may
+        # already be FP64 and alias the live layer weight.
+        delta = (replay_rows - source_rows).double()
+        error_sum += (delta @ metric).mul_(delta).sum()
+        del delta
+        source = source_rows.double()
+        energy_sum += (source @ metric).mul_(source).sum()
+        del source
+    return float(error_sum.item()), float(energy_sum.item())
+
+
 class NVFP4Task:
     """Hessian capture and NVFP4 solve for one ``nn.Linear`` module.
 
@@ -1293,18 +1312,7 @@ class NVFP4Task:
                 damp_percent=float(self.qcfg.damp_percent),
                 _factor_cache=self._shared_hessian_cache,
             )
-            metric = hessian.double()
-            # The quadratic form is independent across output rows. Keep its
-            # FP64 reduction while bounding projection-sized scratch space.
-            error_sum = metric.new_zeros(())
-            energy_sum = metric.new_zeros(())
-            for source_rows, replay_rows in zip(weight.split(256), result.weight.split(256), strict=True):
-                delta = (replay_rows - source_rows).double()
-                source = source_rows.double()
-                error_sum += (delta @ metric * delta).sum()
-                energy_sum += (source @ metric * source).sum()
-            error = float(error_sum.item())
-            energy = float(energy_sum.item())
+            error, energy = _calibrated_loss_terms(weight, result.weight, hessian)
         loss = error / energy if energy > 0.0 else error
         duration = time.time() - started
         return result, duration, loss

@@ -17,6 +17,7 @@ from gptqmodel.quantization.nvfp4 import (
     NVFP4_BLOCK,
     NVFP4_MAX_HALF_WINDOW,
     NVFP4Task,
+    _calibrated_loss_terms,
     _candidate_indices,
     _damped_inverse_factor,
     _e2m1_index,
@@ -920,3 +921,35 @@ def test_nvfp4_rtn_tile_scratch():
     reference = _rtn_full_projection_reference(weight)
     for name in ("weight", "packed", "scale_codes", "global_scale"):
         assert torch.equal(getattr(result, name), reference[name])
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA peak allocation counter")
+def test_nvfp4_calibrated_loss_scratch():
+    columns = 4096
+    rng = torch.Generator(device="cuda").manual_seed(1903)
+    weight = torch.randn((513, columns), device="cuda", dtype=torch.bfloat16, generator=rng)
+    replay = torch.randn(weight.shape, device="cuda", generator=rng)
+    metric = torch.eye(columns, dtype=torch.float64, device="cuda")
+    _calibrated_loss_terms(weight, replay, metric)
+    before = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+    error, energy = _calibrated_loss_terms(weight, replay, metric)
+    peak = torch.cuda.max_memory_allocated() - before
+    # Two FP64 tiles plus headroom for BLAS and reduction scratch.
+    assert peak <= 26 * 256 * columns
+    assert error == pytest.approx((replay - weight).double().square().sum().item(), rel=1e-12)
+    assert energy == pytest.approx(weight.double().square().sum().item(), rel=1e-12)
+
+
+def test_nvfp4_calibrated_loss_preserves_fp64_source():
+    rng = torch.Generator().manual_seed(1904)
+    weight = torch.randn((16, 257), dtype=torch.float64, generator=rng).t()
+    original = weight.clone()
+    replay = torch.randn(weight.shape, generator=rng)
+    tokens = torch.randn((32, 16), generator=rng)
+    metric = tokens.T @ tokens
+    error, energy = _calibrated_loss_terms(weight, replay, metric)
+    assert torch.equal(weight, original)
+    for actual, rows in ((error, replay - original), (energy, original)):
+        expected = torch.einsum("ri,ij,rj->", rows, metric.double(), rows)
+        assert actual == pytest.approx(expected.item(), rel=1e-12)
