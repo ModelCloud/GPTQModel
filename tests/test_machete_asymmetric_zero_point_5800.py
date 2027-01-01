@@ -82,7 +82,7 @@ def test_forward_forwards_one_operand_dtype(
     assert module.qzeros.dtype == stored_dtype
 
 
-def _asymmetric_module(dtype, groups, cls=MacheteLinear, *, prepack=None):
+def _asymmetric_module(dtype, groups, cls=MacheteLinear, *, prepack=None, g_idx=None):
     """Build a loaded asymmetric module from per-group ``(scale, code, zero)``."""
 
     in_features = 128 * len(groups)
@@ -92,7 +92,7 @@ def _asymmetric_module(dtype, groups, cls=MacheteLinear, *, prepack=None):
         module = cls(
             bits=4,
             group_size=128,
-            desc_act=False,
+            desc_act=g_idx is not None,
             sym=False,
             in_features=in_features,
             out_features=128,
@@ -105,6 +105,8 @@ def _asymmetric_module(dtype, groups, cls=MacheteLinear, *, prepack=None):
         ),
         requires_grad=False,
     )
+    if g_idx is not None:
+        module.g_idx.copy_(g_idx)
     # GPTQ packs eight codes per word along in_features; AWQ packs them along
     # out_features, so a group spans one qweight row per input channel.
     rows_per_group = 16 if cls is MacheteLinear else 128
@@ -262,3 +264,24 @@ def test_validation_zero_table_released_before_prepack(cls):
     with patch.object(backend, "validate_packed_narrow_products", track_validation):
         module = _asymmetric_module(torch.float16, [(0.5, 14, 10)], cls, prepack=prepack)
     assert torch.equal(module.qzeros, torch.full_like(module.qzeros, 10))
+
+
+@pytest.mark.parametrize("last_group", [1, -1])
+def test_machete_act_order_uses_logical_group_indices(last_group):
+    groups = [(0.5, 6, 1), (2.0, 6, 4)]
+    g_idx = torch.tensor([0, last_group], dtype=torch.int32).repeat(128)
+    module = _asymmetric_module(torch.float16, groups, g_idx=g_idx)
+    codes = unpack_quantized_values_into_int32(module.qweight.data, module.weight_type, packed_dim=0)
+    weights = (codes - module.qzeros.repeat_interleave(128, 0)) * module.scales.repeat_interleave(128, 0)
+    original = torch.empty_like(weights)
+    original[module.input_perm.long()] = weights
+    expected = torch.tensor([2.5, 4.0], dtype=torch.float16).repeat(128)[:, None].expand_as(original)
+    torch.testing.assert_close(original, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("group", [-3, 0, 2])
+def test_machete_rejects_unrepresentable_group_indices(group):
+    groups = [(0.5, 6, 1), (2.0, 6, 4)]
+    g_idx = torch.tensor([0, group], dtype=torch.int32).repeat(128)
+    with pytest.raises(ValueError, match="Machete g_idx"):
+        _asymmetric_module(torch.float16, groups, g_idx=g_idx)

@@ -103,3 +103,22 @@ def test_siglip2_naflex_reload(tmp_path, recipe, standalone):
         y = packed.model(**inputs).logits_per_image
         assert y.shape == (2, 1) and y.isfinite().all()
         torch.testing.assert_close(y, working.model(**inputs).logits_per_image, rtol=0, atol=0)
+
+
+@torch.inference_mode()
+def test_siglip2_rejects_fully_masked_images():
+    from gptqmodel.models.ports.native.siglip2.configuration_siglip2 import Siglip2VisionConfig
+    from gptqmodel.models.ports.native.siglip2.modeling_siglip2 import Siglip2VisionModel
+
+    model = Siglip2VisionModel(Siglip2VisionConfig(
+        hidden_size=32, num_hidden_layers=1, intermediate_size=64, num_attention_heads=4, num_patches=16, patch_size=4,
+    )).eval()
+    pixels = torch.randn(2, 16, 48)
+    shapes = torch.tensor([[3, 4], [4, 3]])
+    mask = (torch.arange(16)[None] < 12).repeat(2, 1)
+    assert model(pixels, mask, shapes).pooler_output.isfinite().all()
+    with pytest.raises(ValueError, match="one mask entry"):
+        model(pixels, mask[:1], shapes)
+    mask[1].zero_()
+    with pytest.raises(ValueError, match="one unmasked patch"):
+        model(pixels, mask, shapes)

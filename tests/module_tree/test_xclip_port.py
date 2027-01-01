@@ -151,11 +151,11 @@ def test_frame_messages_stay_inside_each_clip():
         torch.testing.assert_close(output[2:], changed[2:])
 
 
-@pytest.mark.parametrize("attention", ["eager", "sdpa"])
+@pytest.mark.parametrize(("attention", "epsilon"), [("eager", 1e-5), ("sdpa", 1e-5), ("eager", 1e-2)])
 @torch.inference_mode()
-def test_xclip_vision_frame_features(attention):
-    oracle = pytest.importorskip("transformers", minversion="5.26.0")
-    options = dict(TINY["vision_config"], num_frames=2)
+def test_xclip_vision_frame_features(attention, epsilon):
+    oracle = pytest.importorskip("transformers")
+    options = dict(TINY["vision_config"], num_frames=2, layer_norm_eps=epsilon)
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(209)
         reference = oracle.XCLIPVisionModel(oracle.XCLIPVisionConfig(**options)).eval()
@@ -166,3 +166,16 @@ def test_xclip_vision_frame_features(attention):
     actual = native(pixels)
     torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state)
     torch.testing.assert_close(actual.pooler_output, expected.pooler_output)
+
+
+def test_xclip_vision_interpolated_calibration(tmp_path):
+    config = XCLIPVisionConfig(**dict(TINY["vision_config"], num_frames=2))
+    XCLIPVisionModel(config).eval().save(tmp_path)
+    CLIPImageProcessorPil(size=64, crop_size=64).save(tmp_path)
+    quant = GPTQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None,
+                       offload=OffloadConfig(enabled=False))
+    loaded = GPTQModel.load(tmp_path, quantization=quant, backend=BACKEND.TORCH, hub=HubConfig(offline=True),
+                           attn=EagerAttn(), dtypes=DtypeConfig(compute=torch.bfloat16))
+    row = {"pixel_values": torch.randn(2, 2, 3, 72, 80), "interpolate_pos_encoding": torch.tensor([True, True])}
+    loaded.quantize(CalibrationConfig(dataset=[row], batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    assert any(isinstance(layer, BaseQuantLinear) for layer in loaded.model.modules())

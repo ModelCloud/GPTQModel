@@ -209,6 +209,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [TimeSformer Base](#timesformer-video-classification), [video features](#timesformer-video-features) | `timesformer` |
 | [ViT-MAE Base](#vit-mae-base) | `vit_mae` |
 | [CLIP ViT-B/32](#clip-vit-b32) | `clip` |
+| [CLIP text features](#clip-text-features) | `clip_text_model` |
 | [CLIP image features](#clip-image-features), [CLIP ViT-H/14 image projection](#clip-vit-h14-image-projection) | `clip_vision_model` |
 | [X-CLIP vision encoder](#x-clip-vision-encoder) | `xclip_vision_model` |
 | [X-CLIP Base](#x-clip-base) | `xclip` |
@@ -1888,6 +1889,22 @@ Load [Microsoft X-CLIP Base](https://huggingface.co/microsoft/xclip-base-patch32
 Pass eight decoded RGB frames per video to `model.processor(videos=frames, return_tensors="pt")` and prompts to `model.tokenizer(prompts, padding=True, return_tensors="pt")`.
 Call `model.model(**video_inputs, **text_inputs).logits_per_video` with pixels cast to the model dtype.
 Use video inputs alone for calibration. GPTQ and plain AWQ pack 72 spatial projections. Temporal messages, video pooling, prompt adaptation and the text encoder stay dense.
+
+### CLIP text features
+
+Load an unprojected `CLIPTextModel` with `model_type="clip_text_model"`.
+To extract the [OpenAI ViT-B/32 text encoder](https://huggingface.co/openai/clip-vit-base-patch32),
+save its nested `text_config` in a local `config.json` with
+`"architectures": ["CLIPTextModel"]` and the text model type above.
+Keep only the text encoder weights. Both bare and `text_model.`-prefixed keys work.
+
+Load with `model = GPTQModel.load(path, placement=PlacementConfig(device="cpu"))`.
+Supply pretokenized `input_ids` and `attention_mask` to calibration and inference.
+When CLIP tokenizer assets are available, use Tokenicer through
+`model.loader.load_tokenizer(path)`. For ViT-B/32 use at most 77 tokens per
+sequence. `model.model(**inputs)` returns token states in `last_hidden_state`
+and the end-of-text representation in `pooler_output`. GPTQ and plain AWQ
+pack the four attention and two MLP projections in each block.
 
 ### CLIP image features
 

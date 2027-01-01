@@ -58,3 +58,8 @@ class XCLIPVisionQModel(ViTMSNQModel):
     checkpoint_key_for_load = staticmethod(vision_checkpoint_key)
     checkpoint_key_for_lazy_load = staticmethod(vision_checkpoint_key)
     calibration_device_modules = ("embeddings", "pre_layrnorm")
+
+    def run_input_capture(self, example, use_cache, data_device):
+        flags = example.get("interpolate_pos_encoding")
+        interpolate = bool(flags.all()) if flags is not None else False
+        return self.model(example["pixel_values"], interpolate_pos_encoding=interpolate)

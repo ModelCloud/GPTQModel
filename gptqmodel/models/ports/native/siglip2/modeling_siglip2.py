@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from gptqmodel_torch.siglip2 import Siglip2VisionEmbeddings
 
 from ...runtime import can_return_tuple, capture_outputs
-from ..clip.modeling_clip import eager_attn_forward
 from ..siglip.modeling_siglip import (
     SiglipAttn,
     SiglipEncoder,
@@ -15,9 +14,9 @@ from ..siglip.modeling_siglip import (
     SiglipForImageClassification,
     SiglipMLP,
     SiglipModel,
+    SiglipModelBase,
     SiglipMultiheadAttnPoolingHead,
     SiglipOutput,
-    SiglipModelBase,
     SiglipTextEmbeddings,
     SiglipTextModel,
     SiglipTextModelOutput,
@@ -87,6 +86,11 @@ class Siglip2VisionModel(SiglipVisionModel, Siglip2ModelBase):
 
     @capture_outputs(tie_last_hidden_states=False)
     def forward(self, pixel_values, pixel_attention_mask, spatial_shapes, **kwargs):
+        if pixel_attention_mask is not None:
+            if pixel_attention_mask.shape != pixel_values.shape[:2]:
+                raise ValueError("SigLIP2 requires one mask entry per patch in each image")
+            if not pixel_attention_mask.any(dim=-1).all():
+                raise ValueError("SigLIP2 requires at least one unmasked patch per image")
         return self._encode_patches(self.embeddings(pixel_values, spatial_shapes), pixel_attention_mask, **kwargs)
 
 
