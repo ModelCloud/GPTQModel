@@ -682,3 +682,48 @@ def test_gemm_pack_bounds_affine_scratch_and_preserves_words(device):
     assert torch.equal(module.scales, scales.T)
     assert probe.peak_bytes <= (8 << 20) + module.qweight.nbytes
     assert probe.max_bytes <= 4 << 20, probe.peak_bytes
+
+
+@pytest.mark.parametrize("group_size", [64, 128])
+@pytest.mark.parametrize("rows", [1, 128])
+def test_portable_gemv_bounds_decode_scratch(group_size, rows):
+    from gptqmodel.nn_modules.qlinear.gemv_awq import AwqGEMVTorchLinear
+
+    # Two full output tiles and a short final tile.
+    n, k = 2176, 1024
+    layer = AwqGEMVTorchLinear(
+        bits=4, group_size=group_size, sym=False, desc_act=False, in_features=k,
+        out_features=n, bias=True, register_buffers=True,
+    )
+    gen = torch.Generator().manual_seed(19)
+    layer.qweight.random_(-(1 << 31), 1 << 31, generator=gen)
+    layer.qzeros.random_(-(1 << 31), 1 << 31, generator=gen)
+    layer.scales.random_(1, 4, generator=gen)
+    layer.bias.random_(0, 8, generator=gen)
+    x = torch.randint(-1, 2, (rows, k), generator=gen).half()
+    with _AllocationProbe((x, *layer.buffers())) as probe:
+        actual = layer(x)
+
+    # Independent word and lane addressing. Integer operands keep all sums exact.
+    def unpack(words, column):
+        return ((words[:, column // 8] >> (4 * (column % 8))) & 15).double()
+
+    columns = torch.arange(k)
+    groups = columns // group_size
+    weight = (unpack(layer.qweight, columns) - unpack(layer.qzeros, groups)) * layer.scales[:, groups]
+    expected = x.double() @ weight.T + layer.bias.double()
+    assert torch.equal(actual, expected.half())
+    assert probe.peak_bytes < 11 << 20
+
+
+@pytest.mark.parametrize("field", ["scales", "qzeros"])
+def test_portable_gemv_rejects_short_group_metadata(field):
+    from gptqmodel.nn_modules.qlinear.gemv_awq import AwqGEMVTorchLinear
+
+    layer = AwqGEMVTorchLinear(
+        bits=4, group_size=64, sym=False, desc_act=False, in_features=1024,
+        out_features=128, bias=False, register_buffers=True,
+    )
+    setattr(layer, field, getattr(layer, field)[:, :1])
+    with pytest.raises(RuntimeError):
+        layer(torch.ones(1, 1024, dtype=torch.float16))
