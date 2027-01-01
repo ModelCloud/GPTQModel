@@ -239,8 +239,16 @@ class NVFP4Linear(WeightOnlyQuantLinear):
                 f"NVFP4Linear `{self.name}`: weight_scale_2 must be finite and "
                 f"positive, got {float(scale_2)}."
             )
-        invalid_scale = (self.weight_scale < 0) | (self.weight_scale > 126)
-        if bool(invalid_scale.any()):
+        # Byte codes are unsigned. Reuse the range check's maximum and
+        # materialize a full mask only for diagnostics or non-byte inputs.
+        max_code = None
+        if self.weight_scale.dtype == torch.uint8 and self.weight_scale.numel():
+            max_code = self.weight_scale.max()
+        if max_code is None or bool(max_code > 126):
+            invalid_scale = (self.weight_scale < 0) | (self.weight_scale > 126)
+        else:
+            invalid_scale = None
+        if invalid_scale is not None and bool(invalid_scale.any()):
             invalid_codes = self.weight_scale[invalid_scale]
             raise ValueError(
                 f"NVFP4Linear `{self.name}`: weight_scale contains "
@@ -252,9 +260,9 @@ class NVFP4Linear(WeightOnlyQuantLinear):
         if self.bias is not None and self.bias.device.type != "meta":
             if not bool(torch.isfinite(self.bias).all()):
                 raise ValueError(f"NVFP4Linear `{self.name}`: bias must be finite.")
-        self._validate_decoded_range()
+        self._validate_decoded_range(max_code)
 
-    def _validate_decoded_range(self) -> None:
+    def _validate_decoded_range(self, max_code: Optional[torch.Tensor] = None) -> None:
         """Reject block/global scales whose FP32 decode overflows."""
 
         if (
@@ -265,7 +273,7 @@ class NVFP4Linear(WeightOnlyQuantLinear):
             or self.weight_scale.numel() == 0
         ):
             return
-        max_scale_code = self.weight_scale.max().reshape(1)
+        max_scale_code = (self.weight_scale.max() if max_code is None else max_code).reshape(1)
         max_scale = decode_e4m3_codes(max_scale_code)[0].to(torch.float32)
         effective = max_scale * self.weight_scale_2.to(torch.float32)
         if bool(torch.isfinite(E2M1_MAX * effective)):
