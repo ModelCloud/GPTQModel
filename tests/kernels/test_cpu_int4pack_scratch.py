@@ -103,3 +103,29 @@ def test_gptq_checkpoint_inverse_bounds_large_planes(reorder):
     expected = fields.sum(-1).int().t()
     assert torch.equal(actual, expected)
     assert probe.peak <= actual.nbytes + 4 * 1024 * 1024, probe.peak
+
+
+@pytest.mark.skipif(not _aten_available(), reason="ATen CPU int4pack ops are unavailable")
+@pytest.mark.parametrize("reorder", [False, True])
+def test_gptq_cpu_pack_bounds_large_planes(reorder):
+    from types import SimpleNamespace
+
+    from gptqmodel.nn_modules.qlinear._cpu_int4pack_layout import int4pack_block_size, pack_gptq_int4_cpu
+
+    # Two tiles followed by a partial vector block on AVX2 and AVX512.
+    n, k = 2064, 2048
+    generator = torch.Generator().manual_seed(845)
+    words = torch.randint(-(2**31), 2**31, (k // 8, n), generator=generator, dtype=torch.int32)
+    shifts = torch.arange(0, 32, 4, dtype=torch.int32)
+    order = torch.randperm(k, generator=generator) if reorder else torch.arange(k)
+    module = SimpleNamespace(
+        qweight=words, wf_unsqueeze_neg_one=shifts[:, None], maxq=15, pack_factor=8,
+        _ret_idx_is_identity=lambda: not reorder, _build_ret_idx=lambda: order,
+    )
+    codes = ((words.t().unsqueeze(-1) >> shifts) & 15).flatten(1)
+    expected = torch.ops.aten._convert_weight_to_int4pack_for_cpu(codes[:, order], 1)
+    with _LiveBytesProbe(ignore=(words, order, shifts)) as probe:
+        actual = pack_gptq_int4_cpu(module)
+    assert torch.equal(actual, expected)
+    if int4pack_block_size() is not None:
+        assert probe.peak <= actual.nbytes + 10 * 1024 * 1024, probe.peak
