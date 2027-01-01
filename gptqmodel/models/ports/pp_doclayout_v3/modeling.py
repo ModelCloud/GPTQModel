@@ -157,6 +157,8 @@ class PageFeatures(ModelOutput):
     intermediate_reference_points: torch.Tensor | None = None
     encoder_last_hidden_state: tuple[torch.Tensor, ...] | None = None
     init_reference_points: torch.Tensor | None = None
+    enc_topk_logits: torch.Tensor | None = None
+    enc_topk_bboxes: torch.Tensor | None = None
     enc_outputs_class: torch.Tensor | None = None
     enc_outputs_coord_logits: torch.Tensor | None = None
     out_order_logits: torch.Tensor | None = None
