@@ -182,7 +182,7 @@ reuse the packed cache.
 | Numerics | Exact INT4 repacking and INT32 accumulation. The FP32 epilogue uses overflow-safe scale reassociation, adds bias once, and casts once to the activation dtype. Tests compare with an independent integer oracle at `rtol=atol=2e-3` and require bitwise eager and compiled parity on the covered inputs. |
 | Determinism | The repacker writes each output word once. GEMM uses a fixed K-block reduction order with no atomics. |
 | Arch coverage | The fused path was exercised on CUDA and ROCm. The Blackwell profile shares the CUDA tile configuration. |
-| Resources | The cold repacker writes four bits per weight and forms the nibbles in registers. It allocates the packed layout and small scale and permutation operands. The warmed path reuses its packed operands. The native GEMM's per-call INT32 reduce scratch is sized to the live rows the batch indexes: `M` rows for `M <= 64` (one row for single-token decode), and `64 * min(max_par, M // 64)` rows above. When every launch owns whole output-column slices, `global_reduce` never runs and one placeholder row replaces that buffer; see [QQQ small-batch reduce scratch](kernel-scratch-lifecycle.md#qqq-small-batch-reduce-scratch) and [QQQ unused prefill reduce scratch](kernel-scratch-lifecycle.md#qqq-unused-prefill-reduce-scratch). Activation quantization reads strided higher-rank views directly with a two-dimensional grid instead of copying the input; see [QQQ higher-rank activation quantization scratch](kernel-scratch-lifecycle.md#qqq-higher-rank-activation-quantization-scratch). The portable fused path bounds its transient INT8 activation-code plane by leading-axis row chunks; see [QQQ portable prefill activation-code chunks](kernel-scratch-lifecycle.md#qqq-portable-prefill-activation-code-chunks). |
+| Resources | The cold repacker writes four bits per weight and forms the nibbles in registers. It allocates the packed layout and small scale and permutation operands. The warmed path reuses its packed operands. The native GEMM's per-call INT32 reduce scratch is sized to the live rows the batch indexes: `M` rows for `M <= 64` (one row for single-token decode), and `64 * min(max_par, M // 64)` rows above. When every launch owns whole output-column slices, `global_reduce` never runs and one placeholder row replaces that buffer; see [QQQ small-batch reduce scratch](kernel-scratch-lifecycle.md#qqq-small-batch-reduce-scratch) and [QQQ unused prefill reduce scratch](kernel-scratch-lifecycle.md#qqq-unused-prefill-reduce-scratch). Activation quantization reads strided higher-rank views directly with a two-dimensional grid instead of copying the input; see [QQQ higher-rank activation quantization scratch](kernel-scratch-lifecycle.md#qqq-higher-rank-activation-quantization-scratch). The portable fused path bounds its transient INT8 activation-code plane by leading-axis row chunks; see [QQQ portable prefill activation-code chunks](kernel-scratch-lifecycle.md#qqq-portable-prefill-activation-code-chunks). The native path bounds the same code plane with launch-aligned row chunks whose reduce-scratch geometry never exceeds the full-batch call; see [QQQ native prefill activation-code chunks](kernel-scratch-lifecycle.md#qqq-native-prefill-activation-code-chunks). |
 | Runtime contract | `CONSTRAINTS.compile_level` allows Inductor's `reduce-overhead` mode. `no KERNEL_FEATURE.GRAPH_CAPTURE` covers explicit graph capture. The module invalidates the cache on placement and checkpoint transitions. |
 | Selectability | `BACKEND.QQQ_TORCH` selects the portable module. Its family and input gate chooses the fused or Torch path. |
 
@@ -208,3 +208,27 @@ Chunk rows align to `qqq_gemm_tile`'s `block_m`, and flattened row order is
 preserved for contiguous N-D and non-contiguous 2-D/3-D inputs, keeping outputs
 bitwise equal to the full-row path.  The measured peak reduction and latency
 table are in [QQQ portable prefill activation-code chunks](kernel-scratch-lifecycle.md#qqq-portable-prefill-activation-code-chunks).
+
+## Chunked native prefill
+
+`QQQLinear.forward` previously quantized the full activation batch into an
+INT8 code plane before one native `qqq_gemm` call.  At `M = 8192` and
+`K = 14336` that transient plane is 112 MiB beside the mandatory 64 MiB
+output.  Large prefills now quantize and multiply bounded row chunks into one
+preallocated output, releasing each chunk's codes before the next one.
+
+The chunk starts from the 4M-element code budget and 16M-element output budget,
+then rounds up to a whole `64 * max_par` native launch batch so chunking does
+not add partial `qqq_cuda` launches.  `_native_activation_chunk_rows` also
+checks the native `global_reduce` geometry: a chunk is used only when its
+`C` scratch rows do not exceed the full batch's rows, walking upward by launch
+tiles and otherwise keeping the single full-row call.  Decode (`M <= 16`) and
+smaller batches never enter the chunk path.  Chunk launches are sequential on
+one stream and share one zeroed split-K lock array; every lock is reset by the
+kernel.  The per-chunk reduce scratch keeps the existing per-call ownership.
+
+Outputs remain bitwise equal to the full-row path and match an independent FP64
+decode oracle.  The measured peak and latency tables for the RTX 4090 and RTX
+5090 are in [QQQ native prefill activation-code chunks](kernel-scratch-lifecycle.md#qqq-native-prefill-activation-code-chunks);
+the regression is `tests/kernels/test_qqq_native_prefill_scratch.py` and the
+harness is `scripts/bench_qqq_native_code_scratch.py`.
