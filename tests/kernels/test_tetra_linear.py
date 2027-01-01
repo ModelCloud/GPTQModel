@@ -885,3 +885,21 @@ def test_tetra_forward_extreme_finite_activation_stays_finite(dtype):
     assert torch.isfinite(actual).all()
     rel = ((actual.double() - expected).norm() / expected.norm()).item()
     assert rel < (1e-4 if dtype == torch.float32 else 2e-2), rel
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA allocation stats")
+def test_tetra_pack_cpu_payload_into_cuda_buffers():
+    linear, result, _ = _quantize(in_features=125, out_features=64)
+    module = _build(linear, result, torch.float32).cuda()
+    for buffer in module.buffers():
+        buffer.zero_()
+    torch.cuda.synchronize()
+    torch.cuda.reset_peak_memory_stats()
+    before = torch.cuda.memory_allocated()
+    module.pack(linear=linear, tetra_result=result)
+    torch.cuda.synchronize()
+    scratch = torch.cuda.max_memory_allocated() - before
+    for name in ("codes", *FLOAT_BUFFERS):
+        expected = linear.bias if name == "bias" else getattr(result, name)
+        assert torch.equal(getattr(module, name).cpu(), expected), name
+    assert scratch < result.codes.nbytes
