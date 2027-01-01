@@ -1502,3 +1502,17 @@ def test_fallback_tiled_gpu_matches_fp64_oracle(monkeypatch, activation_dtype):
     assert out.dtype == activation_dtype
     assert _drift(out, expected)["violations"] == 0
     assert module._fallback_tile_rows(torch.float32) == 16
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA",
+))])
+def test_nf12_logical_negative_roundtrip(device):
+    weight = torch._neg_view(_adversarial_bits(32, 128).to(device))
+    expected = weight.resolve_neg()
+    packed, escapes, base = nf12_codec.encode(weight)
+    assert base == nf12_codec.choose_exp_base(expected)
+    assert torch.equal(nf12_codec.escape_counts_all_bases(weight), nf12_codec.escape_counts_all_bases(expected))
+    decoded = nf12_codec.decode(packed, escapes, base)
+    assert torch.equal(decoded.view(torch.int16), expected.view(torch.int16))
+    assert torch.equal(nf12_codec.pack_bf16t(weight), nf12_codec.pack_bf16t(expected))

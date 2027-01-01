@@ -68,7 +68,8 @@ def from_groups(groups: torch.Tensor, n: int, k: int) -> torch.Tensor:
 def _as_int16(w: torch.Tensor) -> torch.Tensor:
     if w.dtype != torch.bfloat16:
         raise TypeError(f"expected bfloat16, got {w.dtype}")
-    return w.contiguous().view(torch.int16)
+    # A contiguous lazy negative view still requires sign resolution before reinterpreting its bits.
+    return w.contiguous().resolve_neg().view(torch.int16)
 
 
 def _bits(w: torch.Tensor) -> torch.Tensor:
