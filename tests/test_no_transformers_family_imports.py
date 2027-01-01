@@ -37,7 +37,7 @@ FAMILY = pcre.compile(
 before = set(sys.modules)
 
 import torch
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
 from gptqmodel.utils.loading import load_tokenizer, load_model_config
@@ -51,7 +51,10 @@ for model_type in ("llama", "qwen3", "mistral", "gemma2"):
 
 declared = sys.argv[2]
 tokenizer = load_tokenizer(declared, model_config=load_model_config(declared))
-model = GPTQModel.load(sys.argv[1], backend=BACKEND.GPTQ_TORCH, device="cpu", dtype=torch.bfloat16)
+model = GPTQModel.load(
+    sys.argv[1], backend=BACKEND.GPTQ_TORCH,
+    placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16),
+)
 assert model.tokenizer is not None
 print("RESULT " + json.dumps({
     "new": sorted(name for name in set(sys.modules) - before if FAMILY.match(name)),
