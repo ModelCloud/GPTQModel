@@ -146,7 +146,7 @@ def _merge_pages(query, spans, scale, single_page):
     result = peak = mass = None
     for key, value, mask in spans:
         q = query.reshape(1, key.size(0), -1, query.size(-1))
-        if single_page and mask is None and q.dtype == torch.float16:
+        if single_page and mask is None and q.dtype not in (torch.bfloat16, torch.float32):
             return torch.nn.functional.scaled_dot_product_attention(
                 q, key.unsqueeze(0), value.unsqueeze(0), scale=scale,
             ).reshape_as(query)
