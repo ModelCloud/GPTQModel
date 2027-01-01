@@ -2016,7 +2016,24 @@ class QQQTorchLinear(QQQLinear):
             if cached is not None and getattr(self, "_torch_packed_cache_key", None) == key:
                 return cached
 
-            codes = self._unpack_weight_codes().t().to(torch.uint8)
+            def pack_rows(start, stop):
+                codes = self._unpack_code_rows(self.B[start // self.tile:stop // self.tile]).t()
+                if self.group_size == self.in_features:
+                    codes.bitwise_xor_(8)
+                return pack_hf_int4(codes)
+
+            rows = self._int8_weight_chunk_rows()
+            if rows == self.in_features:
+                packed = pack_rows(0, rows)
+            else:
+                # HF groups 32 output rows together for each input pair. Fill
+                # those pairs from whole checkpoint tiles without a full code plane.
+                packed = self.B.new_empty((self.out_features, self.in_features // 2), dtype=torch.uint8)
+                groups = packed.view(self.out_features // 32, self.in_features // 2, 32)
+                for start in range(0, self.in_features, rows):
+                    stop = min(start + rows, self.in_features)
+                    groups[:, start // 2:stop // 2].copy_(pack_rows(start, stop).view(self.out_features // 32, -1, 32))
+
             # Keep the scales in the checkpoint dtype: the kernel call widens the
             # group scales it needs, and an FP32 cache doubles their residency.
             s_channel = (
@@ -2025,7 +2042,6 @@ class QQQTorchLinear(QQQLinear):
                 .contiguous()
             )
             if self.group_size == self.in_features:
-                codes = codes ^ 8
                 s_group = torch.empty(0, dtype=self.s_group.dtype, device=self.B.device)
             else:
                 s_group = (
@@ -2033,8 +2049,7 @@ class QQQTorchLinear(QQQLinear):
                     .to(self.s_group.dtype)
                     .contiguous()
                 )
-            cached = (pack_hf_int4(codes), s_group, s_channel)
-            del codes
+            cached = (packed, s_group, s_channel)
             self._torch_packed_cache = cached
             self._torch_packed_cache_key = key
             self._maybe_drop_checkpoint_tensors()
