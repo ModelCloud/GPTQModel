@@ -71,22 +71,41 @@ def pack_awq_int4_cpu(module) -> tuple[torch.Tensor, torch.Tensor]:
 
 
 def pack_gptq_int4_cpu(module) -> torch.Tensor:
-    """Decode into the CPU packer's int32 [out, in] operand without a byte plane."""
+    """Pack complete ATen output blocks at a time to bound the int32 scratch."""
     words = module.qweight.t()
     shifts = module.wf_unsqueeze_neg_one.flatten()
     order = module._build_ret_idx()
-    if module._ret_idx_is_identity():
-        codes = torch.empty((*words.shape, module.pack_factor), device=words.device, dtype=torch.int32)
-        torch.bitwise_right_shift(words.unsqueeze(-1), shifts, out=codes)
-        codes = codes.flatten(1)
-    else:
-        # Each original input channel selects a packed word and a nibble.
-        # Gather the words directly in group order before extracting the codes.
+    identity = module._ret_idx_is_identity()
+    if not identity:
         word_ids = (order // module.pack_factor).long()
-        codes = torch.gather(words, 1, word_ids.expand(words.size(0), -1))
-        codes.bitwise_right_shift_(shifts[order % module.pack_factor])
-    codes.bitwise_and_(module.maxq)
-    return torch.ops.aten._convert_weight_to_int4pack_for_cpu(codes, 1).contiguous()
+        shifts = shifts[order % module.pack_factor]
+
+    def pack(rows):
+        if identity:
+            codes = torch.empty((*rows.shape, module.pack_factor), device=words.device, dtype=torch.int32)
+            torch.bitwise_right_shift(rows.unsqueeze(-1), shifts, out=codes)
+            codes = codes.flatten(1)
+        else:
+            codes = torch.gather(rows, 1, word_ids.expand(rows.size(0), -1))
+            codes.bitwise_right_shift_(shifts)
+        codes.bitwise_and_(module.maxq)
+        return torch.ops.aten._convert_weight_to_int4pack_for_cpu(codes, 1).contiguous()
+
+    n, k = words.size(0), words.size(1) * module.pack_factor
+    budget = 8 * 1024 * 1024
+    if n * k * 4 <= budget:
+        return pack(words)
+    # Splitting a vector block changes the nibble pairing. Keep the original
+    # single call on builds whose layout the runtime probe cannot identify.
+    block = int4pack_block_size()
+    if block is None:
+        return pack(words)
+    block = max(16, block)  # ATen requires multiples of 16 output channels.
+    tile = max(1, budget // (4 * k * block)) * block
+    packed = words.new_empty((n, k // 2), dtype=torch.uint8)
+    for start in range(0, n, tile):
+        packed[start : start + tile].copy_(pack(words[start : start + tile]))
+    return packed
 
 
 def dense_decode_rows_per_tile(out_features: int, dtype: torch.dtype) -> int:
