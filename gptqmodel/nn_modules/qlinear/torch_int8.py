@@ -24,6 +24,7 @@ from ...utils.torch import dynamo_is_compiling
 from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
 from ._dequantize_model import dequantize_quantized_model
+from ._fusion_layout import FusionKernelSpec
 from ._numerics import autocast_active
 from ._runtime_cache import tensor_cache_key
 
@@ -766,6 +767,7 @@ class TorchInt8Linear(GPTQQuantLinear):
     # module `RLock` in its cold rebuild; a traced forward now reads the
     # `post_init()`-built INT8 module instead. CPU-only, so no CUDA-graph
     # capture applies.
+    FUSION_LAYOUT = FusionKernelSpec('int8', gptq=True, zero_name=None, weight_name='int8_weight_gnk', scale_name='int8_group_scale', fields=('_int8_group_lengths',))
     TRAITS = frozenset({
         KERNEL_TRAIT.REQUIRES_FORMAT_V2,
         KERNEL_TRAIT.GROUPED,
@@ -933,11 +935,6 @@ class TorchInt8Linear(GPTQQuantLinear):
         if not self._has_all_gptq_buffers():
             raise RuntimeError("TorchInt8Linear missing GPTQ checkpoint buffers for native INT8 conversion.")
         self.transform_cpu(dtype=torch.float32)
-
-    def optimize(self, backend: str = "inductor", mode: str = None, fullgraph: bool = False):
-        if self.optimized:
-            return
-        super().optimize(backend=backend, mode=mode, fullgraph=fullgraph)
 
     def _has_all_gptq_buffers(self, qweight: Optional[torch.Tensor] = None) -> bool:
         weight = self._checkpoint_qweight() if qweight is None else qweight

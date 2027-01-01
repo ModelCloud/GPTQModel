@@ -2633,6 +2633,9 @@ class BaseQModel(nn.Module):
         invalidate_generation(self.model)
         self._fusion_plan = plan
         self._auto_fusion = enabled
+        policy = getattr(self.model, "_execution_policy", None)
+        if enabled and policy is not None and policy.trace_fusion:
+            self._configure_projection_groups(policy)
         return plan
 
     @classmethod
@@ -6430,11 +6433,27 @@ class BaseQModel(nn.Module):
                 if isinstance(adapter, Adapter):
                     adapter.align_forward_dtype(dtype)
 
+    def _configure_projection_groups(self, config):
+        changed_workspace = set()
+        for module in self.model.modules():
+            if hasattr(module, "_stream_double_buffers"):
+                if getattr(module, "stream_workspace_bytes", None) != config.stream_workspace_bytes:
+                    changed_workspace.add(module)
+                module.stream_workspace_bytes = config.stream_workspace_bytes
+        for group in getattr(getattr(self, "_fusion_plan", None), "groups", ()):
+            group.trace_fusion = config.trace_fusion
+            if config.trace_fusion and group.kernel.layout == "gptq":
+                for leaf in group.modules:
+                    leaf._ensure_decode_caches()
+            if changed_workspace.intersection(group.modules):
+                group.invalidate()
+
     def _install_execution_policy(self, config):
         if not isinstance(self.model, ModelBase) or not self.quantized:
             raise ValueError("Phase policies require a quantized native model")
         if config.fusion or getattr(self, "_fusion_plan", None) is not None:
             self.fuse(config.fusion)
+        self._configure_projection_groups(config)
         if isinstance(vars(self.model).get("forward"), _CompiledModelForward):
             del self.model.forward
         self.compiled = False
@@ -6550,7 +6569,8 @@ class BaseQModel(nn.Module):
             self.compiled = True
         self.model = model
 
-        vars(model).pop("_execution_policy", None)
+        if vars(model).pop("_execution_policy", None) is not None:
+            self._configure_projection_groups(OptimizationConfig())
         invalidate_generation(model)
         return self
 

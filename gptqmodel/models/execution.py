@@ -13,11 +13,19 @@ class OptimizationConfig:
     backend: str = "inductor"
     mode: str | None = None
     fullgraph: bool = False
+    stream_workspace_bytes: int | None = None
+    trace_fusion: bool = False
 
     def __post_init__(self):
-        for name in ("fusion", "compile_prefill", "compile_decode", "fullgraph"):
+        for name in ("fusion", "compile_prefill", "compile_decode", "fullgraph", "trace_fusion"):
             if type(getattr(self, name)) is not bool:
                 raise TypeError(f"{name} must be bool")
+        if self.trace_fusion and not self.fusion:
+            raise ValueError("trace_fusion requires fusion")
+        if self.stream_workspace_bytes is not None and (
+            type(self.stream_workspace_bytes) is not int or self.stream_workspace_bytes <= 0
+        ):
+            raise ValueError("stream_workspace_bytes must be a positive integer")
         if not isinstance(self.backend, str) or not self.backend:
             raise ValueError("Expected a compile backend name")
         if self.mode is not None and not isinstance(self.mode, str):
@@ -93,6 +101,8 @@ def describe(wrapper, modules):
         if call is not None and compile_status(call) == "fallback":
             return f"fallback to {native}"
         if request:
+            if active and policy and policy.trace_fusion:
+                return "compile with guarded INT4 fusion"
             state = "installed" if call is not None else "requested"
             return f"compile {state} (fusion bypassed when tracing)" if active else f"compile {state}"
         return native

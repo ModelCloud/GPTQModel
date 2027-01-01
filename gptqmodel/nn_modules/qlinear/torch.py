@@ -36,6 +36,7 @@ from ...utils.logger import setup_logger
 from ...utils.planar_packing import planar_decode_rows
 from ...utils.rocm import IS_ROCM
 from ...utils.torch import dynamo_is_compiling, model_execution_device_scope, model_global_state_lock, torch_compile
+from ...utils.workspace import scratch, tile_width
 from ._adapter_output import adapter_base_dtype, apply_adapter_output, lora_prefill_tile
 from ._checkpoint_layout import gptq_tensor_rules
 from ._compile_support import COMPILE_LEVEL
@@ -48,6 +49,7 @@ from ._decode_dtype import (
     scales_fit_dtype,
 )
 from ._dequantize_model import dequantize_quantized_model
+from ._fusion_layout import FusionKernelSpec
 from ._g_idx import canonical_g_idx, validate_g_idx_bounds
 from ._numerics import (
     _wants_fp32_reduce,
@@ -645,6 +647,7 @@ class _LinearWeightMetadata:
 
 
 class TorchLinear(PackableQuantLinear):
+    FUSION_LAYOUT = FusionKernelSpec('gptq', gptq=True)
     MODEL_FRAME_WEIGHT_SUPPORTED = True
     MODEL_FRAME_WEIGHT_LAYOUT = "in_out"
 
@@ -1195,7 +1198,7 @@ class TorchLinear(PackableQuantLinear):
         streaming_workspace = None
         if streaming:
             streaming_workspace = (
-                self._stream_double_buffers * self.in_features * self._stream_tile_width() * x.element_size()
+                self._stream_double_buffers * self.in_features * self._stream_tile_width(x.element_size()) * x.element_size()
             )
         input_scale = self._input_channel_scale()
         out = self._try_forward_fused(x, out_shape, input_scale, streaming_workspace=streaming_workspace)
@@ -1599,8 +1602,10 @@ class TorchLinear(PackableQuantLinear):
             return False
         return True
 
-    def _stream_tile_width(self):
-        return max(64, min(self._stream_tile_cols, self.out_features))
+    def _stream_tile_width(self, itemsize=8):
+        width = max(64, min(self._stream_tile_cols, self.out_features))
+        return tile_width(width, self.in_features, self._stream_double_buffers, itemsize,
+                          getattr(self, "stream_workspace_bytes", None))
 
     def _lora_prefill_tile(self, x, streaming):
         return lora_prefill_tile(self, x, streaming, _fused_arch_key)
@@ -1633,7 +1638,7 @@ class TorchLinear(PackableQuantLinear):
         return out
 
     def _forward_streaming(self, x: torch.Tensor, out_shape):
-        tile = self._stream_tile_width()
+        tile = self._stream_tile_width(x.element_size())
         total_tiles = math.ceil(self.out_features / tile)
         device = x.device
         input_scale = self._input_channel_scale()
@@ -1888,7 +1893,7 @@ class TorchLinear(PackableQuantLinear):
         tile: int,
     ) -> list[torch.Tensor]:
         return [
-            torch.empty((self.in_features, tile), dtype=dtype, device=device)
+            scratch((self.in_features, tile), dtype=dtype, device=device)
             for _ in range(self._stream_double_buffers)
         ]
 

@@ -37,6 +37,7 @@ from .cpp import (
 from .marlin_scalar_type import ScalarType
 from .marlin_scratch import active_marlin_scratch_context
 from .rocm import IS_ROCM
+from .workspace import stream_locks
 
 
 log = setup_logger()
@@ -673,19 +674,7 @@ def marlin_stream_workspace(module) -> torch.Tensor:
         cache = {}
         module._marlin_stream_workspaces = cache
 
-    cached = cache.get(key)
-    if (
-        cached is not None
-        and cached.device == device
-        and cached.numel() == workspace.numel()
-    ):
-        return cached
-
-    # A fresh zeroed buffer on this stream: the memset and the launch are
-    # ordered on the same stream, so the counters are visible as zero.
-    cached = torch.zeros_like(workspace)
-    cache[key] = cached
-    return cached
+    return stream_locks(cache, key, workspace)
 
 
 def _round_up(value: int, multiple: int) -> int:

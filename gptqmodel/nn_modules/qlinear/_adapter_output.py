@@ -95,7 +95,7 @@ def lora_prefill_tile(module, x, streaming, arch_key):
     if arch not in ("gfx1201", "sm_89", "sm_120"):
         return 0
     if streaming:
-        tile = module._stream_tile_width()
+        tile = module._stream_tile_width(x.element_size())
         if x.shape[0] < 2048 or not 512 <= tile <= 2048:
             return 0
     elif x.shape[0] in (512, 2048) and x.shape[1] == module.out_features == 4096:

@@ -122,3 +122,33 @@ flowchart TD
 ```
 
 The default policy leaves both phases eager. Calling `optimize()` without a policy still requests whole-model compilation. Per-call decode settings take priority. Disable compilation explicitly to skip policy prefill. The snapshot reports installed wrappers and fallback, not successful hardware capture. Check fused call counts after generation. The policy does not change standalone or paged execution.
+
+## Quantized inference execution
+
+Use a single policy on a loaded native quantized model. Each call replaces the
+previous phase settings and clears cached generation callables.
+
+```python
+from gptqmodel import OptimizationConfig
+
+model.optimize(OptimizationConfig(fusion=True, compile_prefill=True))
+print(model.execution_plan().routes)
+```
+
+This example requests compiled prefill and eager decode with eligible QKV and
+gate/up groups. Set `compile_decode=True` to request decode compilation too.
+The route report distinguishes requested compilation, installed callables and
+fallback. The fused call counter measures eager execution only. Each kernel
+declares its own packed layout. Unsupported layouts use ordinary projections.
+
+By default tracing uses the original projections. Experimental
+`trace_fusion=True` with `fusion=True` allows a guarded custom operator for
+eligible biased TorchLinear GPTQ INT4 groups in FP16 or BF16 inference. It
+decodes into a dense combined weight and can increase both latency and peak
+memory. Benchmark it for your workload before enabling it.
+
+`stream_workspace_bytes` limits the combined weight tile buffers for each
+streaming TorchLinear call. The minimum is 64 columns times input width,
+buffer count and activation element size. This setting does not enable
+streaming or limit outputs, other temporary tensors or the dense trace operator.
+Marlin lock buffers are reused per stream. QQQ scratch is local to each call.

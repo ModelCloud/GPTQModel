@@ -38,6 +38,7 @@ from ...utils.rocm import IS_ROCM
 from ._adapter_output import finish_awq_output
 from ._checkpoint_layout import awq_gemm_tensor_rules
 from ._compile_support import COMPILE_LEVEL
+from ._fusion_layout import FusionKernelSpec
 from ._numerics import (
     fp32_bias_operand,
     linear_wide_bias,
@@ -731,6 +732,7 @@ class AwqGEMMLinear(AWQuantLinear):
 
     # The bias is added after a wide FP32 reduction, so it keeps its checkpoint
     # width instead of following the model dtype at load time.
+    FUSION_LAYOUT = FusionKernelSpec('awq', fields=('fp32_accum',))
     MODEL_DTYPE_BUFFERS = ()
 
     # for transformers/optimum tests compat

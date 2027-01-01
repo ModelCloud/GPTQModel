@@ -35,6 +35,7 @@ from ...utils.kernel import get_kernel_config, resolve_kernel_config
 from ...utils.torch import HAS_XPU
 from ._adapter_output import finish_awq_output
 from ._compile_support import COMPILE_LEVEL
+from ._fusion_layout import FusionKernelSpec
 
 
 def _cuda_graph_capturing(device: torch.device) -> bool:
@@ -562,6 +563,7 @@ class AwqGEMMTritonLinear(AWQuantLinear):
 
 
     # Preserve both affine scales and bias at their checkpoint precision.
+    FUSION_LAYOUT = FusionKernelSpec('awq', fields=('fp32_accum', 'awq_triton_schedule_mode', 'awq_triton_schedule'))
     MODEL_DTYPE_BUFFERS = ()
 
     QUANT_TYPE = "awq_gemm_triton"

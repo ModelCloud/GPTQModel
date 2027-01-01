@@ -27,6 +27,7 @@ from ...utils.logger import setup_logger
 from ...utils.rocm import IS_ROCM
 from ._adapter_output import finish_awq_output
 from ._compile_support import COMPILE_LEVEL
+from ._fusion_layout import FusionKernelSpec
 from ._numerics import fp32_bias_operand, fp32_epilogue_context
 from ._runtime_cache import tensor_cache_key
 
@@ -46,6 +47,7 @@ class AwqExllamaV2Linear(AWQuantLinear):
     # #4213 measured for the GPTQ sibling). AUTO must therefore rank ExLlamaV2
     # below kernels with a native path for those dtypes. Explicit backend
     # selection still reaches this kernel.
+    FUSION_LAYOUT = FusionKernelSpec('exllamav2', private_fields=('q_handle', '_fusion_native_view'))
     AUTO_NON_FP16_PRIORITY = 1
 
 

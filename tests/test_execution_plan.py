@@ -65,3 +65,56 @@ def test_cuda_fusion_runs_only_in_uncompiled_phases():
         routes = wrapper.execution_plan().routes
         assert routes.fusion_groups > 0
         assert routes.fused_calls == eager_steps * routes.fusion_groups
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA required"))])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("family", ["gate_up", "qkv"])
+@torch.inference_mode()
+def test_traceable_projection(device, dtype, family):
+    wrapper, _ = _wrapper(device=device, dtype=dtype, automatic=False)
+    wrapper.optimize(OptimizationConfig(fusion=True, trace_fusion=True, compile_prefill=True, backend="eager"))
+    group = next(group for group in wrapper._fusion_plan.groups if group.decision.family == family)
+    graphs = []
+
+    def backend(gm, example_inputs):
+        graphs.append(str(gm.graph))
+        return gm.forward
+
+    target = group.parent if family == "gate_up" else group._trace_projection
+    compiled = torch.compile(target, backend=backend, fullgraph=True)
+    for rows in (1, 128):
+        x = torch.randn(1, rows, 64, device=device, dtype=dtype)
+        expected = group.parent_forward(x) if family == "gate_up" else tuple(m(x) for m in group.modules)
+        actual = compiled(x)
+        torch.testing.assert_close(actual, expected)
+        assert "project_int4_group" in graphs[-1]
+        group.modules[0].bias.add_(0.125)
+
+
+def test_workspace_lifetimes():
+    from gptqmodel.utils.workspace import scratch, stream_locks, tile_width
+
+    template = scratch((8,), device="cpu", dtype=torch.int32, zero=True)
+    cache = {}
+    first = stream_locks(cache, 1, template)
+    assert stream_locks(cache, 1, template) is first
+    assert stream_locks(cache, 2, template) is not first
+    assert stream_locks(cache, 1, template[:4]).numel() == 4
+    assert tile_width(512, 128, 2, 2, 65536) == 128
+    with pytest.raises(ValueError):
+        tile_width(512, 128, 2, 2, 1)
+
+
+@torch.inference_mode()
+def test_replacing_projection_policy():
+    wrapper, _ = _wrapper(automatic=False)
+    wrapper.optimize(OptimizationConfig(fusion=True, trace_fusion=True, stream_workspace_bytes=16384))
+    plan = wrapper.fuse()
+    assert plan.groups and all(group.trace_fusion for group in plan.groups)
+    leaf = plan.groups[0].modules[0]
+    assert leaf.stream_workspace_bytes == 16384
+    wrapper.optimize(OptimizationConfig(fusion=True))
+    assert leaf.stream_workspace_bytes is None
+    assert not any(group.trace_fusion for group in wrapper._fusion_plan.groups)

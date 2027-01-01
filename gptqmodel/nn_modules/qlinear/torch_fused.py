@@ -42,6 +42,7 @@ from ._fused_train_state import (
     refresh_runtime_zero_offsets,
     restore_fused_train_state,
 )
+from ._fusion_layout import FusionKernelSpec
 from ._numerics import (
     cpu_matmul_preserve_dtype,
     fp32_bias_operand,
@@ -345,6 +346,7 @@ class TorchFusedLinear(PackableQuantLinear):
     # The casting product is now a custom op with a FakeTensor impl
     # (`_int4pack_mm_cast_op`), so #4068 no longer forces those layers eager
     # (#5110).
+    FUSION_LAYOUT = FusionKernelSpec('cpu_legacy', gptq=True, fields=('linear_mode',))
     TRAITS = frozenset({
         KERNEL_TRAIT.REQUIRES_FORMAT_V2,
         KERNEL_TRAIT.GROUPED,
@@ -475,12 +477,6 @@ class TorchFusedLinear(PackableQuantLinear):
         if getattr(self, "qweight", None) is not None and self.qweight.device.type == "cpu":
             return ("qweight", "qzeros")
         return ("qweight", "qzeros", "scales")
-
-    def optimize(self, backend: str = "inductor", mode: str = None, fullgraph: bool = False):
-        if self.optimized:
-            return
-
-        super().optimize(backend=backend, mode=mode, fullgraph=fullgraph)
 
     def clear_weight_cache(self) -> None:
         """Drop derived state that depends on the loaded packed buffers.

@@ -39,6 +39,7 @@ from ._fused_train_state import (
     refresh_runtime_zero_offsets,
     restore_fused_train_state,
 )
+from ._fusion_layout import FusionKernelSpec
 from ._numerics import (
     cpu_matmul_preserve_dtype,
     fp32_epilogue_context,
@@ -62,6 +63,7 @@ log = setup_logger()
 
 class TorchFusedAwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
     """Torch fused AWQ variant based on GPTQ fused kernels via CPU int4 packing."""
+    FUSION_LAYOUT = FusionKernelSpec('cpu_legacy', fields=('linear_mode',))
 
     QUANT_TYPE = "torch_fused_awq"
     PACK_ARGS = ()  # its QUANT_TYPE never routed pack_module to pack()
@@ -232,12 +234,6 @@ class TorchFusedAwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
         if getattr(self, "qweight", None) is not None and self.qweight.device.type == "cpu":
             return ("qweight", "qzeros")
         return ("qweight", "qzeros", "scales")
-
-    def optimize(self, backend: str = "inductor", mode: str = None, fullgraph: bool = False):
-        if self.optimized:
-            return
-
-        super().optimize(backend=backend, mode=mode, fullgraph=fullgraph)
 
     def prepare_awq_fused_tensors(self, need_zeros: bool = True):
         self.scales.to(torch.float16).contiguous()

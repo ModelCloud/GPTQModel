@@ -35,6 +35,7 @@ from ._fused_train_state import (
     refinalize_fused_state_after_apply,
     restore_fused_train_state,
 )
+from ._fusion_layout import FusionKernelSpec
 from ._numerics import (
     cpu_matmul_preserve_dtype,
     linear_wide_bias,
@@ -62,6 +63,7 @@ log = setup_logger()
 
 class TorchAtenAwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
     """AWQ CPU int4pack backend implemented with local ATen ops."""
+    FUSION_LAYOUT = FusionKernelSpec('cpu_aten', fields=('_cpu_transformed', '_cpu_transform_dtype', 'linear_mode'))
 
     QUANT_TYPE = "awq_torch_aten_kernel"
 
@@ -233,12 +235,6 @@ class TorchAtenAwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
         self._refresh_decode_range_fits()
         super().post_init()
         self.optimize()
-
-    def optimize(self, backend: str = "inductor", mode: str = None, fullgraph: bool = False):
-        if self.optimized:
-            return
-
-        super().optimize(backend=backend, mode=mode, fullgraph=fullgraph)
 
     def _fused_input_dtype(self, x: torch.Tensor) -> bool:
         # One activation dtype per module (contracts/kernel/forward-dtype.md),

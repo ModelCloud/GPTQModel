@@ -24,6 +24,7 @@ from ...utils.logger import setup_logger
 from ...utils.qqq import qqq_gemm, qqq_runtime_available, qqq_runtime_error
 from ...utils.rocm import IS_ROCM
 from ...utils.torch import dynamo_is_compiling
+from ...utils.workspace import scratch
 from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_epilogue_context, scaled_accumulation
@@ -151,7 +152,7 @@ def _allocate_reduce_scratch(
     """
 
     row_count = max_par * 64 if rows is None else _reduce_scratch_rows(rows, max_par)
-    return torch.empty(
+    return scratch(
         (row_count, out_features),
         dtype=torch.int32,
         device=torch.device(device),
@@ -1109,10 +1110,9 @@ class QQQLinear(GroupedQuantLinear):
         other's counters and deadlock (#4665). EXL3 allocates its locks per
         call for the same reason; this array is a few hundred int32 slots.
         """
-        return torch.zeros(
+        return scratch(
             _workspace_numel(self.out_features, self.max_par),
-            dtype=torch.int32,
-            device=device,
+            dtype=torch.int32, device=device, zero=True,
         )
 
     def forward(self, A):

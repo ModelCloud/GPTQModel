@@ -60,6 +60,7 @@ from ...utils.marlin_scalar_type import scalar_types
 from ...utils.rocm import IS_ROCM
 from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
+from ._fusion_layout import FusionKernelSpec
 from ._numerics import (
     linear_wide_bias,
     linear_wide_bias_tiled,
@@ -158,6 +159,7 @@ class MarlinLinear(GPTQQuantLinear):
     # ``torch.cuda.graph`` capture both run, and the replayed output matches
     # eager. ``apply_gptq_marlin_linear`` has no fake/meta implementation, so
     # ``torch.compile`` still stops at EAGER.
+    FUSION_LAYOUT = FusionKernelSpec('marlin', gptq=True)
     TRAITS = frozenset({
         KERNEL_TRAIT.REQUIRES_FORMAT_V2,
         KERNEL_TRAIT.GROUPED,

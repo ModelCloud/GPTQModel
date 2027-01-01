@@ -24,6 +24,7 @@ from types import CellType, FunctionType, MethodType
 import torch
 
 from ..nn_modules.qlinear import _check_forward_dtype
+from ..nn_modules.qlinear._projection_op import project_int4_group
 from ..nn_modules.qlinear._runtime_cache import tensor_cache_key
 from ..utils.marlin import marlin_pad_dim, replace_parameter
 from ..utils.model import get_layers_with_prefixes
@@ -566,6 +567,7 @@ class _FusionGroup:
         self.installed_forward = None
         self.installed_clears = []
         self.calls = 0
+        self.trace_fusion = False
 
     # The published record is the execution contract. These properties keep the
     # historical attribute surface for tests, benchmarks and callers that read
@@ -882,12 +884,45 @@ class _FusionGroup:
             )
             return True
 
+    def _trace_projection(self, x):
+        if (not self.trace_fusion or self.kernel.layout != "gptq" or torch.is_grad_enabled()
+                or x.dtype not in (torch.float16, torch.bfloat16) or x.device.type not in ("cpu", "cuda")
+                or x.numel() == 0 or x.shape[-1] % 8):
+            return None
+        operands = []
+        for name, module in zip(self.names, self.modules):
+            if (getattr(self.parent, name) is not module or module.training or module.bits != 4
+                    or module.in_features != x.shape[-1] or module.adapter is not None
+                    or hasattr(module, "_adapter_binding") or hasattr(module, "_placement_hook")
+                    or module._forward_hooks or module._forward_pre_hooks or module._backward_hooks
+                    or module._backward_pre_hooks or module.online_full_had or module.online_partial_had
+                    or module._streaming_enabled or module.gptq_signed_scales
+                    or "forward" in module.__dict__
+                    or module.out_features != self.widths[len(operands) // 5]
+                    or module.qweight.shape != (module.in_features // 8, module.out_features)
+                    or module.qzeros.shape != (module.scales.shape[0], module.out_features // 8)
+                    or module.scales.shape[1] != module.out_features
+                    or module.bias is None or module.bias.dtype != x.dtype or module.scales.dtype != x.dtype
+                    or module.g_idx.numel() != module.in_features or module.qweight.dtype != torch.int32
+                    or module.qzeros.dtype != torch.int32 or module.out_features % 8
+                    or not (module._decode_fit_cache or {}).get(x.dtype, False)):
+                return None
+            tensors = (module.qweight, module.qzeros, module.scales, module.g_idx.to(x.device), module.bias)
+            if any(t.device != x.device for t in tensors):
+                return None
+            operands.extend(tensors)
+        for module in self.modules:
+            _check_forward_dtype(module, (x,), {})
+        return project_int4_group(x, operands).split(self.widths, dim=-1)
+
     def execute(self, x):
-        if (not self.active or self.parent_state["training"] or x.requires_grad or dynamo_is_compiling()
+        if (not self.active or self.parent_state["training"] or x.requires_grad
                 or self.parent_forward is not self.native_forward
                 or torch.nn.modules.module._global_forward_pre_hooks
                 or torch.nn.modules.module._global_forward_hooks):
             return None
+        if dynamo_is_compiling():
+            return self._trace_projection(x)
         # Base, partial and segmented requests take the native path. Never
         # publish request-local adapters in the shared executor.
         if (self.decision.family == "expert_gate_up" and "_adapter_binding" in vars(self.modules[0])
