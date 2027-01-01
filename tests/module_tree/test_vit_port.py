@@ -35,7 +35,11 @@ from gptqmodel.models.ports.data2vec_vision.modeling import Data2VecVisionForIma
 from gptqmodel.models.ports.deit.checkpoint import checkpoint_key as deit_key
 from gptqmodel.models.ports.deit.checkpoint import feature_key as deit_feature_key
 from gptqmodel.models.ports.deit.configuration import DeiTConfig
-from gptqmodel.models.ports.deit.modeling import DeiTForImageClassificationWithTeacher, DeiTModel
+from gptqmodel.models.ports.deit.modeling import (
+    DeiTForImageClassification,
+    DeiTForImageClassificationWithTeacher,
+    DeiTModel,
+)
 from gptqmodel.models.ports.ijepa.configuration import IJepaConfig
 from gptqmodel.models.ports.ijepa.modeling import IJepaModel
 from gptqmodel.models.ports.vit.checkpoint import checkpoint_key
@@ -77,11 +81,12 @@ _VARIANTS = pytest.mark.parametrize(
         (ViTConfig, ViTForImageClassification, checkpoint_key, "vit.", "logits"),
         (ViTConfig, ViTModel, msn_key, "", "pooler_output"),
         (DeiTConfig, DeiTModel, deit_feature_key, "", "last_hidden_state"),
+        (DeiTConfig, DeiTForImageClassification, deit_key, "deit.", "logits"),
         (DeiTConfig, DeiTForImageClassificationWithTeacher, deit_key, "deit.", "logits"),
         (IJepaConfig, IJepaModel, msn_key, "", "last_hidden_state"),
         (ViTMSNConfig, ViTMSNModel, msn_key, "", "last_hidden_state"),
     ],
-    ids=["beit", "data2vec_vision", "data2vec_features", "vit", "vit_features", "deit_features", "deit", "ijepa", "vit_msn"],
+    ids=["beit", "data2vec_vision", "data2vec_features", "vit", "vit_features", "deit_features", "deit_single", "deit", "ijepa", "vit_msn"],
 )
 
 
@@ -159,8 +164,8 @@ def test_deit_released_projection_plan():
     for layer in model.deit.encoder.layers:
         owners = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
         assert {name for name in owners if plan.find(name).quantize} == _PROJECTIONS
-    with pytest.raises(ValueError, match="both prediction heads"):
-        DeiTConfig(architectures=["DeiTForImageClassification"])
+    with pytest.raises(ValueError, match="Unsupported DeiT"):
+        DeiTConfig(architectures=["DeiTForMaskedImageModeling"])
 
 
 def test_deit_feature_inventory():
@@ -231,7 +236,7 @@ def test_vit_matches_reference(config_cls, model_cls, key_fn, prefix, field):
             "output_attentions": True,
         }
         actual, expected = native(**inputs), reference(**inputs)
-        if prefix == "deit.":
+        if model_cls is DeiTForImageClassificationWithTeacher:
             torch.testing.assert_close(actual.cls_logits, expected.cls_logits)
             torch.testing.assert_close(actual.distillation_logits, expected.distillation_logits)
         for name in (field, "hidden_states", "attentions"):
@@ -252,7 +257,7 @@ def test_dit_packed_reload(tmp_path, recipe):
 def _packed_reload(tmp_path, recipe, config_cls, model_cls, key_fn, prefix, field, *, dit=False):
     source = tmp_path / "variants/base"
     options = _FEATURES if model_cls is Data2VecVisionModel else {}
-    if model_cls in (ViTModel, DeiTModel):
+    if model_cls in (ViTModel, DeiTModel, DeiTForImageClassification):
         options = {"architectures": [model_cls.__name__]}
     elif dit:
         options = _DIT

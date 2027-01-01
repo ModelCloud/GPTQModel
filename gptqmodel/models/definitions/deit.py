@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize DeiT classifier and standalone encoder blocks."""
 
+from dataclasses import replace
+
 from gptqmodel import capabilities as caps
 
 from ..local import DecoderCheckpointLoader, LocalModelLoader
@@ -25,6 +27,14 @@ class DeiTQModel(ViTQModel):
     calibration_device_modules = ("deit.embedder",)
     lm_head = "cls_classifier"
     module_tree = ["deit", *ViTQModel.module_tree[1:]]
+
+
+class DeiTSingleHeadQModel(DeiTQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(DeiTQModel.loader, model_class="gptqmodel.models.ports.deit.modeling.DeiTForImageClassification")
+    lm_head = "classifier"
 
 
 class DeiTFeaturesQModel(ViTMSNQModel):

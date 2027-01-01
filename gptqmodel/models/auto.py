@@ -428,7 +428,7 @@ from .definitions.mask2former import Mask2FormerFeaturesQModel, Mask2FormerQMode
 from .definitions.swin import SwinQModel, swin_definition  # noqa: E402
 from .definitions.beit import BeitQModel, beit_definition  # noqa: E402
 from .definitions.data2vec_vision import Data2VecVisionQModel, data2vec_vision_definition  # noqa: E402
-from .definitions.deit import DeiTFeaturesQModel, DeiTQModel  # noqa: E402
+from .definitions.deit import DeiTFeaturesQModel, DeiTQModel, DeiTSingleHeadQModel  # noqa: E402
 from .definitions.videomae import VideoMAEQModel, videomae_definition  # noqa: E402
 from .definitions.vivit import VivitQModel, vivit_definition  # noqa: E402
 from .definitions.timesformer import TimesformerFeaturesQModel, TimesformerQModel  # noqa: E402
@@ -1539,6 +1539,8 @@ def select_model_definition(model_type: str, config) -> type:
         return ViTHybridFeaturesQModel
     if model_type == "deit" and getattr(config, "architectures", None) == ["DeiTModel"]:
         return DeiTFeaturesQModel
+    if model_type == "deit" and getattr(config, "architectures", None) == ["DeiTForImageClassification"]:
+        return DeiTSingleHeadQModel
     if model_type == "data2vec-audio":
         return data2vec_audio_definition(getattr(config, "architectures", None))
     if model_type == "data2vec-vision":

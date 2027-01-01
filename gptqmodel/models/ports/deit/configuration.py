@@ -9,5 +9,9 @@ class DeiTConfig(ViTConfig):
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
-        if self.architectures and self.architectures not in (["DeiTForImageClassificationWithTeacher"], ["DeiTModel"]):
-            raise ValueError("DeiT requires a distilled classifier with both prediction heads or a DeiTModel feature encoder")
+        if self.architectures and self.architectures not in (
+            ["DeiTForImageClassificationWithTeacher"],
+            ["DeiTForImageClassification"],
+            ["DeiTModel"],
+        ):
+            raise ValueError(f"Unsupported DeiT architecture {self.architectures}")
