@@ -15,3 +15,8 @@ def checkpoint_key(name):
         .replace(".cross_attn.out_proj.", ".cross_attn.out.")
         .replace(".encoder_attn_layer_norm.", ".cross_attn_layer_norm.")
     )
+
+
+def feature_key(name):
+    name = name.removeprefix("detr.").removeprefix("model.")
+    return checkpoint_key("model." + name)
