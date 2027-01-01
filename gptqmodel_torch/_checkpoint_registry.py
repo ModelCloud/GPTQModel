@@ -883,6 +883,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.owlvit.configuration.OwlViTConfig": [
         "owlvit"
     ],
+    "gptqmodel.models.ports.owlvit.configuration.OwlViTVisionConfig": [
+        "owlvit_vision_model"
+    ],
     "gptqmodel.models.ports.paddleocr_vl.configuration_paddleocr_vl.PaddleOCRVLConfig": [
         "paddleocr_vl"
     ],

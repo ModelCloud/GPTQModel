@@ -348,6 +348,7 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | ovis2_6_next | causal, moe | Y | Y | - | - | - | - | - | - | - |
 | owlv2 | vision | Y | Y | - | - | - | - | - | - | - |
 | owlvit | vision | Y | Y | - | - | - | - | - | - | - |
+| owlvit_vision_model | vision | Y | Y | - | - | - | - | - | - | - |
 | paddleocr_vl | vision | Y | Y | - | - | - | - | - | - | - |
 | paligemma | vision | Y | Y | - | - | - | - | - | - | - |
 | parakeet_ctc | audio | Y | Y | - | - | - | - | - | - | - |

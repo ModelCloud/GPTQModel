@@ -10,10 +10,10 @@ from torch.nn import functional as F
 
 from ..d_fine.decoder import RegressionHead
 from ..model_entry import TypedModelBase
-from ..native.clip.modeling_clip import CLIPModel
+from ..native.clip.modeling_clip import CLIPModel, CLIPVisionModel
 from ..runtime import ModelOutput, can_return_tuple
-from .checkpoint import normalize_checkpoint_state
-from .configuration import OwlViTConfig
+from .checkpoint import normalize_checkpoint_state, vision_checkpoint_key
+from .configuration import OwlViTConfig, OwlViTVisionConfig
 
 
 @dataclass
@@ -158,3 +158,25 @@ class OwlViTForObjectDetection(TypedModelBase):
             text_embeds=queries, class_embeds=classes,
             image_embeds=features.unflatten(1, grid), text_model_output=text, vision_model_output=vision,
         )
+
+
+class OwlViTVisionModel(TypedModelBase):
+    config_class = OwlViTVisionConfig
+    main_input_name = "pixel_values"
+    input_modalities = ("image",)
+    _supports_sdpa = True
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.vision_model = CLIPVisionModel(config)
+        self.post_init()
+
+    @staticmethod
+    def _normalize_checkpoint_state_dict(state_dict):
+        return normalize_checkpoint_state(state_dict, vision_checkpoint_key)
+
+    def get_input_embeddings(self):
+        return self.vision_model.embeddings.patch_embedding
+
+    def forward(self, pixel_values, interpolate_pos_encoding=False, **kwargs):
+        return self.vision_model(pixel_values, interpolate_pos_encoding=interpolate_pos_encoding, **kwargs)

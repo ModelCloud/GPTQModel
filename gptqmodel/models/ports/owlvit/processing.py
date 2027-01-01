@@ -7,7 +7,7 @@ from ..runtime import ProcessorMixin
 from ..runtime.constants import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
 from ..runtime.image_transforms import center_to_corners_format
 from ..runtime.image_utils import PILImageResampling
-from ..vit.processing import ViTImageProcessor
+from ..vit.processing import ViTImageProcessor, ViTProcessor
 from .configuration import OwlViTConfig
 
 
@@ -119,3 +119,9 @@ class OwlViTProcessor(ProcessorMixin):
             for result, labels in zip(detections, text_labels, strict=True):
                 result["text_labels"] = [labels[i] for i in result["labels"].tolist()]
         return detections
+
+
+class OwlViTVisionProcessor(ViTProcessor):
+    @classmethod
+    def load(cls, src, config=None, tokenizer=None, **kwargs):
+        return cls(OwlViTImageProcessor.load(src, **kwargs))

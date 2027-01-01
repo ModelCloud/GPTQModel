@@ -253,6 +253,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Swin2SR Lightweight](#swin2sr-lightweight) | `swin2sr` |
 | [SwinV2 Tiny classification and features](#swinv2-tiny) | `swinv2` |
 | [OWL-ViT Base Patch32](#owl-vit-base-patch32) | `owlvit` |
+| [OWL-ViT vision encoder](#owl-vit-vision-encoder) | `owlvit_vision_model` |
 | [OWLv2 Base Patch16 Ensemble](#owlv2-base-patch16-ensemble) | `owlv2` |
 | [YOLOS Tiny](#yolos-tiny) | `yolos` |
 | [D-FINE Nano](#d-fine-nano) | `d_fine` |
@@ -2816,6 +2817,21 @@ with torch.inference_mode():
 
 The depth values express relative distance within the image. The V2 Small
 release has the DINOv2 GELU backbone and a relative-depth head.
+
+### OWL-ViT vision encoder
+
+Load an `OwlViTVisionModel` directory with `GPTQModel.load(path)`. To use the
+[Base Patch32 detector](#owl-vit-base-patch32) as a vision encoder, copy
+`preprocessor_config.json` and the safetensors weights into a new directory.
+Use the detector's `vision_config` as the entire new `config.json`, setting
+`model_type` to `owlvit_vision_model` and `architectures` to `["OwlViTVisionModel"]`.
+Both `vision_model.*` and `owlvit.vision_model.*` weights are supported.
+
+Pass `model.processor(images=image)` as keyword arguments to the model.
+At 768 × 768, Base Patch32 returns 577 class and patch states in
+`last_hidden_state` and the normalized class state in `pooler_output`.
+Use image-only calibration rows for GPTQ or plain AWQ. Each of the 12
+encoder blocks packs six projections. No tokenizer is needed.
 
 ### OWL-ViT Base Patch32
 

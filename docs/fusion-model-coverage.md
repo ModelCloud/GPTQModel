@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **512 registered model types**: **75 qualified** and **437 not
+accounts for all **513 registered model types**: **75 qualified** and **438 not
 qualified for the standard dense executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. The standard matrix
@@ -478,6 +478,7 @@ layout alone does not authorize it.
 | `ovis2_6_next` | `Ovis2_6_NextQModel` | Package-owned Ovis2.6 NaViT/soft-visual-vocabulary wrapper with native Qwen3 Next linear-attention/MoE; fusion executor has not been qualified. |
 | `owlv2` | `Owlv2QModel` | OWLv2 vision encoder projection fusion awaits qualification. |
 | `owlvit` | `OwlViTQModel` | OWL-ViT vision encoder projection fusion awaits qualification. |
+| `owlvit_vision_model` | `OwlViTVisionQModel` | OWL-ViT vision encoder projection fusion awaits qualification. |
 | `paddleocr_vl` | `PaddleOCRVLQModel` | Package-owned multimodal PaddleOCR-VL port with dense vision/projector and a GQA text decoder; fusion executor has not been qualified. |
 | `paligemma` | `PaliGemmaQModel` | Image-prefix decoder. Fused projection execution has not been qualified. |
 | `parakeet_ctc` | `ParakeetCTCQModel` | FastConformer encoder with relative-position attention. Projection fusion has not been qualified. |
