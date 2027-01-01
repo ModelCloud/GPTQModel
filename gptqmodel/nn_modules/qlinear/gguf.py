@@ -1325,6 +1325,16 @@ def _gguf_quantize_q8_1(blocks: np.ndarray) -> np.ndarray:
 
 
 def _gguf_quantize_q8_k(blocks: np.ndarray) -> np.ndarray:
+    # A single tiny block can trigger FP64 division. Bound that fallback to
+    # 1 MiB per wide plane and write each tile into the final packed array.
+    out = np.empty((len(blocks), _GGUF_TYPE_INFO["Q8_K"]["type_size"]), dtype=np.uint8)
+    chunk = 512
+    for start in range(0, len(blocks), chunk):
+        _pack_q8_k_chunk(blocks[start:start + chunk], out[start:start + chunk])
+    return out
+
+
+def _pack_q8_k_chunk(blocks: np.ndarray, out: np.ndarray) -> None:
     # block_q8_K = { fp32 d, int8 qs[256], int16 bsums[16] }; bsums[i] is the
     # int8 code sum of group i (16 elements), used by upstream dot kernels.
     signed_max = np.take_along_axis(blocks, np.abs(blocks).argmax(axis=1, keepdims=True), axis=1)
@@ -1363,11 +1373,9 @@ def _gguf_quantize_q8_k(blocks: np.ndarray) -> np.ndarray:
     q = np.clip(np.rint(scaled), -127, 127).astype(np.int8)
     bsums = q.reshape(-1, 16, 16).sum(axis=2).astype(np.int16)
     rows = blocks.shape[0]
-    out = np.empty((rows, _GGUF_TYPE_INFO["Q8_K"]["type_size"]), dtype=np.uint8)
     out[:, :4] = d.reshape(rows, 1).view(np.uint8).reshape(rows, 4)
     out[:, 4:260] = q.view(np.uint8).reshape(rows, -1)
     out[:, 260:] = bsums.view(np.uint8).reshape(rows, 32)
-    return out
 
 
 def _fallback_gguf_quantize(weight: np.ndarray, tensor_qtype: str) -> np.ndarray:
