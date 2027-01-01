@@ -250,6 +250,12 @@ def collect_hessian_sketches(model, projections, batches, *, device, seed, exclu
                 ids = batch["input_ids"].to(device)
                 mask = batch.get("attention_mask")
                 mask = mask.to(device).bool() if mask is not None else torch.ones_like(ids, dtype=torch.bool)
+                if ids.ndim == 1:
+                    ids = ids.unsqueeze(0)
+                if mask.ndim == 1:
+                    mask = mask.unsqueeze(0)
+                if ids.ndim != 2 or mask.shape != ids.shape:
+                    raise ValueError("CPTC expects matching token and mask vectors or batches")
                 for tokens, keep in zip(ids.split(1), mask.split(1), strict=True):
                     # Preparer batches can include padding. Strip it per
                     # sequence so padding neither enters the model nor G.
