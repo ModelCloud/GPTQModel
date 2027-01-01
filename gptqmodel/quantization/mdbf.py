@@ -224,14 +224,18 @@ def _admm_update(matrix, fixed, current, config, generator):
     del gram
     cross = matrix @ fixed
     dual = torch.zeros_like(current)
-    for _ in range(config.admm_inner_iters):
+    for step in range(config.admm_inner_iters):
         rhs = current - dual
+        del current
         rhs.mul_(rho).add_(cross)
         relaxed = torch.cholesky_solve(rhs.T, cholesky).T
         del rhs
         projected_input = relaxed + dual
         current, parts = _project(projected_input, config.envelope_rank, generator)
         del projected_input
+        # Only the final projection's sign mask and envelopes are returned.
+        if step + 1 < config.admm_inner_iters:
+            del parts
         delta = relaxed - current
         dual.add_(delta)
         del delta, relaxed
