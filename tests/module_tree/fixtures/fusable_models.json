@@ -261,6 +261,10 @@
       "definition": "CLIPQModel",
       "reason": "CLIP has no qualified fusion profile for the bidirectional vision encoder."
     },
+    "clip_text_model": {
+      "definition": "CLIPTextQModel",
+      "reason": "CLIP text has no qualified fusion profile for its causal text encoder."
+    },
     "clip_vision_model": {
       "definition": "CLIPVisionQModel",
       "reason": "CLIP has no qualified fusion profile for the bidirectional vision encoder."
