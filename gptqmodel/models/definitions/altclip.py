@@ -5,7 +5,7 @@
 from gptqmodel import capabilities as caps
 
 from ..local import LocalModelLoader
-from ..ports.altclip.checkpoint import checkpoint_key
+from ..ports.altclip.checkpoint import checkpoint_key, vision_checkpoint_key
 from .vit import ViTQModel
 
 
@@ -30,3 +30,19 @@ class AltCLIPQModel(ViTQModel):
 
     def run_input_capture(self, example, use_cache, data_device):
         return self.model.vision_model(example["pixel_values"])
+
+
+class AltCLIPVisionQModel(AltCLIPQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.altclip.configuration.AltCLIPVisionConfig",
+        model_class="gptqmodel.models.ports.altclip.modeling.AltCLIPVisionModel",
+        processor_class="gptqmodel.models.ports.clip_processor.ProjectedVisionProcessor",
+        checkpoint_key_for_load=vision_checkpoint_key,
+    )
+    checkpoint_key_for_load = staticmethod(vision_checkpoint_key)
+    checkpoint_key_for_lazy_load = checkpoint_key_for_load
+    require_load_tokenizer = False
+    lm_head = None
