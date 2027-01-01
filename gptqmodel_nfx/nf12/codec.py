@@ -141,10 +141,12 @@ def _pack_group_bytes(
     out[:, 4:].copy_(gbits)
 
     escape_ids = escaped.nonzero().squeeze(1)
+    del in_window, meta, escaped
     index = torch.arange(escape_ids.numel(), device=gbits.device, dtype=torch.int64)
     escape_row = torch.zeros(escape_ids.numel(), 12, dtype=out.dtype, device=gbits.device)
     shifts = torch.tensor([0, 8, 16, 24], device=gbits.device)
-    escape_row[:, 4:8] = ((index.view(-1, 1) >> shifts) & 0xFF).to(out.dtype)
+    # Integer copy keeps the low byte of each shifted ID directly.
+    escape_row[:, 4:8].copy_(index.view(-1, 1) >> shifts)
     out[escape_ids] = escape_row
     return out, gbits[escape_ids].contiguous()
 
