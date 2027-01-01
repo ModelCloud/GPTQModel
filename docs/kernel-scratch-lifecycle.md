@@ -26492,3 +26492,134 @@ Hardware coverage is RTX 4090 (`sm_89`) and RTX 5090 (`sm_120`).  Radeon AI
 PRO R9700 (`gfx1201`) was not available on this host; the same Python fallback
 and shared-LU source are compiled for it but its timing and resource profile
 were not measured here.
+
+## AWQ residual quantization scratch
+
+The earlier AWQ sections bound scale search, symmetric staging, packing and
+inference. The remaining `AWQProcessor` paths still materialized full weight
+planes: asymmetric affine staging built full code, FP32 pack and FP32 replay
+planes; MEAN/MEDIAN/STDCLIP fallback intervals built a full
+`(values - center).abs()` plane and widened the whole weight for an overflow
+retry; the clip guard built a full `abs().amax()` plane; the EoRA delta cast
+both operands into full FP32 planes beside the result; DRQ and GSQ hand-offs
+built full FP32 teacher planes; and reservoir materialization/resize
+concatenated or cloned all kept rows.
+
+These paths now use bounded row tiles or in-place owned planes. Row-tiled
+staging and interval math are row-independent and preserve bitwise results;
+the EoRA diff, DRQ centered pack reconstruction and reservoir copies reuse
+owned storage; the GSQ teacher keeps its source dtype because the solver
+already widens each row chunk. No scratch is cached between calls and no
+dense or dequantized weight cache is added.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-plane residual quantization scratch"]
+        W0["weight [out, in]"] --> C0["full rounded code plane"]
+        C0 --> P0["full FP32 pack and replay planes"]
+        W0 --> F0["(w - center).abs() full fallback plane"]
+        W0 --> A0["full abs().amax() clip range plane"]
+        W0 --> E0["source.float() and wq.float() beside result"]
+        W0 --> D0["full FP32 DRQ/GSQ teacher plane"]
+        W0 --> R0["torch.cat of all reservoir rows, then clone"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded residual quantization scratch"]
+        W1["weight [out, in]"] --> T1["1M-element affine row tile"]
+        T1 --> C1["codes; repair; replay and pack writes"]
+        W1 --> F1["4M-element fallback interval tile"]
+        W1 --> A1["4M-element abs amax tile"]
+        W1 --> E1["one FP32 plane: cast source, sub_(wq)"]
+        W1 --> D1["native dtype hand-off; tiled finite and round-trip checks"]
+        W1 --> R1["per-part gather of surviving reservoir rows"]
+    end
+```
+
+| Path | Before | After |
+| --- | --- | --- |
+| Asymmetric staging (`_pseudo_quantize_tensor_into`, `pseudo_quantize_tensor`) | Full rounded code, FP32 pack and FP32 replay planes | `_awq_stage_affine_rows` writes 1M-element row tiles; staged weight and `pack_weight` bitwise identical |
+| Fallback intervals (`_awq_strategy_bounds_typed`) | Full `(values - center).abs()` plane; full widened retry | 4M-element row tiles; intervals bitwise identical |
+| Clip range guard (`_compute_best_clip`) | Full `w.abs().amax()` plane | `_awq_abs_amax_tiled` row tiles; same safe-range verdict |
+| EoRA delta (`_awq_w_wq_diff`) | Two FP32 casts plus result | One FP32 plane, in-place subtraction; bitwise identical |
+| DRQ hand-off (`_apply_drq_to_module`) | Full FP32 source cast, full finite mask, full centered plane | Native dtype hand-off, tiled finite check, in-place centered plane, tiled round-trip |
+| GSQ hand-off (`refine_affine_scalar`) | Full FP32 teacher plane | Native source view; solver widens its own row chunks |
+| Reservoir materialize / resize | Full `torch.cat` and `index_select`; cloned carried rows | `_awq_gather_rows` per part; direct copy into resized buffer |
+
+Measured on 2027-01-01 on a shared host with an idle RTX 4090
+(`CUDA_VISIBLE_DEVICES=0`), `torch 2.15.0+cu132`, load average 24-31, and
+alternating arms from `scripts/bench_ab.py`. CUDA peaks are synchronized
+`torch.cuda.max_memory_allocated` deltas above live inputs; CPU peaks are live
+storage from the `TorchDispatchMode` probe. The shape is 4096x2048 FP16, 4-bit,
+group 128, GEMV_FAST; reservoir rows use hidden 2048, capacity 1024, 512 used
+rows and two 1024-row candidate parts.
+
+| Device | Operation | Peak before | Peak after | Latency before | Latency after |
+| --- | --- | ---: | ---: | ---: | ---: |
+| RTX 4090 | asymmetric stage | 80.62 MiB | **8.38 MiB** | 453.1 us | 671.1 us |
+| RTX 4090 | asymmetric pseudo-quantize | 112.62 MiB | **72.38 MiB** | 514.3 us | 1041.1 us |
+| RTX 4090 | clip range guard | 16.00 MiB | **8.00 MiB** | 24.3 us | 34.6 us |
+| RTX 4090 | fallback bounds MEAN | 32.01 MiB | **16.01 MiB** | 81.5 us | 125.4 us |
+| RTX 4090 | fallback bounds MEDIAN | 32.01 MiB | **16.01 MiB** | 246.8 us | 274.2 us |
+| RTX 4090 | EoRA diff (BF16) | 96.00 MiB | **32.00 MiB** | 191.4 us | **44.4 us** |
+| RTX 4090 | reservoir gather rows | 14.00 MiB | **5.62 MiB** | 16.4 us | 236.0 us |
+| CPU | asymmetric stage | 80.62 MiB | **8.38 MiB** | 410.3 ms | 864.6 ms |
+| CPU | asymmetric pseudo-quantize | 112.50 MiB | **72.38 MiB** | 377.5 ms | 1004.1 ms |
+| CPU | clip range guard | 16.00 MiB | **8.00 MiB** | 11.2 ms | 23.4 ms |
+| CPU | fallback bounds MEAN | 32.01 MiB | **16.01 MiB** | 32.2 ms | 59.5 ms |
+| CPU | fallback bounds MEDIAN | 32.01 MiB | **16.01 MiB** | 29.1 ms | 45.9 ms |
+| CPU | EoRA diff (BF16) | 96.00 MiB | **32.00 MiB** | 23.6 ms | **18.0 ms** |
+| CPU | reservoir gather rows | 14.00 MiB | **5.60 MiB** | 22.4 ms | 33.6 ms |
+
+The tiling trades 0.4-0.9x throughput for 3-10x lower transient memory on these
+shapes; the reservoir gather is a one-time per-module replay cost and its
+Python per-part loop is slower than a single `torch.cat`. The CPU run was on a
+heavily loaded host (load average 24) and is reported as observed, not as a
+speed claim. Commands:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_awq_processor_residual_scratch.py --device cuda:0 \
+  --rows 4096 --cols 2048 --rounds 5 --iters 3 --warmup 1
+PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_awq_processor_residual_scratch.py --device cpu \
+  --rows 4096 --cols 2048 --rounds 4 --iters 1 --warmup 0
+```
+
+Additional peak and parity coverage in
+[tests/test_awq_processor_residual_scratch.py](../tests/test_awq_processor_residual_scratch.py):
+EoRA `apply_quant` at 1024x1024 BF16 falls from 14.0 MiB to **8.0 MiB**; the
+DRQ hand-off at 512x512 FP16 falls from 12.9 MiB to **9.0 MiB**; reservoir
+materialization at hidden 2048 falls from 14.1 MiB to **~6.0 MiB**, and resizing
+512 to 1024 rows falls from 6.0 MiB to **4.0 MiB**. The GSQ hand-off keeps the
+BF16 source dtype instead of allocating a full FP32 teacher plane.
+
+On unmodified base `04efde27e` the new test file fails 11 assertions at the
+intended bounds: asymmetric staging 80.6 MiB vs 16 MiB, asymmetric pseudo
+112.6 MiB vs 80 MiB, clip range 16.0 MiB vs 12 MiB, MEAN and MEDIAN bounds
+32.0 MiB vs 24 MiB, EoRA `apply_quant` 14.0 MiB vs 12 MiB, DRQ hand-off
+12.9 MiB vs 11 MiB, reservoir materialize 14.1 MiB vs 8 MiB and resize 6.0 MiB
+vs 5 MiB; plus the DRQ native-dtype assertion (`float32` vs `float16`) and the
+GSQ teacher dtype assertion (`float32` vs `bfloat16`). All 29 parity, oracle and
+negative-control nodes pass on base. After the change all 40 CPU nodes and all
+64 nodes with CUDA pass.
+
+Contracts:
+
+- Affine staging, fallback intervals and clip range checks are row-independent
+  and bitwise identical; `src == dst` staging computes each tile before
+  overwriting it.
+- The EoRA delta keeps the FP16 branch and the FP32 result dtype; the DRQ
+  hand-off keeps native source dtype and validates finite outputs and packer
+  round trips tile by tile; the GSQ solver widens its own teacher chunks.
+- Reservoir row selection keeps the same deterministic priority order and
+  provenance; resize keeps every previously held row.
+- No inference module, checkpoint layout, deterministic ordering or native
+  kernel is changed.
+
+The benchmark is
+[scripts/bench_awq_processor_residual_scratch.py](../scripts/bench_awq_processor_residual_scratch.py)
+and the per-method notes are in
+[AWQ scale-search memory](awq-scale-search-memory.md#5-residual-quantization-scratch).

@@ -395,6 +395,8 @@ pages below document specific features, compatibility boundaries, and implementa
 - [AWQ search replay and statistics scratch](kernel-scratch-lifecycle.md#awq-search-replay-and-statistics-scratch)
 - [AWQ symmetric search staging and bound precheck scratch](kernel-scratch-lifecycle.md#awq-symmetric-search-staging-and-bound-precheck-scratch)
 - [AWQ final symmetric staging scratch](kernel-scratch-lifecycle.md#awq-final-symmetric-staging-scratch)
+- [AWQ residual quantization scratch](kernel-scratch-lifecycle.md#awq-residual-quantization-scratch)
+- [AWQ residual quantization scratch notes](awq-scale-search-memory.md#5-residual-quantization-scratch)
 - [Native AWQ GEMV and GEMV_FAST bias epilogue](kernel-scratch-lifecycle.md#native-awq-gemv-and-gemv_fast-bias-epilogue)
 - [GPTQ fallback and embedding quantization scratch](kernel-scratch-lifecycle.md#gptq-fallback-and-embedding-quantization-scratch)
 - [GPTQ Hessian solve and finalization scratch](kernel-scratch-lifecycle.md#gptq-hessian-solve-and-finalization-scratch)
