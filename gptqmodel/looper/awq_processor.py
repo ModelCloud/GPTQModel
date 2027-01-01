@@ -750,62 +750,6 @@ def _awq_symmetric_code_bound(
     return bound.clamp_(min=0).to(device=scales.device, dtype=scales.dtype)
 
 
-def _awq_bound_symmetric_codes(
-    codes: torch.Tensor,
-    scales: torch.Tensor,
-    min_code: int,
-    max_code: int,
-    decode_dtype: torch.dtype,
-) -> torch.Tensor:
-    """Cap a symmetric code at the largest magnitude that decodes finitely.
-
-    The selected amplitude can exceed the dtype's finite maximum (STDCLIP's
-    ``3 * std`` for alternating ``+-60000`` is 180000). The scale is still
-    finite, but the top codes would decode to infinity. Limit each code to
-    ``floor(limit / scale)``; ordinary ranges keep ``max_code`` and are
-    unchanged.
-    """
-
-    bound = _awq_symmetric_code_bound(scales, max_code, decode_dtype)
-    return torch.maximum(torch.minimum(codes, bound), -bound).clamp_(min_code, max_code)
-
-
-def _awq_symmetric_grid(
-    w: torch.Tensor,
-    amplitude: torch.Tensor,
-    min_code: int,
-    max_code: int,
-    decode_dtype: torch.dtype,
-) -> Tuple[torch.Tensor, torch.Tensor]:
-    """Stage a symmetric group on the grid the packer will actually store.
-
-    ``amplitude`` is the magnitude the grid is fitted to: ``amax`` for RTN, the
-    selected fallback interval otherwise. The staged value, the stored scale
-    and the code the packer recovers must all name the same grid point, in the
-    dtype the kernel decodes.
-
-    The scale is floored at the smallest positive value of the decode dtype so
-    a dead or tiny group stays storable, then repaired only when the group's
-    amplitude is representable but ``max_code * stored_scale`` is not: that is
-    the FP16 ``65504 / 7 -> 9360`` rounding artefact, and lowering the scale to
-    9352 keeps code 7 usable instead of losing it. A group whose amplitude is
-    itself outside the decode dtype has already given up its top codes, so its
-    scale stays as the strategy selected and only the codes that cannot be
-    exported are capped. Ordinary ranges keep their exact previous grid.
-    """
-
-    scales = (amplitude / max_code).to(w.dtype)
-    scales = scales.clamp_(min=scale_storage_floor(decode_dtype))
-    scales = _awq_repair_symmetric_scale(
-        scales, amplitude, max_code, decode_dtype
-    )
-    codes = _awq_round_quotient(w, scales).to(w.dtype)
-    codes = _awq_bound_symmetric_codes(
-        codes, scales, min_code, max_code, decode_dtype
-    )
-    return codes * scales, scales
-
-
 def _awq_repair_symmetric_scale(
     scales: torch.Tensor,
     amplitude: torch.Tensor,
@@ -911,6 +855,7 @@ def _awq_stage_symmetric_rows(
     bits: int,
     decode_dtype: torch.dtype,
     skip_symmetric_bounds: bool,
+    scales_out: Optional[torch.Tensor] = None,
 ) -> None:
     """Stage a symmetric candidate grid into ``dst_view`` one row tile at a time.
 
@@ -921,7 +866,8 @@ def _awq_stage_symmetric_rows(
     elementwise arithmetic, row maxima, guard repairs and clamp order. When
     ``src_view`` and ``dst_view`` alias the live weight, each tile computes its
     quotient before copying into the same rows, so the source is read before it
-    is overwritten.
+    is overwritten. An optional ``scales_out`` receives each row's repaired
+    scale for callers that return it alongside the staged values.
     """
 
     rows, row_elements = src_view.shape
@@ -942,11 +888,13 @@ def _awq_stage_symmetric_rows(
             max_val = src_tile.abs().amax(dim=1, keepdim=True)
         else:
             max_val = abs_max_rows[rows_slice]
-        scales = (max_val / max_int).clamp_(min=floor)
+        scales = (max_val / max_int).to(src_view.dtype).clamp_(min=floor)
         if not skip_symmetric_bounds:
             scales = _awq_repair_symmetric_scale(
                 scales, max_val, max_int, decode_dtype
             )
+        if scales_out is not None:
+            scales_out[rows_slice].copy_(scales)
         dst_tile.copy_(_awq_round_quotient(src_tile, scales))
         if not skip_symmetric_bounds:
             bound = _awq_symmetric_code_bound(scales, max_int, decode_dtype)
@@ -5913,18 +5861,17 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         # exportable grid must be checked at the checkpoint's scale width, not
         # the source weight width.
         decode_dtype = _awq_symmetric_decode_dtype(input_dtype, effective_format)
+        symmetric_amplitude = None
+        symmetric = False
         if strategy is not FallbackStrategy.RTN:
             minimum, maximum = _awq_strategy_bounds(w, strategy)
             if sym:
                 minimum, maximum = symmetric_range_from_bounds(minimum, maximum)
-                max_int = 2 ** (bits - 1) - 1
-                min_int = -(2 ** (bits - 1))
                 # Divide the wide amplitude before narrowing; the scale always
                 # fits (STDCLIP's widest FP16 endpoint is |center| + 3 * std
                 # <= 4 * 65504, so its scale is at most 37431).
-                w, scales = _awq_symmetric_grid(
-                    w, maximum, min_int, max_int, decode_dtype
-                )
+                symmetric_amplitude = maximum
+                symmetric = True
             else:
                 minimum, maximum = affine_range_with_zero(minimum, maximum)
                 max_int = 2**bits - 1
@@ -5944,14 +5891,28 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
                 w, bits, scaled_zero_offset=scaled_offset, storage_dtype=decode_dtype
             )
         else:
-            max_val = w.abs().amax(dim=1, keepdim=True)
-            max_int = 2 ** (bits - 1) - 1
-            # `amax / max_int` rounds to the nearest representable scale, so a
-            # finite maximum weight can still land on a top code whose product
-            # is not representable in the checkpoint's decode dtype.
-            w, scales = _awq_symmetric_grid(
-                w, max_val, -(2 ** (bits - 1)), max_int, decode_dtype
+            symmetric = True
+
+        if symmetric:
+            # The final staged weight is the returned dequantized plane; every
+            # other magnitude, quotient and bound plane is reduced one row tile
+            # at a time. `amax / max_int` rounds to the nearest representable
+            # scale, so a finite maximum weight can still land on a top code
+            # whose product is not representable in the checkpoint's decode
+            # dtype; the per-tile repair keeps that grid exact.
+            rows = w.shape[0]
+            scales = torch.empty((rows, 1), dtype=w.dtype, device=w.device)
+            staged = torch.empty_like(w)
+            _awq_stage_symmetric_rows(
+                w,
+                staged,
+                abs_max=symmetric_amplitude,
+                bits=bits,
+                decode_dtype=decode_dtype,
+                skip_symmetric_bounds=False,
+                scales_out=scales,
             )
+            w = staged
 
         if not sym:
             if scaled_offset:
@@ -5967,22 +5928,39 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
                 w = (codes - zeros) * scales
             zeros = zeros.view(org_w_shape[0], -1)
 
-        # A single reduction and host read covers every guard. Non-finite
-        # scales and NaN dequantized weights are independent failures, but each
-        # full-tensor scan previously synchronized the stream separately. An
-        # infinite scale is as fatal as NaN: it turns every code into 0 * inf.
-        failures = ~torch.isfinite(scales) | torch.isnan(w)
-        if scaled_offset and not sym:
-            failures = failures | ~torch.isfinite(w) | ((scales != 0) & (stored_scales == 0))
-        if sym:
-            # The staged value must be the grid point the checkpoint stores, in
-            # the dtype the kernel decodes. A value that only becomes finite
-            # through the input-dtype clamp below is not stored: the packer
-            # keeps the overflowing code and the kernel recovers infinity. The
-            # selected interval itself may exceed the decode dtype (STDCLIP's
-            # endpoints do), so check the values, not `max_int * scale`.
-            failures = failures | ~torch.isfinite(w.to(decode_dtype))
-        assert not bool(failures.any())
+        # A single host read covers every guard. Non-finite scales and NaN
+        # dequantized weights are independent failures, but each full-tensor
+        # scan previously materialized another weight-sized boolean or cast
+        # plane. Reduce the same predicates one row tile at a time and combine
+        # them without a host synchronization per tile. An infinite scale is as
+        # fatal as NaN: it turns every code into 0 * inf.
+        failures = None
+        rows = w.shape[0]
+        row_elements = max(w.numel() // max(rows, 1), 1)
+        tile_rows = max(1, _AWQ_SYMMETRIC_TILE_ELEMENTS // row_elements)
+        for start in range(0, rows, tile_rows):
+            rows_slice = slice(start, min(start + tile_rows, rows))
+            tile = w[rows_slice]
+            tile_scales = scales[rows_slice]
+            tile_failures = ~torch.isfinite(tile_scales) | torch.isnan(tile)
+            if scaled_offset and not sym:
+                tile_failures = tile_failures | ~torch.isfinite(tile) | (
+                    (tile_scales != 0) & (stored_scales[rows_slice] == 0)
+                )
+            if sym:
+                # The staged value must be the grid point the checkpoint stores,
+                # in the dtype the kernel decodes. A value that only becomes
+                # finite through the input-dtype clamp below is not stored: the
+                # packer keeps the overflowing code and the kernel recovers
+                # infinity. The selected interval itself may exceed the decode
+                # dtype (STDCLIP's endpoints do), so check the values, not
+                # `max_int * scale`.
+                tile_failures = tile_failures | ~torch.isfinite(
+                    tile.to(decode_dtype)
+                )
+            tile_any = tile_failures.any()
+            failures = tile_any if failures is None else (failures | tile_any)
+        assert not bool(failures)
         if input_dtype.is_floating_point:
             limits = torch.finfo(input_dtype)
             w.clamp_(limits.min, limits.max)
