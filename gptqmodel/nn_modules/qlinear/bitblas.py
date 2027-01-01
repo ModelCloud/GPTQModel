@@ -440,8 +440,9 @@ def unpack_gptq_qzeros(qzeros: torch.Tensor, bits: int, is_gptq_v2: bool = False
     chunk_rows = max(1, min(rows, BITBLAS_UNPACK_CHUNK_BYTES // max(1, out_cols * 4)))
     for start in range(0, rows, chunk_rows):
         stop = min(rows, start + chunk_rows)
-        chunk = (qzeros[start:stop].unsqueeze(-1) >> shifts) & mask
-        unpacked_zeros[start:stop] = chunk.reshape(stop - start, out_cols).to(unpacked_dtype)
+        chunk = (qzeros[start:stop].unsqueeze(-1) >> shifts).bitwise_and_(mask)
+        unpacked_zeros[start:stop].copy_(chunk.reshape(stop - start, out_cols))
+        del chunk
 
     if not is_gptq_v2:
         unpacked_zeros.add_(1)
@@ -475,9 +476,9 @@ def unpack_gptq_qweight(qweight: torch.Tensor, bits: int) -> torch.Tensor:
         stop = min(rows, start + chunk_rows)
         source = raw[start:stop]
         for lane in range(elems_per_int8):
-            unpacked_weight[start:stop, lane::elems_per_int8].copy_(
-                ((source >> (bits * lane)) & mask).view(torch.int8)
-            )
+            dest = unpacked_weight[start:stop, lane::elems_per_int8].view(torch.uint8)
+            torch.bitwise_right_shift(source, bits * lane, out=dest)
+            dest.bitwise_and_(mask)
     return unpacked_weight
 
 
