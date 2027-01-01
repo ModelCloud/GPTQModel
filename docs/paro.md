@@ -343,6 +343,29 @@ backward tests added in this change fail on base `750c3552e` at 194.5, 680.8
 and 169.6 MiB against 155, 500 and 166 MiB bounds; all 39 tests in the file
 pass on the change.
 
+## Grouped best-state snapshot scratch
+
+The grouped `compute_block` and `layer` stages keep the best validation state
+of the optimized modules. `_snapshot_group_best_state` used to allocate a fresh
+snapshot for every validation improvement, converting and cloning each tensor
+again while the previous best snapshot stayed live. It now allocates one
+target-device and target-dtype buffer per active key and refreshes it with
+`copy_`; a first snapshot uses `copy=True` directly. Active-prefix filtering,
+stale-key removal and the in-place rollback contract are unchanged.
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Initial streamed snapshot | Convert and then clone into two buffers | One target buffer with `copy=True` |
+| Validation improvement | Old snapshot plus a second converted snapshot | Existing buffers refreshed with `copy_` |
+| Grouped GPU improvement | Old snapshot plus a new full snapshot | Existing GPU buffers refreshed with `copy_` |
+| Rollback | Restore active-prefix values only | Unchanged |
+
+On a 4096-wide decoder layer (928 MiB FP32), the streamed refresh peak dropped
+from 1152 MiB of replacement scratch to zero extra allocation and latency from
+698.98 ms to 52.62 ms; the grouped GPU refresh saved 928 MiB. Full diagrams,
+commands, noise and red/green evidence are in
+[Paro grouped best-state snapshot scratch](kernel-scratch-lifecycle.md#paro-grouped-best-state-snapshot-scratch).
+
 ## Calibration pseudo-quantize and export scratch
 
 The non-STE reference path used by identity export and

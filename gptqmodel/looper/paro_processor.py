@@ -2066,20 +2066,55 @@ class ParoProcessor(RotaryReplayMixin, LoopProcessor):
         active_prefixes: tuple[str, ...],
         target_device: Optional[torch.device] = None,
         target_dtype: Optional[torch.dtype] = None,
+        snapshot: Optional[dict[str, torch.Tensor]] = None,
     ) -> dict[str, torch.Tensor]:
-        """Capture only the mutable grouped module state instead of the whole layer clone."""
-        return {
-            key: (
-                tensor.detach().clone()
-                if target_device is None and (target_dtype is None or not tensor.is_floating_point() or tensor.dtype == target_dtype)
-                else tensor.detach().to(
-                    device=target_device if target_device is not None else tensor.device,
-                    dtype=target_dtype if target_dtype is not None and tensor.is_floating_point() else tensor.dtype,
-                ).clone()
-            )
-            for key, tensor in layer.state_dict().items()
+        """Capture or refresh only the mutable grouped module state.
+
+        Reusing ``snapshot`` keeps one best-state allocation alive across validation
+        improvements instead of holding the old snapshot while a second copy is
+        built. Each live value is copied into its existing buffer, so rollback still
+        restores exactly the values captured at the best validation loss.
+        """
+        state = layer.state_dict()
+        active_keys = [
+            key for key in state
             if self._group_state_key_matches_prefixes(key, active_prefixes)
-        }
+        ]
+        if snapshot is None:
+            snapshot = {}
+        else:
+            active_set = set(active_keys)
+            for key in list(snapshot):
+                if key not in active_set:
+                    snapshot.pop(key, None)
+
+        with torch.no_grad():
+            for key in active_keys:
+                tensor = state[key]
+                snapshot_dtype = (
+                    target_dtype
+                    if target_dtype is not None and tensor.is_floating_point()
+                    else tensor.dtype
+                )
+                snapshot_device = (
+                    target_device if target_device is not None else tensor.device
+                )
+                captured = snapshot.get(key)
+                if (
+                    captured is None
+                    or captured.shape != tensor.shape
+                    or captured.dtype != snapshot_dtype
+                    or captured.device != snapshot_device
+                ):
+                    captured = tensor.detach().to(
+                        device=snapshot_device,
+                        dtype=snapshot_dtype,
+                        copy=True,
+                    )
+                    snapshot[key] = captured
+                else:
+                    captured.copy_(tensor.detach())
+        return snapshot
 
     @staticmethod
     def _restore_group_best_state(
@@ -2213,6 +2248,7 @@ class ParoProcessor(RotaryReplayMixin, LoopProcessor):
                         layer,
                         active_prefixes=active_prefixes,
                         target_dtype=best_state_dtype,
+                        snapshot=best_state,
                     )
 
             if best_state is not None:
@@ -2379,6 +2415,7 @@ class ParoProcessor(RotaryReplayMixin, LoopProcessor):
                         active_prefixes=active_prefixes,
                         target_device=CPU,
                         target_dtype=best_state_dtype,
+                        snapshot=best_state,
                     )
 
             if best_state is not None:
