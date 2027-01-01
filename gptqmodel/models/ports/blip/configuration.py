@@ -26,6 +26,7 @@ class BlipTextConfig(BlipAttnConfig):
     model_type = "blip_text_model"
     base_config_key = "text_config"
 
+    add_pooling_layer: bool = True
     vocab_size: int = 30524
     encoder_hidden_size: int = 768
     max_position_embeddings: int = 512

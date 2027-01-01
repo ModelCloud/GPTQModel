@@ -25,6 +25,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | BitNet | `bitnet` |
 | BlenderBot / BlenderBot Small | `blenderbot`, `blenderbot-small` |
 | [BLIP captioning, VQA and retrieval](#blip-image-captioning) | `blip` |
+| [BLIP text features](#blip-text-features) | `blip_text_model` |
 | [BLIP image features](#blip-image-features) | `blip_vision_model` |
 | [Kosmos-2 grounded captioning](#kosmos-2-grounded-captioning) | `kosmos-2` |
 | [Florence-2](#florence-2) | `florence2` |
@@ -833,6 +834,21 @@ flowchart LR
 GPTQ and plain AWQ quantize six projections per decoder block. The vision
 encoder, image resampler, segment embeddings, and tied token weights stay
 dense. For calibration, provide processor output for each image and task prompt.
+
+### BLIP text features
+
+Load a standalone bidirectional `BlipTextModel` with
+`model = GPTQModel.load(path, placement=PlacementConfig(device="cpu"))`.
+For [BLIP ITM Base COCO](https://huggingface.co/Salesforce/blip-itm-base-coco/tree/bed8ad38cb2d04a5a4bdf2d071b3c3c0a4aa724c),
+save `text_config` as `config.json` with `"model_type": "blip_text_model"`,
+`"architectures": ["BlipTextModel"]` and `"add_pooling_layer": false` because
+this checkpoint has no pooler. Save the `text_encoder.` tensors alongside
+the config, with or without that prefix.
+
+Calibrate with `input_ids` and `attention_mask` rows. GPTQ and plain AWQ pack
+the self-attention and MLP projections. Image cross-attention and the optional
+pooler stay dense. For image-conditioned token features, also pass
+`encoder_hidden_states` and `encoder_attention_mask` to `model.model`.
 
 ### BLIP image features
 

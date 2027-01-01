@@ -50,3 +50,8 @@ def checkpoint_key(name):
             return "text_decoder.prediction_transform." + suffix.removeprefix("transform.")
         return "text_decoder.lm_head." + suffix.removeprefix("decoder.")
     return name
+
+
+def text_checkpoint_key(name):
+    rooted = "text_encoder." + name.removeprefix("text_encoder.")
+    return checkpoint_key(rooted).removeprefix("text_encoder.")

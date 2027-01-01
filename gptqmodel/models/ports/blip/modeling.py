@@ -16,7 +16,7 @@ from gptqmodel_torch.llama_layers import TwoProjectionMLP
 
 from ..model_entry import TypedModelBase
 from ..native.clip.modeling_clip import CLIPEncoder, CLIPEncoderLayer, CLIPTextEmbeddings
-from ..native.roberta.modeling_roberta import RobertaAttn, RobertaCrossAttn, RobertaSelfAttn
+from ..native.roberta.modeling_roberta import RobertaAttn, RobertaCrossAttn, RobertaPooler, RobertaSelfAttn
 from ..runtime import (
     BaseModelOutputWithPooling,
     CausalLMOutputWithCrossAttentions,
@@ -350,21 +350,56 @@ class BlipForConditionalGeneration(TypedModelBase, GenerationMixin):
         )
 
 
-class BlipTextEncoder(nn.Module):
+class BlipTextEncoder(TypedModelBase):
+    config_class = BlipTextConfig
+    attn_features = EAGER
+
     def __init__(self, config):
-        super().__init__()
-        self.config = config
+        super().__init__(config)
         self.embeddings = BlipTextEmbeddings(config)
         self.layers = nn.ModuleList(
             BlipTextLayer(config, index, is_causal=False) for index in range(config.layers_hidden)
         )
 
-    def forward(self, input_ids, attention_mask, images):
-        text = self.embeddings(input_ids)
+    def forward(self, input_ids, attention_mask, images, image_mask=None, position_ids=None, inputs_embeds=None):
+        text = self.embeddings(input_ids, position_ids, inputs_embeds)
         mask = create_bidirectional_padding_mask(self.config, text, attention_mask)
+        if image_mask is not None:
+            image_mask = create_bidirectional_padding_mask(self.config, text, image_mask, images)
         for layer in self.layers:
-            text = layer(text, attention_mask=mask, encoder_hidden_states=images, is_causal=False)
+            text = layer(
+                text, attention_mask=mask, encoder_hidden_states=images, encoder_attention_mask=image_mask, is_causal=False,
+            )
         return text
+
+
+class BlipTextModel(BlipTextEncoder):
+    """Bidirectional BLIP token features with optional image conditioning."""
+
+    _can_record_outputs = {"hidden_states": BlipTextLayer, "attentions": RobertaSelfAttn, "cross_attentions": RobertaCrossAttn}
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.pooler = RobertaPooler(config) if config.add_pooling_layer else None
+        self.post_init()
+
+    def get_input_embeddings(self):
+        return self.embeddings.token_embedding
+
+    @merge_with_config_defaults
+    @capture_outputs
+    def forward(
+        self, input_ids=None, attention_mask=None, position_ids=None, inputs_embeds=None,
+        encoder_hidden_states=None, encoder_attention_mask=None, is_decoder=False, **kwargs,
+    ):
+        if is_decoder:
+            raise ValueError("BlipTextModel supports bidirectional features only")
+        states = super().forward(
+            input_ids, attention_mask, encoder_hidden_states, encoder_attention_mask, position_ids, inputs_embeds,
+        )
+        return BaseModelOutputWithPooling(
+            last_hidden_state=states, pooler_output=self.pooler(states) if self.pooler is not None else None,
+        )
 
 
 @dataclass
