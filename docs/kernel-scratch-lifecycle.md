@@ -4213,6 +4213,179 @@ CUDA-graph replay and panel release are pinned by
 [Tests](../tests/kernels/test_fp8_w8a8_block_fast_scratch.py),
 [Benchmark](../scripts/bench_fp8_w8a8_block_fast_scratch.py)
 
+## FP8 block-scale fallback staging scratch
+
+The block-scale fallback paths in `TorchFP8Linear` still materialised full
+planes after the single-pass decode and lean panel paths were bounded:
+
+* the non-native W8A16 branch of `_forward_dequant_matmul` (CPU, autocast or
+  FP32 activations) decoded the whole `[out, in]` weight to FP32 beside the
+  full FP32 activation and product planes;
+* the CUDA W8A16 fallback for padded or non-divisible block grids decoded the
+  whole weight in the activation dtype when the decoded payload exceeded
+  `_FP8_BLOCK_DECODE_SCRATCH_BYTES`;
+* the portable W8A8 block fallback (CPU, non-divisible grids, autocast or
+  tracing) decoded the whole FP32 weight, then held the whole FP32 activation
+  and per-token product; and
+* the CPU BF16 recovery retry expanded the whole FP64 block-scale grid and the
+  whole FP64 weight.
+
+The three native block helpers remain unchanged and had no remaining
+full-plane scratch to bound: `fp8_block_cuda.py` decodes into a caller-owned
+output, `fp8_block_triton.py` allocates only its GEMV output and keeps its FP64
+repair product in registers, and `fp8_prescale.py` already works in bounded row
+chunks.  This change is therefore confined to the Torch fallback staging and
+does not add or rename a native kernel entry point.
+
+`_forward_block_fp32_matmul` now keeps the original single-GEMM path while the
+activation, weight and product fit `_FP8_BLOCK_FALLBACK_FULL_BYTES` (96 MiB).
+Above that it bounds activation rows under `_FP8_BLOCK_FALLBACK_ACT_BYTES`
+(64 MiB), output-column panels under `_FP8_BLOCK_FALLBACK_PANEL_BYTES`
+(96 MiB), and each panel's decode chunks under
+`_FP8_BLOCK_PANEL_CHUNK_BYTES` (24 MiB).  A single row chunk reuses one FP32
+activation plane across column panels; differentiable calls concatenate row
+tiles and then column tiles.
+
+`_forward_quantized_block_decode(portable=True)` keeps its original whole-plane
+path while the combined activation, weight and product fit
+`_FP8_W8A8_BLOCK_FULL_FALLBACK_BYTES` (128 MiB).  Larger portable payloads tile
+rows under `_FP8_W8A8_BLOCK_ACT_BYTES` (64 MiB) and output columns under the
+same 96 MiB panel budget, with the existing 24 MiB per-token epilogue slice.
+Both fallback paths use `_decode_block_panel`:
+
+* output columns are decoded in row chunks as a GEMM operand, contiguous
+  `[in, out-panel]` on accelerators so cuBLAS keeps its fast GEMM layout, and a
+  transpose view on CPU to avoid a transpose copy;
+* `_decode_weight_chunk` divides aligned full blocks in place and broadcasts
+  only the partial trailing row/column scale for padded grids, instead of
+  expanding a same-shape scale plane for every chunk; and
+* every panel and chunk is released before the next allocation, with no
+  decoded weight retained on the module.
+
+The CPU BF16 recovery retry now calls `_forward_wide_matmul(..., defer_scale=False)`,
+so its FP64 weight and scale staging use the existing bounded output-column
+chunking.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-plane fallback staging"]
+        F0["_forward_dequant_matmul /<br/>_forward_quantized_wide_matmul fallback"] --> W0["dequantize_weight(dtype=float32)<br/>whole [out, in] weight plane"]
+        F0 --> A0["x.float() or x_q.float()<br/>whole [M, K] activation plane"]
+        W0 --> G0["whole [M, N] FP32 product"]
+        A0 --> G0
+        G0 --> E0["bias, scale and one rounding"]
+        E0 --> O0["activation-dtype out [M, N]"]
+        R0["_recover_cpu_bf16 retry"] --> S0["expanded FP64 scale<br/>plus whole FP64 weight"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded fallback panels and chunks"]
+        F1["block fallback entry"] --> D1{"whole plane fits<br/>fallback budget?"}
+        D1 -- "yes" --> L1["original single-GEMM path"]
+        D1 -- "no" --> P1["row chunk <= 64 MiB<br/>panel plus product <= 96 MiB"]
+        P1 --> R1{"only one row chunk?"}
+        R1 -- "yes" --> S1["reuse one FP32 activation plane<br/>across column panels"]
+        R1 -- "no" --> S2["per-row-chunk activation slice"]
+        S1 --> C1["_decode_block_panel<br/>chunk <= 24 MiB, [in, out] operand"]
+        S2 --> C1
+        C1 --> G1["FP32 GEMM on one panel and row chunk"]
+        G1 --> E1["bias, per-token scale and one rounding"]
+        E1 --> O1["write directly into out slice"]
+        O1 --> M1{"more tiles?"}
+        M1 -- "yes" --> C1
+        M1 -- "no" --> O2["activation-dtype out [M, N]"]
+        C1 -. "partial block grid" .-> B1["full-block views<br/>plus broadcast edge scale"]
+        B1 --> C1
+        L1 --> O2
+    end
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Non-native W8A16 fallback | Whole FP32 weight, activation and product planes | Single-GEMM path up to 96 MiB; otherwise 64 MiB row chunks and 96 MiB panels, each rounded directly into the output |
+| CUDA W8A16 padded fallback | Whole activation-dtype weight decode when decoded bytes exceeded 80 MiB | 80 MiB combined portable panel budget; padded grids decode bounded panels without an expanded scale plane |
+| Portable W8A8 fallback | Whole FP32 weight, activation and product planes | Single-GEMM path up to 128 MiB; otherwise 64 MiB row chunks, 96 MiB panels and 24 MiB per-token epilogue slices |
+| Panel decode | Expanded same-shape block-scale plane per chunk | Full blocks divide in place; only the partial trailing row/column uses a broadcast edge scale |
+| CPU BF16 recovery retry | Expanded full FP64 scale and full FP64 weight | Bounded `_forward_wide_matmul` FP64 chunks |
+| Retained state | None | None; every panel is released before the next and no decoded cache is installed |
+
+| Block fallback contract | State |
+| --- | --- |
+| Operation | Block-scaled FP8 linear: widen FP8 codes exactly, apply the compact block scale in FP32, accumulate the GEMM in FP32, add bias in FP32, apply per-token W8A8 activation scale in the existing FP64 epilogue, then round once into the activation dtype. |
+| Regimes | Small-M decode (`M=1..17`) and large-M prefill (`M=257..2048`) for W8A16 and W8A8 block payloads; CPU, NVIDIA CUDA with autocast or FP32 activations, padded/non-divisible grids, and traced/compiled fallbacks. |
+| Dispatch domain | `weight_scale_method == "block"` in `TorchFP8Linear`. Native fused/single-pass/lean predicates run first and are unchanged. Non-native W8A16 routes to `_forward_block_fp32_matmul`; CUDA activation-dtype W8A16 routes to `_forward_portable_block_matmul` above `_FP8_BLOCK_DECODE_SCRATCH_BYTES`; portable W8A8 routes to `_forward_quantized_block_decode(portable=True)`. Whole-plane legacy paths remain under their budgets. AUTO/native kernel selection is unchanged. |
+| Layouts | Packed `[out, in]` FP8 codes, compact FP32 block scale grid `[ceil(out/br), ceil(in/bc)]`, optional scalar/row/broadcast bias; panel operand is contiguous `[in, out-panel]` on accelerators and a transpose view on CPU; output is contiguous `[M, out]` in the activation dtype. |
+| Numerics | Same FP32 decode, FP32 GEMM, FP64 per-token scale and single rounding as the pre-change fallback. Panel GEMM width changes reduction order only. FP64-oracle relative error gates: `2e-3` FP16, `8e-3` BF16, `2e-5` FP32; measured worst relative errors over the test matrix were `4.25e-4`/`3.97e-4` FP16, `3.26e-3`/`3.08e-3` BF16 and `3.68e-7`/`3.75e-7` FP32 for W8A16/W8A8. Large-shape base comparison: FP32 M=1 and a W8A8 autocast control are bitwise equal; remaining mismatches at `|value| >= 0.1` stay within one BF16 ULP, with only near-zero cancellation exceeding one ULP. |
+| Determinism | Tile order, row chunk and panel width depend only on shapes, dtypes and block rows, never tensor values. Repeated forwards are bitwise equal; no sort/topk or atomics are added. |
+| Arch coverage | Measured on x86 CPU, NVIDIA RTX 4090 (SM89) and RTX 5090 (SM120). ROCm/HIP was not hardware-tested; the portable Torch fallback is device-generic but unverified there. Native block CUDA/Triton paths are unchanged. |
+| Resources | W8A16 fallback: whole plane <= 96 MiB, otherwise activation slice <= 64 MiB, panel plus product <= 96 MiB, decode chunk <= 24 MiB. Portable W8A8: whole plane <= 128 MiB, otherwise row slice <= 64 MiB, panel plus product <= 96 MiB, epilogue slice <= 24 MiB. Packed weights and scales remain resident; decoded panels are call-local. |
+| Runtime contract | No host synchronization or data-dependent host branch; deterministic loop bounds; output dtype equals activation dtype; no persistent decoded weight cache. Native graph-capture claims are unchanged; the new portable fallback is not newly claimed as CUDA-graph capturable. |
+| Selectability | n/a; internal fallback selection. Same-commit A/B sets the corresponding budget constants to `1 << 60` in a benchmark/test process only; there is no environment switch or public config field. |
+
+The native kernel entry points (`cutlass_fp8_block_decode` and the Triton
+block GEMV) are untouched; their contracts remain those documented in the
+preceding FP8 block sections.  `python scripts/prefix_kernels.py` confirms no
+new unprefixed kernel entry was introduced.
+
+Measured on RTX 4090 (SM89, `CUDA_VISIBLE_DEVICES=1`) and RTX 5090 (SM120,
+`CUDA_VISIBLE_DEVICES=2`), `torch 2.15.0+cu132`, CUDA 13.2, Triton 3.9.0, on a
+shared host.  Both GPUs were idle at the start of each run; no exclusive GPU
+lock was taken.  Peak is the `torch.cuda.max_memory_allocated` delta over the
+resident module and input, including the required output.  Latency is the
+interleaved `scripts/bench_ab.py` median (6 rounds, 8 iterations; 3.0%
+measured noise floor from `--self-check --rounds 6 --iters 20`).  The baseline
+arm restores the full-plane staging by raising the block budgets to `1 << 60`;
+the partial-block decoder is active in both arms, so the latency comparison is
+conservative and the base-worktree peak tests are the pre-change reference.
+Command:
+
+```bash
+CUDA_VISIBLE_DEVICES=1 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_fp8_block_fallback_scratch.py --rounds 6 --iters 8
+```
+
+| Device | Path / layer N x K | M | Peak before | Peak after | Median before | Median after | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| RTX 4090 | W8A16 autocast 14336 x 4096 | 1 | 232.20 MiB | 104.04 MiB | 0.9692 ms | 0.9280 ms | 1.044x faster |
+| RTX 4090 | W8A16 autocast 14336 x 4096 | 2048 | 392.00 MiB | 192.12 MiB | 4.8708 ms | 4.9878 ms | within noise |
+| RTX 4090 | W8A16 FP32 14336 x 4096 | 1 | 232.18 MiB | 72.20 MiB | 0.5626 ms | 0.3680 ms | 1.529x faster, bitwise equal |
+| RTX 4090 | W8A16 padded 14335 x 4095 | 1 | 123.96 MiB | 64.00 MiB | 1.3155 ms | 1.0436 ms | 1.261x faster |
+| RTX 4090 | W8A16 padded 14335 x 4095 | 2048 | 279.95 MiB | 155.99 MiB | 2.7067 ms | 2.4586 ms | 1.101x faster |
+| RTX 4090 | W8A8 padded 14335 x 4095 | 2048 | 384.05 MiB | 215.98 MiB | 5.2906 ms | 5.3825 ms | within noise |
+| RTX 4090 | W8A8 autocast 4096 x 4096 | 2048 | 128.13 MiB | 128.13 MiB | 2.1002 ms | 2.0999 ms | unchanged, bitwise equal |
+
+The RTX 5090 repeated all GPU rows with identical peaks; median ratios were
+`1.049`, `0.988`, `1.531`, `1.263`, `1.100`, `0.982` and `0.999`, again all
+within the 3% noise floor or faster.  The FP32 M=1 and W8A8 autocast controls
+were bitwise equal on both GPUs.
+
+CPU measurements used `OMP_NUM_THREADS=1 MKL_NUM_THREADS=1`, 4 rounds and 1
+iteration on the shared host (3-7% measured noise):
+
+| CPU path / layer N x K | M | Peak before | Peak after | Median before | Median after | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | ---------- |
+| W8A16 14336 x 4096 | 1 | 235.87 MiB | 91.61 MiB | 588.34 ms | 487.91 ms | 1.206x faster |
+| W8A16 control 4096 x 4096 | 128 | 71.88 MiB | 71.88 MiB | 226.80 ms | 226.42 ms | within noise, bitwise equal |
+| W8A8 8192 x 4096 | 16 | 138.53 MiB | 89.60 MiB | 354.71 ms | 296.02 ms | 1.198x faster, bitwise equal |
+| W8A8 control 4096 x 4096 | 128 | 77.88 MiB | 77.88 MiB | 225.33 ms | 230.34 ms | within noise, bitwise equal |
+
+The regression suite
+[tests/kernels/test_fp8_block_fallback_scratch.py](../tests/kernels/test_fp8_block_fallback_scratch.py)
+pins seven peak bounds (CPU W8A16/W8A8, CUDA W8A16 autocast decode and
+prefill, CUDA padded W8A16 decode and prefill, CUDA padded W8A8), FP64-oracle
+parity over padded and divisible grids for CPU/CUDA, BF16/FP16, inverse and
+multiplier semantics, row and broadcast bias, decode M=17 and prefill M=257,
+row-outer M=1024, chunked partial grids, gradient parity, deterministic repeats,
+and release of decoded panels.  On base `279f8d6`, all seven peak nodes fail at
+the intended assertions (for example 232.20 vs 128 MiB, 392.00 vs 224 MiB,
+131.96 vs 96 MiB, 279.95 vs 200 MiB, 384.05 vs 260 MiB, 139.67 vs 112 MiB and
+139.88 vs 112 MiB); the candidate passes all 146 cases.
+
+[Tests](../tests/kernels/test_fp8_block_fallback_scratch.py),
+[Benchmark](../scripts/bench_fp8_block_fallback_scratch.py)
+
 ## FP4 and NVFP4 transient scratch
 
 The portable NVFP4 activation encoder (`nvfp4_input`) cast a whole prefill

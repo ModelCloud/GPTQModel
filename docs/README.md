@@ -346,6 +346,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [FP8 W8A8 per-token epilogue and wide-fallback row tiling](kernel-scratch-lifecycle.md#fp8-w8a8-per-token-epilogue-and-wide-fallback-row-tiling)
 - [FP8 W8A8 block fast-branch row and column tiling](kernel-scratch-lifecycle.md#fp8-w8a8-block-fast-branch-row-and-column-tiling)
 - [FP8 portable block-scale lean output-column tiling](kernel-scratch-lifecycle.md#fp8-portable-block-scale-lean-output-column-tiling)
+- [FP8 block-scale fallback staging scratch](kernel-scratch-lifecycle.md#fp8-block-scale-fallback-staging-scratch)
 - [W4A native strided operand scratch](kernel-scratch-lifecycle.md#w4a-native-strided-operand-scratch)
 - [W4A residual stream and packed-weight scratch](kernel-scratch-lifecycle.md#w4a-residual-stream-and-packed-weight-scratch)
 - [W4A NVFP4 portable fallback scratch](kernel-scratch-lifecycle.md#w4a-nvfp4-portable-fallback-scratch)
