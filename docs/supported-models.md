@@ -229,6 +229,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [LayoutLMv3 Base](#layoutlmv3-base), [FUNSD token classification](#layoutlmv3-funsd), [document QA](#layoutlmv3-document-qa) | `layoutlmv3` |
 | [BridgeTower retrieval and masked tokens](#bridgetower-retrieval) | `bridgetower` |
 | [ViLT VQA](#vilt-vqa), [ViLT NLVR2](#vilt-nlvr2), [ViLT retrieval](#vilt-retrieval) | `vilt` |
+| [GroupViT text](#groupvit-text) | `groupvit_text_model` |
 | [GroupViT vision](#groupvit-vision) | `groupvit_vision_model` |
 | [GroupViT scoring and segmentation](#groupvit-image-text-scoring) | `groupvit` |
 | [CLAP fused and unfused](#clap) | `clap` |
@@ -2366,6 +2367,17 @@ Calibrate with image rows from `dict(model.processor(images=image))`.
 GPTQ and plain AWQ pack 48 projections across the 12 vision blocks.
 The text encoder, bridges, fusion layers and selected head stay dense.
 AWQ applies no scale folds.
+
+### GroupViT text
+
+To extract text features from [GroupViT GCC-YFCC](#groupvit-image-text-scoring),
+save its `text_config` as `config.json` with model type `groupvit_text_model`
+and architecture `GroupViTTextModel`. Keep the converted safetensors weights.
+Load this directory with `GPTQModel.load`. Supply pretokenized `input_ids`
+and `attention_mask` from the release tokenizer through Tokenicer. Use the
+same keys for calibration. The encoder returns `last_hidden_state` and
+`pooler_output` before the contrastive projection. GPTQ and plain AWQ
+pack 72 projections across all 12 text layers.
 
 ### GroupViT vision
 

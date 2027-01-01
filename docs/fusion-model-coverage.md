@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **526 registered model types**: **75 qualified** and **451 not
+accounts for all **527 registered model types**: **75 qualified** and **452 not
 qualified for the standard dense executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. The standard matrix
@@ -342,6 +342,7 @@ layout alone does not authorize it.
 | `grinmoe` | `GrinMoeQModel` | Package-owned GRIN-MoE implementation; attention and SparseMixer expert fusion have not been qualified. |
 | `grounding-dino` | `GroundingDinoQModel` | The phrase-conditioned detector uses separate BERT attention and feed-forward projections. Projection fusion awaits qualification. |
 | `groupvit` | `GroupViTQModel` | GroupViT has no qualified fusion profile for the bidirectional vision encoder. |
+| `groupvit_text_model` | `GroupViTTextQModel` | GroupViT has no qualified fusion profile for the causal text encoder. |
 | `groupvit_vision_model` | `GroupViTVisionQModel` | GroupViT has no qualified fusion profile for the bidirectional vision encoder. |
 | `hiera` | `HieraQModel` | Hiera uses pooled queries and native fused QKV. Fusion remains unqualified. |
 | `hubert` | `HubertCTCQModel` | HuBERT CTC keeps split projections in its acoustic encoder. |

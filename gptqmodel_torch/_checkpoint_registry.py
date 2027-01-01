@@ -381,6 +381,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.groupvit.configuration.GroupViTConfig": [
         "groupvit"
     ],
+    "gptqmodel.models.ports.groupvit.configuration.GroupViTTextConfig": [
+        "groupvit_text_model"
+    ],
     "gptqmodel.models.ports.groupvit.configuration.GroupViTVisionConfig": [
         "groupvit_vision_model"
     ],

@@ -22,8 +22,8 @@ from gptqmodel import (
 from gptqmodel.models.definitions.groupvit import GroupViTQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.groupvit.checkpoint import checkpoint_key
-from gptqmodel.models.ports.groupvit.configuration import GroupViTConfig
-from gptqmodel.models.ports.groupvit.modeling import Cross, GroupViTModel, GroupViTVisionModel
+from gptqmodel.models.ports.groupvit.configuration import GroupViTConfig, GroupViTTextConfig
+from gptqmodel.models.ports.groupvit.modeling import Cross, GroupViTModel, GroupViTTextModel, GroupViTVisionModel
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
 from .owl_fixtures import TARGETS, TINY, write_clip_tokenizer
@@ -255,3 +255,39 @@ def test_groupvit_vision_mixer_activation():
         actual = model(pixel_values=pixels)
     torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state)
     torch.testing.assert_close(actual.pooler_output, expected.pooler_output)
+
+
+@pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
+def test_groupvit_pretokenized_text_reload(tmp_path, recipe):
+    config = GroupViTTextConfig(**_PARITY_CONFIG["text_config"])
+    model = GroupViTTextModel(config).eval().bfloat16()
+    source = tmp_path / "text"
+    state = model.state_dict()
+    query = "encoder.layers.0.self_attn.q"
+    state[query + "_proj.weight"] = state.pop(query + ".weight")
+    if recipe is GPTQConfig:
+        state = {"text_model." + name: value for name, value in state.items()}
+    model.save(source, state_dict=state)
+    cpu = PlacementConfig(device="cpu")
+    options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "hub": HubConfig(offline=True),
+                   "dtypes": DtypeConfig(compute=torch.bfloat16)}
+    ids = torch.tensor([[0, 3, 5, 31, 31, 31], [0, 7, 9, 8, 4, 31]])
+    mask = torch.tensor([[1, 1, 1, 1, 0, 0], [1] * 6])
+    inputs = {"input_ids": ids, "attention_mask": mask}
+    dense = GPTQModel.load(source, placement=cpu, **options)
+    torch.testing.assert_close(dense.model.state_dict(), model.state_dict(), rtol=0, atol=0)
+    config = recipe(bits=4, group_size=16, placement=cpu, fallback=None)
+    working = GPTQModel.load(source, quantization=config, **options)
+    rows = [{k: v[i:i + 1] for k, v in inputs.items()} for i in range(2)]
+    working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    target = tmp_path / "packed"
+    working.save(target)
+    packed = GPTQModel.load(target, placement=cpu, **options)
+    assert packed.tokenizer is None
+    assert {name for name, m in packed.model.named_modules() if isinstance(m, BaseQuantLinear)} == {
+        "encoder.layers.0." + name for name in TARGETS
+    }
+    with torch.inference_mode():
+        result = packed.model(**inputs)
+        torch.testing.assert_close(result.pooler_output, result.last_hidden_state[[0, 1], [3, 5]])
+        torch.testing.assert_close(result.last_hidden_state, working.model(**inputs).last_hidden_state, rtol=0, atol=0)

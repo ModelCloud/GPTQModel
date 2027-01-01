@@ -13,7 +13,7 @@ from ..model_entry import TypedModelBase
 from ..native.clip.modeling_clip import CLIPMLP, CLIPAttn, CLIPEncoder, CLIPEncoderLayer, CLIPTextModel
 from ..runtime import BaseModelOutputWithPooling, ModelOutput
 from .checkpoint import normalize_checkpoint_state
-from .configuration import GroupViTConfig, GroupViTVisionConfig
+from .configuration import GroupViTConfig, GroupViTTextConfig, GroupViTVisionConfig
 
 
 class GroupViTAttn(CLIPAttn):
@@ -39,6 +39,7 @@ class GroupViTEncoder(CLIPEncoder):
 
 
 class GroupViTTextModel(CLIPTextModel):
+    config_class = GroupViTTextConfig
     encoder_class = GroupViTEncoder
     _supports_sdpa = False
     _supports_flash_attn = False

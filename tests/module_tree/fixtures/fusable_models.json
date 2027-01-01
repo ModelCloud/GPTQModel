@@ -353,6 +353,10 @@
       "definition": "GroupViTQModel",
       "reason": "GroupViT has no qualified fusion profile for the bidirectional vision encoder."
     },
+    "groupvit_text_model": {
+      "definition": "GroupViTTextQModel",
+      "reason": "GroupViT has no qualified fusion profile for the causal text encoder."
+    },
     "groupvit_vision_model": {
       "definition": "GroupViTVisionQModel",
       "reason": "GroupViT has no qualified fusion profile for the bidirectional vision encoder."
