@@ -10,6 +10,7 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | afmoe | causal, moe | Y | Y | Y | Y | Y | Y | - | - | - |
 | agnes | vision | Y | Y | Y | Y | Y | - | - | - | - |
 | altclip | vision | Y | Y | Y | Y | Y | Y | - | - | - |
+| altclip_text_model | text | Y | Y | - | - | - | - | - | - | - |
 | altclip_vision_model | vision | Y | Y | Y | Y | Y | Y | - | - | - |
 | apertus | causal | Y | Y | Y | Y | Y | Y | - | - | - |
 | apertus1p5 | vision | Y | Y | Y | Y | Y | Y | - | - | - |

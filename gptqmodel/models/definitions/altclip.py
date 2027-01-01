@@ -7,7 +7,8 @@ import torch
 from gptqmodel import capabilities as caps
 
 from ..local import LocalModelLoader
-from ..ports.altclip.checkpoint import checkpoint_key, vision_checkpoint_key
+from ..ports.altclip.checkpoint import checkpoint_key, text_checkpoint_key, vision_checkpoint_key
+from .visual_bert import VisualBertQModel
 from .vit import ViTQModel
 
 
@@ -53,3 +54,21 @@ class AltCLIPVisionQModel(AltCLIPQModel):
     checkpoint_key_for_lazy_load = checkpoint_key_for_load
     require_load_tokenizer = False
     lm_head = None
+
+
+class AltCLIPTextQModel(VisualBertQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.altclip.configuration.AltCLIPTextConfig",
+        model_class="gptqmodel.models.ports.altclip.modeling.AltCLIPTextModel",
+        tokenizer_class=AltCLIPQModel.loader.tokenizer_class,
+        checkpoint_key_for_load=text_checkpoint_key,
+    )
+    checkpoint_key_for_load = staticmethod(text_checkpoint_key)
+    checkpoint_key_for_lazy_load = checkpoint_key_for_load
+    require_load_tokenizer = False
+    calibration_device_modules = ("roberta.embeddings",)
+    lm_head = "transformation"
+    module_tree = ["roberta", "encoder", "layers", *VisualBertQModel.module_tree[3:]]

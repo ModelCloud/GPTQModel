@@ -321,6 +321,10 @@
       "definition": "AltCLIPQModel",
       "reason": "AltCLIP has no qualified fusion profile for the bidirectional vision encoder."
     },
+    "altclip_text_model": {
+      "definition": "AltCLIPTextQModel",
+      "reason": "AltCLIP has no qualified fusion profile for the standalone text encoder."
+    },
     "altclip_vision_model": {
       "definition": "AltCLIPVisionQModel",
       "reason": "AltCLIP Vision has no qualified fusion profile for the bidirectional vision encoder."

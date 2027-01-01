@@ -313,6 +313,7 @@ CONFIG = vendored.CONFIG | _entries({
     "vit_mae": "vit_mae.configuration.ViTMAEConfig",
     "flava": "flava.configuration.FlavaConfig",
     "altclip": "altclip.configuration.AltCLIPConfig",
+    "altclip_text_model": "altclip.configuration.AltCLIPTextConfig",
     "altclip_vision_model": "altclip.configuration.AltCLIPVisionConfig",
     "chinese_clip": "chinese_clip.configuration.ChineseCLIPConfig",
     "chinese_clip_text_model": "chinese_clip.configuration.ChineseCLIPTextConfig",

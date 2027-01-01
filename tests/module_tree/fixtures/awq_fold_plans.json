@@ -1267,6 +1267,16 @@
       }
     }
   },
+  "altclip_text_model": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/altclip/config.json", "key": ["text_config"]},
+      "layers": {
+        "roberta.encoder.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
   "altclip_vision_model": {
     "default": {
       "spec": {"fixture": "fixtures/ports/altclip/config.json", "key": ["vision_config"]},

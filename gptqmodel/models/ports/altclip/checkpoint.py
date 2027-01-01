@@ -12,3 +12,7 @@ def vision_checkpoint_key(name):
     if name.startswith(("embeddings.", "encoder.", "pre_layrnorm.", "post_layernorm.", "final_layernorm.")):
         name = "vision_model." + name
     return checkpoint_key(name)
+
+
+def text_checkpoint_key(name):
+    return checkpoint_key(name.removeprefix("text_model."))

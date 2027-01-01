@@ -170,6 +170,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "siglip2_vision_model": {"default": _released("siglip2_vision_model/config.json")},
     "flava": {"default": _released("flava/config.json")},
     "altclip": {"default": _released("altclip/config.json")},
+    "altclip_text_model": {"default": _released("altclip/config.json", "text_config")},
     "altclip_vision_model": {"default": _released("altclip/config.json", "vision_config")},
     "chinese_clip": {"default": _released("chinese_clip/config.json")},
     "chinese_clip_text_model": {"default": _released("chinese_clip/config.json", "text_config")},
