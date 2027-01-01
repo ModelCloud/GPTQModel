@@ -895,6 +895,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.owlv2.configuration.Owlv2Config": [
         "owlv2"
     ],
+    "gptqmodel.models.ports.owlv2.configuration.Owlv2VisionConfig": [
+        "owlv2_vision_model"
+    ],
     "gptqmodel.models.ports.owlvit.configuration.OwlViTConfig": [
         "owlvit"
     ],

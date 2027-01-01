@@ -260,6 +260,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [OWL-ViT Base Patch32](#owl-vit-base-patch32) | `owlvit` |
 | [OWL-ViT vision encoder](#owl-vit-vision-encoder) | `owlvit_vision_model` |
 | [OWLv2 Base Patch16 Ensemble](#owlv2-base-patch16-ensemble) | `owlv2` |
+| [OWLv2 vision encoder](#owlv2-vision-encoder) | `owlv2_vision_model` |
 | [YOLOS Tiny](#yolos-tiny) | `yolos` |
 | [D-FINE Nano](#d-fine-nano) | `d_fine` |
 | [DEIMv2 Nano](#deimv2-nano) | `deimv2` |
@@ -2920,6 +2921,17 @@ For image-guided detection, supply one cropped exemplar per target image with
 `result = detector.model.image_guided_detection(**pair)`. Match
 `result.logits.sigmoid()` to `result.target_pred_boxes` in patch order.
 Boxes contain normalized center coordinates, width and height.
+
+### OWLv2 vision encoder
+
+For standalone features from [OWLv2 Base Patch16 Ensemble](#owlv2-base-patch16-ensemble),
+follow the [OWL-ViT vision workflow](#owl-vit-vision-encoder) using OWLv2 weights
+and preprocessing. Set `model_type` to `owlv2_vision_model` and `architectures`
+to `["Owlv2VisionModel"]` in the extracted vision configuration.
+Both standalone `vision_model.*` and detector `owlv2.vision_model.*` keys work.
+The image processor pads to a square before resizing to 960 pixels. Each image
+returns 3,601 token states and a pooled class vector. GPTQ and plain AWQ pack
+72 visual projections with image-only calibration.
 
 ### OWLv2 Base Patch16 Ensemble
 

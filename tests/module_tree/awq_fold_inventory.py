@@ -113,6 +113,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "owlvit": {"default": _released("owlvit/config.json")},
     "owlvit_vision_model": {"default": _released("owlvit_vision_model/config.json")},
     "owlv2": {"default": _released("owlv2/config.json")},
+    "owlv2_vision_model": {"default": _released("owlv2_vision_model/config.json")},
     "yolos": {"default": _released("yolos/config.json")},
     "d_fine": {"default": _released("d_fine/config.json")},
     "deimv2": {"default": _released("deimv2/config.json")},
