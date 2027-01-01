@@ -958,3 +958,23 @@ def test_bitblas_awq_direct_pack_strided_words(device):
     packed = bitblas_awq_module._pack_awq_weight_direct(words, 4)
     assert torch.equal(packed.cpu(), expected)
     assert torch.equal(words, original)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")
+@pytest.mark.parametrize("target", ["cpu", "cuda"])
+def test_bitblas_awq_transform_chunk_lifetime(target):
+    # One full 8 MiB INT32 tile followed by a partial tile.
+    source = _make_awq_source(in_features=2048, out_features=1152, group_size=128, device="cuda")
+    shifts = bitblas_awq_module._awq_reverse_shifts(source.qweight.device, 4)
+    torch.cuda.reset_peak_memory_stats()
+    base = torch.cuda.memory_allocated()
+    codes = bitblas_awq_module._unpack_awq_codes_chunked(
+        source.qweight, 4, transpose=True, shifts=shifts, device=torch.device(target),
+    )
+    scratch = torch.cuda.max_memory_allocated() - base - (codes.nbytes if codes.is_cuda else 0)
+    expected, _ = _oracle_awq_codes_and_zeros(source.qweight, source.qzeros, 4)
+    assert codes.device.type == target
+    assert codes.is_contiguous()
+    assert torch.equal(codes.cpu(), expected)
+    # The wide tile may overlap with only one 2 MiB byte tile.
+    assert scratch <= 10 * MiB + 4096, scratch
