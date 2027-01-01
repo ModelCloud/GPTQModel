@@ -819,7 +819,12 @@ class GPTQProcessor(SharedInputCaptureProcessor):
                     and getattr(mask_tls, "mask_has_padding", None) is False
                 ):
                     keep_mask = None
-                rows, row_weights = moe_affinity.calibration_rows(name, inp_tensor, keep_mask)
+                rows, row_weights = moe_affinity.calibration_rows(
+                    name,
+                    inp_tensor,
+                    keep_mask,
+                    all_kept=all_kept is True,
+                )
                 g.add_batch(rows.data, None, batch_index=batch_idx, row_weights=row_weights)
                 return
             if capture_nvfp4:

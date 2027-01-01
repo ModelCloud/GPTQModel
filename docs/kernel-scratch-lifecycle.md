@@ -22145,3 +22145,108 @@ SVD oracle; `test_compensator_fit_uses_bounded_workspace` and
 `test_quantize_does_not_mutate_source_state` is the public-API control.
 `tests/test_leapquant_models.py` keeps the rank-deficient model fixture and
 the SVD-failure `eigh` fallback test.
+
+## EBSS and AGQ calibration scratch
+
+MoEQuant calibration holds two transient buffers whose size follows the
+routed activation and vocabulary instead of the packed weight: AGQ's routing
+order check materializes the expert's routed hidden rows, and EBSS beam
+scoring holds one full-vocabulary score per retained branch.  Neither buffer is
+part of the checkpoint, a Hessian, or inference state.
+
+Previously AGQ validated the routed rows by gathering the whole expert slice
+into one tensor.  Token-major dispatch (Defuser's linear expert loop) first
+tried slot-major order, so the failed comparison held one full copy while the
+second copy was allocated; the all-kept calibration hook then copied the same
+rows again before handing them to GPTQ.  EBSS stored raw logits, computed
+`log_softmax` once for scoring and again for the selected child token, retained
+every candidate's score tensor while concatenating the flat score vector, and
+kept the previous candidates and model logits alive while the next candidates
+were built.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: full routed copy and per-candidate score list"]
+        R1["MoEAffinityCapture.observe_expert_input"] --> C1["gather every routed row<br/>one full copy, two on token-major"]
+        C1 --> C2["torch.equal"]
+        H1["GPTQProcessor hook, all-kept mask"] --> C3["calibration_rows gathers rows again"]
+        B1["EBSS beam step"] --> S1["log_softmax per candidate for scores"]
+        S1 --> S2["append score tensor, torch.cat"]
+        B2["selected child token"] --> S3["recompute log_softmax"]
+        S2 --> S4["deterministic_topk"]
+        S3 --> S5["keep logits and old candidates through the next forward"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: bounded validation chunks and one score buffer"]
+        R2["MoEAffinityCapture.observe_expert_input"] --> C4["_rows_match<br/>4 MiB row chunks"]
+        C4 --> D1{"all rows match?"}
+        D1 -- "No, slot-major" --> C5["retry token-major order"]
+        D1 -- "Yes" --> W1["store tokens and affinities"]
+        C5 --> W1
+        H2["GPTQProcessor hook, all-kept mask"] --> D2{"mask matches token rows?"}
+        D2 -- "Yes" --> V1["return captured rows as a view"]
+        D2 -- "No" --> X1["raise mask mismatch"]
+        B3["EBSS beam step"] --> S6["_candidate_scores fills one flat buffer"]
+        S6 --> S7["deterministic_topk, release scores"]
+        B4["selected child token"] --> S8["read stored log-probs, release old candidates"]
+        S8 --> S9["build next candidates, release model logits"]
+    end
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| AGQ routing-order validation | Full routed activation copy; token-major allocated a second full copy | 4 MiB row chunks; one bounded comparison tensor at a time, one host read on CUDA |
+| AGQ all-kept calibration hook | Copied every routed row and affinity before `add_batch` | Validates mask shape, then returns the captured rows and affinities as views |
+| EBSS candidate payload | Stored raw logits and recomputed `log_softmax` per candidate and per selected token | Stores `log_probs` once; selected tokens index that tensor |
+| EBSS score assembly | One full-vocabulary score tensor per candidate plus `torch.cat` and expression temporaries | One preallocated flat score buffer filled in place with the same arithmetic order |
+| EBSS lifetime | Previous candidates, score list, model logits and next candidates overlapped | Releases scores, old candidates and model logits before building next candidates |
+| Deterministic beam order | `deterministic_topk` over the flat scores | Unchanged; same scores and stable tie order |
+| Persistent state | None | None; every buffer is released when the capture or beam step returns |
+
+The score arithmetic is bitwise identical to the previous out-of-place
+expression: candidate log-probabilities, lengths, balance terms and
+temperature are evaluated in the same order and dtype.  Routing-order
+validation still rejects a mismatched order, and the mask-shape check still
+raises before a view is returned.
+
+Measured with `scripts/bench_ebss_moe_affinity_scratch.py` on a shared host
+with the selected GPU idle, `--rounds 8 --iters 20 --warmup 3`, torch
+2.15.0+cu132, RTX 4090 (`CUDA_VISIBLE_DEVICES=2` -> visible `cuda:0`,
+physical GPU UUID `d458708b...`).  Both arms run in one process and alternate
+through `scripts/bench_ab.py`; the measured A/A
+control noise floor was 3.0%, and each row reports its own noise floor.  Peak
+is the `torch.cuda.max_memory_allocated` delta around one call; latency is the
+round median.  The AGQ shape is 2048 tokens x 2048 hidden, 16 experts, top-8,
+FP32 (the selected expert receives 1053 rows, 8.2 MiB); the EBSS shape is
+vocabulary 151936, width 4, 8 tokens per sentence with 8 candidate rows in the
+forward.
+
+| Case | Peak before (MiB) | Peak after (MiB) | Saved (MiB) | Median before | Median after | Noise | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| AGQ slot-major validation | 9.720 | 5.032 | 4.688 | 96.1 us | 150.7 us | 3.0% | slower, bounded |
+| AGQ token-major validation | 15.531 | 5.032 | 10.499 | 148.0 us | 219.1 us | 3.0% | slower, bounded |
+| AGQ all-kept rows | 7.763 | 0.000 | 7.763 | 58.2 us | 3.4 us | 6.9% | 17.2x faster |
+| EBSS beam step | 13.332 | 5.516 | 7.816 | 4.787 ms | 4.173 ms | 3.0% | 1.15x faster |
+
+The two AGQ validation rows trade a bounded chunk comparison for the full
+routed copy: the extra cost is one CUDA comparison and reduction per 4 MiB
+chunk, while the token-major case removes a second full allocation.  On CPU
+the same fixture measures 8.419 -> 4.032 MiB (slot-major) and
+16.798 -> 4.032 MiB (token-major) with the same `_measure_peak_mib` live-byte
+probe; the all-kept hook measures 8.390 -> 0.000 MiB and EBSS measures
+13.331 -> 5.217 MiB.  CPU latency was not used because the shared host was
+under heavy unrelated CPU load during the run.
+
+Regression coverage is in
+[`tests/test_moequant_scratch_memory.py`](../tests/test_moequant_scratch_memory.py):
+the peak assertions fail on the pre-fix tree for all four cases, the chunked
+validation test corrupts a row in the last 4 MiB chunk and requires the
+routing-order error, the all-kept test requires a storage view, and the
+bitwise score test compares the in-place score buffer against the independent
+out-of-place formula on random, tied and non-finite inputs.  Existing
+`tests/test_moequant_agq.py` and `tests/test_moequant_ebss.py` cover the FP64
+Hessian oracle, masked rows, batched and per-candidate beam selection and
+deterministic tie order.

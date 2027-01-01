@@ -190,10 +190,7 @@ def test_ebss_batched_search_matches_sequential_path(monkeypatch):
 
     # Force the per-candidate fallback used by cache types that cannot select
     # rows on their batch axis, then require the same selected sequences.
-    if hasattr(ebss_module, "_cache_supports_batch_select"):
-        monkeypatch.setattr(
-            ebss_module, "_cache_supports_batch_select", lambda _cache: False
-        )
+    monkeypatch.setattr(ebss_module, "_cache_reorder_api", lambda _cache: None)
     sequential = generate_ebss_calibration(model, config)
 
     assert batched == sequential

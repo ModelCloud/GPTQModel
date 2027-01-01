@@ -111,6 +111,19 @@ The captured row weights are `c_i`; GPTQ applies `sqrt(c_i)` to the input rows
 before `X^T X`. The existing sink-row cap and Hessian chunking compose with
 that scale.
 
+## Calibration scratch
+
+EBSS keeps one preallocated flat score buffer per beam step, stores each
+candidate's log-probabilities once instead of retaining raw logits, and
+releases the previous candidates and model logits before building the next
+beam. AGQ validates routed rows in bounded 4 MiB chunks and returns captured
+rows as views when the calibration mask keeps every token; a mismatched row
+order or mask still raises. Both changes leave the beam order, score values,
+affinities and Hessian math unchanged and retain no transient cache after the
+step. See
+[EBSS and AGQ calibration scratch](kernel-scratch-lifecycle.md#ebss-and-agq-calibration-scratch)
+for the old/new flows and measured peaks.
+
 ## Configuration
 
 GPTQ with both techniques:

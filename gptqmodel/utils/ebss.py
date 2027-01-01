@@ -252,7 +252,7 @@ class _Candidate:
     log_prob_sum: float
     usage: Dict[str, torch.Tensor]
     cache: Any
-    logits: torch.Tensor
+    log_probs: torch.Tensor
 
 
 def _merge_usage(
@@ -287,6 +287,33 @@ def _expert_balance(usage: Dict[str, torch.Tensor], num_experts: Dict[str, int])
     if not sigmas:
         return 0.0
     return sum(sigmas) / float(len(sigmas))
+
+
+def _candidate_scores(
+    candidates: Sequence["_Candidate"],
+    vocab_size: int,
+    num_experts: Dict[str, int],
+    temperature: float,
+) -> torch.Tensor:
+    """Write each beam's score into one flat buffer for deterministic selection."""
+
+    scores = torch.empty(
+        len(candidates) * vocab_size,
+        dtype=torch.float32,
+        device=candidates[0].log_probs.device,
+    )
+    offset = 0
+    for candidate in candidates:
+        sigma = _expert_balance(candidate.usage, num_experts)
+        length = len(candidate.tokens)
+        block = scores[offset : offset + vocab_size]
+        offset += vocab_size
+        block.copy_(candidate.log_probs)
+        block.add_(candidate.log_prob_sum)
+        block.neg_()
+        block.div_(float(length + 1))
+        block.add_(sigma / float(temperature))
+    return scores
 
 
 def _input_device(model: nn.Module) -> torch.device:
@@ -714,10 +741,13 @@ def _sample_ebss_sequences(
                             "EBSS requires a model forward that returns `cache`; "
                             f"{type(model).__name__} returned none."
                         )
-                    logits = output.logits[0, -1].to(dtype=torch.float32)
-                    if logits.numel() < vocab_size:
-                        vocab_size = int(logits.numel())
-                    logits = logits[:vocab_size]
+                    row_logits = output.logits[0, -1]
+                    if row_logits.numel() < vocab_size:
+                        vocab_size = int(row_logits.numel())
+                    log_probs = torch.log_softmax(
+                        row_logits[:vocab_size].to(dtype=torch.float32), dim=-1
+                    )
+                    del row_logits, output
                     usage = observer.end_forward()
                     candidates = [
                         _Candidate(
@@ -725,7 +755,7 @@ def _sample_ebss_sequences(
                             log_prob_sum=0.0,
                             usage=_merge_usage({}, usage, observer.num_experts),
                             cache=cache,
-                            logits=logits,
+                            log_probs=log_probs,
                         )
                     ]
                     reorder_api = _cache_reorder_api(cache)
@@ -733,21 +763,19 @@ def _sample_ebss_sequences(
 
                     for step in range(1, int(config.seq_len)):
                         width = min(int(config.width), len(candidates) * vocab_size)
-                        flat_scores: List[torch.Tensor] = []
-                        for candidate in candidates:
-                            sigma = _expert_balance(candidate.usage, observer.num_experts)
-                            log_probs = torch.log_softmax(candidate.logits, dim=-1)
-                            length = len(candidate.tokens)
-                            flat_scores.append(
-                                -(candidate.log_prob_sum + log_probs) / float(length + 1)
-                                + sigma / float(config.temperature)
-                            )
-                        scores = torch.cat(flat_scores)
+                        scores = _candidate_scores(
+                            candidates,
+                            vocab_size,
+                            observer.num_experts,
+                            float(config.temperature),
+                        )
                         # Eqs. 9–10 minimize the joint perplexity and imbalance cost.
                         top_indices = deterministic_topk(
                             scores, width, largest=False
                         )[1]
+                        del scores
                         flat_indices = top_indices.tolist()
+                        del top_indices
 
                         if batched_cache is not None:
                             # One forward for all retained beams.  Selecting the
@@ -782,39 +810,55 @@ def _sample_ebss_sequences(
                                 use_cache=True,
                                 cache=batched_cache,
                             )
+                            del reorder_indices
                             child_cache = getattr(output, "cache", None)
                             if child_cache is None:
                                 raise ValueError(
                                     "EBSS incremental forward returned no `cache`."
                                 )
                             child_usage = observer.end_forward_split()
-                            next_candidates = []
+                            child_logits = output.logits
+                            del output
+                            selected_meta = []
                             for row, flat_index in enumerate(flat_indices):
                                 parent_index, token = divmod(flat_index, vocab_size)
                                 parent = candidates[parent_index]
-                                parent_log_probs = torch.log_softmax(
-                                    parent.logits, dim=-1
-                                )
-                                token_log_prob = float(parent_log_probs[token].item())
+                                token_log_prob = float(parent.log_probs[token].item())
                                 row_usage = {
                                     key: counts[row]
                                     for key, counts in child_usage.items()
                                 }
-                                next_candidates.append(
-                                    _Candidate(
-                                        tokens=parent.tokens + [token],
-                                        log_prob_sum=parent.log_prob_sum
-                                        + token_log_prob,
-                                        usage=_merge_usage(
+                                selected_meta.append(
+                                    (
+                                        parent.tokens + [token],
+                                        parent.log_prob_sum + token_log_prob,
+                                        _merge_usage(
                                             parent.usage,
                                             row_usage,
                                             observer.num_experts,
                                         ),
-                                        cache=None,
-                                        logits=output.logits[row, -1]
-                                        .to(dtype=torch.float32)[:vocab_size],
                                     )
                                 )
+                            del parent, candidates
+                            next_candidates = []
+                            for row, (tokens, log_prob_sum, usage) in enumerate(
+                                selected_meta
+                            ):
+                                next_candidates.append(
+                                    _Candidate(
+                                        tokens=tokens,
+                                        log_prob_sum=log_prob_sum,
+                                        usage=usage,
+                                        cache=None,
+                                        log_probs=torch.log_softmax(
+                                            child_logits[row, -1][:vocab_size].to(
+                                                dtype=torch.float32
+                                            ),
+                                            dim=-1,
+                                        ),
+                                    )
+                                )
+                            del selected_meta, child_logits
                             candidates = next_candidates
                             batched_cache = child_cache
                             if _cache_reorder_api(child_cache) != reorder_api:
@@ -834,17 +878,29 @@ def _sample_ebss_sequences(
                                 )
                             continue
 
-                        next_candidates: List[_Candidate] = []
+                        selected_meta = []
                         for flat_index in flat_indices:
                             parent_index, token = divmod(flat_index, vocab_size)
                             parent = candidates[parent_index]
-                            parent_log_probs = torch.log_softmax(parent.logits, dim=-1)
-                            token_log_prob = float(parent_log_probs[token].item())
+                            token_log_prob = float(parent.log_probs[token].item())
+                            selected_meta.append(
+                                (
+                                    parent.tokens + [token],
+                                    parent.log_prob_sum + token_log_prob,
+                                    parent.usage,
+                                    parent.cache,
+                                )
+                            )
+                        del parent, candidates
 
-                            child_cache = copy.deepcopy(parent.cache)
+                        next_candidates: List[_Candidate] = []
+                        for tokens, log_prob_sum, usage, parent_cache in selected_meta:
+                            child_cache = copy.deepcopy(parent_cache)
                             observer.begin_forward()
                             output = model(
-                                input_ids=torch.tensor([[token]], dtype=torch.long, device=device),
+                                input_ids=torch.tensor(
+                                    [[tokens[-1]]], dtype=torch.long, device=device
+                                ),
                                 use_cache=True,
                                 cache=child_cache,
                             )
@@ -854,17 +910,26 @@ def _sample_ebss_sequences(
                                     "EBSS incremental forward returned no `cache`."
                                 )
                             child_usage = observer.end_forward()
+                            child_logits = output.logits[0, -1]
+                            del output
                             next_candidates.append(
                                 _Candidate(
-                                    tokens=parent.tokens + [token],
-                                    log_prob_sum=parent.log_prob_sum + token_log_prob,
+                                    tokens=tokens,
+                                    log_prob_sum=log_prob_sum,
                                     usage=_merge_usage(
-                                        parent.usage, child_usage, observer.num_experts
+                                        usage, child_usage, observer.num_experts
                                     ),
                                     cache=child_cache,
-                                    logits=output.logits[0, -1].to(dtype=torch.float32)[:vocab_size],
+                                    log_probs=torch.log_softmax(
+                                        child_logits[:vocab_size].to(
+                                            dtype=torch.float32
+                                        ),
+                                        dim=-1,
+                                    ),
                                 )
                             )
+                            del child_logits
+                        del selected_meta
                         candidates = next_candidates
 
                     def final_score(candidate: _Candidate) -> float:
