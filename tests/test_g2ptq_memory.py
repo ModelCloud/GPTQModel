@@ -6,12 +6,14 @@
 from __future__ import annotations
 
 import weakref
+from copy import deepcopy
 
 import pytest
 import torch
 import torch.nn as nn
 from torch.utils._python_dispatch import TorchDispatchMode
 
+from gptqmodel.looper.g2ptq_processor import G2PTQProcessor, _fresh_value
 from gptqmodel.quantization.config import G2PTQConfig, QuantizeConfig
 from gptqmodel.quantization.g2ptq import (
     G2PTQ,
@@ -391,3 +393,142 @@ def test_g2ptq_solver_preserves_a_caller_held_hessian():
     )
     task.quantize(blocksize=4)
     assert torch.equal(hessian, original)
+
+
+# ---------------------------------------------------------------------------
+# Processor replay scratch bounds.  These pin the row-tiled statistics and
+# the no-copy paths that replace full FP32 activation, saliency and parameter
+# clones in the block refresh.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_g2ptq_processor_statistics_scratch_is_bounded(device):
+    torch.manual_seed(7)
+    rows, columns = 4096, 2048
+    activation = torch.randn((rows, columns), device=device, dtype=torch.float16)
+    gradient = torch.randn((rows, columns), device=device, dtype=torch.float16)
+
+    (module_rows, saliency), rows_peak = _measure(
+        lambda: G2PTQProcessor._module_rows(activation, gradient),
+        inputs=(activation, gradient),
+    )
+    assert rows_peak < 48 * _MIB, f"{device} module rows peak {rows_peak / _MIB:.2f} MiB"
+
+    # Independent FP32 reference for the widened square.
+    expected_saliency = gradient.float().square()
+    torch.testing.assert_close(saliency, expected_saliency, rtol=0, atol=0)
+
+    _, energy_peak = _measure(
+        lambda: G2PTQProcessor._activation_square(module_rows),
+        inputs=(activation, gradient, module_rows, saliency),
+    )
+    assert energy_peak < 24 * _MIB, f"{device} activation square peak {energy_peak / _MIB:.2f} MiB"
+
+    hessian, hessian_peak = _measure(
+        lambda: G2PTQProcessor._accumulate_grouped_hessian(
+            None, module_rows, saliency, num_groups=4
+        ),
+        inputs=(activation, gradient, module_rows, saliency),
+    )
+    assert hessian.shape == (4, columns, columns)
+    assert hessian_peak < 112 * _MIB, f"{device} grouped hessian peak {hessian_peak / _MIB:.2f} MiB"
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_g2ptq_chunked_statistics_match_fp64_oracle(device, monkeypatch):
+    monkeypatch.setattr(
+        "gptqmodel.looper.g2ptq_processor._G2PTQ_PROCESS_TILE_ELEMENTS", 1024, raising=True
+    )
+    generator = torch.Generator().manual_seed(19)
+    rows, columns, channels, groups = 137, 17, 12, 3
+    activation = torch.randn((rows, columns), generator=generator).to(device)
+    gradient = torch.randn((rows, channels), generator=generator).to(device)
+    gradient[0, :] = 0.0  # one all-zero saliency row
+
+    rows_view, saliency = G2PTQProcessor._module_rows(activation, gradient)
+    actual = G2PTQProcessor._accumulate_grouped_hessian(
+        None, rows_view, saliency, num_groups=groups
+    )
+    a64 = rows_view.double()
+    s64 = saliency.double()
+    per_group = channels // groups
+    expected = torch.stack(
+        [
+            torch.einsum(
+                "i,ij,ik->jk",
+                s64[:, group * per_group:(group + 1) * per_group].mean(dim=1),
+                a64,
+                a64,
+            )
+            for group in range(groups)
+        ]
+    )
+    torch.testing.assert_close(
+        actual.double(), expected, rtol=1e-5, atol=1e-5 * float(a64.square().sum())
+    )
+
+    actual_energy = G2PTQProcessor._activation_square(rows_view)
+    expected_energy = a64.square().sum(dim=0)
+    torch.testing.assert_close(actual_energy.double(), expected_energy, rtol=1e-5, atol=1e-5)
+
+    # Control boundaries: no rows and an all-zero saliency input.
+    empty = torch.empty((0, columns), device=device)
+    assert torch.equal(
+        G2PTQProcessor._activation_square(empty), torch.zeros(columns, device=device)
+    )
+    zero_hessian = G2PTQProcessor._accumulate_grouped_hessian(
+        None,
+        torch.zeros((4, columns), device=device),
+        torch.zeros((4, channels), device=device),
+        num_groups=groups,
+    )
+    assert not torch.count_nonzero(zero_hessian)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_g2ptq_differentiable_block_reuses_frozen_parameter_storage(device):
+    layer = nn.Sequential(
+        nn.Linear(1024, 1024, bias=False, device=device),
+        nn.GELU(),
+        nn.Linear(1024, 512, bias=False, device=device),
+    )
+    with torch.no_grad():
+        for parameter in layer.parameters():
+            parameter.requires_grad_(False)
+    owned = deepcopy(layer)
+    owned_ptrs = [
+        parameter.untyped_storage().data_ptr() for parameter in owned.parameters()
+    ]
+
+    snapshot, peak = _measure(
+        lambda: G2PTQProcessor._differentiable_block(owned, layer=layer),
+        inputs=tuple(owned.parameters()),
+    )
+    assert snapshot is owned
+    assert peak < 1 * _MIB, f"{device} differentiable block cloned {peak / _MIB:.2f} MiB"
+    assert all(parameter.requires_grad for parameter in snapshot.parameters())
+    # Non-inference frozen leaves are reused, not rebuilt as fresh storage.
+    for original, rebuilt in zip(layer.parameters(), snapshot.parameters(), strict=True):
+        assert rebuilt.untyped_storage().data_ptr() != original.untyped_storage().data_ptr()
+        assert not original.requires_grad
+    assert [
+        parameter.untyped_storage().data_ptr() for parameter in snapshot.parameters()
+    ] == owned_ptrs
+    snapshot(torch.randn((4, 1024), device=device)).square().sum().backward()
+    assert all(parameter.grad is not None for parameter in snapshot.parameters())
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_g2ptq_fresh_value_reuses_ordinary_tensors_and_copies_inference_tensors(device):
+    ordinary = torch.randn((128, 128), device=device)
+    reused = _fresh_value(ordinary)
+    assert reused.untyped_storage().data_ptr() == ordinary.untyped_storage().data_ptr()
+    assert not reused.is_inference()
+
+    with torch.inference_mode():
+        inference = torch.randn((128, 128), device=device)
+    copied = _fresh_value(inference)
+    assert copied.untyped_storage().data_ptr() != inference.untyped_storage().data_ptr()
+    assert not copied.is_inference()
+    torch.testing.assert_close(copied, inference, rtol=0, atol=0)

@@ -77,6 +77,11 @@ _REPLAY_MANAGED_KWARGS = frozenset({"attention_mask", "position_ids", "use_cache
 #: Rows are independent, so the row chunking is exact.
 _LAST_BLOCK_LOGIT_CHUNK_ELEMENTS = 1 << 25
 
+#: Elements per row tile for processor-side activation statistics.  The
+#: FP32 cast, squared-saliency and weighted-activation planes are bounded to
+#: this budget instead of scaling with the captured token count.
+_G2PTQ_PROCESS_TILE_ELEMENTS = 4_000_000
+
 
 def _first_tensor(value: Any) -> Optional[torch.Tensor]:
     """Return the first tensor in a nested forward output, or ``None``."""
@@ -115,7 +120,10 @@ def _fresh_value(value: Any) -> Any:
     """Detach and clone tensors so autograd may save them for backward."""
 
     if torch.is_tensor(value):
-        return value.detach().clone()
+        detached = value.detach()
+        # Inference tensors cannot be saved for backward and must be copied.
+        # Ordinary calibration tensors may be reused as detached constants.
+        return detached.clone() if value.is_inference() else detached
     if isinstance(value, dict):
         return {key: _fresh_value(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
@@ -929,7 +937,7 @@ class G2PTQProcessor(GPTQProcessor):
                         saliency,
                         num_groups=tasks[name].qcfg.g2ptq.num_groups,
                     )
-                    energy = activations.float().square().sum(dim=0)
+                    energy = self._activation_square(activations)
                     activation_squares[name] = (
                         energy
                         if activation_squares[name] is None
@@ -1026,6 +1034,9 @@ class G2PTQProcessor(GPTQProcessor):
         The parameter objects are rebuilt rather than having ``.data``
         assigned: assigning data leaves the parameter itself flagged as an
         inference tensor, and autograd then refuses to save it for backward.
+        Non-inference frozen leaves keep their existing storage: the snapshot
+        owns them, so toggling ``requires_grad`` avoids cloning an entire
+        floating-point block just to differentiate through it.
         """
 
         replacements = {}
@@ -1034,7 +1045,7 @@ class G2PTQProcessor(GPTQProcessor):
                 if parameter is None:
                     continue
                 differentiable = parameter.is_floating_point() or parameter.is_complex()
-                if parameter.is_inference() or (differentiable and not parameter.requires_grad):
+                if parameter.is_inference():
                     # All registrations of a tied weight must use the same leaf.
                     key = id(parameter)
                     if key not in replacements:
@@ -1042,6 +1053,8 @@ class G2PTQProcessor(GPTQProcessor):
                             parameter.detach().clone(), requires_grad=differentiable
                         )
                     module._parameters[name] = replacements[key]
+                elif differentiable and not parameter.requires_grad:
+                    parameter.requires_grad_(True)
             for name, buffer in list(module._buffers.items()):
                 if buffer is None:
                     continue
@@ -1185,7 +1198,36 @@ class G2PTQProcessor(GPTQProcessor):
         grad_rows = output_grad.reshape(-1, output_grad.shape[-1])
         if rows.shape[0] != grad_rows.shape[0]:
             return None
-        return rows.detach(), grad_rows.detach().float().square()
+        grad_rows = grad_rows.detach()
+        if grad_rows.dtype == torch.float32:
+            saliency = grad_rows.square()
+        else:
+            saliency = grad_rows.to(dtype=torch.float32)
+            saliency.square_()
+        return rows.detach(), saliency
+
+    @staticmethod
+    def _activation_square(activations: torch.Tensor) -> torch.Tensor:
+        """Column-wise sum of squares in bounded FP32 row tiles."""
+
+        columns = int(activations.shape[-1])
+        energy = torch.zeros(
+            (columns,), dtype=torch.float32, device=activations.device
+        )
+        if activations.shape[0] == 0 or columns == 0:
+            return energy
+        tile_rows = max(1, _G2PTQ_PROCESS_TILE_ELEMENTS // max(1, columns))
+        for start in range(0, activations.shape[0], tile_rows):
+            stop = min(start + tile_rows, activations.shape[0])
+            chunk = activations[start:stop]
+            if chunk.dtype == torch.float32:
+                squares = chunk.square()
+            else:
+                squares = chunk.to(dtype=torch.float32)
+                squares.square_()
+            energy.add_(squares.sum(dim=0))
+            del squares, chunk
+        return energy
 
     @staticmethod
     def _accumulate_grouped_hessian(
@@ -1195,7 +1237,13 @@ class G2PTQProcessor(GPTQProcessor):
         *,
         num_groups: int,
     ) -> torch.Tensor:
-        """Add ``sum_i s[g, i] x_i x_i^T`` for every output-channel group."""
+        """Add ``sum_i s[g, i] x_i x_i^T`` for every output-channel group.
+
+        Rows stream through bounded FP32 tiles and accumulate directly into
+        each group's owned ``[columns, columns]`` factor, so neither the
+        cast activation plane, the weighted activation plane nor a second
+        full Hessian-sized product plane is materialized.
+        """
 
         columns = activations.shape[1]
         groups = int(num_groups)
@@ -1209,19 +1257,23 @@ class G2PTQProcessor(GPTQProcessor):
                 device=activations.device,
             )
         saliency = saliency.to(device=activations.device, dtype=torch.float32)
-        activations = activations.to(dtype=torch.float32)
-        product = None
+        rows = int(activations.shape[0])
+        tile_rows = max(1, _G2PTQ_PROCESS_TILE_ELEMENTS // max(1, columns))
         for group in range(groups):
             start = group * channels
             weights = saliency[:, start:start + channels].mean(dim=1)
             if not torch.any(weights):
                 continue
-            weighted = activations * weights.unsqueeze(1)
-            if product is None:
-                product = torch.empty_like(hessian[group])
-            # The explicit output keeps FP32 products out of ambient autocast.
-            torch.mm(weighted.mT, activations, out=product)
-            hessian[group].add_(product)
+            destination = hessian[group]
+            for row in range(0, rows, tile_rows):
+                stop = min(row + tile_rows, rows)
+                chunk = activations[row:stop]
+                if chunk.dtype != torch.float32:
+                    chunk = chunk.to(dtype=torch.float32)
+                weighted = chunk * weights[row:stop].unsqueeze(1)
+                # Explicit FP32 operands keep the product out of ambient autocast.
+                destination.addmm_(weighted.mT, chunk)
+                del weighted, chunk
         return hessian
 
     @staticmethod
@@ -1275,9 +1327,11 @@ class G2PTQProcessor(GPTQProcessor):
 
             quant_prob = log_prob.exp()
             grad_g = quant_prob - reference_prob
-            grad_h = quant_prob.clone()
+            # ``grad_g`` already copied the probabilities; mutate the
+            # remaining plane for the NLL gradient instead of cloning it.
+            grad_h = quant_prob
             grad_h[torch.arange(labels.numel(), device=grad_h.device), labels] -= 1.0
-            del quant_prob
+            del quant_prob, log_prob, reference_prob, reference_logits, logits
 
             grad_hidden_g = head_path.input_grad(grad_g).to(hidden.device)
             grad_hidden_h = head_path.input_grad(grad_h).to(hidden.device)
@@ -1315,7 +1369,7 @@ class G2PTQProcessor(GPTQProcessor):
         if hidden <= 0:
             raise RuntimeError("G2PTQ block replay produced an empty hidden axis.")
         difference = quantized - target
-        loss_g = 0.5 * difference.square().sum() / hidden
+        loss_g = 0.5 * difference.square_().sum() / hidden
         # Theorem 1: the Fisher proxy adds Gaussian noise to the model output
         # and keeps it as a detached target, so the residual is exactly the
         # injected noise.
@@ -1323,7 +1377,7 @@ class G2PTQProcessor(GPTQProcessor):
             quantized.shape, device=quantized.device, dtype=quantized.dtype, generator=generator
         ) * math.sqrt(hidden)
         residual = quantized - quantized.detach() - noise
-        loss_h = 0.5 * residual.square().sum() / hidden
+        loss_h = 0.5 * residual.square_().sum() / hidden
         return loss_g, loss_h
 
 

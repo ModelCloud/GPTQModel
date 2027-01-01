@@ -243,6 +243,17 @@ configurations; scalar `avg_loss` summation can differ by about `1e-10`.
 | Compensation `M`, `error`, `loss` | Full planes retained through the column loop | Block-local `M` slice, block-local error (`None` for the solver) and a scalar loss accumulator |
 | Hessian lifetime | Held through `trust_region_beta` | Released before the trust-region pass |
 
+The processor replay also bounds its transient planes: the block refresh
+computes squared output gradients in one FP32 plane, accumulates the Fisher
+Hessian and activation square in 4M-element row tiles directly into the
+group's owned `[columns, columns]` factor, reuses non-inference frozen
+parameter storage inside the owned snapshot, and reuses ordinary detached
+capture tensors instead of cloning each batch. Inference tensors still clone
+before autograd. The chunked accumulation matches the full-plane expression
+within FP32 summation order (relative error below `2e-7` on tested shapes) and
+matches the independent FP64 oracle within `1e-5`; see
+[G²PTQ processor replay scratch](kernel-scratch-lifecycle.md#tesseraq-and-g2ptq-processor-replay-scratch).
+
 See [G²PTQ quantization scratch](kernel-scratch-lifecycle.md#g2ptq-quantization-scratch)
 for the lifecycle flowcharts, measurement tables and contract.
 

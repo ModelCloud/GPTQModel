@@ -26001,3 +26001,200 @@ Limitations: measured on one RTX 4090, one RTX 5090 and CPU only; ROCm, MPS,
 XPU and TT hardware were not run.  The NVFP4 solver's internal scratch is
 unchanged by this processor change.  CPU latency was dominated by shared-host
 load and is not used as a speedup claim.
+## TesseraQ and G2PTQ processor replay scratch
+
+The G2PTQ block refresh and the TesseraQ block-training copy both replay
+captured calibration batches through a differentiable block snapshot. Before
+this change the G2PTQ refresh materialized a full FP32 activation cast, a full
+FP32 squared-saliency plane, a full weighted-activation plane and a separate
+`[columns, columns]` product plane per output-channel group; its snapshot also
+rebuilt every frozen parameter as a fresh clone, and its replay cloned every
+captured input, target, mask and kwarg. The TesseraQ processor converted a
+standalone FP16 source weight to FP32 and then cloned it again, cloned and
+then cast fresh inputs, squared the token residual into a second full plane,
+and copied each freshly materialized soft or finalized FP32 projection plane
+into a second source buffer. Those transient planes are now row-tiled,
+in-place or adopted:
+
+```mermaid
+flowchart LR
+    subgraph OLD_G2["Before: G2PTQ block refresh"]
+        direction TB
+        A0["captured activation"] --> C0["full FP32 cast"]
+        C0 --> S0["full squared saliency"]
+        C0 --> W0["full weighted activation"]
+        W0 --> P0["full product per group"]
+        P0 --> H0["add to group Hessian"]
+        C0 --> E0["full cast and square energy"]
+        F0["frozen non-inference parameter"] --> K0["fresh clone per tensor"]
+        I0["captured input, target or mask"] --> X0["clone per batch"]
+    end
+    style C0 fill:#ffccc7,stroke:#cf1322
+    style S0 fill:#ffccc7,stroke:#cf1322
+    style W0 fill:#ffccc7,stroke:#cf1322
+    style P0 fill:#ffccc7,stroke:#cf1322
+    style E0 fill:#ffccc7,stroke:#cf1322
+    style K0 fill:#ffccc7,stroke:#cf1322
+    style X0 fill:#ffccc7,stroke:#cf1322
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW_G2["After: G2PTQ block refresh"]
+        direction TB
+        A1["captured activation"] --> C1["4M-element row tile cast"]
+        G1["captured output gradient"] --> S1["row tile FP32 square"]
+        C1 --> W1["tile weighted activation"]
+        S1 --> W1
+        W1 --> H1["addmm into group Hessian"]
+        C1 --> H1
+        C1 --> E1["tile square sum"]
+        F1["owned frozen non-inference parameter"] --> K1["reuse storage, enable grad"]
+        I1["ordinary captured tensor"] --> X1["detached view"]
+        I1 -.->|inference tensor| X2["fresh clone"]
+    end
+    style C1 fill:#d9f7be,stroke:#237804
+    style S1 fill:#d9f7be,stroke:#237804
+    style W1 fill:#d9f7be,stroke:#237804
+    style H1 fill:#d9f7be,stroke:#237804
+    style E1 fill:#d9f7be,stroke:#237804
+    style K1 fill:#d9f7be,stroke:#237804
+    style X1 fill:#d9f7be,stroke:#237804
+```
+
+```mermaid
+flowchart LR
+    subgraph OLD_TQ["Before: TesseraQ processor staging"]
+        direction TB
+        SW0["FP16 source weight"] --> C0T["FP32 cast"]
+        C0T --> C1T["second FP32 clone"]
+        IN0["captured input or target"] --> CP0["clone, then cast"]
+        R0["token residual"] --> SQ0["second squared plane"]
+        D0["finalized dequantized plane"] --> CP1["copy into source buffer"]
+    end
+    style C0T fill:#ffccc7,stroke:#cf1322
+    style C1T fill:#ffccc7,stroke:#cf1322
+    style CP0 fill:#ffccc7,stroke:#cf1322
+    style SQ0 fill:#ffccc7,stroke:#cf1322
+    style CP1 fill:#ffccc7,stroke:#cf1322
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW_TQ["After: TesseraQ processor staging"]
+        direction TB
+        SW1["FP16 source weight"] --> C2T["one FP32 conversion"]
+        SW2["FP32 source weight"] --> C2T
+        IN1["captured input or target"] --> CP2["one copy or detached view"]
+        R1["token residual"] --> SQ1["in-place square"]
+        D1["finalized dequantized plane"] --> AD1["adopted as replay weight"]
+    end
+    style C2T fill:#d9f7be,stroke:#237804
+    style CP2 fill:#d9f7be,stroke:#237804
+    style SQ1 fill:#d9f7be,stroke:#237804
+    style AD1 fill:#d9f7be,stroke:#237804
+```
+
+| Transient plane | Before | After |
+| --- | --- | --- |
+| G2PTQ module saliency | FP32 cast plus a second FP32 square plane | One FP32 square plane, or in-place square after a narrowing cast |
+| G2PTQ activation square | Full FP32 cast plus full FP32 square | 4M-element row-tile cast and square, accumulated per column |
+| G2PTQ grouped Hessian | Full cast activation, full weighted activation and one `[columns, columns]` product plane per group | Row-tile cast and weighted planes; `addmm_` accumulates directly into the owned group factor |
+| G2PTQ block snapshot | Fresh clone of every frozen floating parameter and inference buffer | Reuses owned non-inference frozen storage and enables grad; only inference tensors clone |
+| G2PTQ captured tensors | Clone every input, target, mask and kwarg tensor | Detached view for ordinary tensors; clone only inference tensors |
+| TesseraQ standalone source weight | `to(float32)` then `clone()` (two FP32 planes for FP16) | One conversion; FP32 source shares storage |
+| TesseraQ fresh input or target | `clone().to(device, dtype)` (two planes across a cast) | Single `to(..., copy=True)`; same-dtype ordinary tensors reuse a detached view |
+| TesseraQ token residual | Residual plane plus squared plane | In-place `square_` on the residual plane |
+| TesseraQ diagnostic and finalization | Copy fresh FP32 plane into the old source buffer | Adopt the fresh FP32 plane as the replay weight |
+
+Measured on an NVIDIA GeForce RTX 4090 (`CUDA_VISIBLE_DEVICES=3`, driver
+615.71.10, torch 2.15.0+cu132) on a shared host whose load average was about
+106 during the runs. GPU peak is the allocator peak above the resident inputs;
+latency is the median of five alternating baseline/candidate rounds of five
+iterations, with the measured round-to-round spread as the noise floor (3.0%
+unless noted). The CUDA peak column also shows the `max_memory_allocated`
+delta; the live column is the Torch-dispatch live storage peak.
+
+| Case | Live peak before | Live peak after | CUDA peak before | CUDA peak after | Latency before | Latency after | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| G2PTQ `_module_rows`, FP16 `4096 x 2048` | 64.00 MiB | **32.00 MiB** | 64.0 MiB | **32.0 MiB** | 0.081 ms | **0.044 ms** | 1.86x faster |
+| G2PTQ `_module_rows`, FP32 `4096 x 2048` | 32.00 MiB | 32.00 MiB | 32.0 MiB | 32.0 MiB | 0.027 ms | 0.027 ms | unchanged |
+| G2PTQ `_activation_square`, FP16 | 64.00 MiB | **15.27 MiB** | 96.01 MiB | **46.27 MiB** | 0.097 ms | **0.082 ms** | 1.19x faster |
+| G2PTQ `_activation_square`, FP32 | 32.01 MiB | **15.27 MiB** | 96.01 MiB | **46.27 MiB** | 0.039 ms | 0.061 ms | +22 us, sub-ms |
+| G2PTQ grouped Hessian, FP16, 4 groups | 176.02 MiB | **94.53 MiB** | 176.02 MiB | **102.66 MiB** | 2.778 ms | 2.840 ms | within noise |
+| G2PTQ grouped Hessian, FP32, 4 groups | 144.02 MiB | **79.27 MiB** | 144.02 MiB | **87.40 MiB** | 2.824 ms | 2.824 ms | unchanged |
+| G2PTQ block replay, FP16 `1 x 4096 x 2048` | 356.02 MiB | **258.54 MiB** | 344.02 MiB | **262.28 MiB** | 4.538 ms | 4.511 ms | within noise |
+| TesseraQ `_TesseraQLinear` FP16 fallback, `2048 x 2048` | 32.00 MiB | **16.06 MiB** | 32.0 MiB | **16.0 MiB** | 0.076 ms | **0.069 ms** | within noise |
+| TesseraQ `_fresh_value`, FP16 `1024 x 4096` to FP32 | 24.00 MiB | **16.00 MiB** | 24.0 MiB | **16.0 MiB** | 0.021 ms | **0.016 ms** | 1.35x faster |
+| TesseraQ `_token_squared_errors`, FP32 `2048 x 2048` | 32.01 MiB | **16.01 MiB** | 32.01 MiB | **16.01 MiB** | 0.037 ms | 0.036 ms | within noise |
+| TesseraQ processor, FP16 `2048 x 2048`, 4 batches | 152.82 MiB | 152.82 MiB | 197.73 MiB | 197.73 MiB | 18.435 ms | 18.268 ms | within noise |
+
+The full TesseraQ processor peak is unchanged because that case is dominated
+by the FP32 training weight, rounding state and Adam moment planes rather
+than the copied staging planes this change removes; the single-projection
+`2048 x 2048` block keeps its working FP32 copy by design. The G2PTQ full
+block replay drops 97.5 MiB of live storage (27.4%) and 81.7 MiB of CUDA peak
+(23.8%) with no measurable latency change.
+
+CPU peaks are the same as the live CUDA peaks (the Torch-dispatch live
+storage is device-independent for these shapes). CPU latency was measured
+under load average 106 and is noisy: `_activation_square` FP16 dropped
+11.01 -> 1.59 ms, grouped Hessian FP32 dropped 60.72 -> 41.91 ms, the G2PTQ
+block replay dropped 19.00 -> 12.85 ms, and the TesseraQ processor `1024`
+case measured 97.15 -> 54.89 ms; grouped Hessian FP16 measured 65.84 -> 88.89
+ms against a 45.5% spread, and `_module_rows` FP32 1.90 -> 3.75 ms against a
+34.5% spread. Those last two are reported as shared-host noise, not as a
+code regression.
+
+The regression nodes live in
+[tests/test_g2ptq_memory.py](../tests/test_g2ptq_memory.py) and
+[tests/test_tesseraq_quant_memory.py](../tests/test_tesseraq_quant_memory.py):
+the G2PTQ statistics bounds, chunked FP64 oracle, frozen-parameter reuse and
+`_fresh_value` reuse; and the TesseraQ fallback weight, fresh value, and token
+squared-error bounds, plus the adopted finalization plane in
+[tests/test_tesseraq.py](../tests/test_tesseraq.py). On the unmodified base
+`6c0b7254c`, the new nodes fail at the intended assertions:
+
+| Node | Base failure |
+| --- | --- |
+| `test_g2ptq_processor_statistics_scratch_is_bounded[cpu]` | `module rows peak 64.00 MiB` exceeds 48 MiB |
+| `test_g2ptq_differentiable_block_reuses_frozen_parameter_storage[cpu]` | `differentiable block cloned 6.00 MiB` exceeds 1 MiB |
+| `test_g2ptq_fresh_value_reuses_ordinary_tensors_and_copies_inference_tensors[cpu]` | storage pointer differs after `_fresh_value` |
+| `test_tesseraq_linear_fallback_source_weight_plane[source_dtype0/1-cpu]` | `32.00 MiB` / `16.06 MiB` exceed `24` / `4` MiB |
+| `test_tesseraq_fresh_value_single_alloc_and_reuse[cpu]` | `fresh cast peak 24.00 MiB` exceeds 20 MiB; the same-dtype reuse case also differs in storage pointer |
+| `test_tesseraq_token_squared_errors_plane_and_parity[cpu]` | `token error peak 32.01 MiB` exceeds 24 MiB |
+| `test_tesseraq_diagnostics_report_full_block_losses` | adopted finalization plane was released before the next projection |
+
+The new nodes and the affected suites (G2PTQ processor, memory and solver;
+TesseraQ config, math, packing, memory and diagnostics) pass on CPU and CUDA
+on the branch. The chunked G2PTQ Hessian and activation square match the
+independent FP64 oracle within `1e-5` relative tolerance and match the
+pre-change implementation within `1.7e-7` normalized error (FP32) and
+`6.5e-8` (activation square); scalar loss and quantized payloads are unchanged
+by the TesseraQ staging edits.
+
+```bash
+# Alternating A/B harness (run from the branch tree; baseline is a base worktree)
+CUDA_VISIBLE_DEVICES=3 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_tesseraq_g2ptq_processor_scratch.py \
+  --baseline-root /tmp/r22_tg_base --device cuda:0 --iters 5 --rounds 5
+CUDA_VISIBLE_DEVICES="" PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_tesseraq_g2ptq_processor_scratch.py \
+  --baseline-root /tmp/r22_tg_base --device cpu --iters 2 --rounds 2
+
+# Regression suites
+CUDA_VISIBLE_DEVICES=3 PYTHONPATH=. /root/venv/bin/python -m pytest \
+  tests/test_g2ptq_memory.py tests/test_g2ptq_processor.py \
+  tests/test_tesseraq_quant_memory.py tests/test_tesseraq.py -q --disable-warnings
+```
+
+Limitations: measured on one RTX 4090 and one busy host CPU; RTX 5090, ROCm,
+MPS and Tenstorrent hardware were not run. The G2PTQ chunked statistics
+change the FP32 summation order slightly (relative error below `2e-7`) and are
+validated against an independent FP64 oracle rather than bitwise against the
+full-plane GEMM. The TesseraQ full-block training peak still holds one FP32
+working weight per projection plus its rounding state and optimizer moments;
+removing those would require changing the training math or checkpoint
+semantics and is out of scope. The standalone `_TesseraQLinear` fallback no
+longer clones an FP32 source weight; the processor always supplies its own
+owned buffer.
