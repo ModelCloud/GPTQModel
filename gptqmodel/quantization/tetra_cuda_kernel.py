@@ -30,6 +30,8 @@ class _RowLayout(ctypes.Structure):
         ("dims", ctypes.c_longlong * _MAX_LEADING_DIMS),
         ("strides", ctypes.c_longlong * _MAX_LEADING_DIMS),
         ("ndims", ctypes.c_int),
+        ("negative_input", ctypes.c_bool),
+        ("negative_bias", ctypes.c_bool),
     )
 
 
@@ -158,6 +160,8 @@ def tetra_cuda_forward(x, codes, row_scales, gain_centroids, tail, rotation_sign
     source, mode, stride_row, stride_col, dims, strides = _layout(x, width)
     layout = _RowLayout()
     layout.ndims = len(dims)
+    layout.negative_input = source.is_neg()
+    layout.negative_bias = bias is not None and bias.is_neg()
     for index, (dim, stride) in enumerate(zip(dims, strides)):
         layout.dims[index] = dim
         layout.strides[index] = stride

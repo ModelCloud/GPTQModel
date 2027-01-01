@@ -589,3 +589,22 @@ def test_fused_forward_rejects_mismatched_width_before_launch(monkeypatch):
     monkeypatch.setattr(tetra_cuda_module, "tetra_cuda_forward", fail)
     with pytest.raises(RuntimeError, match="expected input width"):
         fused(torch.randn(1, 384, device="cuda"))
+
+
+@requires_gpu
+@pytest.mark.parametrize("rows", [1, 128])
+@pytest.mark.parametrize("operand", ["input", "bias"])
+def test_tetra_cuda_logical_sign(rows, operand):
+    linear = nn.Linear(120, 64, bias=True)
+    reference, fused = _build_pair(linear, _synthetic_result(120, 64), torch.float32)
+    reference, fused = reference.cuda(), fused.cuda()
+    x = torch.randn(rows, 240, device="cuda")[:, ::2]
+    if operand == "input":
+        x = torch._neg_view(x)
+    else:
+        fused.bias = torch._neg_view(fused.bias)
+        reference.bias = -reference.bias
+    with torch.inference_mode():
+        actual = fused(x)
+        expected = reference(x.resolve_neg())
+    torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)

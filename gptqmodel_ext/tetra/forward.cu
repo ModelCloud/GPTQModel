@@ -41,6 +41,8 @@ struct TetraRowLayout {
     long long dims[16];
     long long strides[16];
     int ndims;
+    bool negative_input;
+    bool negative_bias;
 };
 
 extern "C" __global__ void cutlass_tetra_forward(
@@ -188,7 +190,12 @@ extern "C" __global__ void cutlass_tetra_forward(
             float total = acc[m];
             #pragma unroll
             for (int j = 1; j < SPLIT; ++j) total += partial[m * THREADS + j * TILE + tid];
-            if (bias) total += bias[col * bias_stride];
+            // The projection is linear. Apply view signs before the single bias addition.
+            if (layout.negative_input) total = -total;
+            if (bias) {
+                float b = bias[col * bias_stride];
+                total += layout.negative_bias ? -b : b;
+            }
             if (row + m < rows) out[(row + m) * cols + col] = store(total);
         }
     }
