@@ -76,7 +76,8 @@ def _hadamard(x: torch.Tensor, *, consume: bool = False) -> torch.Tensor:
 def _rotate(x: torch.Tensor, signs: torch.Tensor) -> torch.Tensor:
     """Apply ``H D / sqrt(d)``, the normalized random rotation."""
 
-    return _hadamard(x * signs) / math.sqrt(x.shape[-1])
+    # The signed product is private, so it can serve as a butterfly buffer.
+    return _hadamard(x * signs, consume=True) / math.sqrt(x.shape[-1])
 
 
 def _unrotate(x: torch.Tensor, signs: torch.Tensor, *, consume: bool = False) -> torch.Tensor:
