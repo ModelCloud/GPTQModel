@@ -49,16 +49,25 @@ def _pack_contiguous(values: torch.Tensor, bits: int) -> torch.Tensor:
         if nbytes % 4:
             lanes[..., nbytes:].zero_()
         lanes = lanes[..., :nbytes]
-        lanes.copy_(values if bits == 8 else values[..., ::per_byte])
-        if bits < 8:
-            mask = (1 << bits) - 1
-            lanes.bitwise_and_(mask)
-            scratch = torch.empty_like(lanes, memory_format=torch.contiguous_format)
+        if bits == 8:
+            lanes.copy_(values)
+            return words
+
+        # Tile along the byte axis so even a single long vector can reuse
+        # scratch. Only lane zero is guaranteed to reach the final byte.
+        mask = (1 << bits) - 1
+        tile_bytes = max(1, _AWQ_COLUMN_TILE_BYTES // max(1, math.prod(values.shape[:-1])))
+        scratch = torch.empty_like(lanes[..., :tile_bytes], memory_format=torch.contiguous_format)
+        for start in range(0, nbytes, tile_bytes):
+            stop = start + tile_bytes
+            target = lanes[..., start:stop]
+            target.copy_(values[..., start * per_byte : stop * per_byte : per_byte])
+            target.bitwise_and_(mask)
             for lane in range(1, per_byte):
-                source = values[..., lane::per_byte]
+                source = values[..., start * per_byte + lane : stop * per_byte : per_byte]
                 field = scratch[..., :source.shape[-1]].copy_(source)
                 field.bitwise_and_(mask).bitwise_left_shift_(lane * bits)
-                lanes[..., :field.shape[-1]].bitwise_or_(field)
+                target[..., :field.shape[-1]].bitwise_or_(field)
         return words
     if bits in (2, 4) and count % (32 // bits) == 0:
         # Complete words match the column packer's natural lane order.
