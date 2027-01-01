@@ -236,3 +236,28 @@ def test_unreconstructable_padding_keeps_the_checkpoint_source():
     torch.testing.assert_close(module.state_dict()["qweight"], checkpoint["qweight"], rtol=0, atol=0)
     expected = (codes[:in_features] - zeros[0]).double() * scales.double()[0]
     torch.testing.assert_close(module.dequantize_weight().double(), expected, rtol=0, atol=0)
+
+
+def test_repack_releases_row_major_codes_before_affine_expansion():
+    from torch.multiprocessing.reductions import StorageWeakRef
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    module, checkpoint = _build_resident(in_features=512, out_features=256, group_size=32)
+    code_storages = set()
+    live_during_affine = []
+
+    class TrackRepack(TorchDispatchMode):
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            result = func(*args, **(kwargs or {}))
+            if isinstance(result, torch.Tensor):
+                if result.dtype == torch.int8 and result.numel() == module.in_features * module.out_features:
+                    code_storages.add(StorageWeakRef(result.untyped_storage()))
+                if result.dtype == torch.float32 and result.shape == module.scales.shape:
+                    live_during_affine.append(sum(not ref.expired() for ref in code_storages))
+            return result
+
+    with TrackRepack():
+        module.transform_cpu(torch.float32)
+
+    assert live_during_affine and max(live_during_affine) == 1
+    assert torch.equal(module.state_dict()["qweight"], checkpoint["qweight"])
