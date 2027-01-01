@@ -1395,6 +1395,28 @@ def _simple_zero_code_suspects(
 def _gguf_quantize_q8_1(blocks: np.ndarray) -> np.ndarray:
     # block_q8_1 = { fp16 d, fp16 s, int8 qs[32] }; s = sum(d * q), used by
     # upstream dot kernels that fold the scale-sum into int8 dot products.
+    rows = blocks.shape[0]
+    chunk = 4096
+    if rows <= chunk:
+        d, s, codes = _quantize_q8_1_chunk(blocks)
+        _check_q8_1_stored_fields(d, s)
+        out = np.empty((rows, _GGUF_TYPE_INFO["Q8_1"]["type_size"]), dtype=np.uint8)
+        out[:, 4:] = codes.reshape(rows, -1)
+    else:
+        out = np.empty((rows, _GGUF_TYPE_INFO["Q8_1"]["type_size"]), dtype=np.uint8)
+        # Keep both fields for global scale-first validation and block indices.
+        d = np.empty((rows, 1), dtype=np.float32)
+        s = np.empty_like(d)
+        for start in range(0, rows, chunk):
+            tile = slice(start, start + chunk)
+            d[tile], s[tile], out[tile, 4:] = _quantize_q8_1_chunk(blocks[tile])
+        _check_q8_1_stored_fields(d, s)
+    out[:, :2] = d.astype(np.float16).view(np.uint8).reshape(rows, 2)
+    out[:, 2:4] = s.astype(np.float16).view(np.uint8).reshape(rows, 2)
+    return out
+
+
+def _quantize_q8_1_chunk(blocks: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     amax = np.abs(blocks).max(axis=1, keepdims=True)
     d = _clamp_fp16_scale(np.where(amax == 0, np.float32(0.0), amax / np.float32(127.0)))
     safe_d = np.where(d == 0, 1.0, d)
@@ -1404,13 +1426,7 @@ def _gguf_quantize_q8_1(blocks: np.ndarray) -> np.ndarray:
     # ggml's reference uses roundf (ties away from zero), not nearest-even.
     q = np.copysign(integral + (magnitude - integral >= 0.5), scaled).astype(np.int8)
     s = q.astype(np.float32).sum(axis=1, keepdims=True) * d
-    _check_q8_1_stored_fields(d, s)
-    rows = blocks.shape[0]
-    out = np.empty((rows, _GGUF_TYPE_INFO["Q8_1"]["type_size"]), dtype=np.uint8)
-    out[:, :2] = d.astype(np.float16).view(np.uint8).reshape(rows, 2)
-    out[:, 2:4] = s.astype(np.float16).view(np.uint8).reshape(rows, 2)
-    out[:, 4:] = q.view(np.uint8).reshape(rows, -1)
-    return out
+    return d, s, q.view(np.uint8)
 
 
 def _gguf_quantize_q8_k(blocks: np.ndarray) -> np.ndarray:
