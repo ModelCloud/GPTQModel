@@ -141,6 +141,21 @@ class GSQDistributed:
         if target.numel() == 0:
             return
         if target.is_contiguous():
+            if target.is_neg() or target.is_conj():
+                # Byte views cannot carry logical flags. Stage only one transport
+                # chunk and copy into the original view on receiving ranks.
+                values = target.reshape(-1)
+                step = max(1, _BROADCAST_CHUNK_BYTES // target.element_size())
+                for start in range(0, values.numel(), step):
+                    part = values[start:start + step]
+                    staged = torch.empty(part.shape, dtype=part.dtype, device=self._collective_device)
+                    if self.is_primary:
+                        staged.copy_(part)
+                    dist.broadcast(staged.view(torch.uint8), src=self._global_rank(0), group=self.group)
+                    if not self.is_primary:
+                        part.copy_(staged)
+                    del staged
+                return
             flat = target.reshape(-1).view(torch.uint8)
             for start in range(0, flat.numel(), _BROADCAST_CHUNK_BYTES):
                 destination = flat[start:start + _BROADCAST_CHUNK_BYTES]
@@ -155,7 +170,8 @@ class GSQDistributed:
         tile = _tile_shape(target.shape, budget)
         for slices in _tile_slices(target.shape, tile):
             view = target[slices]
-            direct = view.is_contiguous() and view.device == self._collective_device
+            direct = (view.is_contiguous() and view.device == self._collective_device
+                      and not view.is_neg() and not view.is_conj())
             if self.is_primary:
                 if direct:
                     payload = view.reshape(-1).view(torch.uint8)

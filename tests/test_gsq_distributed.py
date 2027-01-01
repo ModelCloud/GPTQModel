@@ -159,6 +159,9 @@ def _sync_and_primary(context):
                                                        logits_dtype=torch.float32)
         quantizers[str(bits)].register_buffer('transposed', torch.full((2, 3), 2. + context.rank, device=device).t(),
                                              persistent=False)
+    levels = torch.arange(4., device=device) + context.rank
+    quantizers['2'].register_buffer('negative', torch._neg_view(levels))
+    quantizers['3'].register_buffer('conjugate', torch.complex(levels, levels + 1).conj())
     # Mapping order is not a tensor identity and may differ between ranks.
     if context.rank:
         quantizers = dict(reversed(list(quantizers.items())))
