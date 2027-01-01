@@ -10,7 +10,8 @@ selected or substituted here; an unknown exact kernel type remains ineligible.
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass
+import math
+from dataclasses import KW_ONLY, dataclass
 
 import torch
 
@@ -18,12 +19,32 @@ import torch
 @dataclass(frozen=True)
 class FusionKernelSpec:
     layout: str
-    gptq: bool = False
+    _: KW_ONLY
+    # Only ordinary packed matrices have a single packed dimension.
+    packed_axis: int | None = None
+    shared_g_idx: bool = False
+    trace_int4: bool = False
+    rebuild_from_buffers: bool = False
+    projection_lora: bool = False
+    equal_qkv_widths: bool = False
+    transform_accepts_dtype: bool = True
+    pack_dtype: torch.dtype = torch.int32
     fields: tuple[str, ...] = ()
     zero_name: str | None = "qzeros"
     private_fields: tuple[str, ...] = ()
     weight_name: str = "qweight"
     scale_name: str = "scales"
+
+    def __post_init__(self):
+        if self.layout in ("packed", "packed_fp8"):
+            if type(self.packed_axis) is not int or self.packed_axis not in (0, 1):
+                raise ValueError("Packed fusion requires an explicit packing axis")
+        elif self.packed_axis is not None:
+            raise ValueError("Only packed layouts support a packing axis")
+        if self.projection_lora and not self.rebuild_from_buffers:
+            raise ValueError("Projection LoRA requires an executor rebuilt from buffers")
+        if self.trace_int4 and (self.packed_axis != 0 or not self.shared_g_idx or self.zero_name != "qzeros"):
+            raise ValueError("Traced INT4 requires input-axis packing and shared group indices")
 
     @property
     def private_mappings(self) -> tuple[str, ...]:
@@ -69,12 +90,14 @@ class FusionKernelSpec:
                 axes.append((self.zero_name, 0))
         elif self.cpu:
             axes = [("qweight", 0), ("qzeros", 1), ("scales", 1)]
-        elif self.layout == "awq_gemv":
+        elif self.layout == "gemv":
             axes = [("qweight", 0), ("qzeros", 0), ("scales", 0)]
-        elif self.layout == "awq_fast":
+        elif self.layout == "interleaved":
             axes = [("qweight", 0), (self.zero_name, 1), ("scales", 1)]
         else:
-            axes = [("qweight", 1), ("qzeros", 1), ("scales", 1)]
+            axes = [(self.weight_name, 1), (self.scale_name, 1)]
+            if self.zero_name is not None:
+                axes.insert(1, (self.zero_name, 1))
         axes.append(("bias", 0))
         return tuple(axes)
 
@@ -132,7 +155,7 @@ class FusionKernelSpec:
             if not getattr(module, "_cpu_transformed", False):
                 target = dtype or module.scales.dtype
                 capture_fused_train_state(module)
-                if self.layout == "cpu_avx512" and not self.gptq:
+                if not self.transform_accepts_dtype:
                     module.transform_cpu()
                 else:
                     module.transform_cpu(dtype=target)
@@ -156,10 +179,10 @@ class FusionKernelSpec:
                 return "CPU fusion scale/zero shapes do not match finalized int4pack storage"
             if self.layout in ("cpu_aten", "cpu_legacy") and tuple(module.scales_and_zeros.shape) != (groups, n, 2):
                 return "CPU fusion affine metadata shape differs from the native int4pack ABI"
-        elif self.layout == "awq_gemv":
+        elif self.layout == "gemv":
             if tuple(module.qweight.shape) != (n, k // 8) or module.scales.shape[0] != n or module.qzeros.shape[0] != n:
                 return "AWQ GEMV fusion requires output rows in its native packed layout"
-        elif self.layout == "awq_fast":
+        elif self.layout == "interleaved":
             if k % 64 or n % 4 or tuple(module.qweight.shape) != (n // 4, k):
                 return "AWQ fast fusion requires complete interleaved N=4, K=64 tiles"
             if module.scales.shape[-1] != n or getattr(module, self.zero_name).shape != module.scales.shape:
@@ -174,7 +197,7 @@ class FusionKernelSpec:
         elif self.layout == "allspark":
             if n % 32:
                 return "AllSpark fusion requires complete N=32 tiles"
-            source_names = ("qweight", "scales") if self.gptq else ("qweight", "qzeros", "scales")
+            source_names = ("qweight", "scales") if self.zero_name is None else ("qweight", "qzeros", "scales")
             sources = [getattr(module, name, None) for name in source_names]
             weight = sources[0]
             if (not isinstance(weight, torch.Tensor) or weight.device.type != "cuda"
@@ -208,6 +231,61 @@ class FusionKernelSpec:
             perm = getattr(module, "int8_input_perm", None)
             if not isinstance(perm, torch.Tensor):
                 return "CPU INT8 fusion requires an explicit activation-order permutation"
+        return ""
+
+    def operand_error(self, module, first):
+        """Validate packed shapes and shared input ordering against the first source."""
+        columns = module.out_features * module.bits // module.pack_dtype_bits
+        rows = math.ceil(module.in_features / module.group_size)
+        if self.packed_axis is None and self.layout != "marlin":
+            reason = self.shape_error(module)
+            if reason:
+                return reason
+            if self.layout == "int8":
+                # Every source stores activations in its own group order; a
+                # fused executor permutes once, so all sources must agree.
+                if not torch.equal(module.int8_input_perm, first.int8_input_perm):
+                    return "CPU INT8 activation-order permutations differ"
+                # Hybrid symmetric/asymmetric checkpoints cannot share one
+                # concatenated offset operand.
+                if (module.int8_group_offset is None) != (first.int8_group_offset is None):
+                    return "CPU INT8 group offset presence differs"
+            if self.shared_g_idx and (
+                    module.g_idx.shape != first.g_idx.shape or not torch.equal(module.g_idx, first.g_idx)):
+                return "activation-order group indices differ"
+            return ""
+        if self.layout == "marlin":
+            from ...models._const import DEVICE, normalize_device
+
+            if getattr(module, "_marlin_scale_fallback", False):
+                return "Marlin checkpoint scales require wide reconstruction"
+            if (normalize_device(module.qweight.device) != DEVICE.CUDA
+                    or getattr(module, "_marlin_tile_padding", True) is not None or module.out_features % 64
+                    or module.g_idx.numel() or module.g_idx_sort_indices.numel()
+                    or module.workspace.dtype != torch.int32 or module.workspace.device != module.qweight.device
+                    or not module.workspace.is_contiguous()
+                    or module.workspace.numel() < max(128, torch.cuda.get_device_properties(module.qweight.device).multi_processor_count)):
+                return "Marlin fusion requires finalized aligned operands without activation reordering"
+            if (tuple(module.qweight.shape) != (module.in_features // 16, module.out_features * 2)
+                    or tuple(module.scales.shape) != (rows, module.out_features)
+                    or (self.zero_name is not None and tuple(module.qzeros.shape) != (rows, columns))):
+                return "Marlin packed operand shapes differ from the validated layout"
+            if self.zero_name is None and module.qzeros.numel():
+                return "symmetric GPTQ Marlin requires implicit zero points"
+            return ""
+        weight_shape = ((math.ceil(module.in_features * module.bits / module.pack_dtype_bits), module.out_features)
+                        if self.packed_axis == 0 else (module.in_features, columns))
+        if (tuple(module.qweight.shape) != weight_shape or tuple(module.qzeros.shape) != (rows, columns)
+                or tuple(module.scales.shape) != (rows, module.out_features)):
+            return "packed operand shapes require padding or a different layout"
+        if self.shared_g_idx and (
+            not isinstance(module.g_idx, torch.Tensor)
+            or module.g_idx.device.type == "meta"
+            or module.g_idx.shape != first.g_idx.shape
+            or module.g_idx.numel() != module.in_features
+            or not torch.equal(module.g_idx, first.g_idx)
+        ):
+            return "activation-order group indices differ"
         return ""
 
     def combined_shape_error(self, modules, dtype=None):
@@ -249,13 +327,11 @@ class FusionKernelSpec:
                 combined = torch.nn.Parameter(combined, requires_grad=False)
             setattr(fused, name, combined)
         if self.layout == "exllamav2":
-            from ...utils.exllamav2 import exllamav2_clone_q_matrix
-
             fused.q_tensors = dict(getattr(first, "q_tensors", None) or {})
             fused.q_tensors.update({name: getattr(fused, name) for name in ("qweight", "qzeros", "scales")})
-            fused.q_handle, _ = exllamav2_clone_q_matrix(fused, awq=not self.gptq)
+            fused.q_handle = fused._clone_fusion_handle()
             fused._fusion_native_view = False
-            self._set_exllamav2_handle_key(fused)
+            fused._q_handle_key = fused._native_handle_key()
         if self.layout in ("cpu_aten", "cpu_legacy", "cpu_avx512"):
             if self.layout != "cpu_avx512":
                 fused.scales_and_zeros = torch.cat([module.scales_and_zeros for module in modules], dim=1)
@@ -276,13 +352,6 @@ class FusionKernelSpec:
             self.rebind(fused)
         return fused
 
-    def _set_exllamav2_handle_key(self, module):
-        from ...nn_modules.qlinear._runtime_cache import tensor_cache_key
-
-        tensors = (module.q_tensors.values() if self.gptq else
-                   (module.qweight, module.qzeros, module.scales))
-        module._q_handle_key = tuple(tensor_cache_key(tensor) for tensor in tensors)
-
     def release_operand_snapshots(self, modules):
         """Drop pre-fusion operand snapshots that alias the replaced storage.
 
@@ -301,7 +370,7 @@ class FusionKernelSpec:
                 module._q_fast = None
 
     def rebind(self, module):
-        if self.layout == "gptq_fp8":
+        if self.layout == "packed_fp8":
             module.post_init()
             return
         if self.layout == "int8":
@@ -322,16 +391,13 @@ class FusionKernelSpec:
                 module._fusion_native_view = False
                 module._ensure_q_handle()
             if module.qweight.is_contiguous():
-                from ...utils.exllamav2 import exllamav2_clone_q_matrix, exllamav2_free_q_matrix
-
-                old = module.q_handle
-                module.q_handle, _ = exllamav2_clone_q_matrix(module, awq=not self.gptq)
-                exllamav2_free_q_matrix(old, awq=not self.gptq)
+                handle = module._clone_fusion_handle()
+                module._release_q_handle()
+                module.q_handle = handle
                 module._fusion_native_view = False
-                self._set_exllamav2_handle_key(module)
             else:
                 module._fusion_native_view = True
-                self._set_exllamav2_handle_key(module)
+            module._q_handle_key = module._native_handle_key()
             return
         if self.layout != "cpu_legacy":
             return
@@ -346,10 +412,7 @@ class FusionKernelSpec:
 
     def release(self, module):
         if self.layout == "exllamav2":
-            from ...utils.exllamav2 import exllamav2_free_q_matrix
-
-            exllamav2_free_q_matrix(module.q_handle, awq=not self.gptq)
-            module.q_handle = None
+            module._release_q_handle()
             module.q_tensors = None
         for name in self.extra_tensors:
             module.__dict__.pop(name, None)

@@ -41,7 +41,7 @@ def inventory():
                 # expanding the canonical four-bit checkpoint representation.
                 bits = 8 if cls.CONSTRAINTS.bits == (8,) else 4
                 group = -1 if cls.__name__ in ("AllSparkLinear", "AllSparkAwqLinear") else 128
-                pack = torch.int16 if spec and spec.layout == "awq_fast" else torch.int32
+                pack = spec.pack_dtype if spec else torch.int32
                 row.update(bits=bits, group_size=group, pack_dtype=str(pack), contracts={})
                 for dtype in (torch.float16, torch.bfloat16):
                     try:

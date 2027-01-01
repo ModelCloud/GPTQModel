@@ -123,7 +123,7 @@ class AwqTorchLinear(AwqDecodeRangeMixin, AWQuantLinear):
     # map while the layer is materialized for `post_init`.
 
 
-    FUSION_LAYOUT = FusionKernelSpec('awq')
+    FUSION_LAYOUT = FusionKernelSpec("packed", packed_axis=1, rebuild_from_buffers=True, equal_qkv_widths=True)
     TRAITS = frozenset({KERNEL_TRAIT.GROUPED, KERNEL_TRAIT.PACKED_GROUPED})
     SUPPORTS = frozenset({
         KERNEL_FEATURE.SHARDS,
@@ -162,6 +162,12 @@ class AwqTorchLinear(AwqDecodeRangeMixin, AWQuantLinear):
     @classmethod
     def checkpoint_tensor_rules(cls, module_config):
         return awq_gemm_tensor_rules(module_config)
+
+    def _build_fused_linear(self, kwargs, buffers):
+        fused = type(self)(**kwargs)
+        for name, tensor in buffers.items():
+            fused.register_buffer(name, tensor)
+        return fused
 
     def __init__(
         self,

@@ -63,7 +63,7 @@ log = setup_logger()
 
 class TorchAtenAwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
     """AWQ CPU int4pack backend implemented with local ATen ops."""
-    FUSION_LAYOUT = FusionKernelSpec('cpu_aten', fields=('_cpu_transformed', '_cpu_transform_dtype', 'linear_mode'))
+    FUSION_LAYOUT = FusionKernelSpec("cpu_aten", fields=('_cpu_transformed', '_cpu_transform_dtype', 'linear_mode'))
 
     QUANT_TYPE = "awq_torch_aten_kernel"
 

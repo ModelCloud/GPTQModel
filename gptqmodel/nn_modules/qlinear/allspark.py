@@ -74,7 +74,7 @@ class AllSparkLinear(GPTQQuantLinear):
     # ``post_init``, so the eager forward and an explicit ``torch.cuda.graph``
     # capture both run with matching output. Dynamo stops at EAGER on
     # ``tensor.is_inference()`` in the repack guard.
-    FUSION_LAYOUT = FusionKernelSpec('allspark', gptq=True, zero_name=None, weight_name='qweight_packed', scale_name='scales_packed', fields=('_hip', '_repacked'))
+    FUSION_LAYOUT = FusionKernelSpec("allspark", zero_name=None, weight_name='qweight_packed', scale_name='scales_packed', fields=('_hip', '_repacked'))
     TRAITS = frozenset({KERNEL_TRAIT.GROUPED, KERNEL_TRAIT.PACKED_GROUPED})
     SUPPORTS = frozenset({
         KERNEL_FEATURE.SHARDED_LOAD,

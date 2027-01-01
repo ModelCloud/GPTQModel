@@ -38,7 +38,7 @@ class W4AFP8Linear(PackableQuantLinear):
     # `@torch.compiler.disable`, so dynamo always breaks: EAGER only.
 
     # A saved activation policy selects this backend. Ordinary GPTQ loads do not.
-    FUSION_LAYOUT = FusionKernelSpec('gptq_fp8', gptq=True, fields=('_require_activation_stream',))
+    FUSION_LAYOUT = FusionKernelSpec("packed_fp8", packed_axis=0, shared_g_idx=True, fields=('_require_activation_stream',))
     TRAITS = frozenset({
         KERNEL_TRAIT.REQUIRES_FORMAT_V2,
         KERNEL_TRAIT.GROUPED,

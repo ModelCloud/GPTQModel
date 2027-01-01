@@ -647,7 +647,9 @@ class _LinearWeightMetadata:
 
 
 class TorchLinear(PackableQuantLinear):
-    FUSION_LAYOUT = FusionKernelSpec('gptq', gptq=True)
+    FUSION_LAYOUT = FusionKernelSpec(
+        "packed", packed_axis=0, shared_g_idx=True, trace_int4=True, rebuild_from_buffers=True, projection_lora=True,
+    )
     MODEL_FRAME_WEIGHT_SUPPORTED = True
     MODEL_FRAME_WEIGHT_LAYOUT = "in_out"
 
@@ -718,6 +720,16 @@ class TorchLinear(PackableQuantLinear):
     @classmethod
     def checkpoint_tensor_rules(cls, module_config):
         return gptq_tensor_rules(module_config)
+
+    def _build_fused_linear(self, kwargs, buffers):
+        fused = type(self)(**kwargs, format=self.format)
+        for name, tensor in buffers.items():
+            fused.register_buffer(name, tensor)
+        fused.register_buffer("g_idx", self.g_idx)
+        fused._qzeros_format = self._qzeros_format
+        fused._init_wf_unsqueeze_buffers()
+        # The constructor creates the shifts used for large-M decoding on CPU.
+        return fused.to(device=self.qweight.device)
 
     def __init__(
         self,

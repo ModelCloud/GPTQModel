@@ -132,7 +132,7 @@ class ExllamaV2Linear(GPTQQuantLinear):
     # (~266 MiB and ~640 us for a 4096x11008 layer, see #4213). AUTO must
     # therefore rank ExLlamaV2 below kernels with a native path for those
     # dtypes. Explicit backend selection still reaches this kernel.
-    FUSION_LAYOUT = FusionKernelSpec('exllamav2', gptq=True, private_fields=('q_handle', '_fusion_native_view'))
+    FUSION_LAYOUT = FusionKernelSpec("exllamav2", shared_g_idx=True, private_fields=('q_handle', '_fusion_native_view'))
     AUTO_NON_FP16_PRIORITY = 1
 
 
@@ -277,6 +277,15 @@ class ExllamaV2Linear(GPTQQuantLinear):
 
         super().post_init()
 
+    def _native_handle_key(self):
+        return tuple(tensor_cache_key(tensor) for tensor in self.q_tensors.values())
+
+    def _clone_fusion_handle(self):
+        from ...utils.exllamav2 import exllamav2_clone_q_matrix
+
+        handle, _ = exllamav2_clone_q_matrix(self)
+        return handle
+
     def _release_q_handle(self) -> None:
         if self.q_handle is not None:
             exllamav2_free_q_matrix(self.q_handle)
@@ -372,7 +381,7 @@ class ExllamaV2Linear(GPTQQuantLinear):
                 self.q_tensors = tensors
             else:
                 self.q_tensors.update(tensors)
-            key = tuple(tensor_cache_key(tensor) for tensor in self.q_tensors.values())
+            key = self._native_handle_key()
             if (
                 self.q_handle is not None
                 and self._q_handle_key is not None
@@ -390,9 +399,7 @@ class ExllamaV2Linear(GPTQQuantLinear):
                 # ``q_tensors``. Key the completed dictionary so the next forward
                 # does not mistake those newly inserted tensors for a replacement
                 # and rebuild the native matrix every call.
-                self._q_handle_key = tuple(
-                    tensor_cache_key(tensor) for tensor in self.q_tensors.values()
-                )
+                self._q_handle_key = self._native_handle_key()
             tensors = tuple(self.q_tensors.values())
             self._q_fast = (tensors, tuple(_q_fast_signature(tensor) for tensor in tensors))
             return self.q_handle

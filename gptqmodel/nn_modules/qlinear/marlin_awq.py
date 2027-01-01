@@ -113,7 +113,7 @@ class AwqMarlinLinear(AWQuantLinear):
     # The Marlin evaluator adds the bias to its FP32 accumulator before the
     # visible cast, so the buffer keeps its checkpoint width instead of
     # following the model dtype at load time.
-    FUSION_LAYOUT = FusionKernelSpec('marlin')
+    FUSION_LAYOUT = FusionKernelSpec("marlin")
     MODEL_DTYPE_BUFFERS = ()
 
     # for transformers/optimum tests compat

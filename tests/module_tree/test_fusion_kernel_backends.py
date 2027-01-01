@@ -10,6 +10,7 @@ architecture exclusions are explicit skips, never portable-kernel substitutions.
 import copy
 import gc
 import weakref
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -18,7 +19,7 @@ from transformers import LlamaConfig, LlamaForCausalLM
 
 from gptqmodel.models._const import DEVICE
 from gptqmodel.models.fusion import FusionDecision, _FusionGroup, _incompatible, _parent_template
-from gptqmodel.models.fusion_kernels import kernel_specs
+from gptqmodel.models.fusion_kernels import FusionKernelSpec, kernel_specs
 from gptqmodel.nn_modules.qlinear.exllamav2 import ExllamaV2Linear
 from gptqmodel.nn_modules.qlinear.exllamav2_awq import AwqExllamaV2Linear
 from gptqmodel.nn_modules.qlinear.gemv_awq import AwqGEMVLinear
@@ -72,6 +73,40 @@ def test_every_registered_gptq_awq_kernel_has_an_explicit_fusion_contract():
         assert cls in SPECS or cls.__name__ in EXCLUDED, cls.__name__
 
 
+def test_fusion_traits_are_independent():
+    assert SPECS[TorchLinear].layout == SPECS[AwqTorchLinear].layout == "packed"
+    assert SPECS[TorchLinear].packed_axis == 0
+    assert SPECS[AwqTorchLinear].packed_axis == 1
+    assert [cls for cls, spec in SPECS.items() if spec.trace_int4] == [TorchLinear]
+    assert SPECS[MarlinLinear].zero_name is None
+    assert SPECS[AwqMarlinLinear].zero_name == "qzeros"
+    assert not SPECS[MarlinLinear].shared_g_idx
+    assert SPECS[ExllamaV2Linear].shared_g_idx
+    assert not SPECS[AwqExllamaV2Linear].shared_g_idx
+
+
+def test_shared_group_indices_are_independent_of_packing():
+    first = SimpleNamespace(
+        in_features=64, out_features=32, group_size=32, bits=4, pack_dtype_bits=32,
+        qweight=torch.empty(8, 32), qzeros=torch.empty(2, 4), scales=torch.empty(2, 32),
+        g_idx=torch.arange(64) // 32,
+    )
+    other = copy.copy(first)
+    other.g_idx = first.g_idx.flip(0)
+    assert not FusionKernelSpec("packed", packed_axis=0).operand_error(other, first)
+    shared = FusionKernelSpec("packed", packed_axis=0, shared_g_idx=True)
+    assert shared.operand_error(other, first) == "activation-order group indices differ"
+    assert "packed operand shapes" in FusionKernelSpec("packed", packed_axis=1).operand_error(other, first)
+
+
+def test_fusion_rejects_ambiguous_packing():
+    for axis in (None, False, -1, 2):
+        with pytest.raises(ValueError, match="packing axis"):
+            FusionKernelSpec("packed", packed_axis=axis)
+    with pytest.raises(ValueError, match="Traced INT4"):
+        FusionKernelSpec("packed", packed_axis=1, shared_g_idx=True, trace_int4=True)
+
+
 def test_zero_free_kernel_contracts_never_include_a_zero_operand():
     for cls, spec in SPECS.items():
         if spec.zero_name is None:
@@ -118,7 +153,7 @@ def _cases():
 def _contract(cls):
     spec = SPECS[cls]
     bits = 8 if cls.CONSTRAINTS.bits == (8,) else 4
-    return bits, -1 if spec.layout == "allspark" else 128, torch.int16 if spec.layout == "awq_fast" else torch.int32
+    return bits, -1 if spec.layout == "allspark" else 128, spec.pack_dtype
 
 
 def _available(cls, family, dtype):
@@ -159,12 +194,13 @@ def _projection(cls, linear, dtype, device, *, uniform_scales=False, return_chec
     linear.bias.data.uniform_(-0.01, 0.01)
     kwargs = {"bits": bits, "group_size": group, "pack_dtype": pack_dtype, "sym": True, "desc_act": False,
                   "in_features": k, "out_features": n, "bias": True, "register_buffers": True, "dtype": dtype}
-    if spec.gptq:
+    gptq = METHOD.GPTQ in cls.CONSTRAINTS.methods
+    if gptq:
         kwargs["format"] = FORMAT.GPTQ_V2
     module = cls(**kwargs)
-    if spec.gptq or cls is AwqMarlinLinear or not callable(getattr(module, "pack", None)):
-        source = (TorchLinear if spec.gptq else AwqTorchLinear)(**kwargs)
-        if spec.gptq:
+    if gptq or cls is AwqMarlinLinear or not callable(getattr(module, "pack", None)):
+        source = (TorchLinear if gptq else AwqTorchLinear)(**kwargs)
+        if gptq:
             source.pack_block(linear, scales.t(), zeros.t().float(), indices)
         else:
             source.pack(linear, scales.t(), zeros.t(), indices)
@@ -175,7 +211,7 @@ def _projection(cls, linear, dtype, device, *, uniform_scales=False, return_chec
     else:
         module.pack(linear, scales.t(), zeros.t(), indices)
     module.bias = module.bias.detach()
-    if spec.gptq:
+    if gptq:
         module.qzero_format(2)
     module.to(device).eval()
     checkpoint = {name: value.clone() for name, value in module.state_dict().items()} if return_checkpoint else None
@@ -226,7 +262,7 @@ def _assert_no_dense_weights(module, spec):
 
 def _oracle(x, weights, biases, spec):
     values = x.float()
-    if spec.layout == "gptq_fp8":
+    if spec.layout == "packed_fp8":
         maximum = values.abs().amax(-1, keepdim=True)
         scale = torch.where(maximum > 0, maximum / 448, 1.0)
         values = (values / scale).clamp(-448, 448).to(torch.float8_e4m3fn).float() * scale
@@ -506,7 +542,7 @@ def _check_native_fusion(cls, family, dtype, profile, record_property, *, unifor
         record_property("declared_rejection", reason)
         return
     assert not reason, reason
-    if spec.layout == "gptq_fp8":
+    if spec.layout == "packed_fp8":
         modules[-1]._require_activation_stream = True
         assert "encoded W4A" in _incompatible(modules)
         del modules[-1]._require_activation_stream

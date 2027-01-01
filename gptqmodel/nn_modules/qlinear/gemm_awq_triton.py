@@ -563,7 +563,7 @@ class AwqGEMMTritonLinear(AWQuantLinear):
 
 
     # Preserve both affine scales and bias at their checkpoint precision.
-    FUSION_LAYOUT = FusionKernelSpec('awq', fields=('fp32_accum', 'awq_triton_schedule_mode', 'awq_triton_schedule'))
+    FUSION_LAYOUT = FusionKernelSpec("packed", packed_axis=1, fields=('fp32_accum', 'awq_triton_schedule_mode', 'awq_triton_schedule'))
     MODEL_DTYPE_BUFFERS = ()
 
     QUANT_TYPE = "awq_gemm_triton"

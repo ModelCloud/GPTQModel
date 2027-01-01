@@ -732,7 +732,7 @@ class AwqGEMMLinear(AWQuantLinear):
 
     # The bias is added after a wide FP32 reduction, so it keeps its checkpoint
     # width instead of following the model dtype at load time.
-    FUSION_LAYOUT = FusionKernelSpec('awq', fields=('fp32_accum',))
+    FUSION_LAYOUT = FusionKernelSpec("packed", packed_axis=1, fields=('fp32_accum',))
     MODEL_DTYPE_BUFFERS = ()
 
     # for transformers/optimum tests compat

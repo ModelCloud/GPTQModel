@@ -63,7 +63,7 @@ log = setup_logger()
 
 class TorchFusedAwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
     """Torch fused AWQ variant based on GPTQ fused kernels via CPU int4 packing."""
-    FUSION_LAYOUT = FusionKernelSpec('cpu_legacy', fields=('linear_mode',))
+    FUSION_LAYOUT = FusionKernelSpec("cpu_legacy", fields=('linear_mode',))
 
     QUANT_TYPE = "torch_fused_awq"
     PACK_ARGS = ()  # its QUANT_TYPE never routed pack_module to pack()

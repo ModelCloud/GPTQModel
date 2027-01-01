@@ -13,7 +13,6 @@ import ast
 import copy
 import gc
 import inspect
-import math
 import textwrap
 import threading
 from collections.abc import Mapping
@@ -29,7 +28,7 @@ from ..nn_modules.qlinear._runtime_cache import tensor_cache_key
 from ..utils.marlin import marlin_pad_dim, replace_parameter
 from ..utils.model import get_layers_with_prefixes
 from ..utils.torch import dynamo_is_compiling
-from ._const import DEVICE, EXPERT_INDEX_PLACEHOLDER, normalize_device
+from ._const import EXPERT_INDEX_PLACEHOLDER
 from .fusable import require_fusable_config
 from .fusion_kernels import kernel_spec
 from .ports.residual_paths import GQALayout, lpcd_gqa
@@ -418,10 +417,6 @@ def _eligible_selection(modules):
 
 def _incompatible(modules, family=None):
     from ..adapter.adapter import Lora
-    from ..nn_modules.qlinear.marlin import MarlinLinear
-    from ..nn_modules.qlinear.marlin_awq import AwqMarlinLinear
-    from ..nn_modules.qlinear.torch import TorchLinear
-    from ..nn_modules.qlinear.torch_awq import AwqTorchLinear
 
     first = modules[0]
     spec = kernel_spec(first)
@@ -430,16 +425,15 @@ def _incompatible(modules, family=None):
     binding = vars(first).get("_adapter_binding")
     if family == "expert_gate_up" and binding is None and first.adapter is None:
         return "expert gate/up fusion requires frozen Torch GPTQ LoRA"
-    if spec.layout == "gptq_fp8" and any(getattr(m, "_require_activation_stream", False) for m in modules):
+    if spec.layout == "packed_fp8" and any(getattr(m, "_require_activation_stream", False) for m in modules):
         return "encoded W4A activation streams require a separate parent executor"
-    marlin = type(first) in (MarlinLinear, AwqMarlinLinear)
-    if marlin and (first.bits != 4 or first.requested_group_size != 128 or not first.sym or first.desc_act):
+    if spec.layout == "marlin" and (first.bits != 4 or first.requested_group_size != 128 or not first.sym or first.desc_act):
         return "Marlin fusion requires symmetric INT4, group 128, no activation order"
     if first.bits not in (2, 4, 8):
         return "executor requires 2, 4 or 8-bit word-aligned storage"
-    if first.pack_dtype != (torch.int16 if spec.layout == "awq_fast" else torch.int32):
-        return f"executor requires {'int16' if spec.layout == 'awq_fast' else 'int32'} packed words"
-    if type(first) is AwqTorchLinear and len(modules) == 3 and len({m.out_features for m in modules}) > 1:
+    if first.pack_dtype != spec.pack_dtype:
+        return f"executor requires {str(spec.pack_dtype).removeprefix('torch.')} packed words"
+    if spec.equal_qkv_widths and len(modules) == 3 and len({m.out_features for m in modules}) > 1:
         # The packed weights concatenate exactly, but changing this GEMM's N
         # changes CUDA reduction rounding. Real Llama 3.2 1B exceeded the logits
         # drift gate; keep its separate QKV calls until a validated executor exists.
@@ -454,14 +448,14 @@ def _incompatible(modules, family=None):
         if module.online_full_had or module.online_partial_had:
             return "online rotation is not supported by this executor"
         if binding is not None or "_adapter_binding" in vars(module):
-            if (family != "expert_gate_up" or type(module) is not TorchLinear or binding is None
+            if (family != "expert_gate_up" or not spec.projection_lora or binding is None
                     or vars(module).get("_adapter_binding") is not binding or "adapter" in vars(module)):
                 return "request-scoped adapters require matching routed expert bindings"
         elif (module.adapter is None) != (first.adapter is None):
             return "partial adapter coverage requires independent projections"
         elif module.adapter is not None:
             adapter = module.adapter
-            if type(module) is not TorchLinear or type(adapter) is not Lora:
+            if not spec.projection_lora or type(adapter) is not Lora:
                 return "only static Torch GPTQ LoRA projections can share an executor"
             if not _frozen_lora(adapter):
                 return "LoRA operands must be materialized and frozen"
@@ -490,55 +484,9 @@ def _incompatible(modules, family=None):
             or module.bias.requires_grad
         ):
             return "bias device, dtype or gradient policy differs"
-        columns = module.out_features * module.bits // module.pack_dtype_bits
-        rows = math.ceil(module.in_features / module.group_size)
-        if spec.cpu or spec.layout in ("awq_gemv", "awq_fast", "exllamav2", "allspark", "int8"):
-            reason = spec.shape_error(module)
-            if reason:
-                return reason
-            if spec.layout == "int8":
-                # Every source stores activations in its own group order; a
-                # fused executor permutes once, so all sources must agree.
-                if not torch.equal(module.int8_input_perm, first.int8_input_perm):
-                    return "CPU INT8 activation-order permutations differ"
-                # Hybrid symmetric/asymmetric checkpoints cannot share one
-                # concatenated offset operand.
-                if (module.int8_group_offset is None) != (first.int8_group_offset is None):
-                    return "CPU INT8 group offset presence differs"
-            if spec.gptq and spec.layout not in ("allspark", "int8") and (
-                    module.g_idx.shape != first.g_idx.shape or not torch.equal(module.g_idx, first.g_idx)):
-                return "activation-order group indices differ"
-            continue
-        if marlin:
-            if getattr(module, "_marlin_scale_fallback", False):
-                return "Marlin checkpoint scales require wide reconstruction"
-            if (normalize_device(module.qweight.device) != DEVICE.CUDA
-                    or getattr(module, "_marlin_tile_padding", True) is not None or module.out_features % 64
-                    or module.g_idx.numel() or module.g_idx_sort_indices.numel()
-                    or module.workspace.dtype != torch.int32 or module.workspace.device != module.qweight.device
-                    or not module.workspace.is_contiguous()
-                    or module.workspace.numel() < max(128, torch.cuda.get_device_properties(module.qweight.device).multi_processor_count)):
-                return "Marlin fusion requires finalized aligned operands without activation reordering"
-            if (tuple(module.qweight.shape) != (module.in_features // 16, module.out_features * 2)
-                    or tuple(module.scales.shape) != (rows, module.out_features)
-                    or (type(first) is AwqMarlinLinear and tuple(module.qzeros.shape) != (rows, columns))):
-                return "Marlin packed operand shapes differ from the validated layout"
-            if type(first) is MarlinLinear and module.qzeros.numel():
-                return "symmetric GPTQ Marlin requires implicit zero points"
-            continue
-        weight_shape = ((math.ceil(module.in_features * module.bits / module.pack_dtype_bits), module.out_features)
-                        if spec.gptq else (module.in_features, columns))
-        if (tuple(module.qweight.shape) != weight_shape or tuple(module.qzeros.shape) != (rows, columns)
-                or tuple(module.scales.shape) != (rows, module.out_features)):
-            return "packed operand shapes require padding or a different layout"
-        if spec.gptq and (
-            not isinstance(module.g_idx, torch.Tensor)
-            or module.g_idx.device.type == "meta"
-            or module.g_idx.shape != first.g_idx.shape
-            or module.g_idx.numel() != module.in_features
-            or not torch.equal(module.g_idx, first.g_idx)
-        ):
-            return "activation-order group indices differ"
+        reason = spec.operand_error(module, first)
+        if reason:
+            return reason
     if len({id(m) for m in modules}) != len(modules):
         return "projections alias the same module"
     return ""
@@ -644,7 +592,7 @@ class _FusionGroup:
                 if name == "bias" and hasattr(module, "_marlin_bias_padding"):
                     # Fused views are already padded and permuted.
                     module._marlin_bias_padding = (view.numel(), view.numel())
-        suppress_restore = self.kernel.layout in ("cpu_aten", "cpu_legacy", "cpu_avx512")
+        suppress_restore = self.kernel.cpu
         try:
             if suppress_restore:
                 for module in self.modules:
@@ -673,22 +621,17 @@ class _FusionGroup:
     @torch.inference_mode(False)
     @torch.no_grad()
     def _operand(self, key):
-        from ..nn_modules.qlinear.marlin import MarlinLinear
-        from ..nn_modules.qlinear.marlin_awq import AwqMarlinLinear
-        from ..nn_modules.qlinear.torch import TorchLinear
-        from ..nn_modules.qlinear.torch_awq import AwqTorchLinear
-
         # Inference tensors use the kernels' explicit clear_weight_cache contract
         # for writes without version counters (installed on every source below).
         state = self._published
         if state is not None and key == state.key:
             return state.packed
         first = self.modules[0]
-        if self.kernel.layout not in ("marlin", "gptq", "awq") or type(first) not in (TorchLinear, AwqTorchLinear, MarlinLinear, AwqMarlinLinear):
+        if self.kernel.layout != "marlin" and not self.kernel.rebuild_from_buffers:
             fused = self.kernel.combine(self.modules)
             self._share_operands(fused)
             return fused
-        if type(first) in (MarlinLinear, AwqMarlinLinear):
+        if self.kernel.layout == "marlin":
             # Marlin permutes within aligned N=64 tiles. Concatenating whole
             # tiles preserves the native weight/scale/zero-point permutations.
             # Clone the finalized shell, never run post_init/repack a second time.
@@ -731,19 +674,14 @@ class _FusionGroup:
             "pack_dtype": first.pack_dtype, "register_buffers": False, "dtype": first.scales.dtype,
             "backend": first.backend,
         }
-        if isinstance(first, TorchLinear):
-            kwargs["format"] = first.format
-        fused = type(first)(**kwargs)
-        for name in ("qweight", "qzeros", "scales"):
-            fused.register_buffer(name, torch.cat([getattr(m, name) for m in self.modules], dim=1))
-        fused.register_buffer("bias", None if first.bias is None else torch.cat([m.bias for m in self.modules]))
-        if isinstance(first, TorchLinear):
-            fused.register_buffer("g_idx", first.g_idx)
-            fused._qzeros_format = first._qzeros_format
-            fused._init_wf_unsqueeze_buffers()
-            # Constructors without registered operands initially create their
-            # unpacking shifts on CPU. Large-M fallback decoding uses them too.
-            fused.to(device=first.qweight.device)
+        buffers = {
+            name: None if getattr(first, name) is None else torch.cat(
+                [getattr(module, name) for module in self.modules], dim=axis,
+            )
+            for name, axis in self.axes
+        }
+        fused = first._build_fused_linear(kwargs, buffers)
+        if self.kernel.projection_lora:
             if "_adapter_binding" in vars(first):
                 fused.adapter = _ScopedProjectionLora(self.modules)
             elif first.adapter is not None:
@@ -885,7 +823,7 @@ class _FusionGroup:
             return True
 
     def _trace_projection(self, x):
-        if (not self.trace_fusion or self.kernel.layout != "gptq" or torch.is_grad_enabled()
+        if (not self.trace_fusion or not self.kernel.trace_int4 or torch.is_grad_enabled()
                 or x.dtype not in (torch.float16, torch.bfloat16) or not x.is_cuda
                 or not HAS_NATIVE_PROJECTION or torch.cuda.get_device_capability(x.device)[0] < 8
                 or not x.is_contiguous() or len(self.modules) not in (2, 3)

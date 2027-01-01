@@ -159,7 +159,7 @@ class MarlinLinear(GPTQQuantLinear):
     # ``torch.cuda.graph`` capture both run, and the replayed output matches
     # eager. ``apply_gptq_marlin_linear`` has no fake/meta implementation, so
     # ``torch.compile`` still stops at EAGER.
-    FUSION_LAYOUT = FusionKernelSpec('marlin', gptq=True)
+    FUSION_LAYOUT = FusionKernelSpec("marlin", zero_name=None)
     TRAITS = frozenset({
         KERNEL_TRAIT.REQUIRES_FORMAT_V2,
         KERNEL_TRAIT.GROUPED,

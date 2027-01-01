@@ -6442,7 +6442,7 @@ class BaseQModel(nn.Module):
                 module.stream_workspace_bytes = config.stream_workspace_bytes
         for group in getattr(getattr(self, "_fusion_plan", None), "groups", ()):
             group.trace_fusion = config.trace_fusion
-            if group.kernel.layout == "gptq":
+            if group.kernel.trace_int4:
                 for leaf in group.modules:
                     if (config.trace_fusion and leaf.bits == 4 and leaf.qweight.is_cuda
                             and not torch.version.hip and leaf.g_idx is not None):

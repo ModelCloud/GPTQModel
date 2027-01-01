@@ -767,7 +767,7 @@ class TorchInt8Linear(GPTQQuantLinear):
     # module `RLock` in its cold rebuild; a traced forward now reads the
     # `post_init()`-built INT8 module instead. CPU-only, so no CUDA-graph
     # capture applies.
-    FUSION_LAYOUT = FusionKernelSpec('int8', gptq=True, zero_name=None, weight_name='int8_weight_gnk', scale_name='int8_group_scale', fields=('_int8_group_lengths',))
+    FUSION_LAYOUT = FusionKernelSpec("int8", zero_name=None, weight_name='int8_weight_gnk', scale_name='int8_group_scale', fields=('_int8_group_lengths',))
     TRAITS = frozenset({
         KERNEL_TRAIT.REQUIRES_FORMAT_V2,
         KERNEL_TRAIT.GROUPED,

@@ -346,7 +346,7 @@ class TorchFusedLinear(PackableQuantLinear):
     # The casting product is now a custom op with a FakeTensor impl
     # (`_int4pack_mm_cast_op`), so #4068 no longer forces those layers eager
     # (#5110).
-    FUSION_LAYOUT = FusionKernelSpec('cpu_legacy', gptq=True, fields=('linear_mode',))
+    FUSION_LAYOUT = FusionKernelSpec("cpu_legacy", shared_g_idx=True, fields=('linear_mode',))
     TRAITS = frozenset({
         KERNEL_TRAIT.REQUIRES_FORMAT_V2,
         KERNEL_TRAIT.GROUPED,

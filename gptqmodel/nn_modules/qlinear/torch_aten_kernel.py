@@ -135,7 +135,7 @@ class TorchAtenLinear(PackableQuantLinear):
     # eager-only now. The BF16/biased casting product is a custom op with a
     # FakeTensor impl, so #4068 no longer forces those layers eager (#5110).
     # CPU-only, so no CUDA-graph capture applies.
-    FUSION_LAYOUT = FusionKernelSpec('cpu_aten', gptq=True, fields=('_cpu_transformed', '_cpu_transform_dtype', 'linear_mode'))
+    FUSION_LAYOUT = FusionKernelSpec("cpu_aten", shared_g_idx=True, fields=('_cpu_transformed', '_cpu_transform_dtype', 'linear_mode'))
     TRAITS = frozenset({
         KERNEL_TRAIT.REQUIRES_FORMAT_V2,
         KERNEL_TRAIT.GROUPED,

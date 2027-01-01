@@ -47,7 +47,7 @@ log = setup_logger()
 
 class TorchCpuAvx512AwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
     """AWQ W4A16 adapter for the shared AVX512-BF16 int4 GEMM."""
-    FUSION_LAYOUT = FusionKernelSpec('cpu_avx512', fields=('_cpu_transformed', 'linear_mode'))
+    FUSION_LAYOUT = FusionKernelSpec("cpu_avx512", transform_accepts_dtype=False, fields=('_cpu_transformed', 'linear_mode'))
 
 
     # Only transformed checkpoint operands need a snapshot for reload or save.

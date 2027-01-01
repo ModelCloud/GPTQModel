@@ -32,6 +32,27 @@ selection may run native probes or compile extensions. A successful preflight
 covers the supplied inputs only. Checkpoint content, masks, caches and individual
 layer shapes still need validation at load or execution.
 
+## Describe behavior in execution specs
+
+Declare each property at its owner. Kernel constraints describe supported
+methods and formats. Fusion planners consume the physical layout and the
+operations that the executor supports. A method or class name cannot answer
+whether a projection can trace, concatenate weights, or share a group map.
+
+For ordinary packed matrices, `FusionKernelSpec("packed", packed_axis=0)`
+packs input channels and `packed_axis=1` packs output channels. The axis
+describes the packed dimension before fusion. The concatenation axes are
+specified separately. Declare `shared_g_idx` only when the executor uses one
+group map for the whole projection group. Use `zero_name=None` when there
+is no stored zero-point operand.
+
+Declare `rebuild_from_buffers` for kernels that construct a new executor from
+the concatenated buffers and implement `_build_fused_linear` on the owner.
+Projection LoRA, equal-width QKV restrictions and the native traced INT4
+operator have independent eligibility checks. In particular, support for
+compilation does not establish graph capture safety. Keep runtime device,
+dtype, input shape and hook checks even when a trait is present.
+
 ## Migration for kernel authors
 
 Before
