@@ -23,7 +23,7 @@ from torch import nn
 from gptqmodel.capabilities import ATTN
 
 from ..rope_parameters import ROPE_INIT_FUNCTIONS
-from .attention import ALL_ATTN_FUNCTIONS, attn_backend_name, resolve_attention
+from .attention import ALL_ATTN_FUNCTIONS, attn_backend_name, resolve_attn
 from .generation import CompileConfig, GenerationConfig
 from .loss import LOSS_MAPPING
 from .output_capturing import _CAN_RECORD_REGISTRY
@@ -156,7 +156,7 @@ class ModelBase(_ParallelPlanMixin, nn.Module):
         if attn != requested_attn:
             # Composite configs apply scalar writes recursively. Let each child resolve its own backend.
             if config.sub_configs:
-                config.bind_attention(attn)
+                config.bind_attn(attn)
             else:
                 config.resolved_attn = attn
         if config._experts_implementation is None:
@@ -304,7 +304,7 @@ class ModelBase(_ParallelPlanMixin, nn.Module):
                 continue
             effective = owners[0][1].config.resolved_attn
             for _, subconfig in pairs:
-                subconfig.bind_attention(effective)
+                subconfig.bind_attn(effective)
 
     @staticmethod
     def _validate_component_attn(
@@ -477,7 +477,7 @@ class ModelBase(_ParallelPlanMixin, nn.Module):
                 planned_modules[id(module)] = (module, resolved)
 
         # Resolve every callable before publishing any part of the switch.
-        bindings = [(cfg, resolve_attention(name)) for _, cfg, name in planned_configs.values()]
+        bindings = [(cfg, resolve_attn(name)) for _, cfg, name in planned_configs.values()]
         for cfg, plan in bindings:
             cfg.attention_plan = plan
         for module, resolved in planned_modules.values():

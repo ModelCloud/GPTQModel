@@ -219,7 +219,7 @@ ALL_ATTN_FUNCTIONS = AttnInterface()
 
 
 @dataclass(frozen=True, slots=True)
-class AttentionPlan:
+class AttnPlan:
     """Immutable per-component dispatch. Each port supplies its own eager kernel."""
 
     name: str | None
@@ -231,7 +231,7 @@ class AttentionPlan:
 _BACKENDS = {backend.value: backend for backend in ATTN}
 
 
-def resolve_attention(name: str | None) -> AttentionPlan:
+def resolve_attn(name: str | None) -> AttnPlan:
     """Resolve both registries once during construction or an explicit switch."""
     from .masking import ALL_MASK_ATTN_FUNCTIONS
 
@@ -239,4 +239,4 @@ def resolve_attention(name: str | None) -> AttentionPlan:
     kernel = ALL_ATTN_FUNCTIONS.get_interface(name, None) if backend else None
     mask = ALL_MASK_ATTN_FUNCTIONS[backend] if backend in ALL_MASK_ATTN_FUNCTIONS._global_mapping else None
     # Keep the full request for validation and paged-cache routing.
-    return AttentionPlan(name, _BACKENDS.get(backend), kernel, mask)
+    return AttnPlan(name, _BACKENDS.get(backend), kernel, mask)

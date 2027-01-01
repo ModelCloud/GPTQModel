@@ -648,11 +648,11 @@ class ConfigBase(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfig
             )
         self._output_attentions = value
 
-    def bind_attention(self, name: str | None) -> None:
+    def bind_attn(self, name: str | None) -> None:
         """Bind this component only, after resolving shared configuration owners."""
-        from .attention import resolve_attention
+        from .attention import resolve_attn
 
-        self.attention_plan = resolve_attention(name)
+        self.attention_plan = resolve_attn(name)
 
     @property
     def resolved_attn(self):
@@ -746,7 +746,7 @@ class ConfigBase(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfig
             attn_implementation = current_attn if unwrapped is _keep else unwrapped
         else:
             attn_implementation = value
-        self.bind_attention(attn_implementation)
+        self.bind_attn(attn_implementation)
 
         # Set it recursively on the subconfigs
         for subconfig_key in self.sub_configs:
