@@ -1575,6 +1575,9 @@ def _rotate_into(rows, signs, out, device, stream, *, inverse=False, layout=()):
     status, = driver.cuLaunchKernel(kernel, (nrows + 3) // 4, 1, 1, 128, 1, 1, 0, stream, (args, types), 0)
     if status:
         _check((status,))
+    # Raw pointers omit logical signs. The rotation is linear in each input.
+    if rows.is_neg() != signs.is_neg():
+        out.neg_()
 
 
 def rotate_for_sealing(rows, signs):
@@ -1643,6 +1646,10 @@ def rotate_pair_for_sealing_stacked(
         _check(driver.cuLaunchKernel(
             kernel, (nrows + 3) // 4, 2, 1, 128, 1, 1, 0, _current_stream(device), (args, _ROTATE_TYPES), 0,
         ))
+    if rows_k.is_neg() != signs.is_neg():
+        out[0].neg_()
+    if rows_v.is_neg() != signs.is_neg():
+        out[1].neg_()
     return out
 
 

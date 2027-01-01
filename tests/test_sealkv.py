@@ -1191,7 +1191,8 @@ def test_cuda_paired_rotation_prefix_matches_sliced_rows():
 @pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
 @pytest.mark.parametrize("width", [8, 16, 32, 64, 128, 256])
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
-def test_cuda_paired_rotation_matches_torch(width, dtype):
+@pytest.mark.parametrize("negate", ["none", "k", "v", "signs", "both"])
+def test_cuda_paired_rotation_matches_torch(width, dtype, negate):
     from gptqmodel.utils import sealkv_cuda
     from gptqmodel_torch.kv_codec import _hadamard
 
@@ -1200,9 +1201,13 @@ def test_cuda_paired_rotation_matches_torch(width, dtype):
     with torch.cuda.stream(torch.cuda.Stream()):
         rows = torch.randn(2, 1, 3, 5, width, device="cuda", dtype=dtype)
         signs = torch.randn(width, device="cuda").sign()
-        actual = sealkv_cuda.rotate_pair_for_sealing_stacked(rows[0], rows[1], signs)
-        expected = _hadamard(rows) * (width**-0.5) * signs
-        single = sealkv_cuda.rotate_for_sealing(rows[0], signs)
+        k = torch._neg_view(rows[0]) if negate in ("k", "both") else rows[0]
+        v = torch._neg_view(rows[1]) if negate in ("v", "both") else rows[1]
+        if negate == "signs":
+            signs = torch._neg_view(signs)
+        actual = sealkv_cuda.rotate_pair_for_sealing_stacked(k, v, signs)
+        expected = _hadamard(torch.stack((k, v))) * (width**-0.5) * signs
+        single = sealkv_cuda.rotate_for_sealing(k, signs)
         torch.testing.assert_close(single, expected[0], rtol=0, atol=0)
         torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
