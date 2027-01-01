@@ -35,6 +35,8 @@ class ClapAudioConfig(SwinConfig):
 
 
 class ClapTextConfig(RobertaConfig):
+    projection_dim: int = 512
+    projection_hidden_act: str = "relu"
     model_type = "clap_text_model"
     max_position_embeddings: int = 514
     type_vocab_size: int = 1

@@ -397,6 +397,11 @@ def local_model_loader_for_config(payload):
 
         return ClapAudioProjectionQModel.loader
 
+    if payload.get("model_type") == "clap_text_model" and payload.get("architectures") == ["ClapTextModelWithProjection"]:
+        from .definitions.clap import ClapTextProjectionQModel
+
+        return ClapTextProjectionQModel.loader
+
     if payload.get("model_type") == "clip_text_model" and payload.get("architectures") == ["CLIPTextModelWithProjection"]:
         from .definitions.clip import CLIPTextProjectionQModel
 

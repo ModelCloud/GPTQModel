@@ -438,7 +438,7 @@ from .definitions.xclip import XCLIPQModel, XCLIPTextQModel, XCLIPVisionQModel  
 from .definitions.flava import FlavaQModel  # noqa: E402
 from .definitions.altclip import AltCLIPQModel, AltCLIPTextQModel, AltCLIPVisionQModel  # noqa: E402
 from .definitions.chinese_clip import ChineseCLIPQModel, ChineseCLIPTextQModel, ChineseCLIPVisionQModel  # noqa: E402
-from .definitions.clap import ClapAudioProjectionQModel, ClapAudioQModel, ClapQModel, ClapTextQModel  # noqa: E402
+from .definitions.clap import ClapAudioProjectionQModel, ClapAudioQModel, ClapQModel, ClapTextProjectionQModel, ClapTextQModel  # noqa: E402
 from .definitions.layoutlm import LayoutLMQModel, LayoutLMQuestionAnsweringQModel, LayoutLMTokenQModel  # noqa: E402
 from .definitions.lxmert import LxmertQModel  # noqa: E402
 from .definitions.visual_bert import (  # noqa: E402
@@ -1393,6 +1393,8 @@ def select_model_definition(model_type: str, config) -> type:
         return DeformableDetrFeaturesQModel
     if model_type == "clap_audio_model" and getattr(config, "architectures", None) == ["ClapAudioModelWithProjection"]:
         return ClapAudioProjectionQModel
+    if model_type == "clap_text_model" and getattr(config, "architectures", None) == ["ClapTextModelWithProjection"]:
+        return ClapTextProjectionQModel
     if model_type == "clip_text_model":
         architectures = getattr(config, "architectures", None)
         if architectures == ["CLIPTextModelWithProjection"]:
