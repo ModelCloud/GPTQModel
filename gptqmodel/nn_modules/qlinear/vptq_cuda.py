@@ -22,7 +22,7 @@ from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import codebook_rounding_dtype, linear_fp32_reduce, linear_wide_bias
 from ._runtime_cache import tensor_cache_key
-from .vptq_torch import VPTQLinear
+from .vptq_torch import VPTQLinear, _vptq_row_chunks
 
 
 # Default crossover for CUDA devices and shapes outside the measured bands.
@@ -73,13 +73,16 @@ def _vptq_cuda_chunked_reduce(
 ):
     """Run the single-GEMM reduction over bounded row chunks of the activation."""
 
-    flat_x = x.reshape(rows, module.in_features)
     out = torch.empty(
         (rows, module.out_features), dtype=x.dtype, device=x.device
     )
-    for start in range(0, rows, chunk_rows):
-        stop = min(rows, start + chunk_rows)
-        out[start:stop] = linear_fp32_reduce(flat_x[start:stop], weight, bias)
+    start = 0
+    for chunk in _vptq_row_chunks(x, chunk_rows):
+        flat = chunk.reshape(-1, x.shape[-1])
+        stop = start + flat.shape[0]
+        out[start:stop] = linear_fp32_reduce(flat, weight, bias)
+        del flat
+        start = stop
     return out.reshape(x.shape[:-1] + (module.out_features,))
 
 

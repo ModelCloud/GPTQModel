@@ -95,6 +95,25 @@ def _vptq_prefill_chunk_rows(module: "VPTQLinear", x: torch.Tensor, rows: int):
     return chunk_rows if rows > chunk_rows else None
 
 
+def _vptq_row_chunks(x: torch.Tensor, chunk_rows: int):
+    """Slice leading axes before flattening so a copy spans at most one chunk."""
+    if x.is_contiguous() or x.ndim <= 2:
+        flat = x.reshape(-1, x.shape[-1])
+        for start in range(0, flat.shape[0], chunk_rows):
+            yield flat[start : start + chunk_rows]
+        return
+
+    inner_rows = math.prod(x.shape[1:-1])
+    if inner_rows > chunk_rows:
+        for index in range(x.shape[0]):
+            yield from _vptq_row_chunks(x[index], chunk_rows)
+        return
+
+    step = chunk_rows // inner_rows
+    for start in range(0, x.shape[0], step):
+        yield x[start : start + step]
+
+
 def _vptq_chunked_fp32_reduce(
     x: torch.Tensor,
     weight: torch.Tensor,
@@ -104,13 +123,16 @@ def _vptq_chunked_fp32_reduce(
 ):
     """Reduce bounded row chunks into one output without a full product plane."""
 
-    flat_x = x.reshape(rows, x.shape[-1])
     out = torch.empty(
         (rows, weight.shape[0]), dtype=x.dtype, device=x.device
     )
-    for start in range(0, rows, chunk_rows):
-        stop = min(rows, start + chunk_rows)
-        out[start:stop] = linear_fp32_reduce(flat_x[start:stop], weight, bias)
+    start = 0
+    for chunk in _vptq_row_chunks(x, chunk_rows):
+        flat = chunk.reshape(-1, x.shape[-1])
+        stop = start + flat.shape[0]
+        out[start:stop] = linear_fp32_reduce(flat, weight, bias)
+        del flat
+        start = stop
     return out.reshape(x.shape[:-1] + (weight.shape[0],))
 
 

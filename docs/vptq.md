@@ -708,6 +708,9 @@ host, two of its transients were bounded without changing dispatch or numerics:
   `out_features <= 8192`, or 1024-row chunks above that, whenever the full
   product plane exceeds 32 MiB. CPU, ROCm and FP32 activations keep one
   reduction; decode-sized batches keep the existing output-row tile budget.
+- Both portable and native CUDA prefill slice transposed batches before
+  flattening. Each input copy covers at most one row chunk. The final chunk
+  of each leading batch dimension may be smaller to keep slices in row order.
 
 ```mermaid
 flowchart TD
