@@ -210,6 +210,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [ViT-MAE Base](#vit-mae-base) | `vit_mae` |
 | [CLIP ViT-B/32](#clip-vit-b32) | `clip` |
 | [CLIP image features](#clip-image-features), [CLIP ViT-H/14 image projection](#clip-vit-h14-image-projection) | `clip_vision_model` |
+| [X-CLIP vision encoder](#x-clip-vision-encoder) | `xclip_vision_model` |
 | [X-CLIP Base](#x-clip-base) | `xclip` |
 | [SigLIP Base](#siglip-base) | `siglip` |
 | [SigLIP vision encoder](#siglip-vision-encoder) | `siglip_vision_model` |
@@ -1865,6 +1866,20 @@ values to retain all 196 patches in image order.
 `output.mask` is one for each hidden patch. Encoder-only exports omit the
 reconstruction decoder. Use explicit noise for reproducible comparisons
 before and after quantization.
+
+### X-CLIP vision encoder
+
+For per-frame features, load a standalone `XCLIPVisionModel` directory with
+`GPTQModel.load(path)`. A local copy of X-CLIP Base can use its nested
+`vision_config` as `config.json` with `model_type` set to `xclip_vision_model`
+and `architectures` set to `["XCLIPVisionModel"]`. Retain the video processor.
+The loader accepts bare and `vision_model.`-prefixed vision weights.
+
+Provide `pixel_values` as complete clips in batch, frame, channel, height,
+width order or flatten the first two dimensions. Base expects eight frames
+per clip. Each frame yields 50 tokens and one pooled vector. GPTQ and plain
+AWQ pack the spatial attention and MLP projections. Temporal messages stay
+dense. The text tower and video classification projections are omitted.
 
 ### X-CLIP Base
 

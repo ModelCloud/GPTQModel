@@ -18,10 +18,10 @@ from gptqmodel import (
     OffloadConfig,
     PlacementConfig,
 )
-from gptqmodel.models.definitions.xclip import XCLIPQModel
+from gptqmodel.models.definitions.xclip import XCLIPQModel, vision_checkpoint_key
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.native.clip.image_processing_pil_clip import CLIPImageProcessorPil
-from gptqmodel.models.ports.xclip.modeling import XCLIPConfig, XCLIPModel
+from gptqmodel.models.ports.xclip.modeling import XCLIPConfig, XCLIPModel, XCLIPVisionConfig, XCLIPVisionModel
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
 from .owl_fixtures import TARGETS, TINY, write_clip_tokenizer
@@ -50,7 +50,8 @@ def test_xclip_released_plan():
 
 
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-def test_xclip_video_calibration_and_dual_reload(tmp_path, recipe):
+@pytest.mark.parametrize("standalone", [True, False])
+def test_xclip_video_calibration_and_dual_reload(tmp_path, recipe, standalone):
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(924)
         vision = dict(
@@ -60,26 +61,32 @@ def test_xclip_video_calibration_and_dual_reload(tmp_path, recipe):
             mit_num_hidden_layers=1,
             mit_intermediate_size=64,
         )
-        native = XCLIPModel(
-            XCLIPConfig(
-                vision_config=vision,
-                text_config=TINY["text_config"],
-                projection_dim=32,
-                prompt_layers=1,
-                prompt_alpha=0.1,
-                prompt_num_attention_heads=4,
-                prompt_hidden_act="quick_gelu",
-            )
-        ).eval()
+        if standalone:
+            native = XCLIPVisionModel(XCLIPVisionConfig(**vision)).eval()
+        else:
+            native = XCLIPModel(
+                XCLIPConfig(
+                    vision_config=vision,
+                    text_config=TINY["text_config"],
+                    projection_dim=32,
+                    prompt_layers=1,
+                    prompt_alpha=0.1,
+                    prompt_num_attention_heads=4,
+                    prompt_hidden_act="quick_gelu",
+                )
+            ).eval()
+    prefix = "" if standalone else "vision_model."
     state = native.state_dict()
-    for key, alias in (
-        ("vision_model.encoder.layers.0.self_attn.q", "vision_model.encoder.layers.0.self_attn.q_proj"),
-        ("text_model.final_layernorm", "text_model.final_layer_norm"),
-    ):
-        state[alias + ".weight"] = state.pop(key + ".weight")
+    first = prefix + "encoder.layers.0.self_attn."
+    state[first + "q_proj.weight"] = state.pop(first + "q.weight")
+    if standalone:
+        state["pre_layernorm.weight"] = state.pop("pre_layrnorm.weight")
+    else:
+        state["text_model.final_layer_norm.weight"] = state.pop("text_model.final_layernorm.weight")
     native.save(tmp_path, state_dict=state)
     CLIPImageProcessorPil(size=64, crop_size=64).save(tmp_path)
-    write_clip_tokenizer(tmp_path)
+    if not standalone:
+        write_clip_tokenizer(tmp_path)
     options = {
         "dtypes": DtypeConfig(compute=torch.bfloat16),
         "attn": EagerAttn(),
@@ -95,8 +102,21 @@ def test_xclip_video_calibration_and_dual_reload(tmp_path, recipe):
     loaded.save(dst)
     packed = GPTQModel.load(dst, placement=PlacementConfig(device="cpu"), **options)
     assert {name for name, module in packed.model.named_modules() if isinstance(module, BaseQuantLinear)} == {
-        f"vision_model.encoder.layers.{i}.{path}" for i in range(2) for path in TARGETS
+        f"{prefix}encoder.layers.{i}.{path}" for i in range(2) for path in TARGETS
     }
+    if standalone:
+        assert packed.tokenizer is None
+        with torch.inference_mode():
+            pixels = packed.processor(images, return_tensors="pt").pixel_values.bfloat16()
+            output = packed.model(pixel_values=pixels)
+            assert output.last_hidden_state.shape == (6, 65, 64)
+            assert output.pooler_output.shape == (6, 64)
+            torch.testing.assert_close(output, loaded.model(pixel_values=pixels.flatten(0, 1)), atol=0, rtol=0)
+            with pytest.raises(ValueError, match="configured number of frames"):
+                packed.model(pixel_values=pixels[:, :1])
+            with pytest.raises(ValueError, match="complete clips"):
+                packed.model(pixel_values=pixels.flatten(0, 1)[:-1])
+        return
     tokens = packed.tokenizer(["a", "a b"], padding=True, return_tensors="pt")
     assert tokens["input_ids"].tolist() == [[62, 1, 63, 63], [62, 1, 2, 63]]
     with torch.inference_mode():
@@ -129,3 +149,20 @@ def test_frame_messages_stay_inside_each_clip():
         changed = layer(frames)
         assert not torch.allclose(output[0], changed[0])
         torch.testing.assert_close(output[2:], changed[2:])
+
+
+@pytest.mark.parametrize("attention", ["eager", "sdpa"])
+@torch.inference_mode()
+def test_xclip_vision_frame_features(attention):
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    options = dict(TINY["vision_config"], num_frames=2)
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(209)
+        reference = oracle.XCLIPVisionModel(oracle.XCLIPVisionConfig(**options)).eval()
+        native = XCLIPVisionModel(XCLIPVisionConfig(**options, attn_implementation=attention)).eval()
+        pixels = torch.randn(2, 2, 3, 64, 64)
+    native.load_state_dict({vision_checkpoint_key("vision_model." + k): v for k, v in reference.state_dict().items()})
+    expected = reference(pixels.flatten(0, 1))
+    actual = native(pixels)
+    torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state)
+    torch.testing.assert_close(actual.pooler_output, expected.pooler_output)

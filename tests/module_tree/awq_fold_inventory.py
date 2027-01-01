@@ -158,6 +158,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "clip": {"default": _released("clip/config.json")},
     "clip_vision_model": {"default": _released("clip_vision_model/config.json")},
     "xclip": {"default": _released("xclip/config.json")},
+    "xclip_vision_model": {"default": _released("xclip_vision_model/config.json")},
     "siglip": {"default": _released("siglip/config.json")},
     "siglip_vision_model": {"default": _released("siglip_vision_model/config.json")},
     "flava": {"default": _released("flava/config.json")},

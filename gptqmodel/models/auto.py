@@ -434,7 +434,7 @@ from .definitions.vivit import VivitQModel, vivit_definition  # noqa: E402
 from .definitions.timesformer import TimesformerFeaturesQModel, TimesformerQModel  # noqa: E402
 from .definitions.vit_mae import ViTMAEFeaturesQModel, ViTMAEQModel  # noqa: E402
 from .definitions.clip import CLIPQModel, CLIPVisionFeaturesQModel, CLIPVisionQModel  # noqa: E402
-from .definitions.xclip import XCLIPQModel  # noqa: E402
+from .definitions.xclip import XCLIPQModel, XCLIPVisionQModel  # noqa: E402
 from .definitions.flava import FlavaQModel  # noqa: E402
 from .definitions.altclip import AltCLIPQModel, AltCLIPVisionQModel  # noqa: E402
 from .definitions.chinese_clip import ChineseCLIPQModel, ChineseCLIPVisionQModel  # noqa: E402
@@ -652,6 +652,7 @@ MODEL_MAP = {
     "clip": CLIPQModel,
     "clip_vision_model": CLIPVisionQModel,
     "xclip": XCLIPQModel,
+    "xclip_vision_model": XCLIPVisionQModel,
     "flava": FlavaQModel,
     "altclip": AltCLIPQModel,
     "altclip_vision_model": AltCLIPVisionQModel,

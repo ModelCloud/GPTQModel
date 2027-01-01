@@ -9,7 +9,7 @@ from torch.nn import functional as F
 from gptqmodel_torch.activations import ACT2FN
 
 from ..native.clip.configuration_clip import CLIPConfig, CLIPVisionConfig
-from ..native.clip.modeling_clip import CLIPAttn, CLIPEncoder, CLIPEncoderLayer, CLIPModel
+from ..native.clip.modeling_clip import CLIPAttn, CLIPEncoder, CLIPEncoderLayer, CLIPModel, CLIPVisionModel
 from ..runtime import ModelOutput
 
 
@@ -36,9 +36,9 @@ class FrameLayer(CLIPEncoderLayer):
     def forward(self, hidden_states, attention_mask=None, **kwargs):
         # Exchange one class-token message per frame before spatial attention.
         msg = self.message_fc(hidden_states[:, 0]).reshape(-1, self.frames, hidden_states.size(-1))
-        msg = msg + self.message_attn(self.message_ln(msg))[0]
+        msg = msg + self.message_attn(self.message_ln(msg), is_causal=False)[0]
         tokens = torch.cat((hidden_states, msg.flatten(0, 1).unsqueeze(1)), dim=1)
-        spatial = self.self_attn(self.input_layernorm(tokens))[0]
+        spatial = self.self_attn(self.input_layernorm(tokens), is_causal=False)[0]
         residual = hidden_states + spatial[:, :-1]
         return residual + self.mlp(self.post_attn_layernorm(residual))
 
@@ -109,7 +109,7 @@ class XCLIPModel(CLIPModel):
         visual = self.encode_frames(pixel_values)
         batch, frames = pixel_values.shape[:2]
         projected = self.visual_projection(visual.pooler_output).reshape(batch, frames, -1)
-        mixed = self.mit.encoder(projected + self.mit.position_embedding).last_hidden_state
+        mixed = self.mit.encoder(projected + self.mit.position_embedding, is_causal=False).last_hidden_state
         video = F.normalize((mixed + projected).mean(1), dim=-1)
 
         patches = self.prompts_visual_layernorm(visual.last_hidden_state[:, 1:]) @ self.prompts_visual_projection
@@ -121,3 +121,34 @@ class XCLIPModel(CLIPModel):
         queries = F.normalize(text + prompt * self.prompts_generator.alpha, dim=-1)
         scores = torch.einsum("bd,bqd->bq", video, queries) * self.logit_scale.exp()
         return XCLIPOutput(logits_per_video=scores, logits_per_text=scores.T, video_embeds=video, text_embeds=queries)
+
+
+class XCLIPVisionConfig(CLIPVisionConfig):
+    model_type = "xclip_vision_model"
+    num_frames: int = 8
+
+
+class XCLIPVisionModel(CLIPVisionModel):
+    config_class = XCLIPVisionConfig
+
+    def __init__(self, config):
+        if config.num_frames < 1:
+            raise ValueError("X-CLIP requires a positive number of frames")
+        super().__init__(config)
+        self.encoder.layers = nn.ModuleList(FrameLayer(config) for _ in range(config.layers_hidden))
+        self.post_init()
+
+    def get_input_embeddings(self):
+        return self.embeddings.patch_embedding
+
+    def forward(self, pixel_values=None, **kwargs):
+        frames = self.config.num_frames
+        if pixel_values is None or pixel_values.ndim not in (4, 5):
+            raise ValueError("Expected a video batch or a flat sequence of frames")
+        if pixel_values.ndim == 5:
+            if pixel_values.shape[1] != frames:
+                raise ValueError("Expected the configured number of frames per clip")
+            pixel_values = pixel_values.flatten(0, 1)
+        if not pixel_values.shape[0] or pixel_values.shape[0] % frames:
+            raise ValueError("Expected complete clips of the configured number of frames")
+        return super().forward(pixel_values, **kwargs)
