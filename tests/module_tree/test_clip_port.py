@@ -136,3 +136,16 @@ def test_clip_vision_projected_plan():
     config.architectures = ["CLIPTextModel"]
     with pytest.raises(ValueError, match="CLIPVisionModelWithProjection"):
         select_model_definition(config.model_type, config)
+
+
+def test_clip_vision_interpolates_equal_area_grids():
+    from gptqmodel.models.ports.native.clip.configuration_clip import CLIPVisionConfig
+    from gptqmodel.models.ports.native.clip.modeling_clip import CLIPVisionModel
+
+    config = CLIPVisionConfig(**{**TINY["vision_config"], "image_size": (16, 64)})
+    model = CLIPVisionModel(config).eval()
+    pixels = torch.zeros(1, 3, 32, 32)
+    positions = model.embeddings.position_embedding.weight[1:].T.reshape(1, -1, 2, 8)
+    resized = torch.nn.functional.interpolate(positions, size=(4, 4), mode="bicubic", align_corners=False)
+    actual = model.embeddings(pixels, interpolate_pos_encoding=True)
+    torch.testing.assert_close(actual[:, 1:], resized.flatten(2).transpose(1, 2))
