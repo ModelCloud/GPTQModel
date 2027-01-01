@@ -553,20 +553,24 @@ def test_gguf_q8_k_pack_bounds_reciprocal_overflow_scratch():
     np.testing.assert_array_equal(actual, expected)
 
 
-def test_gguf_q4_0_pack_bounds_rounding_scratch():
+@pytest.mark.parametrize("packer,center,offset", [
+    (gguf_qlinear._gguf_quantize_q4_0, 8, 2),
+    (gguf_qlinear._gguf_quantize_q5_0, 16, 6),
+])
+def test_gguf_pack_bounds_rounding_scratch(packer, center, offset):
     blocks = np.random.default_rng(56).standard_normal((32769, 32), dtype=np.float32)
     blocks[::257] = 0
     blocks[1::1000] *= np.float32(1e-9)
     # Pin scale to one and put half-integer inputs on both sides of the tile boundary.
-    blocks[4095:4097, :4] = [-8, -0.5, 0.5, 7.5]
+    blocks[4095:4097, :4] = [-center, -0.5, 0.5, center - 0.5]
     blocks.flags.writeable = False
-    expected = np.concatenate([gguf_qlinear._gguf_quantize_q4_0(part) for part in np.array_split(blocks, 17)])
+    expected = np.concatenate([packer(part) for part in np.array_split(blocks, 17)])
 
     tracemalloc.start()
     try:
         baseline, _ = tracemalloc.get_traced_memory()
         tracemalloc.reset_peak()
-        actual = gguf_qlinear._gguf_quantize_q4_0(blocks)
+        actual = packer(blocks)
         _, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
@@ -574,4 +578,6 @@ def test_gguf_q4_0_pack_bounds_rounding_scratch():
     # Include the packed result but exclude a full FP64 plane.
     assert peak - baseline < 4 * 1024 * 1024
     np.testing.assert_array_equal(actual, expected)
-    np.testing.assert_array_equal(actual[4095:4097, 2:6] & 15, [[0, 8, 9, 15]] * 2)
+    np.testing.assert_array_equal(actual[4095:4097, offset:offset + 4] & 15, [[0, center % 16, (center + 1) % 16, 15]] * 2)
+    if center == 16:
+        np.testing.assert_array_equal(actual[4095:4097, 2] & 15, [14, 14])
