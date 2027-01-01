@@ -271,3 +271,21 @@ def test_split_max_abs_scan_boundaries(special, expect_split):
         assert not pair.count_nonzero()
         oracle = projection.double().sum(dim=1, keepdim=True).expand(rows, columns).float()
         torch.testing.assert_close(output, oracle, rtol=0, atol=0, equal_nan=True)
+
+
+def test_mdbf_decode_releases_sign_scratch_between_chunks():
+    from gptqmodel.nn_modules.qlinear.mdbf import _decode_factor
+
+    # Two full 1024-row chunks and a ragged tail. The FP32 amplitude is
+    # 4 MiB, one byte mask is 0.5 MiB and one FP32 sign tile is 2 MiB.
+    rows, rank = 2049, 512
+    generator = torch.Generator().manual_seed(42)
+    signs = torch.randint(0, 256, (rows * rank // 8,), generator=generator, dtype=torch.uint8)
+    row_envelopes = torch.randn(rows, 2, generator=generator).half()
+    rank_envelopes = torch.randn(rank, 2, generator=generator).half()
+    expected = decode_factor(signs, row_envelopes, rank_envelopes)
+    probe = _LiveBytesProbe(ignore=(signs, row_envelopes, rank_envelopes))
+    with torch.inference_mode(), probe:
+        actual = _decode_factor(signs, row_envelopes, rank_envelopes)
+    assert torch.equal(actual, expected)
+    assert probe.peak < 7 * MIB, f"MDBF decode held {probe.peak / MIB:.2f} MiB"
