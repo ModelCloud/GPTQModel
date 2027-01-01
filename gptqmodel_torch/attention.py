@@ -358,8 +358,8 @@ def bounded_math_attn(q, k, v, mask, scale, *, sinks=None):
     wide_dtype = torch.float64 if q.device.type == "cuda" else torch.float32
     score_elements = _ATTN_SCORE_ELEMENTS // (2 if wide_dtype == torch.float64 else 1)
     columns = keys + (sinks is not None)
-    group_stride = max(1, min(kv_heads, score_elements // (batch * kv_groups * columns)))
-    query_stride = max(1, score_elements // (batch * group_stride * kv_groups * columns))
+    group_stride = max(1, min(kv_heads, score_elements // max(1, batch * kv_groups * columns)))
+    query_stride = max(1, score_elements // max(1, batch * group_stride * kv_groups * columns))
     result = torch.empty_like(q) if q.size(-1) == v.size(-1) else q.new_empty((*q.shape[:-1], v.size(-1)))
     key_positions = torch.arange(keys, device=q.device) if mask is None and queries > 1 else None
     # Bound the math operator's scores by tiling queries and KV-head groups,
