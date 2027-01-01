@@ -31,6 +31,7 @@ from ..wav2vec2.modeling import (
     Wav2Vec2ForSequenceClassification,
     Wav2Vec2Model,
 )
+from ..wav2vec2.xvector import XVectorModel
 from .configuration import Wav2Vec2ConformerConfig
 
 
@@ -236,6 +237,15 @@ class Wav2Vec2ConformerForSequenceClassification(Wav2Vec2ForSequenceClassificati
 
 
 class Wav2Vec2ConformerForAudioFrameClassification(Wav2Vec2ForAudioFrameClassification):
+    config_class = Wav2Vec2ConformerConfig
+    base_model_prefix = "wav2vec2_conformer"
+    acoustic_model_class = Wav2Vec2ConformerModel
+    no_split_modules = ["Wav2Vec2ConformerEncoderLayer"]
+    strict_fp32_patterns = ["rotary_emb"]
+    _keys_to_ignore_on_load_missing = Wav2Vec2ConformerForCTC._keys_to_ignore_on_load_missing
+
+
+class Wav2Vec2ConformerForXVector(XVectorModel):
     config_class = Wav2Vec2ConformerConfig
     base_model_prefix = "wav2vec2_conformer"
     acoustic_model_class = Wav2Vec2ConformerModel
