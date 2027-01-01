@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import dataclass
+
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -9,7 +11,7 @@ from ..d_fine.encoder import DFineFeedForward
 from ..detr.modeling import DetrAttn, spatial_positions
 from ..grounding_dino.modeling import _VisionEnhancer
 from ..maskformer.modeling import Lateral, MaskFormerOutput, SwinMaskBackbone
-from ..runtime import can_return_tuple
+from ..runtime import ModelOutput, can_return_tuple
 from .checkpoint import normalize_checkpoint_state
 from .configuration import Mask2FormerConfig
 
@@ -78,7 +80,16 @@ class MaskedLayer(nn.Module):
         return self.pre_mlp_layernorm(x + self.mlp(x))
 
 
-class Mask2FormerForUniversalSegmentation(SwinMaskBackbone):
+@dataclass
+class Mask2FormerFeatures(ModelOutput):
+    encoder_last_hidden_state: torch.Tensor | None = None
+    pixel_decoder_last_hidden_state: torch.Tensor | None = None
+    transformer_decoder_last_hidden_state: torch.Tensor | None = None
+    masks_queries_logits: tuple[torch.Tensor, ...] | None = None
+
+
+class Mask2FormerModel(SwinMaskBackbone):
+    with_classifier = False
     config_class = Mask2FormerConfig
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
 
@@ -100,9 +111,12 @@ class Mask2FormerForUniversalSegmentation(SwinMaskBackbone):
         positions = [_positions(x) for x in levels]
         queries = self.queries_embedder.weight.expand(pixel_values.shape[0], -1, -1)
         state = self.queries_features.weight.expand_as(queries)
+        predictions = []
         for i, layer in enumerate(self.decoder.layers):
             j = i % 3
             masks = torch.einsum("bqc,bchw->bqhw", self.mask_embedder(self.decoder.layernorm(state)), pixels)
+            if not self.with_classifier:
+                predictions.append(masks)
             blocked = (
                 F.interpolate(masks, size=levels[j].shape[-2:], mode="bilinear", align_corners=False).flatten(2) < 0
             )
@@ -114,4 +128,10 @@ class Mask2FormerForUniversalSegmentation(SwinMaskBackbone):
         raw = state
         state = self.decoder.layernorm(state)
         masks = torch.einsum("bqc,bchw->bqhw", self.mask_embedder(state), pixels)
+        if not self.with_classifier:
+            return Mask2FormerFeatures(features[-1], pixels, raw, (*predictions, masks))
         return MaskFormerOutput(self.class_predictor(state), masks, features[-1], pixels, raw)
+
+
+class Mask2FormerForUniversalSegmentation(Mask2FormerModel):
+    with_classifier = True

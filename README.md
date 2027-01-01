@@ -789,7 +789,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [SegFormer B0](docs/supported-models.md#segformer-b0), [MiT-B0](docs/supported-models.md#mit-b0), [MiT-B0 features](docs/supported-models.md#mit-b0-features) | `segformer` |
 | [LightGlue SuperPoint](docs/supported-models.md#lightglue-superpoint) | `lightglue` |
 | [MaskFormer Swin Tiny](docs/supported-models.md#maskformer-swin-tiny) | `maskformer` |
-| [Mask2Former Swin Tiny](docs/supported-models.md#mask2former-swin-tiny) | `mask2former` |
+| [Mask2Former Swin Tiny and standalone features](docs/supported-models.md#mask2former-swin-tiny) | `mask2former` |
 | [UperNet ConvNeXt Tiny](docs/supported-models.md#upernet-convnext-tiny) | `upernet` |
 | [SuperGlue Outdoor](docs/supported-models.md#superglue-outdoor) | `superglue` |
 | [GLPN KITTI depth and features](docs/supported-models.md#glpn-kitti) | `glpn` |

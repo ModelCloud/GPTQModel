@@ -56,6 +56,7 @@ class SwinMaskBackbone(TypedModelBase):
     input_modalities = ("image",)
     _supports_sdpa = True
     encoder_class = SwinEncoder
+    with_classifier = True
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
 
     def __init__(self, config, width, *, with_head=True):
@@ -67,11 +68,14 @@ class SwinMaskBackbone(TypedModelBase):
         self.queries_embedder = nn.Embedding(config.num_queries, width)
         if not with_head:
             return
-        self.class_predictor = nn.Linear(width, config.num_labels + 1)
+        if self.with_classifier:
+            self.class_predictor = nn.Linear(width, config.num_labels + 1)
         self.mask_embedder = nn.Sequential(
             *[nn.Sequential(nn.Linear(width, width), nn.ReLU()) for _ in range(2)],
             nn.Sequential(nn.Linear(width, config.mask_feature_size)),
         )
+        if not self.with_classifier:
+            return
         # Preserve the released training buffer through quantized checkpoint round trips.
         self.criterion = nn.Module()
         self.criterion.register_buffer("empty_weight", torch.ones(config.num_labels + 1))

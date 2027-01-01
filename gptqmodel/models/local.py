@@ -323,6 +323,11 @@ def local_model_loader_for_config(payload):
 
         return wav2vec2_bert_definition(payload.get("architectures")).loader
 
+    if payload.get("model_type") == "mask2former" and payload.get("architectures") == ["Mask2FormerModel"]:
+        from .definitions.mask2former import Mask2FormerFeaturesQModel
+
+        return Mask2FormerFeaturesQModel.loader
+
     if payload.get("model_type") == "segformer":
         from .definitions.segformer import segformer_definition
 
