@@ -139,3 +139,46 @@ def test_visual_bert_vcr_scores_choices_independently():
         model(**dict(inputs, attention_mask=inputs["attention_mask"].reshape(3, 2, 5)))
     with pytest.raises(ValueError, match="nonempty"):
         model(**{k: v[:, :0] for k, v in inputs.items()})
+
+
+@pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
+def test_visual_bert_features(tmp_path, recipe):
+    from gptqmodel.models.ports.visual_bert.modeling import VisualBertModel
+
+    config = VisualBertConfig(vocab_size=64, hidden_size=64, intermediate_size=128, num_attention_heads=4,
+                              num_hidden_layers=2, visual_embedding_dim=32)
+    native = VisualBertModel(config).eval()
+    prefix = "visual_bert." if recipe is GPTQConfig else ""
+    state = {prefix + k.replace(".self.q.", ".self.query."): v for k, v in native.state_dict().items()}
+    native.save(tmp_path, state_dict=state)
+    cpu = PlacementConfig(device="cpu")
+    options = {"attn": EagerAttn(), "backend": BACKEND.TORCH, "hub": HubConfig(offline=True)}
+    dense = GPTQModel.load(tmp_path, placement=cpu, dtypes=DtypeConfig(compute=torch.float32), **options)
+    torch.testing.assert_close(native.state_dict(), dense.model.state_dict(), rtol=0, atol=0)
+    rows = [{"input_ids": torch.tensor([[2, i, 4, 0]]), "attention_mask": torch.tensor([[1, 1, 1, 0]]),
+             "visual_embeds": torch.randn(1, 4, 32), "visual_attention_mask": torch.tensor([[1, 1, 0, 0]])}
+            for i in range(8, 12)]
+    row = rows[0]
+    with torch.inference_mode():
+        features = dense.model(**row)
+        short = native(input_ids=row["input_ids"][:, :3], visual_embeds=row["visual_embeds"][:, :2])
+        torch.testing.assert_close(features.last_hidden_state[:, [0, 1, 2, 4, 5]], short.last_hidden_state)
+        torch.testing.assert_close(features.pooler_output, short.pooler_output)
+    options["dtypes"] = DtypeConfig(compute=torch.bfloat16)
+    quant = recipe(bits=4, group_size=32, placement=cpu, fallback=None, offload=OffloadConfig(enabled=recipe is GPTQConfig))
+    loaded = GPTQModel.load(tmp_path, quantization=quant, **options)
+    loaded.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    loaded.save(tmp_path / "packed")
+    packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
+    assert isinstance(packed.model, VisualBertModel)
+    assert {name for name, module in packed.model.named_modules() if isinstance(module, BaseQuantLinear)} == {
+        f"encoder.layer.{i}.{path}" for i in range(2) for path in TARGETS
+    }
+    with torch.inference_mode():
+        expected, actual = loaded.model(**row), packed.model(**row)
+        assert actual.last_hidden_state.shape == (1, 8, 64)
+        torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state, rtol=0, atol=0)
+        torch.testing.assert_close(actual.pooler_output, expected.pooler_output, rtol=0, atol=0)
+        torch.testing.assert_close(packed.model.embeddings.visual_projection.weight,
+                                   native.embeddings.visual_projection.weight.bfloat16())
+        torch.testing.assert_close(packed.model.pooler.dense.weight, native.pooler.dense.weight.bfloat16())

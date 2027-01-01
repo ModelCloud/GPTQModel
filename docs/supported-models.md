@@ -228,7 +228,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Chinese CLIP](#chinese-clip) | `chinese_clip` |
 | [LayoutLM Base, document QA and token classification](#layoutlm-base) | `layoutlm` |
 | [LXMERT VQA](#lxmert-vqa) | `lxmert` |
-| [VisualBERT VQA](#visualbert-vqa), [VisualBERT NLVR2](#visualbert-nlvr2), [VisualBERT VCR](#visualbert-vcr) | `visual_bert` |
+| [VisualBERT encoder](#visualbert-encoder), [VisualBERT VQA](#visualbert-vqa), [VisualBERT NLVR2](#visualbert-nlvr2), [VisualBERT VCR](#visualbert-vcr) | `visual_bert` |
 | [LayoutLMv3 Base](#layoutlmv3-base), [FUNSD token classification](#layoutlmv3-funsd), [document QA](#layoutlmv3-document-qa) | `layoutlmv3` |
 | [BridgeTower retrieval and masked tokens](#bridgetower-retrieval) | `bridgetower` |
 | [ViLT encoder](#vilt-encoder), [ViLT VQA](#vilt-vqa), [ViLT NLVR2](#vilt-nlvr2), [ViLT retrieval](#vilt-retrieval) | `vilt` |
@@ -2317,6 +2317,19 @@ answer vocabulary are external.
 Use the same inputs for calibration. GPTQ and plain AWQ pack 54 projections
 in the nine language blocks. Region projections, region and cross-modal
 layers, pooling and the answer head stay dense.
+
+### VisualBERT encoder
+
+Set `architectures` to `["VisualBertModel"]` in a local copy of the
+[VQA checkpoint](#visualbert-vqa), or load a standalone encoder. Both
+`visual_bert.`-prefixed and bare weights work. Pass precomputed region
+features alongside text IDs, using `attention_mask` for text and
+`visual_attention_mask` for regions. The regions must be unaligned.
+
+`model.model(input_ids=ids, visual_embeds=regions)` returns
+`last_hidden_state` in text-then-region order and `pooler_output`
+from the first token. GPTQ and plain AWQ pack six projections per
+encoder layer. The region projection, embeddings and pooler stay dense.
 
 ### VisualBERT VQA
 
