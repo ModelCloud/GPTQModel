@@ -69,3 +69,8 @@ class SiglipVisionQModel(ViTQModel):
     calibration_device_modules = ("embeddings",)
     lm_head = "final_layernorm"
     module_tree = ViTQModel.module_tree[1:]
+
+    def run_input_capture(self, example, use_cache, data_device):
+        if "interpolate_pos_encoding" in example:
+            example = {**example, "interpolate_pos_encoding": _interpolate_batch(example)}
+        return super().run_input_capture(example, use_cache, data_device)
