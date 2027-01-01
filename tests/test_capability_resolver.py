@@ -219,15 +219,18 @@ def test_xclip_text_capabilities():
     assert "xclip_text_model" in GPTQModel.list_models(traits=[caps.TRAIT.TEXT], supports=caps.SDPA)
 
 
-def test_siglip_classifier_capabilities():
+@pytest.mark.parametrize("family, prefix", [("siglip", "Siglip"), ("siglip2", "Siglip2")])
+def test_siglip_classifier_capabilities(family, prefix):
     from gptqmodel import capabilities as caps
     from gptqmodel.models.auto import select_model_definition
     from gptqmodel.models.ports.native.siglip.configuration_siglip import SiglipConfig
+    from gptqmodel.models.ports.native.siglip2.configuration_siglip2 import Siglip2Config
 
-    config = SiglipConfig(architectures=["SiglipForImageClassification"])
-    definition = select_model_definition("siglip", config)
-    assert definition.loader.model_class.endswith(".SiglipForImageClassification")
-    capabilities = caps.capabilities_for(definition, "siglip")
+    config_type = Siglip2Config if family == "siglip2" else SiglipConfig
+    architecture = f"{prefix}ForImageClassification"
+    definition = select_model_definition(family, config_type(architectures=[architecture]))
+    assert definition.loader.model_class.endswith(f".{architecture}")
+    capabilities = caps.capabilities_for(definition, family)
     assert capabilities.traits == {caps.TRAIT.VISION}
     assert capabilities.permits(ATTN.SDPA)
     assert capabilities.supports.isdisjoint(caps.TRANSFORMS)

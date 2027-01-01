@@ -23,7 +23,7 @@ from gptqmodel import (
 )
 from gptqmodel.models.definitions.siglip import checkpoint_key
 from gptqmodel.models.ports.native.siglip2.configuration_siglip2 import Siglip2Config
-from gptqmodel.models.ports.native.siglip2.modeling_siglip2 import Siglip2Model
+from gptqmodel.models.ports.native.siglip2.modeling_siglip2 import Siglip2ForImageClassification, Siglip2Model
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
 
@@ -52,15 +52,15 @@ def test_siglip2_release():
 
 
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-@pytest.mark.parametrize("standalone", [False, True])
-def test_siglip2_naflex_reload(tmp_path, recipe, standalone):
+@pytest.mark.parametrize("task", ["paired", "vision", "classification"])
+def test_siglip2_naflex_reload(tmp_path, recipe, task):
+    standalone = task == "vision"
     tower = {"hidden_size": 32, "num_hidden_layers": 1, "intermediate_size": 64, "num_attention_heads": 4}
     config = Siglip2Config(text_config=dict(tower, vocab_size=64), vision_config=dict(tower, num_patches=16, patch_size=4))
-    dense = Siglip2Model(config).eval().bfloat16()
-    if standalone:
-        dense.vision_model.save(tmp_path)
-    else:
-        dense.save(tmp_path)
+    model_type = Siglip2ForImageClassification if task == "classification" else Siglip2Model
+    dense = model_type(config).eval().bfloat16()
+    (dense.vision_model if standalone else dense).save(tmp_path)
+    if task == "paired":
         vocab = {"<pad>": 0, "<eos>": 1, "<bos>": 2, "<unk>": 3, "a": 4}
         Tokenizer(models.BPE(vocab, [], unk_token="<unk>")).save(str(tmp_path / "tokenizer.json"))
         (tmp_path / "tokenizer_config.json").write_text(json.dumps({
@@ -81,7 +81,7 @@ def test_siglip2_naflex_reload(tmp_path, recipe, standalone):
     if standalone:
         assert packed.processor.max_num_patches == 16
         assert packed.processor.patch_size == 4
-    if not standalone:
+    if task == "paired":
         assert packed.processor(text=["a"], return_tensors="pt").input_ids[0, -1].item() == 0
     targets = {name for name, module in packed.model.named_modules() if isinstance(module, BaseQuantLinear)}
     prefix = "" if standalone else "vision_model."
@@ -98,6 +98,17 @@ def test_siglip2_naflex_reload(tmp_path, recipe, standalone):
             for key in ("last_hidden_state", "pooler_output"):
                 assert after[key].isfinite().all()
                 torch.testing.assert_close(after[key], before[key], rtol=0, atol=0)
+            return
+        if task == "classification":
+            assert packed.tokenizer is None
+            assert packed.processor.max_num_patches == 16
+            torch.testing.assert_close(packed.model.classifier.weight, dense.classifier.weight)
+            hidden = packed.model.vision_model(**inputs).last_hidden_state
+            pooled = torch.stack([hidden[0, :15].sum(0) / 15, hidden[1, :12].sum(0) / 12])
+            logits = packed.model(**inputs).logits
+            assert logits.shape == (2, 2) and logits.isfinite().all()
+            torch.testing.assert_close(logits, packed.model.classifier(pooled), atol=0, rtol=0)
+            torch.testing.assert_close(logits, working.model(**inputs).logits, atol=0, rtol=0)
             return
         inputs["input_ids"] = torch.tensor([[4, 1, 0]])
         y = packed.model(**inputs).logits_per_image
