@@ -264,6 +264,18 @@ def test_mdbf_pack_all_sign_bytes_and_partial_tail(device, monkeypatch):
         mask = torch.tensor(bits + [True] * tail, device=device)
         expected = list(range(256)) + ([(1 << tail) - 1] if tail else [])
         assert mdbf._pack_signs(mask).tolist() == expected
+        byte_mask = mask.byte()
+        assert mdbf._pack_signs(byte_mask).tolist() == expected
+        assert torch.equal(byte_mask, mask)
+
+
+def test_mdbf_sign_pack_reuses_one_tile(device):
+    count = 4 * mdbf._PACK_CHUNK_BITS - 3
+    mask = torch.ones(count, dtype=torch.bool, device=device)
+    peak = _peak_mib(device, lambda: mdbf._pack_signs(mask), mask)
+    # 0.5 MiB output, one 1 MiB tile and a 0.125 MiB reduction.
+    assert peak < 2.0, f"MDBF sign packing peaked at {peak:.2f} MiB"
+    assert mdbf._pack_signs(mask)[-1].item() == 31
 
 
 def test_mdbf_projection_negative_mask_chunked_matches_reference(device, monkeypatch):
