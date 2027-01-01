@@ -12,3 +12,9 @@ def checkpoint_key(name):
             ):
                 name = name.replace(f".{prefix}_{field}_proj.", f".{owner}.{target}.")
     return detection_key(name)
+
+
+def feature_key(name):
+    if name.startswith(("backbone.", "input_projection.", "query_position_embeddings.", "encoder.", "decoder.")):
+        name = "model." + name
+    return checkpoint_key(name)
