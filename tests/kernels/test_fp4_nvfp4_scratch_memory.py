@@ -333,3 +333,19 @@ def test_nvfp4_dequantize_releases_consumed_tiles(monkeypatch):
     actual = module.dequantize_weight()
     assert len(tiles) == 3
     assert torch.equal(actual, torch.ones(7, 64))
+
+
+@_CUDA
+def test_nvfp4_loaded_scale_check_avoids_full_grid_masks():
+    module = NVFP4Linear(
+        bits=4, in_features=4096, out_features=4096, bias=False,
+        register_buffers=True, dtype=torch.bfloat16,
+    ).cuda()
+    module.weight_scale.fill_(126)
+    peak = _peak_cuda_bytes(module._validate_loaded_state)
+    assert peak < _MIB, peak
+
+    module.weight_scale[0, 1] = 127
+    module.weight_scale[-1, -1] = 255
+    with pytest.raises(ValueError, match=r"2 invalid E4M3 code.*first=127"):
+        module._validate_loaded_state()
