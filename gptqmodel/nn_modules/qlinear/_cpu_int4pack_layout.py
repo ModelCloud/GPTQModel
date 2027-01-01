@@ -591,7 +591,8 @@ def rebuild_avx512_awq_qweight(module) -> torch.Tensor:
     low = (blocks & 0x0F).permute(1, 3, 0, 2)  # [k_half, pair, group, row]
     high = torch.bitwise_right_shift(blocks, 4).permute(1, 3, 0, 2)
     codes = torch.stack((low, high), dim=3).reshape(in_features, out_features)
-    return pack_awq_columns(codes.to(torch.int32), int(module.bits), order=AWQ_ORDER)
+    del low, high  # The packer widens one lane at a time from byte codes.
+    return pack_awq_columns(codes, int(module.bits), order=AWQ_ORDER)
 
 
 def avx512_checkpoint_byte_index(module) -> torch.Tensor | None:
@@ -706,7 +707,7 @@ def rebuild_awq_qweight(module) -> torch.Tensor:
     from ...quantization.awq.utils.packing_utils import AWQ_ORDER, pack_awq_columns
 
     codes = int4pack_to_codes(module.qweight)  # [out_features, in_features]
-    return pack_awq_columns(codes.t().to(torch.int32), module.bits, order=AWQ_ORDER)
+    return pack_awq_columns(codes.t(), module.bits, order=AWQ_ORDER)
 
 
 __all__ = [
