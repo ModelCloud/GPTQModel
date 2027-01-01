@@ -15,7 +15,13 @@ from gptqmodel_torch.bert_layers import BertPredictionTransform
 from gptqmodel_torch.llama_layers import TwoProjectionMLP
 
 from ..model_entry import TypedModelBase
-from ..native.clip.modeling_clip import CLIPEncoder, CLIPEncoderLayer, CLIPTextEmbeddings
+from ..native.clip.modeling_clip import (
+    CLIPEncoder,
+    CLIPEncoderLayer,
+    CLIPOutput,
+    CLIPTextEmbeddings,
+    image_text_contrastive_loss,
+)
 from ..native.roberta.modeling_roberta import RobertaAttn, RobertaCrossAttn, RobertaPooler, RobertaSelfAttn
 from ..runtime import (
     BaseModelOutputWithPooling,
@@ -481,4 +487,49 @@ class BlipForQuestionAnswering(BlipForConditionalGeneration):
         return self.text_decoder.generate(
             input_ids=input_ids.new_full((input_ids.shape[0], 1), config.bos_token_id),
             encoder_hidden_states=question, **kwargs,
+        )
+
+
+class BlipModel(TypedModelBase):
+    """Score independent batches of images and text in a shared feature space."""
+
+    config_class = BlipConfig
+    attn_features = EAGER
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.vision_model = BlipVisionModel(config.vision_config)
+        self.text_model = BlipTextModel(config.text_config)
+        self.visual_projection = nn.Linear(config.vision_config.hidden_size, config.projection_dim, bias=False)
+        self.text_projection = nn.Linear(config.text_config.hidden_size, config.projection_dim, bias=False)
+        self.logit_scale = nn.Parameter(torch.tensor(float(config.logit_scale_init_value)))
+        self.post_init()
+
+    def get_input_embeddings(self):
+        return self.text_model.get_input_embeddings()
+
+    @can_return_tuple
+    def get_text_features(self, input_ids, attention_mask=None, position_ids=None, **kwargs):
+        text = self.text_model(input_ids, attention_mask, position_ids, return_dict=True, **kwargs)
+        text.pooler_output = self.text_projection(text.pooler_output)
+        return text
+
+    @can_return_tuple
+    def get_image_features(self, pixel_values, interpolate_pos_encoding=False, **kwargs):
+        vision = self.vision_model(pixel_values, interpolate_pos_encoding, return_dict=True, **kwargs)
+        vision.pooler_output = self.visual_projection(vision.pooler_output)
+        return vision
+
+    @can_return_tuple
+    def forward(self, input_ids=None, pixel_values=None, attention_mask=None, position_ids=None,
+                return_loss=False, interpolate_pos_encoding=False, **kwargs):
+        vision = self.vision_model(pixel_values, interpolate_pos_encoding, return_dict=True, **kwargs)
+        text = self.text_model(input_ids, attention_mask, position_ids, return_dict=True, **kwargs)
+        images = F.normalize(self.visual_projection(vision.pooler_output), dim=-1)
+        words = F.normalize(self.text_projection(text.pooler_output), dim=-1)
+        scores = (words @ images.to(words.device).T) * self.logit_scale.exp().to(words.device)
+        return CLIPOutput(
+            loss=image_text_contrastive_loss(scores) if return_loss else None,
+            logits_per_text=scores, logits_per_image=scores.T, text_embeds=words, image_embeds=images,
+            text_model_output=text, vision_model_output=vision,
         )

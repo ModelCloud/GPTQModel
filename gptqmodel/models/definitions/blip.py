@@ -90,6 +90,14 @@ class BlipRetrievalQModel(ViTQModel):
         return self.model.vision_model(example["pixel_values"], interpolate_pos_encoding=interpolate)
 
 
+class BlipFeaturesQModel(BlipRetrievalQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
+    loader = replace(BlipQModel.loader, model_class="gptqmodel.models.ports.blip.modeling.BlipModel")
+    lm_head = "visual_projection"
+
+
 class BlipVQAQModel(BlipRetrievalQModel):
     TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.EAGER

@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Configuration for the released BLIP captioning, VQA and retrieval checkpoints."""
+"""Configuration for BLIP paired features, captioning, VQA and retrieval."""
 
 from ..configuration import ModelingConfig
 
@@ -73,6 +73,8 @@ class BlipVisionConfig(ModelingConfig):
 
 
 class BlipConfig(ModelingConfig):
+    projection_dim: int = 512
+    logit_scale_init_value: float = 2.6592
     image_text_hidden_size: int = 256
     model_type = "blip"
     sub_configs_defaults = {"text_config": BlipTextConfig, "vision_config": BlipVisionConfig}
@@ -83,9 +85,11 @@ class BlipConfig(ModelingConfig):
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
-        supported = {"BlipForConditionalGeneration", "BlipForImageTextRetrieval", "BlipForQuestionAnswering"}
+        supported = {"BlipModel", "BlipForConditionalGeneration", "BlipForImageTextRetrieval", "BlipForQuestionAnswering"}
         if self.architectures and supported.isdisjoint(self.architectures):
-            raise ValueError("GPT-QModel supports the BLIP captioning, VQA and retrieval checkpoints")
+            raise ValueError("GPT-QModel supports the BLIP paired feature, captioning, VQA and retrieval checkpoints")
+        if "BlipModel" in (self.architectures or ()) and not self.text_config.add_pooling_layer:
+            raise ValueError("Paired BLIP features require a text pooler")
         if self.text_config.encoder_hidden_size != self.vision_config.hidden_size:
             raise ValueError("BLIP text cross-attention input width must match the vision tower")
         if "BlipForQuestionAnswering" in (self.architectures or ()) and self.text_config.hidden_size != self.vision_config.hidden_size:

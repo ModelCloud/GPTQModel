@@ -24,7 +24,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | BioGPT | `biogpt` |
 | BitNet | `bitnet` |
 | BlenderBot / BlenderBot Small | `blenderbot`, `blenderbot-small` |
-| [BLIP captioning, VQA and retrieval](#blip-image-captioning) | `blip` |
+| [BLIP captioning, VQA, retrieval and paired features](#blip-image-captioning) | `blip` |
 | [BLIP text features](#blip-text-features) | `blip_text_model` |
 | [BLIP image features](#blip-image-features) | `blip_vision_model` |
 | [Kosmos-2 grounded captioning](#kosmos-2-grounded-captioning) | `kosmos-2` |
@@ -889,6 +889,20 @@ Omit `text` for image-only captioning. For quantization, pass processor-prepared
 image and caption batches to `CalibrationConfig(dataset=...)`. GPTQ and
 plain AWQ quantize the text decoder's attention and MLP projections. The
 image encoder and caption output head remain dense.
+
+#### BLIP paired features
+
+Load a checkpoint with `"architectures": ["BlipModel"]` and `"model_type": "blip"`
+using `model = GPTQModel.load(path, placement=PlacementConfig(device="cpu"))`.
+This architecture requires a text pooler, bias-free text and image projections
+and a learned logit scale. Keep the original architecture for ITM releases,
+which use a different scoring head.
+
+Call `model.model(input_ids=ids, attention_mask=mask, pixel_values=pixels)`
+for normalized features and similarities between every text and image.
+The two batches can differ in size for inference. Use matching pairs for
+`return_loss=True`. Calibrate with pixel batches as for retrieval. GPTQ and
+plain AWQ pack the vision encoder. The text tower and both projections stay dense.
 
 #### BLIP image-text retrieval
 
