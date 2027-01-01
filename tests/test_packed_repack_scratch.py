@@ -507,3 +507,28 @@ def test_awq_swordfish_post_init_peak_excludes_gptq_staging():
         f"AWQ Swordfish post_init peak {peak / 1048576:.2f} MiB exceeds "
         f"2x packed weight ({2 * packed_bytes / 1048576:.2f} MiB)"
     )
+
+
+@_CUDA_SKIP
+@pytest.mark.parametrize("bits", [4, 8])
+@pytest.mark.parametrize("symmetric", [True, False])
+def test_narrow_validation_releases_decoded_tiles(bits, symmetric):
+    qtype = {
+        (4, True): scalar_types.uint4b8,
+        (4, False): scalar_types.uint4,
+        (8, True): scalar_types.uint8b128,
+        (8, False): scalar_types.uint8,
+    }[bits, symmetric]
+    device = torch.device("cuda")
+    packed = torch.full((512 // (32 // bits), 4096), -1, dtype=torch.int32, device=device)
+    scales = torch.ones((1, 4096), dtype=torch.float16, device=device)
+    zeros = None if symmetric else torch.ones_like(scales)
+    _, peak = _peak_delta(
+        device, lambda: validate_packed_narrow_products(packed, qtype, scales, 512, zeros=zeros)
+    )
+    # Two successive 4 MiB tiles. Affine validation also needs a half tile.
+    assert peak < (5 if symmetric else 7) * (1 << 20), peak
+    assert (packed == -1).all()
+    scales[0, -1] = torch.finfo(scales.dtype).max
+    with pytest.raises(ValueError, match="not finite"):
+        validate_packed_narrow_products(packed, qtype, scales, 512, zeros=zeros)
