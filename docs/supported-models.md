@@ -4987,6 +4987,18 @@ normalized frontend features in `extract_features` and contextual frames in
 AWQ pack eight projections per block and retain the convolution branches,
 BatchNorm statistics and relative or rotary position parameters.
 
+### Conformer keyword spotting
+
+Load [the Speech Commands classifier](https://huggingface.co/juliensimon/wav2vec2-conformer-rel-pos-large-finetuned-speech-commands)
+with `GPTQModel.load` and pass 16 kHz waveforms through `model.processor`.
+`Wav2Vec2ConformerForSequenceClassification` returns one row of logits per
+recording. Pass the processor's attention mask with padded batches to
+exclude padding during pooling. No vocabulary is required.
+
+GPTQ and AWQ pack the four attention and four feed-forward projections
+per layer. Convolutions, relative position projections and the classification
+head remain dense.
+
 ### Wav2Vec2-Conformer CTC
 
 For acoustic features without transcript decoding, see the [standalone encoder](#wav2vec2-conformer-encoder).
