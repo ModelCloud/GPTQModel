@@ -173,3 +173,32 @@ def test_quantization_helper_tolerates_an_older_extension(monkeypatch):
     rhs = torch.randn(2, 16, 8)
     reference = torch.linalg.solve_triangular(system, rhs, upper=False)
     torch.testing.assert_close(module.solve_triangular(system, rhs), reference, rtol=0, atol=0)
+
+
+@needs_accelerator
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize("negative_system", [False, True])
+def test_triangular_solve_lazy_negative(dtype, negative_system):
+    native = _require_native()
+    system = torch.eye(16, device="cuda", dtype=dtype)
+    rhs = torch.ones(16, 2, device="cuda", dtype=dtype)
+    if negative_system:
+        actual = native.triangular_solve(system._neg_view(), rhs)
+    else:
+        actual = native.triangular_solve(system, rhs._neg_view())
+    torch.testing.assert_close(actual, -rhs)
+
+
+@needs_accelerator
+def test_unit_lower_lazy_negative_forward_backward():
+    native = _require_native()
+    system = torch.eye(16, device="cuda")
+    system[1, 0] = 0.5
+    rhs = torch.ones(16, 2, device="cuda", requires_grad=True)
+    actual = native.unit_lower_solve(system._neg_view(), rhs._neg_view())
+    expected = torch.linalg.solve_triangular(-system, -rhs, upper=False, unitriangular=True)
+    torch.testing.assert_close(actual, expected)
+    grad = torch.ones_like(actual)
+    actual_grad, = torch.autograd.grad(actual, rhs, grad._neg_view())
+    expected_grad, = torch.autograd.grad(expected, rhs, -grad)
+    torch.testing.assert_close(actual_grad, expected_grad)
