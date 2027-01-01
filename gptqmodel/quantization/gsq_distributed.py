@@ -299,7 +299,9 @@ class GSQDistributed:
             weight = fraction.to(dtype)
             if gradient.numel() == 0:
                 continue
-            if gradient.is_contiguous():
+            # All ranks must use the same tile boundaries even when only one
+            # rank has a strided gradient. Vectors already use flat chunks.
+            if gradient.is_contiguous() and (gradient.ndim <= 1 or gradient.numel() <= _REDUCE_CHUNK_ELEMENTS):
                 flat = gradient.detach().reshape(-1)
                 reduce_flat(flat, dtype, weight)
                 continue
@@ -309,6 +311,9 @@ class GSQDistributed:
             tile = _tile_shape(shape, _REDUCE_CHUNK_ELEMENTS)
             for slices in _tile_slices(shape, tile):
                 view = gradient[slices]
+                if view.is_contiguous():
+                    reduce_flat(view.detach().reshape(-1), dtype, weight)
+                    continue
                 buffer = torch.empty(view.shape, dtype=gradient.dtype, device=gradient.device)
                 buffer.copy_(view)
                 reduce_flat(buffer.reshape(-1), dtype, weight)

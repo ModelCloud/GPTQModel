@@ -424,7 +424,18 @@ def _strided_reduction(context):
     assert probe.peak <= 80 * 1024**2, f"strided reduction peak {probe.peak / 1024**2:.1f} MiB"
 
 
+def _mixed_reduce(context):
+    values = torch.arange(15.).reshape(5, 3).t()
+    parameter = torch.nn.Parameter(torch.zeros(3, 5))
+    parameter.grad = values.clone() if context.is_primary else (values + 4).contiguous()
+    optimizer = torch.optim.SGD([parameter], lr=.1)
+    with patch.object(gsq_distributed, '_REDUCE_CHUNK_ELEMENTS', 8):
+        context.reduce_update(optimizer, torch.tensor(1.), 1)
+    torch.testing.assert_close(parameter.grad, values + 2)
+
+
 def _chunked_parity(context):
+    _mixed_reduce(context)
     device = context.device
     rows, cols = 7, 37
     patterns = [
