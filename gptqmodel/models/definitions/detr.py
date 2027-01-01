@@ -5,7 +5,7 @@ from dataclasses import replace
 from gptqmodel import capabilities as caps
 
 from ..local import LocalModelLoader
-from ..ports.detr.checkpoint import checkpoint_key
+from ..ports.detr.checkpoint import checkpoint_key, feature_key
 from .d_fine import DFineQModel
 
 
@@ -35,7 +35,23 @@ class DetrSegmentationQModel(DetrQModel):
     )
 
 
+class DetrFeaturesQModel(DetrQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        DetrQModel.loader,
+        model_class="gptqmodel.models.ports.detr.features.DetrModel",
+        checkpoint_key_for_load=feature_key,
+    )
+    checkpoint_key_for_load = staticmethod(feature_key)
+    checkpoint_key_for_lazy_load = staticmethod(feature_key)
+    lm_head = "model.decoder.layernorm"
+
+
 def detr_definition(architectures):
+    if architectures and list(architectures) == ["DetrModel"]:
+        return DetrFeaturesQModel
     if architectures and list(architectures) == ["DetrForSegmentation"]:
         return DetrSegmentationQModel
     if architectures and list(architectures) != ["DetrForObjectDetection"]:

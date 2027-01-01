@@ -43,6 +43,7 @@ from gptqmodel.models.ports.deformable_detr.configuration import DeformableDetrC
 from gptqmodel.models.ports.deformable_detr.modeling import DeformableDetrForObjectDetection
 from gptqmodel.models.ports.detr.checkpoint import checkpoint_key
 from gptqmodel.models.ports.detr.configuration import DetrConfig
+from gptqmodel.models.ports.detr.features import DetrModel
 from gptqmodel.models.ports.detr.modeling import DetrForObjectDetection, TableTransformerForObjectDetection
 from gptqmodel.models.ports.detr.processing import DetrProcessor
 from gptqmodel.models.ports.detr.segmentation import DetrForSegmentation
@@ -201,6 +202,7 @@ def test_padding_mask_excludes_spatial_tokens_from_queries():
     ("release", "detector"),
     [
         (_RELEASE, DetrForObjectDetection),
+        (_RELEASE, DetrModel),
         (_RELEASE / "panoptic", DetrForSegmentation),
         (_TABLE, TableTransformerForObjectDetection),
         (_RELEASE.with_name("dab_detr"), DabDetrForObjectDetection),
@@ -243,6 +245,8 @@ def test_encoder_quantization_and_reload(tmp_path, method, release, detector):
         state["bbox_attention.k_linear.bias"] = state.pop("bbox_attn.k.bias")
         state = {("detr." + key if key.startswith(("model.", "class_labels_classifier.", "bbox_predictor.")) else key): t
                  for key, t in state.items()}
+    if detector is DetrModel:
+        state = {key.removeprefix("model."): value for key, value in state.items()}
     dense.save(root, state_dict=state)
     options = {
         "attn": EagerAttn() if detector is DabDetrForObjectDetection else SDPAttn(),
@@ -256,6 +260,8 @@ def test_encoder_quantization_and_reload(tmp_path, method, release, detector):
         assert isinstance(model, DetrSegmentationQModel)
     else:
         model = GPTQModel.load(root, quantization=config, **options)
+    if detector is DetrModel:
+        torch.testing.assert_close(model.model.state_dict(), dense.bfloat16().state_dict(), atol=0, rtol=0)
     rows = [model.processor(torch.randint(256, (3, 96, 128), dtype=torch.uint8), do_resize=False) for _ in range(3)]
     model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dst = tmp_path / "packed"
@@ -275,6 +281,13 @@ def test_encoder_quantization_and_reload(tmp_path, method, release, detector):
     with torch.inference_mode():
         inputs = rows[0].to(dtype=torch.bfloat16)
         before, after = model(**inputs), loaded(**inputs)
+        if detector is DetrModel:
+            assert set(after) == {"last_hidden_state", "encoder_last_hidden_state"}
+            assert after.last_hidden_state.shape == (1, 5, 32)
+            assert after.encoder_last_hidden_state.shape == (1, 12, 32)
+            for name in after:
+                torch.testing.assert_close(before[name], after[name], atol=0, rtol=0)
+            return
         torch.testing.assert_close(before.logits, after.logits, atol=0, rtol=0)
         torch.testing.assert_close(before.pred_boxes, after.pred_boxes, atol=0, rtol=0)
         if panoptic:

@@ -283,7 +283,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [RF-DETR Nano](#rf-detr-nano), [RF-DETR Seg Nano](#rf-detr-seg-nano) | `rf_detr` |
 | [LW-DETR Tiny](#lw-detr-tiny) | `lw_detr` |
 | [DAB-DETR ResNet-50](#dab-detr-resnet-50) | `dab-detr` |
-| [DETR ResNet-50](#detr-resnet-50), [DETR panoptic](#detr-panoptic) | `detr` |
+| [DETR ResNet-50](#detr-resnet-50), [DETR panoptic](#detr-panoptic), [DETR features](#detr-features) | `detr` |
 | [PP-DocLayoutV2](#pp-doclayoutv2) | `pp_doclayout_v2` |
 | [PP-DocLayoutV3](#pp-doclayoutv3) | `pp_doclayout_v3` |
 | [PP-DocLayoutV4](#pp-doclayoutv4) | `pp_doclayout_v4` |
@@ -3378,6 +3378,18 @@ flowchart LR
     C --> E
     E --> F[Class scores and normalized boxes]
 ```
+
+### DETR features
+
+For standalone `DetrModel` checkpoints, load the directory with
+`GPTQModel.load` and pass `pixel_values` with an optional BHW `pixel_mask`.
+The output contains decoder queries in `last_hidden_state` and spatial tokens
+in `encoder_last_hidden_state`. To extract the backbone and transformer from
+[DETR panoptic](#detr-panoptic), retain only the `detr.model.` tensors,
+strip that prefix, and set `architectures` to `["DetrModel"]` in a local
+copy of the configuration. Keep the image processor configuration.
+[DETR calibration](#detr-resnet-50) packs the 36 encoder projections
+with GPTQ or plain AWQ and keeps the decoder dense.
 
 ### DETR panoptic
 
