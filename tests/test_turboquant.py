@@ -1040,3 +1040,20 @@ def test_mse_releases_fp32_scratch_before_bucketize():
     torch.testing.assert_close(rms, x.float().square().mean(-1).sqrt())
     # Unit vectors, rotated values and int64 indices, plus per-row norms.
     assert tracker.peak <= 17 * x.numel()
+
+
+@pytest.mark.parametrize("use_qjl", [False, True])
+def test_append_packs_key_before_quantizing_values(use_qjl):
+    policy = TurboQuantConfig(bits=KVBitsConfig(4, 3), use_qjl=use_qjl)
+    layer = make_turboquant_cache(_config(), policy).layers[0]
+    key, value = _states(length=256, dtype=torch.float16)
+    layer.lazy_initialization(key, value)
+    tracker = _LiveStorageBytes()
+    with tracker:
+        layer._append(key, value)
+    indices, rms, _ = _quantize_mse(value, layer._value_bounds, layer._mse_signs)
+    assert torch.equal(layer._chunks[0]["v_indices"], _pack_codes(indices, 3))
+    assert torch.equal(layer._chunks[0]["v_rms"], rms)
+    # QJL also needs the FP32 projection while generating the key sketch.
+    budget = 33 if use_qjl else 22
+    assert tracker.peak <= budget * key.numel(), tracker.peak

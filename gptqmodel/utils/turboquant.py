@@ -462,19 +462,25 @@ class TurboQuantLayer(CacheLayerMixin):
                 "k_residual_norm": key_residual_norm.to(torch.float16),
                 "k_qjl": _pack_codes(key_qjl, 1),
             }
+            del key_qjl
         else:
-            key_indices, key_rms, _ = _quantize_mse(
+            key_indices, key_rms, key_unit = _quantize_mse(
                 key_states, self._key_bounds, self._mse_signs
             )
+            del key_unit
             chunk = {}
         if half_scale is not None:
             # The RMS sign carries the scale in the same FP32 field.
             key_rms = torch.where(half_scale.squeeze(-1), -key_rms, key_rms)
-        value_indices, value_rms, _ = _quantize_mse(
+        # Finish packing keys before allocating the value normalization planes.
+        del key_states
+        chunk["k_indices"] = _pack_codes(key_indices, self._key_mse_bits)
+        del key_indices
+        value_indices, value_rms, value_unit = _quantize_mse(
             value_states, self._value_bounds, self._mse_signs
         )
+        del value_unit
         chunk.update(
-            k_indices=_pack_codes(key_indices, self._key_mse_bits),
             k_rms=key_rms,
             v_indices=_pack_codes(value_indices, self._value_bits),
             v_rms=value_rms,
