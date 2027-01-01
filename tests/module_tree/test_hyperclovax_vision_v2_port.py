@@ -206,3 +206,19 @@ def test_hyperclovax_vision_v2_aligned_loss_and_accumulation_count(keep):
     output = model(ids, labels=ids, shift_labels=targets, logits_to_keep=keep, num_items_in_batch=6)
     expected = torch.nn.functional.cross_entropy(output.logits.transpose(1, 2), targets, reduction="sum") / 6
     torch.testing.assert_close(output.loss, expected)
+
+
+@pytest.mark.parametrize("modality, token", [("image", 61), ("video", 62)])
+@torch.no_grad()
+def test_prompt_rows_cannot_split_projected_media(modality, token):
+    model = HyperCLOVAXVisionV2ForConditionalGeneration(HyperCLOVAXVisionV2Config(**tiny_options())).eval()
+    pixels = torch.randn(40, 24)
+    grid = torch.tensor([[1, 4, 8], [1, 2, 4]])
+    media = {"pixel_values": pixels, "image_grid_thw": grid} if modality == "image" else {
+        "pixel_values_videos": pixels, "video_grid_thw": grid,
+    }
+    ids = torch.tensor([[token] * 8, [token] * 2 + [1] * 6])
+    assert model(input_ids=ids, use_cache=False, **media).logits.isfinite().all()
+    ids[0, -1], ids[1, 2] = 1, token
+    with pytest.raises(ValueError, match="placeholder count"):
+        model(input_ids=ids, use_cache=False, **media)
