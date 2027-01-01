@@ -66,25 +66,44 @@ contribute `X.T @ diag(row_weights) @ X` in FP64.
 
 ## Quantization scratch
 
-The solver keeps transient work bounded by row chunks. Candidate construction
-reuses one `[rows, gammas, group_width]` residual buffer per group: the quotient,
-rounded codes, decoded grid and residual are written in place instead of
-allocating a fresh plane for each candidate. Initial gamma scoring multiplies
-its product plane in place, and refinement reuses its candidate product plane.
+The solver keeps transient work bounded by row chunks of at most 16M candidate
+elements. Candidate construction writes each `[rows, gammas, group_width]`
+residual in place and does not retain per-candidate code planes: selected codes
+are recomputed from the chosen scale, offset and source weight while assembling
+the grid. Equal-width groups are built and assembled as one contiguous stacked
+plane, and their initial and refinement scoring runs in bounded group batches
+whose extra product plane is at most a quarter of the stored residual plane.
+Small shapes fall back to one group per batch so their peak does not grow.
+OWC-CD updates all accepted rows across groups in one vectorized scatter instead
+of looping over groups with a host synchronization per group.
 
-Damping clones the Hessian once and adds `lambda` on the diagonal instead of
-materializing `torch.eye(columns)`, its scaled copy and the sum. The objective
-pair uses one residual plane for both the loss and projection terms. Each row
-chunk writes directly into preallocated packed, scale, offset and decoded
-output tensors, and FP64 projection and calibration-energy sums run in bounded
-row chunks (`_DECODE_CHUNK_ELEMENT_BUDGET`, `_PROJECTION_CHUNK_ELEMENT_BUDGET`
-and `_ENERGY_CHUNK_ELEMENT_BUDGET`). No scratch is cached between calls.
+Damping builds one shared Hessian clone with `lambda` added on the diagonal and
+reuses it for the objective pair, CD and BCD instead of cloning per call. The
+objective pair uses one residual plane for both the loss and projection terms.
+The weight is cast and, when needed, dead-column masked per row chunk instead
+of copying the full weight. Each row chunk writes directly into preallocated
+packed, scale, offset and decoded output tensors, and FP64 projection and
+calibration-energy sums run in bounded row chunks (`_DECODE_CHUNK_ELEMENT_BUDGET`,
+`_PROJECTION_CHUNK_ELEMENT_BUDGET` and `_ENERGY_CHUNK_ELEMENT_BUDGET`). No
+scratch is cached between calls.
+
+The codec bounds its own scratch. `pack_codes` and `unpack_codes` convert at most
+4M int32 code or byte elements per row chunk instead of materializing a full
+int64 padded plane. `encode_affine` writes codes from one owned quotient plane
+using grouped broadcasts, with a row/group fallback for non-divisible group
+widths. `decode_affine` and `decode_cdquant_weight` unpack into bounded row
+chunks and copy codes into the preallocated output before group-broadcast
+multiply/add in place, with the same non-divisible fallback. Inference tile
+decoding uses the same bounded helper and stays bitwise identical.
 
 Codes, scales, offsets and decoded weights are bitwise unchanged from the
 uncached formulation; only FP64 scalar projection and energy sums can round
-across chunk boundaries. See
+across chunk boundaries, and diagnostic FP32 loss scalars can differ within
+float32 reduction order. See
 [CDQuant and ReCast quantization scratch](kernel-scratch-lifecycle.md#cdquant-and-recast-quantization-scratch)
-for the old/new tensor lifecycle and measurements.
+and
+[CDQuant codec and candidate scratch](kernel-scratch-lifecycle.md#cdquant-codec-and-candidate-scratch)
+for the old/new tensor lifecycles and measurements.
 
 The CDQuant processor also moves the solver payload to CPU before building the
 optional EoRA `w - wq` difference and computes that difference in one FP32

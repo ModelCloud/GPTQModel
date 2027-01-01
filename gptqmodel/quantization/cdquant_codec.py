@@ -26,6 +26,11 @@ CDQUANT_BITS = SUPPORTED_BITS
 
 _UNSET = object()
 
+# Bound on the int32 codec work plane materialized for one row chunk.
+_CODEC_ROW_ELEMENT_BUDGET = 4_000_000
+# Bound on the decoded output elements materialized for one decode row chunk.
+_DECODE_ROW_ELEMENT_BUDGET = 4_000_000
+
 
 def _validate_bits(bits) -> int:
     if isinstance(bits, bool) or not isinstance(bits, int) or bits not in SUPPORTED_BITS:
@@ -143,23 +148,30 @@ def pack_codes(codes: torch.Tensor, bits: int) -> torch.Tensor:
     device = codes.device
     codes_per_chunk, bytes_per_chunk, chunks, full_bytes = _stream_layout(columns, bits)
     padded_columns = chunks * codes_per_chunk
-    if padded_columns != columns:
-        padded = torch.zeros((rows, padded_columns), dtype=torch.int64, device=device)
-        padded[:, :columns] = codes.to(torch.int64)
-    else:
-        padded = codes.to(torch.int64)
-    blocks = padded.view(rows, chunks, codes_per_chunk)
-    values = torch.zeros((rows, chunks), dtype=torch.int64, device=device)
-    for index in range(codes_per_chunk):
-        values = values | (blocks[:, :, index] << (index * bits))
-    out = torch.empty(
-        (rows, chunks, bytes_per_chunk), dtype=torch.uint8, device=device
-    )
-    for byte_index in range(bytes_per_chunk):
-        out[:, :, byte_index] = (
-            (values >> (8 * byte_index)) & 0xFF
-        ).to(torch.uint8)
-    return out.view(rows, full_bytes)[:, :nbytes]
+    out = torch.empty((rows, full_bytes), dtype=torch.uint8, device=device)
+    row_chunk = max(1, _CODEC_ROW_ELEMENT_BUDGET // max(1, padded_columns))
+    for start in range(0, rows, row_chunk):
+        stop = min(rows, start + row_chunk)
+        chunk_rows = stop - start
+        chunk_codes = codes[start:stop]
+        if padded_columns != columns:
+            padded = torch.zeros(
+                (chunk_rows, padded_columns), dtype=torch.int32, device=device
+            )
+            padded[:, :columns] = chunk_codes
+        else:
+            padded = chunk_codes.to(torch.int32).reshape(chunk_rows, padded_columns)
+        blocks = padded.view(chunk_rows, chunks, codes_per_chunk)
+        values = torch.zeros((chunk_rows, chunks), dtype=torch.int32, device=device)
+        for index in range(codes_per_chunk):
+            values = values | (blocks[:, :, index] << (index * bits))
+        chunk_out = out[start:stop].view(chunk_rows, chunks, bytes_per_chunk)
+        for byte_index in range(bytes_per_chunk):
+            chunk_out[:, :, byte_index] = (
+                (values >> (8 * byte_index)) & 0xFF
+            ).to(torch.uint8)
+        del padded, blocks, values, chunk_out, chunk_codes
+    return out[:, :nbytes]
 
 
 def unpack_codes(
@@ -196,24 +208,31 @@ def unpack_codes(
 
     device = packed.device
     codes_per_chunk, bytes_per_chunk, chunks, full_bytes = _stream_layout(in_features, bits)
-    if full_bytes != expected:
-        padded = torch.zeros(
-            (out_features, full_bytes), dtype=torch.int64, device=device
-        )
-        padded[:, :expected] = packed.to(torch.int64)
-    else:
-        padded = packed.to(torch.int64)
-    blocks = padded.view(out_features, chunks, bytes_per_chunk)
-    values = torch.zeros((out_features, chunks), dtype=torch.int64, device=device)
-    for byte_index in range(bytes_per_chunk):
-        values = values | (blocks[:, :, byte_index] << (8 * byte_index))
     mask = (1 << bits) - 1
     out = torch.empty(
-        (out_features, chunks, codes_per_chunk), dtype=torch.uint8, device=device
+        (out_features, chunks * codes_per_chunk), dtype=torch.uint8, device=device
     )
-    for index in range(codes_per_chunk):
-        out[:, :, index] = ((values >> (index * bits)) & mask).to(torch.uint8)
-    return out.view(out_features, chunks * codes_per_chunk)[:, :in_features]
+    row_chunk = max(1, _CODEC_ROW_ELEMENT_BUDGET // max(1, full_bytes))
+    for start in range(0, out_features, row_chunk):
+        stop = min(out_features, start + row_chunk)
+        chunk_rows = stop - start
+        chunk_packed = packed[start:stop]
+        if full_bytes != expected:
+            padded = torch.zeros(
+                (chunk_rows, full_bytes), dtype=torch.int32, device=device
+            )
+            padded[:, :expected] = chunk_packed
+        else:
+            padded = chunk_packed.to(torch.int32)
+        blocks = padded.view(chunk_rows, chunks, bytes_per_chunk)
+        values = torch.zeros((chunk_rows, chunks), dtype=torch.int32, device=device)
+        for byte_index in range(bytes_per_chunk):
+            values = values | (blocks[:, :, byte_index] << (8 * byte_index))
+        chunk_out = out[start:stop].view(chunk_rows, chunks, codes_per_chunk)
+        for index in range(codes_per_chunk):
+            chunk_out[:, :, index] = ((values >> (index * bits)) & mask).to(torch.uint8)
+        del padded, blocks, values, chunk_out, chunk_packed
+    return out[:, :in_features]
 
 
 def _validate_padding(packed: torch.Tensor, in_features: int, bits: int) -> None:
@@ -314,16 +333,99 @@ def encode_affine(
         allowed_dtypes=(torch.float16,),
     )
     work_dtype = torch.float64 if weight.dtype == torch.float64 else torch.float32
-    work_weight = weight.to(work_dtype)
     work_scales = scales.to(work_dtype)
     work_offsets = offsets.to(work_dtype)
     effective = _effective_group_size(columns, group_size)
-    group_of_col = torch.arange(columns, device=weight.device, dtype=torch.int64) // effective
-    scale_matrix = work_scales[:, group_of_col]
-    offset_matrix = work_offsets[:, group_of_col]
-    ratio = (work_weight - offset_matrix) / scale_matrix
-    codes = torch.round(ratio).clamp(0, (1 << bits) - 1).to(torch.uint8)
+    limit = (1 << bits) - 1
+    step = min(effective, columns)
+    if weight.is_contiguous() and columns % step == 0:
+        group_count = columns // step
+        ratio = weight.to(work_dtype).view(rows, group_count, step)
+        ratio = ratio - work_offsets.view(rows, group_count, 1)
+        ratio.div_(work_scales.view(rows, group_count, 1))
+        ratio.round_().clamp_(0, limit)
+        return ratio.to(torch.uint8).reshape(rows, columns)
+    codes = torch.empty((rows, columns), dtype=torch.uint8, device=weight.device)
+    row_chunk = max(1, _CODEC_ROW_ELEMENT_BUDGET // max(1, min(effective, columns)))
+    for start in range(0, rows, row_chunk):
+        stop = min(rows, start + row_chunk)
+        for group, group_start in enumerate(range(0, columns, effective)):
+            group_stop = min(columns, group_start + effective)
+            group_weight = weight[start:stop, group_start:group_stop].to(work_dtype)
+            group_scale = work_scales[start:stop, group].unsqueeze(1)
+            group_offset = work_offsets[start:stop, group].unsqueeze(1)
+            ratio = (group_weight - group_offset) / group_scale
+            codes[start:stop, group_start:group_stop] = (
+                torch.round(ratio).clamp_(0, limit).to(torch.uint8)
+            )
     return codes
+
+
+def _decode_codes(
+    codes: torch.Tensor,
+    scales: torch.Tensor,
+    offsets: torch.Tensor,
+    in_features: int,
+    group_size,
+    dtype: torch.dtype,
+    out: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Decode a row-chunk code plane without expanding the affine parameters."""
+
+    rows = codes.shape[0]
+    effective = _effective_group_size(in_features, group_size)
+    step = min(effective, in_features)
+    if out is None:
+        out = torch.empty((rows, in_features), dtype=dtype, device=codes.device)
+    out.copy_(codes)
+    if in_features % step == 0:
+        groups = in_features // step
+        view = out.view(rows, groups, step)
+        view.mul_(scales.to(dtype).unsqueeze(-1))
+        view.add_(offsets.to(dtype).unsqueeze(-1))
+        return out
+    group_of_col = (
+        torch.arange(in_features, device=codes.device, dtype=torch.int64) // effective
+    )
+    row_chunk = max(1, _DECODE_ROW_ELEMENT_BUDGET // max(1, in_features))
+    for start in range(0, rows, row_chunk):
+        stop = min(rows, start + row_chunk)
+        scale_matrix = scales[start:stop].to(dtype)[:, group_of_col]
+        offset_matrix = offsets[start:stop].to(dtype)[:, group_of_col]
+        chunk = out[start:stop]
+        chunk.mul_(scale_matrix)
+        chunk.add_(offset_matrix)
+    return out
+
+
+def _decode_rows(
+    packed: torch.Tensor,
+    scales: torch.Tensor,
+    offsets: torch.Tensor,
+    in_features: int,
+    group_size,
+    bits: int,
+    dtype: torch.dtype,
+    rows: int,
+) -> torch.Tensor:
+    out = torch.empty((rows, in_features), dtype=dtype, device=packed.device)
+    row_chunk = max(1, _DECODE_ROW_ELEMENT_BUDGET // max(1, in_features))
+    for start in range(0, rows, row_chunk):
+        stop = min(rows, start + row_chunk)
+        codes = unpack_codes(
+            packed[start:stop], stop - start, in_features, bits, check_padding=False
+        )
+        _decode_codes(
+            codes,
+            scales[start:stop],
+            offsets[start:stop],
+            in_features,
+            group_size,
+            dtype,
+            out=out[start:stop],
+        )
+        del codes
+    return out
 
 
 def decode_affine(
@@ -367,17 +469,17 @@ def decode_affine(
         return torch.empty(
             (0, in_features), dtype=dtype, device=packed.device
         )
-
-    codes = unpack_codes(
-        packed[start:stop], stop - start, in_features, bits, check_padding=True
+    _validate_padding(packed[start:stop], in_features, bits)
+    return _decode_rows(
+        packed[start:stop],
+        scales[start:stop],
+        offsets[start:stop],
+        in_features,
+        group_size,
+        bits,
+        dtype,
+        stop - start,
     )
-    work_scales = scales[start:stop].to(dtype)
-    work_offsets = offsets[start:stop].to(dtype)
-    effective = _effective_group_size(in_features, group_size)
-    group_of_col = torch.arange(in_features, device=packed.device, dtype=torch.int64) // effective
-    scale_matrix = work_scales[:, group_of_col]
-    offset_matrix = work_offsets[:, group_of_col]
-    return scale_matrix * codes.to(dtype) + offset_matrix
 
 
 def validate_cdquant_tensors(
@@ -462,16 +564,18 @@ def decode_cdquant_weight(
             scales, offsets, rows, groups, packed.device,
             allowed_dtypes=(torch.float16, torch.float32, torch.float64),
         )
-    codes = unpack_codes(
-        packed, rows, in_features, bits, check_padding=validate
+    if validate:
+        _validate_padding(packed, in_features, bits)
+    return _decode_rows(
+        packed,
+        scales,
+        offsets,
+        in_features,
+        group_size,
+        bits,
+        dtype,
+        rows,
     )
-    effective = _effective_group_size(in_features, group_size)
-    group_of_col = torch.arange(
-        in_features, device=packed.device, dtype=torch.int64
-    ) // effective
-    scale_matrix = scales.to(dtype)[:, group_of_col]
-    offset_matrix = offsets.to(dtype)[:, group_of_col]
-    return scale_matrix * codes.to(dtype) + offset_matrix
 
 
 # Legacy/short aliases retained for the quantizer and module code.
