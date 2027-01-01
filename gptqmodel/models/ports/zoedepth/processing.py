@@ -12,12 +12,12 @@ def padding(height, width):
 
 
 class ZoeDepthImageProcessor(DepthAnythingImageProcessor):
-    image_mean = [0.5] * 3
-    image_std = [0.5] * 3
-    size = {"height": 384, "width": 512}
     resample = PILImageResampling.BILINEAR
     do_pad = True
     ensure_multiple_of = 32
+    image_mean = [0.5] * 3
+    image_std = [0.5] * 3
+    size = {"height": 384, "width": 512}
 
     def _preprocess(
         self,
