@@ -29011,3 +29011,161 @@ Blackwell peak assertion is
 [`tests/kernels/test_swordfish_dense_tier_scratch.py`](../tests/kernels/test_swordfish_dense_tier_scratch.py)
 (skipped on Ada), while the CPU policy table fails on base `91232c987` at the
 native-argument assertion and passes on the candidate.
+
+## ReCast codec, penalty and forward scratch
+
+ReCast inference decodes uniform codes into FP32 weight tiles, and ReCast
+quantization encodes weights, packs or unpacks code streams, canonicalizes
+signed mirrors, and evaluates a differentiable grid-attraction penalty during
+block shaping.  Four full-plane allocations dominated that scratch:
+
+1. `decode_recast_weight` unpacked the entire packed plane to `int64`, cast it
+   to the decode dtype, expanded `scales` and `zeros` to full `[rows, columns]`
+   matrices with column gathers, and then multiplied those planes.  A
+   4096 x 4096 FP32 decode held 320.5 MiB, including 128 MiB of `int64` codes,
+   while one 256-row inference tile held 20.1 MiB.
+2. `encode_recast_codes` cast the full weight to the work dtype and built full
+   expanded scale and zero matrices beside the rounded quotient.  The same
+   shape held 320.5 MiB.
+3. `pack_recast_codes` and `unpack_recast_codes` widened the whole code plane
+   to `int64` for bit assembly.  A 4096 x 4096 2-bit pack held 100.0 MiB and
+   unpack held 256 MiB before the output allocation; the public unpack result
+   itself is still the required `int64` plane.
+4. `recast_grid_penalty` expanded `scales` and `zeros` to full planes and
+   evaluated several full-plane trigonometric and square intermediates inside
+   autograd.  The checkpointed 2048 x 2048 penalty peaked at 192.0 MiB and the
+   4096 x 4096 penalty at 768.0 MiB; `_require_finite` also materialized a
+   full-plane `abs`/comparison scan for the weight.
+
+The bounded path decodes, encodes, packs and unpacks in row chunks of at most
+2M elements.  Each chunk uses an `int32`/`uint8` work plane, writes directly
+into the preallocated output, and applies group affine parameters by
+broadcast in place instead of materializing expanded matrices.  The
+differentiable penalty dispatches to a chunked `torch.autograd.Function` with
+analytic gradients when `rows * columns` exceeds 1M elements; the small-plane
+formula remains bitwise unchanged for smaller fixtures.  Finiteness checks scan
+the weight in bounded row chunks.  No scratch is retained on a module or
+cached across calls.
+
+### Old and new tensor lifecycle
+
+```mermaid
+flowchart LR
+    subgraph OLD_RC["Before: full-plane codec, penalty and finiteness staging"]
+        direction TB
+        P0["packed uint8 plane"] --> I0["full int64 unpack plane"]
+        I0 --> D0["cast to FP32 plane"]
+        S0["scales and zeros"] --> E0["expanded rows x columns matrices"]
+        E0 --> D0
+        D0 --> O0["decoded weight"]
+        W0["weight plane"] --> CW0["full work cast"]
+        CW0 --> EQ0["expanded scale and zero matrices"]
+        EQ0 --> C0["rounded int64 code plane"]
+        PEN0["weight and Hessian"] --> EXP0["expanded scale and zero planes"]
+        EXP0 --> PEN1["sin, delta, square and product planes"]
+        FIN0["weight"] --> FIN1["full abs and bool planes"]
+    end
+    style I0 fill:#ffccc7,stroke:#cf1322
+    style E0 fill:#ffccc7,stroke:#cf1322
+    style EQ0 fill:#ffccc7,stroke:#cf1322
+    style EXP0 fill:#ffccc7,stroke:#cf1322
+    style FIN1 fill:#ffccc7,stroke:#cf1322
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW_RC["After: bounded row chunks and analytic penalty gradients"]
+        direction TB
+        P1["packed uint8 plane"] --> U1["row chunk up to 2M elements"]
+        U1 --> C1["uint8 codes into preallocated output"]
+        S1["scales and zeros"] --> B1["group broadcast subtract and multiply"]
+        C1 --> B1
+        B1 --> O1["decoded tile or plane"]
+        W1["weight rows"] --> EW1["chunk work cast"]
+        EW1 --> B2["group broadcast divide and add"]
+        B2 --> C2["round, clamp and write int64 output"]
+        PEN1["weight and Hessian rows"] --> CH1["chunk formula and analytic backward"]
+        CH1 --> G1["bounded weight, scale and zero grads"]
+        FIN1["weight rows"] --> FIN2["chunked finite check"]
+    end
+    style U1 fill:#d9f7be,stroke:#237804
+    style B1 fill:#d9f7be,stroke:#237804
+    style B2 fill:#d9f7be,stroke:#237804
+    style CH1 fill:#d9f7be,stroke:#237804
+    style FIN2 fill:#d9f7be,stroke:#237804
+```
+
+| Operation | Before | After |
+| --- | --- | --- |
+| Decode work planes | Full `int64` unpack, cast plane, expanded scale and zero matrices | 2M-element row chunks, `uint8` unpack into preallocated output, group broadcast `sub_`/`mul_` in place |
+| Encode work planes | Full work cast, expanded scale and zero matrices, full quotient and code planes | 2M-element row chunks, in-place group divide/add, round, clamp, direct int64 output write |
+| Pack and unpack | Full `int64` widened plane and full byte assembly | 2M-element row chunks, `int32`/`uint8` bit assembly, direct output write |
+| Signed canonicalization | Full bool mirror plane plus two full `int64` planes | Row chunks with one chunk mirror and `where(..., out=...)` into the result |
+| Grid penalty | Full expanded scale/zero matrices and autograd-saved trigonometric planes | Chunked `torch.autograd.Function` with analytic backward over row chunks; small shapes keep the original path |
+| Finiteness scan | Full `abs` and boolean planes per checked tensor | 1M-element row chunks |
+| Retained state | No scratch retained | Unchanged: no scratch or expanded weight cache retained |
+
+### Measured impact
+
+Measured on a shared host with one RTX 4090 (GPU 3, SM89, Torch
+`2.15.0+cu132`), CUDA build, `scripts/bench_recast_codec_scratch.py` alternating
+base `d1b2989a73516a7e1648907ef04bdb072d1af44b` and candidate worktrees in
+separate processes, `--rounds 4 --iters 5 --warmup 2`.  The `scripts/bench_ab.py
+--self-check` A/A control on the same GPU measured a 3.0% noise floor; the
+per-scenario noise floor is listed below.  Peak is the live-storage dispatch
+probe (and matches `max_memory_allocated` deltas for the tile cases); latency is
+the median over five calls after two warmups.  Every codec, forward and penalty
+digest matched across arms; the penalty scalar was rounded to four decimals
+because FP32 chunk sums may differ in the last bits.
+
+```bash
+cd <candidate-tree>
+CUDA_VISIBLE_DEVICES=3 /root/venv/bin/python \
+  scripts/bench_recast_codec_scratch.py \
+  --base <base-tree> --candidate . --device cuda --threads 8 \
+  --rounds 4 --iters 5 --warmup 2
+```
+
+| Scenario (RTX 4090) | Peak before (MiB) | Peak after (MiB) | Peak change | Latency before (ms) | Latency after (ms) | Noise floor | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Decode 2048 x 2048, 2-bit signed, FP32 | 80.14 | **28.13** | -52.01 (-65%) | 0.289 | **0.115** | 11.8% | faster |
+| Decode 4096 x 4096, 2-bit signed, FP32 | 320.53 | **76.50** | -244.03 (-76%) | 2.219 | **0.387** | 57.7% | faster |
+| Encode 2048 x 2048, 2-bit signed, FP32 | 80.14 | **40.06** | -40.08 (-50%) | 0.265 | 0.318 | 3.0% | 0.05 ms overhead |
+| Encode 4096 x 4096, 2-bit signed, FP32 | 320.53 | **136.06** | -184.47 (-58%) | 1.515 | **1.083** | 3.0% | faster |
+| Pack 2048 x 2048, 2-bit signed | 25.00 | **19.00** | -6.00 (-24%) | 0.146 | 0.179 | 9.2% | 0.03 ms overhead |
+| Pack 4096 x 4096, 2-bit signed | 100.00 | **22.00** | -78.00 (-78%) | 1.633 | **0.784** | 3.0% | faster |
+| Unpack 2048 x 2048, 2-bit signed | 64.00 | **44.00** | -20.00 (-31%) | 0.170 | **0.088** | 4.2% | faster |
+| ReCastLinear 2048->4096 FP16, M=1 | 22.20 | **12.19** | -10.01 (-45%) | 1.243 | **0.685** | 3.4% | faster |
+| ReCastLinear 2048->4096 FP16, M=512 | 30.19 | **20.17** | -10.02 (-33%) | 1.268 | **0.698** | 37.1% | faster |
+| Grid penalty 2048 x 2048, FP32, checkpointed | 192.02 | **69.14** | -122.88 (-64%) | 3.012 | 3.373 | 13.6% | within noise |
+| Grid penalty 4096 x 4096, FP32, checkpointed | 768.01 | **117.53** | -650.48 (-85%) | 14.291 | **9.110** | 23.2% | faster |
+
+The 2048 encode and pack rows trade 0.02-0.05 ms for the bounded work planes;
+their 4096 x 4096 counterparts are faster.  The penalty's 4096 x 4096
+checkpointed call is faster and holds one 64 MiB weight gradient plus bounded
+chunk scratch instead of eleven full planes.  Forward M=1 and M=512 both benefit
+from the smaller decode tile, and their outputs are bitwise identical to base.
+
+The regression tests are in
+[`tests/test_recast_codec_scratch.py`](../tests/test_recast_codec_scratch.py).
+On unmodified base `d1b2989a73516a7e1648907ef04bdb072d1af44b`, six peak-bound
+nodes fail at their intended assertions (pack 25.0 MiB against 22 MiB, grid
+penalty 192.0 MiB against 100 MiB, forward tile 22.2-22.3 MiB against 18 MiB),
+while all 26 codec/penalty/forward parity control nodes pass and two ternary
+bit-width cases skip.  All 60 nodes pass on the candidate (4 skipped) with
+bitwise parity for codec and forward outputs (including M=1 and M=512 linear
+forward) and an FP64 oracle gate of `2e-5` relative / `2e-7` absolute for the
+chunked penalty and its gradients.
+
+| Field | Value |
+| --- | --- |
+| Operation | ReCast `recast-uniform-v1` codec pack/unpack/encode/decode, signed canonicalization, differentiable grid penalty, and output-row tile decode in `ReCastLinear.forward` |
+| Regimes | 2/3/4-bit signed, asymmetric and 2-bit ternary grids, group sizes positive and `-1`, trailing partial groups; decode M=1 to 2048; quantization-time encode/pack and block-shaping penalty |
+| Dispatch domain | Unchanged public entry points; codec row chunks bounded by 2M elements, finiteness scans by 1M elements, penalty chunks by 1M elements above the small-plane threshold |
+| Layouts | Unchanged `recast-uniform-v1` bit order, byte padding, ternary five-trit packing and signed mirror storage |
+| Numerics | Codec and forward outputs bitwise identical to the full-plane formula; penalty value and gradients match an FP64 oracle within `2e-5` relative / `2e-7` absolute (FP32 chunk sum order may differ in last bits) |
+| Determinism | No new sort, top-k or atomics; chunked elementwise work and fixed row order are deterministic |
+| Arch coverage | CPU x86-64 and NVIDIA RTX 4090 (SM89) benchmarked; RTX 5090 (SM120) regression suite passed; ROCm and other CUDA architectures not measured here |
+| Resources | Codec work planes bounded by 2M elements; penalty chunk and backward planes bounded by 1M elements plus the caller's weight gradient; no retained cache |
+| Runtime contract | Eager Torch only, no graph capture change, no environment switch, monkeypatch or global state; no Triton/CUDA kernel added |
+| Selectability | n/a: public quantization and module APIs unchanged |
