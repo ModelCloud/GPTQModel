@@ -447,7 +447,9 @@ class SinqLinear(TorchLinear):
         # The shared packers consume only the source tensors. Creating a
         # Linear would allocate and randomize a second full weight matrix.
         packed_source = torch.nn.Module()
-        packed_source.weight = codes.to(torch.float32)
+        # Both packers copy each input block into private FP32 scratch.
+        # Keep the source in bytes until that copy.
+        packed_source.weight = codes
         bias = getattr(linear, "bias", None)
         packed_source.bias = bias.detach().clone() if bias is not None else None
 
