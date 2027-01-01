@@ -652,6 +652,8 @@ def _int8_chunked_fp32_epilogue(
         # ``copy_`` performs the output cast inside the assignment, avoiding an
         # extra full-chunk destination-dtype temporary.
         out[start:end].copy_(chunk)
+        # Release the FP32 tile before allocating the next row chunk.
+        del chunk
     return out
 
 
