@@ -1579,13 +1579,9 @@ def _solve_cdquant_rows(
         work_dtype,
         work_weight.device,
     )
-    shared_damped = (
-        _damped_hessian(work_hessian, damping, damping_space, work_dtype)
-        if not no_signal
-        else None
-    )
-
-    def _loss_projection(scales_now, offsets_now, codes_now):
+    def _loss_projection(
+        scales_now, offsets_now, codes_now, damped_hessian=None
+    ):
         return _objective_pair(
             work_weight,
             work_hessian,
@@ -1596,10 +1592,14 @@ def _solve_cdquant_rows(
             damping=0.0 if no_signal else damping,
             damping_space=damping_space,
             work_dtype=work_dtype,
-            damped_hessian=shared_damped,
+            damped_hessian=damped_hessian,
         )
 
-    initial_loss, initial_projection = _loss_projection(scales, offsets, codes)
+    # Keep the initial objective's transient damped clone separate from the
+    # OWC candidate planes, then share one damped Hessian after refinement.
+    initial_loss, initial_projection = _loss_projection(
+        scales, offsets, codes
+    )
     owc_cd_updates = 0
     after_owc_cd_loss = initial_loss
     after_owc_cd_projection = initial_projection
@@ -1618,10 +1618,16 @@ def _solve_cdquant_rows(
             work_dtype,
             work_weight.device,
         )
-        after_owc_cd_loss, after_owc_cd_projection = _loss_projection(
-            scales, offsets, codes
-        )
     del groups, gamma_indices
+    shared_damped = (
+        _damped_hessian(work_hessian, damping, damping_space, work_dtype)
+        if not no_signal
+        else None
+    )
+    if owc_cd and not no_signal:
+        after_owc_cd_loss, after_owc_cd_projection = _loss_projection(
+            scales, offsets, codes, shared_damped
+        )
 
     scales_store = scales.to(scale_dtype)
     offsets_store = offsets.to(scale_dtype)

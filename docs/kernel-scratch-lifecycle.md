@@ -13895,7 +13895,8 @@ flowchart LR
         D2 --> D3["decoded weight"]
         S1["16M candidate element row chunk"] --> S2["one residual plane per group and no stored codes"]
         S2 --> S3["group batches bounded to a quarter of the residual plane"]
-        H1["one shared damped Hessian per solve"] --> S3
+        S3 --> H1["candidate scratch released before the shared damped clone"]
+        H1 --> H2["one shared damped Hessian for post-refinement objective, CD and BCD"]
         S1 --> S4["chunk-local weight cast and dead-column mask"]
     end
     style C1 fill:#d9f7be,stroke:#237804
@@ -13904,6 +13905,7 @@ flowchart LR
     style D2 fill:#d9f7be,stroke:#237804
     style S2 fill:#d9f7be,stroke:#237804
     style H1 fill:#d9f7be,stroke:#237804
+    style H2 fill:#d9f7be,stroke:#237804
 ```
 
 | Buffer or plane | Before | After |
@@ -13914,7 +13916,7 @@ flowchart LR
 | OWC candidate storage | Residual plus a `uint8` code plane per candidate group | Residual only; selected codes recomputed from chosen scale, offset and weight at grid assembly |
 | OWC initial and refinement products | Full per-group product plane | Group batches limited to a quarter of the stored residual plane and 4M elements; one group per batch for small shapes so peak does not grow |
 | OWC-CD refinement loop | Per-group host synchronization on every iteration | One vectorized accepted-row scatter across groups and one host index list per iteration |
-| Damped Hessian | Cloned in every objective, CD and BCD call | One shared clone per solve; FP64 near-tie check keeps its local copy |
+| Damped Hessian | Cloned in every objective, CD and BCD call | Initial objective uses a transient clone while candidates live; after candidate release one shared clone serves the post-refinement objective, CD and BCD; FP64 near-tie check keeps its local copy |
 | Solver weight copy | Full work-dtype weight copy | Cast per row chunk; dead-column clone only for the affected chunk |
 | Solver row-chunk budget | 32M candidate elements | 16M candidate elements; small default shapes still use one chunk |
 | Retained state | No quantization scratch retained | Unchanged: no scratch or expanded weight cache retained |
@@ -13952,7 +13954,7 @@ last few bits from reduction order.
 | Affine encode 1024 x 2048 | 40.14 -> 14.00 | 40.14 -> 14.00 | -65.1% | 191.6 -> 172.9 | 0.90 | 6.5% |
 | Affine decode 1024 x 2048 | 34.02 -> 18.00 | 34.02 -> 18.00 | -47.1% | 167.0 -> 156.3 | 0.94 | 5.2% |
 | CDQuant OWC 1024 x 2048 | 315.17 -> 155.82 | 346.86 -> 187.67 | -50.6% | 27590.8 -> 27950.8 | 1.01 | 3.0% |
-| CDQuant OWC-CD 1024 x 2048 | 230.67 -> 164.48 | 262.68 -> 196.49 | -28.7% | 308347.9 -> 235668.3 | 0.76 | 3.9% |
+| CDQuant OWC-CD 1024 x 2048 | 230.67 -> 148.48 | 262.68 -> 180.49 | -35.6% | 302569.2 -> 231880.3 | 0.77 | 3.0% |
 | CDQuant default 64 x 512 | 20.99 -> 13.07 | 51.72 -> 44.49 | -37.7% | 20151.5 -> 16467.2 | 0.82 | 7.5% |
 | CDQuantLinear decode M=1 | 17.59 -> 9.57 | 36.01 -> 36.01 | -45.6% | 386.7 -> 355.1 | 0.92 | 3.0% |
 | CDQuantLinear decode M=4 | 17.62 -> 9.60 | 36.05 -> 36.05 | -45.5% | 390.7 -> 349.6 | 0.89 | 45.0% |
@@ -13969,17 +13971,22 @@ bytes are the same as the CUDA probe (for example 11.75 MiB pack and 155.82
 MiB OWC), and all targeted tests pass on both devices.  CPU latency was not
 used for the table because concurrent host load put the measured noise floor
 between 44% and 159%.
+The OWC-CD row was re-measured after the shared damped Hessian was moved past
+OWC-CD candidate release; its lower peak is the result of that change.
 
 The targeted regression tests are in
 [tests/test_cdquant_scratch_memory.py](../tests/test_cdquant_scratch_memory.py).
-On unmodified base `e787ac4732c234d8bf12895f0b5837a7ea16da26`, the four peak
+On unmodified base `e787ac4732c234d8bf12895f0b5837a7ea16da26`, the five peak
 bound nodes fail at their intended assertions: pack/unpack held 23.86/14.68 MB
 against 18/12 MB limits, affine encode/decode held 42.09/35.67 MB against
 24 MB limits, OWC held 317.64 MB against 200 MB, and OWC-CD held 229.00 MB
-against 190 MB.  On the candidate tree all six nodes pass (CPU and CUDA for
-the codec and solver cases), the chunk-boundary control matches default
-outputs bitwise, and the vectorized group path matches the per-group fallback
-path bitwise for build, grid assembly, initial selection and refinement.
+against 190 MB.  A small-row 32 x 2048 OWC-CD shape held 73.96 MiB against a
+76,000,000-byte bound because the shared damped Hessian overlapped refinement;
+after moving that clone past candidate release it holds 70.83 MiB.  On the
+candidate tree all seven nodes pass (CPU and CUDA for the codec and solver
+cases), the chunk-boundary control matches default outputs bitwise, and the
+vectorized group path matches the per-group fallback path bitwise for build,
+grid assembly, initial selection and refinement.
 The vectorized comparison is CPU-only; on GPU the payloads match the base
 commit bitwise, while diagnostic FP32 loss scalars differ within reduction
 order.

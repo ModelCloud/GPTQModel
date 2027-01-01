@@ -77,8 +77,10 @@ Small shapes fall back to one group per batch so their peak does not grow.
 OWC-CD updates all accepted rows across groups in one vectorized scatter instead
 of looping over groups with a host synchronization per group.
 
-Damping builds one shared Hessian clone with `lambda` added on the diagonal and
-reuses it for the objective pair, CD and BCD instead of cloning per call. The
+Damping keeps the initial objective's transient Hessian clone separate from the
+OWC-CD candidate planes, then builds one shared Hessian clone with `lambda`
+added on the diagonal after the candidates are released and reuses it for the
+post-refinement objective, CD and BCD instead of cloning per call. The
 objective pair uses one residual plane for both the loss and projection terms.
 The weight is cast and, when needed, dead-column masked per row chunk instead
 of copying the full weight. Each row chunk writes directly into preallocated
