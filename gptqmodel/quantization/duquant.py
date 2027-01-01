@@ -136,8 +136,13 @@ def _column_max_abs(tensor: torch.Tensor, device: torch.device) -> torch.Tensor:
     rows_per_chunk = _rows_per_chunk(columns)
     for start in range(0, rows, rows_per_chunk):
         stop = min(start + rows_per_chunk, rows)
-        chunk = tensor[start:stop].to(device=device, dtype=torch.float32).abs().amax(dim=0)
-        torch.maximum(result, chunk, out=result)
+        values = tensor[start:stop].to(device=device, dtype=torch.float32).abs()
+        if values.requires_grad:
+            # Match max(dim=0) by keeping the first row on ties across chunks.
+            chunk = values.max(dim=0).values
+            result = torch.where(chunk > result, chunk, result)
+        else:
+            torch.maximum(result, values.amax(dim=0), out=result)
     return result
 
 
@@ -692,7 +697,7 @@ def fit_duquant(
     with fp32_epilogue_context(device.type):
         has_calibration = int(activations.shape[0]) > 0
         if smoothing and has_calibration:
-            smooth_fp16 = _compute_smoothing_scale_validated(weight, activations, alpha)
+            smooth_fp16 = _compute_smoothing_scale_validated(weight.detach(), activations.detach(), alpha)
         else:
             smooth_fp16 = torch.ones(in_features, dtype=torch.float16, device=device)
         smooth = smooth_fp16.to(torch.float32)
