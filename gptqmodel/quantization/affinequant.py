@@ -855,16 +855,16 @@ def _first_tensor_output(value: Any) -> Optional[torch.Tensor]:
 def _prepare_tensor_for_block(value: Any, device: torch.device, *, target: bool = False) -> Any:
     if torch.is_tensor(value):
         if value.is_floating_point() or target:
-            return value.detach().clone().to(device=device, dtype=torch.float32)
-        return value.detach().clone().to(device=device)
+            return value.detach().to(device=device, dtype=torch.float32, copy=True)
+        return value.detach().to(device=device, copy=True)
     raise AffineQuantError("AffineQuant trainer batch entries must be tensors.")
 
 
 def _prepare_kwargs_value(value: Any, device: torch.device) -> Any:
     if torch.is_tensor(value):
         if value.is_floating_point():
-            return value.detach().clone().to(device=device, dtype=torch.float32)
-        return value.detach().clone().to(device=device)
+            return value.detach().to(device=device, dtype=torch.float32, copy=True)
+        return value.detach().to(device=device, copy=True)
     if isinstance(value, dict):
         return {key: _prepare_kwargs_value(item, device) for key, item in value.items()}
     if isinstance(value, list):
@@ -898,7 +898,7 @@ def _batch_sequence(value: Any, *, name: str) -> List[Any]:
 
 def _prepare_target_structure(value: Any, device: torch.device) -> Any:
     if torch.is_tensor(value):
-        return value.detach().clone().to(device=device, dtype=torch.float32)
+        return value.detach().to(device=device, dtype=torch.float32, copy=True)
     if isinstance(value, (list, tuple)):
         prepared = [_prepare_target_structure(item, device) for item in value]
         return tuple(prepared) if isinstance(value, tuple) else prepared
@@ -920,12 +920,12 @@ class _AffineQuantLinear(nn.Module):
     ):
         super().__init__()
         source_weight = _source_out_in_weight(source)
-        weight = source_weight.to(device=device, dtype=torch.float32).detach().clone()
+        weight = source_weight.detach().to(device=device, dtype=torch.float32, copy=True)
         bias = getattr(source, "bias", None)
         if bias is not None:
             if not torch.is_tensor(bias) or bias.ndim != 1:
                 raise AffineQuantError("AffineQuant source bias must be 1D.")
-            bias = bias.to(device=device, dtype=torch.float32).detach().clone()
+            bias = bias.detach().to(device=device, dtype=torch.float32, copy=True)
         else:
             bias = None
 
@@ -942,7 +942,7 @@ class _AffineQuantLinear(nn.Module):
         self.use_lwc = bool(spec.lwc)
         self.groups = _group_count(self.in_features, self.group_size)
 
-        diag = initial_diagonal.to(device=device, dtype=torch.float32).clone()
+        diag = initial_diagonal.to(device=device, dtype=torch.float32, copy=True)
         if self.use_matrix:
             self.A = nn.Parameter(torch.diag(diag))
             self.register_buffer(
@@ -1370,7 +1370,7 @@ class AffineQuantBlockTrainer:
             if spec.use_matrix:
                 transform = wrapper.A.detach() * wrapper.mask
             else:
-                transform = wrapper.a_diag.detach()
+                transform = wrapper.a_diag.detach().clone()
             inverse = invert_transform(transform)
             source = self.pristine_block.get_submodule(spec.name)
             source_weight = _source_out_in_weight(source).to(device=self._device, dtype=torch.float32)
@@ -1386,11 +1386,10 @@ class AffineQuantBlockTrainer:
                     low_factor=wrapper.low_factor.detach(),
                     up_factor=wrapper.up_factor.detach(),
                 )
-            shift = wrapper.shift.detach().to(dtype=torch.float32).clone()
-            if source_bias is not None:
-                folded_bias = fold_bias(source_bias, source_weight, shift)
-            elif bool(torch.count_nonzero(shift).item()):
-                folded_bias = fold_bias(None, source_weight, shift)
+            shift = wrapper.shift.detach().clone()
+            stored_shift = shift.to(dtype=torch.float16)
+            if source_bias is not None or bool(torch.count_nonzero(stored_shift).item()):
+                folded_bias = fold_bias(source_bias, source_weight, stored_shift)
             else:
                 folded_bias = None
             diagnostics = inverse_diagnostics(transform)
@@ -1401,11 +1400,11 @@ class AffineQuantBlockTrainer:
             diagnostics["epochs"] = int(epochs)
             results[spec.name] = AffineQuantTargetResult(
                 name=spec.name,
-                transform=transform.detach().clone(),
-                inverse=inverse.detach().clone(),
-                shift=shift.detach().clone(),
-                transformed_weight=transformed_weight.detach().clone(),
-                folded_bias=(folded_bias.detach().clone() if folded_bias is not None else None),
+                transform=transform,
+                inverse=inverse,
+                shift=shift,
+                transformed_weight=transformed_weight,
+                folded_bias=folded_bias,
                 stats=diagnostics,
                 clipping_bounds=clipping_bounds,
             )
