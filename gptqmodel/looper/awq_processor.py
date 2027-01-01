@@ -8097,4 +8097,10 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
 
         entry = self.tasks.get(name) or {}
         tensors: List[torch.Tensor] = entry.get("inputs", [])
-        return tensors is not None and len(tensors) > 0 and all(t.numel() > 0 for t in tensors)
+        if not tensors:
+            return False
+        # A bounded token-row plan keeps empty slots for zero-quota batches
+        # to preserve provenance. Coverage depends on the aggregate sample.
+        if "batch_row_counts" in entry:
+            return any(t.numel() > 0 for t in tensors)
+        return all(t.numel() > 0 for t in tensors)

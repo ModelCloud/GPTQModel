@@ -3892,6 +3892,10 @@
       "definition": "OwlViTVisionQModel",
       "reason": "OWL-ViT vision encoder projection fusion awaits qualification."
     },
+    "owlv2_text_model": {
+      "definition": "Owlv2TextQModel",
+      "reason": "OWLv2 text encoder projection fusion awaits qualification."
+    },
     "owlv2_vision_model": {
       "definition": "Owlv2VisionQModel",
       "reason": "OWLv2 vision encoder projection fusion awaits qualification."

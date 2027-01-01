@@ -351,25 +351,31 @@ def test_owlvit_vision_interpolates_calibration_batch(tmp_path):
 
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-def test_owlvit_text_encoder_padded_queries(tmp_path, method):
+@pytest.mark.parametrize("detector_cls", [OwlViTForObjectDetection, Owlv2ForObjectDetection])
+def test_owl_text_encoder_padded_queries(tmp_path, method, detector_cls):
+    from gptqmodel.models.ports.owlv2.modeling import Owlv2TextModel
     from gptqmodel.models.ports.owlvit.modeling import OwlViTTextModel
     from gptqmodel.utils.loading import load_tokenizer
 
     source = tmp_path / "text"
     text = {**TINY["text_config"], "hidden_size": 64, "intermediate_size": 128}
-    detector = OwlViTForObjectDetection(OwlViTForObjectDetection.config_class(
+    v2 = detector_cls is Owlv2ForObjectDetection
+    text_cls = Owlv2TextModel if v2 else OwlViTTextModel
+    detector = detector_cls(detector_cls.config_class(
         **{**TINY, "text_config": text, "projection_dim": 64}
     )).eval()
     state = detector.state_dict()
-    for released, owner in _RELEASED.items():
+    for released, owner in (_V2_RELEASED if v2 else _RELEASED).items():
         state[released] = state.pop(owner)
+    if v2:
+        state = {key.replace("owlvit.", "owlv2."): value for key, value in state.items()}
     detector.save(source, state_dict=state)
-    config = {**text, "model_type": "owlvit_text_model", "architectures": ["OwlViTTextModel"]}
+    config = {**text, "model_type": text_cls.config_class.model_type, "architectures": [text_cls.__name__]}
     (source / "config.json").write_text(json.dumps(config))
     options = {"hub": HubConfig(offline=True), "attn": EagerAttn(), "backend": BACKEND.TORCH}
     cpu = PlacementConfig(device="cpu")
     dense = GPTQModel.load(source, placement=cpu, dtypes=DtypeConfig(compute=torch.float32), **options)
-    assert isinstance(dense.model, OwlViTTextModel)
+    assert type(dense.model) is text_cls
     assert dense.tokenizer is None
     write_clip_tokenizer(source)
     tokenizer = load_tokenizer(source, model_config=dense.model.config, return_tokenicer=True)
@@ -385,6 +391,9 @@ def test_owlvit_text_encoder_padded_queries(tmp_path, method):
     options["dtypes"] = DtypeConfig(compute=torch.bfloat16)
     loaded = GPTQModel.load(source, quantization=quant, **options)
     rows = [{key: value[i:i + 1] for key, value in batch.items()} for i in range(2)]
+    if v2 and method is AWQConfig:
+        # Exceed the eight-token budget so some batches have no sampled rows.
+        rows *= 8
     loaded.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dst = tmp_path / "packed"
     loaded.save(dst)

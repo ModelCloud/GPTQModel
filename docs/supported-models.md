@@ -270,6 +270,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [OWL-ViT text encoder](#owl-vit-text-encoder) | `owlvit_text_model` |
 | [OWL-ViT vision encoder](#owl-vit-vision-encoder) | `owlvit_vision_model` |
 | [OWLv2 Base Patch16 Ensemble](#owlv2-base-patch16-ensemble) | `owlv2` |
+| [OWLv2 text encoder](#owlv2-text-encoder) | `owlv2_text_model` |
 | [OWLv2 vision encoder](#owlv2-vision-encoder) | `owlv2_vision_model` |
 | [YOLOS Tiny](#yolos-tiny) | `yolos` |
 | [D-FINE Nano](#d-fine-nano) | `d_fine` |
@@ -3041,6 +3042,18 @@ For image-guided detection, supply one cropped exemplar per target image with
 `result = detector.model.image_guided_detection(**pair)`. Match
 `result.logits.sigmoid()` to `result.target_pred_boxes` in patch order.
 Boxes contain normalized center coordinates, width and height.
+
+### OWLv2 text encoder
+
+For [OWLv2 Base Patch16 Ensemble](#owlv2-base-patch16-ensemble), follow the
+[OWL-ViT text workflow](#owl-vit-text-encoder) with the OWLv2 detector weights
+and tokenizer files. Set `model_type` to `owlv2_text_model` and `architectures`
+to `["Owlv2TextModel"]` in the extracted text configuration. The loader accepts
+`owlv2.text_model.*` and `text_model.*` keys. Tokenicer handles raw queries.
+Pretokenized calibration and inference require only `input_ids` and
+`attention_mask`. GPTQ and plain AWQ can pack all 72 text projections.
+Use `pooler_output` for the unprojected query vector and `last_hidden_state`
+for each token's features.
 
 ### OWLv2 vision encoder
 

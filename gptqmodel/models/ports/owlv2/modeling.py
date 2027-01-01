@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from ..owlvit.checkpoint import normalize_checkpoint_state
-from ..owlvit.modeling import OwlViTBoxHead, OwlViTForObjectDetection, OwlViTVisionModel
-from .checkpoint import checkpoint_key, vision_checkpoint_key
-from .configuration import Owlv2Config, Owlv2VisionConfig
+from ..owlvit.modeling import OwlViTBoxHead, OwlViTForObjectDetection, OwlViTTextModel, OwlViTVisionModel
+from .checkpoint import checkpoint_key, encoder_checkpoint_key
+from .configuration import Owlv2Config, Owlv2TextConfig, Owlv2VisionConfig
 
 
 class Owlv2ForObjectDetection(OwlViTForObjectDetection):
@@ -29,4 +29,12 @@ class Owlv2VisionModel(OwlViTVisionModel):
 
     @staticmethod
     def _normalize_checkpoint_state_dict(state_dict):
-        return normalize_checkpoint_state(state_dict, vision_checkpoint_key)
+        return normalize_checkpoint_state(state_dict, encoder_checkpoint_key)
+
+
+class Owlv2TextModel(OwlViTTextModel):
+    config_class = Owlv2TextConfig
+
+    @staticmethod
+    def _normalize_checkpoint_state_dict(state_dict):
+        return normalize_checkpoint_state(state_dict, encoder_checkpoint_key)
