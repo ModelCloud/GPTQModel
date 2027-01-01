@@ -339,3 +339,21 @@ def test_public_plain_awq_pack_reload_multimodal_checkpoint(tmp_path, family):
         expected = wrap.model(**inputs).logits
         assert torch.isfinite(expected).all()
         torch.testing.assert_close(restored.model(**inputs).logits, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("family", ["GraniteDocling", "LlavaOnevision15"])
+@torch.no_grad()
+def test_prompt_rows_cannot_split_an_image(family):
+    model = owner(family).loader.build(local_config(family, configuration(family, fine=False)), attn_implementation="eager").eval()
+    if family == "GraniteDocling":
+        media = {"pixel_values": torch.randn(2, 2, 3, 8, 8),
+                 "pixel_attention_mask": torch.tensor([[1, 1], [1, 0]], dtype=torch.bool)}
+        total = 12
+    else:
+        media = {"pixel_values": torch.randn(16, 12), "image_grid_thw": torch.tensor([[1, 2, 4], [1, 4, 2]])}
+        total = 4
+    ids = torch.tensor([[97] * total, [1] * total])
+    assert model(input_ids=ids, use_cache=False, **media).logits.isfinite().all()
+    ids[0, -1], ids[1, 0] = 1, 97
+    with pytest.raises(ValueError, match="placeholder count"):
+        model(input_ids=ids, use_cache=False, **media)
