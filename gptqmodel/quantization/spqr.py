@@ -16,8 +16,13 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, Optional
 
 import torch
+import torch.nn as nn
+from torch.nn.modules.conv import _ConvNd
+
+from gptqmodel_torch.layout import is_transformers_conv1d
 
 from ..utils.logger import setup_logger
+from ..utils.p2p import safe_move_to
 from .gptq import GPTQ, recover_damped_hessian_factor
 from .spqr_codec import (
     SPQR_BITS,
@@ -525,7 +530,7 @@ class SpQR(GPTQ):
         if target_device is None:
             target_device = self.module.weight.device
         target_device = torch.device(target_device)
-        weight = self.clone_module(device=target_device)
+        weight = self._source_weight(target_device)
         hessian = None
         if self.nsamples > 0:
             try:
@@ -551,3 +556,33 @@ class SpQR(GPTQ):
         self._device_hessian_partial_ready.clear()
         result.stats["duration"] = duration
         return result, duration, float(result.stats.get("mse", 0.0))
+
+    def _source_weight(self, target_device: torch.device) -> torch.Tensor:
+        """Return the module weight in its source dtype for the SpQR solver.
+
+        ``GPTQ.clone_module`` widens the weight to FP32 because GPTQ's block
+        solver mutates that copy in place.  ``fit_spqr_weight`` builds its own
+        FP32 working plane and writes the replay weight back in the source
+        dtype, so widening here would hold a second full FP32 plane and force
+        an extra replay cast.  Keep the read-only source tensor and only
+        copy when the module layout requires a transposed or padded view.
+        """
+
+        weight = self.module.weight.data
+        if isinstance(self.module, nn.Embedding):
+            weight = weight.t()
+        if isinstance(self.module, _ConvNd):
+            weight = weight.flatten(1)
+        if is_transformers_conv1d(self.module):
+            weight = weight.t()
+        if self._tp_pad_cols:
+            pad = torch.zeros(
+                (weight.shape[0], self._tp_pad_cols),
+                dtype=weight.dtype,
+                device=weight.device,
+            )
+            weight = torch.cat((weight, pad), dim=1)
+        weight = safe_move_to(weight, target_device, dtype=weight.dtype)
+        if not weight.is_contiguous():
+            weight = weight.contiguous()
+        return weight

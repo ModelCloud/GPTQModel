@@ -354,6 +354,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [NVFP4 helper candidate-plane scratch](kernel-scratch-lifecycle.md#nvfp4-helper-candidate-plane-scratch)
 - [SpQR solver and decode scratch](kernel-scratch-lifecycle.md#spqr-solver-and-decode-scratch)
 - [SpQR portable forward scratch](kernel-scratch-lifecycle.md#spqr-portable-forward-scratch)
+- [SpQR processor and residual forward scratch](kernel-scratch-lifecycle.md#spqr-processor-and-residual-forward-scratch)
 - [OSAQ spectral and row scratch](kernel-scratch-lifecycle.md#osaq-spectral-and-row-scratch)
 - [QUIK codec, forward and quantization scratch](kernel-scratch-lifecycle.md#quik-codec-forward-and-quantization-scratch)
 - [MixLLM quantization and inference scratch](kernel-scratch-lifecycle.md#mixllm-quantization-and-inference-scratch)

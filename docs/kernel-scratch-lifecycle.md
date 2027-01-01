@@ -10917,6 +10917,125 @@ and 36.0 MiB.  Independent FP64 decode oracles cover CPU and CUDA across FP16,
 BF16 and FP32, partial and full tiles, decode and prefill rows, plus row-chunk
 and dtype-output-path parity checks.
 
+## SpQR processor and residual forward scratch
+
+The SpQR processor widened its source weight to FP32 before calling
+`fit_spqr_weight`, which then copied the weight again into its own FP32
+working plane and wrote an FP32 replay weight.  The processor also cast the
+module dtype replay weight again and, when EoRA tracking was requested,
+materialized three full FP32 diff planes.  Separately, the portable forward
+reduced weight tiles to bounded sizes but let the FP32 linear output tile grow
+with the prefill batch: a 2048 x 512 layer at M=16384 produced a 128 MiB FP32
+output tile in one call.
+
+`SpQR.quantize` now keeps the read-only source tensor in the module dtype,
+transposing, flattening, padding or moving it only when the module layout
+requires a copy.  `fit_spqr_weight` performs the one required FP32 widening
+and writes the replay weight back in the source dtype, so the replay cast in
+`_replay_weight` disappears when the module dtype already matches.  The EoRA
+diff helper allocates one FP32 result plane and casts bounded target row
+chunks in place.  The portable forward still decodes weight tiles of at most
+1,048,576 values, but each `linear` call is now bounded by
+`FORWARD_OUTPUT_TILE_VALUES` (8,388,608 FP32 values, 32 MiB) through bounded
+row chunks inside the decoded weight tile.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: duplicate FP32 planes and unbounded output tile"]
+        W0["module weight fp16/bf16"] --> C0["clone_module: FP32 copy"]
+        C0 --> W1["fit_spqr_weight: second FP32 work copy"]
+        W1 --> D0["FP32 replay weight"]
+        D0 --> R0["cast to module dtype"]
+        S0["source weight"] --> X0["FP32 cast"]
+        R0 --> X1["FP32 cast"]
+        X0 --> DF0["FP32 diff result"]
+        X1 --> DF0
+        A0["activation rows x in_features"] --> T0["FP32 linear output tile<br/>rows x tile rows"]
+        T0 --> O0["copy to activation dtype"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: source-dtype replay and bounded linear tiles"]
+        W1["module weight fp16/bf16"] --> S1["_source_weight<br/>layout-only copy"]
+        S1 --> W2["fit_spqr_weight: one FP32 work copy"]
+        W2 --> D1["source-dtype replay weight"]
+        D1 --> G1["FP32 linear output chunk<br/>at most 8,388,608 values"]
+        A1["activation row chunks"] --> G1
+        G1 --> O1["copy to activation dtype"]
+        S2["source weight"] --> DF1["FP32 diff result"]
+        T1["target row chunks in FP32"] --> DF1
+    end
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Source weight for the solver | `clone_module` FP32 copy plus `fit_spqr_weight` FP32 copy | Layout-only source-dtype view; one FP32 work copy inside `fit_spqr_weight` |
+| Replay weight | FP32 decoded plane, then cast to module dtype | Written directly in module dtype; no second cast when dtype matches |
+| Processor payload | Same packed payload, reported MSE against pre-narrow FP32 | Same packed payload; reported MSE against source-dtype replay |
+| EoRA diff | Source cast, target cast and result cast (three FP32 planes) | One FP32 result plane plus bounded target row chunks |
+| Large-output forward tile | One `linear` over all rows and a decoded weight tile | `linear` row chunks capped at 8,388,608 FP32 output values |
+| Small-output forward | Single FP32 output plane (at most 1,048,576 values) and single activation cast | Unchanged; the single activation cast can exceed 32 MiB when `in_features / out_features > 8` |
+
+The small-output path was deliberately left unchanged: row-chunking its
+single linear call measured 19% slower at a 256 x 4096 layer with M=4096
+(657 us to 785 us), above the 3.0% noise floor.  Its activation copy is
+bounded by the 4 MiB output threshold times the input/output aspect ratio, so
+ordinary ratios at or below 8 stay within the 32 MiB activation budget.
+
+Measured on a shared host with an idle NVIDIA GeForce RTX 4090 (GPU 1, SM89;
+0% utilization and 1 MiB used before and after the run; host load average
+about 80 on 320 CPUs), torch 2.15.0+cu132, CUDA 13.2, FP16 weights and
+`--rounds 6 --iters 8 --warmup 3 --warm-gpu-seconds 0.5`.  Both arms run in
+one process through `scripts/bench_ab.py`; `scripts/bench_ab.py --self-check`
+measured 94.5 vs 93.6 us (1.01x, 3.0% noise floor).  Peak is
+`torch.cuda.max_memory_allocated` above the resident input and output
+buffers, excluding the 8.1 MiB cuBLAS workspace for forward rows; latency is
+the round median.  The forward and diff noise floors were 3.0%, the
+quantization row 8.6%.  Every payload, diff and forward output was bitwise
+equal across the arms.
+
+| Case | Before peak | After peak | Before median | After median | Verdict |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `task.quantize` 2048 x 2048 FP16 | 59.6 MiB | 35.6 MiB | 369.0 ms | 355.3 ms | -24.0 MiB, 1.04x, within 8.6% noise |
+| Weight diff 2048 x 2048 FP16 | 48.0 MiB | 32.0 MiB | 0.037 ms | 0.035 ms | -16.0 MiB, 1.04x |
+| Forward 2048 x 512, M=8192 | 116.0 MiB | 84.0 MiB | 1.004 ms | 0.947 ms | -32.0 MiB, 1.06x |
+| Forward 2048 x 512, M=16384 | 228.0 MiB | 132.0 MiB | 1.632 ms | 1.431 ms | -96.0 MiB, 1.14x |
+| Forward 2048 x 2048, M=1 | 4.0 MiB | 4.0 MiB | 1.688 ms | 1.707 ms | within 3.0% noise |
+| Forward 2048 x 2048, M=16 | 4.3 MiB | 4.3 MiB | 1.698 ms | 1.717 ms | within noise |
+| Forward 2048 x 2048, M=512 | 13.0 MiB | 13.0 MiB | 1.718 ms | 1.742 ms | within noise |
+| Forward 2048 x 2048, M=2048 | 32.0 MiB | 32.0 MiB | 1.825 ms | 1.842 ms | within noise |
+| Forward 1024 x 4096, M=8192 | 54.0 MiB | 54.0 MiB | 3.915 ms | 3.934 ms | within 3.0% noise |
+| Forward 4096 x 1024, M=8192 | 132.0 MiB | 132.0 MiB | 2.935 ms | 2.948 ms | within 3.0% noise |
+
+```bash
+CUDA_VISIBLE_DEVICES=1 PYTHONPATH=. /root/venv/bin/python \
+  -m scripts.bench_spqr_processor_scratch --device cuda:0 \
+  --rounds 6 --iters 8 --warmup 3 --warm-gpu-seconds 0.5
+```
+
+The regression tests are
+[`tests/test_spqr_scratch_memory.py`](../tests/test_spqr_scratch_memory.py) and
+[`tests/test_spqr_processor.py`](../tests/test_spqr_processor.py).
+`test_processor_task_uses_source_dtype_and_bounded_scratch` asserts the
+source-dtype replay and a 14 MiB bound for FP16/BF16 at 1024 x 1024: on the
+pre-change tree the task peak is 19.5 MiB against the 14 MiB bound and the
+replay dtype is FP32; after the change it is 11.8 MiB with the module dtype.
+`test_processor_weight_diff_scratch_is_bounded_and_matches_fp32` asserts a
+50 MiB bound at 2048 x 2048: the pre-change peak is 73.8 MiB, the change
+measures 32.0 MiB, and the diff is bitwise equal to an independent FP32
+subtraction.  `test_forward_output_tile_scratch_is_bounded` asserts a 100 MiB
+bound at 2048 x 512, M=8192: the pre-change peak is 116.0 MiB and the change
+measures 84.0 MiB.  `test_forward_output_tile_chunks_match_fp64_oracle` and
+`test_forward_row_and_tile_chunks_match_fp64_oracle` compare FP16, BF16 and
+FP32 outputs against independent FP64 oracles; the second also asserts four
+linear calls, while the pre-change tree makes only two (the row-chunk bound
+applies, but the output-tile bound does not).
+`test_processor_conv1d_source_dtype_and_replay_match_direct_fit` is the layout
+control for a GPT-2 Conv1D projection, and the existing decode, prefill,
+empty-batch and dtype-path controls remain green.
+
 ## GPTAQ and FOEM quantization block scratch
 
 GPTAQ and FOEM share GPTQ's per-column solver, but their native-correction

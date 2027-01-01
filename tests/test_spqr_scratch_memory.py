@@ -8,7 +8,11 @@ from __future__ import annotations
 import pytest
 import torch
 
+from gptqmodel import CalibrationConfig
+from gptqmodel.looper.named_module import NamedModule
+from gptqmodel.looper.spqr_processor import SpQRProcessor
 from gptqmodel.nn_modules.qlinear.spqr import SpQRLinear
+from gptqmodel.quantization.config import SpQRConfig
 from gptqmodel.quantization.spqr import fit_spqr_weight
 from gptqmodel.quantization.spqr_codec import (
     decode_spqr_rows,
@@ -193,6 +197,25 @@ def _peak_delta_mib(fn):
     del result
     torch.cuda.empty_cache()
     return peak
+
+
+def _measured_peak_mib(fn):
+    fn()
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    torch.cuda.reset_peak_memory_stats()
+    baseline = torch.cuda.memory_allocated()
+    result = fn()
+    torch.cuda.synchronize()
+    peak = (torch.cuda.max_memory_allocated() - baseline) / _MIB
+    return result, peak
+
+
+def _drain_device_warmups():
+    from gptqmodel import get_device_thread_pool
+
+    get_device_thread_pool().wait()
+    torch.cuda.synchronize()
 
 
 def _cuda_workspace_mib():
@@ -456,3 +479,201 @@ def test_forward_dtype_output_path_matches_fp32_output_path(device, dtype, monke
         monkeypatch.setattr(SpQRLinear, "FORWARD_FP32_OUTPUT_VALUES", 0)
         direct = module(x)
     assert torch.equal(direct, legacy)
+
+
+def _spqr_payload(result):
+    return (
+        result.qweight,
+        result.group_codes,
+        result.ss,
+        result.zs,
+        result.sz,
+        result.zz,
+        result.rows,
+        result.cols,
+        result.vals,
+    )
+
+
+def _processor_task(linear, *, calculate_w_wq_diff=False):
+    named = NamedModule(linear, "proj", "model.layers.0.proj", layer_index=0)
+    processor = SpQRProcessor(
+        tokenizer=None,
+        qcfg=SpQRConfig(simplified_outliers=True),
+        calibration=CalibrationConfig(),
+        calculate_w_wq_diff=calculate_w_wq_diff,
+    )
+    processor.total_calibration_tokens = 4
+    processor.preprocess(named)
+    task = processor.tasks["proj"]
+    task.nsamples = 0
+    return named, processor, task
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA scratch measurement")
+@pytest.mark.parametrize(
+    "dtype,limit",
+    [
+        (torch.float16, 14.0),
+        (torch.bfloat16, 14.0),
+        (torch.float32, 18.0),
+    ],
+)
+def test_processor_task_uses_source_dtype_and_bounded_scratch(dtype, limit):
+    device = torch.device("cuda")
+    generator = torch.Generator(device=device).manual_seed(19)
+    linear = torch.nn.Linear(1024, 1024, bias=False, device=device, dtype=dtype)
+    with torch.no_grad():
+        linear.weight.copy_(
+            torch.randn((1024, 1024), generator=generator, device=device, dtype=dtype)
+            * 0.2
+        )
+    source = linear.weight.detach().clone()
+    named, processor, task = _processor_task(linear)
+    _drain_device_warmups()
+    measured, peak = _measured_peak_mib(task.quantize)
+    result = measured[0]
+    assert peak <= limit, (
+        f"SpQR task quantization scratch {peak:.1f} MiB exceeds {limit:.1f} MiB"
+    )
+    assert result.quantized_weight.dtype == dtype
+
+    expected = fit_spqr_weight(
+        source,
+        hessian=None,
+        outlier_relative_threshold=0.2,
+        simplified_outliers=True,
+    )
+    assert torch.equal(result.quantized_weight, expected.quantized_weight)
+    for actual, reference in zip(_spqr_payload(result), _spqr_payload(expected)):
+        assert torch.equal(actual, reference)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA scratch measurement")
+def test_processor_weight_diff_scratch_is_bounded_and_matches_fp32():
+    device = torch.device("cuda")
+    size = 2048
+    generator = torch.Generator(device=device).manual_seed(23)
+    warm = torch.nn.Linear(size, size, bias=True, device=device, dtype=torch.float16)
+    with torch.no_grad():
+        warm.weight.copy_(
+            torch.randn((size, size), generator=generator, device=device, dtype=torch.float16)
+            * 0.2
+        )
+        warm.bias.copy_(
+            torch.randn((size,), generator=generator, device=device, dtype=torch.float16)
+            * 0.1
+        )
+    named_warm, processor_warm, _ = _processor_task(warm, calculate_w_wq_diff=True)
+    processor_warm.process(named_warm)
+    _drain_device_warmups()
+    del named_warm, processor_warm, warm
+    torch.cuda.empty_cache()
+
+    linear = torch.nn.Linear(size, size, bias=True, device=device, dtype=torch.float16)
+    with torch.no_grad():
+        linear.weight.copy_(
+            torch.randn((size, size), generator=generator, device=device, dtype=torch.float16)
+            * 0.2
+        )
+        linear.bias.copy_(
+            torch.randn((size,), generator=generator, device=device, dtype=torch.float16)
+            * 0.1
+        )
+    source = linear.weight.detach().clone()
+    named, processor, _ = _processor_task(linear, calculate_w_wq_diff=True)
+    _drain_device_warmups()
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    torch.cuda.reset_peak_memory_stats()
+    baseline = torch.cuda.memory_allocated()
+    processor.process(named)
+    torch.cuda.synchronize()
+    peak = (torch.cuda.max_memory_allocated() - baseline) / _MIB
+    assert peak <= 50.0, f"SpQR processor diff scratch {peak:.1f} MiB exceeds 50.0 MiB"
+
+    replay = named.state["wq"]
+    actual = named.state["w_wq_diff"]
+    expected = source.detach().cpu().to(torch.float32) - replay.to(torch.float32)
+    assert torch.equal(actual.cpu(), expected)
+    assert torch.equal(named.weight.data.cpu(), replay)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA scratch measurement")
+def test_forward_output_tile_scratch_is_bounded():
+    device = torch.device("cuda")
+    generator = torch.Generator(device=device).manual_seed(29)
+    weight = (
+        torch.randn((2048, 512), generator=generator, device=device, dtype=torch.float16)
+        * 0.2
+    )
+    result = fit_spqr_weight(
+        weight,
+        hessian=None,
+        outlier_relative_threshold=0.2,
+        simplified_outliers=True,
+    )
+    linear = torch.nn.Linear(512, 2048, bias=True, device=device, dtype=torch.float16)
+    module = SpQRLinear(
+        bits=3,
+        in_features=512,
+        out_features=2048,
+        bias=True,
+        row_group_size=result.row_group_size,
+        layout_version=result.layout_version,
+        dtype=torch.float16,
+    ).to(device)
+    module.pack(linear=linear, spqr_result=result)
+    x = torch.randn((8192, 512), device=device, dtype=torch.float16)
+    workspace = _cuda_workspace_mib()
+    _drain_device_warmups()
+    with torch.inference_mode():
+        peak = _peak_delta_mib(lambda: module(x)) - workspace
+    assert peak <= 100.0, (
+        f"SpQR forward output-tile scratch {peak:.1f} MiB exceeds 100.0 MiB"
+    )
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+def test_forward_output_tile_chunks_match_fp64_oracle(device, dtype, monkeypatch):
+    monkeypatch.setattr(SpQRLinear, "FORWARD_FP32_OUTPUT_VALUES", 0)
+    monkeypatch.setattr(SpQRLinear, "FORWARD_OUTPUT_TILE_VALUES", 51, raising=False)
+    module, oracle_weight, oracle_bias = _forward_oracle_case(17, 33, device, dtype)
+    generator = torch.Generator(device=device).manual_seed(59)
+    x = torch.randn((7, 33), generator=generator, device=device, dtype=dtype)
+    with torch.inference_mode():
+        out = module(x)
+    expected = torch.nn.functional.linear(
+        x.double(), oracle_weight, oracle_bias
+    )
+    tolerance = 2e-2 if dtype is not torch.float32 else 1e-4
+    torch.testing.assert_close(out.double(), expected, rtol=tolerance, atol=tolerance)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
+def test_forward_row_and_tile_chunks_match_fp64_oracle(device, dtype, monkeypatch):
+    monkeypatch.setattr(SpQRLinear, "FORWARD_FP32_OUTPUT_VALUES", 0)
+    monkeypatch.setattr(SpQRLinear, "FORWARD_ROW_VALUES", 4 * 48, raising=False)
+    monkeypatch.setattr(SpQRLinear, "FORWARD_OUTPUT_TILE_VALUES", 2 * 64, raising=False)
+    module, oracle_weight, oracle_bias = _forward_oracle_case(64, 48, device, dtype)
+    generator = torch.Generator(device=device).manual_seed(61)
+    x = torch.randn((7, 48), generator=generator, device=device, dtype=dtype)
+    with torch.inference_mode():
+        calls = 0
+        linear = torch.nn.functional.linear
+
+        def counting_linear(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return linear(*args, **kwargs)
+
+        monkeypatch.setattr(torch.nn.functional, "linear", counting_linear)
+        out = module(x)
+    assert calls == 4
+    expected = torch.nn.functional.linear(
+        x.double(), oracle_weight, oracle_bias
+    )
+    tolerance = 2e-2 if dtype is torch.float16 else 1e-4
+    torch.testing.assert_close(out.double(), expected, rtol=tolerance, atol=tolerance)

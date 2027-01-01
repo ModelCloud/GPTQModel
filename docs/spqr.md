@@ -146,20 +146,29 @@ elements (`DECODE_TILE_VALUES = 1 << 20`), performs the reduction in FP32,
 adds the bias once per output element in FP32, and casts to the input dtype. Tiles are released after use,
 so no dense decoded weight persists across calls. Large prefill outputs are
 written directly in the activation dtype: the FP32 activation cast is bounded
-by `FORWARD_ROW_VALUES = 1 << 23` elements per row chunk, each output-row tile
-is added to its FP32 bias slice and copy-cast once, and no full FP32 output or
+by `FORWARD_ROW_VALUES = 1 << 23` elements per row chunk, and each linear call
+is bounded to `FORWARD_OUTPUT_TILE_VALUES = 1 << 23` FP32 output values
+(32 MiB) by row-chunking inside the decoded weight tile. Each output tile is
+added to its FP32 bias slice and copy-cast once, and no full FP32 output or
 second cast plane is materialized. Output planes at or below
 `FORWARD_FP32_OUTPUT_VALUES = 1 << 20` elements keep the single FP32 output
-path so small decode batches do not pay per-tile launch overhead. Autograd
-forward recomputes tiles per output chunk instead of saving a dense weight.
-The first eager forward fixes the activation dtype.
+path so small decode batches do not pay per-tile launch overhead; that path
+keeps one full activation cast, which can exceed 32 MiB only when
+`in_features` exceeds eight times `out_features`. Autograd forward recomputes
+tiles per output chunk instead of saving a dense weight. The first eager
+forward fixes the activation dtype.
 
 Decode unpacks codes as uint8 by gathering two adjacent packed bytes per
 column, then applies the group scale and zero in place over a
 `[rows, groups, group_size]` view instead of expanding both to full width.
 The solver bounds its column variance and bit packing, writes the replay weight
-directly in the source dtype, and keeps code buffers in uint8. See
+directly in the source dtype, and keeps code buffers in uint8. The processor
+passes the module weight in its source dtype instead of widening a second
+clone; `fit_spqr_weight` makes the single FP32 work copy, and the replay
+weight matches the module dtype without an extra cast. The optional weight
+diff uses one FP32 result plane with bounded target row chunks. See
 [SpQR solver and decode scratch](kernel-scratch-lifecycle.md#spqr-solver-and-decode-scratch)
+and [SpQR processor and residual forward scratch](kernel-scratch-lifecycle.md#spqr-processor-and-residual-forward-scratch)
 for the before/after flows and measurements.
 
 | Kernel contract | `SpQRLinear` |
@@ -168,7 +177,7 @@ for the before/after flows and measurements.
 | Shapes | Input and output widths are arbitrary. Partial 16-column input groups and 16-row output groups are supported, and empty batches bypass decoding. |
 | Layout | Packed 3-bit first-level codes, interleaved 3-bit second-level `S`/`Z` pairs, FP16 second-level parameters, and a CSR FP16 outlier table. Pack and load validate every tensor. |
 | Numerics | FP32 decode, reduction, and single bias addition for FP16, BF16 and FP32 activations. The output uses the input dtype. |
-| Resources | Decoded tiles target at most 1,048,576 FP32 values, with at least one output row; uint8 code buffers and grouped in-place decode keep transient scratch bounded (11.4 MiB on a 512 x 2048 tile). Large forward outputs write directly in the activation dtype, and activation casts are capped at 8,388,608 FP32 elements per row chunk; see [portable forward scratch](kernel-scratch-lifecycle.md#spqr-portable-forward-scratch). The module retains only the packed payload, sparse CSR, and bias. |
+| Resources | Decoded tiles target at most 1,048,576 FP32 values, with at least one output row; uint8 code buffers and grouped in-place decode keep transient scratch bounded (11.4 MiB on a 512 x 2048 tile). Large forward outputs write directly in the activation dtype, each linear output tile is capped at 8,388,608 FP32 values, and activation casts are capped at 8,388,608 FP32 elements per row chunk; the small-output FP32 path keeps one full activation cast that can exceed 32 MiB when `in_features` exceeds eight times `out_features`. See [portable forward scratch](kernel-scratch-lifecycle.md#spqr-portable-forward-scratch) and [processor and residual forward scratch](kernel-scratch-lifecycle.md#spqr-processor-and-residual-forward-scratch). The module retains only the packed payload, sparse CSR, and bias. |
 | Runtime | Eager Torch operations on the current stream. Graph capture, compiled generation, and training the quantized weights are unsupported. |
 
 ## Configuration
