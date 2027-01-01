@@ -496,10 +496,28 @@ def marlin_scratch_sizes(
         size_k: int,
         use_fp32_reduce: bool,
         has_act_order: bool,
+        size_n: Optional[int] = None,
 ) -> Tuple[int, int]:
-    """Return ``(c_tmp_elements, a_tmp_elements)`` for one Marlin shape."""
+    """Return ``(c_tmp_elements, a_tmp_elements)`` for one Marlin shape.
+
+    ``size_n`` lets the capacity query apply the native launch limits: widths
+    that admit only a narrower thread tile size the reduction buffer for that
+    tile, and widths above 4096 cap each activation-order launch at 1024 rows
+    instead of 2048.  Omitting ``size_n`` preserves the conservative legacy
+    capacity used by callers that do not know the output width.
+    """
     op = _marlin_resolve_op(dtype=a.dtype, op_name="marlin_scratch_sizes")
-    sizes = op(a, size_m, size_k, use_fp32_reduce, has_act_order)
+    if size_n is None:
+        sizes = op(a, size_m, size_k, use_fp32_reduce, has_act_order)
+    else:
+        sizes = op(
+            a,
+            size_m,
+            size_k,
+            use_fp32_reduce,
+            has_act_order,
+            int(size_n),
+        )
     if hasattr(sizes, "tolist"):
         sizes = sizes.tolist()
     if not isinstance(sizes, (tuple, list)) or len(sizes) != 2:
@@ -1312,6 +1330,7 @@ def gptq_marlin_gemm(a: torch.Tensor,
                 size_k=size_k,
                 use_fp32_reduce=use_fp32_reduce,
                 has_act_order=has_act_order,
+                size_n=size_n,
             )
             workspace = context_workspace
             context_borrowed = True

@@ -21,4 +21,4 @@ torch::Tensor gptq_marlin_gemm(
 
 std::tuple<int64_t, int64_t> gptq_marlin_scratch_sizes(
     torch::Tensor& a, int64_t size_m, int64_t size_k, bool use_fp32_reduce,
-    bool has_act_order);
+    bool has_act_order, int64_t size_n = 4096);

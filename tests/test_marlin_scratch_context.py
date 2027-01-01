@@ -40,8 +40,8 @@ def _patch_ops(monkeypatch, sizes):
     queries = []
     calls = []
 
-    def query(a, size_m, size_k, use_fp32_reduce, has_act_order):
-        queries.append((tuple(a.shape), size_m, size_k, use_fp32_reduce, has_act_order))
+    def query(a, size_m, size_k, use_fp32_reduce, has_act_order, size_n=None):
+        queries.append((tuple(a.shape), size_m, size_k, use_fp32_reduce, has_act_order, size_n))
         if callable(sizes):
             return sizes(a, size_m, size_k, use_fp32_reduce, has_act_order)
         return sizes
@@ -83,7 +83,7 @@ def test_context_cache_hit_uses_padded_shape_and_owns_workspace(monkeypatch):
         marlin.gptq_marlin_gemm(**args)
         marlin.gptq_marlin_gemm(**args)
         assert len(queries) == 1
-        assert queries[0] == ((2, 16), 2, 16, True, False)
+        assert queries[0] == ((2, 16), 2, 16, True, False, 1)
         assert len(calls[-1]) == 20
         assert calls[-1][9] is context.workspace
         assert calls[-1][9] is not module_workspace

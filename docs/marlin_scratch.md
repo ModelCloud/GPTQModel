@@ -92,6 +92,13 @@ The capacity helper now applies that ceiling, so default and caller-owned
 reduction scratch is half the previous size for decode-sized batches while
 the GEMM, launch geometry, and reduction arithmetic are unchanged.
 
+The same helper also caps `thread_n` by the largest instantiated tile width
+(64, 128 or 256) that divides the padded output width `N`, because
+`is_valid_config` rejects tiles where `N % thread_n != 0`.  A layer with
+`N = 320` can launch only the 64-wide tile, so its reduction buffer no longer
+reserves 256-wide capacity.  See
+[output-width-aware launch scratch](kernel-scratch-lifecycle.md#marlin-launch-scratch-capacity-by-output-width).
+
 Measured on an RTX 4090 (128 SMs, torch 2.15.0+cu132), 4-bit GPTQ/AWQ
 `K = N = 4096`, FP16, FP32 reduction on. Peak is the
 `torch.cuda.max_memory_allocated` delta for one GEMM call (output plus
@@ -143,19 +150,65 @@ FP16 repeats the matrix with ratios 0.991-1.007 inside 3.0%-3.1% noise. The
 full flow, contract and red/green evidence are in
 [Marlin activation-order permutation scratch](kernel-scratch-lifecycle.md#marlin-activation-order-permutation-scratch).
 
+The launch cap itself depends on the output width: `marlin_mm` halves
+`max_par` to 16 when `N > 4096`, so each permutation launch carries at most
+`16 * 64 = 1024` rows.  The capacity query now mirrors that split, reducing
+`a_tmp` from `min(M, 2048) * K` to `min(M, 1024) * K` for wide output layers.
+At `K = 4096`, `M = 2048` this halves the permutation buffer from 16 MiB to
+8 MiB; at `K = 8192` it halves 32 MiB to 16 MiB.  `N <= 4096` keeps the
+2048-row cap, and explicit caller-owned full-size buffers remain valid because
+capacity validation is a lower bound.
+
+## Output-width-aware launch scratch
+
+`gptq_marlin_gemm` and `MarlinScratchContext` pass `size_n` into
+`marlin_scratch_sizes`; the native `marlin_scratch_sizes` op accepts it with a
+`size_n=4096` schema default, so five-argument callers keep the legacy
+conservative capacity.  Both the default C++ allocation and the Python scratch
+context use the tighter bounds:
+
+* `c_tmp`: `SMs * min(ceil(M/16) * 16, 64) * min(M <= 16 ? 128 : 256,
+  feasible_thread_n(N))`, where `feasible_thread_n(N)` is 256, 128 or 64
+  according to divisibility of `N`; a width divisible by none of them keeps
+  the conservative `max_thread_n`.
+* `a_tmp`: `min(M, 2048) * K` when `N <= 4096`, and `min(M, 1024) * K` when
+  `N > 4096`, only when activation order is enabled.
+
+On an idle RTX 4090 (GPU 3, shared host, torch 2.15.0+cu132), against a
+same-commit baseline tree with only this change reverted, the alternating
+subprocess benchmark in `scripts/bench_marlin_permute_scratch.py` measured
+(8 rounds x 30 calls, 3.0% noise floor, FP16):
+
+| Layer (K x N) | M | Scratch before | Scratch after | Latency before | Latency after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4096 x 4096 | 1 | 1.01 MiB | 1.01 MiB | 0.0126 ms | 0.0126 ms |
+| 4096 x 4096 | 2048 | 24.00 MiB | 24.00 MiB | 0.9075 ms | 0.9102 ms |
+| 4096 x 320 | 1 | 1.01 MiB | 0.51 MiB | 0.0133 ms | 0.0135 ms |
+| 4096 x 320 | 64 | 8.50 MiB | 2.50 MiB | 0.0382 ms | 0.0385 ms |
+| 4096 x 11008 | 2048 | 24.00 MiB | 16.00 MiB | 2.2509 ms | 2.2515 ms |
+| 8192 x 11008 | 2048 | 40.00 MiB | 24.00 MiB | 4.4160 ms | 4.4172 ms |
+
+Every row stays within the measured noise floor.  BF16 repeats the same
+scratch reduction with latency ratios 0.996-1.000 within 3.0% noise.  The
+full diagrams, kernel contract and red/green evidence are in
+[Marlin launch scratch capacity by output width](kernel-scratch-lifecycle.md#marlin-launch-scratch-capacity-by-output-width).
+
 ## Why not allocate scratch per layer?
 
-Illustrative costs, not measurements: with 132 SMs and `max_thread_n=256`,
-maximum reduction scratch is **8.25 MiB**. At M=4096 and K=28672, FP16/BF16
-permutation scratch was **112 MiB** before the 2048-row cap and is now
-**56 MiB** (and 16 MiB for K=4096 at M=8192 instead of 64 MiB). Batches at
-or below 2048 rows keep their existing size.
+Illustrative costs, not measurements: with 132 SMs, maximum reduction scratch
+is **8.25 MiB** when `N` admits the 256-wide tile (`4.12 MiB` when it admits
+only 64-wide tiles, and half those values for `M <= 16`). At M=4096 and
+K=28672, FP16/BF16 permutation scratch was **112 MiB** before the 2048-row cap
+and is now **56 MiB** for `N <= 4096` or **28 MiB** for `N > 4096` (and 16 or
+8 MiB for K=4096 at M=8192 instead of 64 MiB). Batches at or below the
+applicable cap keep their existing size.
 
 For an illustrative 80-layer model with seven projections per layer, six with
 K=8192 and one with K=28672, permanent M=4096 scratch for every projection
 would have consumed about **52.01 GiB** (4.51 GiB reduction plus 47.50 GiB
 permutation) before this cap; the capped permutation share is **23.75 GiB**
-(about 28.26 GiB total). This excludes weights, outputs, locks and allocator
+for `N <= 4096` and **11.88 GiB** for `N > 4096` (about 16.39 GiB total for
+the latter). This excludes weights, outputs, locks and allocator
 overhead. Shared bounded execution-context reuse avoids that per-projection
 commitment; large requests may still temporarily allocate beyond 64 MiB.
 

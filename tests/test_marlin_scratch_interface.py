@@ -52,6 +52,28 @@ def test_capacity_query_forwards_executed_dimensions(monkeypatch, dtype):
     assert marlin_utils.marlin_scratch_sizes(a, 17, 320, True, True) == (1234, 5440)
 
 
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_capacity_query_forwards_output_width_when_supplied(monkeypatch, dtype):
+    a = torch.empty(17, 320, dtype=dtype)
+
+    def resolve(*, dtype, op_name):
+        assert dtype == a.dtype
+        assert op_name == "marlin_scratch_sizes"
+
+        def query(*args):
+            assert args[0] is a
+            assert args[1:] == (17, 320, True, True, 4160)
+            return 1234, 5440
+
+        return query
+
+    monkeypatch.setattr(marlin_utils, "_marlin_resolve_op", resolve)
+    assert (
+        marlin_utils.marlin_scratch_sizes(a, 17, 320, True, True, size_n=4160)
+        == (1234, 5440)
+    )
+
+
 @pytest.mark.parametrize("dtype,suffix", [(torch.float16, "fp16"), (torch.bfloat16, "bf16")])
 def test_explicit_tile_appends_arguments(monkeypatch, dtype, suffix):
     """An explicit tile appends three ints after the optional scratch pair."""
@@ -103,5 +125,7 @@ def test_mutable_schema_and_capacity_contract(suffix):
     assert gemm.returns[0].alias_info.before_set == by_name["c"].alias_info.before_set
     capacity = next(s for s in parsed if s.name == "marlin_scratch_sizes")
     assert [arg.name for arg in capacity.arguments] == [
-        "a", "size_m", "size_k", "use_fp32_reduce", "has_act_order"]
+        "a", "size_m", "size_k", "use_fp32_reduce", "has_act_order", "size_n"]
+    assert capacity.arguments[-1].has_default_value()
+    assert capacity.arguments[-1].default_value == 4096
     assert [str(ret.type) for ret in capacity.returns] == ["int", "int"]

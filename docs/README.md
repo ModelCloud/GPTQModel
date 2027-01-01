@@ -422,6 +422,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [NF12 fallback decode tiles](kernel-scratch-lifecycle.md#nf12-linear-fallback-decode-tiles) — 16 MiB output-row tiles, CPU and short-batch CUDA dispatch
 - [Marlin and AWQ-Marlin forward fallback scratch](kernel-scratch-lifecycle.md#marlin-and-awq-marlin-forward-fallback-scratch) — Ada/Blackwell large-weight tile dispatch
 - [Marlin activation-order permutation scratch](kernel-scratch-lifecycle.md#marlin-activation-order-permutation-scratch) — bounded per-launch activation permutation
+- [Marlin launch scratch capacity by output width](kernel-scratch-lifecycle.md#marlin-launch-scratch-capacity-by-output-width) — output-width-aware `c_tmp` and large-N `a_tmp` sizing
 - [Qronos first-column scratch](kernel-scratch-lifecycle.md#qronos-first-column-scratch)
 - [Qronos solve tail tiles and output-plane reuse](kernel-scratch-lifecycle.md#qronos-solve-tail-tiles-and-output-plane-reuse)
 - [QQQ native activation quantization scratch](kernel-scratch-lifecycle.md#qqq-native-activation-quantization-scratch)

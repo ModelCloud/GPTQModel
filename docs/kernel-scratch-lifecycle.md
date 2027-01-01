@@ -8011,14 +8011,143 @@ CUDA_VISIBLE_DEVICES=0 /root/venv/bin/python \
 | --- | --- |
 | Operation | Activation-order GPTQ Marlin column permutation of `A` before the FP32-accumulating GEMM; no math or epilogue change |
 | Regimes | Activation-order 4/8-bit GPTQ. Decode `M <= 16` and prefill up to `M=8192`; tested `N` 4096/11008, `K` 2048/4096/14336; FP16 and BF16 |
-| Dispatch domain | `has_act_order` with `g_idx` and `perm`; `permute_a` remains true when `is_k_full` clears the act-order flag; each launch capped at 2048 rows; non-act-order and AWQ-Marlin paths unchanged |
-| Layouts | Input `A` keeps its caller row stride; `a_tmp` is contiguous `min(M, 2048) * K` activation dtype; `perm` length `K`; outputs unchanged |
+| Dispatch domain | `has_act_order` with `g_idx` and `perm`; `permute_a` remains true when `is_k_full` clears the act-order flag; each launch capped at 2048 rows for `N <= 4096` and 1024 rows for `N > 4096`; non-act-order and AWQ-Marlin paths unchanged |
+| Layouts | Input `A` keeps its caller row stride; `a_tmp` is contiguous `min(M, cap) * K` activation dtype, `cap = 2048` for `N <= 4096` and `1024` for `N > 4096`; `perm` length `K`; outputs unchanged |
 | Numerics | Bitwise identical to the legacy full-`M` permutation and explicit full-size `a_tmp`; within `2e-3` of the independent FP64 dense oracle for FP16/BF16 |
 | Determinism | Fixed row chunking and original column permutation; repeated calls are bitwise identical |
 | Arch coverage | RTX 4090 (SM 8.9) FP16/BF16 and RTX 5090 (SM 12.0) FP16 run; other supported architectures were not executed here |
-| Resources | `a_tmp` bounded by 2048 rows (16 MiB at K=4096 for FP16/BF16); reduction `c_tmp` unchanged; no retained scratch |
+| Resources | `a_tmp` bounded by 2048 rows (16 MiB at K=4096 for FP16/BF16) for `N <= 4096`, and by 1024 rows (8 MiB) for `N > 4096`; reduction `c_tmp` sized from the output width; no retained scratch |
 | Runtime contract | Same CUDA stream; graph capture/replay over multiple chunks passes; no host sync or environment switch |
 | Selectability | Default path; caller-owned full-size `a_tmp` remains accepted for legacy callers. Compare against base `66505e16d` with `--baseline-root` |
+
+## Marlin launch scratch capacity by output width
+
+`marlin_scratch_sizes_checked` previously sized `c_tmp` for the widest
+instantiated tile (`thread_n = 256`, or `128` for `M <= 16`) and sized `a_tmp`
+for the 2048-row permutation cap, regardless of the output width `N`.  Two
+native launch rules make those bounds conditional:
+
+- `is_valid_config` rejects a tile when `N % thread_n != 0`; Marlin only
+  instantiates `thread_n` 64, 128 and 256.  A width such as `N = 320` (only
+  divisible by 64) can launch only the 64-wide tile, so the reduction buffer
+  does not need 256-wide capacity.
+- `marlin_mm` sets `max_par = 16` for `N > 4096` and `128` for `N <= 4096`.
+  With `thread_m_blocks <= 4` (64 rows), one launch carries at most 1024 rows
+  for `N > 4096`, so the permutation buffer does not need the 2048-row cap.
+
+The shared C++ sizing helper and `marlin_scratch_sizes` now take the output
+width.  The Python gemm path passes `size_n` both to its own default allocation
+and to `MarlinScratchContext`; direct five-argument queries keep the legacy
+conservative capacity through the schema's `size_n=4096` default.  Explicit
+caller-owned scratch remains validated as a lower bound, so legacy full-size
+buffers stay accepted.  Kernel tiles, launch geometry, arithmetic and outputs
+are unchanged.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: output width ignored"]
+        N0["size_n not passed"] --> C0["c_tmp = SMs x tile rows x 256<br/>or x 128 when M <= 16"]
+        N0 --> A0["a_tmp = min(M, 2048) x K"]
+        C0 --> E0["N = 320 reserves a 256-wide reduction buffer"]
+        A0 --> E0
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: output-width-aware capacity"]
+        N1["size_n from gemm or context query"] --> F1{"size_n divisible by 256?"}
+        F1 -- Yes --> T1["thread_n cap 256"]
+        F1 -- No --> F2{"size_n divisible by 128?"}
+        F2 -- Yes --> T2["thread_n cap 128"]
+        F2 -- No --> F3{"size_n divisible by 64?"}
+        F3 -- Yes --> T3["thread_n cap 64"]
+        F3 -- No --> T4["keep max_thread_n (conservative)"]
+        T1 --> C1["c_tmp = SMs x tile rows x min(cap, 128 if M <= 16)"]
+        T2 --> C1
+        T3 --> C1
+        T4 --> C1
+        N1 --> P1{"size_n <= 4096?"}
+        P1 -- Yes --> A1["a_tmp = min(M, 2048) x K"]
+        P1 -- No --> A2["a_tmp = min(M, 1024) x K"]
+    end
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| `c_tmp` thread width | Always `256` for `M > 16`, `128` for `M <= 16` | Minimum of the existing `M` cap and the largest 64/128/256 tile that divides `N`; widths divisible by none of them keep `max_thread_n` (conservative) |
+| `N = 320`, `M = 64`, `K = 1024` | `SMs * 64 * 256` floats (`8.0 MiB` at 128 SMs) | `SMs * 64 * 64` floats (`2.0 MiB`) |
+| `N = 320`, `M = 16` | `SMs * 16 * 128` floats (`1.0 MiB`) | `SMs * 16 * 64` floats (`0.5 MiB`) |
+| `a_tmp` launch cap | Always `min(M, 2048) * K` | `min(M, 2048) * K` for `N <= 4096`; `min(M, 1024) * K` for `N > 4096` |
+| `N = 11008`, `K = 4096`, `M = 2048` | `a_tmp` = 16 MiB | `a_tmp` = 8 MiB |
+| Five-argument scratch query | Legacy capacity | Unchanged legacy capacity via schema default `size_n = 4096` |
+| Explicit legacy full-size scratch | Accepted lower bound | Unchanged |
+
+Measured on a shared host with an idle RTX 4090 (SM 8.9, 128 SMs, GPU 3),
+torch 2.15.0+cu132, against a same-commit baseline tree
+(`marlin_pre`, only this change reverted).  The harness alternates baseline
+and candidate worker subprocesses in
+[`scripts/bench_marlin_permute_scratch.py`](../scripts/bench_marlin_permute_scratch.py);
+peak is the `torch.cuda.max_memory_allocated` delta minus the returned output,
+and latency is the median GPU-event span.  FP16 used 8 rounds x 30 calls and
+measured a 3.0% noise floor; BF16 used 4 rounds x 15 calls and measured 3.0%.
+
+| dtype | Layer (K x N) | M | Scratch before | Scratch after | Latency before | Latency after | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| FP16 | 4096 x 4096 | 1 | 1.01 MiB | 1.01 MiB | 0.0126 ms | 0.0126 ms | within noise |
+| FP16 | 4096 x 4096 | 2048 | 24.00 MiB | 24.00 MiB | 0.9075 ms | 0.9102 ms | within noise |
+| FP16 | 4096 x 320 | 1 | 1.01 MiB | 0.51 MiB | 0.0133 ms | 0.0135 ms | within noise |
+| FP16 | 4096 x 320 | 64 | 8.50 MiB | 2.50 MiB | 0.0382 ms | 0.0385 ms | within noise |
+| FP16 | 4096 x 11008 | 2048 | 24.00 MiB | 16.00 MiB | 2.2509 ms | 2.2515 ms | within noise |
+| FP16 | 8192 x 11008 | 2048 | 40.00 MiB | 24.00 MiB | 4.4160 ms | 4.4172 ms | within noise |
+| BF16 | 4096 x 4096 | 1 | 1.01 MiB | 1.01 MiB | 0.0128 ms | 0.0128 ms | within noise |
+| BF16 | 4096 x 320 | 64 | 8.50 MiB | 2.50 MiB | 0.0416 ms | 0.0416 ms | within noise |
+| BF16 | 4096 x 11008 | 2048 | 24.00 MiB | 16.00 MiB | 2.3882 ms | 2.3944 ms | within noise |
+| BF16 | 8192 x 11008 | 2048 | 40.00 MiB | 24.00 MiB | 4.3299 ms | 4.3281 ms | within noise |
+
+On an RTX 5090 (SM 12.0, 170 SMs) the same scratch reductions reproduced
+(`1.34 -> 1.34`, `11.12 -> 3.16`, `26.62 -> 18.62` and `42.62 -> 26.62` MiB),
+but concurrent work on that device produced 26%-62% noise floors, so its
+latency is not reported.
+
+The regression is pinned by the two new peak cases in
+[`test_marlin_permute_scratch.py`](../tests/kernels/test_marlin_permute_scratch.py),
+the shared C++ sizing assertions in
+[`test_marlin_scratch_capacity.py`](../tests/test_marlin_scratch_capacity.py),
+and the scratch-manager width forwarding checks in
+[`test_marlin_scratch_interface.py`](../tests/test_marlin_scratch_interface.py)
+and [`test_marlin_scratch_context.py`](../tests/test_marlin_scratch_context.py).
+On unmodified base `91232c987`, the two peak cases fail at their peak
+assertions (`46,153,728 <= 44,318,720` for FP16 wide-N; `8,429,568 <=
+2,400,256` for narrow-N), while the changed tree passes.  Both cases also
+compare bitwise against explicit legacy scratch and against an independent
+FP64 dense oracle within `2e-3` (FP16 tolerance `2e-4`).
+
+Reproduce with:
+
+```bash
+CUDA_VISIBLE_DEVICES=3 /root/venv/bin/python \
+    scripts/bench_marlin_permute_scratch.py \
+    --baseline-root ../marlin_pre --dtype fp16 \
+    --shapes 4096x4096x1 4096x4096x2048 4096x320x1 4096x320x64 \
+             4096x11008x2048 8192x11008x2048 \
+    --rounds 8 --iters 30
+```
+
+### Kernel contract
+
+| Field | Value |
+| --- | --- |
+| Operation | Host-only sizing for the Marlin activation permutation (`a_tmp`) and FP32 split-K reduction (`c_tmp`) buffers; GEMM math, epilogue and launch tiles unchanged |
+| Regimes | Activation-order GPTQ/AWQ-Marlin and non-act-order reduction. Decode `M <= 16`, small batch `M = 64`, prefill `M = 2048`; `N = 320, 4096, 4160, 11008`; `K = 1024..8192` |
+| Dispatch domain | `size_n` supplied by `gptq_marlin_gemm` and `MarlinScratchContext`; `c_tmp` uses the largest instantiated 64/128/256 `thread_n` dividing `size_n` and capped at 128 for `M <= 16`; `a_tmp` uses 2048 rows for `size_n <= 4096` and 1024 rows above; five-argument queries default to `size_n = 4096` |
+| Layouts | Same packed `qweight`/`scales`/`qzeros`/`g_idx`; `a_tmp` contiguous activation dtype, `c_tmp` contiguous FP32; explicit caller buffers validated as lower bounds |
+| Numerics | Bitwise identical to legacy full-size scratch; within `2e-3` of the independent FP64 dense oracle in the regression tests |
+| Determinism | Fixed tile and launch geometry; repeated calls bitwise identical |
+| Arch coverage | RTX 4090 (SM 8.9) FP16/BF16 executed; RTX 5090 (SM 12.0) FP16 executed; other supported architectures not run |
+| Resources | `c_tmp` and `a_tmp` only; no retained scratch. At 128 SMs, `N=320, M=64` saves 6 MiB; `N=11008, K=4096, M=2048` saves 8 MiB; `K=8192` saves 16 MiB |
+| Runtime contract | Same stream ordering; no host sync or environment switch; graph capture unchanged |
+| Selectability | Default path; compare with `--baseline-root` against the pre-change tree |
 
 ## GPU linear algebra scratch
 
