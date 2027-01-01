@@ -21,3 +21,8 @@ def checkpoint_key(name):
             name = target + name.removeprefix(source)
             return name.replace(".q_proj.", ".q.").replace(".k_proj.", ".k.")
     return layout_key(name)
+
+
+def feature_key(name):
+    """Accept both standalone and detector-prefixed page weights."""
+    return checkpoint_key("model." + name.removeprefix("model."))

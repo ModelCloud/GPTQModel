@@ -522,7 +522,7 @@ from .definitions.dab_detr import DabDetrQModel  # noqa: E402
 from .definitions.detr import DetrQModel, TableTransformerQModel, detr_definition  # noqa: E402
 from .definitions.pp_doclayout_v2 import PPDocLayoutV2FeaturesQModel, PPDocLayoutV2QModel  # noqa: E402
 from .definitions.pp_doclayout_v3 import PPDocLayoutV3FeaturesQModel, PPDocLayoutV3QModel  # noqa: E402
-from .definitions.pp_doclayout_v4 import PPDocLayoutV4QModel  # noqa: E402
+from .definitions.pp_doclayout_v4 import PPDocLayoutV4FeaturesQModel, PPDocLayoutV4QModel  # noqa: E402
 from .definitions.rt_detr_v2 import RTDetrQModel, RTDetrV2QModel  # noqa: E402
 from .definitions.owlvit import OwlViTQModel, OwlViTTextQModel, OwlViTVisionQModel  # noqa: E402
 from .definitions.owlv2 import Owlv2QModel, Owlv2TextQModel, Owlv2VisionQModel  # noqa: E402
@@ -1465,6 +1465,9 @@ def select_model_definition(model_type: str, config) -> type:
         return glpn_definition(getattr(config, "architectures", None))
     if model_type == "segformer":
         return segformer_definition(getattr(config, "architectures", None))
+
+    if model_type == "pp_doclayout_v4" and getattr(config, "architectures", None) == ["PPDocLayoutV4Model"]:
+        return PPDocLayoutV4FeaturesQModel
 
     if model_type == "rf_detr":
         return rf_detr_definition(getattr(config, "architectures", None))
