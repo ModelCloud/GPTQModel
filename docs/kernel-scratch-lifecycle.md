@@ -11464,6 +11464,96 @@ Contracts:
 - The fused `cutlass_gsq_*` kernel path is unchanged; empty geometry and
   unsupported draws continue to use the eager fallback.
 
+## GSQ staged optimizer, hard-weight and best-snapshot scratch
+
+Staged GSQ training in `gptqmodel/quantization/gsq_training.py` also stages
+three transient planes outside the relaxation kernel: `GSQLion.step` clones
+the full momentum tensor to form the update direction, `hard_weight()` masks
+the full logit plane to choose each column's candidate, and each improved
+validation epoch clones another full parameter snapshot while the previous
+best snapshot is still live. The required persistent candidates, logits,
+optimizer momentum, and single best snapshot remain unchanged.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full transient planes"]
+        M0["momentum[shape]"] --> D0["direction clone[shape]"]
+        D0 --> A0["out-of-place add[shape]"]
+        A0 --> U0["parameter and momentum update"]
+        L0["logits[choices, rows, columns]"] --> H0["masked logits[choices, rows, columns]"]
+        H0 --> A1["assignments[rows, columns]"]
+        A1 --> W0["hard weight[rows, columns]"]
+        P0["best parameters[shape]"] --> S0["second snapshot clone[shape]"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded planes and reused snapshot"]
+        M1["momentum flat view"] --> C1["16 MiB direction chunk"]
+        C1 --> U1["parameter and momentum slice update"]
+        L1["logits and valid mask"] --> H1["16 MiB masked-logit chunk"]
+        H1 --> A1["bounded assignments and scales"]
+        A1 --> W1["hard weight slice"]
+        P1["best parameters[shape]"] --> S1["copy into existing snapshot"]
+    end
+```
+
+`GSQLion.step` slices contiguous parameter, momentum, and gradient tensors into
+16 MiB chunks before cloning and applying the same elementwise operations in
+the same order. Parameters whose full direction plane already fits the budget
+keep the original single expression, and non-contiguous parameters retain the
+full fallback. `GSQScalarTrainingModule.hard_weight` fills the required output
+plane one row chunk at a time, so masked logits and candidate assignments are
+bounded by the same 16 MiB budget. `fit_reconstruction_stage` refreshes the
+existing best-parameter snapshot with `copy_` instead of allocating a second
+full snapshot while the first is still live.
+
+### Measured effect
+
+Measured with
+[`scripts/bench_gsq_training_orchestration.py`](../scripts/bench_gsq_training_orchestration.py)
+on GPU 0, an NVIDIA GeForce RTX 4090 (SM 89, 48 GiB) on a shared host, torch
+2.15.0+cu132. The host had no exclusive GPU lock; GPU 2 held ~1 GiB from another
+job while GPU 0 was otherwise idle. The alternating harness ran 12 rounds with
+20 iterations (5 for the snapshot fixture), with a measured noise floor of
+3.0%. Peak is the synchronized `torch.cuda.max_memory_allocated()` delta around
+one call with fixtures preallocated outside the window.
+
+| Path | Shape | Metric | Before | After | Change |
+| --- | --- | --- | --- | --- | --- |
+| `GSQLion.step` | 4096x4096 FP32 | peak | 128.0 MiB | 48.0 MiB | -80.0 MiB (-62.5%) |
+| `GSQLion.step` | 4096x4096 FP32 | latency | 1.294 ms | 0.615 ms | 2.10x faster |
+| `hard_weight` | 4096x4096 W3 | peak | 448.0 MiB | 99.1 MiB | -348.9 MiB (-77.9%) |
+| `hard_weight` | 4096x4096 W3 | latency | 2.773 ms | 1.847 ms | 1.50x faster |
+| Best snapshot refresh | 4096x4096 storage | peak | 128.0 MiB | 64.0 MiB | -64.0 MiB (-50.0%) |
+| Best snapshot refresh | 4096x4096 storage | latency | 2.364 ms | 2.431 ms | within noise |
+| Full 2-epoch fit, 1 projection | 4096x4096 W3 | peak | 1987.0 MiB | 1795.0 MiB | -192.0 MiB (-9.7%) |
+
+The full-fit peak is now dominated by the required saved relaxation
+probability, expected tensor and trainable state rather than transient staging.
+The snapshot fixture's latency difference is 2.8%, inside the measured 3.0%
+noise floor. Bitwise parity holds for both bounded updates, including
+argmax ties, invalid candidates, empty rows, scalar and zero-element Lion
+parameters, non-contiguous fallbacks, and the 16 MiB chunk threshold.
+
+The regression is
+[tests/test_gsq_training_scratch.py](../tests/test_gsq_training_scratch.py).
+On the unmodified base `37a887629`, the three CUDA peak tests fail at the
+intended assertions (128 MiB > 80 MiB for Lion, 448 MiB > 160 MiB for
+`hard_weight`, 128 MiB > 96 MiB for the best snapshot); the parity tests pass
+on both trees.
+
+Contracts:
+
+- Lion updates above the 16 MiB direction budget allocate only bounded
+  direction chunks; elementwise arithmetic order is unchanged and the full
+  path remains for non-contiguous or small parameters.
+- `hard_weight()` returns only the required full weight plane plus one bounded
+  row chunk; ties and invalid candidates select the same first valid choice.
+- Best-parameter restoration reuses one snapshot buffer; a validation
+  improvement never retains two full snapshots.
+
 ## GSQ local-refinement candidate scratch
 
 The per-linear scalar refinement in `gsq_scalar.py` and the QQQ refinement in

@@ -174,6 +174,12 @@ Without the last two, a real FP16 Llama run reaches NaN logits before the loss
 can be reduced. The finiteness check is read once per stage update, so the cost
 is one synchronization rather than one per loss and trainable tensor.
 
+Staged GSQ also bounds its orchestration scratch: `GSQLion.step` updates large
+contiguous parameters through 16 MiB direction chunks, `hard_weight()` selects
+codes in bounded row chunks, and best-checkpoint refresh copies into one
+existing snapshot. The persistent training state and packed export are
+unchanged; see [staged GSQ training orchestration](gsq-staged-training.md).
+
 ## Related pages
 
 - [Checkpoint interop](checkpoint-interop.md) for the producer-side module
