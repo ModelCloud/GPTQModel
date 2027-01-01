@@ -229,8 +229,10 @@ def test_transform_cpu_repack_peak_is_bounded(sym, ragged):
     peak, _ = _peak_bytes(lambda: module.transform_cpu(torch.float32), ignore=existing)
     # The old full-plane decode held an INT32 shift plane plus an INT16 cast
     # and then two INT8 planes; these fixtures peaked at 56.2-90.4 MiB.
-    # Chunked decode stays at 34.8-51.3 MiB including the final layout.
-    assert peak <= 55 * MIB, f"repack peak {peak / MIB:.2f} MiB exceeds budget"
+    # Building ragged panels separately before concatenation took 25-33 MiB.
+    # Direct panel writes keep this below three 8 MiB INT8 planes.
+    budget = 24 if ragged else 55
+    assert peak <= budget * MIB, f"repack peak {peak / MIB:.2f} MiB exceeds budget"
 
     reference = _reference_runtime_layout(loaded, in_features, out_features)
     for name, expected in reference.items():

@@ -1357,56 +1357,29 @@ class TorchInt8Linear(GPTQQuantLinear):
         # cannot inflate every other group (#5824).
         group_widths = _group_panel_widths(group_lengths)
         group_offsets = None
-        pieces = None
-        if len(set(group_widths)) == 1:
-            kernel_width = group_widths[0]
-            if all(length == kernel_width for length in group_lengths):
-                # [K, N] -> [G, W, N] -> [G, N, W]
-                grouped_codes = ordered_codes.reshape(
-                    num_groups, kernel_width, self.out_features
-                ).permute(0, 2, 1)
-            else:
-                pieces = []
-                start = 0
-                for length in group_lengths:
-                    piece = ordered_codes[start:start + length]
-                    start += length
-                    if length != kernel_width:
-                        piece = torch.cat(
-                            (
-                                piece,
-                                piece.new_full(
-                                    (kernel_width - length, self.out_features), -128
-                                ),
-                            ),
-                            dim=0,
-                        )
-                    pieces.append(piece)
-                grouped_codes = torch.stack(pieces, dim=0).permute(0, 2, 1)
+        uniform = len(set(group_widths)) == 1
+        if uniform and group_lengths == group_widths:
+            grouped_codes = ordered_codes.reshape(
+                num_groups, group_widths[0], self.out_features
+            ).permute(0, 2, 1)
         else:
-            panels = []
+            # Transpose directly into the final panels. Retaining per-group
+            # contiguous copies until cat would cost another full INT8 plane.
+            grouped_codes = ordered_codes.new_empty(self.out_features * sum(group_widths))
+            element_offsets = [0]
             start = 0
             for length, width in zip(group_lengths, group_widths):
-                if width == 0:
-                    # An empty group owns no channels and no kernel panel.
-                    continue
-                piece = ordered_codes[start:start + length]
+                end = element_offsets[-1] + self.out_features * width
+                panel = grouped_codes[element_offsets[-1]:end].view(self.out_features, width)
+                panel[:, :length].copy_(ordered_codes[start:start + length].T)
+                if length < width:
+                    panel[:, length:].fill_(-128)
                 start += length
-                if length != width:
-                    piece = torch.cat(
-                        (
-                            piece,
-                            piece.new_full((width - length, self.out_features), -128),
-                        ),
-                        dim=0,
-                    )
-                # [width, N] -> [N, width] row-major flat panel.
-                panels.append(piece.permute(1, 0).reshape(-1))
-            grouped_codes = torch.cat(panels, dim=0)
-            element_offsets = [0]
-            for width in group_widths:
-                element_offsets.append(element_offsets[-1] + self.out_features * width)
-            group_offsets = torch.tensor(element_offsets, dtype=torch.int64)
+                element_offsets.append(end)
+            if uniform:
+                grouped_codes = grouped_codes.view(num_groups, self.out_features, group_widths[0])
+            else:
+                group_offsets = torch.tensor(element_offsets, dtype=torch.int64)
 
         # ``ordered_codes`` already holds the signed residual ``code - 128``
         # so every 8-bit checkpoint code (``0..255``) maps into the signed INT8
@@ -1433,7 +1406,7 @@ class TorchInt8Linear(GPTQQuantLinear):
         self._drop_unpack_buffers()
         # The grouping scratch is dead once the group buffers are written;
         # release it before the inverse verification allocates its own tiles.
-        del ordered_codes, grouped_codes, pieces
+        del ordered_codes, grouped_codes
         # Release the full-size checkpoint copy only after its inverse has been
         # proven against the live bytes (#5718). ``_bind_int8_runtime`` records
         # the post-release source signature so steady-state forwards hit.
