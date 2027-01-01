@@ -235,3 +235,25 @@ def test_biased_forward_does_not_allocate_a_second_fp32_output(kind):
         + layer.bias.to(torch.float64)
     ).to(dtype)
     assert torch.equal(out, expected)
+
+
+@pytest.mark.parametrize("kind", ["gptq", "awq"])
+def test_fusion_view_releases_compact_weights_before_output_cast(kind):
+    m, k, n = 2048, 512, 4096
+    layer = _build_layer(kind, k=k, n=n, dtype=torch.float16, bias_dtype=torch.float16)
+    # Recreate the strided operand views of a child of a fused projection.
+    for name in ("qweight", "qzeros", "scales"):
+        operand = getattr(layer, name)
+        operand.data = torch.cat((operand, operand), dim=1)[:, :operand.shape[1]]
+        assert not operand.is_contiguous()
+    layer._fusion_native_view = True
+    x = torch.ones((m, k), dtype=torch.float16, device="cuda")
+
+    peak = _peak_mib(layer, x)
+    with torch.inference_mode():
+        out = layer(x)
+    expected = (_expected_product(k, 0.5) + layer.bias.float()).half()
+    assert torch.equal(out, expected.expand_as(out))
+    # The cast overlaps the FP32 result and FP16 output. Allow half of
+    # the 1 MiB packed weight for allocator rounding and small scratch.
+    assert peak <= m * n * 6 / 2**20 + 0.5
