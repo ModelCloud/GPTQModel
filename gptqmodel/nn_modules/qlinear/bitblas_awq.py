@@ -21,6 +21,7 @@ from ...quantization.awq.utils.packing_utils import (
     source_weight_out_in,
 )
 from ...utils.backend import BACKEND
+from ...utils.host import to_cpu
 from ...utils.packing_math import scale_to_storage_dtype
 from ._compile_support import COMPILE_LEVEL
 from .bitblas import (
@@ -319,6 +320,9 @@ class AWQBitBlasKernel(BitblasBaseQuantLinear):
             packed_weight = _pack_awq_weight_direct(qweight, bits)
         else:
             intweight = _unpack_awq_codes_chunked(qweight, bits, transpose=True, shifts=shifts)
+            if bitblas_matmul is not None and bitblas_matmul.weight_transform is not None:
+                # Drop device codes before the transformed weight returns from CPU.
+                intweight = to_cpu(intweight)
 
         intzeros = _unpack_awq_codes_chunked(qzeros, bits, transpose=False, shifts=shifts)
 

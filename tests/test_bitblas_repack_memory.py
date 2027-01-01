@@ -738,8 +738,8 @@ def test_bitblas_awq_repack_fallback_peak_memory_bounded():
     module.repack_from_awq(source)
     torch.cuda.synchronize()
     peak = torch.cuda.max_memory_allocated() - base
-    # The old INT32 code plane added 64 MiB beside the 16 MiB INT8 plane.
-    assert peak <= 48 * MiB, f"AWQ fallback peak {peak / MiB:.2f} MiB exceeds 48 MiB"
+    # Allow the 16 MiB code plane plus one 8 MiB unpack tile and rounding.
+    assert peak <= 25 * MiB, f"AWQ fallback peak {peak / MiB:.2f} MiB exceeds 25 MiB"
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")
@@ -766,8 +766,8 @@ def test_bitblas_gptq_repack_fallback_peak_memory_bounded():
     module.repack_from_gptq(source)
     torch.cuda.synchronize()
     peak = torch.cuda.max_memory_allocated() - base
-    # The transposed packed copy stayed live beside both INT8 planes.
-    assert peak <= 36 * MiB, f"GPTQ fallback peak {peak / MiB:.2f} MiB exceeds 36 MiB"
+    # Allow the 16 MiB code plane plus the 8 MiB packed transpose and rounding.
+    assert peak <= 25 * MiB, f"GPTQ fallback peak {peak / MiB:.2f} MiB exceeds 25 MiB"
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")

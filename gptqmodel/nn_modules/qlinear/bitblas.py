@@ -1069,6 +1069,9 @@ class BitblasLinear(BitblasBaseQuantLinear):
                 # ``intweight`` is a freshly allocated local plane, so flip its
                 # sign bits in place instead of cloning the whole weight.
                 _remap_gptq_symmetric_codes_inplace(intweight, bits)
+            # The transform consumes CPU codes. Release the device plane before
+            # copying its transformed replacement back to the device.
+            intweight = to_cpu(intweight)
 
         intzeros = None
         if self.quant_config.with_zeros and hasattr(gptq_module, "qzeros") and gptq_module.qzeros is not None:
