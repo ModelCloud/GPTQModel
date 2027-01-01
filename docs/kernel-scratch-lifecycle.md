@@ -22604,3 +22604,116 @@ codec and chunked paths are device-agnostic Torch operations, but HIP was not
 run. The reference `duquant_forward` and `duquant_effective_weight` APIs still
 return full tensors by contract; their internal decode, rotation, permutation
 and scale work is row-chunked, but the returned output remains full size.
+
+## Astro preprocessing scratch
+
+`astro_preprocess` preconditions a working copy of each linear weight before
+GPTQ or RTN quantization. It needs the largest eigenvalue of the captured
+activation Hessian as the proximal-gradient step scale, and it projects each
+row group onto an l-infinity ball in every iteration. Both stages are
+call-local scratch; the returned preprocessed weight is the only tensor that
+survives the call.
+
+Previously the spectral radius came from a full FP64 `eigvalsh` call. On CUDA
+the solver materializes the FP64 copy, eigenvector storage and LAPACK/cuSOLVER
+workspace: about six times the Hessian size, 644 MiB for a 4096 x 4096 Hessian
+and 9.2 GiB for 14336 x 14336. The projection kept its magnitudes, sorted
+copy, FP64 prefix sum, active-set comparison planes and `where` result alive
+through the final clip, and its byte budget counted only two of those planes
+(25 bytes per element for FP32 where 46 were live).
+
+The spectral radius now comes from `_lanczos_lambda_max` for Hessians of at
+least 512 columns. It builds a deterministic initial vector from a fixed CPU
+generator, runs a full-reorthogonalized Lanczos recurrence in FP64, and
+accepts the largest Ritz value only when its residual is within the working
+dtype's tolerance (`1e-9` for FP32 work, `1e-12` for FP64 work). Its basis is
+bounded by `min(columns, 192) x columns` FP64; below 512 columns, on a
+non-positive or non-finite Ritz value, or when the residual gate is not met,
+the exact `torch_linalg_eigvalsh` fallback runs. The normalized working copy
+still coexists with the FP64 Hessian during the dtype conversion, which is the
+new memory floor.
+
+The projection releases each intermediate as soon as its consumer finishes,
+and the batch budget accounts for the live sort indices, FP64 prefix sum,
+scaled magnitudes and active-set comparison planes (`3 * element_size + 17`
+bytes per element) inside a 10 MiB budget. The final result chunk copies and
+narrows directly into the result slice when both live on the same device,
+removing the extra chunk-sized staging tensor.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Old: full eigensolver and retained projection planes"]
+        A1["astro_preprocess"] --> B1["copy Hessian to FP64"]
+        B1 --> C1["torch_linalg_eigvalsh: full n x n eigendecomposition"]
+        C1 --> D1["cuSOLVER workspace ~6x Hessian<br/>644 MiB at 4096 x 4096"]
+        D1 --> E1["normalize H in FP64 then cast to work dtype"]
+        E1 --> F1["row chunk: delta = u - w0, u -= delta @ h"]
+        F1 --> G1["_apply_grouped_prox_ keeps magnitudes, sorted copy, prefix and active-set planes"]
+        G1 --> H1["clip and copy chunk through a staging tensor"]
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW["New: bounded spectral solve and projection batches"]
+        A2["astro_preprocess"] --> B2["copy Hessian to FP64"]
+        B2 --> C2{"columns >= 512?"}
+        C2 -- "No" --> F2["torch_linalg_eigvalsh fallback"]
+        C2 -- "Yes" --> D2["_lanczos_lambda_max deterministic Lanczos"]
+        D2 --> E2{"Ritz residual <= tolerance?"}
+        E2 -- "Yes" --> G2["positive lambda_max accepted"]
+        E2 -- "No, non-finite or non-positive" --> F2
+        F2 --> G2
+        G2 --> H2["normalize H in FP64 then cast to work dtype"]
+        H2 --> I2["row chunk: delta = u - w0, u -= delta @ h"]
+        I2 --> J2["_apply_grouped_prox_ 10 MiB batch, release planes early"]
+        J2 --> K2["copy_ narrows directly into the result slice"]
+    end
+```
+
+| Scratch | Before | After |
+| --- | --- | --- |
+| Spectral radius | Full FP64 `eigvalsh` with about 6x Hessian solver workspace | Deterministic Lanczos basis of at most `192 x columns` FP64, exact fallback when the residual gate misses or columns < 512 |
+| Projection temporaries | Magnitudes, sorted copy, prefix, active-set planes and `where` result retained to the end; budget counted 25 B/element FP32 | Each plane released after its consumer; budget counts 29 B/element FP32 (41 for FP64) inside 10 MiB |
+| Projection batch | `8 MiB / 25 B` rows per batch | `10 MiB / 29 B` rows per batch, so call count does not grow |
+| Result write-back | Chunk-sized `safe_move_to` staging tensor for dtype conversion | Direct `copy_` narrowing when the solver and weight share a device; `safe_move_to` retained for cross-device moves |
+| Row work planes | Three 8 MiB chunk planes (`u`, `w0`, `delta`) | Unchanged |
+| Persistent state | None | None |
+
+### Measurement and tests
+
+Measured with `scripts/bench_astro_scratch.py`, which loads the baseline
+`astro_preprocess` from the base checkout and alternates both arms through
+`scripts/bench_ab.py` in one process. GPU runs used an idle NVIDIA GeForce RTX
+4090 (GPU 0: 4 MiB used and 0% utilization before and after; the host was
+shared with other agents on other GPUs), torch 2.15.0+cu132, FP16 weights and
+FP32 Hessians. `scripts/bench_ab.py --self-check` reported 98.3 vs 98.1 us
+(1.00x, 3.0% noise floor); per-case noise floors were 3.0-3.8% on the shared
+host. Peak is
+`torch.cuda.max_memory_allocated()` above the resident weight and Hessian.
+CPU runs used four Torch threads; peak is live tensor storage from a
+`TorchDispatchMode` probe above the resident inputs.
+
+| Device | Case (rows x columns, iterations) | Peak before | Peak after | Latency before | Latency after | Speedup | Parity |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| RTX 4090 | 16384 x 1024, 2 | 73.10 MiB | 68.62 MiB | 38.1 ms | 26.5 ms | 1.43x | bitwise |
+| RTX 4090 | 16384 x 1024, 20 | 73.10 MiB | 68.62 MiB | 196.6 ms | 162.7 ms | 1.21x | bitwise |
+| RTX 4090 | 8192 x 2048, 2 | 194.25 MiB | 80.60 MiB | 70.2 ms | 27.3 ms | 2.57x | bitwise |
+| RTX 4090 | 4096 x 4096, 2 | 772.25 MiB | 192.00 MiB | 298.4 ms | 47.9 ms | 6.22x | bitwise |
+| RTX 4090 | 14336 x 4096, 2 | 772.25 MiB | 208.60 MiB | 344.4 ms | 94.1 ms | 3.66x | bitwise |
+| RTX 4090 | 4096 x 14336, 1 | 9422.25 MiB | 2352.00 MiB | 7509.3 ms | 453.1 ms | 16.57x | bitwise |
+| CPU 4 threads | 4096 x 1024, 2 | 49.10 MiB | 44.62 MiB | 231.4 ms | 176.5 ms | 1.31x | bitwise |
+| CPU 4 threads | 1024 x 2048, 2 | 64.02 MiB | 48.59 MiB | 392.1 ms | 239.8 ms | 1.63x | bitwise |
+
+The regression tests live in
+[`tests/test_astro_memory.py`](../tests/test_astro_memory.py). On the base
+commit, `test_astro_large_hessian_spectral_scratch_bounded_cuda` fails at
+`CUDA peak was 194.3 MiB` against the 96 MiB bound, and both
+`test_astro_projection_scratch_bounded_cuda` and
+`test_astro_projection_live_bytes_bounded_cpu` fail at `13.1 MiB` against the
+10 MiB bound. The change measures 64.6 MiB, 8.6 MiB and 8.6 MiB on the same
+shapes. The same file also covers FP64-oracle parity on the Lanczos path for
+grouped and per-channel projections at FP32 and FP64 work dtypes, deterministic
+repeats on CPU and CUDA, large-Hessian extreme-scale normalization, the
+clustered-spectrum exact fallback, a negative-spectrum rejection control, and
+bitwise equality between bounded and single-batch projection.
