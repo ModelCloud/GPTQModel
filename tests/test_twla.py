@@ -2420,6 +2420,20 @@ def test_ila_amp_validation_batch_preserves_a_one_dimensional_attention_mask():
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
+@pytest.mark.parametrize("device", ["meta", "cuda"])
+def test_ila_amp_skips_misplaced_packed_buffers(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("needs a CUDA device")
+    layer = _toy_twla_linear(41).to(device)
+    model = SimpleNamespace(model=_ToyLM([layer]))
+    cfg = TWLAConfig(ila_amp=True, offload=OffloadConfig(enabled=False))
+    ids = torch.tensor([[1, 2, 3]])
+
+    assert apply_ila_amp(model, cfg, (ids, torch.ones_like(ids))) is None
+    assert layer._act_bits_int == 16
+    assert model.model.training
+
+
 def test_ila_amp_scores_a_cpu_model_on_its_own_device():
     """The search must not promote a CPU-resident model to CUDA."""
 

@@ -98,9 +98,12 @@ def apply_ila_amp(model: BaseQModel, qcfg, batch) -> Optional[Dict]:
         log.warn("TWLA ILA-AMP: model parameters are meta/offloaded; skipping NLL search.")
         return None
     devices = {parameter.device for parameter in parameters}
-    if len(devices) != 1:
+    # Packed TWLA projections store their weights as buffers, so parameter
+    # placement alone can miss a split or offloaded decoder layer.
+    devices.update(buffer.device for _, module in qmodules for buffer in module.buffers())
+    if len(devices) != 1 or any(device.type == "meta" for device in devices):
         log.warn(
-            "TWLA ILA-AMP: model spans multiple devices (%s); skipping NLL search.",
+            "TWLA ILA-AMP: unsupported model placement (%s); skipping NLL search.",
             ", ".join(sorted(str(device) for device in devices)),
         )
         return None
