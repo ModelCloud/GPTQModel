@@ -869,3 +869,15 @@ def test_fused_boundary_step_peak_is_bounded():
         f"boundary step peaked at {peak_mib:.3f} MiB for a {state_mib:.3f} MiB "
         f"state and {matmul_peak_mib:.3f} MiB matmul floor"
     )
+
+
+@pytest.mark.parametrize("device", _devices())
+def test_rectangular_smoothing_uses_value_width(device):
+    residual = torch.ones(1, 1, 8, 16, device=device)
+    # Keep each row mean at one while placing one code at the 4.5 tie.
+    residual[..., 0, 0] = 9 / 14
+    residual[..., 0, 1] = 2 - 9 / 14
+    state = LeapQuantState(1, 1, 8, 16, LeapQuantConfig(bits=4, rank=0, smooth=True), device=device)
+    state.quantize_(residual)
+    torch.testing.assert_close(state.key_scale, residual.abs().mean(dim=-1).sqrt())
+    torch.testing.assert_close(state.dequantize()[..., 0, 0], residual.new_full((1, 1), 4 / 7))

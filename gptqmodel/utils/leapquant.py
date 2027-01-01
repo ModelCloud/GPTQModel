@@ -568,7 +568,7 @@ class LeapQuantState:
                 # Fused L1 norm avoids the full-size ``abs`` temporary and
                 # matches the CUDA reduction order of ``abs().mean()``.
                 key_scale = torch.linalg.vector_norm(residual, ord=1, dim=-1)
-                key_scale = (key_scale / residual.shape[-2]).sqrt()
+                key_scale = (key_scale / residual.shape[-1]).sqrt()
             else:
                 key_scale = residual.abs().mean(dim=-1).sqrt()
             key_scale = torch.where(key_scale == 0, _EPS, key_scale)
