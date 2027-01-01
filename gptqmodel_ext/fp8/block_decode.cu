@@ -40,7 +40,10 @@ extern "C" __global__ void cutlass_fp8_block_decode(
     Index col = ((Index(blockIdx.z) * gridDim.y + blockIdx.y) * blockDim.x + threadIdx.x) * VEC;
     if (col >= cols) return;
 
-    const float scale = scales[(row / HEIGHT) * sr + (col / WIDTH) * sc];
+    float scale = scales[(row / HEIGHT) * sr + (col / WIDTH) * sc];
+#if FP8_NEGATE_SCALE
+    scale = -scale;
+#endif
     const unsigned char* src = codes + row * wr + col * wc;
     struct __align__(VEC * sizeof(Scalar)) Pack { Scalar v[VEC]; };
     Pack result;

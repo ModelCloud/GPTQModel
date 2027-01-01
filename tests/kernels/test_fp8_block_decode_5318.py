@@ -620,3 +620,25 @@ def test_native_bf16_repair_only_changes_nonfinite_strided_outputs():
     result = fp8_block_cuda._repair_bf16(x, decoded, out, bias)
     assert result is out
     torch.testing.assert_close(result, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("inverse", [True, False])
+@pytest.mark.parametrize("step", [1, 2])
+@pytest.mark.parametrize("neg_codes,neg_scale", [(True, False), (False, True), (True, True), (False, False)])
+def test_cuda_block_decode_logical_signs(inverse, step, neg_codes, neg_scale):
+    if (fp8_block_cuda.driver is None or not torch.cuda.is_available() or torch.version.hip is not None
+            or torch.cuda.get_device_capability() < (8, 0)):
+        pytest.skip("Native E5M2 block decode requires SM80+ and CUDA bindings")
+    values = torch.arange(128, device="cuda").reshape(8, 16).float().remainder(5)
+    codes = values.repeat_interleave(step, 1).to(torch.float8_e5m2)[:, ::step]
+    scale = torch.full((1, 1), 2.0, device="cuda")
+    if neg_codes:
+        codes = torch._neg_view(codes)
+    if neg_scale:
+        scale = torch._neg_view(scale)
+    expected = (-values if neg_codes else values) * (0.5 if inverse else 2.0)
+    if neg_scale:
+        expected = -expected
+    actual = fp8_block_cuda.fp8_block_decode(codes, scale, block_size=(8, 16), inverse=inverse, dtype=torch.float32)
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+    assert torch.equal(actual.signbit(), expected.signbit())
