@@ -481,6 +481,8 @@ class SealKVLayer(TurboQuantLayer):
                     out=output, token_offset=start + i * self.block_size,
                 )
                 i += len(groups) * group_size
+                # Release stacked fields before staging the next fragmented group.
+                del groups, packed
         return output
 
     def _materialize(self, chunks):

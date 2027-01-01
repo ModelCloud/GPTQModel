@@ -6836,6 +6836,29 @@ is `s * branches + b`. Broadcasting assigns the same error to that position
 as the previous repetition. The destination reduction and tie order stay
 unchanged. A full 64-row FP32 batch avoids a 64 × 1024 error copy.
 
+## SealKV fragmented replay staging
+
+| During the next stack | Before | After |
+| --- | --- | --- |
+| Temporary packed groups | Previous group plus incoming fields | Incoming fields only |
+
+```mermaid
+flowchart TD
+    A["SealKVLayer._materialize_cuda"] --> B{"Intact packed group"}
+    B -->|Yes| C["Reuse packed views"]
+    B -->|No| D["Stack fragmented fields"]
+    C --> E["replay_pairs writes to dense outputs"]
+    D --> E
+    E --> F["Release local group references"]
+    F --> G{"More blocks"}
+    G -->|Yes| B
+    G -->|No| H["Return keys and values"]
+```
+
+Stacking and replay use the same current CUDA stream. After the replay launch,
+the allocator can reuse the temporary storage in stream order. The input
+blocks and arena remain owned by the cache.
+
 ## SealKV CUDA replay destination
 
 | Ungrouped nonempty read without the native driver | Before | After |

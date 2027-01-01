@@ -3024,3 +3024,31 @@ def test_replay_without_driver_uses_returned_storage(dtype, monkeypatch):
     empty = sealkv_cuda.replay(chunk, "k", bits, book, signs, dtype)
     assert empty.shape == (1, 4, 0, width)
     assert empty.dtype == dtype
+
+
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
+def test_sealkv_replay_stages_one_fragmented_group():
+    config = LlamaConfig(head_dim=128, num_attention_heads=8, num_key_value_heads=8, num_hidden_layers=1)
+    layer = make_kv_quant_cache(config, SealKVConfig(bits=KVBitsConfig(4, 3))).layers[0]
+    empty = torch.empty(1, 8, 0, 128, device="cuda", dtype=torch.float16)
+    layer.lazy_initialization(empty, empty)
+    if layer.cuda_backend is None or layer.cuda_backend.driver is None:
+        pytest.skip("requires native CUDA replay")
+    edge = {"k": empty, "v": empty}
+    count = layer._cuda_block_group_limit()
+    blocks = []
+    for _ in range(2 * count):
+        record = {}
+        for name, bits in (("k", 4), ("v", 3)):
+            record[name + "_codes"] = torch.randint(256, (1, 8, 16, 16 * bits), device="cuda", dtype=torch.uint8)
+            record[name + "_mean"] = torch.randint(256, (1, 8, 1, 64), device="cuda", dtype=torch.uint8)
+            record[name + "_scale"] = torch.rand(1, 8, 16, 1, device="cuda", dtype=torch.bfloat16)
+            record[name + "_step"] = torch.rand(1, 8, 1, 1, device="cuda", dtype=torch.bfloat16)
+        blocks.append(record)
+    chunks = [edge, *blocks, edge]
+    expected = layer._materialize_direct(chunks)
+    peak, actual = _peak_delta(lambda: layer._materialize_cuda(chunks))
+    for got, want in zip(actual, expected):
+        assert torch.equal(got, want)
+    staging = count * sum(t.nbytes for t in blocks[0].values())
+    assert peak * MIB <= sum(t.nbytes for t in actual) + staging + 65536
