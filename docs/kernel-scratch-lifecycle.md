@@ -10674,6 +10674,116 @@ fail at their intended assertions (43.5 MiB against 20 MiB, 32.0 MiB against
 16 MiB, and 32.0 MiB against 16 MiB), and the packing test fails because the
 new dtype option is absent.
 
+## SpQR portable forward scratch
+
+The SpQR portable Torch forward used to materialize a full FP32 activation
+copy and a full FP32 output plane before casting the returned tensor to the
+activation dtype.  The output plane was `rows x out_features` FP32 (112 MiB
+for a 2048 x 14336 layer), the returned cast copy added another
+`rows x out_features` tensor, and the activation copy added
+`rows x in_features` FP32 even though the decoder itself works one output-row
+tile at a time.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full forward planes"]
+        X0["x activation"] --> F0["flat = x.to(float32)<br/>rows x in_features"]
+        F0 --> W0["decode output-row tile<br/>rows_per_tile x in_features FP32"]
+        W0 --> L0["FP32 linear"]
+        L0 --> O0["FP32 out plane<br/>rows x out_features"]
+        O0 --> B0["add FP32 bias on full plane"]
+        B0 --> C0["to activation dtype<br/>second full plane"]
+    end
+```
+
+Forward now writes the output directly in the activation dtype and caps the
+activation cast at `FORWARD_ROW_VALUES` elements (8,388,608 elements, 32 MiB
+in FP32) per row chunk.  Output-row tiles stay bounded by `DECODE_TILE_VALUES`,
+and each decoded tile is consumed by the FP32 linear and released before the
+next tile.  Bias is added in FP32 to each bounded tile before the one cast into
+the output dtype.  When the whole output plane is small (at most
+`FORWARD_FP32_OUTPUT_VALUES` elements, 4 MiB in FP32), the forward keeps the
+single FP32 output path to avoid per-tile launch overhead on decode batches;
+that bounded path is not an expanded weight cache.  The autograd path keeps
+the existing checkpointed per-tile recomputation.
+
+```mermaid
+flowchart TD
+    A["SpQRLinear.forward"] --> E{"output plane within 4 MiB FP32?"}
+    E -- Yes --> S["FP32 flat and bounded FP32 output<br/>decode path"]
+    S --> SD["decode one output-row tile"]
+    SD --> SL["FP32 linear and tile copy"]
+    SL --> SB["add FP32 bias once"]
+    SB --> SR["cast to activation dtype"]
+    E -- No --> D["out = empty in activation dtype"]
+    D --> R{"single row chunk?"}
+    R -- Yes --> FC["flat chunk FP32 once"]
+    FC --> TC["for each output-row tile"]
+    R -- No --> NC["for each output-row tile"]
+    NC --> RC["for each row chunk<br/>cast bounded FP32 flat"]
+    TC --> WD["decode output-row tile"]
+    RC --> WD
+    WD --> TL["FP32 linear"]
+    TL --> BI["add FP32 bias slice"]
+    BI --> CP["copy-cast into dtype output"]
+    CP --> RET["reshape and return activation dtype"]
+    SR --> RET
+```
+
+The full FP32 activation copy is now bounded by row chunks, and the full FP32
+output and cast copies are eliminated for large prefill shapes.  The packed
+buffers, CSR outlier table, bias and decode codec are unchanged.
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Activation cast | Full `rows x in_features` FP32 copy | Bounded row chunks of at most 8,388,608 FP32 elements |
+| Output plane | Full `rows x out_features` FP32 plane | Written directly in activation dtype for large outputs |
+| Final cast | Full second `rows x out_features` tensor | Per-tile copy-cast into the returned tensor |
+| Bias | One full-plane add after the tile loop | FP32 tile add before the single cast (bounded small-output path keeps the full-plane add) |
+| Decoded weight | One bounded output-row tile | Unchanged; released after each tile |
+
+Measured on the same commit with
+[`scripts/bench_spqr_forward_scratch.py`](../scripts/bench_spqr_forward_scratch.py),
+which alternates the pre-tiling forward and the current `SpQRLinear.forward`
+inside one process through `scripts/bench_ab.py`.  GPU: RTX 4090 (GPU 4,
+SM89), torch 2.15.0+cu132, CUDA 13.2, shared host with load average 12 on 320
+CPUs.  Peak is `torch.cuda.max_memory_allocated` above resident inputs,
+excluding the 32 MiB cuBLAS workspace that both arms allocate; latencies are
+the alternating median with `--rounds 8 --iters 10 --warmup 3`.  The measured
+noise floor was 3.0% on every row.  All compared outputs were bitwise equal
+across the two arms.
+
+| Layer (out x in) | M | Before peak | After peak | Before median | After median | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 2048 x 2048 | 1 | 4.0 MiB | 4.0 MiB | 1.694 ms | 1.716 ms | 0.99x, within 3.0% noise |
+| 2048 x 2048 | 16 | 4.3 MiB | 4.3 MiB | 1.707 ms | 1.726 ms | 0.99x, within noise |
+| 2048 x 2048 | 512 | 13.0 MiB | 13.0 MiB | 1.740 ms | 1.764 ms | 0.99x, within noise |
+| 2048 x 2048 | 2048 | 40.0 MiB | 32.0 MiB | 1.817 ms | 1.839 ms | -8.0 MiB, 0.99x within noise |
+| 4096 x 1024 | 2048 | 52.0 MiB | 36.0 MiB | 1.808 ms | 1.823 ms | -16.0 MiB, 0.99x within noise |
+| 14336 x 4096 | 1 | 4.1 MiB | 4.1 MiB | 22.971 ms | 23.026 ms | 1.00x, within 3.0% noise |
+| 14336 x 4096 | 16 | 5.1 MiB | 5.1 MiB | 23.023 ms | 23.044 ms | 1.00x, within noise |
+| 14336 x 4096 | 512 | 40.5 MiB | 26.5 MiB | 23.746 ms | 23.824 ms | -14.0 MiB, 1.00x within noise |
+| 14336 x 4096 | 2048 | 168.0 MiB | 94.0 MiB | 23.684 ms | 23.942 ms | -74.0 MiB, 0.99x within noise |
+
+```bash
+CUDA_VISIBLE_DEVICES=4 /root/venv/bin/python \
+  -m scripts.bench_spqr_forward_scratch --device cuda:0 \
+  --in-features 4096 --out-features 14336 --rows 1 16 512 2048 \
+  --rounds 8 --iters 10 --warmup 3 --warm-gpu-seconds 0.3
+```
+
+On CPU (same host, `--device cpu --rows 1 16 512 --rounds 4 --iters 3`), the
+2048 x 2048 forward medians were 13.471 vs 14.017 ms (M=1), 13.660 vs 13.239
+ms (M=16) and 15.944 vs 16.121 ms (M=512), with 24.3%, 12.6% and 3.5% noise
+floors; all are within host spread.  The regression tests are
+[`tests/test_spqr_scratch_memory.py`](../tests/test_spqr_scratch_memory.py):
+the 1024 x 1024 M=2048 peak bound is 26 MiB and the 4096 x 1024 M=2048 bound
+is 44 MiB.  On the base tree those two assertions fail at 28.0 MiB and 52.0
+MiB while the M=1 and M=16 controls pass; after the change they are 24.0 MiB
+and 36.0 MiB.  Independent FP64 decode oracles cover CPU and CUDA across FP16,
+BF16 and FP32, partial and full tiles, decode and prefill rows, plus row-chunk
+and dtype-output-path parity checks.
+
 ## GPTAQ and FOEM quantization block scratch
 
 GPTAQ and FOEM share GPTQ's per-column solver, but their native-correction
