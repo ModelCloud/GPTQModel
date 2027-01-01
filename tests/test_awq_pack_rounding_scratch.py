@@ -516,16 +516,18 @@ def test_pack_exllama_avoids_full_int64_code_plane():
 
 
 @pytest.mark.parametrize("bits", [2, 4])
-def test_pack_contiguous_direct_widths_bound_output_plane(bits):
+@pytest.mark.parametrize("columns", [2048, 2049])
+def test_pack_contiguous_direct_widths_bound_output_plane(bits, columns):
     torch.manual_seed(18)
-    rows = columns = 2048
-    values = torch.randint(0, 256, (rows, columns), dtype=torch.uint8).T
+    rows = 2048
+    values = torch.randint(0, 256, (columns, rows), dtype=torch.uint8).T
     packed_bytes = rows * math.ceil(columns * bits / 32) * 4
     with _AllocationProbe([values]) as probe:
         packed = _pack_contiguous(values, bits)
 
     assert packed.shape == (rows, math.ceil(columns * bits / 32))
     assert probe.peak_bytes <= 2 * packed_bytes
+    assert torch.equal(packed[:2], _pack_contiguous_oracle(values[:2], bits))
 
 
 @pytest.mark.parametrize("bits", [2, 4, 8])

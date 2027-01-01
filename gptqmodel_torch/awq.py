@@ -34,18 +34,30 @@ def _pack_contiguous(values: torch.Tensor, bits: int) -> torch.Tensor:
         raise ValueError(f"AWQ packing requires 2 through 8 bits, got {bits}")
     count = values.shape[-1]
     if (
-        bits == 8
+        (bits == 8 or (bits in (2, 4) and count % (32 // bits) != 0))
         and sys.byteorder == "little"
         and values.device.type in ("cpu", "cuda")
         and values.dtype in (torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64)
     ):
-        # Each low byte is already one complete field. Write directly into
-        # the packed words and zero only the unused lanes of the last word.
-        words = torch.empty((*values.shape[:-1], (count + 3) // 4), dtype=torch.int32, device=values.device)
+        # Pack within bytes to avoid a full INT32 field plane for partial words.
+        # Only the last byte can have missing fields, and lane zero initializes it.
+        per_byte = 8 // bits
+        nbytes = (count + per_byte - 1) // per_byte
+        words = torch.empty((*values.shape[:-1], (nbytes + 3) // 4), dtype=torch.int32, device=values.device)
         lanes = words.view(torch.uint8)
-        lanes[..., :count].copy_(values)
-        if count % 4:
-            lanes[..., count:].zero_()
+        if nbytes % 4:
+            lanes[..., nbytes:].zero_()
+        lanes = lanes[..., :nbytes]
+        lanes.copy_(values if bits == 8 else values[..., ::per_byte])
+        if bits < 8:
+            mask = (1 << bits) - 1
+            lanes.bitwise_and_(mask)
+            scratch = torch.empty_like(lanes, memory_format=torch.contiguous_format)
+            for lane in range(1, per_byte):
+                source = values[..., lane::per_byte]
+                field = scratch[..., :source.shape[-1]].copy_(source)
+                field.bitwise_and_(mask).bitwise_left_shift_(lane * bits)
+                lanes[..., :field.shape[-1]].bitwise_or_(field)
         return words
     if bits in (2, 4) and count % (32 // bits) == 0:
         # These widths tile the 32-bit words on code boundaries, so each
