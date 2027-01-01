@@ -129,8 +129,8 @@ def _decode_tiles(
     return coarse + delta * (fine.float() - ((1 << fine_bits) - 1) / 2)
 
 
-def _fine_codes(target: torch.Tensor, coarse: torch.Tensor, delta: float, levels: int) -> torch.Tensor:
-    return ((target - coarse) / delta + levels / 2).round().clamp_(0, levels).long()
+def _fine_codes(error: torch.Tensor, delta: float, levels: int) -> torch.Tensor:
+    return (error / delta).add_(levels / 2).round_().clamp_(0, levels).long()
 
 
 def _search_closed_path(
@@ -167,12 +167,17 @@ def _search_closed_path(
             coarse = emissions[candidates]
             pair = target[:, step, None, None, :]
             error = pair - coarse
+            # Drop full beam tensors before allocating the next stage's scratch.
+            del coarse
             if fine_bits:
-                fine = _fine_codes(pair, coarse, delta, levels).float()
-                error = error - delta * (fine - levels / 2)
+                fine = _fine_codes(error, delta, levels).float()
+                error = error - fine.sub_(levels / 2).mul_(delta)
+                del fine
             cost = (scores.unsqueeze(-1) + error.square().sum(-1)).flatten(1)
+            del error
             scores, choice = deterministic_topk(cost, min(16, cost.shape[-1]), largest=False, prefer_direct=True)
             states = candidates.flatten(1).gather(1, choice)
+            del candidates, cost
             if close:
                 # The beam has at most 16 slots and each symbol spans at most
                 # six bits. Keep both histories in bytes until traceback.
@@ -223,7 +228,7 @@ def _encode_tiles(
         return ring
 
     coarse = _decode_coarse(ring, rate, lut, emissions=emissions)
-    fine = _fine_codes(tiles, coarse, delta, (1 << fine_bits) - 1)
+    fine = _fine_codes(tiles - coarse, delta, (1 << fine_bits) - 1)
     sections = [ring]
     for width, col, count, significance in _FINE_PLANES[fine_bits]:
         fields = (fine[:, :, col : col + count] >> significance) & ((1 << width) - 1)

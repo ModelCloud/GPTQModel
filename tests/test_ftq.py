@@ -1374,3 +1374,17 @@ def test_ftq_closed_path_compact_history():
     assert peak < 24 * MIB, f"Beam search allocated {peak} incremental bytes"
     assert symbols.dtype == torch.int64
     assert torch.equal(symbols, symbols[:1].expand_as(symbols))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device unavailable")
+def test_ftq_fine_beam_scratch():
+    lut = _builtin_lut(0, torch.device("cuda"))
+    emissions = _emission_table(lut)
+    targets = torch.zeros(1024, 128, 2, device="cuda")
+    delta = _canonical_fine_delta(*_rate_layout(31))
+    torch.cuda.reset_peak_memory_stats()
+    baseline = torch.cuda.memory_allocated()
+    symbols = _search_closed_path(targets, 31, delta, lut, emissions=emissions)
+    peak = torch.cuda.max_memory_allocated() - baseline
+    assert peak < 56 * MIB, f"Fine beam search allocated {peak} incremental bytes"
+    assert torch.equal(symbols, symbols[:1].expand_as(symbols))
