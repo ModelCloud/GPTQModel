@@ -14,11 +14,9 @@ cd "$(dirname "$0")/.." || exit 1
 # Keep the version in lockstep with pyproject.toml's `quality` extra. Installing
 # here keeps the gate usable in a bare CI checkout and is a no-op locally.
 pip install --disable-pip-version-check --quiet ruff==0.14.2
-# Build PyPcre without host-specific ISA flags so a cached wheel from one CI
-# runner cannot execute unsupported instructions on another. Bypass the wheel
-# cache because it may already hold a host-specific build.
-# Upstream fix: ModelCloud/PyPcre#488. Remove this workaround once a
-# PyPcre release makes portable source builds the default.
+# PyPcre source builds target the host CPU by default. CI shares pip's wheel
+# cache across runners with different CPU features, so request a portable
+# build and bypass any cached host-specific wheel.
 PYPCRE_DISABLE_NATIVE_FLAGS=1 pip install --no-cache-dir --disable-pip-version-check --quiet 'pypcre>=0.9.2'
 
 # Keep the native and standalone GPU entry names aligned with the package JIT.
