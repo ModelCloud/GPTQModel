@@ -919,9 +919,6 @@ class QQQLinear(GroupedQuantLinear):
             )
             if self.group_size != self.in_features:
                 group_indices = torch.div(input_indices, self.group_size, rounding_mode="floor")
-                scale_chunk = code_scales.index_select(0, group_indices)
-            else:
-                scale_chunk = code_scales.expand(input_size, -1)
 
             for output_start in range(0, self.out_features, output_chunk_size):
                 output_end = min(output_start + output_chunk_size, self.out_features)
@@ -930,8 +927,12 @@ class QQQLinear(GroupedQuantLinear):
                     raise ValueError("QQQ pack output chunk is not permutation aligned")
 
                 weight_chunk = weight[output_start:output_end, input_start:input_end].transpose(0, 1)
-                scale_chunk_view = scale_chunk[:, output_start:output_end]
+                # Expand only the active output tile, never all output columns.
+                scale_chunk_view = code_scales[:, output_start:output_end]
+                if self.group_size != self.in_features:
+                    scale_chunk_view = scale_chunk_view.index_select(0, group_indices)
                 codes = torch.round(weight_chunk.float() / scale_chunk_view.float())
+                del scale_chunk_view
                 if self.group_size != self.in_features:
                     codes.add_((self.maxq + 1) // 2).clamp_(0, self.maxq)
                 else:
@@ -953,6 +954,7 @@ class QQQLinear(GroupedQuantLinear):
                     input_size // self.tile,
                     output_size * self.tile,
                 )
+                del codes
                 # Each INT32 word holds eight 4-bit lanes. Shifting the lanes
                 # into disjoint bit fields and summing produces the same word
                 # as eight bitwise_or_ updates, in one broadcasted reduction.
@@ -972,6 +974,7 @@ class QQQLinear(GroupedQuantLinear):
                     input_start // self.tile:input_end // self.tile,
                     output_start * 2:output_end * 2,
                 ].copy_(packed_chunk.to(device=CPU))
+                del transformed, packed_chunk
 
         self.register_buffer("B", packed_weight)
         if self.group_size != self.in_features:
