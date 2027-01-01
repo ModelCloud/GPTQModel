@@ -366,6 +366,47 @@ from 1152 MiB of replacement scratch to zero extra allocation and latency from
 commands, noise and red/green evidence are in
 [Paro grouped best-state snapshot scratch](kernel-scratch-lifecycle.md#paro-grouped-best-state-snapshot-scratch).
 
+## Processor quantization and finalization scratch
+
+The processor no longer clones the live source weight before module-scope or
+grouped optimization; both paths keep a detached view and read it before
+`module.weight.data` is replaced.  When EoRA's `w_wq_diff` is requested for
+non-FP16 weights, the FP32 result plane is filled in place from bounded 2 MiB
+casts of the pseudo weight instead of holding two full FP32 cast planes plus
+the result.  Packed payloads that are consumed on CPU (`pack_weight`, `q_scales`,
+`q_zeros`, `pairs`, `theta`, `channel_scales`) move directly to CPU in their
+final dtype; `pack_weight` stages an 8 MiB accelerator cast slice at a time so
+the host copy does not allocate a full accelerator cast plane.  Finalization
+then consumes the popped payloads without cloning them.
+
+```mermaid
+flowchart TD
+    A["module.weight"] --> B["optimize_paro_linear"]
+    B --> C["_apply_optimization_result"]
+    A -.->|"detached view, no clone"| C
+    C --> D["w_wq_diff: FP32 output + 2 MiB cast slices"]
+    C --> E["pack_weight: 8 MiB cast slices to CPU"]
+    C --> F["module.state payloads"]
+    F --> G["pack_module: pop and consume directly"]
+    classDef new fill:#dcfce7,stroke:#15803d,color:#14532d
+    class C,D,E,G new
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Module/grouped original weight | Full clone per module | Detached view, no allocation |
+| EoRA diff, non-FP16 | Two FP32 cast planes plus result | One FP32 result plane plus 2 MiB slices |
+| Packed weight host staging | Full accelerator cast plane then host copy | 8 MiB accelerator cast slices into one CPU output |
+| Finalization payloads | Clone six popped tensors | Consume popped tensors directly |
+
+On a 4096x14336 BF16 layer (RTX 4090, shared host, torch 2.15.0+cu132), the
+module-scope original-weight peak fell from 112.00 to 0.00 MiB, the host cast
+staging peak from 112.00 to 7.98 MiB, the BF16 EoRA diff peak from 672.00 to
+225.97 MiB (latency 83.823 to 35.792 ms), and the finalization payload peak
+from 112.12 to 0.00 MiB.  Full diagrams, commands, noise and red/green evidence
+are in
+[Paro processor residual copies](kernel-scratch-lifecycle.md#paro-processor-residual-copies).
+
 ## Calibration pseudo-quantize and export scratch
 
 The non-STE reference path used by identity export and

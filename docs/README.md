@@ -346,6 +346,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [SINQ codebook packing scratch](kernel-scratch-lifecycle.md#sinq-codebook-packing-scratch)
 - [Paro calibration pseudo-quantize and export scratch](kernel-scratch-lifecycle.md#paro-calibration-pseudo-quantize-and-export-scratch)
 - [Paro grouped best-state snapshot scratch](kernel-scratch-lifecycle.md#paro-grouped-best-state-snapshot-scratch)
+- [Paro processor residual copies](kernel-scratch-lifecycle.md#paro-processor-residual-copies)
 - [Paro STE backward scratch](kernel-scratch-lifecycle.md#paro-ste-backward-scratch)
 - [SliM-LLM solver and inference scratch](kernel-scratch-lifecycle.md#slim-llm-solver-and-inference-scratch)
 - [SliM-LLM processor, replay and codec scratch](kernel-scratch-lifecycle.md#slim-llm-processor-replay-and-codec-scratch)
