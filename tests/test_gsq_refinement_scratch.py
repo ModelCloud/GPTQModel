@@ -10,6 +10,8 @@ import pytest
 import torch
 
 from gptqmodel.quantization import GSQConfig
+from gptqmodel.quantization import gsq_qqq as gsq_qqq_module
+from gptqmodel.quantization import gsq_scalar as gsq_scalar_module
 from gptqmodel.quantization.gsq_qqq import qqq_candidate_values, refine_qqq_codes
 from gptqmodel.quantization.gsq_scalar import (
     _finite_code_bounds,
@@ -318,6 +320,73 @@ def test_refine_affine_scalar_matches_pre_change_reference(bits, candidates):
     assert actual.history == expected[4]
 
 
+@pytest.mark.parametrize("group_size,candidates", [(8, 16), (8, 5), (-1, 16), (-1, 7)])
+def test_refine_qqq_codes_chunked_steps_match_pre_change_reference(
+    group_size, candidates, monkeypatch,
+):
+    torch.manual_seed(29)
+    rows, width = 4, 8
+    codes = torch.randint(0, 16, (rows, width), dtype=torch.int64)
+    groups = width // (width if group_size == -1 else group_size)
+    scales = torch.rand(rows, groups, dtype=torch.float32) + 0.5
+    channel = torch.rand(rows, dtype=torch.float32) + 0.5
+    target = torch.randn(rows, width, dtype=torch.float32) * 0.1
+    hessian = torch.randn(width, width, dtype=torch.float32)
+    hessian = hessian @ hessian.T + torch.eye(width)
+    cross = torch.randn(width, width, dtype=torch.float32) * 0.05
+    config = GSQConfig(enabled=True, steps=3, candidates=candidates, max_candidate_bytes=4096, seed=7)
+    factor = _metric_factor(hessian.detach().float())
+    # Force the row-step path: two rows per step rather than the full plane.
+    monkeypatch.setattr(gsq_qqq_module, "_CANDIDATE_STEP_BUDGET_BYTES", width * 16 * 4 * 2)
+
+    actual = refine_qqq_codes(
+        codes, scales, target=target, group_size=group_size, hessian=hessian,
+        cross_moment=cross, channel_scales=None if group_size == -1 else channel,
+        config=config, _factor=factor,
+    )
+    expected = _reference_refine_qqq_codes(
+        codes, scales, target=target, group_size=group_size, hessian=hessian,
+        cross_moment=cross, channel_scales=None if group_size == -1 else channel,
+        config=config, factor=factor,
+    )
+    assert torch.equal(actual[0], expected[0])
+    assert actual[1] == expected[1] and actual[2] == expected[2]
+    assert actual[3] == expected[3]
+
+
+@pytest.mark.parametrize("bits,candidates", [(4, 16), (4, 5), (2, 16), (2, 5)])
+def test_refine_affine_scalar_chunked_steps_match_pre_change_reference(
+    bits, candidates, monkeypatch,
+):
+    torch.manual_seed(31)
+    rows, width = 4, 8
+    weight = torch.randn(rows, width, dtype=torch.float32) * 0.1
+    target = torch.randn(rows, width, dtype=torch.float32) * 0.1
+    scales = torch.rand(rows, 1, dtype=torch.float32) + 0.5
+    zeros = torch.full_like(scales, 2 ** (bits - 1))
+    groups = torch.zeros(width, dtype=torch.int64)
+    config = GSQConfig(enabled=True, steps=3, candidates=candidates, max_candidate_bytes=4096, seed=7)
+    hessian = torch.randn(width, width, dtype=torch.float32)
+    hessian = hessian @ hessian.T + torch.eye(width)
+    factor = _metric_factor(hessian.detach().float())
+    # Force the row-step path: two rows per step rather than the full plane.
+    monkeypatch.setattr(gsq_scalar_module, "_CANDIDATE_STEP_BUDGET_BYTES", width * candidates * 4 * 2)
+
+    actual = refine_affine_scalar(
+        weight, scales, zeros, groups, target=target, bits=bits, config=config,
+        hessian=hessian, packing="gptq", scale_dtype=torch.float16,
+        _metric=(factor, None),
+    )
+    expected = _reference_refine_affine_scalar(
+        weight, scales, zeros, groups, target=target, bits=bits, config=config,
+        factor=factor,
+    )
+    assert torch.equal(actual.weight, expected[0])
+    assert torch.equal(actual.scales, expected[1])
+    assert actual.before == expected[2] and actual.after == expected[3]
+    assert actual.history == expected[4]
+
+
 def _peak_delta(function):
     gc.collect()
     torch.cuda.empty_cache()
@@ -396,3 +465,82 @@ def test_affine_refinement_bounds_candidate_scratch():
     # Base materializes the all-true mask and several candidate planes beside
     # each other (~740 MiB); the bounded path stays below 700 MiB.
     assert peak <= 700 * 1024 ** 2, f"peak {peak / 1024 ** 2:.1f} MiB exceeds 700 MiB"
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA memory probe required")
+def test_qqq_refinement_bounds_chunked_output_and_step_scratch():
+    torch.manual_seed(0)
+    rows, width = 2048, 2048
+    codes = torch.randint(0, 16, (rows, width), device="cuda", dtype=torch.int64)
+    scales = torch.rand(rows, width // 64, device="cuda", dtype=torch.float32) + 0.5
+    channel = torch.rand(rows, device="cuda", dtype=torch.float32) + 0.5
+    target = torch.randn(rows, width, device="cuda", dtype=torch.float32) * 0.1
+    factor = torch.eye(width, device="cuda", dtype=torch.float32)
+    cross = torch.zeros(width, width, device="cuda", dtype=torch.float32)
+    config = GSQConfig(
+        enabled=True, steps=1, candidates=16, max_candidate_bytes=64 * 1024 ** 2, seed=7,
+    )
+
+    peak, actual = _peak_delta(partial(
+        refine_qqq_codes, codes, scales, target=target, group_size=64, hessian=factor,
+        cross_moment=cross, channel_scales=channel, config=config, _factor=factor,
+    ))
+    # Base materializes the full step product and retains the chunk outputs
+    # until torch.cat (~496 MiB); bounded steps stay below 480 MiB.
+    assert peak <= 480 * 1024 ** 2, f"peak {peak / 1024 ** 2:.1f} MiB exceeds 480 MiB"
+
+    single = GSQConfig(
+        enabled=True, steps=1, candidates=16, max_candidate_bytes=512 * 1024 ** 2, seed=7,
+    )
+    expected = refine_qqq_codes(
+        codes, scales, target=target, group_size=64, hessian=factor,
+        cross_moment=cross, channel_scales=channel, config=single, _factor=factor,
+    )
+    assert torch.equal(actual[0], expected[0])
+    torch.testing.assert_close(torch.tensor(actual[1]), torch.tensor(expected[1]),
+                               rtol=1e-6, atol=1e-8)
+    torch.testing.assert_close(torch.tensor(actual[2]), torch.tensor(expected[2]),
+                               rtol=1e-6, atol=1e-8)
+    torch.testing.assert_close(torch.tensor(actual[3]), torch.tensor(expected[3]),
+                               rtol=1e-6, atol=1e-8)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA memory probe required")
+def test_affine_refinement_bounds_chunked_output_and_step_scratch():
+    torch.manual_seed(0)
+    rows, width = 2048, 4096
+    weight = (torch.randn(rows, width, device="cuda") * 0.1).to(torch.float16)
+    target = (torch.randn(rows, width, device="cuda") * 0.1).to(torch.float16)
+    scales = torch.rand(rows, width // 64, device="cuda", dtype=torch.float32) + 0.5
+    zeros = torch.full_like(scales, 8)
+    groups = (torch.arange(width, device="cuda") // 64).to(torch.int32)
+    factor = torch.eye(width, device="cuda", dtype=torch.float32)
+    config = GSQConfig(
+        enabled=True, steps=1, candidates=4, max_candidate_bytes=64 * 1024 ** 2, seed=7,
+    )
+
+    peak, actual = _peak_delta(partial(
+        refine_affine_scalar, weight, scales, zeros, groups, target=target, bits=4,
+        config=config, hessian=factor, packing="gptq", scale_dtype=torch.float16,
+        _metric=(factor, None),
+    ))
+    # Base materializes the full candidate product/mask planes and retains the
+    # chunk outputs until torch.cat (~675 MiB); bounded steps stay below 550 MiB.
+    assert peak <= 550 * 1024 ** 2, f"peak {peak / 1024 ** 2:.1f} MiB exceeds 550 MiB"
+
+    single = GSQConfig(
+        enabled=True, steps=1, candidates=4, max_candidate_bytes=256 * 1024 ** 2, seed=7,
+    )
+    expected = refine_affine_scalar(
+        weight, scales, zeros, groups, target=target, bits=4, config=single,
+        hessian=factor, packing="gptq", scale_dtype=torch.float16,
+        _metric=(factor, None),
+    )
+    assert torch.equal(actual.weight, expected.weight)
+    assert torch.equal(actual.scales, expected.scales)
+    torch.testing.assert_close(torch.tensor(actual.before), torch.tensor(expected.before),
+                               rtol=1e-6, atol=1e-8)
+    torch.testing.assert_close(torch.tensor(actual.after), torch.tensor(expected.after),
+                               rtol=1e-6, atol=1e-8)
+    torch.testing.assert_close(torch.tensor(actual.history), torch.tensor(expected.history),
+                               rtol=1e-6, atol=1e-8)

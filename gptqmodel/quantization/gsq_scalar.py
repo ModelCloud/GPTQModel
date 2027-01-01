@@ -38,6 +38,7 @@ log = setup_logger()
 # plane directly costs several full-plane temporaries. Every GSQ validator
 # uses this chunked predicate instead.
 _FINITE_CHUNK_ELEMENTS = 1024 * 1024
+_CANDIDATE_STEP_BUDGET_BYTES = 32 * 1024 * 1024
 
 
 def _finite_chunks(tensor):
@@ -828,8 +829,13 @@ def refine_affine_scalar(
                     _metric = (inputs.detach().to(device=weight.device, dtype=torch.float32).T.contiguous(), None)
                 else:
                     _metric = (None, None)
-            results = []
-            normalizers = []
+            weight_out = torch.empty_like(weight)
+            scales_out = torch.empty_like(scales)
+            before_sum = 0.0
+            after_sum = 0.0
+            normalizer_total = 0.0
+            history_sums = None
+            skipped = None
             factor, diagonal = _metric
             for start in range(0, n, rows_per_chunk):
                 end = min(start + rows_per_chunk, n)
@@ -844,18 +850,25 @@ def refine_affine_scalar(
                 projected = teacher * diagonal if diagonal is not None else (
                     teacher if factor is None else teacher @ factor)
                 energy = float(projected.square().sum())
-                normalizers.append(energy if energy > torch.finfo(torch.float32).eps else 1.0)
-                results.append(part)
-            total = sum(normalizers)
+                normalizer = energy if energy > torch.finfo(torch.float32).eps else 1.0
+                weight_out[start:end].copy_(part.weight)
+                scales_out[start:end].copy_(part.scales)
+                before_sum += part.before * normalizer
+                after_sum += part.after * normalizer
+                normalizer_total += normalizer
+                if history_sums is None:
+                    history_sums = [0.0] * len(part.history)
+                    skipped = part.skipped
+                for step, score in enumerate(part.history):
+                    history_sums[step] += score * normalizer
+                del part, projected, teacher
+            total = normalizer_total
             return _match_inference_mode(
                 ScalarGSQResult(
-                    torch.cat([part.weight for part in results]),
-                    torch.cat([part.scales for part in results]), zeros.detach().clone(), g_idx.detach().clone(),
-                    sum(part.before * norm for part, norm in zip(results, normalizers)) / total,
-                    sum(part.after * norm for part, norm in zip(results, normalizers)) / total,
-                    [sum(part.history[step] * norm for part, norm in zip(results, normalizers)) / total
-                     for step in range(len(results[0].history))],
-                    skipped=results[0].skipped,
+                    weight_out, scales_out, zeros.detach().clone(), g_idx.detach().clone(),
+                    before_sum / total, after_sum / total,
+                    [score / total for score in history_sums],
+                    skipped=skipped,
                 ),
                 weight,
             )
@@ -963,6 +976,12 @@ def refine_affine_scalar(
             raise ValueError("non-finite scalar GSQ baseline objective")
         best, best_weight, best_scales = before, baseline, base_export.scales
         history = [before]
+        step_plane_bytes = max(1, k * codes.shape[-1] * 4)
+        step_rows = max(
+            1,
+            min(n, _CANDIDATE_STEP_BUDGET_BYTES // step_plane_bytes),
+        )
+        chunk_steps = n > step_rows
         if hessian is None and inputs is None and cross_moment is None and not config.learn_scales:
             # The objective is plain weight MSE and the scales are fixed, so it
             # is separable per element: the nearest-rounding code RTN/AWQ
@@ -998,7 +1017,17 @@ def refine_affine_scalar(
             probabilities = scores.softmax(-1)
             del scores, noise
             current_scales = base_scales * scale_delta.exp()
-            soft_codes = (probabilities * codes).sum(-1)
+            if chunk_steps:
+                soft_codes = torch.empty(
+                    (n, k), dtype=probabilities.dtype, device=probabilities.device,
+                )
+                for row_start in range(0, n, step_rows):
+                    row_end = min(row_start + step_rows, n)
+                    product = probabilities[row_start:row_end] * codes[row_start:row_end]
+                    soft_codes[row_start:row_end].copy_(product.sum(-1))
+                    del product
+            else:
+                soft_codes = (probabilities * codes).sum(-1)
             objective = loss(current_scales[:, groups] * (soft_codes - zero[:, groups]))
             if not torch.isfinite(objective):
                 raise ValueError("non-finite scalar GSQ relaxed objective")
@@ -1006,7 +1035,9 @@ def refine_affine_scalar(
             objective.backward()
             if any(not torch.isfinite(p.grad).all() for p in parameters):
                 raise ValueError("non-finite scalar GSQ gradient")
+            del objective, probabilities, soft_codes, current_scales
             optimizer.step()
+            optimizer.zero_grad(set_to_none=True)
             with torch.no_grad():
                 raw_scales = base_scales * scale_delta.exp()
                 # Mask logits on the same grid the shared acceptance operation
@@ -1022,12 +1053,37 @@ def refine_affine_scalar(
                 )
                 code_lo = code_lo[:, groups].unsqueeze(-1)
                 code_hi = code_hi[:, groups].unsqueeze(-1)
-                step_valid = (codes >= code_lo) & (codes <= code_hi)
-                if valid is not None:
-                    step_valid = valid & step_valid
-                selected = logits.masked_fill(~step_valid, -torch.inf).argmax(-1, keepdim=True)
-                hard_codes = codes.gather(-1, selected).squeeze(-1)
-                hard_codes = hard_codes.clamp(code_lo.squeeze(-1), code_hi.squeeze(-1))
+                if chunk_steps:
+                    hard_codes = torch.empty(
+                        (n, k), dtype=code_lo.dtype, device=weight.device,
+                    )
+                    for row_start in range(0, n, step_rows):
+                        row_end = min(row_start + step_rows, n)
+                        step_valid = (
+                            (codes[row_start:row_end] >= code_lo[row_start:row_end])
+                            & (codes[row_start:row_end] <= code_hi[row_start:row_end])
+                        )
+                        if valid is not None:
+                            step_valid.logical_and_(valid[row_start:row_end])
+                        selected = logits[row_start:row_end].masked_fill(
+                            ~step_valid, -torch.inf,
+                        ).argmax(-1, keepdim=True)
+                        hard_codes[row_start:row_end] = codes[row_start:row_end].gather(
+                            -1, selected,
+                        ).squeeze(-1)
+                        del step_valid, selected
+                    hard_codes.clamp_(code_lo.squeeze(-1), code_hi.squeeze(-1))
+                else:
+                    step_valid = (codes >= code_lo) & (codes <= code_hi)
+                    if valid is not None:
+                        step_valid = valid & step_valid
+                    selected = logits.masked_fill(
+                        ~step_valid, -torch.inf,
+                    ).argmax(-1, keepdim=True)
+                    hard_codes = codes.gather(-1, selected).squeeze(-1)
+                    hard_codes = hard_codes.clamp(
+                        code_lo.squeeze(-1), code_hi.squeeze(-1),
+                    )
                 candidate = _score_hard_export(
                     raw_scales, zero, groups,
                     codes=hard_codes, bits=bits, packing=packing,
