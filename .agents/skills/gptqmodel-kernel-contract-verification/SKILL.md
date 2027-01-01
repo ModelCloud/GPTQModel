@@ -15,6 +15,26 @@ and validate runtime restrictions with the selector. Follow
 `docs/kernel-contract.md`, regenerate with `python -m scripts.kernel_capabilities`
 and run `python -m pytest tests/test_kernel_capabilities.py` with affected dispatch tests.
 
+### Declare the properties the consumer needs
+
+Apply the [repository capability rule](../../../AGENTS.md#capability-declarations-for-kernels-and-execution)
+to kernel contracts and specs, fusion, compilation and graph capture.
+
+1. Name the physical or behavioral requirement. For example, declare which
+   weight dimension is packed and separately whether group indices must match.
+   For compilation and capture, distinguish trace support, graph capture and
+   workspace lifetime. One does not imply the others.
+2. Use the owner's typed traits, features and constraints. Put additional
+   operation-specific properties on the owning immutable spec. Never encode
+   them as class names, type lists, method or format comparisons, method
+   presence checks, or flags that simply rename a backend.
+3. Keep implementation-specific actions behind the owner's explicit interface.
+   Validate runtime shapes, device, dtype, streams and mutation state independently.
+   Reject contradictory declarations and keep unqualified fast paths disabled.
+4. Exercise equivalent declarations across unrelated implementations, then
+   vary one trait while keeping the implementation or layout fixed. Check the
+   selected route and output, including the unsupported case.
+
 Use `quantization=` for weight recipes and KV compression settings. Preserve
 `model.quantize_config` and checkpoint keys. Check method declarations against
 the config factory and attention restrictions against `ATTN_REGISTRY`. Exercise

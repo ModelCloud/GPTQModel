@@ -60,6 +60,26 @@ and validate runtime restrictions with the selector. Follow
 `docs/kernel-contract.md`, regenerate with `python -m scripts.kernel_capabilities`
 and run `python -m pytest tests/test_kernel_capabilities.py` with affected dispatch tests.
 
+## Capability declarations for kernels and execution
+
+Kernel specs and contracts, fusion, compiler and graph specs must declare
+explicit, self-describing traits. Describe the property a consumer needs,
+such as the packed axis, shared group indices, zero-point storage, support for
+unequal projection widths, or capture-safe workspace lifetime. Keep independent
+properties separate. Reuse the owning declaration and avoid duplicate flags.
+
+Never infer a capability from a class name, concrete type, inheritance,
+quantization method, checkpoint format, backend name or the presence of a
+method. Use those identities only for their real purpose, such as selecting
+a registered implementation or validating checkpoint compatibility. Keep
+backend-specific operations with the owner. Consumers check declared traits
+and live input constraints. Missing or contradictory traits must not silently
+select an execution path.
+
+Test two different implementations with the same relevant traits and two
+implementations that differ in one required trait. A new implementation with
+compatible declarations should need no new identity branch in a consumer.
+
 ## Contracts
 
 [`contracts/`](contracts/README.md) holds fixed runtime contracts. Contracts
