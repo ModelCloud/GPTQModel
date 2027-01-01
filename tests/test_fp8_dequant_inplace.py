@@ -12,6 +12,8 @@ as a fallback.
 
 from __future__ import annotations
 
+import weakref
+
 import pytest
 import torch
 import torch.nn as nn
@@ -235,3 +237,27 @@ def test_fp8_native_multiplier_dequant_and_forward_match_fp64_oracle(method, blo
             rtol=1e-6,
             atol=0,
         )
+
+
+@pytest.mark.parametrize("native", [False, True])
+def test_fp8_dequant_releases_consumed_tiles(monkeypatch, native):
+    kernel = _kernel(method="block", block=(16, 16))
+    # Force several tiles including a short tail.
+    monkeypatch.setattr(fp8_module, "_FP8_DECODE_SCRATCH_BYTES", 19 * 64 * 8)
+    previous = []
+    owner, name = (kernel, "_decode_weight_chunk") if native else (fp8_module, "dequantize_fp8")
+    decode = getattr(owner, name)
+
+    def track(*args, **kwargs):
+        assert all(ref() is None for ref in previous)
+        result = decode(*args, **kwargs)
+        previous.append(weakref.ref(result))
+        if not native:
+            previous.append(weakref.ref(kwargs["scale_inv"]))
+        return result
+
+    monkeypatch.setattr(owner, name, track)
+    dequantize = kernel._dequantize_native if native else kernel._dequantize_cpu
+    actual = dequantize(target_device=torch.device("cpu"), target_dtype=torch.float32)
+    assert len(previous) == (2 if native else 8)
+    assert torch.equal(actual, _old_formulation(kernel, torch.float32))
