@@ -22717,3 +22717,84 @@ grouped and per-channel projections at FP32 and FP64 work dtypes, deterministic
 repeats on CPU and CUDA, large-Hessian extreme-scale normalization, the
 clustered-spectrum exact fallback, a negative-spectrum rejection control, and
 bitwise equality between bounded and single-batch projection.
+
+## Iterative-GPTQ refinement scratch
+
+Iterative-GPTQ refines a symmetric GPTQ warm start row by row. Before this
+change, the refinement kept the full FP32 replay weight and a retained FP32
+Hessian beside the FP64 Gram, projected every group pair through a full
+`rows x width` FP64 matrix, decoded and permuted the entire packed weight in
+two FP32 copies, and cached the full FP32 inverse factor through every fit.
+The change removes those full-size overlaps without changing the integer codes,
+stored scales, zero points or reported loss.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Old: full-size refinement scratch"]
+        A1["GPTQ warm start returns FP32 replay"] --> B1["Keep FP32 replay and FP32 Hessian"]
+        A1 --> C1["_fit_scales builds rows x width FP64 projected"]
+        C1 --> D1["Native dot contracts all remaining groups"]
+        A1 --> E1["_cached_reencode decodes full FP32 weight"]
+        E1 --> F1["index_select builds second full FP32 work"]
+        F1 --> G1["cached FP32 factor stays live through fit"]
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW["New: bounded refinement scratch"]
+        A2["GPTQ warm start returns FP32 replay"] --> B2["_initial_codes streams 512-row chunks to INT8"]
+        B2 --> C2["Drop FP32 replay; reconstruct Hessian from FP64 Gram"]
+        B2 --> D2["_fit_scales projects 1024-column windows"]
+        D2 --> E2["Native dot contracts each bounded window"]
+        A2 --> F2["_cached_reencode lazily builds permuted FP32 Hessian"]
+        F2 --> G2["_ordered_hessian copies 512-row slabs"]
+        G2 --> H2["Recover one FP32 factor per projection"]
+        H2 --> I2["Re-encode 1024 rows at a time into INT8 codes"]
+        I2 --> J2["Release factor before final _row_loss"]
+    end
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Warm-start codes | FP32 replay tensor retained for every batch | 512-row `_initial_codes` chunks write INT8 codes; FP32 replay is released |
+| Retained Hessian | CPU kept the original FP32 Hessian beside the FP64 Gram | Any FP32 Hessian is rebuilt from the FP64 Gram only for a re-encode |
+| Native scale-fit projection | `rows x width` FP64 projected matrix | 1024-column (8-group) windows; native contraction is bitwise identical per window |
+| Eager scale-fit basis | Full `rows x width` FP64 `basis` and product temp | One group widened at a time; RHS loops per group; weight subtraction in place |
+| Re-encode weight | Full decoded FP32 weight plus full permuted FP32 copy | 1024-row chunks decode and permute directly into a bounded work slice |
+| Re-encode factor | Cached FP32 factor held from the GPTQ pass through refinement | Built once on first re-encode from a permuted FP32 Hessian; released before final loss |
+| Row loss | Eager path allocated FP32 reconstruction, FP64 promotion and subtraction temporaries | Reconstruction widened in place, then weight subtracted in place |
+
+Measured with an alternating process harness on a shared host with GPU 3
+(RTX 4090, SM89, torch 2.15.0+cu132) idle at 0% utilization before and after
+each case, `n` square layer, bits 4, G128, three repeats per round and five
+rounds per arm; the median latency noise floor measured up to 5.5% on the
+symmetric case and about 3% on the 4096 case. Every arm produced the same
+tensor SHA-256 prefix and loss. Peak is `torch.cuda.max_memory_allocated()`
+after `reset_peak_memory_stats`, reported per quantization call including the
+initial GPTQ pass.
+
+| Device | Mode / rounds | Width | Peak before (MiB) | Peak after (MiB) | Saved (MiB) | Median before (ms) | Median after (ms) | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| RTX 4090 | mirror / 3 | 2048 | 210.83 | 186.95 | 23.88 (11.3%) | 94.36 | 94.19 | within noise |
+| RTX 4090 | mirror / 2 | 4096 | 830.42 | 710.03 | 120.39 (14.5%) | 458.04 | 467.45 | +2.1%, within ~3% noise |
+| RTX 4090 | symmetric / 3 | 2048 | 210.83 | 186.95 | 23.88 (11.3%) | 89.62 | 94.19 | +5.1%, within 5.5% spread |
+| RTX 4090 | mirror / 3, Qwen3-8B `o_proj` W4 fixture | 4096 | 702.43 | 606.68 | 95.75 (13.6%) | 989.68 | 1008.82 | single sample, +1.9% |
+| CPU | mirror / 2, process RSS | 4096 | 1839.9 | 1776.5 | 63.4 (3.4%) | 17.46 s | 17.62 s | shared host, one pair |
+
+The CPU 2048 case differed by less than the run-to-run RSS spread of about
+30 MiB on this host, so only the 4096 pair is tabulated. The GPU latency
+overhead comes from reconstructing the FP32 inverse factor once per projection
+on the first re-encode instead of retaining it through the GPTQ pass; it is
+measured within the host noise floor on the repeated runs above.
+
+The regressions are in
+[`tests/test_iterative_gptq_cuda.py`](../tests/test_iterative_gptq_cuda.py):
+`test_fit_scales_column_windows_bound_scratch` pins the native and eager
+scale-fit peak below 38 MiB and 56 MiB at the 2048-square shape (the old
+paths measure 46.4 MiB and 76.4 MiB) and requires bitwise-equal results across
+both paths, while `test_fit_scales_projection_windows_match_direct_system`
+compares the windowed projected system and RHS against a direct pairwise FP64
+reference with a dead group. On the base tree the peak assertions fail
+(46.4 > 38 and 76.4 > 56 MiB); on the change both pass and the 2048-square
+peak measures 30.5 MiB native and 46.4 MiB eager.
