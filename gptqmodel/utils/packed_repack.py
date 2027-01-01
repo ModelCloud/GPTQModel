@@ -220,8 +220,11 @@ def validate_packed_narrow_products(
             stop = min(row + rows_per_chunk, group_stop)
             codes = _decode_gptq_rows(packed, bits, row, stop)
             if zero_row is None:
-                # Only the symmetric subtraction is guaranteed to stay INT32.
                 difference = codes.sub_(int(qtype.bias))
+            elif zero_row.dtype == torch.int32 and zero_row.shape == (packed.shape[1],):
+                # Machete supplies one INT32 zero per column. The decoded tile
+                # is private and subtraction preserves its shape and dtype.
+                difference = codes.sub_(zero_row)
             else:
                 difference = codes - zero_row.unsqueeze(0)
             del codes

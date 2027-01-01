@@ -559,3 +559,23 @@ def test_unpack_zero_points_cuda_scratch(qtype):
     peak = torch.cuda.max_memory_allocated() - start
     assert peak <= codes.nbytes + 64 * 1024
     assert torch.all(codes == (1 << qtype.size_bits) - 1)
+
+
+@_CUDA_SKIP
+@pytest.mark.parametrize("bits", [4, 8])
+def test_affine_validation_reuses_int32_tile(bits):
+    qtype = scalar_types.uint4 if bits == 4 else scalar_types.uint8
+    device = torch.device("cuda")
+    packed = torch.full((512 // (32 // bits), 4096), -1, dtype=torch.int32, device=device)
+    scales = torch.full((1, 4096), torch.finfo(torch.float16).max, dtype=torch.float16, device=device)
+    # Every code differs by exactly one. A zero code in the final tile must overflow.
+    zeros = torch.full((1, 8192), (1 << bits) - 2, dtype=torch.int32, device=device)[:, ::2]
+    _, peak = _peak_delta(
+        device, lambda: validate_packed_narrow_products(packed, qtype, scales, 512, zeros=zeros)
+    )
+    assert peak < 5 * (1 << 20), peak
+    assert (packed == -1).all()
+    assert (zeros == (1 << bits) - 2).all()
+    packed[-1, -1] = 0
+    with pytest.raises(ValueError, match="Scaled zero-point product is not finite"):
+        validate_packed_narrow_products(packed, qtype, scales, 512, zeros=zeros)
