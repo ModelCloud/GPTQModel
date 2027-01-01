@@ -139,15 +139,18 @@ def test_clip_vision_projected_plan():
 
 
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-def test_clip_text_encoder_pretokenized_reload(tmp_path, recipe):
+@pytest.mark.parametrize("projected", [False, True])
+def test_clip_text_encoder_pretokenized_reload(tmp_path, recipe, projected):
     from gptqmodel.models.ports.native.clip.configuration_clip import CLIPTextConfig
-    from gptqmodel.models.ports.native.clip.modeling_clip import CLIPTextModel
+    from gptqmodel.models.ports.native.clip.modeling_clip import CLIPTextModel, CLIPTextModelWithProjection
 
-    native = CLIPTextModel(CLIPTextConfig(**TINY["text_config"])).eval()
+    model_class = CLIPTextModelWithProjection if projected else CLIPTextModel
+    native = model_class(CLIPTextConfig(**TINY["text_config"], projection_dim=16)).eval()
+    prefix = "text_model." if projected else ""
     weights = native.state_dict()
-    key = "encoder.layers.0.self_attn.q.weight"
+    key = prefix + "encoder.layers.0.self_attn.q.weight"
     weights[key.replace(".q.", ".q_proj.")] = weights.pop(key)
-    if recipe is GPTQConfig:
+    if not projected and recipe is GPTQConfig:
         weights = {"text_model." + name: value for name, value in weights.items()}
     native.save(tmp_path, state_dict=weights)
     cpu = PlacementConfig(device="cpu")
@@ -162,21 +165,26 @@ def test_clip_text_encoder_pretokenized_reload(tmp_path, recipe):
     loaded.save(dst)
     packed = GPTQModel.load(dst, placement=cpu, **options)
     assert {name for name, module in packed.model.named_modules() if isinstance(module, BaseQuantLinear)} == {
-        f"encoder.layers.0.{path}" for path in TARGETS
+        f"{prefix}encoder.layers.0.{path}" for path in TARGETS
     }
     with torch.inference_mode():
         mask = ids.ne(0).long()
         result = packed.model(input_ids=ids, attention_mask=mask)
         expected = loaded.model(input_ids=ids, attention_mask=mask)
-        for field in ("last_hidden_state", "pooler_output"):
+        for field in ("last_hidden_state", "text_embeds" if projected else "pooler_output"):
             torch.testing.assert_close(result[field], expected[field], atol=0, rtol=0)
-        torch.testing.assert_close(result.pooler_output, result.last_hidden_state[[0, 1], [3, 2]])
+        pooled = result.last_hidden_state[[0, 1], [3, 2]]
+        if projected:
+            torch.testing.assert_close(packed.model.text_projection.weight, native.text_projection.weight.bfloat16())
+            torch.testing.assert_close(result.text_embeds, packed.model.text_projection(pooled))
+        else:
+            torch.testing.assert_close(result.pooler_output, pooled)
 
 
-def test_clip_text_rejects_projection_head():
+def test_clip_text_rejects_mismatched_architecture():
     from gptqmodel.models.auto import select_model_definition
     from gptqmodel.models.ports.native.clip.configuration_clip import CLIPTextConfig
 
-    config = CLIPTextConfig(architectures=["CLIPTextModelWithProjection"])
+    config = CLIPTextConfig(architectures=["CLIPVisionModelWithProjection"])
     with pytest.raises(ValueError, match="require CLIPTextModel"):
         select_model_definition(config.model_type, config)

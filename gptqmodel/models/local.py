@@ -337,6 +337,11 @@ def local_model_loader_for_config(payload):
         from .definitions.detr import detr_definition
 
         return detr_definition(payload.get("architectures")).loader
+    if payload.get("model_type") == "clip_text_model" and payload.get("architectures") == ["CLIPTextModelWithProjection"]:
+        from .definitions.clip import CLIPTextProjectionQModel
+
+        return CLIPTextProjectionQModel.loader
+
     if payload.get("model_type") == "clip_vision_model" and payload.get("architectures") == ["CLIPVisionModel"]:
         from .definitions.clip import CLIPVisionFeaturesQModel
 

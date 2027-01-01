@@ -749,7 +749,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [TimeSformer Base](docs/supported-models.md#timesformer-video-classification), [video features](docs/supported-models.md#timesformer-video-features) | `timesformer` |
 | [ViT-MAE Base](docs/supported-models.md#vit-mae-base) | `vit_mae` |
 | [CLIP ViT-B/32](docs/supported-models.md#clip-vit-b32) | `clip` |
-| [CLIP text features](docs/supported-models.md#clip-text-features) | `clip_text_model` |
+| [CLIP text features and projections](docs/supported-models.md#clip-text-features) | `clip_text_model` |
 | [CLIP ViT-H/14 image projection](docs/supported-models.md#clip-vit-h14-image-projection) | `clip_vision_model` |
 | [X-CLIP vision encoder](docs/supported-models.md#x-clip-vision-encoder) | `xclip_vision_model` |
 | [X-CLIP Base](docs/supported-models.md#x-clip-base) | `xclip` |

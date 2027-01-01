@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize the visual encoder independently of the text queries."""
 
+from dataclasses import replace
+
 from gptqmodel import capabilities as caps
 
 from ..local import LocalModelLoader
@@ -104,3 +106,22 @@ class CLIPTextQModel(ViTQModel):
 
     def get_input_embeddings(self):
         return self.model.embeddings.token_embedding
+
+
+class CLIPTextProjectionQModel(CLIPTextQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
+    loader = replace(
+        CLIPTextQModel.loader,
+        model_class="gptqmodel.models.ports.native.clip.modeling_clip.CLIPTextModelWithProjection",
+        checkpoint_key_for_load=checkpoint_key,
+    )
+    checkpoint_key_for_load = staticmethod(checkpoint_key)
+    checkpoint_key_for_lazy_load = checkpoint_key_for_load
+    calibration_device_modules = ("text_model.embeddings",)
+    lm_head = "text_projection"
+    module_tree = ["text_model", *CLIPTextQModel.module_tree]
+
+    def get_input_embeddings(self):
+        return self.model.text_model.embeddings.token_embedding

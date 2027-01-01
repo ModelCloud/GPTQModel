@@ -1911,6 +1911,13 @@ sequence. `model.model(**inputs)` returns token states in `last_hidden_state`
 and the end-of-text representation in `pooler_output`. GPTQ and plain AWQ
 pack the four attention and two MLP projections in each block.
 
+For projected embeddings, set `"architectures": ["CLIPTextModelWithProjection"]`
+and keep both `text_model.*` and `text_projection.weight` in the checkpoint.
+Set `projection_dim` to the number of projection rows. The encoder packs the
+same six projections per block and retains the final text projection in dense
+precision. Read `text_embeds` for the unnormalized projected end-of-text states
+or `last_hidden_state` for per-token features.
+
 ### CLIP image features
 
 Load a standalone `CLIPVisionModel` with `model_type="clip_vision_model"`.
