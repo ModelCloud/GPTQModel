@@ -133,7 +133,7 @@ from ..utils.device import get_device
 from ..utils.device_telemetry import emit_device_telemetry, with_quantization_device_telemetry
 from ..utils.fd_limit import ensure_nofile_limit
 from ..utils.host import module_to_cpu
-from ..utils.importer import _dynamic_bits_supported, select_quant_linear
+from ..utils.importer import _dynamic_bits_supported, select_quant_linear, signed_scale_backend
 from ..utils.kv_cache import KVCacheEstimate, estimate_kv_cache
 from ..utils.kv_policy import KVCacheConfig, generate_paged, resolve_kv, validate_generation_controls
 from ..utils.load_policy import ServerConfig, ServerReady
@@ -1261,6 +1261,8 @@ def select_in_session_quant_linear(qcfg, device, backend=BACKEND.AUTO):
     """
 
     method = qcfg.export_quant_method()
+    if isinstance(qcfg, GPTQConfig) and qcfg.uses_signed_scales():
+        backend = signed_scale_backend(backend, device)
     return select_quant_linear(
         bits=qcfg.runtime_bits,
         dynamic=qcfg.dynamic,
@@ -1420,6 +1422,8 @@ def _switch_quant_linear_class(module: BaseQuantLinear, target_cls, *, post_init
     normal post-init loop can materialize and initialize it exactly once.
     """
 
+    if getattr(module, "gptq_signed_scales", False) and type(module) is not target_cls:
+        raise ValueError("Cannot switch a signed GPTQ module to another kernel.")
     # The HF bridge's #6178 compatibility wrapper keeps checkpoint-format
     # markers on the generated subclass, not on the instance. They describe the
     # checkpoint (a deferred symmetric ``qzeros`` buffer), not the compute
@@ -3900,6 +3904,8 @@ class BaseQModel(nn.Module):
         requested_backend = normalize_backend(requested_backend, quant_method=export_quant_method)
         requested_backend = backend_for_activation(self.quantize_config.activation_mode, requested_backend)
 
+        if isinstance(self.quantize_config, GPTQConfig) and self.quantize_config.uses_signed_scales():
+            requested_backend = signed_scale_backend(requested_backend, self.quantize_config.placement.device)
         preferred_backend = requested_backend
         if preferred_backend in (None, BACKEND.AUTO):
             preferred_backend = default_pack_backend(self.quantize_config, format_code, export_quant_method)

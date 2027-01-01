@@ -30,6 +30,7 @@ from .config import (
     _normalize_gguf_config,
     _normalize_pack_dtype,
     _normalize_quant_bits,
+    _uses_signed_grid,
     quant_bits_width,
     resolve_quant_format,
 )
@@ -162,6 +163,9 @@ def resolve_module_constructor_config(
         tmp_pack_dtype = _normalize_pack_dtype(
             overrides.get("pack_dtype", pack_dtype)
         )
+
+        if "gptq_signed_scales" in options and "iterative" in overrides:
+            options["gptq_signed_scales"] = _uses_signed_grid(overrides["iterative"])
 
         if format == FORMAT.FP8:
             fp8_format_override = overrides.get(

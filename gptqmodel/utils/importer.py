@@ -2184,6 +2184,19 @@ def _hf_pack_backend(
     return BACKEND.AUTO
 
 
+def signed_scale_backend(backend, device, *, load_bits=None, dtype=None):
+    """Pack with Torch. Marlin is an explicit, W4 FP16 inference choice only."""
+    family = selector_device_family(device)
+    if family == DEVICE.CUDA and backend == BACKEND.MARLIN and load_bits == 4 and dtype == torch.float16:
+        return BACKEND.MARLIN
+    if family in (DEVICE.CPU, DEVICE.CUDA) and backend in (None, BACKEND.AUTO, BACKEND.GPTQ_TORCH):
+        return BACKEND.GPTQ_TORCH
+    raise ValueError(
+        "Signed GPTQ scales require Torch CPU or NVIDIA CUDA. For W4 inference on CUDA, "
+        "explicit Marlin with FP16 compute is also supported."
+    )
+
+
 def _hf_select(*, meta, pack, device_map, backend, **contract) -> Type[BaseQuantLinear]:
     """Shared body of both public HF selectors.
 
@@ -2192,6 +2205,8 @@ def _hf_select(*, meta, pack, device_map, backend, **contract) -> Type[BaseQuant
     pack_dtype, dtype, in_features and out_features.
     """
 
+    if isinstance(meta, Mapping) and meta.get("gptq_signed_scales"):
+        raise ValueError("Signed GPTQ scales require GPTQModel.load.")
     method, sym = contract["quant_method"], contract["sym"]
     if contract["dtype"] is None:
         contract["dtype"] = _hf_default_activation_dtype(contract["device"], backend=backend, pack=pack)

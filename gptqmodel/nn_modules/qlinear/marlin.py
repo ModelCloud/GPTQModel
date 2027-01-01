@@ -24,7 +24,7 @@ from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelCo
 
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
-from ...nn_modules.qlinear import GPTQQuantLinear
+from ...nn_modules.qlinear import GPTQQuantLinear, unpack_qzero_lanes
 from ...quantization import FORMAT, METHOD
 from ...utils.arch import tuning_family
 from ...utils.backend import BACKEND
@@ -165,6 +165,7 @@ class MarlinLinear(GPTQQuantLinear):
         KERNEL_TRAIT.PACKED_GROUPED,
     })
     SUPPORTS = frozenset({
+        KERNEL_FEATURE.SIGNED_SCALES,
         KERNEL_FEATURE.SHARDS,
         KERNEL_FEATURE.SHARDED_LOAD,
         KERNEL_FEATURE.GRAPH_CAPTURE,
@@ -229,6 +230,15 @@ class MarlinLinear(GPTQQuantLinear):
                 "Trying to use the marlin backend, but the runtime requirements were not met: "
                 f"{marlin_import_exception}"
             )
+
+        self.gptq_signed_scales = kwargs.pop("gptq_signed_scales", False)
+        if not isinstance(self.gptq_signed_scales, bool):
+            raise TypeError("gptq_signed_scales must be a boolean.")
+        if self.gptq_signed_scales and (
+            kwargs.get("format") != FORMAT.GPTQ_V2 or bits != 4 or not sym or desc_act or group_size != 128
+            or in_features % 128 or out_features % 8 or pack_dtype != torch.int32 or kwargs.get("dtype") != torch.float16
+        ):
+            raise ValueError("Signed Marlin requires symmetric W4 G128 GPTQ_V2, int32 packing and FP16 compute.")
 
         # self.original_in_features = in_features
         # self.original_out_features = out_features
@@ -479,6 +489,19 @@ class MarlinLinear(GPTQQuantLinear):
             min_capability=_MARLIN_MIN_CAPABILITY,
             backend_name="GPTQ Marlin",
         )
+
+        if self.gptq_signed_scales:
+            from ._signed_scales import validate_signed_grid
+
+            # The symmetric kernel discards qzeros and uses an implicit midpoint.
+            # Check the original checkpoint before repacking any operand.
+            if self.scales.dtype != torch.float16:
+                raise ValueError(f"{self.name}: signed Marlin requires FP16 scales.")
+            zeros = unpack_qzero_lanes(
+                self.qzeros, torch.arange(0, 32, 4, device=device, dtype=torch.int32),
+                pack_factor=8, maxq=15, dtype=torch.int32, out_features=self.out_features,
+            )
+            validate_signed_grid(self.scales, zeros, self.g_idx, midpoint=8, name=self.name)
 
         if not marlin_runtime_available(self.compute_dtype):
             raise ModuleNotFoundError(

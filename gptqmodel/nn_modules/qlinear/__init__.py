@@ -3161,7 +3161,12 @@ class PackableQuantLinear(GPTQQuantLinear):
         # turn a fractional input into an integer.
         zero_work_dtype = t.float64 if zero_dtype == t.float64 else t.float32
         zeros_g = to_cpu(zeros.detach(), dtype=zero_work_dtype).T.contiguous()
-        _validate_pack_affine(scales_g, zeros_g, maxq=maxq)
+        if getattr(self, "gptq_signed_scales", False):
+            from ._signed_scales import validate_signed_grid
+
+            validate_signed_grid(scales_storage, zeros_g, g_long, midpoint=1 << (self.bits - 1), name=self.name)
+        else:
+            _validate_pack_affine(scales_g, zeros_g, maxq=maxq)
         zeros_g = zeros_g.to(dtype=t.float32)
 
         if self.pack_dtype not in (t.int8, t.int16, t.int32):
