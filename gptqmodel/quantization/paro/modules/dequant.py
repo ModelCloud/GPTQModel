@@ -85,9 +85,9 @@ def paro_dequantize(
     assert col_start % 8 == 0 and col_stop % 8 == 0
 
     # The dequant kernel uses dense offsets for all packed operands.
-    qweight = qweight.contiguous()
-    scales = scales.contiguous()
-    qzeros = qzeros.contiguous()
+    qweight = qweight.contiguous().resolve_neg()
+    scales = scales.contiguous().resolve_neg()
+    qzeros = qzeros.contiguous().resolve_neg()
 
     word_start = col_start // 8
     tile_words = (col_stop - col_start) // 8

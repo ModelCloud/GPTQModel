@@ -62,3 +62,25 @@ def test_awq_and_paro_shared_fallback_rounding(monkeypatch, dtype):
     tile = paro.paro_dequantize(q, s, z, dtype=dtype, col_start=8, col_stop=32)
     torch.testing.assert_close(full, expected, rtol=0, atol=0)
     torch.testing.assert_close(tile, expected[:, 8:32].half().to(dtype), rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA or ROCm")
+@pytest.mark.parametrize("fallback", [False, True])
+@pytest.mark.parametrize("operand", ["weight", "scales", "zeros"])
+def test_paro_decode_logical_views(monkeypatch, fallback, operand):
+    from gptqmodel.quantization.paro.modules import dequant as paro
+
+    if fallback:
+        pytest.importorskip("triton")
+        monkeypatch.setattr(paro, "driver", None)
+    elif paro.driver is None or torch.version.hip is not None or torch.cuda.get_device_capability()[0] < 8:
+        pytest.skip("requires native SM80+ decoder")
+    args = {
+        "weight": torch.full((64, 5), 0x22222222, dtype=torch.int32, device="cuda"),
+        "scales": torch.arange(80, dtype=torch.float16, device="cuda").reshape(2, 40),
+        "zeros": torch.full((2, 5), 0x11111111, dtype=torch.int32, device="cuda"),
+    }
+    expected = args["scales"].repeat_interleave(32, dim=0)[:, 8:32]
+    args[operand] = torch._neg_view(-args[operand])
+    tile = paro.paro_dequantize(args["weight"], args["scales"], args["zeros"], col_start=8, col_stop=32)
+    torch.testing.assert_close(tile, expected, rtol=0, atol=0)
