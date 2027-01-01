@@ -280,7 +280,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Table Transformer](#table-transformer) | `table-transformer` |
 | [Deformable DETR ResNet-50](#deformable-detr-resnet-50) | `deformable_detr` |
 | [Conditional DETR ResNet-50](#conditional-detr-resnet-50) | `conditional_detr` |
-| [RF-DETR Nano](#rf-detr-nano), [RF-DETR Seg Nano](#rf-detr-seg-nano) | `rf_detr` |
+| [RF-DETR Nano](#rf-detr-nano), [RF-DETR Seg Nano](#rf-detr-seg-nano), [features](#rf-detr-features) | `rf_detr` |
 | [LW-DETR Tiny](#lw-detr-tiny) | `lw_detr` |
 | [DAB-DETR ResNet-50](#dab-detr-resnet-50) | `dab-detr` |
 | [DETR ResNet-50](#detr-resnet-50), [DETR panoptic](#detr-panoptic), [DETR features](#detr-features) | `detr` |
@@ -3307,6 +3307,21 @@ projections can be packed. Use `last_hidden_state` for decoder queries,
 `encoder_last_hidden_state` for spatial memory and `reference_points`
 for normalized query centers shaped `[queries, batch, 2]`. This route omits
 the detection heads, so skip object detection postprocessing.
+
+### RF-DETR features
+
+To extract spatial features and decoder queries, copy the original
+[RF-DETR Nano](#rf-detr-nano) release locally and set `architectures` to
+`["RfDetrModel"]` in `config.json`. Keep the original weight names, fused
+decoder projections and processor. You can omit the final `class_embed.*`
+and `bbox_embed.*` tensors. Keep all encoder proposal heads.
+
+For each unpadded 384 × 384 image, `backbone_features` contains a 256 × 24 × 24
+projected map. `last_hidden_state` holds the 300 normalized decoder queries.
+The model also returns both decoder layers, the selected proposal features
+and coordinates, and the initial and intermediate reference points. GPTQ and
+plain AWQ pack the same 72 backbone projections as detection. Quantization
+can reorder proposals, so query indices can change across precision levels.
 
 ### RF-DETR Seg Nano
 

@@ -35,7 +35,17 @@ class RfDetrSegmentationQModel(RfDetrQModel):
     )
 
 
+class RfDetrFeaturesQModel(RfDetrQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(RfDetrQModel.loader, model_class="gptqmodel.models.ports.rf_detr.modeling.RfDetrModel")
+    lm_head = "decoder.final_layernorm"
+
+
 def rf_detr_definition(architectures):
+    if architectures and list(architectures) == ["RfDetrModel"]:
+        return RfDetrFeaturesQModel
     if architectures and list(architectures) == ["RfDetrForInstanceSegmentation"]:
         return RfDetrSegmentationQModel
     if architectures and list(architectures) != ["RfDetrForObjectDetection"]:

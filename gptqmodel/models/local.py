@@ -353,6 +353,11 @@ def local_model_loader_for_config(payload):
 
         return ConditionalDetrFeaturesQModel.loader
 
+    if payload.get("model_type") == "rf_detr":
+        from .definitions.rf_detr import rf_detr_definition
+
+        return rf_detr_definition(payload.get("architectures")).loader
+
     if payload.get("model_type") == "detr":
         from .definitions.detr import detr_definition
 

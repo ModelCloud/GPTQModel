@@ -820,7 +820,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [Table Transformer](docs/supported-models.md#table-transformer) | `table-transformer` |
 | [Deformable DETR ResNet-50](docs/supported-models.md#deformable-detr-resnet-50) | `deformable_detr` |
 | [Conditional DETR ResNet-50](docs/supported-models.md#conditional-detr-resnet-50) | `conditional_detr` |
-| [RF-DETR Nano](docs/supported-models.md#rf-detr-nano), [RF-DETR Seg Nano](docs/supported-models.md#rf-detr-seg-nano) | `rf_detr` |
+| [RF-DETR Nano](docs/supported-models.md#rf-detr-nano), [RF-DETR Seg Nano](docs/supported-models.md#rf-detr-seg-nano), [features](docs/supported-models.md#rf-detr-features) | `rf_detr` |
 | [LW-DETR Tiny](docs/supported-models.md#lw-detr-tiny) | `lw_detr` |
 | [DAB-DETR ResNet-50](docs/supported-models.md#dab-detr-resnet-50) | `dab-detr` |
 | [DETR ResNet-50](docs/supported-models.md#detr-resnet-50), [DETR panoptic](docs/supported-models.md#detr-panoptic), [DETR features](docs/supported-models.md#detr-features) | `detr` |
