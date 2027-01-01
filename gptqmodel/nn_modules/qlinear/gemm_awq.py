@@ -45,6 +45,7 @@ from ._numerics import (
     needs_wide_bias_epilogue,
     scales_narrowed_by,
 )
+from ._pack_validation import validate_pack_tensor
 
 
 # Scratch contract:
@@ -1012,10 +1013,16 @@ class AwqGEMMLinear(AWQuantLinear):
         return out.reshape(out_shape)
 
     def pack(self, linear: nn.Module, scales: torch.Tensor, zeros: torch.Tensor, g_idx: torch.Tensor=None):
-        # need scales and zeros info for real quantization
-        assert scales is not None and zeros is not None
         if self.bits != 4:
             raise NotImplementedError("Only 4-bit are supported for now.")
+
+        weight = source_weight_out_in(linear)
+        n, k = weight.shape
+        # Affine arithmetic can broadcast a singleton row, but the packed
+        # checkpoint requires one value per output and input group.
+        shape = (n, (k + self.group_size - 1) // self.group_size)
+        for field, value in (("scales", scales), ("zeros", zeros)):
+            validate_pack_tensor(value, context="AWQ GEMM", field=field, shape=shape, dtype=None)
 
         scale_dtype = scales.dtype if scales.dtype in (torch.float16, torch.bfloat16) else torch.float16
         # Validate the storage cast before replacing any module state: a scale
@@ -1028,7 +1035,6 @@ class AwqGEMMLinear(AWQuantLinear):
             stored_bias = linear.bias.detach().clone()
         else:
             stored_bias = None
-        weight = source_weight_out_in(linear)
         # The checkpoint decodes with the stored scale, so derive the affine
         # codes from that same grid (#5605).
         best_device = str(linear.weight.device)
@@ -1042,10 +1048,9 @@ class AwqGEMMLinear(AWQuantLinear):
 
         # Tile along N on whole word boundaries. Only the packed destination
         # survives between tiles, even for a short final group of words.
-        n, k = weight.shape
         lanes = 32 // self.bits
         tile_rows = lanes * max(1, _AWQ_AFFINE_TILE_ELEMENTS // (lanes * max(1, k)))
-        if n <= tile_rows or stored_scales.shape[0] != n or zeros.shape[0] != n:
+        if n <= tile_rows:
             qweight = pack_rows(slice(None))
         else:
             target = "cpu" if "mps" in best_device else weight.device
