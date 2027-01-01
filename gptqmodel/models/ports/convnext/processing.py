@@ -14,7 +14,12 @@ class ConvNextImageProcessor(Dinov2ImageProcessor):
             if side < 1 or not 0 < crop_pct <= 1:
                 raise ValueError("Invalid ConvNeXt image size or crop fraction")
             crop_size = {"height": side, "width": side}
-            size = {"shortest_edge": int(side / crop_pct)}
+            if side >= 384:
+                # Large ConvNeXt checkpoints resize the complete frame to a square.
+                size = dict(crop_size)
+                kwargs.setdefault("do_center_crop", False)
+            else:
+                size = {"shortest_edge": int(side / crop_pct)}
         super().__init__(size=size, crop_size=crop_size, **kwargs)
 
 
