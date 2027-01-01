@@ -146,6 +146,13 @@ class GSQDistributed:
         for dimension, (size, stride) in enumerate(zip(tensor.shape, tensor.stride())):
             if size > 1 and stride == 0:
                 target = target.narrow(dimension, 0, 1)
+        # Strided peers stream row-major tiles. Split large contiguous
+        # tensors at the same boundaries so all collective sizes agree.
+        if target.is_contiguous() and target.numel() > 1 and target.nbytes > _BROADCAST_CHUNK_BYTES:
+            budget = max(1, _BROADCAST_CHUNK_BYTES // target.element_size())
+            for slices in _tile_slices(target.shape, _tile_shape(target.shape, budget)):
+                self._broadcast_tensor(target[slices])
+            return
         if target.numel() == 0:
             return
         if target.is_contiguous():

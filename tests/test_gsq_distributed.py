@@ -380,7 +380,19 @@ def _compact_primary(context):
         assert torch.equal(result, levels.reshape(4, 1, 1).expand(shape))
 
 
+def _mixed_broadcast(context):
+    expected = torch.arange(15.).reshape(5, 3).t()
+    module = torch.nn.Module()
+    module.register_buffer('bank', expected.clone() if context.is_primary else torch.zeros(3, 5))
+    with patch.object(gsq_distributed, '_BROADCAST_CHUNK_BYTES', 32):
+        result = context.primary_call(lambda: expected)
+        context.sync_quantizers({'q': module})
+    torch.testing.assert_close(result, expected)
+    torch.testing.assert_close(module.bank, expected)
+
+
 def _strided_broadcast(context):
+    _mixed_broadcast(context)
     rows, cols = 4096, 2048
     source = torch.arange(rows * cols, dtype=torch.float32).reshape(rows, cols)
     expected = source.t()
