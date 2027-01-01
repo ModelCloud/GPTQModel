@@ -7,6 +7,7 @@ from gptqmodel import capabilities as caps
 from ..local import LocalModelLoader
 from ..ports.clipseg.checkpoint import checkpoint_key as clip_key
 from .vit import ViTQModel
+from .vit_msn import ViTMSNQModel
 
 
 def checkpoint_key(name):
@@ -38,3 +39,22 @@ class XCLIPQModel(ViTQModel):
 
     def run_input_capture(self, example, use_cache, data_device):
         return self.model.encode_frames(example["pixel_values"])
+
+
+def vision_checkpoint_key(name):
+    return checkpoint_key("vision_model." + name.removeprefix("vision_model.")).removeprefix("vision_model.")
+
+
+class XCLIPVisionQModel(ViTMSNQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION, caps.TRAIT.VIDEO})
+    SUPPORTS = caps.SDPA
+
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.xclip.modeling.XCLIPVisionConfig",
+        model_class="gptqmodel.models.ports.xclip.modeling.XCLIPVisionModel",
+        processor_class=XCLIPQModel.loader.processor_class,
+        checkpoint_key_for_load=vision_checkpoint_key,
+    )
+    checkpoint_key_for_load = staticmethod(vision_checkpoint_key)
+    checkpoint_key_for_lazy_load = staticmethod(vision_checkpoint_key)
+    calibration_device_modules = ("embeddings", "pre_layrnorm")

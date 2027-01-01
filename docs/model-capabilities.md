@@ -508,6 +508,7 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | wavlm | audio | Y | - | - | - | - | - | - | - | - |
 | whisper | audio, causal | Y | Y | Y | Y | Y | Y | - | - | - |
 | xclip | video, vision | Y | Y | Y | Y | Y | Y | - | - | - |
+| xclip_vision_model | video, vision | Y | Y | - | - | - | - | - | - | - |
 | xglm | causal | Y | Y | - | - | - | - | - | - | - |
 | xing4_0 | causal, moe | Y | Y | - | - | - | - | - | - | - |
 | xlm | text | Y | - | - | - | - | - | - | - | - |

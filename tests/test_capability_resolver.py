@@ -199,3 +199,9 @@ def test_clipseg_vision_capabilities():
     from gptqmodel import capabilities as caps
 
     assert "clipseg_vision_model" in GPTQModel.list_models(traits=[caps.TRAIT.VISION], supports=caps.SDPA)
+
+
+def test_xclip_vision_capabilities():
+    from gptqmodel import capabilities as caps
+
+    assert "xclip_vision_model" in GPTQModel.list_models(traits=[caps.TRAIT.VIDEO], supports=caps.SDPA)
