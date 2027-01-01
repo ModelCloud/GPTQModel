@@ -16,6 +16,7 @@ from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
 
 
 _RELAXATION_CHUNK_BYTES = 16 * 1024 * 1024
+_OPTIMIZER_CHUNK_BYTES = 16 * 1024 * 1024
 
 
 def _relaxation_chunk_rows(rows, columns, choices):
@@ -230,10 +231,35 @@ class GSQLion(torch.optim.Optimizer):
                 if 'exp_avg' not in state:
                     state['exp_avg'] = torch.zeros_like(parameter)
                 momentum = state['exp_avg']
-                direction = momentum.clone().mul_(beta1).add(gradient, alpha=1-beta1).sign_()
-                parameter.mul_(1-group['lr']*group['weight_decay'])
-                parameter.add_(direction, alpha=-group['lr'])
-                momentum.mul_(beta2).add_(gradient, alpha=1-beta2)
+                decay = 1-group['lr']*group['weight_decay']
+                chunk = max(1, _OPTIMIZER_CHUNK_BYTES // parameter.element_size())
+                if (parameter.numel() > chunk
+                        and parameter.is_contiguous()
+                        and momentum.is_contiguous() and gradient.is_contiguous()):
+                    # Lion needs a temporary copy of momentum to compute the
+                    # update direction. Bound that copy to a 16 MiB slice and
+                    # apply the same elementwise arithmetic to parameter and
+                    # momentum slices, preserving every operation in order.
+                    flat_parameter = parameter.view(-1)
+                    flat_momentum = momentum.view(-1)
+                    flat_gradient = gradient.view(-1)
+                    for start in range(0, parameter.numel(), chunk):
+                        stop = min(start+chunk, parameter.numel())
+                        direction = (
+                            flat_momentum[start:stop].clone().mul_(beta1)
+                            .add(flat_gradient[start:stop], alpha=1-beta1).sign_()
+                        )
+                        flat_parameter[start:stop].mul_(decay)
+                        flat_parameter[start:stop].add_(direction, alpha=-group['lr'])
+                        flat_momentum[start:stop].mul_(beta2)
+                        flat_momentum[start:stop].add_(
+                            flat_gradient[start:stop], alpha=1-beta2,
+                        )
+                else:
+                    direction = momentum.clone().mul_(beta1).add(gradient, alpha=1-beta1).sign_()
+                    parameter.mul_(decay)
+                    parameter.add_(direction, alpha=-group['lr'])
+                    momentum.mul_(beta2).add_(gradient, alpha=1-beta2)
         return loss
 
 
@@ -471,9 +497,22 @@ class GSQScalarTrainingModule(torch.nn.Module):
 
     @torch.no_grad()
     def hard_weight(self):
-        selected = self.logits.masked_fill(~self.valid, -torch.inf).argmax(0, keepdim=True)
-        assignments = self.candidates.gather(0, selected).squeeze(0)
-        return assignments * self.scales[:, self.group_index].to(assignments.dtype)
+        rows, columns = self.logits.shape[-2:]
+        choices = self.logits.shape[0]
+        output = torch.empty(
+            (rows, columns), dtype=self.candidates.dtype, device=self.logits.device,
+        )
+        per_row = max(1, choices * columns * self.logits.element_size())
+        chunk_rows = max(1, min(rows, _RELAXATION_CHUNK_BYTES // per_row))
+        for start in range(0, rows, chunk_rows):
+            stop = min(rows, start+chunk_rows)
+            selected = self.logits[:, start:stop].masked_fill(
+                ~self.valid[:, start:stop], -torch.inf,
+            ).argmax(0, keepdim=True)
+            assignments = self.candidates[:, start:stop].gather(0, selected).squeeze(0)
+            scales = self.scales[start:stop][:, self.group_index].to(assignments.dtype)
+            output[start:stop].copy_(assignments * scales)
+        return output
 
     def optimizer_groups(self, *, assignment_lr, scale_lr, weight_decay):
         return [{'params': [self.logits], 'lr': assignment_lr, 'weight_decay': weight_decay},
@@ -921,7 +960,16 @@ def fit_reconstruction_stage(quantizers, batches, objective, *, epochs, seed=7,
     if best_hard_weights is None:
         del initial_hard_weights
 
-    def parameter_snapshot():
+    def parameter_snapshot(snapshot=None):
+        if snapshot is not None:
+            for quantizer_name, quantizer in quantizers.items():
+                parameters = dict(quantizer.named_parameters())
+                target = snapshot[quantizer_name]
+                if parameters.keys() != target.keys():
+                    raise RuntimeError('GSQ parameter snapshot structure changed during training')
+                for parameter_name, parameter in parameters.items():
+                    target[parameter_name].copy_(parameter.detach())
+            return snapshot
         return {
             quantizer_name: {
                 parameter_name: parameter.detach().clone()
@@ -1002,7 +1050,7 @@ def fit_reconstruction_stage(quantizers, batches, objective, *, epochs, seed=7,
                 best_validation_loss = validation_loss
                 best_epoch = epoch
                 if restore_best:
-                    best_parameters = parameter_snapshot()
+                    best_parameters = parameter_snapshot(best_parameters)
                     if reuse_best_hard_weights:
                         best_hard_weights = checkpoint_weights
     # Preserve the public CPU-scalar history with one device transfer instead
