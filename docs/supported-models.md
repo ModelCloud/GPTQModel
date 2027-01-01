@@ -286,7 +286,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [DETR ResNet-50](#detr-resnet-50), [DETR panoptic](#detr-panoptic), [DETR features](#detr-features) | `detr` |
 | [PP-DocLayoutV2](#pp-doclayoutv2), [features](#pp-doclayoutv2-features) | `pp_doclayout_v2` |
 | [PP-DocLayoutV3 detection and features](#pp-doclayoutv3) | `pp_doclayout_v3` |
-| [PP-DocLayoutV4](#pp-doclayoutv4) | `pp_doclayout_v4` |
+| [PP-DocLayoutV4 detection and features](#pp-doclayoutv4) | `pp_doclayout_v4` |
 | [RT-DETR R18](#rt-detr-r18) | `rt_detr` |
 | [RT-DETRv2 R18](#rt-detrv2-r18) | `rt_detr_v2` |
 | [PP-OCRv5 mobile recognition](#pp-ocrv5-mobile-recognition) | `pp_ocrv5_mobile_rec` |
@@ -3591,6 +3591,15 @@ includes `polygon_points` in pixels, enclosing boxes, scores, labels,
 `order_seq` and five `warp_params`. To inspect individual links, read
 `successor_order_logits` and `relative_order_logits` from the model output
 before thresholding.
+
+For standalone page features set `"architectures": ["PPDocLayoutV4Model"]`
+in a local copy of the checkpoint's `config.json`. Load it with
+`GPTQModel.load` and pass the same processed pages. Both standalone keys and
+the release's `model.` prefix are supported. The first output is
+`last_hidden_state`, with one row per query. Use `encoder_last_hidden_state`
+for the three spatial maps and `intermediate_reference_points[:, -1]`
+for the final ten-coordinate regions. The standalone model also returns
+class logits, reading-order scores and page warp parameters.
 
 Calibrate on pages with representative layouts. GPTQ and plain AWQ pack
 the intra-scale encoder's six attention and feed-forward projections.
