@@ -6,6 +6,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.log_mel_encoder import spatial_audio_token_count
+
 from ..model_entry import TypedModelBase
 from ..native.qwen3.modeling_qwen3 import Qwen3Model
 from ..native.qwen3_omni_moe.thinker import Qwen3OmniMoeAudioEncoder
@@ -71,6 +73,18 @@ class Qwen3ASRForConditionalGeneration(TypedModelBase, GenerationMixin):
             states = audio.last_hidden_state
             if markers.sum() != states.shape[0]:
                 raise ValueError("Audio token count does not match the encoded frames")
+            if markers.size(0) > 1 and (input_features is not None or input_features_mask is not None):
+                if input_features_mask is None:
+                    lengths = [input_features.size(-1)] * input_features.size(0)
+                else:
+                    lengths = input_features_mask.bool().sum(-1).tolist()
+                window = self.model.audio_tower.audio_window.chunk_frames
+                counts = [spatial_audio_token_count(length, window) for length in lengths]
+                # Prompts may group whole clips but cannot split a clip across rows.
+                boundaries = torch.tensor([0, *counts], device=markers.device).cumsum(0)
+                ends = markers.sum(-1).cumsum(0)
+                if ends[-1] != boundaries[-1] or not torch.isin(ends, boundaries).all():
+                    raise ValueError("Audio token counts must respect clip boundaries in each prompt")
             inputs_embeds = inputs_embeds.masked_scatter(markers[..., None], states.to(inputs_embeds))
         text = self.model.language_model(
             inputs_embeds=inputs_embeds, attention_mask=attention_mask,
