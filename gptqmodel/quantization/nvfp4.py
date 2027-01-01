@@ -199,7 +199,7 @@ def e4m3_positive_values(
     return _e4m3_grid(target, dtype)
 
 
-def _e2m1_index_finite(x: torch.Tensor) -> torch.Tensor:
+def _e2m1_index_finite(x: torch.Tensor, *, out_int32: bool = False) -> torch.Tensor:
     """E2M1 magnitude index for finite inputs.
 
     ``_e2m1_thresholds`` encodes the round-to-nearest-even ties, so one
@@ -209,7 +209,7 @@ def _e2m1_index_finite(x: torch.Tensor) -> torch.Tensor:
     """
 
     thresholds = _e2m1_thresholds(x.device, x.dtype)
-    return torch.searchsorted(thresholds, x.abs(), right=True)
+    return torch.searchsorted(thresholds, x.abs(), right=True, out_int32=out_int32)
 
 
 def _e2m1_index(x: torch.Tensor) -> torch.Tensor:
@@ -1064,13 +1064,15 @@ def _quantize_rtn(weight: torch.Tensor) -> NVFP4QuantResult:
         del block_amax, scale_indices
         normalized = blocks / scales
         del blocks, tile
-        indices = _e2m1_index_finite(normalized)
-        units = levels[indices]
+        # Eight magnitude bins fit in int32. Gather into the result tile
+        # directly so the replay never needs a separate FP32 units tensor.
+        indices = _e2m1_index_finite(normalized, out_int32=True)
+        units = out_weight[start:stop].view_as(normalized)
+        torch.index_select(levels, 0, indices.flatten(), out=units.detach().view(-1))
         units.copysign_(normalized)
         codes = _e2m1_codes_from_index(normalized, indices)
         del normalized, indices
         units.mul_(scales)
-        out_weight[start:stop].copy_(units.reshape(stop - start, columns))
         packed[start:stop].copy_(pack_e2m1_codes(codes.reshape(stop - start, columns)))
         del scales, units, codes
     return NVFP4QuantResult(
