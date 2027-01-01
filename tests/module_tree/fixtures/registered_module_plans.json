@@ -2042,6 +2042,17 @@
         ["mlp.down"]
       ]
     },
+    "SiglipVisionQModel/gptq": {
+      "layers": ["encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
     "FlavaQModel/gptq": {
       "layers": ["image_model.encoder.layers"],
       "blocks": [
