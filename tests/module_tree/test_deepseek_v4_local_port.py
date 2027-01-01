@@ -19,6 +19,7 @@ from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.awq.utils.packing_utils import dequantize_gemm
 from gptqmodel.quantization.config import AWQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from tests.test_deepseek_v4_local_port import ATTN_TYPES, MLP_TYPES, native_model, source_checkpoint, tiny_config
 
 
@@ -77,7 +78,7 @@ def test_exact_native_and_defused_checkpoint_owners(device, attention, mlp):
     assert _convert_model_with_defuser(DeepSeekV4QModel, model, cleanup_original=True)
     experts = {f"mlp.experts.{expert}.{proj}.weight" for expert in range(3) for proj in ("gate", "up", "down")}
     assert set(model.model.layers[0].state_dict()) == expected | experts
-    wrapper = DeepSeekV4QModel(model=model, quantized=False, quantize_config=None)
+    wrapper = DeepSeekV4QModel(model=model, quantized=False, quantization=None)
     plan = wrapper.module_plan()
     simple = {name for block in wrapper.simple_layer_modules(model.config, SimpleNamespace(dynamic=None)) for name in block}
     quantized = {
@@ -113,8 +114,8 @@ def test_exact_native_and_defused_checkpoint_owners(device, attention, mlp):
 def test_featureless_awq_quantizes_and_packs_all_supported_linears(monkeypatch, attention, mlp):
     model = native_model(attention, mlp)
     _convert_model_with_defuser(DeepSeekV4QModel, model, cleanup_original=True)
-    qcfg = AWQConfig(device="cpu", group_size=-1, fallback=None)
-    wrapper = DeepSeekV4QModel(model=model, quantized=False, quantize_config=qcfg)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=-1, fallback=None)
+    wrapper = DeepSeekV4QModel(model=model, quantized=False, quantization=qcfg)
     processor = AWQProcessor(
         tokenizer=None, qcfg=qcfg, calibration=CalibrationConfig(),
         gptq_model=wrapper, model=model, calculate_w_wq_diff=False,

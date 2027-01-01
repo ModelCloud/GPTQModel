@@ -28,6 +28,7 @@ import torch
 _BOOL_FIELDS = (
     "gptq_fused_block_update",
     "floatx_cpu_native_fp8",
+    "torch_compile",
     "torch_streaming",
     "torch_rocm_gemv",
     "torch_rocm_gemm",
@@ -179,6 +180,7 @@ class KernelConfig:
     floatx_cpu_simd_level: int = 2
 
     # Torch GPTQ kernel. Replace ``GPTQ_TORCH_*``.
+    torch_compile: bool = True
     torch_streaming: bool = False
     torch_stream_tile: int = 512
     torch_triton_dequant: Optional[bool] = None
@@ -561,8 +563,8 @@ _ACTIVE_CONFIG: KernelConfig = KernelConfig()
 def configure_kernel(config: KernelConfig | Mapping[str, Any] | None) -> KernelConfig:
     """Install the process-wide kernel policy.
 
-    Quantization installs ``BaseQuantizeConfig.kernel``; inference installs the
-    resolved backend and runtime settings from ``GPTQModel.load``.  Calling it again replaces the
+    Quantization and inference install the resolved backend and runtime
+    settings for each load. Calling this again replaces the
     policy, and ``None`` restores the defaults.
     """
 
@@ -594,7 +596,7 @@ def resolve_kernel_config(owner: Any = None, *, use_process_default: bool = True
     """Return the policy that applies to ``owner`` (a quantize config).
 
     The policy an API boundary resolved for the config (typed backend plus its
-    runtime or legacy kernel, kept in ``owner._resolved_kernel``) wins; then an
+    runtime, kept in ``owner._resolved_kernel``) wins; then an
     explicit ``owner.kernel`` combined with ``owner.runtime``; otherwise the
     process-wide policy installed by a looper or ``GPTQModel.load`` applies.
     Run boundaries pass ``use_process_default=False`` so an unset run resets

@@ -61,13 +61,13 @@ class TestGroupSize(unittest.TestCase):
             bits=4,
             group_size=group_size,
             desc_act=False,
-            quant_method=METHOD.QQQ,
+            method=METHOD.QQQ,
             format=FORMAT.QQQ,
         )
 
         model = GPTQModel.load(
             self.pretrained_model_id,
-            quant=quantize_config,
+            quantization=quantize_config,
         )
         model.quantize(CalibrationConfig(dataset=self.calibration_dataset, batch_size=1, concat_size=2048))
 

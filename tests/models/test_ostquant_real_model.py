@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, HubConfig, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, HubConfig, OffloadConfig, PlacementConfig
 from gptqmodel.quantization.config import METHOD, OstQuantConfig, QuantizeConfig
 
 
@@ -99,7 +99,7 @@ def _perplexity(model, tokens: torch.Tensor, seq_len: int) -> float:
 def _quantized_perplexity(model_id, load_kwargs, qcfg, calibration, eval_tokens, seq_len):
     model = GPTQModel.load(
         model_id,
-        quant=qcfg,
+        quantization=qcfg,
         placement=PlacementConfig(device="cuda"),
         dtypes=DtypeConfig(compute=torch.bfloat16),
         **load_kwargs,
@@ -147,7 +147,7 @@ def test_ostquant_perplexity_beats_gptq_on_real_model():
         "group_size": -1,
         "sym": True,
         "desc_act": False,
-        "offload_to_disk": False,
+        "offload": OffloadConfig(enabled=False),
     }
     gptq_ppl = _quantized_perplexity(
         model_id,

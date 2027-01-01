@@ -144,7 +144,7 @@ class TestLmHeadQuant(ModelTest):
 
         quant_config = QuantizeConfig(bits=4, group_size=32, lm_head=True)
 
-        model = GPTQModel.load(self.model_id, quant=quant_config)
+        model = GPTQModel.load(self.model_id, quantization=quant_config)
 
         model.quantize(CalibrationConfig(dataset=self.calibration_dataset, batch_size=8))
 

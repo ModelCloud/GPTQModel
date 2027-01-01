@@ -87,7 +87,7 @@ in-memory logits are bit-identical to the reloaded model.
 
 ## Explicit in-place conversion
 
-`convert_gptq_v1_to_v2_format(model, quant=qcfg)` uses checkpoint producer
+`convert_gptq_v1_to_v2_format(model, quantization=qcfg)` uses checkpoint producer
 metadata from `qcfg`. Each eligible layer supplies its own bit width and
 packing dtype, including in mixed-width checkpoints.
 `convert_gptq_v2_to_v1_format(model)` uses the same layer attributes for

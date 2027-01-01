@@ -4,7 +4,7 @@ Checkpoint indexes, safetensors headers, and model configuration files are
 untrusted input. Two kinds of values in them are used as filesystem paths:
 
 1. **Tensor names** drive the per-layer directory names that `reshard()` and
-   `model.save(dst=dst, shard=ShardConfig(layout="per_layer"))` create.
+   `model.save(dst=dst, config=SaveConfig(shard=ShardConfig(layout="per_layer")))` create.
 2. **`weight_map` shard names** drive the files that a module-replacement
    `save()` reads and rewrites.
 
@@ -46,7 +46,7 @@ flowchart TD
 
 <a id="save_quantizedsplit_bylayer-staged-layer-directories"></a>
 
-## `model.save(dst=directory, shard=ShardConfig(layout="per_layer"))` and staged layer directories
+## `model.save(dst=directory, config=SaveConfig(shard=ShardConfig(layout="per_layer")))` and staged layer directories
 
 `_resolve_layer_split_group()` falls back to the tensor-name prefix when a
 name is outside the model definition's declared layer prefixes.

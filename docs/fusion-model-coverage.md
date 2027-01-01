@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **510 registered model types**: **75 qualified** and **435 not
+accounts for all **527 registered model types**: **75 qualified** and **452 not
 qualified for the standard dense executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. The standard matrix
@@ -190,6 +190,7 @@ layout alone does not authorize it.
 | `Emu3` | `Emu3DecoderQModel` | Definition does not opt this model type into projection fusion. |
 | `agnes` | `AgnesQModel` | Package-owned hybrid multimodal implementation; fusion executor and recurrent replay remain unqualified. |
 | `altclip` | `AltCLIPQModel` | AltCLIP has no qualified fusion profile for the bidirectional vision encoder. |
+| `altclip_vision_model` | `AltCLIPVisionQModel` | AltCLIP Vision has no qualified fusion profile for the bidirectional vision encoder. |
 | `apertus` | `ApertusQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
 | `apertus1p5` | `Apertus1p5QModel` | Package-owned multimodal implementation; fusion executor remains unqualified. |
 | `apertus1p5_text` | `Apertus1p5TextQModel` | Package-owned Apertus 1.5 text implementation; fusion executor remains unqualified. |
@@ -217,6 +218,7 @@ layout alone does not authorize it.
 | `blenderbot-small` | `BlenderbotSmallQModel` | Definition does not opt this model type into projection fusion. |
 | `blip` | `BlipQModel` | BLIP caption decoder self-attention and image-conditioned cross-attention projection fusion remain unqualified. |
 | `blip-2` | `Blip2QModel` | BLIP-2 OPT and FLAN-T5 XL decoder fusion with image-conditioned input remains unqualified. |
+| `blip_vision_model` | `BlipVisionQModel` | BLIP vision has no qualified fusion profile for the bidirectional image encoder. |
 | `bloom` | `BloomQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
 | `blt` | `BltQModel` | Definition does not opt this model type into projection fusion. |
 | `bridgetower` | `BridgeTowerQModel` | BridgeTower has no qualified fusion profile for the bidirectional vision encoder. |
@@ -225,10 +227,16 @@ layout alone does not authorize it.
 | `canary` | `CanaryQModel` | Projection fusion has not been qualified for the Canary decoder with cross-attention. |
 | `chatglm` | `ChatGLMQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
 | `chinese_clip` | `ChineseCLIPQModel` | ChineseCLIP has no qualified fusion profile for the bidirectional vision encoder. |
+| `chinese_clip_text_model` | `ChineseCLIPTextQModel` | ChineseCLIP has no qualified fusion profile for the standalone text encoder. |
+| `chinese_clip_vision_model` | `ChineseCLIPVisionQModel` | ChineseCLIP has no qualified fusion profile for the standalone vision encoder. |
 | `clap` | `ClapQModel` | CLAP has no qualified fusion profile for the windowed audio encoder. |
+| `clap_audio_model` | `ClapAudioQModel` | CLAP Audio has no qualified fusion profile for the windowed audio encoder. |
 | `clip` | `CLIPQModel` | CLIP has no qualified fusion profile for the bidirectional vision encoder. |
+| `clip_text_model` | `CLIPTextQModel` | CLIP text has no qualified fusion profile for its causal text encoder. |
 | `clip_vision_model` | `CLIPVisionQModel` | CLIP has no qualified fusion profile for the bidirectional vision encoder. |
 | `clipseg` | `CLIPSegQModel` | CLIPSeg has no qualified fusion profile for the bidirectional vision encoder. |
+| `clipseg_text_model` | `CLIPSegTextQModel` | CLIPSeg has no qualified fusion profile for the causal text encoder. |
+| `clipseg_vision_model` | `CLIPSegVisionQModel` | CLIPSeg has no qualified fusion profile for the bidirectional vision encoder. |
 | `clover_moe` | `CloverMoeQModel` | Package-owned hybrid recurrent/MoE block-diffusion implementation; fusion executor and recurrent replay remain unqualified. |
 | `codegen` | `CodeGenQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
 | `cohere2_moe` | `Cohere2MoeQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
@@ -334,6 +342,8 @@ layout alone does not authorize it.
 | `grinmoe` | `GrinMoeQModel` | Package-owned GRIN-MoE implementation; attention and SparseMixer expert fusion have not been qualified. |
 | `grounding-dino` | `GroundingDinoQModel` | The phrase-conditioned detector uses separate BERT attention and feed-forward projections. Projection fusion awaits qualification. |
 | `groupvit` | `GroupViTQModel` | GroupViT has no qualified fusion profile for the bidirectional vision encoder. |
+| `groupvit_text_model` | `GroupViTTextQModel` | GroupViT has no qualified fusion profile for the causal text encoder. |
+| `groupvit_vision_model` | `GroupViTVisionQModel` | GroupViT has no qualified fusion profile for the bidirectional vision encoder. |
 | `hiera` | `HieraQModel` | Hiera uses pooled queries and native fused QKV. Fusion remains unqualified. |
 | `hubert` | `HubertCTCQModel` | HuBERT CTC keeps split projections in its acoustic encoder. |
 | `hunyuan_v1_moe` | `HunYuanMoEV1QModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
@@ -475,7 +485,10 @@ layout alone does not authorize it.
 | `ovis2_6_moe` | `Ovis2_6_MoeQModel` | Package-owned Ovis2.6 NaViT/soft-visual-vocabulary wrapper with native Qwen3 MoE; fusion executor has not been qualified. |
 | `ovis2_6_next` | `Ovis2_6_NextQModel` | Package-owned Ovis2.6 NaViT/soft-visual-vocabulary wrapper with native Qwen3 Next linear-attention/MoE; fusion executor has not been qualified. |
 | `owlv2` | `Owlv2QModel` | OWLv2 vision encoder projection fusion awaits qualification. |
+| `owlv2_vision_model` | `Owlv2VisionQModel` | OWLv2 vision encoder projection fusion awaits qualification. |
 | `owlvit` | `OwlViTQModel` | OWL-ViT vision encoder projection fusion awaits qualification. |
+| `owlvit_text_model` | `OwlViTTextQModel` | OWL-ViT text encoder projection fusion awaits qualification. |
+| `owlvit_vision_model` | `OwlViTVisionQModel` | OWL-ViT vision encoder projection fusion awaits qualification. |
 | `paddleocr_vl` | `PaddleOCRVLQModel` | Package-owned multimodal PaddleOCR-VL port with dense vision/projector and a GQA text decoder; fusion executor has not been qualified. |
 | `paligemma` | `PaliGemmaQModel` | Image-prefix decoder. Fused projection execution has not been qualified. |
 | `parakeet_ctc` | `ParakeetCTCQModel` | FastConformer encoder with relative-position attention. Projection fusion has not been qualified. |
@@ -550,6 +563,9 @@ layout alone does not authorize it.
 | `sew-d` | `SEWDCTCQModel` | SEW-D attention projects both acoustic states and relative position embeddings through shared query and key weights. |
 | `siglip` | `SiglipQModel` | Siglip has no qualified fusion profile for the bidirectional vision encoder. |
 | `siglip2` | `Siglip2QModel` | SigLIP2 has no qualified fusion profile for the bidirectional vision encoder. |
+| `siglip2_vision_model` | `Siglip2VisionQModel` | Standalone SigLIP2 vision blocks have no qualified fusion profile. |
+| `siglip_text_model` | `SiglipTextQModel` | Standalone SigLIP text blocks have no qualified fusion profile. |
+| `siglip_vision_model` | `SiglipVisionQModel` | Standalone SigLIP vision blocks have no qualified fusion profile. |
 | `solar_open2` | `SolarOpen2QModel` | Package-owned Solar-Open2 hybrid GQA/KDA MoE with vector-decay recurrent state; fusion executor has not been qualified. |
 | `spark2_5` | `Spark2_5QModel` | Package-owned Spark2.5 packed-QKV/head-gated hybrid decoder; fusion executor has not been qualified. |
 | `speech_to_text` | `Speech2TextQModel` | Projection fusion has not been qualified for the Speech2Text cross-attention decoder. |
@@ -605,6 +621,7 @@ layout alone does not authorize it.
 | `wavlm` | `WavLMCTCQModel` | WavLM CTC keeps split projections alongside its content-dependent relative position gate. |
 | `whisper` | `WhisperDecoderQModel` | Definition does not opt this model type into projection fusion. |
 | `xclip` | `XCLIPQModel` | XCLIP has no qualified fusion profile for the bidirectional vision encoder. |
+| `xclip_vision_model` | `XCLIPVisionQModel` | XCLIP has no qualified fusion profile for the bidirectional vision encoder. |
 | `xglm` | `XGLMQModel` | Definition does not opt this model type into projection fusion. |
 | `xing4_0` | `Xing4_0QModel` | Only the opt-in routed expert gate/up path with frozen Torch GPTQ LoRA is qualified. |
 | `xlm` | `XLMDecoderQModel` | Definition does not opt this model type into projection fusion. |

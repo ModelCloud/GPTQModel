@@ -32,7 +32,7 @@ def test_ouro_model_type_selects_definition(monkeypatch):
 def test_ouro_module_tree_matches_decoder_forward_boundaries():
     layer_modules = OuroQModel.simple_layer_modules(
         model_config=SimpleNamespace(),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
 
     assert OuroQModel.require_trust_remote_code is False

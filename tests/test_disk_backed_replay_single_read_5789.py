@@ -24,6 +24,7 @@ from module_tree.looper_doubles import ProcessorDouble
 
 from gptqmodel.looper import input_cache
 from gptqmodel.looper.forward_executor import ForwardExecutor
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 BATCH_COUNT = 8
@@ -61,14 +62,14 @@ def _collect_row_counts(batches):
 
 def _looper(policy):
     return SimpleNamespace(
+        calibration=SimpleNamespace(device=policy),
         support_batch_quantize=False,
         _resolve_batch_total=lambda _count, batches: len(batches),
         _collect_row_counts=_collect_row_counts,
         _batch_row_count=lambda batch: int(batch[0].shape[0]) if batch else 0,
         gptq_model=SimpleNamespace(
             quantize_config=SimpleNamespace(
-                calibration_data_device=policy,
-                compute_device_filter=None,
+                placement=PlacementConfig(compute_device_filter=None),
             ),
             prepare_layer_replay_kwargs=lambda **kwargs: kwargs["additional_inputs"],
             prepare_layer_replay_keep_mask=lambda **kwargs: kwargs["keep_mask"],

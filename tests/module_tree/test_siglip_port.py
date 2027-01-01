@@ -63,10 +63,11 @@ def test_siglip_packed_reload(tmp_path, recipe):
     }))
     options = {"backend": BACKEND.TORCH, "hub": HubConfig(offline=True), "attn": EagerAttn(),
                    "dtypes": DtypeConfig(compute=torch.bfloat16)}
-    quant = recipe(bits=4, group_size=16, device="cpu", fallback=None)
-    working = GPTQModel.load(source, quant=quant, **options)
+    quant = recipe(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None)
+    working = GPTQModel.load(source, quantization=quant, **options)
     images = torch.randint(0, 256, (4, 3, 39, 51), generator=torch.Generator().manual_seed(45), dtype=torch.uint8)
     rows = [dict(working.processor(images=image, return_tensors="pt")) for image in images[:3]]
+    rows.append({"pixel_values": torch.randn(2, 3, 40, 64), "interpolate_pos_encoding": torch.tensor([True, True])})
     working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     target = tmp_path / "packed"
     working.save(target)
@@ -84,3 +85,76 @@ def test_siglip_packed_reload(tmp_path, recipe):
         logits = packed.model(**inputs).logits_per_image
         assert logits.shape == (1, 2) and logits.isfinite().all()
         torch.testing.assert_close(logits, working.model(**inputs).logits_per_image, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
+def test_siglip_vision_reload(tmp_path, recipe):
+    source = tmp_path / "vision"
+    dense = SiglipModel(SiglipConfig(**_config())).vision_model.eval().bfloat16()
+    state = {f"vision_model.{k.replace('head.self_attn.', 'head.attention.')}": v for k, v in dense.state_dict().items()}
+    dense.save(source, state_dict=state)
+    (source / "preprocessor_config.json").write_text(json.dumps({
+        "size": {"height": 48, "width": 48}, "image_processor_type": "SiglipImageProcessor",
+    }))
+    options = {"backend": BACKEND.TORCH, "hub": HubConfig(offline=True), "attn": EagerAttn(),
+                   "dtypes": DtypeConfig(compute=torch.bfloat16)}
+    quant = recipe(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None)
+    working = GPTQModel.load(source, quantization=quant, **options)
+    images = torch.randint(0, 256, (4, 3, 39, 51), generator=torch.Generator().manual_seed(45), dtype=torch.uint8)
+    rows = [dict(working.processor(images=image, return_tensors="pt")) for image in images]
+    rows.insert(0, {"pixel_values": torch.randn(2, 3, 40, 64), "interpolate_pos_encoding": torch.tensor([True, True])})
+    working.quantize(CalibrationConfig(dataset=rows[:-1], batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    target = tmp_path / "packed"
+    working.save(target)
+    with safe_open(target / "model.safetensors", framework="pt") as tensors:
+        assert sum(key.endswith(".qweight") for key in tensors.keys()) == 12
+        for key, value in dense.state_dict().items():
+            if not key.startswith("encoder."):
+                torch.testing.assert_close(tensors.get_tensor(key), value, atol=0, rtol=0)
+    packed = GPTQModel.load(target, placement=PlacementConfig(device="cpu"), **options)
+    assert packed.processor.size == working.processor.size
+    with torch.inference_mode():
+        inputs = rows[-1]["pixel_values"].bfloat16()
+        before = working.model(pixel_values=inputs)
+        after = packed.model(pixel_values=inputs)
+        assert after.last_hidden_state.shape == (1, 36, 32)
+        assert after.pooler_output.shape == (1, 32)
+        for key in ("last_hidden_state", "pooler_output"):
+            assert after[key].isfinite().all()
+            torch.testing.assert_close(before[key], after[key], rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
+def test_siglip_text_reload_without_tokenizer(tmp_path, recipe):
+    source = tmp_path / "text"
+    dense = SiglipModel(SiglipConfig(**_config())).text_model.eval().bfloat16()
+    state = dense.state_dict()
+    if recipe is GPTQConfig:
+        state = {f"text_model.{key}": value for key, value in state.items()}
+    dense.save(source, state_dict=state)
+    options = {"backend": BACKEND.TORCH, "hub": HubConfig(offline=True), "attn": EagerAttn(),
+               "dtypes": DtypeConfig(compute=torch.bfloat16)}
+    quant = recipe(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None)
+    working = GPTQModel.load(source, quantization=quant, **options)
+    assert working.tokenizer is None
+    ids = torch.tensor([[4, 6, 2, 1], [7, 8, 9, 2]])
+    mask = ids.ne(1).long()
+    rows = [{"input_ids": x[None], "attention_mask": m[None]} for x, m in zip(ids, mask)]
+    working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    target = tmp_path / "packed"
+    working.save(target)
+    with safe_open(target / "model.safetensors", framework="pt") as tensors:
+        assert sum(key.endswith(".qweight") for key in tensors.keys()) == 12
+        for key, value in dense.state_dict().items():
+            if not key.startswith("encoder."):
+                torch.testing.assert_close(tensors.get_tensor(key), value, atol=0, rtol=0)
+    packed = GPTQModel.load(target, placement=PlacementConfig(device="cpu"), **options)
+    with torch.inference_mode():
+        before = working.model(input_ids=ids, attention_mask=mask)
+        after = packed.model(input_ids=ids, attention_mask=mask)
+        assert after.last_hidden_state.shape == (2, 4, 32)
+        assert after.pooler_output.shape == (2, 32)
+        torch.testing.assert_close(after.pooler_output, dense.head(after.last_hidden_state[:, -1]))
+        for key in ("last_hidden_state", "pooler_output"):
+            assert after[key].isfinite().all()
+            torch.testing.assert_close(before[key], after[key], rtol=0, atol=0)

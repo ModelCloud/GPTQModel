@@ -19,10 +19,12 @@ from types import SimpleNamespace
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.definitions.lfm2_moe import LFM2MoeQModel
 from gptqmodel.models.definitions.qwen3_omni_moe import Qwen3OmniMoeGPTQ
 from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
 from gptqmodel.models.ports.native.lfm2_moe.modeling_lfm2_moe import Lfm2MoeForCausalLM
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "ports" / "native_parity"
@@ -40,9 +42,8 @@ def _stub_definition(cls, model, model_local_path: str = ""):
     instance.model = model
     instance.model_local_path = model_local_path
     instance.quantize_config = SimpleNamespace(
-        device=torch.device("cpu"),
-        offload_to_disk=False,
-        offload_to_disk_path="",
+        placement=PlacementConfig(device=torch.device("cpu")),
+        offload=OffloadConfig(enabled=False, path=None),
     )
     instance._checkpoint_source_lock = threading.RLock()
     instance.checkpoint_source = None

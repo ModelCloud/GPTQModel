@@ -9,6 +9,7 @@ import torch
 from eager_ssm_kernels import eager_torch_ssm_kernels
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models import auto
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.definitions.qwen3_5_text import Qwen3_5TextQModel
@@ -16,6 +17,7 @@ from gptqmodel.models.definitions.zdtaichu5 import ZDTaichu5QModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.native.qwen3_5.configuration_qwen3_5 import Qwen3_5TextConfig
 from gptqmodel.models.ports.native.qwen3_5.modeling_qwen3_5 import Qwen3_5ForCausalLM
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.model import MODALITY
 from tests import test_image_fetch
 
@@ -208,7 +210,7 @@ def test_zdtaichu5_hooks_propagate_lazy_paths_and_keep_pixel_dtype(monkeypatch):
     model = _TinyZDTaichuWrapper()
     model.vision_model = model.vision_model.to(dtype=torch.bfloat16)
     instance = _definition_instance(model)
-    instance.quantize_config = SimpleNamespace(device=torch.device("cpu"), offload_to_disk=False)
+    instance.quantize_config = SimpleNamespace(placement=PlacementConfig(device=torch.device("cpu")), offload=OffloadConfig(enabled=False))
     paths = []
 
     def materialize(module, device, module_path=None, **kwargs):
@@ -242,9 +244,8 @@ def test_zdtaichu5_offload_hook_covers_vision_and_projector(monkeypatch):
     model = _TinyZDTaichuWrapper()
     instance = _definition_instance(model)
     instance.quantize_config = SimpleNamespace(
-        device=torch.device("cpu"),
-        offload_to_disk=True,
-        offload_to_disk_path="/tmp/zdtaichu5-offload",
+        placement=PlacementConfig(device=torch.device("cpu")),
+        offload=OffloadConfig(enabled=True, path='/tmp/zdtaichu5-offload'),
     )
     calls = []
     monkeypatch.setattr(

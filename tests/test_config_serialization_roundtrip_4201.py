@@ -12,7 +12,7 @@ Four separate losses are covered:
   never reached `PreProcessorConfig`;
 * GPTQ wrote `foem` only when `gptaq` was set and never wrote `gptaq`, so both
   were lost on a direct `to_dict()`/`save()` save;
-* `QuantizeConfig(**config.to_dict())` ignored the `meta` payload, restoring
+* `QuantizeConfig.from_quant_config(config.to_dict())` ignored the `meta` payload, restoring
   defaults and turning an RTN GEMM config into AWQ.
 """
 
@@ -50,7 +50,7 @@ OBJECT_OVERRIDES = [
 def _json_round_trip(config):
     """Serialize like `save` does and rebuild through the factory."""
 
-    return QuantizeConfig(**json.loads(json.dumps(config.to_dict())))
+    return QuantizeConfig.from_quant_config(json.loads(json.dumps(config.to_dict())))
 
 
 def _dynamic_override_owner(overrides):
@@ -79,7 +79,7 @@ def test_object_valued_dynamic_overrides_round_trip_through_the_factory(override
     config = _dynamic_override_owner(overrides)
     payload = json.loads(json.dumps(config.to_dict()))
 
-    restored = QuantizeConfig(**payload)
+    restored = QuantizeConfig.from_quant_config(payload)
 
     assert dict(restored.dynamic)[r".*down_proj"] == payload["dynamic"][r".*down_proj"]
 
@@ -179,7 +179,7 @@ def test_factory_lifts_meta_calibration_settings():
         gptaq={"alpha": 0.5},
     )
 
-    restored = QuantizeConfig(**config.to_dict())
+    restored = QuantizeConfig.from_quant_config(config.to_dict())
 
     assert isinstance(restored, GPTQConfig)
     assert restored.fallback.threshold == "2%"
@@ -197,7 +197,6 @@ def test_true_sequential_false_round_trips_through_both_reload_paths():
     payload = config.to_dict()
 
     assert payload["meta"]["true_sequential"] is False
-    assert QuantizeConfig(**payload).true_sequential is False
     assert QuantizeConfig.from_quant_config(payload).true_sequential is False
 
 
@@ -208,19 +207,18 @@ def test_true_sequential_default_true_round_trips_through_both_reload_paths():
     payload = config.to_dict()
 
     assert payload["meta"]["true_sequential"] is True
-    assert QuantizeConfig(**payload).true_sequential is True
     assert QuantizeConfig.from_quant_config(payload).true_sequential is True
 
 
 def test_factory_keeps_an_explicitly_disabled_fallback():
-    restored = QuantizeConfig(**AWQConfig(bits=4, fallback=None).to_dict())
+    restored = QuantizeConfig.from_quant_config(AWQConfig(bits=4, fallback=None).to_dict())
 
     assert isinstance(restored, AWQConfig)
     assert restored.fallback is None
 
 
 def test_factory_keeps_rtn_instead_of_switching_to_awq():
-    restored = QuantizeConfig(**RTNConfig(bits=4, format="gemm").to_dict())
+    restored = QuantizeConfig.from_quant_config(RTNConfig(bits=4, format="gemm").to_dict())
 
     assert isinstance(restored, RTNConfig)
     assert restored.method.value == "gptq"

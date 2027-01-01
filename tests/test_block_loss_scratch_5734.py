@@ -23,6 +23,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.native_processor import NATIVE_INPUTS_STATE_KEY
 from gptqmodel.quantization import qqq as qqq_module
@@ -61,7 +62,7 @@ def _qqq_qcfg():
         desc_act=False,
         act_group_aware=False,
         fallback=None,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
 
 

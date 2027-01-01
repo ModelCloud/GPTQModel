@@ -18,6 +18,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
 )
 from gptqmodel.models.definitions.siglip import checkpoint_key
@@ -51,36 +52,73 @@ def test_siglip2_release():
 
 
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-def test_siglip2_naflex_reload(tmp_path, recipe):
+@pytest.mark.parametrize("standalone", [False, True])
+def test_siglip2_naflex_reload(tmp_path, recipe, standalone):
     tower = {"hidden_size": 32, "num_hidden_layers": 1, "intermediate_size": 64, "num_attention_heads": 4}
     config = Siglip2Config(text_config=dict(tower, vocab_size=64), vision_config=dict(tower, num_patches=16, patch_size=4))
     dense = Siglip2Model(config).eval().bfloat16()
-    dense.save(tmp_path)
-    vocab = {"<pad>": 0, "<eos>": 1, "<bos>": 2, "<unk>": 3, "a": 4}
-    Tokenizer(models.BPE(vocab, [], unk_token="<unk>")).save(str(tmp_path / "tokenizer.json"))
-    (tmp_path / "tokenizer_config.json").write_text(json.dumps({
-        "tokenizer_class": "GemmaTokenizer", "pad_token": "<pad>", "padding_side": "right",
-    }))
+    if standalone:
+        dense.vision_model.save(tmp_path)
+    else:
+        dense.save(tmp_path)
+        vocab = {"<pad>": 0, "<eos>": 1, "<bos>": 2, "<unk>": 3, "a": 4}
+        Tokenizer(models.BPE(vocab, [], unk_token="<unk>")).save(str(tmp_path / "tokenizer.json"))
+        (tmp_path / "tokenizer_config.json").write_text(json.dumps({
+            "tokenizer_class": "GemmaTokenizer", "pad_token": "<pad>", "padding_side": "right",
+        }))
     (tmp_path / "preprocessor_config.json").write_text(json.dumps({
         "patch_size": 4, "max_num_patches": 16, "image_processor_type": "Siglip2ImageProcessorFast",
     }))
     options = {"hub": HubConfig(offline=True), "backend": BACKEND.TORCH, "attn": EagerAttn(),
                    "dtypes": DtypeConfig(compute=torch.bfloat16)}
-    quant = recipe(bits=4, group_size=16, device="cpu", fallback=None, offload_to_disk=False)
-    working = GPTQModel.load(tmp_path, quant=quant, **options)
+    quant = recipe(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=False))
+    working = GPTQModel.load(tmp_path, quantization=quant, **options)
     rows = [{"pixel_values": torch.randn(1, 16, 48), "spatial_shapes": torch.tensor([[h, w]]),
                  "pixel_attention_mask": (torch.arange(16)[None] < h*w).long()} for h, w in [(3, 5), (4, 3)]]
     working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     working.save(tmp_path / "packed")
     packed = GPTQModel.load(tmp_path / "packed", placement=PlacementConfig(device="cpu"), **options)
-    assert packed.processor(text=["a"], return_tensors="pt").input_ids[0, -1].item() == 0
+    if standalone:
+        assert packed.processor.max_num_patches == 16
+        assert packed.processor.patch_size == 4
+    if not standalone:
+        assert packed.processor(text=["a"], return_tensors="pt").input_ids[0, -1].item() == 0
     targets = {name for name, module in packed.model.named_modules() if isinstance(module, BaseQuantLinear)}
-    assert targets == {"vision_model.encoder.layers.0." + leaf for leaf in
+    prefix = "" if standalone else "vision_model."
+    assert targets == {prefix + "encoder.layers.0." + leaf for leaf in
                        ("self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.up", "mlp.down")}
     with torch.inference_mode():
         inputs = {k: torch.cat([row[k] for row in rows]) for k in rows[0]}
         inputs["pixel_values"] = inputs["pixel_values"].bfloat16()
+        if standalone:
+            after = packed.model(**inputs)
+            before = working.model(**inputs)
+            assert after.last_hidden_state.shape == (2, 16, 32)
+            assert after.pooler_output.shape == (2, 32)
+            for key in ("last_hidden_state", "pooler_output"):
+                assert after[key].isfinite().all()
+                torch.testing.assert_close(after[key], before[key], rtol=0, atol=0)
+            return
         inputs["input_ids"] = torch.tensor([[4, 1, 0]])
         y = packed.model(**inputs).logits_per_image
         assert y.shape == (2, 1) and y.isfinite().all()
         torch.testing.assert_close(y, working.model(**inputs).logits_per_image, rtol=0, atol=0)
+
+
+@torch.inference_mode()
+def test_siglip2_rejects_fully_masked_images():
+    from gptqmodel.models.ports.native.siglip2.configuration_siglip2 import Siglip2VisionConfig
+    from gptqmodel.models.ports.native.siglip2.modeling_siglip2 import Siglip2VisionModel
+
+    model = Siglip2VisionModel(Siglip2VisionConfig(
+        hidden_size=32, num_hidden_layers=1, intermediate_size=64, num_attention_heads=4, num_patches=16, patch_size=4,
+    )).eval()
+    pixels = torch.randn(2, 16, 48)
+    shapes = torch.tensor([[3, 4], [4, 3]])
+    mask = (torch.arange(16)[None] < 12).repeat(2, 1)
+    assert model(pixels, mask, shapes).pooler_output.isfinite().all()
+    with pytest.raises(ValueError, match="one mask entry"):
+        model(pixels, mask[:1], shapes)
+    mask[1].zero_()
+    with pytest.raises(ValueError, match="one unmasked patch"):
+        model(pixels, mask, shapes)

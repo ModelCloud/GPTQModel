@@ -248,15 +248,26 @@ def _paro_rotation_vectorized_tile(
     num_groups: int,
     half_group: int,
 ) -> torch.Tensor:
-    if scale_tensor is not None:
+    differentiable = torch.is_grad_enabled() and (
+        x_tile.requires_grad or theta.requires_grad or (scale_tensor is not None and scale_tensor.requires_grad)
+    )
+    if differentiable and scale_tensor is not None:
         out = x_tile.to(dtype=work_dtype) * scale_tensor
-    else:
+    elif differentiable:
         out = x_tile.to(dtype=work_dtype).clone()
+    elif scale_tensor is not None:
+        # ``scale_tensor`` is already in ``work_dtype``, so one promoting mul
+        # produces the work plane without first materializing a cast copy.
+        out = torch.mul(x_tile, scale_tensor)
+    elif x_tile.dtype != work_dtype:
+        out = x_tile.to(dtype=work_dtype)
+    else:
+        out = x_tile.clone()
 
     rows = x_tile.shape[0]
     out = out.reshape(rows, num_groups, group_size)
     for rotation_index in range(pairs.shape[0]):
-        pair_row = pairs[rotation_index].reshape(num_groups, half_group, 2)
+        pair_row = pairs[rotation_index].to(device=x_tile.device, dtype=torch.int64).reshape(num_groups, half_group, 2)
         local_i = pair_row[..., 0]
         local_j = pair_row[..., 1]
         valid = (local_i >= 0) & (local_j >= 0) & (local_i < group_size) & (local_j < group_size)
@@ -277,23 +288,45 @@ def _paro_rotation_vectorized_tile(
         gather_j = safe_j.view(1, num_groups, half_group).expand(rows, -1, -1)
         xi = out.gather(2, gather_i)
         xj = out.gather(2, gather_j)
-        angles = theta[rotation_index].reshape(num_groups, half_group)
+        angles = theta[rotation_index].to(device=x_tile.device, dtype=torch.float32).reshape(num_groups, half_group)
         cos_t = angles.cos().to(dtype=work_dtype).view(1, num_groups, half_group)
         sin_t = angles.sin().to(dtype=work_dtype).view(1, num_groups, half_group)
         valid_mask = valid.view(1, num_groups, half_group)
 
-        next_out = out.clone()
-        next_out.scatter_(
-            2,
-            gather_i,
-            torch.where(valid_mask, xi * cos_t + xj * sin_t, xi),
-        )
-        next_out.scatter_(
-            2,
-            gather_j,
-            torch.where(valid_mask, -xi * sin_t + xj * cos_t, xj),
-        )
-        out = next_out
+        if differentiable:
+            next_out = out.clone()
+            next_out.scatter_(
+                2,
+                gather_i,
+                torch.where(valid_mask, xi * cos_t + xj * sin_t, xi),
+            )
+            next_out.scatter_(
+                2,
+                gather_j,
+                torch.where(valid_mask, -xi * sin_t + xj * cos_t, xj),
+            )
+            out = next_out
+            continue
+
+        # Keep one reusable result plane and one product plane beside the two
+        # gathered operands.  Scattering back into ``out`` is safe because both
+        # gathered operands are copies and every stage reads only them; this
+        # drops the full-tile clone and the per-expression full-tile temporaries
+        # without changing the elementwise operation order.
+        rotated = torch.empty_like(xi)
+        product = torch.empty_like(xi)
+        torch.mul(xi, cos_t, out=rotated)
+        torch.mul(xj, sin_t, out=product)
+        rotated.add_(product)
+        torch.where(valid_mask, rotated, xi, out=rotated)
+        out.scatter_(2, gather_i, rotated)
+
+        torch.mul(xj, cos_t, out=rotated)
+        torch.mul(xi, sin_t, out=product)
+        rotated.sub_(product)
+        torch.where(valid_mask, rotated, xj, out=rotated)
+        out.scatter_(2, gather_j, rotated)
+        del xi, xj, rotated, product
     return out.reshape(rows, num_groups * group_size)
 
 
@@ -389,11 +422,16 @@ def apply_paro_rotation_vectorized(
     else:
         scale_tensor = None
 
-    pairs = pairs.to(device=x2d.device, dtype=torch.int64)
-    theta = theta.to(device=x2d.device, dtype=torch.float32)
     rows = x2d.shape[0]
     result = torch.empty(x2d.shape, dtype=input_dtype, device=x2d.device)
     tile_rows = _paro_rotation_tile_rows(hidden, work_dtype)
+    if rows > tile_rows:
+        # Multiple tiles reuse every rotation row, so convert the whole pair
+        # and angle tables once.  A single tile converts one rotation row at a
+        # time inside the helper, which avoids holding full int64/FP32 copies
+        # beside the work plane on small decode batches.
+        pairs = pairs.to(device=x2d.device, dtype=torch.int64)
+        theta = theta.to(device=x2d.device, dtype=torch.float32)
     for start in range(0, rows, tile_rows):
         stop = min(start + tile_rows, rows)
         tile = _paro_rotation_vectorized_tile(
@@ -407,6 +445,7 @@ def apply_paro_rotation_vectorized(
             half_group=half_group,
         )
         result[start:stop] = tile.to(dtype=input_dtype)
+        del tile
 
     return result.reshape(orig_shape)
 
@@ -1388,9 +1427,7 @@ class _ParoRotateTensorFunc(torch.autograd.Function):
             else:
                 product = _rotation_scale_product(x_view, grad, chunk_rows=chunk_rows)
             grad_scale = (
-                product.sum(0)
-                .to(dtype=scale_tensor.dtype, device=scale_tensor.device)
-                .reshape_as(scale_tensor)
+                product.sum(0).to(dtype=scale_tensor.dtype, device=scale_tensor.device).reshape_as(scale_tensor)
             )
             del product
             if consumed_grad:

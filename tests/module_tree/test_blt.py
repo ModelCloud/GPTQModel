@@ -10,7 +10,7 @@ from gptqmodel.models.ports.blt import BltConfig, BltForCausalLM
 def test_every_global_decoder_projection_has_a_quantization_plan():
     with torch.device("meta"):
         model = BltForCausalLM(BltConfig(**tiny()))
-    wrapper = MODEL_MAP["blt"](model=model, quantized=False, quantize_config=None)
+    wrapper = MODEL_MAP["blt"](model=model, quantized=False, quantization=None)
     plan = wrapper.module_plan()
     for layer in model.model.global_transformer.layers:
         assert wrapper.awq_fold_declarations(layer) == []

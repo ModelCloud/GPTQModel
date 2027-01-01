@@ -54,7 +54,7 @@ class _ClipProbeAWQProcessor(AWQProcessor):
 
 
 def _qcfg() -> QuantizeConfig:
-    return QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=IN_FEATURES)
+    return QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=IN_FEATURES)
 
 
 def _layer_and_features(names):

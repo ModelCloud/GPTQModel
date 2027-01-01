@@ -25,3 +25,7 @@ def normalize_checkpoint_state(state_dict, key_fn=checkpoint_key):
             raise ValueError(f"Multiple GroupViT weights resolve to {owner!r}")
         result[owner] = value
     return result
+
+
+def text_checkpoint_key(name):
+    return clip_key(name.removeprefix("text_model."))

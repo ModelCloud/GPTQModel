@@ -169,6 +169,8 @@ class LightGlueForKeypointMatching(TypedModelBase):
             return
         # Keep original detector indices through repeated compaction. Each view
         # can retain a different number of points, including none.
+        # Preserve the original pair count through pruning, excluding batch padding.
+        points = mask.sum().clamp_min(1)
         ids = torch.arange(n, device=x.device).expand(2, -1)
         for i, layer in enumerate(self.encoder.layers):
             x = layer(x, point_mask=mask, phase=phase[:, None])
@@ -178,7 +180,7 @@ class LightGlueForKeypointMatching(TypedModelBase):
             certainty = self.token_confidence[i].token(x).sigmoid().squeeze(-1)
             cutoff = 0.8 + 0.1 * math.exp(-4 * i / len(self.encoder.layers))
             uncertain = certainty < cutoff
-            if self.config.depth_confidence > 0 and 1 - uncertain.sum() / (2 * n) > self.config.depth_confidence:
+            if self.config.depth_confidence > 0 and 1 - (uncertain & mask).sum() / points > self.config.depth_confidence:
                 break
             if self.config.width_confidence > 0:
                 keep = mask & (

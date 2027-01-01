@@ -15,6 +15,7 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization import magr
 from gptqmodel.quantization.config import GPTQConfig, MagRConfig, ResCompConfig
 from gptqmodel.quantization.gptq import GPTQ
@@ -511,12 +512,12 @@ def test_magr_zero_calibration_energy_uses_rtn_on_the_source_weight():
     layer = nn.Linear(4, 1, bias=False)
     with torch.no_grad():
         layer.weight.copy_(torch.tensor([[0.5, -1.25, 1.0, 2.0]]))
-    qcfg = GPTQConfig(bits=4, group_size=-1, magr=True, fallback=None, offload_to_disk=False)
+    qcfg = GPTQConfig(bits=4, group_size=-1, magr=True, fallback=None, offload=OffloadConfig(enabled=False))
     task = GPTQ(layer, qcfg=qcfg)
     task.quantizer.configure(perchannel=True)
     task.add_batch(torch.zeros(3, 4), None)
 
-    plain = GPTQ(layer, qcfg=GPTQConfig(bits=4, group_size=-1, fallback=None, offload_to_disk=False))
+    plain = GPTQ(layer, qcfg=GPTQConfig(bits=4, group_size=-1, fallback=None, offload=OffloadConfig(enabled=False)))
     plain.quantizer.configure(perchannel=True)
     expected = plain._fallback_quantize(FallbackStrategy.RTN, 128)
     actual = task.quantize()

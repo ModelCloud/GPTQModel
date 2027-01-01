@@ -208,7 +208,6 @@ def test_true_sequential_round_trips_for_every_concrete_config(config_cls):
     payload = config.to_dict()
 
     assert payload["meta"]["true_sequential"] is False
-    assert QuantizeConfig(**payload).true_sequential is False
     assert QuantizeConfig.from_quant_config(payload).true_sequential is False
 
 

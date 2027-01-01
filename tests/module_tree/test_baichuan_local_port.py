@@ -21,6 +21,7 @@ from gptqmodel.models.ports.baichuan.configuration_baichuan import BaichuanConfi
 from gptqmodel.models.ports.baichuan.modeling_baichuan import BaichuanForCausalLM
 from gptqmodel.quantization.awq.utils.module import get_op_name
 from gptqmodel.quantization.config import AWQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from tests.test_baichuan_local_port import tiny_model
 
 
@@ -44,7 +45,7 @@ def build(position, normalized, device="cpu"):
 def test_real_state_dict_owners_match_definition_and_checkpoint_layout(position, normalized, device):
     model = build(position, normalized, device)
     # The public loaded wrapper compiles the plan used by looper consumers.
-    wrapper = BaiChuanQModel(model=model, quantized=False, quantize_config=None)
+    wrapper = BaiChuanQModel(model=model, quantized=False, quantization=None)
     plan = wrapper.module_plan()
     assert isinstance(plan, ModulePlan)
     assert MODEL_MAP["baichuan"] is BaiChuanQModel
@@ -107,7 +108,7 @@ def test_awq_scale_folds_preserve_rope_and_alibi_layer_output(position, normaliz
 def test_awq_scaled_quantization_retains_all_five_real_projections(position, normalized, monkeypatch):
     torch.manual_seed(44)
     model = build(position, normalized)
-    wrapper = BaiChuanQModel(model=model, quantized=False, quantize_config=None)
+    wrapper = BaiChuanQModel(model=model, quantized=False, quantization=None)
     layer = model.model.layers[0]
     features, handles = {}, []
     for name in QUANTIZED:
@@ -124,7 +125,7 @@ def test_awq_scaled_quantization_retains_all_five_real_projections(position, nor
     assert [(get_op_name(layer, node["prev_op"]), [get_op_name(layer, target) for target in node["layers"]])
             for node in nodes] == EXPECTED_GROUPS
     before = {name: value.clone() for name, value in layer.state_dict().items()}
-    processor = AWQProcessor(tokenizer=None, qcfg=AWQConfig(device="cpu", group_size=8, fallback=None),
+    processor = AWQProcessor(tokenizer=None, qcfg=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=8, fallback=None),
                              calibration=CalibrationConfig(), gptq_model=wrapper, model=model,
                              calculate_w_wq_diff=False)
     processor.draw_progress = lambda *args, **kwargs: None

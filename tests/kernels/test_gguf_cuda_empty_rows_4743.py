@@ -39,6 +39,7 @@ def _layer() -> GGUFCudaKernel:
     object.__setattr__(layer, "in_features", IN_FEATURES)
     object.__setattr__(layer, "out_features", OUT_FEATURES)
     object.__setattr__(layer, "adapter", None)
+    object.__setattr__(layer, "bias", None)
     object.__setattr__(layer, "_ggml_cuda_plans", OrderedDict())
     return layer
 
@@ -86,3 +87,18 @@ def test_non_empty_input_still_requires_cuda(monkeypatch):
 
     with pytest.raises(RuntimeError, match="only supports CUDA inference"):
         _layer().forward(torch.empty((1, IN_FEATURES), dtype=torch.float16))
+
+
+@pytest.mark.parametrize("input_grad", [False, True])
+def test_zero_rows_preserve_bias_gradient(input_grad):
+    layer = _layer()
+    bias = torch.randn(OUT_FEATURES, requires_grad=True)
+    object.__setattr__(layer, "bias", bias)
+    x = torch.empty(2, 0, IN_FEATURES, requires_grad=input_grad)
+
+    layer.forward(x).sum().backward()
+
+    torch.testing.assert_close(bias.grad, torch.zeros_like(bias))
+    if input_grad:
+        torch.testing.assert_close(x.grad, torch.zeros_like(x))
+    assert not layer._ggml_cuda_plans

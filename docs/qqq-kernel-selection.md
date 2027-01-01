@@ -182,7 +182,7 @@ reuse the packed cache.
 | Numerics | Exact INT4 repacking and INT32 accumulation. The FP32 epilogue uses overflow-safe scale reassociation, adds bias once, and casts once to the activation dtype. Tests compare with an independent integer oracle at `rtol=atol=2e-3` and require bitwise eager and compiled parity on the covered inputs. |
 | Determinism | The repacker writes each output word once. GEMM uses a fixed K-block reduction order with no atomics. |
 | Arch coverage | The fused path was exercised on CUDA and ROCm. The Blackwell profile shares the CUDA tile configuration. |
-| Resources | The cold repacker writes four bits per weight and forms the nibbles in registers. It allocates the packed layout and small scale and permutation operands. The warmed path reuses its packed operands. The native GEMM's per-call INT32 reduce scratch is sized to the live rows the batch indexes: `M` rows for `M <= 64` (one row for single-token decode), and `64 * min(max_par, M // 64)` rows above. When every launch owns whole output-column slices, `global_reduce` never runs and one placeholder row replaces that buffer; see [QQQ small-batch reduce scratch](kernel-scratch-lifecycle.md#qqq-small-batch-reduce-scratch) and [QQQ unused prefill reduce scratch](kernel-scratch-lifecycle.md#qqq-unused-prefill-reduce-scratch). Activation quantization reads strided higher-rank views directly with a two-dimensional grid instead of copying the input; see [QQQ higher-rank activation quantization scratch](kernel-scratch-lifecycle.md#qqq-higher-rank-activation-quantization-scratch). |
+| Resources | The cold repacker writes four bits per weight and forms the nibbles in registers. It allocates the packed layout and small scale and permutation operands. The warmed path reuses its packed operands. The native GEMM's per-call INT32 reduce scratch is sized to the live rows the batch indexes: `M` rows for `M <= 64` (one row for single-token decode), and `64 * min(max_par, M // 64)` rows above. When every launch owns whole output-column slices, `global_reduce` never runs and one placeholder row replaces that buffer; see [QQQ small-batch reduce scratch](kernel-scratch-lifecycle.md#qqq-small-batch-reduce-scratch) and [QQQ unused prefill reduce scratch](kernel-scratch-lifecycle.md#qqq-unused-prefill-reduce-scratch). Activation quantization reads strided higher-rank views directly with a two-dimensional grid instead of copying the input; see [QQQ higher-rank activation quantization scratch](kernel-scratch-lifecycle.md#qqq-higher-rank-activation-quantization-scratch). The portable fused path bounds its transient INT8 activation-code plane by leading-axis row chunks; see [QQQ portable prefill activation-code chunks](kernel-scratch-lifecycle.md#qqq-portable-prefill-activation-code-chunks). |
 | Runtime contract | `CONSTRAINTS.compile_level` allows Inductor's `reduce-overhead` mode. `no KERNEL_FEATURE.GRAPH_CAPTURE` covers explicit graph capture. The module invalidates the cache on placement and checkpoint transitions. |
 | Selectability | `BACKEND.QQQ_TORCH` selects the portable module. Its family and input gate chooses the fused or Torch path. |
 
@@ -197,3 +197,14 @@ The regressions in `tests/kernels/test_qqq_torch_gpu_gemm.py` cover bitwise
 repacking, cross-stream ordering, the transient allocation of the compiled
 fused path, and strided higher-rank prefill inputs that must not copy the input
 before quantization.
+
+## Chunked portable prefill
+
+When the full INT8 activation-code plane would exceed 4M elements, the portable
+fused forward quantizes and multiplies bounded leading-axis row chunks into one
+preallocated output.  Each chunk keeps at least 16M output elements so launch
+overhead is amortized; decode and smaller batches retain the single-call path.
+Chunk rows align to `qqq_gemm_tile`'s `block_m`, and flattened row order is
+preserved for contiguous N-D and non-contiguous 2-D/3-D inputs, keeping outputs
+bitwise equal to the full-row path.  The measured peak reduction and latency
+table are in [QQQ portable prefill activation-code chunks](kernel-scratch-lifecycle.md#qqq-portable-prefill-activation-code-chunks).

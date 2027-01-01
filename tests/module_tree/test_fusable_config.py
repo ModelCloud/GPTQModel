@@ -117,7 +117,7 @@ def _wrapper(method="gptq", dtype=torch.float16, device="cpu", *, quantized=True
     qcfg = (QuantizeConfig if method == "gptq" else AWQConfig)(bits=bits, group_size=128 if aligned else 16,
                                                            sym=aligned, dynamic=dynamic)
     kwargs = {} if automatic is None else {"fusion_enabled": automatic}
-    wrapper = definition(model, quantized=quantized, quantize_config=qcfg, **kwargs)
+    wrapper = definition(model, quantized=quantized, quantization=qcfg, **kwargs)
     return wrapper, weights
 
 
@@ -165,7 +165,7 @@ def test_live_parent_and_renamed_projections_resolve_only_from_definition_tree(m
     mapping = RenamedDefinition.module_tree[-1]
     del mapping["mlp"]
     mapping["compute_unit"] = ("branch_alpha:0:gate:in=x", "branch_beta:0:up:in=x", "output:1:down")
-    model = RenamedDefinition(source.model, quantized=True, quantize_config=source.quantize_config)
+    model = RenamedDefinition(source.model, quantized=True, quantization=source.quantize_config)
     inputs = torch.randn(1, 3, 64, dtype=torch.float16)
     with torch.inference_mode():
         before = [layer.compute_unit(inputs) for layer in model.model.model.layers]
@@ -342,7 +342,7 @@ def test_extended_llama_config_consumes_real_qwen2_tree_and_parents():
     class UnsupportedQwen2QModel(Qwen2QModel):
         fusable = LlamaFusableConfig()
 
-    unsupported = UnsupportedQwen2QModel(actual, quantized=True, quantize_config=source.quantize_config)
+    unsupported = UnsupportedQwen2QModel(actual, quantized=True, quantization=source.quantize_config)
     with pytest.raises(ValueError, match="does not support model_type='qwen2'"):
         unsupported.fuse()
 
@@ -353,7 +353,7 @@ def test_extended_llama_config_consumes_real_qwen2_tree_and_parents():
     class OptInQwen2QModel(Qwen2QModel):
         fusable = QwenFusableConfig()
 
-    model = OptInQwen2QModel(actual, quantized=True, quantize_config=source.quantize_config)
+    model = OptInQwen2QModel(actual, quantized=True, quantization=source.quantize_config)
     ids = torch.tensor([[1, 2, 3]])
     with torch.no_grad():
         before = model.model(ids).logits

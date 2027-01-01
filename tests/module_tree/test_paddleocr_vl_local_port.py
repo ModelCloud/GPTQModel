@@ -54,7 +54,7 @@ def test_real_decoder_plan_and_owner_coverage(method):
     model.gptqmodel_effective_module_tree = tree
     assert PaddleOCRVLQModel._resolve_effective_module_tree(model, quantize_config) == tree
 
-    wrapper = PaddleOCRVLQModel(model=model, quantized=False, quantize_config=quantize_config)
+    wrapper = PaddleOCRVLQModel(model=model, quantized=False, quantization=quantize_config)
     plan = wrapper.module_plan()
     layers, prefixes = get_layers_with_prefixes(model, wrapper.extract_layers_node())
     assert len(layers) == 2
@@ -120,7 +120,7 @@ def test_released_inventory_owners_on_meta():
     assert len(released) == 620
     assert digest == "78794bff6dc590f03a3d3044ce740449e1eccf40a783df136a23157422788953"
 
-    wrapper = PaddleOCRVLQModel(model=model, quantized=False, quantize_config=QuantizeConfig())
+    wrapper = PaddleOCRVLQModel(model=model, quantized=False, quantization=QuantizeConfig())
     plan = wrapper.module_plan()
     for name in state:
         if name.startswith("model.layers."):

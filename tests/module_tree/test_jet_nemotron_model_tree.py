@@ -11,6 +11,7 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.fusable import require_fusable_config
 from gptqmodel.models.module_plan import ModulePlan
@@ -130,7 +131,7 @@ def test_real_decoder_weight_owners_resolve_in_plan():
     quantized = {
         name.split(":", 1)[0]
         for block in definition.simple_layer_modules(
-            model_config=config, quantize_config=SimpleNamespace(dynamic=None)
+            model_config=config, quantization=SimpleNamespace(dynamic=None)
         )
         for name in block
     }
@@ -214,8 +215,8 @@ def test_public_plain_awq_packs_every_selected_linear_without_groups(tmp_path):
 
     wrapper = GPTQModel.load(
         str(source),
-        quant=AWQConfig(
-            device="cpu", group_size=16, fallback=None, offload_to_disk=False
+        quantization=AWQConfig(
+            placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=False)
         ),
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.bfloat16),

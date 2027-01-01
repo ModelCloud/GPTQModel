@@ -46,7 +46,7 @@ def test_partial_tile_matches_per_row_oracle(out_features):
     # No `mse` override: the default CPU budget (16 MiB) yields cand_chunk ==
     # steps, the chunking that corrupted the tail tile before the fix.
     qcfg = QuantizeConfig(
-        quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=32,
+        method=METHOD.AWQ, format=FORMAT.GEMM, group_size=32,
     )
     processor = _ClipTestAWQProcessor(qcfg)
 
@@ -73,10 +73,10 @@ def test_partial_tile_bounds_do_not_depend_on_candidate_chunk(out_features):
     weight = torch.randn(out_features, 96, generator=generator)
     input_feat = torch.randn(13, 96, generator=generator)
     chunked_cfg = QuantizeConfig(
-        quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=32,
+        method=METHOD.AWQ, format=FORMAT.GEMM, group_size=32,
     )
     single_cfg = QuantizeConfig(
-        quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=32,
+        method=METHOD.AWQ, format=FORMAT.GEMM, group_size=32,
         mse={"clip_grid_budget": 0},
     )
 

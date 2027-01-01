@@ -10,6 +10,7 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization.config import GPTQConfig, OSAQConfig, QuantizeConfig
 from gptqmodel.quantization.gptq import GPTQ
 from gptqmodel.quantization.osaq import osaq_preprocess
@@ -375,7 +376,7 @@ def test_osa_config_accepts_nested_shapes_and_serializes():
     assert config.osaq.solver == "rtn"
     payload = config.to_dict()
     assert payload["meta"]["osaq"] == config.osaq.meta_payload()
-    restored = QuantizeConfig(**payload)
+    restored = QuantizeConfig.from_quant_config(payload)
     assert isinstance(restored, GPTQConfig)
     assert restored.osaq == config.osaq
 
@@ -442,7 +443,7 @@ def _run_gptq(weight, rows, osaq, *, pad_cols=0):
         act_group_aware=False,
         osaq=osaq,
         fallback=None,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         mse=0,
     )
     if pad_cols:

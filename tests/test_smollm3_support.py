@@ -16,7 +16,7 @@ def test_smollm3_model_type_selects_llama_definition(tmp_path):
 def test_smollm3_quantization_groups_match_runtime_projection_order():
     layer_modules = LlamaQModel.simple_layer_modules(
         model_config=SimpleNamespace(),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
 
     assert layer_modules == [

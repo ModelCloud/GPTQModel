@@ -32,6 +32,7 @@ from ...utils.vptq import (
     vptq_index_bits,
     vptq_outlier_enabled,
     vptq_packed_words,
+    vptq_weight_is_finite,
 )
 from . import WeightOnlyQuantLinear
 from ._adapter_output import finish_adapter
@@ -62,11 +63,77 @@ _BF16_TO_FP16_OVERFLOW = 65408.0
 _VPTQ_FORWARD_TILE_BYTES = 96 * 1024 * 1024
 _VPTQ_FORWARD_TILE_MAX_ROWS = 4096
 _VPTQ_TILED_MAX_TOKENS = 16
+# Bound the FP32 reduction product plane of the CUDA prefill path without
+# splitting the reconstructed weight. Row chunks follow the measured CUDA
+# regime: narrow outputs use 2048 rows, wide outputs 1024 rows.
+_VPTQ_PREFILL_PRODUCT_BYTES = 32 * 1024 * 1024
+_VPTQ_PREFILL_CHUNK_ROWS = 2048
+_VPTQ_PREFILL_CHUNK_ROWS_WIDE_OUT = 1024
+_VPTQ_PREFILL_WIDE_OUT_THRESHOLD = 8192
 # Bound the residual gather temporary added to the already-materialized main
 # tile. The main gather stays live until the residual add finishes, so a
 # full-size residual copy doubles the decode scratch on the default residual
 # configuration.
 _VPTQ_RESIDUAL_TILE_BYTES = 16 * 1024 * 1024
+
+
+def _vptq_prefill_chunk_rows(module: "VPTQLinear", x: torch.Tensor, rows: int):
+    """Return the prefill row chunk for the FP32 reduction product plane."""
+
+    if x.device.type != "cuda" or IS_ROCM:
+        return None
+    if x.dtype not in (torch.float16, torch.bfloat16):
+        return None
+    out_features = module.out_features
+    if rows * out_features * 4 <= _VPTQ_PREFILL_PRODUCT_BYTES:
+        return None
+    chunk_rows = (
+        _VPTQ_PREFILL_CHUNK_ROWS_WIDE_OUT
+        if out_features > _VPTQ_PREFILL_WIDE_OUT_THRESHOLD
+        else _VPTQ_PREFILL_CHUNK_ROWS
+    )
+    return chunk_rows if rows > chunk_rows else None
+
+
+def _vptq_row_chunks(x: torch.Tensor, chunk_rows: int):
+    """Slice leading axes before flattening so a copy spans at most one chunk."""
+    if x.is_contiguous() or x.ndim <= 2:
+        flat = x.reshape(-1, x.shape[-1])
+        for start in range(0, flat.shape[0], chunk_rows):
+            yield flat[start : start + chunk_rows]
+        return
+
+    inner_rows = math.prod(x.shape[1:-1])
+    if inner_rows > chunk_rows:
+        for index in range(x.shape[0]):
+            yield from _vptq_row_chunks(x[index], chunk_rows)
+        return
+
+    step = chunk_rows // inner_rows
+    for start in range(0, x.shape[0], step):
+        yield x[start : start + step]
+
+
+def _vptq_chunked_fp32_reduce(
+    x: torch.Tensor,
+    weight: torch.Tensor,
+    bias: torch.Tensor | None,
+    rows: int,
+    chunk_rows: int,
+):
+    """Reduce bounded row chunks into one output without a full product plane."""
+
+    out = torch.empty(
+        (rows, weight.shape[0]), dtype=x.dtype, device=x.device
+    )
+    start = 0
+    for chunk in _vptq_row_chunks(x, chunk_rows):
+        flat = chunk.reshape(-1, x.shape[-1])
+        stop = start + flat.shape[0]
+        out[start:stop] = linear_fp32_reduce(flat, weight, bias)
+        del flat
+        start = stop
+    return out.reshape(x.shape[:-1] + (weight.shape[0],))
 
 
 def _as_pair(value: Any, name: str) -> List[int]:
@@ -607,8 +674,8 @@ class VPTQLinear(WeightOnlyQuantLinear):
                 f"VPTQLinear `{self.name}`: `vptq_result` must provide codebooks and indices."
             )
         quantized_weight = getattr(result, "quantized_weight", None)
-        if quantized_weight is not None and not bool(
-            torch.isfinite(quantized_weight).all()
+        if quantized_weight is not None and not vptq_weight_is_finite(
+            quantized_weight
         ):
             raise ValueError(
                 f"VPTQLinear `{self.name}`: `quantized_weight` contains non-finite values."
@@ -1127,16 +1194,19 @@ class VPTQLinear(WeightOnlyQuantLinear):
         selected = selected.view(
             self.group_num, self.num_indices, self.group_size, self.vector_len
         ).permute(0, 1, 3, 2)
-        arithmetic_dtype = torch.float64 if dtype == torch.float64 else torch.float32
-        weight = selected.to(arithmetic_dtype).reshape(self.group_num, -1, self.group_size)
+        # The plain-codebook path has no residual or affine arithmetic to run
+        # wide: cast each gathered codebook value straight to the requested
+        # dtype instead of materializing an FP32 weight first.
+        weight = selected.to(dtype).reshape(self.group_num, -1, self.group_size)
         weight = weight.permute(1, 0, 2).reshape(-1, self.group_num * self.group_size)
         if self.row_padding:
             weight = weight[:-self.row_padding]
-        return weight[:, :self.in_features].to(dtype)
+        return weight[:, :self.in_features]
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         bias = getattr(self, "bias", None)
-        if self.input_rows(x) == 0:
+        rows = self.input_rows(x)
+        if rows == 0:
             return self.empty_linear_output(x)
 
         rounding_dtype = codebook_rounding_dtype(x.dtype, self.centroids.weight.dtype)
@@ -1144,7 +1214,7 @@ class VPTQLinear(WeightOnlyQuantLinear):
         use_group_major = self._cuda_group_major_eligible and x.is_cuda
         tile_bounds = (
             self._forward_tile_bounds(wide=wide)
-            if not use_group_major and x.numel() // self.in_features <= _VPTQ_TILED_MAX_TOKENS
+            if not use_group_major and rows <= _VPTQ_TILED_MAX_TOKENS
             else None
         )
         if not wide:
@@ -1152,7 +1222,13 @@ class VPTQLinear(WeightOnlyQuantLinear):
             if tile_bounds is None:
                 decode = self._dequantize_cuda_group_major if use_group_major else self.dequantize
                 weight = decode(dtype=rounding_dtype).to(dtype=x.dtype, device=x.device)
-                out = linear_fp32_reduce(x, weight, promoted_bias)
+                chunk_rows = _vptq_prefill_chunk_rows(self, x, rows)
+                if chunk_rows is None:
+                    out = linear_fp32_reduce(x, weight, promoted_bias)
+                else:
+                    out = _vptq_chunked_fp32_reduce(
+                        x, weight, promoted_bias, rows, chunk_rows
+                    )
             else:
                 tiles = []
                 for index_start, index_end, row_start, row_end in tile_bounds:

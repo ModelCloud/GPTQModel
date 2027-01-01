@@ -215,7 +215,7 @@ class StandaloneMamba(nn.Module, metaclass=StandaloneConfigBoundary):
         return DecoderOutput(self.lm_head(hidden).float(), cache)
 
     def continuous_dispatch(
-        self, *, max_batch_size=8, kv=None,
+        self, *, batching=None, kv=None,
     ):
         weight = self.backbone.embeddings.weight
         return ContinuousDispatch(
@@ -226,7 +226,7 @@ class StandaloneMamba(nn.Module, metaclass=StandaloneConfigBoundary):
             layer_count=len(self.backbone.layers),
             model_masks=True,
             kv=kv,
-            max_batch_size=max_batch_size,
+            batching=batching,
         )
 
     def continuous_batcher(self, **kwargs):

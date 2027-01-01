@@ -12,6 +12,7 @@ more than a full quantization step (about 1.57 for a `[0.5, 2.0]` group).
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization.config import RTNConfig, SmoothMSE
 from gptqmodel.quantization.rtn import RTN
@@ -27,7 +28,7 @@ def _quantize(sign: int):
         group_size=128,
         sym=False,
         smooth=SmoothMSE(),
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     dequant, scales, zeros, groups, *_ = RTN(source, config).quantize()
     return source, dequant, scales, zeros, groups

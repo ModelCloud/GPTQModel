@@ -10,6 +10,9 @@ from pathlib import Path
 
 import torch
 
+from gptqmodel.quantization.config import OffloadConfig
+from gptqmodel.utils.load_policy import PlacementConfig
+
 from ..quantization.gsq_training import staged_projection_names
 from ..quantization.gsq_training_config import GSQTrainingConfig
 from ..utils.tensor import tensor_buffer
@@ -514,7 +517,7 @@ def quantize_llama_gsq_model(model, documents, *, bits, group_size, gsq=None, la
     return run
 
 
-def dynamic_layer_bits(quantize_config):
+def dynamic_layer_bits(quantization):
     """Resolve a `dynamic` map into ``{decoder_layer_index: bits}`` or ``None``.
 
     A budget-constrained bit-allocation search produces one width per decoder
@@ -526,7 +529,7 @@ def dynamic_layer_bits(quantize_config):
     """
     import pcre
 
-    dynamic = getattr(quantize_config, 'dynamic', None)
+    dynamic = getattr(quantization, 'dynamic', None)
     if not dynamic:
         return None
     pattern = pcre.compile(r'^model\.layers\.(\d+)$')
@@ -583,8 +586,8 @@ def prepare_llama_gsq_export(model, run, *, blocks=None):
     qcfg = GPTQConfig(bits=uniform if uniform is not None else
                       (run['bits'] if not isinstance(run['bits'], dict) else min(widths)),
                       group_size=run['group_size'], sym=True, desc_act=False,
-                      act_group_aware=False, format=FORMAT.GPTQ_V2, offload_to_disk=False,
-                      device=str(next(model.parameters()).device))
+                      act_group_aware=False, format=FORMAT.GPTQ_V2, offload=OffloadConfig(enabled=False),
+                      placement=PlacementConfig(device=str(next(model.parameters()).device)))
     if len(widths) > 1:
         # Load-time module construction resolves per-module bits from `dynamic`
         # (utils/model.py), so a non-uniform export must publish the assignment

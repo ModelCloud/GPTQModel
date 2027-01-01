@@ -25,8 +25,9 @@ from gptqmodel.quantization.config import (
     QuantizeConfig,
     SpQRConfig,
 )
-from gptqmodel.quantization.spqr import SpQR
+from gptqmodel.quantization.spqr import SpQR, fit_spqr_weight
 from gptqmodel.utils.backend import BACKEND
+from gptqmodel_torch.conv1d import Conv1D
 
 
 def test_config_defaults_validation_and_roundtrip():
@@ -188,3 +189,39 @@ def test_processor_helpers_and_invalid_configs():
     assert processor.has_captured_input_ids("layer") is True
     with pytest.raises(NotImplementedError):
         processor.set_calibration_dataset(object())
+
+
+def test_processor_conv1d_source_dtype_and_replay_match_direct_fit():
+    linear = Conv1D(nf=32, nx=16).to(torch.float16)
+    with torch.no_grad():
+        linear.weight.copy_(
+            torch.randn((16, 32), dtype=torch.float16) * 0.2
+        )
+        linear.bias.copy_(torch.randn((32,), dtype=torch.float16) * 0.1)
+    named = NamedModule(linear, "proj", "model.layers.0.proj", layer_index=0)
+    processor = SpQRProcessor(
+        tokenizer=None,
+        qcfg=SpQRConfig(simplified_outliers=True),
+        calibration=CalibrationConfig(),
+    )
+    processor.total_calibration_tokens = 4
+    processor.preprocess(named)
+    processor.tasks["proj"].nsamples = 0
+
+    expected = fit_spqr_weight(
+        linear.weight.detach().t().contiguous(),
+        hessian=None,
+        outlier_relative_threshold=0.2,
+        simplified_outliers=True,
+    )
+    processor.process(named)
+    result = named.state["spqr_result"]
+    assert result.quantized_weight is None
+    assert result.qweight.device.type == "cpu"
+    assert linear.weight.dtype == torch.float16
+    assert torch.equal(
+        linear.weight.detach(),
+        expected.quantized_weight.t().contiguous(),
+    )
+    assert torch.equal(result.qweight, expected.qweight)
+    assert torch.equal(result.group_codes, expected.group_codes)

@@ -8,7 +8,16 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.blip import BlipQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.blip.checkpoint import checkpoint_key
@@ -148,9 +157,9 @@ def test_quantized_caption_round_trip_with_checkpoint_aliases(checkpoint, tmp_pa
     from PIL import Image
 
     source, bias = checkpoint
-    config = quantizer(bits=4, group_size=16, device="cpu", offload_to_disk=quantizer is GPTQConfig)
+    config = quantizer(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=quantizer is GPTQConfig))
     config.fallback = None
-    wrapper = GPTQModel.load(source, quant=config, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    wrapper = GPTQModel.load(source, quantization=config, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     assert type(wrapper) is BlipQModel
     assert wrapper.processor.tokenizer.__class__.__module__.startswith("tokenicer.")
     images = [Image.new("RGB", (20, 15), color) for color in ("orange", "green")]
@@ -280,9 +289,11 @@ def test_retrieval_and_vqa_packed_reload(checkpoint, tmp_path, quantizer, vqa):
     )
     model.save(source, state_dict=weights)
     options = {"backend": BACKEND.TORCH, "hub": HubConfig(offline=True), "dtypes": DtypeConfig(compute=torch.bfloat16)}
-    config = quantizer(bits=4, group_size=16, device="cpu", fallback=None, offload_to_disk=quantizer is GPTQConfig)
-    wrapper = GPTQModel.load(source, quant=config, **options)
+    config = quantizer(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=quantizer is GPTQConfig))
+    wrapper = GPTQModel.load(source, quantization=config, **options)
     rows = [{"pixel_values": torch.randn(1, 3, 16, 16)} for _ in range(2)]
+    if quantizer is GPTQConfig:
+        rows[1] = {"pixel_values": torch.randn(1, 3, 24, 16), "interpolate_pos_encoding": torch.tensor([True])}
     wrapper.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     wrapper.save(tmp_path / "packed")
     loaded = GPTQModel.load(tmp_path / "packed", placement=PlacementConfig(device="cpu"), **options)
@@ -363,3 +374,56 @@ def test_blip_half_precision_matches_reference(dtype):
     actual = model(**inputs)
     for name in ("logits", "image_embeds", "attentions"):
         torch.testing.assert_close(getattr(actual, name), getattr(expected, name), atol=0, rtol=0)
+
+
+@torch.no_grad()
+def test_vqa_ignored_answer_labels_are_not_embedded():
+    model = BlipForQuestionAnswering(BlipConfig(**vqa_config())).eval()
+    labels = torch.tensor([[5, 12, 3], [5, 3, -100]])
+    inputs = {
+        "input_ids": torch.tensor([[2, 7, 3], [2, 11, 3]]),
+        "pixel_values": torch.randn(2, 3, 16, 16),
+        "decoder_attention_mask": labels.ne(-100),
+        "labels": labels,
+    }
+    expected = model(**inputs, decoder_input_ids=labels.masked_fill(labels == -100, 0))
+    actual = model(**inputs)
+    torch.testing.assert_close(actual.logits, expected.logits)
+    torch.testing.assert_close(actual.loss, expected.loss)
+    assert labels[1, -1] == -100
+
+
+@pytest.mark.parametrize("quantizer", [GPTQConfig, AWQConfig])
+def test_blip_vision_standalone_reload(tmp_path, quantizer):
+    from gptqmodel import HubConfig
+    from gptqmodel.models.ports.blip.configuration import BlipVisionConfig
+    from gptqmodel.models.ports.blip.modeling import BlipVisionModel
+
+    native = BlipVisionModel(BlipVisionConfig(**tiny_config()["vision_config"])).eval()
+    state = native.state_dict()
+    key = "encoder.layers.0.self_attn.fused_qkv.weight"
+    state[key.replace("fused_qkv", "qkv")] = state.pop(key)
+    if quantizer is GPTQConfig:
+        state = {"vision_model." + name: value for name, value in state.items()}
+    native.save(tmp_path, state_dict=state)
+    BlipImageProcessor(size={"height": 16, "width": 16}).save(tmp_path)
+    options = {"backend": BACKEND.TORCH, "hub": HubConfig(offline=True), "dtypes": DtypeConfig(compute=torch.bfloat16)}
+    cpu = PlacementConfig(device="cpu")
+    recipe = quantizer(bits=4, group_size=16, placement=cpu, fallback=None, offload=OffloadConfig(enabled=False))
+    wrapper = GPTQModel.load(tmp_path, quantization=recipe, **options)
+    images = torch.randint(0, 256, (2, 3, 24, 24), dtype=torch.uint8)
+    rows = [dict(wrapper.processor(image)) for image in images]
+    wrapper.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    wrapper.save(tmp_path / "packed")
+    loaded = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
+    assert {name for name, layer in loaded.model.named_modules() if hasattr(layer, "qweight")} == {
+        f"encoder.layers.{index}.{field}" for index in range(2)
+        for field in ("self_attn.fused_qkv", "self_attn.out", "mlp.up", "mlp.down")
+    }
+    with torch.inference_mode():
+        pixels = loaded.processor(images).pixel_values.bfloat16()
+        expected = wrapper.model(pixels)
+        actual = loaded.model(pixels)
+        assert actual.last_hidden_state.shape == (2, 5, 48)
+        for field in ("last_hidden_state", "pooler_output"):
+            torch.testing.assert_close(actual[field], expected[field], atol=0, rtol=0)

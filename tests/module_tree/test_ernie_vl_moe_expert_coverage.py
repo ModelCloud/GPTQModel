@@ -35,6 +35,7 @@ from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.ernie4_5_vl_moe import Ernie4_5_VLMoeQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.model import find_modules, get_layers_with_prefixes
 
 
@@ -54,7 +55,7 @@ pytestmark = pytest.mark.skipif(
 
 
 def _quantizable_specs(definition, config) -> list[str]:
-    blocks = definition.simple_layer_modules(model_config=config, quantize_config=QC)
+    blocks = definition.simple_layer_modules(model_config=config, quantization=QC)
     return sorted({name.split(":", 1)[0] for block in blocks for name in block})
 
 
@@ -414,8 +415,8 @@ def test_quantized_model_covers_both_expert_families(tmp_path):
 
     module = GPTQModel.load(
         str(model_dir),
-        quant=QuantizeConfig(
-            bits=4, group_size=32, desc_act=False, device="cpu"
+        quantization=QuantizeConfig(
+            bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu")
         ),
         backend=BACKEND.TORCH,
     )
@@ -448,7 +449,7 @@ def test_looper_records_no_miss_for_expanded_expert_specs(ernie_case):
     sparse = ernie_case.layers[SPARSE_LAYER]
     full = set(find_modules(sparse))
     blocks = ernie_case.definition.simple_layer_modules(
-        model_config=ernie_case.config, quantize_config=QC
+        model_config=ernie_case.config, quantization=QC
     )
     names = [name.split(":", 1)[0] for block in blocks for name in block]
 

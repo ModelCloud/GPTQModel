@@ -1336,7 +1336,7 @@ class LoopProcessor:
                 module=model.model,
                 submodule=module,
                 sym=qcfg.sym,
-                device=qcfg.device,
+                device=qcfg.placement.device,
                 lm_head_name=model.lm_head,
                 pack_dtype=qcfg.pack_dtype,
                 register_buffers=False,

@@ -21,6 +21,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
 )
 from gptqmodel.models.definitions.fun_asr_nano import FunAsrNanoQModel
@@ -72,7 +73,15 @@ def test_released_tensor_inventory_and_quantization_plan():
     weights = {name: list(tensor.shape) for name, tensor in model.state_dict().items()
                if name not in model._tied_weights_keys}
     assert len(weights) == 1540
-    assert hashlib.sha256(json.dumps(weights, sort_keys=True).encode()).hexdigest() == "5712c3a481373c932e9eb49614df6e41d2b1fe63f181246856ce965113c40b53"
+    # Keep the original reference digest across the runtime norm rename.
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
+
+    reference = {k.replace(".post_attn_layernorm.", ".post_attention_layernorm."): shape
+                 for k, shape in weights.items()}
+    for name, shape in reference.items():
+        if ".post_attention_layernorm." in name:
+            assert weights[canonicalize_checkpoint_leaf(name)] == shape
+    assert hashlib.sha256(json.dumps(reference, sort_keys=True).encode()).hexdigest() == "5712c3a481373c932e9eb49614df6e41d2b1fe63f181246856ce965113c40b53"
     assert model.lm_head.weight is model.get_input_embeddings().weight
     assert checkpoint_key("model.audio_tower.layers.0.self_attn.fsmn.conv.weight") in weights
     assert checkpoint_key("model.multi_modal_projector.linear_2.bias") in weights
@@ -116,7 +125,7 @@ def test_padded_san_m_adaptor_and_cached_logits_match_oracle(tied):
             mask = torch.nn.functional.pad(batch["attention_mask"], (0, 1 + step), value=True)
             position_ids = mask.long().sum(-1, keepdim=True) - 1
             prefill = model(next_ids, attention_mask=mask, position_ids=position_ids, cache=prefill.cache, use_cache=True)
-            oracle = expected(next_ids, attention_mask=mask, position_ids=position_ids, cache=oracle.cache, use_cache=True)
+            oracle = expected(next_ids, attention_mask=mask, position_ids=position_ids, past_key_values=oracle.past_key_values, use_cache=True)
             torch.testing.assert_close(prefill.logits, oracle.logits)
         with pytest.raises(ValueError, match="Each audio placeholder count"):
             model(**{**batch, "input_ids": tokens.flip(0)})
@@ -247,10 +256,10 @@ def test_native_speech_loader_restores_publisher_keys(nested_checkpoint):
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_nested_assets_and_packed_decoder_round_trip(tmp_path, nested_checkpoint, method):
     root, subfolder = nested_checkpoint
-    quant = method(bits=4, group_size=16, sym=method is GPTQConfig, device="cpu",
-                   offload_to_disk=method is GPTQConfig, fallback=None)
+    quant = method(bits=4, group_size=16, sym=method is GPTQConfig, placement=PlacementConfig(device="cpu"),
+                   offload=OffloadConfig(enabled=method is GPTQConfig), fallback=None)
     args = {'backend': BACKEND.TORCH, 'dtypes': DtypeConfig(compute=torch.bfloat16), 'attn': EagerAttn()}
-    source = GPTQModel.load(root, hub=HubConfig(subfolder=subfolder, offline=True), quant=quant, **args)
+    source = GPTQModel.load(root, hub=HubConfig(subfolder=subfolder, offline=True), quantization=quant, **args)
     if source.checkpoint_source is not None:
         assert source.checkpoint_source.resolve_tensor_source("model.language_model.layers.0.self_attn.q", "weight")[0] == (
             "model.language_model.layers.0.self_attn.q_proj.weight"
@@ -277,3 +286,39 @@ def test_nested_assets_and_packed_decoder_round_trip(tmp_path, nested_checkpoint
     result = packed.generate(**inputs, max_new_tokens=2, do_sample=False, return_dict_in_generate=True, output_scores=True)
     assert all(torch.isfinite(scores).all() for scores in result.scores)
     assert torch.equal(result.sequences[:, :inputs.input_ids.size(1)], inputs.input_ids)
+
+
+def test_audio_norm_checkpoint_alias():
+    prefix = "model.audio_tower.layers.0."
+    for suffix in ("bias", "weight"):
+        name = prefix + "post_attn_layernorm." + suffix
+        assert checkpoint_key(prefix + "post_attention_layernorm." + suffix) == name
+        assert checkpoint_key(name) == name
+
+
+@pytest.mark.parametrize("keep", [0, 2])
+def test_fun_asr_loss_respects_aligned_targets_and_accumulation_count(keep):
+    model = FunAsrNanoForConditionalGeneration(FunAsrNanoConfig(**tiny_config())).eval()
+    ids = torch.tensor([[1, 4, 5, 2]])
+    targets = torch.tensor([[4, 5, 2, -100]])[:, -keep:]
+    output = model(ids, labels=ids, shift_labels=targets, logits_to_keep=keep, num_items_in_batch=6)
+    expected = torch.nn.functional.cross_entropy(output.logits.transpose(1, 2), targets, reduction="sum") / 6
+    torch.testing.assert_close(output.loss, expected)
+
+
+@torch.inference_mode()
+def test_precomputed_audio_respects_per_prompt_frame_mask():
+    model = FunAsrNanoForConditionalGeneration(FunAsrNanoConfig(**tiny_config())).eval()
+    frames = torch.linspace(-1, 1, 2 * 5 * 24).reshape(2, 5, 24)
+    frame_mask = torch.arange(5) < torch.tensor([[5], [2]])
+    ids = torch.tensor([[1, 3, 3, 3, 3, 3, 6], [0, 0, 0, 1, 3, 3, 5]])
+    audio = model.get_audio_features(frames, frame_mask)
+    batch = {"input_ids": ids, "attention_mask": ids.ne(0), "input_features_mask": frame_mask, "use_cache": False}
+    expected = model(**batch, input_features=frames)
+    cached = model(**batch, mm_encoder_outputs={"audio": audio})
+    torch.testing.assert_close(cached.logits, expected.logits)
+    # Same total of seven frames, but three would leak from the first clip to the second.
+    swapped = ids.flip(0)
+    with pytest.raises(ValueError, match="Each audio placeholder count"):
+        model(input_ids=swapped, attention_mask=swapped.ne(0), input_features_mask=frame_mask,
+              mm_encoder_outputs={"audio": audio}, use_cache=False)

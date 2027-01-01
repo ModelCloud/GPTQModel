@@ -21,3 +21,14 @@ class OwlViTConfig(CLIPConfig):
             raise ValueError("OWL requires a positive square grid of whole patches")
         if self.projection_dim != self.text_config.hidden_size:
             raise ValueError("OWL detector queries require a projection matching the text width")
+
+
+class OwlViTVisionConfig(CLIPVisionConfig):
+    model_type = "owlvit_vision_model"
+    image_size: int = 768
+
+
+class OwlViTTextConfig(CLIPTextConfig):
+    model_type = "owlvit_text_model"
+    max_position_embeddings: int = 16
+    pad_token_id: int = 0

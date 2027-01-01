@@ -369,7 +369,11 @@ def gptvq_weighted_mean_update(
         raise ValueError(
             f"GPTVQ n_centroids must be a positive integer, got {n_centroids!r}."
         )
-    if bool((assignments < 0).any()) or bool((assignments >= n_centroids).any()):
+    # An exclusive bound of 256 wraps to zero in a uint8 comparison.
+    # Skip the upper test when every representable value fits the codebook.
+    if bool((assignments < 0).any()) or (
+        n_centroids <= torch.iinfo(assignments.dtype).max and bool((assignments >= n_centroids).any())
+    ):
         raise ValueError("GPTVQ M-step assignments are out of range.")
     if not isinstance(weights, torch.Tensor):
         raise ValueError("GPTVQ M-step weights must be a tensor.")

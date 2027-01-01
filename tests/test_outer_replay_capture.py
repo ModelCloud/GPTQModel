@@ -16,9 +16,11 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.base import outer_replay_key
 from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 NATIVE = Path(__file__).resolve().parent / "fixtures" / "ports" / "native_parity"
@@ -59,7 +61,7 @@ def test_declared_outer_kwargs_hook_the_removed_hooks_module(model_type, monkeyp
     nn.Module.__init__(definition)
     definition.model = model
     # Only the outer hook is under test; side-module staging has its own test.
-    definition.quantize_config = SimpleNamespace(device="meta", offload_to_disk=True, offload_to_disk_path="/x")
+    definition.quantize_config = SimpleNamespace(placement=PlacementConfig(device="meta"), offload=OffloadConfig(enabled=True, path='/x'))
     definition.shell_module_materialize = lambda module, device, module_path=None, **_: module
     monkeypatch.setattr(definition_cls, "calibration_device_module_paths", lambda self: (), raising=False)
     monkeypatch.setattr(sys.modules[definition_cls.__module__], "offload_to_disk", lambda **_: None, raising=False)

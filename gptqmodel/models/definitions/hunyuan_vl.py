@@ -79,7 +79,7 @@ class HunYuanVLQModel(BaseQModel):
 
     def _materialize_module(self, parent, name: str, module_path: str):
         module = getattr(parent, name)
-        target_device = normalize_device_like(self.quantize_config.device) or CPU
+        target_device = normalize_device_like(self.quantize_config.placement.device) or CPU
         setattr(
             parent,
             name,
@@ -112,12 +112,12 @@ class HunYuanVLQModel(BaseQModel):
             (core_model, "vision_tower"),
         )
 
-        if self.quantize_config.offload_to_disk:
+        if self.quantize_config.offload.enabled:
             for parent, name in modules:
                 offload_to_disk(
                     model=parent,
                     module=getattr(parent, name),
-                    disk_path=self.quantize_config.offload_to_disk_path,
+                    disk_path=self.quantize_config.offload.path,
                 )
             return
 

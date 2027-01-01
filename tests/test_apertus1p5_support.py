@@ -11,7 +11,7 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from torch import nn
 
-from gptqmodel import BACKEND, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, GPTQModel, OffloadConfig, QuantizeConfig
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.apertus import Apertus1p5QModel, Apertus1p5TextQModel
 from gptqmodel.models.local import LocalModelLoader
@@ -24,6 +24,7 @@ from gptqmodel.models.ports.apertus.modeling_apertus1p5 import (
     Apertus1p5VisionTokenizerModel,
 )
 from gptqmodel.models.ports.runtime import TokenizersBackend
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.offload import materialize_remaining_meta_modules
 from gptqmodel.weight_loader.hooks import AlignDevicesHook, add_hook_to_module
 from gptqmodel.weight_loader.translate import CheckpointTranslator
@@ -68,7 +69,7 @@ def test_apertus_v15_model_types_select_definitions(monkeypatch):
 def test_apertus_v15_module_tree_matches_multimodal_checkpoint_layout():
     layer_modules = Apertus1p5QModel.simple_layer_modules(
         model_config=SimpleNamespace(),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
     flat_modules = {name for block in layer_modules for name in block}
 
@@ -313,12 +314,12 @@ def test_apertus_v15_lazy_load_materializes_the_vision_encoder(tiny_apertus1p5_c
         group_size=32,
         desc_act=False,
         lm_head=False,
-        device="cpu",
-        offload_to_disk=True,
+        placement=PlacementConfig(device="cpu"),
+        offload=OffloadConfig(enabled=True),
     )
     model = GPTQModel.load(
         str(tiny_apertus1p5_checkpoint),
-        quant=quantize_config,
+        quantization=quantize_config,
         backend=BACKEND.TORCH,
     )
     vision_tokenizer = model.model.model.vision_tokenizer

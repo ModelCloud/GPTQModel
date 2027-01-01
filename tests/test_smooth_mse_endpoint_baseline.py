@@ -17,6 +17,7 @@ from the search's own scoring, so they stay independent of the implementation.
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization.config import (
     Fallback,
     FallbackStrategy,
@@ -192,7 +193,7 @@ def test_smooth_mse_consumers_return_a_grid_no_worse_than_the_baseline(
         group_size=GROUP_SIZE,
         sym=sym,
         fallback=Fallback(strategy=FallbackStrategy.RTN, **fallback_kwargs),
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         **config_kwargs,
     )
     searched = _saliency_weighted_mse(block.cpu(), dequantize(block, qcfg).cpu())

@@ -46,7 +46,7 @@ class T5QModel(BaseQModel):
     _gated_module_tree = [*module_tree[:-1], {**module_tree[-1], "mlp": ("gate:5", "up:5", "down:6")}]
 
     @classmethod
-    def _model_module_tree(cls, model, quantize_config, detector=None):
+    def _model_module_tree(cls, model, quantization, detector=None):
         config = getattr(model, "config", None)
         if config is None:
             return cls.module_tree

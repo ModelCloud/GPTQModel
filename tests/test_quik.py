@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models._const import DEVICE
 from gptqmodel.models.quantization_run_plan import (
     ProcessorStep,
@@ -347,7 +348,7 @@ def test_activation_scales_are_not_captured_on_meta_weight_device():
 def test_quik_merges_activation_maxima_from_worker_streams(target):
     linear = torch.nn.Linear(8, 4, bias=False)
     linear.target_device = torch.device(target)
-    config = QuikConfig(kept_columns=2, offload_to_disk=False)
+    config = QuikConfig(kept_columns=2, offload=OffloadConfig(enabled=False))
     task = QUIK(linear, config)
     batches = [
         torch.tensor([[1., 2., 3., 30., 3., 2., 1., 0.]]),

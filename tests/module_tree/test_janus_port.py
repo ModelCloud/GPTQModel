@@ -18,6 +18,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
     SDPAttn,
 )
@@ -153,9 +154,9 @@ def test_janus_nested_calibration_and_packed_reload(tmp_path, quantizer):
     source = tmp_path / folder
     _fixture(tmp_path, geometry=64)
     _fixture(source, geometry=32)
-    quant = quantizer(bits=4, group_size=16, device="cpu", offload_to_disk=True, fallback=None)
+    quant = quantizer(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=True), fallback=None)
     options = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH, 'attn': SDPAttn()}
-    wrapper = GPTQModel.load(tmp_path, hub=HubConfig(offline=True, subfolder=folder), quant=quant, **options)
+    wrapper = GPTQModel.load(tmp_path, hub=HubConfig(offline=True, subfolder=folder), quantization=quant, **options)
     rows = [_batch(wrapper.processor, color) for color in ("purple", "orange")]
     direct = JanusQModel.loader.load_processor(source, local_files_only=True)
     torch.testing.assert_close(dict(rows[0]), dict(_batch(direct, "purple")))
@@ -178,3 +179,15 @@ def test_janus_nested_calibration_and_packed_reload(tmp_path, quantizer):
         result = packed.generate(**held_out, max_new_tokens=3, return_dict_in_generate=True, output_scores=True)
     assert result.sequences.shape[1] > held_out.input_ids.shape[1]
     assert all(step.isfinite().all() for step in result.scores)
+
+
+def test_janus_background_follows_configured_mean(tmp_path):
+    options = {"image_mean": [0.2, 0.4, 0.6], "image_std": [0.5] * 3, "do_resize": False}
+    image = Image.new("RGB", (8, 4), (51, 102, 153))
+    JanusImageProcessor(**options).save(tmp_path)
+    processor = JanusImageProcessor.load(tmp_path)
+    pixels = processor(image, return_tensors="pt").pixel_values
+    torch.testing.assert_close(pixels, torch.zeros(1, 3, 8, 8))
+    explicit = JanusImageProcessor(**options, background_color=[0, 0, 0])
+    border = explicit(image, return_tensors="pt").pixel_values[0, :, 0, 0]
+    torch.testing.assert_close(border, torch.tensor([-0.4, -0.8, -1.2]))

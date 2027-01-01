@@ -21,9 +21,9 @@ from gptqmodel import (
 )
 from gptqmodel.models.definitions.clipseg import CLIPSegQModel
 from gptqmodel.models.module_plan import ModulePlan
-from gptqmodel.models.ports.clipseg.checkpoint import checkpoint_key
-from gptqmodel.models.ports.clipseg.configuration import CLIPSegConfig
-from gptqmodel.models.ports.clipseg.modeling import CLIPSegForImageSegmentation
+from gptqmodel.models.ports.clipseg.checkpoint import checkpoint_key, text_checkpoint_key, vision_checkpoint_key
+from gptqmodel.models.ports.clipseg.configuration import CLIPSegConfig, CLIPSegTextConfig, CLIPSegVisionConfig
+from gptqmodel.models.ports.clipseg.modeling import CLIPSegForImageSegmentation, CLIPSegTextModel, CLIPSegVisionModel
 from gptqmodel.models.ports.native.auto import NativeConfig, NativeProcessor
 from gptqmodel.weight_loader import safe_open
 
@@ -112,23 +112,29 @@ def test_clipseg_matches_reference(refined):
 
 
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-def test_clipseg_packed_reload(tmp_path, recipe):
+@pytest.mark.parametrize("vision", [True, False])
+def test_clipseg_packed_reload(tmp_path, recipe, vision):
     source = tmp_path / "nested/clipseg"
-    dense = CLIPSegForImageSegmentation(CLIPSegConfig(**_options())).eval().bfloat16()
+    if vision:
+        dense = CLIPSegVisionModel(CLIPSegVisionConfig(**_options()["vision_config"])).eval().bfloat16()
+    else:
+        dense = CLIPSegForImageSegmentation(CLIPSegConfig(**_options())).eval().bfloat16()
+    encoder = "encoder.layers" if vision else _ENCODER
     state = dense.state_dict()
-    state[f"{_ENCODER}.0.self_attn.q_proj.weight"] = state.pop(f"{_ENCODER}.0.self_attn.q.weight")
-    state["decoder.layers.0.layer_norm1.weight"] = state.pop("decoder.layers.0.post_attn_layernorm.weight")
+    state[f"{encoder}.0.self_attn.q_proj.weight"] = state.pop(f"{encoder}.0.self_attn.q.weight")
+    if not vision:
+        state["decoder.layers.0.layer_norm1.weight"] = state.pop("decoder.layers.0.post_attn_layernorm.weight")
     dense.save(source, state_dict=state)
     (source / "preprocessor_config.json").write_text(json.dumps({"size": 48}), encoding="utf-8")
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
-    quant = recipe(bits=4, group_size=16, device="cpu", fallback=None)
-    working = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder="nested/clipseg", offline=True), **options)
+    quant = recipe(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None)
+    working = GPTQModel.load(tmp_path, quantization=quant, hub=HubConfig(subfolder="nested/clipseg", offline=True), **options)
     images = torch.randint(0, 256, (5, 3, 39, 51), generator=torch.Generator().manual_seed(45), dtype=torch.uint8)
     rows = [dict(working.processor(image, return_tensors="pt")) for image in images[:4]]
     working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     target = tmp_path / "packed"
     working.save(target)
-    paths = {f"{_ENCODER}.{i}.{name}" for i in range(2) for name in _PROJECTIONS}
+    paths = {f"{encoder}.{i}.{name}" for i in range(2) for name in _PROJECTIONS}
     with safe_open(target / "model.safetensors", framework="pt") as tensors:
         assert {name.removesuffix(".qweight") for name in tensors.keys() if name.endswith(".qweight")} == paths
         for key, weight in dense.state_dict().items():
@@ -139,11 +145,99 @@ def test_clipseg_packed_reload(tmp_path, recipe):
     pixels = packed.processor(images[-1], return_tensors="pt").pixel_values
     assert pixels.shape == (1, 3, 48, 48)
     selected = NativeConfig.load(tmp_path, subfolder="nested/clipseg", local_files_only=True)
-    assert isinstance(selected, CLIPSegConfig)
+    assert isinstance(selected, CLIPSegVisionConfig if vision else CLIPSegConfig)
     processor = NativeProcessor.load(tmp_path, subfolder="nested/clipseg", local_files_only=True)
     torch.testing.assert_close(processor(images[-1]).pixel_values, pixels, atol=0, rtol=0)
     with torch.inference_mode():
+        if vision:
+            result = packed.model(pixel_values=pixels)
+            assert result.last_hidden_state.shape == (1, 10, 32)
+            assert result.pooler_output.shape == (1, 32)
+            assert result.last_hidden_state.isfinite().all()
+            torch.testing.assert_close(result, working.model(pixel_values=pixels), atol=0, rtol=0)
+            return
         inputs = {"pixel_values": pixels, "input_ids": torch.tensor([[1, 6, 63]])}
         logits = packed.model(**inputs).logits
         assert logits.shape == (1, 48, 48) and logits.isfinite().all()
         torch.testing.assert_close(logits, working.model(**inputs).logits, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("size", [32, 48])
+@torch.inference_mode()
+def test_clipseg_vision_matches_reference(size):
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    options = _options()["vision_config"]
+    reference = oracle.CLIPSegVisionModel(oracle.CLIPSegVisionConfig(**options)).eval()
+    native = CLIPSegVisionModel(CLIPSegVisionConfig(**options)).eval()
+    native.load_state_dict({checkpoint_key(k): v for k, v in reference.state_dict().items()}, strict=True)
+    pixels = torch.linspace(-1, 1, 3 * size * size).reshape(1, 3, size, size)
+    expected = reference(pixels, interpolate_pos_encoding=True)
+    actual = native(pixels)
+    torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state)
+    torch.testing.assert_close(actual.pooler_output, expected.pooler_output)
+
+
+def test_clipseg_vision_norm_mapping():
+    for root in ("", "vision_model.", "clip.vision_model."):
+        assert vision_checkpoint_key(root + "post_layernorm.weight") == "final_layernorm.weight"
+        assert vision_checkpoint_key(root + "encoder.layers.1.layer_norm1.bias") == "encoder.layers.1.input_layernorm.bias"
+
+
+@pytest.mark.parametrize("refined,patch", [(False, [8, 16]), (True, (16, 16))])
+@torch.inference_mode()
+def test_clipseg_two_axis_patch_grid(refined, patch):
+    options = _options(refined=refined)
+    options["vision_config"]["patch_size"] = patch
+    model = CLIPSegForImageSegmentation(CLIPSegConfig(**options)).eval()
+    pixels = torch.randn(1, 3, 48, 48)
+    result = model(pixel_values=pixels, conditional_embeddings=torch.randn(1, 16))
+    assert result.logits.shape == (1, 48, 48)
+    assert result.logits.isfinite().all()
+
+
+@pytest.mark.parametrize("attention", ["eager", "sdpa"])
+@torch.inference_mode()
+def test_clipseg_text_reference(attention):
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    options = _options()["text_config"]
+    reference = oracle.CLIPSegTextModel(oracle.CLIPSegTextConfig(**options)).eval()
+    native = CLIPSegTextModel(CLIPSegTextConfig(**options, attn_implementation=attention)).eval()
+    native.load_state_dict({text_checkpoint_key("clip.text_model." + k): v for k, v in reference.state_dict().items()})
+    ids = torch.tensor([[1, 8, 63, 63], [1, 7, 8, 63]])
+    mask = torch.tensor([[1, 1, 1, 0], [1, 1, 1, 1]])
+    expected = reference(input_ids=ids, attention_mask=mask)
+    actual = native(input_ids=ids, attention_mask=mask)
+    torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state)
+    torch.testing.assert_close(actual.pooler_output, expected.pooler_output)
+
+
+@pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
+def test_clipseg_text_pretokenized_reload(tmp_path, recipe):
+    dense = CLIPSegTextModel(CLIPSegTextConfig(**_options()["text_config"])).eval().bfloat16()
+    state = dense.state_dict()
+    state["final_layer_norm.weight"] = state.pop("final_layernorm.weight")
+    dense.save(tmp_path / "source", state_dict=state)
+    placement = PlacementConfig(device="cpu")
+    options = {
+        "backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16), "hub": HubConfig(offline=True),
+    }
+    quant = recipe(bits=4, group_size=16, placement=placement, fallback=None)
+    working = GPTQModel.load(tmp_path / "source", quantization=quant, **options)
+    generator = torch.Generator().manual_seed(918)
+    rows = [{"input_ids": torch.randint(0, 64, (1, 8), generator=generator)} for _ in range(8)]
+    working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    target = tmp_path / "packed"
+    working.save(target)
+    with safe_open(target / "model.safetensors", framework="pt") as tensors:
+        assert {k.removesuffix(".qweight") for k in tensors.keys() if k.endswith(".qweight")} == {
+            f"encoder.layers.{i}.{name}" for i in range(2) for name in _PROJECTIONS
+        }
+        for key in ("embeddings.token_embedding.weight", "embeddings.position_embedding.weight", "final_layernorm.weight"):
+            torch.testing.assert_close(tensors.get_tensor(key), dense.state_dict()[key], atol=0, rtol=0)
+    packed = GPTQModel.load(target, placement=placement, **options)
+    assert packed.tokenizer is None
+    with torch.inference_mode():
+        ids = torch.tensor([[1, 14, 63, 63]])
+        actual = packed.model(input_ids=ids)
+        torch.testing.assert_close(actual, working.model(input_ids=ids), atol=0, rtol=0)
+        torch.testing.assert_close(actual.pooler_output, actual.last_hidden_state[:, 2])

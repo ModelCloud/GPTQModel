@@ -1046,3 +1046,15 @@ def test_window_norm_save_reload_replays_fixture(artifact_dir):
         gain = 1.0 + norm.weight.float() if norm.zero_centered else norm.weight.float()
         expected = values * torch.rsqrt(values.square().mean(-1, keepdim=True) + norm.eps) * gain
         torch.testing.assert_close(restored.post_attn_layernorm(x), expected.to(x.dtype), rtol=0, atol=0)
+
+
+@torch.inference_mode()
+def test_complete_image_groups_per_prompt(artifact_dir):
+    model = _load_case("vision", artifact_dir / "vision")
+    pixels = _inputs("vision")["pixel_values"][:1]
+    token = model.config.image_token_id
+    ids = torch.tensor([[1, token, token, token, token], [1] * 5])
+    assert model(input_ids=ids, pixel_values=pixels, use_cache=False).logits.isfinite().all()
+    ids[0, 4], ids[1, 1] = 1, token
+    with pytest.raises(ValueError, match="complete image groups"):
+        model(input_ids=ids, pixel_values=pixels, use_cache=False)

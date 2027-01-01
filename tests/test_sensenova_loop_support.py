@@ -140,7 +140,7 @@ def test_sensenova_loop_tree_tracks_the_qwen3_5_decoder():
 def test_sensenova_loop_quantizes_only_decoder_projections():
     layer_modules = SenseNovaLoopQModel.simple_layer_modules(
         model_config=SimpleNamespace(),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
 
     assert layer_modules == [

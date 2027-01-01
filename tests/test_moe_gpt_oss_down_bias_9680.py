@@ -70,10 +70,10 @@ def _quantize(model, path):
         group_size=16,
         desc_act=False,
         sym=True,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         moe=MoEConfig(routing=ExpertsRoutingOverride()),
     )
-    quantized = GPTQModel.load(str(native), quant=config, backend=BACKEND.TORCH)
+    quantized = GPTQModel.load(str(native), quantization=config, backend=BACKEND.TORCH)
     quantized.quantize(backend=BACKEND.TORCH)
     return quantized
 

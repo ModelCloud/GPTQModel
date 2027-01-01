@@ -135,7 +135,7 @@ def _convert_mock(layers: int, layer_bytes: int, device: torch.device):
         desc_act=False,
         sym=True,
         format=FORMAT.BITBLAS,
-        quant_method=METHOD.GPTQ,
+        method=METHOD.GPTQ,
         pack_dtype=torch.int32,
     )
     original = bitblas_utils._select_bitblas_kernel_class

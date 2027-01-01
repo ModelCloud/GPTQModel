@@ -1,0 +1,8 @@
+{
+  "architectures": [
+    "Owlv2VisionModel"
+  ],
+  "image_size": 960,
+  "model_type": "owlv2_vision_model",
+  "patch_size": 16
+}

@@ -33,6 +33,7 @@ from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
 from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
 from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.quantization.config import GPTQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 # ``hidden_size`` and ``intermediate_size`` are powers of two, so the model has
@@ -64,12 +65,12 @@ def _quantize_config() -> GPTQConfig:
         bits=4,
         group_size=32,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         rotation="hadamard",
     )
 
 
-def _build_qmodel(tmp_path: Path, quantize_config) -> LlamaQModel:
+def _build_qmodel(tmp_path: Path, quantization) -> LlamaQModel:
     source = tmp_path / "source"
     config = LlamaConfig(
         vocab_size=_VOCAB,
@@ -99,7 +100,7 @@ def _build_qmodel(tmp_path: Path, quantize_config) -> LlamaQModel:
         model=model,
         quantized=False,
         tokenizer=tokenizer,
-        quantize_config=quantize_config,
+        quantization=quantization,
         model_local_path=str(source),
     )
 

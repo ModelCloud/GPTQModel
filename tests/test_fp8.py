@@ -24,7 +24,7 @@ from tests.tiny_tokenizer import write_tiny_tokenizer
 @pytest.mark.parametrize("format_name", available_float8_dtype_names())
 def test_fp8_config_round_trip_is_load_only(format_name: str):
     cfg = QuantizeConfig(
-        quant_method=METHOD.FP8,
+        method=METHOD.FP8,
         format=format_name,
         weight_scale_method="block",
         weight_block_size=[128, 128],

@@ -11,6 +11,7 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization.astro import astro_preprocess, prox_l_infinity_groups
 from gptqmodel.quantization.config import AstroConfig, GPTQConfig
 from gptqmodel.quantization.gptq import GPTQ
@@ -150,7 +151,7 @@ def _quantize_gpu_layer(weight, rows, *, astro_cfg=None, solver="gptq"):
         act_group_aware=False,
         astro=astro_cfg,
         fallback=None,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         mse=0,
     )
     task = GPTQ(layer, qcfg=qcfg)

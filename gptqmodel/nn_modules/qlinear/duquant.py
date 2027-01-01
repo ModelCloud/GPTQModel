@@ -21,15 +21,14 @@ from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelCo
 
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
-from ...quantization.duquant import apply_block_rotation
+from ...quantization.duquant import _inverse_weight_inplace, _transform_activation_rows
 from ...quantization.duquant_codec import (
     DEFAULT_CLIP_RATIO_ACTIVATION,
     LAYOUT_VERSION,
     SUPPORTED_BITS,
+    _decode_weight_trusted,
     decode_weight,
-    dequantize_activation,
     packed_bytes,
-    quantize_activation,
     rotation_shape,
     validate_activation_bits,
     validate_bits,
@@ -107,6 +106,8 @@ class DuQuantLinear(WeightOnlyQuantLinear):
     MODEL_DTYPE_BUFFERS = ()
 
     DECODE_TILE_VALUES = 1 << 20
+    ACTIVATION_CHUNK_VALUES = 4 << 20
+    ROW_TILE_VALUES = 16 << 20
 
     @classmethod
     def checkpoint_tensor_rules(cls, module_config):
@@ -600,14 +601,18 @@ class DuQuantLinear(WeightOnlyQuantLinear):
         self._validate_loaded_state()
         weight = self.dequantize_weight(torch.float32)
         rotations = self.dq_rotations.to(torch.float32)
-        if rotations.shape[0] >= 2:
-            weight = apply_block_rotation(weight, rotations[1].transpose(-1, -2), self.block_size)
-        inverse = torch.argsort(self.dq_perm, stable=True)
-        weight = weight[:, inverse.long()]
-        if rotations.shape[0] >= 1:
-            weight = apply_block_rotation(weight, rotations[0].transpose(-1, -2), self.block_size)
-        scale = self.dq_smooth_scale.to(torch.float32).unsqueeze(0)
-        return (weight / scale).to(dtype)
+        permutation_rounds = rotations.shape[0] >= 2
+        inverse = torch.argsort(self.dq_perm, stable=True).long() if permutation_rounds else None
+        scale = self.dq_smooth_scale.to(torch.float32)
+        weight = _inverse_weight_inplace(
+            weight,
+            rotations,
+            inverse,
+            scale,
+            self.block_size,
+            permutation_rounds,
+        )
+        return weight.to(dtype)
 
     @torch.no_grad()
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -621,44 +626,54 @@ class DuQuantLinear(WeightOnlyQuantLinear):
             )
         if not self._packed_validated:
             self._validate_loaded_state()
+        validate_tensors(
+            self.dq_codes,
+            self.dq_delta,
+            self.dq_zero,
+            in_features=self.in_features,
+            out_features=self.out_features,
+        )
         dtype = x.dtype
-        flat = x.reshape(rows, self.in_features).to(torch.float32)
-        if not bool(torch.isfinite(flat).all()):
-            raise ValueError("DuQuant forward input must be finite.")
         with fp32_epilogue_context(x.device.type):
-            scale = self.dq_smooth_scale.to(torch.float32)
-            flat = flat / scale.unsqueeze(0)
-            rotations = self.dq_rotations.to(torch.float32)
-            if rotations.shape[0] >= 1:
-                flat = apply_block_rotation(flat, rotations[0], self.block_size)
-            flat = flat[:, self.dq_perm.long()]
-            if rotations.shape[0] >= 2:
-                flat = apply_block_rotation(flat, rotations[1], self.block_size)
-            codes, delta, zero = quantize_activation(flat, clip_ratio=self.clip_ratio_activation)
-            del flat
-            transformed = dequantize_activation(codes, delta, zero)
-            del codes, delta, zero
-            rows_per_tile = max(1, self.DECODE_TILE_VALUES // max(1, self.in_features))
+            flat = x.reshape(rows, self.in_features)
             bias = getattr(self, "bias", None)
-            out = torch.empty(
-                (rows, self.out_features),
-                dtype=dtype,
-                device=x.device,
-            )
-            for start in range(0, self.out_features, rows_per_tile):
-                stop = min(start + rows_per_tile, self.out_features)
-                weight = decode_weight(
-                    self.dq_codes[start:stop],
-                    self.dq_delta[start:stop],
-                    self.dq_zero[start:stop],
-                    in_features=self.in_features,
+            rows_per_tile = max(1, self.DECODE_TILE_VALUES // max(1, self.in_features))
+            rows_per_chunk = max(1, self.ROW_TILE_VALUES // max(1, self.in_features))
+            out = None
+            for row_start in range(0, rows, rows_per_chunk):
+                row_stop = min(row_start + rows_per_chunk, rows)
+                transformed = _transform_activation_rows(
+                    flat[row_start:row_stop],
+                    self.dq_smooth_scale,
+                    self.dq_rotations,
+                    self.dq_perm,
+                    self.dq_rotations.shape[0] >= 2,
+                    self.block_size,
+                    self.clip_ratio_activation,
+                    self.ACTIVATION_CHUNK_VALUES,
                 )
-                tile = torch.nn.functional.linear(transformed, weight)
-                if bias is not None:
-                    tile.add_(bias[start:stop].to(torch.float32))
-                out[:, start:stop].copy_(tile)
-                del weight, tile
-            del transformed
+                if out is None:
+                    out = torch.empty(
+                        (rows, self.out_features),
+                        dtype=dtype,
+                        device=x.device,
+                    )
+                for start in range(0, self.out_features, rows_per_tile):
+                    stop = min(start + rows_per_tile, self.out_features)
+                    weight = _decode_weight_trusted(
+                        self.dq_codes[start:stop],
+                        self.dq_delta[start:stop],
+                        self.dq_zero[start:stop],
+                        in_features=self.in_features,
+                    )
+                    tile = torch.nn.functional.linear(transformed, weight)
+                    if bias is not None:
+                        tile.add_(bias[start:stop].to(torch.float32))
+                    out[row_start:row_stop, start:stop].copy_(tile)
+                    del weight, tile
+                del transformed
+            if out is None:
+                out = torch.empty((0, self.out_features), dtype=dtype, device=x.device)
         return out.reshape(*x.shape[:-1], self.out_features)
 
     def extra_repr(self) -> str:

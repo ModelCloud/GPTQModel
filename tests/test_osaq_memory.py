@@ -15,6 +15,7 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.quantization import osaq
 from gptqmodel.quantization.config import GPTQConfig, OSAQConfig
@@ -276,7 +277,7 @@ def test_gptq_osaq_writes_corrected_rows_into_owned_working_weight(pad_cols):
         act_group_aware=False,
         osaq=OSAQConfig(gamma=0.2, temperature=0.1, dtype="float64"),
         fallback=None,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         mse=0,
     )
     task = GPTQ(layer, qcfg=qcfg)

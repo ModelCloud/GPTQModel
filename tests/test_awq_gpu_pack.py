@@ -23,6 +23,7 @@ from gptqmodel.nn_modules.qlinear.gemv_fast_awq import AwqGEMVFastLinear
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization import QuantizeConfig
 from gptqmodel.utils.backend import BACKEND
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.model import pack_module
 from gptqmodel.utils.packing import hf_pack_layer
 
@@ -202,7 +203,7 @@ def test_pack_module_selects_gpu_for_gemv_fast_int16_words():
         method="awq",
         format="gemv_fast",
         pack_impl="auto",
-        device="cuda",
+        placement=PlacementConfig(device="cuda"),
     )
     label = pack_module(
         module=module,
@@ -211,7 +212,7 @@ def test_pack_module_selects_gpu_for_gemv_fast_int16_words():
         scales=scales,
         zeros=zeros,
         g_idx=torch.arange(K, dtype=torch.int32) // 128,
-        quant=config,
+        quantization=config,
         device=torch.device("cuda"),
     )
     assert label == "module.pack_gpu"
@@ -227,7 +228,7 @@ def test_pack_module_selects_awq_gpu_packer():
         method="awq",
         format="gemm",
         pack_impl="auto",
-        device="cuda",
+        placement=PlacementConfig(device="cuda"),
     )
     label = pack_module(
         module=module,
@@ -236,7 +237,7 @@ def test_pack_module_selects_awq_gpu_packer():
         scales=scales,
         zeros=zeros,
         g_idx=torch.arange(K, dtype=torch.int32) // 32,
-        quant=config,
+        quantization=config,
         device=torch.device("cuda"),
     )
     assert label == "module.pack_gpu"

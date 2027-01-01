@@ -17,7 +17,7 @@ from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
@@ -131,8 +131,8 @@ def _calibration():
             GPTQConfig(
                 bits=4,
                 group_size=16,
-                device="cpu",
-                offload_to_disk=False,
+                placement=PlacementConfig(device="cpu"),
+                offload=OffloadConfig(enabled=False),
                 fallback=None,
             ),
             BACKEND.TORCH,
@@ -143,8 +143,8 @@ def _calibration():
             AWQConfig(
                 bits=4,
                 group_size=16,
-                device="cpu",
-                offload_to_disk=False,
+                placement=PlacementConfig(device="cpu"),
+                offload=OffloadConfig(enabled=False),
                 fallback=None,
             ),
             BACKEND.AWQ_TORCH,
@@ -155,7 +155,7 @@ def _calibration():
 def test_step3p5_quantization_round_trip_preserves_exclusions_and_mtp(
     tmp_path,
     method,
-    quantize_config,
+    quantization,
     backend,
     module_type,
 ):
@@ -163,7 +163,7 @@ def test_step3p5_quantization_round_trip_preserves_exclusions_and_mtp(
     mtp_state = _write_source(source, mtp=True)
     wrapper = GPTQModel.load(
         str(source),
-        quant=quantize_config,
+        quantization=quantization,
         dtypes=DtypeConfig(compute=torch.float16),
         backend=backend,
         attn=EagerAttn(),
@@ -262,7 +262,7 @@ _STANDALONE_BODY = textwrap.dedent(
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
     from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
-    from gptqmodel.quantization.config import GPTQConfig
+    from gptqmodel.quantization.config import OffloadConfig, GPTQConfig
 
     source = Path(sys.argv[1])
     exported = Path(sys.argv[2])
@@ -289,11 +289,11 @@ _STANDALONE_BODY = textwrap.dedent(
     ids = torch.tensor([[1, 8, 7, 12, 33, 9, 14]])
     wrapper = GPTQModel.load(
         str(source),
-        quant=GPTQConfig(
+        quantization=GPTQConfig(
             bits=4,
             group_size=16,
             device="cpu",
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
             fallback=None,
         ),
         dtype=torch.float16,

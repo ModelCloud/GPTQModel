@@ -8,7 +8,7 @@ import pytest
 import torch
 from safetensors.torch import load_file
 
-from gptqmodel import ShardConfig
+from gptqmodel import SaveConfig, ShardConfig
 from tests.test_standalone_llama import _worker, assert_greedy_decoding
 
 
@@ -56,7 +56,7 @@ def cohere_compass_checkpoint(request, tmp_path_factory):
                 parameter.uniform_(0.5, 1.5)
             elif name.endswith(".bias"):
                 parameter.uniform_(-0.04, 0.04)
-        model.save(dense, shard=ShardConfig(layout="flat", max_shard_size="40KB"))
+        model.save(dense, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="40KB")))
     vocab = {str(i): i for i in range(config.vocab_size)}
     TokenizersBackend(
         tokenizer_object=Tokenizer(models.WordLevel(vocab, unk_token="0")),

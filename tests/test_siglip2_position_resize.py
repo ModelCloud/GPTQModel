@@ -34,3 +34,15 @@ def test_siglip2_position_raster_preserves_values_without_full_batch_outer_produ
             actual = local(grid, shapes, 1024)
     torch.testing.assert_close(actual, expected, atol=1e-7, rtol=1e-6)
     assert capture.peak <= 32 * 1024**2
+
+
+@pytest.mark.parametrize("images,grids", [(1, 2), (2, 1)])
+def test_siglip2_requires_one_grid_per_image(images, grids):
+    from types import SimpleNamespace
+
+    config = SimpleNamespace(hidden_size=32, patch_size=4, patches=16, channels=3)
+    embeddings = Siglip2VisionEmbeddings(config)
+    patches = torch.randn(images, 16, 48)
+    shapes = torch.tensor([[3, 4], [4, 3]])[:grids]
+    with pytest.raises(ValueError, match="one spatial grid per image"):
+        embeddings(patches, shapes)

@@ -19,6 +19,7 @@ from module_tree.looper_doubles import ProcessorDouble
 
 from gptqmodel.looper.forward_executor import ForwardExecutor
 from gptqmodel.looper.stage_layer import _replay_layer_outputs
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 NUM_BATCHES = 4
@@ -66,8 +67,7 @@ class _StubLooper:
     def __init__(self, num_batches: int = NUM_BATCHES) -> None:
         self.gptq_model = SimpleNamespace(
             quantize_config=SimpleNamespace(
-                compute_device_filter=None,
-                calibration_data_device=None,
+                placement=PlacementConfig(compute_device_filter=None),
                 auto_forward_data_parallel=False,
             ),
             write_shared_kv_cache=False,

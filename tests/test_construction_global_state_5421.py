@@ -215,7 +215,7 @@ def test_concurrent_native_construction_does_not_break_quantized_loads(tmp_path)
     quantized = tmp_path / "quantized"
     model = GPTQModel.load(
         str(source),
-        quant=RTNConfig(bits=4, group_size=32),
+        quantization=RTNConfig(bits=4, group_size=32),
         backend=BACKEND.TORCH,
         placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float16),

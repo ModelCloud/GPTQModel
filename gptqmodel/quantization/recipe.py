@@ -393,7 +393,7 @@ _MODULE_SETTINGS = frozenset({
 #: Settings that ``dynamic`` can switch off for one module with ``None``.
 _REMOVABLE_SETTINGS = frozenset({"gsq", "iterative", "jointq", "magr", "astro", "osaq", "qronos"})
 #: Filled in differently for every instance, so never a disagreement.
-_INSTANCE_FIELDS = frozenset({"offload_to_disk_path", "_offload_temp_dir"})
+_INSTANCE_FIELDS = frozenset({"_offload_temp_dir"})
 
 _OVERRIDE, _LAYER_PART, _KEPT_PART, _LAYER, _PART = range(5)
 

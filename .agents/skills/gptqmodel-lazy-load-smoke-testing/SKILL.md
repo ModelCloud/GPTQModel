@@ -97,7 +97,7 @@ qcfg = QuantizeConfig(
 )
 model = GPTQModel.load(
     tmp,
-    quant=qcfg,
+    quantization=qcfg,
     backend=BACKEND.TORCH,
 )
 assert model.checkpoint_source is not None

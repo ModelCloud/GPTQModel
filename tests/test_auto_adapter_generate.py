@@ -76,8 +76,8 @@ def test_adapter_generate_forwards_explicit_device(tmp_path, monkeypatch):
 
     assert [src for src, _ in load_calls] == ["quantized", "native"]
     assert [kwargs["auth"] for _, kwargs in load_calls] == ["test-credential"] * 2
-    assert "quant" not in load_calls[0][1]
-    assert load_calls[1][1]["quant"] == "qcfg"
+    assert "quantization" not in load_calls[0][1]
+    assert load_calls[1][1]["quantization"] == "qcfg"
     assert [kwargs["placement"] for _, kwargs in load_calls] == [auto.PlacementConfig(device="cuda:2")] * 2
 
 

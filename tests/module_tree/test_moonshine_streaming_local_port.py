@@ -6,9 +6,19 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.moonshine_streaming import MoonshineStreamingQModel
 from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.models.ports.moonshine_streaming.checkpoint import checkpoint_key
 from gptqmodel.models.ports.moonshine_streaming.configuration import MoonshineStreamingConfig
 from gptqmodel.models.ports.moonshine_streaming.modeling import MoonshineStreamingForConditionalGeneration
 from gptqmodel.models.ports.moonshine_streaming.processing import (
@@ -36,7 +46,10 @@ def test_released_geometry_and_decoder_plan(encoder_width, width, depth, heads, 
     with torch.device("meta"):
         model = MoonshineStreamingForConditionalGeneration(config)
     shapes = {key: list(value.shape) for key, value in model.state_dict().items()}
-    assert hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest() == digest
+    # Preserve the original geometry digest and verify released encoder aliases.
+    released = {key.replace(".post_attn_layernorm.", ".post_attention_layernorm."): value for key, value in shapes.items()}
+    assert {checkpoint_key(key): value for key, value in released.items()} == shapes
+    assert hashlib.sha256(json.dumps(released, sort_keys=True).encode()).hexdigest() == digest
     assert config.encoder_config.head_dim == head_dim
     plan = ModulePlan.from_tree(MoonshineStreamingQModel.module_tree)
     for layer in model.model.decoder.layers:
@@ -146,10 +159,10 @@ def test_gptq_and_plain_awq_round_trip(tmp_path, checkpoint, method):
     original, processor = checkpoint
     audio = signal(3253)
     calibration = processor(audio, text="transcribe this clip", sampling_rate=16000)
-    config = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
+    config = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     if method is AWQConfig:
         config.fallback = None
-    wrapped = GPTQModel.load(tmp_path, quant=config, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    wrapped = GPTQModel.load(tmp_path, quantization=config, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     wrapped.quantize(CalibrationConfig(dataset=[calibration], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     path = tmp_path / "packed"
     wrapped.save(path)

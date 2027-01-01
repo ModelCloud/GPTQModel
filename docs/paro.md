@@ -219,6 +219,7 @@ flowchart TD
 | Triton dense plan with FP32 scales | Full FP32 weight, then a full FP16/BF16 copy | Kernel writes the activation dtype directly; one activation-width weight, or bounded tiles above 64 MiB |
 | Triton dense plan with another dtype mismatch | Full source-dtype weight, then a full target-dtype copy | 32 MiB source-dtype decode tiles stream into one target-dtype buffer |
 | Wide row batches in the dense fallbacks | Full FP32 activation and product planes for every flattened row | Bounded row chunks written into one preallocated activation-dtype output; see [Paro and SINQ wide row-chunked reductions](kernel-scratch-lifecycle.md#paro-and-sinq-wide-row-chunked-reductions) |
+| Unfused rotation fallback (`apply_paro_rotation_vectorized`) | 8 MiB work tile plus a full-tile clone and expression planes per Givens stage: 44.2 MiB scratch for a 64 MiB output | Two reusable 4 MiB result/product planes, in-place scatter and explicit tile release: 24.2 MiB scratch for the same output; see [Paro rotation fallback tile plane reuse](kernel-scratch-lifecycle.md#paro-rotation-fallback-tile-plane-reuse) |
 
 Each in-place epilogue is bitwise identical to the previous out-of-place
 expression because it performs the same FP32 addition before the single
@@ -361,6 +362,43 @@ The regression tests live in
 [tests/kernels/test_paro_calibration_scratch.py](../tests/kernels/test_paro_calibration_scratch.py).
 On the unmodified base `568add2b6`, the four peak tests fail and the 25
 correctness tests pass; the branch passes all 29.
+
+## GSQ Paro basis and affine export scratch
+
+`paro_gsq_basis` and `refine_paro_export` (`gptqmodel/quantization/gsq_paro.py`)
+transform a teacher weight and calibration inputs into export coordinates before
+GSQ scalar refinement.  They used to hold full-size transformed teacher/input
+planes, clone a full plane for every reference rotation, recompute the teacher
+transform for clean inputs, and materialize a separate clean plane for the cross
+moment.  The exported replay grid then materialized its packed grid and cloned
+it through another full inverse rotation.  The staged affine adapter
+(`gptqmodel/quantization/gsq_training_affine.py`) similarly built full offset
+and replacement candidate planes during export and module construction.
+
+Reference rotations now process bounded row chunks in place on a fresh chunk
+buffer, preserving the exact per-rotation rounding order.  The clean/noisy
+cross subtracts chunk-wise into one difference plane instead of a separate clean
+plane, the replay grid is built and inverse-rotated in bounded chunks, and
+affine export/recovery and candidate adjustment use bounded row chunks.  All
+affected operations are per-row, so outputs are bitwise identical.
+
+| Contract field | GSQ Paro basis, replay and affine export |
+| --- | --- |
+| Operation | Reference Paro rotation of teacher weights and calibration inputs, clean/noisy cross-moment assembly, packed-grid inverse rotation for the pseudo weight, and W2/W3/W4 affine export plus training-adapter candidate adjustment |
+| Regimes | Quantization-time calibration from 1 token through 2048+ tokens; layer shapes from 4096x4096 through 14336x4096 and 4096x14336; group sizes 32/64/128, krot 0/4/8 and FP16/BF16/FP32/FP64 work and export dtypes |
+| Dispatch domain | All `paro_gsq_basis` and `refine_paro_export` calls; `prepare_affine_export` GPTQ and W4 AWQ GEMM packings; `GSQAffineTrainingModule` W2/W3/W4 construction. Chunking selects row slices only and does not change the arithmetic path |
+| Layouts | `[out, in]` teacher/packed weights, `[tokens, in]` activations, `[krot, in]` permutation metadata, `[krot, in/2]` angles, `[out, groups]` scales and zeros; outputs keep the original shapes, dtypes and contiguity |
+| Numerics | Bitwise identical to the prior full-plane expressions: reference rotations run the same per-rotation cos/sin multiply and add in work dtype, the cross uses the same FP32 matmul operands and order, and affine code recovery uses the unchanged packer formula |
+| Determinism | Per-row elementwise work with no reductions or atomics; fixed row order and operation order; repeated runs are bitwise identical on CPU and CUDA |
+| Arch coverage | Measured on SM 8.9 (RTX 4090) with torch 2.15.0+cu132; CPU parity tests run without CUDA; ROCm and other architectures were not run |
+| Resources | Transient scratch is bounded by row chunks: basis chunk ~4M elements (16 MiB FP32 per plane) and affine export chunk ~2M elements; no persistent scratch, cache or dense weight copy is added |
+| Runtime contract | Quantization-time only; no host sync added beyond the existing finite/equality checks (accumulated on-device across chunks); no graph-capture, stream or inference kernel change |
+| Selectability | Internal scratch policy only; no config or environment switch and no change to call signatures or outputs |
+
+The diagrams, before/after measurements and regression evidence are in
+[GSQ Paro basis and affine export scratch](kernel-scratch-lifecycle.md#gsq-paro-basis-and-affine-export-scratch).
+The regression tests live in
+[tests/test_gsq_memory_lifecycle.py](../tests/test_gsq_memory_lifecycle.py).
 
 ## Native dispatch gate
 
@@ -909,6 +947,52 @@ The old/new diagrams, measurements and regression evidence are in
 | `test_paro_rotation_backward_gradients_match_fp64_oracle` | Input, angle and channel-scale gradients match an independent FP64 reference |
 | `test_paro_rotate_pair_grad_skip_handles_empty_batch` | Zero-row calls return empty outputs without launching and keep the angle-gradient shape and zero fill |
 | `test_paro_rotate_pair_grad_meta_honours_write_x` | Fake-tensor tracing reports the empty activation placeholder and full gradient shapes |
+
+### Bounded fallback tile planes
+
+`apply_paro_rotation` reaches `apply_paro_rotation_vectorized` when the fused
+CUDA rotation cannot serve the call (for example `group_size != 128`, a
+different `krot`, or a CPU tensor). The fallback splits rows into 8 MiB work
+tiles, but each Givens stage used to clone the whole tile into `next_out` and
+materialize full-size multiply, add and `where` planes. It also retained the
+previous tile until the next loop assignment, so a 64 MiB FP16 output at
+`8192 x 4096` kept 44.2 MiB of live scratch.
+
+The inference path now reuses one half-width result plane and one product
+plane, scatters both column halves back into the owned work plane, releases
+the gathered operands after each stage, and deletes each finished tile after
+its output copy. A single-tile call converts one rotation row of `pairs` and
+`theta` at a time, avoiding full int64/FP32 table copies beside small decode
+work planes; multi-tile prefill converts the tables once and reuses them.
+Differentiable calls keep the previous out-of-place stage expressions, so
+autograd graphs and gradients stay bitwise identical to the reference.
+
+The old/new diagrams, A/B measurements and red/green evidence are in
+[Paro rotation fallback scratch](kernel-scratch-lifecycle.md#paro-rotation-fallback-scratch)
+and [Paro rotation fallback tile plane reuse](kernel-scratch-lifecycle.md#paro-rotation-fallback-tile-plane-reuse).
+
+| Test | Invariant |
+| --- | --- |
+| `test_paro_rotation_fallback_matches_reference_cpu` / `_cuda` | FP16, BF16 and FP32 fallback outputs are bitwise equal to the independent reference across group sizes and scale presence |
+| `test_paro_rotation_fallback_handles_padded_pairs` | Fully and partially padded rotation rows leave padded columns unchanged bitwise |
+| `test_paro_rotation_fallback_autograd_matches_reference` | Differentiable fallback output and gradients stay bitwise equal to the reference path |
+| `test_paro_rotation_fallback_tile_scratch_bounded_cpu` / `_cuda` | 2048 and 8192-row FP16 prefill keep tile scratch below 30 MiB (base fails at 44.2 MiB) |
+| `test_paro_rotation_fallback_decode_scratch_bounded_cuda` | Decode rows 1, 4, 8 and 16 stay below 0.20/0.35/0.55/0.95 MiB scratch (base fails all four) |
+| `test_paro_rotation_fallback_inference_does_not_mutate_inputs` | Inference fallback leaves activation and scale inputs unchanged |
+| `test_paro_compiled_cpu_fallback_matches_eager` / `test_paro_cuda_graph_fallback_replays_changed_input` | Compiled and captured fallback outputs stay bitwise equal after input changes |
+
+| Field | `apply_paro_rotation_vectorized` fallback |
+| --- | --- |
+| Operation | Per-group Givens rotation with optional channel scale; FP32 accumulation and one final cast for FP16/BF16 inputs |
+| Regimes | Any row count, including decode rows 1-16 and prefill rows 512-8192+; group sizes other than 128, `krot` outside 1/8, CPU tensors, or unavailable native extension |
+| Dispatch domain | Reached from `apply_paro_rotation` when `_rotation_kernel_ready` or `_rotation_extension_ready_for_call` is false; no AUTO or config change |
+| Layouts | Activation `[..., hidden]`, int16 `pairs` `[krot, hidden]`, floating `theta` `[krot, hidden/2]`, optional channel `scales` `[..., hidden]`; output preserves shape and input dtype |
+| Numerics | Same operation order as `apply_paro_rotation_reference`: FP32/FP64 work plane, per-stage rounding contract, one activation-dtype store; bitwise equal across dtypes and padding |
+| Determinism | Fixed group/rotation iteration order and per-slot scatter; no atomics or random ordering; bitwise identical across CPU/CUDA and compiled/graph replay |
+| Arch coverage | CPU and CUDA/ROCm through Torch ops; measured on NVIDIA RTX 4090 (SM 8.9); native CUDA extension path unchanged |
+| Resources | One 8 MiB work tile plus one reusable result plane and one product plane (half tile width each); per-stage operands released; no persistent scratch or cache |
+| Runtime contract | Shape and dtype metadata gates only; CPU padding skip retains its eager-only check; graph capture and `torch.compile` fallback keep eager parity; differentiable calls stay on the out-of-place path |
+| Selectability | Forced by an ineligible group size/`krot`, CPU input, or native extension unavailability; no environment switch or persistent dense cache |
 
 ### Module training path
 

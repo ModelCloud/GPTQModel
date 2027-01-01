@@ -109,13 +109,13 @@ class Gemma3ForConditionalGenerationGPTQ(BaseQModel):
             to_runtime=True,
         )
 
-    def prepare_quantize_config_for_save(self, quantize_config) -> None:
+    def prepare_quantize_config_for_save(self, quantization) -> None:
         # Gemma 3's vision tower and projector remain in their source dtype.
         # Tell vLLM's GPTQ loader not to allocate quantized linear layers for them.
-        dynamic = dict(quantize_config.dynamic or {})
+        dynamic = dict(quantization.dynamic or {})
         dynamic.setdefault(r"-:vision_tower\..*", {})
         dynamic.setdefault(r"-:multi_modal_projector\..*", {})
-        quantize_config.dynamic = dynamic
+        quantization.dynamic = dynamic
 
     CHECKPOINT_MAP = (
         # Gemma 3 shells expose `model.vision_tower.*`, but checkpoint tensors

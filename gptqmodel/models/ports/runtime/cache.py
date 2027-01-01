@@ -358,6 +358,13 @@ class DynamicSlidingWindowLayer(DynamicLayer):
             self.cumulative_length = self.keys.shape[-2]
 
 
+def _transform_compression_history(history, transform):
+    """Keep recorded group boundaries and raw candidates aligned with live batch rows."""
+    for records in history.values():
+        for i, (size, counts, groups) in enumerate(records):
+            records[i] = (size, transform(counts), transform(groups))
+
+
 class DynamicCompressedLayer(DynamicLayer):
     """
     Dynamic KV cache with compressed state streams. Note that a state is not necessarily only the key but
@@ -493,6 +500,7 @@ class DynamicCompressedLayer(DynamicLayer):
         for stream in (self.compressed_states, self.compression_tails):
             for name, tensor in stream.items():
                 stream[name] = tensor.index_select(0, beam_idx.to(tensor.device))
+        _transform_compression_history(self.compression_history, lambda t: t.index_select(0, beam_idx.to(t.device)))
 
     def batch_repeat_interleave(self, repeats):
         super().batch_repeat_interleave(repeats)
@@ -500,6 +508,7 @@ class DynamicCompressedLayer(DynamicLayer):
         for stream in (self.compressed_states, self.compression_tails):
             for name, tensor in stream.items():
                 stream[name] = tensor.repeat_interleave(repeats, dim=0)
+        _transform_compression_history(self.compression_history, lambda t: t.repeat_interleave(repeats, dim=0))
 
     def batch_select_indices(self, indices):
         super().batch_select_indices(indices)
@@ -507,6 +516,7 @@ class DynamicCompressedLayer(DynamicLayer):
         for stream in (self.compressed_states, self.compression_tails):
             for name, tensor in stream.items():
                 stream[name] = tensor[indices]
+        _transform_compression_history(self.compression_history, lambda t: t[indices])
 
 
 # Compression and sliding-window methods compose through cooperative super() calls
@@ -926,6 +936,7 @@ class StaticCompressedLayer(StaticLayer):
         for stream in (self.compressed_states, self.compression_tails):
             for tensor in stream.values():
                 tensor.copy_(tensor.index_select(0, beam_idx.to(tensor.device)))
+        _transform_compression_history(self.compression_history, lambda t: t.index_select(0, beam_idx.to(t.device)))
 
 
 # Compression and sliding-window methods compose through cooperative super() calls
@@ -976,6 +987,12 @@ class StaticSlidingWindowCompressedLayer(StaticCompressedLayer, StaticSlidingWin
         self.cumulative_length.fill_(self.get_seq_length())
         self.keys_history.clear()
         self.values_history.clear()
+
+    def reorder_cache(self, beam_idx):
+        super().reorder_cache(beam_idx)
+        for history in (self.keys_history, self.values_history):
+            for i, tensor in enumerate(history):
+                history[i] = tensor.index_select(0, beam_idx.to(tensor.device))
 
     def reset(self):
         super().reset()
@@ -1297,6 +1314,15 @@ class Fp8QuantizedLayer(BaseQuantizedLayer):
         values_to_return = self._dequantize(self._quantized_values)
         return keys_to_return, values_to_return
 
+    def batch_repeat_interleave(self, repeats: int) -> None:
+        if self.is_initialized:
+            keys, _ = self._quantized_keys
+            rows = torch.arange(keys.size(0), device=keys.device).repeat_interleave(repeats)
+            self.reorder_cache(rows)
+
+    def batch_select_indices(self, indices: torch.Tensor) -> None:
+        self.reorder_cache(indices)
+
     def reorder_cache(self, beam_idx: torch.LongTensor) -> None:
         """Reorders the cache for beam search. The per-tensor scale lets the FP8 states be reordered as-is."""
         if not self.is_initialized:
@@ -1376,12 +1402,27 @@ class LinearAttnCacheLayerMixin(ABC):
 
     def reorder_cache(self, beam_idx: torch.LongTensor):
         """Reorders the cache for beam search, given the selected beam indices."""
+        def select(state):
+            return state.index_select(0, beam_idx.to(state.device))
+
         for i in range(self.number_of_states):
             if self.is_conv_states_initialized[i]:
-                self.conv_states[i] = self.conv_states[i].index_select(0, beam_idx.to(self.device))
-            # recurrent_states can stay empty sometimes, see e.g. lfm2 which only uses the conv_states
+                self.conv_states[i] = select(self.conv_states[i])
             if self.is_recurrent_states_initialized[i]:
-                self.recurrent_states[i] = self.recurrent_states[i].index_select(0, beam_idx.to(self.device))
+                self.recurrent_states[i] = select(self.recurrent_states[i])
+            if self.record_past:
+                self.recurrent_states_history[i] = [select(state) for state in self.recurrent_states_history[i]]
+
+    def batch_select_indices(self, indices: torch.Tensor) -> None:
+        # Hybrid layers also reorder their attention keys and values.
+        self.reorder_cache(indices)
+
+    def batch_repeat_interleave(self, repeats: int) -> None:
+        for state in (*self.conv_states.values(), *self.recurrent_states.values(), getattr(self, "keys", None)):
+            if state is not None and state.ndim > 1:
+                rows = torch.arange(state.size(0), device=state.device)
+                self.reorder_cache(rows.repeat_interleave(repeats))
+                return
 
     @property
     def is_compileable(self) -> bool:

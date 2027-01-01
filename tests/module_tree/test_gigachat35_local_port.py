@@ -44,7 +44,7 @@ def test_all_live_weight_owners_have_exact_plan_tags(
     )
     with torch.device(device):
         model = GigaChat35ForCausalLM(config)
-    wrapper = GigaChat35QModel(model=model, quantized=False, quantize_config=None)
+    wrapper = GigaChat35QModel(model=model, quantized=False, quantization=None)
     plan = wrapper.module_plan()
     quantized_attention = {
         "q",
@@ -81,18 +81,18 @@ def test_out_of_model_tensors_cover_mtp_only_and_tiny_config_has_none():
     config = GigaChat35Config(**tiny_values(num_nextn_predict_layers=2))
     with torch.device("meta"):
         model = GigaChat35ForCausalLM(config)
-    wrapper = GigaChat35QModel(model=model, quantized=False, quantize_config=None)
+    wrapper = GigaChat35QModel(model=model, quantized=False, quantization=None)
     assert wrapper.out_of_model_tensors == {
         "prefixes": ["model.layers.4", "model.layers.5"]
     }
     tiny = tiny_model()
-    wrapper = GigaChat35QModel(model=tiny, quantized=False, quantize_config=None)
+    wrapper = GigaChat35QModel(model=tiny, quantized=False, quantization=None)
     assert wrapper.out_of_model_tensors is None
 
 
 def test_plan_rejects_undeclared_norm_and_attention_descendants():
     model = tiny_model(first_k_dense_replace=1)
-    plan = GigaChat35QModel(model=model, quantized=False, quantize_config=None).module_plan()
+    plan = GigaChat35QModel(model=model, quantized=False, quantization=None).module_plan()
     for layer in model.model.layers:
         assert plan.find("input_layernorm.unknown") is None
         assert plan.find("self_attn.unknown") is None
@@ -109,7 +109,7 @@ def test_released_config_module_plan_covers_live_weights_and_excludes_mtp():
     config = GigaChat35Config.from_dict(read_port_json(fixtures / "released_config.json"))
     with torch.device("meta"):
         model = GigaChat35ForCausalLM(config)
-    wrapper = GigaChat35QModel(model=model, quantized=False, quantize_config=None)
+    wrapper = GigaChat35QModel(model=model, quantized=False, quantization=None)
     plan = wrapper.module_plan()
     quantized = 0
     for index, layer in enumerate(model.model.layers):

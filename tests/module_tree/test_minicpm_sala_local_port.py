@@ -101,7 +101,7 @@ def test_real_weight_owners_resolve_to_exact_module_plan(case):
     with torch.device("cpu"):
         model = MiniCPMSALAForCausalLM(config)
     _convert_model_with_defuser(MiniCPMSALAQModel, model, cleanup_original=False)
-    wrapper = MiniCPMSALAQModel(model=model, quantized=False, quantize_config=None)
+    wrapper = MiniCPMSALAQModel(model=model, quantized=False, quantization=None)
     plan = wrapper.module_plan()
     declared = {
         name

@@ -20,7 +20,7 @@ from tokenizers.pre_tokenizers import Whitespace
 from tokenizers.trainers import WordLevelTrainer
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, DtypeConfig, GPTQModel, HubConfig, PlacementConfig
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, HubConfig, OffloadConfig, PlacementConfig
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import FORMAT, QuantizeConfig
 from gptqmodel.utils.checkpoint_state import checkpoint_serialization
@@ -211,7 +211,7 @@ def _write_tiny_model_checkpoint(directory) -> dict:
         desc_act=False,
         sym=True,
         format=FORMAT.GPTQ_P,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     for name, linear in list(model.named_modules()):
         if not isinstance(linear, torch.nn.Linear) or name == "lm_head":

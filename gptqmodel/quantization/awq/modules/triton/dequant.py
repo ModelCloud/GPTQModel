@@ -53,6 +53,9 @@ def awq_dequantize_kernel(
     BLOCK_SIZE_X: tl.constexpr,
     BLOCK_SIZE_Y: tl.constexpr,
     PARO: tl.constexpr = True,
+    NEG_WEIGHT: tl.constexpr = False,
+    NEG_SCALES: tl.constexpr = False,
+    NEG_ZEROS: tl.constexpr = False,
 ):
     if not PARO:
         word_start = 0
@@ -77,6 +80,8 @@ def awq_dequantize_kernel(
     result_masks = result_masks_y[:, None] & result_masks_x[None, :]
 
     iweights = tl.load(qweight_ptr + offsets, masks)
+    if NEG_WEIGHT:
+        iweights = -iweights
     iweights = _awq_lanes(iweights)
     shifts = _awq_shifts(BLOCK_SIZE_Y, BLOCK_SIZE_X * 8)
     iweights = (iweights >> shifts) & 0xF
@@ -88,6 +93,8 @@ def awq_dequantize_kernel(
     zero_masks = zero_masks_y[:, None] & masks_x[None, :]
 
     zeros = tl.load(zeros_ptr + zero_offsets, zero_masks)
+    if NEG_ZEROS:
+        zeros = -zeros
     zeros = _awq_lanes(zeros)
     zeros = tl.broadcast_to(zeros, (BLOCK_SIZE_Y, BLOCK_SIZE_X * 8))
     zeros = (zeros >> shifts) & 0xF
@@ -104,6 +111,8 @@ def awq_dequantize_kernel(
     scale_masks = scale_masks_y[:, None] & scale_masks_x[None, :]
 
     scales = tl.load(scales_ptr + scale_offsets, scale_masks)
+    if NEG_SCALES:
+        scales = -scales
     scales = tl.broadcast_to(scales, (BLOCK_SIZE_Y, BLOCK_SIZE_X * 8))
 
     if PARO:
@@ -132,6 +141,7 @@ def _dequantize_fallback(
         if paro:
             awq_dequantize_kernel[grid](
                 qweight, scales, qzeros, group_size, result, x, word_start, tile_words, y, block_size_x, block_size_y,
+                NEG_WEIGHT=qweight.is_neg(), NEG_SCALES=scales.is_neg(), NEG_ZEROS=qzeros.is_neg(),
             )
         else:
             _full_awq[grid](qweight, scales, qzeros, group_size, result, x, y, block_size_x, block_size_y)

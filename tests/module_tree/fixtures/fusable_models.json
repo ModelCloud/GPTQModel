@@ -97,6 +97,10 @@
       "expert_profiles": {"expert_gate_up": ["gate", "up"]},
       "reason": "Only the opt-in routed expert gate/up path with frozen Torch GPTQ LoRA is qualified."
     },
+    "blip_vision_model": {
+      "definition": "BlipVisionQModel",
+      "reason": "BLIP vision has no qualified fusion profile for the bidirectional image encoder."
+    },
     "blip": {
       "definition": "BlipQModel",
       "reason": "BLIP caption decoder self-attention and image-conditioned cross-attention projection fusion remain unqualified."
@@ -257,6 +261,10 @@
       "definition": "CLIPQModel",
       "reason": "CLIP has no qualified fusion profile for the bidirectional vision encoder."
     },
+    "clip_text_model": {
+      "definition": "CLIPTextQModel",
+      "reason": "CLIP text has no qualified fusion profile for its causal text encoder."
+    },
     "clip_vision_model": {
       "definition": "CLIPVisionQModel",
       "reason": "CLIP has no qualified fusion profile for the bidirectional vision encoder."
@@ -264,6 +272,22 @@
     "xclip": {
       "definition": "XCLIPQModel",
       "reason": "XCLIP has no qualified fusion profile for the bidirectional vision encoder."
+    },
+    "xclip_vision_model": {
+      "definition": "XCLIPVisionQModel",
+      "reason": "XCLIP has no qualified fusion profile for the bidirectional vision encoder."
+    },
+    "siglip_text_model": {
+      "definition": "SiglipTextQModel",
+      "reason": "Standalone SigLIP text blocks have no qualified fusion profile."
+    },
+    "siglip_vision_model": {
+      "definition": "SiglipVisionQModel",
+      "reason": "Standalone SigLIP vision blocks have no qualified fusion profile."
+    },
+    "siglip2_vision_model": {
+      "definition": "Siglip2VisionQModel",
+      "reason": "Standalone SigLIP2 vision blocks have no qualified fusion profile."
     },
     "siglip": {
       "definition": "SiglipQModel",
@@ -273,6 +297,10 @@
       "definition": "ClapQModel",
       "reason": "CLAP has no qualified fusion profile for the windowed audio encoder."
     },
+    "clap_audio_model": {
+      "definition": "ClapAudioQModel",
+      "reason": "CLAP Audio has no qualified fusion profile for the windowed audio encoder."
+    },
     "flava": {
       "definition": "FlavaQModel",
       "reason": "Flava has no qualified fusion profile for the bidirectional vision encoder."
@@ -280,6 +308,18 @@
     "altclip": {
       "definition": "AltCLIPQModel",
       "reason": "AltCLIP has no qualified fusion profile for the bidirectional vision encoder."
+    },
+    "altclip_vision_model": {
+      "definition": "AltCLIPVisionQModel",
+      "reason": "AltCLIP Vision has no qualified fusion profile for the bidirectional vision encoder."
+    },
+    "chinese_clip_text_model": {
+      "definition": "ChineseCLIPTextQModel",
+      "reason": "ChineseCLIP has no qualified fusion profile for the standalone text encoder."
+    },
+    "chinese_clip_vision_model": {
+      "definition": "ChineseCLIPVisionQModel",
+      "reason": "ChineseCLIP has no qualified fusion profile for the standalone vision encoder."
     },
     "chinese_clip": {
       "definition": "ChineseCLIPQModel",
@@ -313,9 +353,25 @@
       "definition": "GroupViTQModel",
       "reason": "GroupViT has no qualified fusion profile for the bidirectional vision encoder."
     },
+    "groupvit_text_model": {
+      "definition": "GroupViTTextQModel",
+      "reason": "GroupViT has no qualified fusion profile for the causal text encoder."
+    },
+    "groupvit_vision_model": {
+      "definition": "GroupViTVisionQModel",
+      "reason": "GroupViT has no qualified fusion profile for the bidirectional vision encoder."
+    },
     "clipseg": {
       "definition": "CLIPSegQModel",
       "reason": "CLIPSeg has no qualified fusion profile for the bidirectional vision encoder."
+    },
+    "clipseg_vision_model": {
+      "definition": "CLIPSegVisionQModel",
+      "reason": "CLIPSeg has no qualified fusion profile for the bidirectional vision encoder."
+    },
+    "clipseg_text_model": {
+      "definition": "CLIPSegTextQModel",
+      "reason": "CLIPSeg has no qualified fusion profile for the causal text encoder."
     },
     "siglip2": {
       "definition": "Siglip2QModel",
@@ -3819,6 +3875,18 @@
     "owlvit": {
       "definition": "OwlViTQModel",
       "reason": "OWL-ViT vision encoder projection fusion awaits qualification."
+    },
+    "owlvit_text_model": {
+      "definition": "OwlViTTextQModel",
+      "reason": "OWL-ViT text encoder projection fusion awaits qualification."
+    },
+    "owlvit_vision_model": {
+      "definition": "OwlViTVisionQModel",
+      "reason": "OWL-ViT vision encoder projection fusion awaits qualification."
+    },
+    "owlv2_vision_model": {
+      "definition": "Owlv2VisionQModel",
+      "reason": "OWLv2 vision encoder projection fusion awaits qualification."
     },
     "owlv2": {
       "definition": "Owlv2QModel",

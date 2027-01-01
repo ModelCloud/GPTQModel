@@ -10,6 +10,18 @@ import torch
 from .gsq_training import GSQScalarTrainingModule, staged_projection_names
 
 
+# Bound transient row chunks in candidate adjustment and affine export. Every
+# operation in these paths is per-row, so chunking changes only peak scratch.
+# Candidate adjustment keeps a wider chunk because it only adds one offset
+# plane per chunk, while affine export also runs the packed-code recovery.
+_CANDIDATE_CHUNK_ELEMENTS = 8 * 1024 * 1024
+_EXPORT_CHUNK_ELEMENTS = 2 * 1024 * 1024
+
+
+def _row_chunk(width, budget):
+    return max(1, budget // max(1, int(width)))
+
+
 class GSQAffineTrainingModule(GSQScalarTrainingModule):
     """Train assignments/scales while retaining fixed per-group integer zero points.
 
@@ -36,15 +48,41 @@ class GSQAffineTrainingModule(GSQScalarTrainingModule):
         # Unit scales initialize exact code candidates, avoiding divide/multiply
         # roundoff when recovering codes from dequantized initializer weights.
         centered = codes.to(scales.dtype) - 2**(bits-1)
+        centered_dtype = centered.dtype
         super().__init__(centered, torch.ones_like(scales), group_size,
                          bits=bits, noise=noise, **kwargs)
+        del centered
         self.scales = torch.nn.Parameter(scales.detach().float().clone())
         self.bits = bits
         self.register_buffer('zeros', zeros.detach().clone())
-        offset = zeros[:, self.group_index].to(centered.dtype) - 2**(bits-1)
-        self.candidates = self.candidates - offset.unsqueeze(0)
-        if self.initial is not None:
-            self.initial.sub_(offset)
+        rows, width = codes.shape
+        step = _row_chunk(width, _CANDIDATE_CHUNK_ELEMENTS)
+        # Apply the zero-point offset in bounded row chunks. W2 candidates are
+        # an expanded level bank, so fill a fresh contiguous tensor per choice
+        # instead of writing through its zero-stride rows; W3/W4 candidates are
+        # contiguous and adjusted in place, avoiding a full replacement bank.
+        materialize = not self.candidates.is_contiguous()
+        if materialize:
+            adjusted = torch.empty(
+                self.candidates.shape, dtype=self.candidates.dtype,
+                device=self.candidates.device,
+            )
+        with torch.no_grad():
+            for start in range(0, rows, step):
+                end = min(start + step, rows)
+                offset = zeros[start:end][:, self.group_index].to(centered_dtype) - 2**(bits-1)
+                if materialize:
+                    for choice in range(self.candidates.shape[0]):
+                        torch.sub(
+                            self.candidates[choice, start:end, :], offset,
+                            out=adjusted[choice, start:end, :],
+                        )
+                else:
+                    self.candidates[:, start:end, :].sub_(offset.unsqueeze(0))
+                if self.initial is not None:
+                    self.initial[start:end].sub_(offset)
+        if materialize:
+            self.candidates = adjusted
 
     @torch.no_grad()
     def hard_codes(self):
@@ -88,10 +126,24 @@ def prepare_affine_export(codes, scales, zeros, group_index, *, bits, packing, s
     codes = codes.float()
     zeros = zeros.detach().float().clone()
     groups = group_index.to(torch.int32)
-    weight = (codes-zeros[:, groups])*scales[:, groups].float()
-    recovered = affine_codes(weight, scales, zeros, groups, bits,
-                             packing=packing, scale_dtype=scale_dtype)
-    if not torch.isfinite(weight).all() or not torch.equal(recovered, codes):
+    rows, width = codes.shape
+    weight = torch.empty_like(codes)
+    step = _row_chunk(width, _EXPORT_CHUNK_ELEMENTS)
+    valid = torch.ones((), dtype=torch.bool, device=codes.device)
+    for start in range(0, rows, step):
+        end = min(start + step, rows)
+        chunk_codes = codes[start:end]
+        chunk_zeros = zeros[start:end]
+        chunk_scales = scales[start:end]
+        chunk_weight = (chunk_codes - chunk_zeros[:, groups]) * chunk_scales[:, groups].float()
+        weight[start:end] = chunk_weight
+        recovered = affine_codes(
+            chunk_weight, chunk_scales, chunk_zeros, groups, bits,
+            packing=packing, scale_dtype=scale_dtype,
+        )
+        valid.logical_and_(torch.isfinite(chunk_weight).all())
+        valid.logical_and_((recovered == chunk_codes).all())
+    if not bool(valid):
         raise ValueError('Affine staged hard assignments do not survive producer arithmetic')
     return {'weight': weight, 'scales': scales, 'zeros': zeros, 'g_idx': groups, 'codes': codes}
 

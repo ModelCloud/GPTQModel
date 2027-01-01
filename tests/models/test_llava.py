@@ -36,7 +36,7 @@ def test_llava_model_type_selects_image_text_definition(monkeypatch):
 def test_llava_definition_targets_the_nested_llama_decoder():
     modules = LlavaQModel.simple_layer_modules(
         model_config=SimpleNamespace(),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
     flattened = {name for block in modules for name in block}
 

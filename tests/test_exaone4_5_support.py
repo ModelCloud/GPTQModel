@@ -34,7 +34,7 @@ def test_exaone4_5_model_types_select_expected_definitions(tmp_path, model_type,
 def test_exaone4_5_module_tree_targets_language_model_only():
     modules = Exaone4_5QModel.simple_layer_modules(
         model_config=SimpleNamespace(),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
     flat_modules = {name for block in modules for name in block}
 

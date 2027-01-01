@@ -15,9 +15,11 @@ import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization.config import FORMAT, GPTQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.model import pack_module, resolve_pack_device
 from gptqmodel.utils.packing import _normalize_pack_impl, hf_pack_layer
 
@@ -67,10 +69,10 @@ def _quantize_config(pack_impl, device):
         group_size=GROUP_SIZE,
         desc_act=False,
         sym=True,
-        device=device,
+        placement=PlacementConfig(device=device),
         pack_impl=pack_impl,
         format=FORMAT.GPTQ_V2,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
 
 
@@ -98,7 +100,7 @@ def _pack_module(*, pack_impl, config_device, device):
         scales=scales,
         zeros=zeros,
         g_idx=g_idx,
-        quant=_quantize_config(pack_impl, config_device),
+        quantization=_quantize_config(pack_impl, config_device),
         device=device,
     )
     return label, module

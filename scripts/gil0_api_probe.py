@@ -36,6 +36,8 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Dict, List
 
+from gptqmodel import OffloadConfig
+
 
 PROBE_TIMEOUT_SECONDS = 90
 THREADS = 8
@@ -1004,7 +1006,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         expected_pair_update = torch.zeros((1, 4), device="cpu")
         expected_pair_update[:, first_pair] = 1.0
         config = ADMMQConfig(
-            group_size=-1, offload_to_disk=False, pairswap_rounds=1,
+            group_size=-1, offload=OffloadConfig(enabled=False), pairswap_rounds=1,
             pairswap_pairs=2, pairswap_batch=1, pairswap_seed=admm_thread.seed,
         )
 
@@ -1530,7 +1532,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             for factor in (1.0, 8.0):
                 scale_min = torch.full((8,), 2.0**-24 * factor, device="cuda")
                 weight = unit * scale_min.unsqueeze(1)
-                qcfg = GPTQConfig(bits=4, group_size=128, sym=sym, mse=2.4, offload_to_disk=False)
+                qcfg = GPTQConfig(bits=4, group_size=128, sym=sym, mse=2.4, offload=OffloadConfig(enabled=False))
                 quantizer = Quantizer(qcfg)
                 quantizer.configure(perchannel=True)
                 quantizer.find_params(weight, weight=True, scale_min=scale_min)

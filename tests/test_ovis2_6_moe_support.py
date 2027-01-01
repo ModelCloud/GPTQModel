@@ -22,7 +22,7 @@ def test_ovis2_6_moe_model_type_selects_definition(tmp_path):
 def test_ovis2_6_moe_module_tree_expands_qwen3_moe_paths():
     layer_modules = Ovis2_6_MoeQModel.simple_layer_modules(
         model_config=SimpleNamespace(num_experts=3),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
     flat_modules = {name for block in layer_modules for name in block}
 

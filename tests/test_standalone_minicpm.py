@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from gptqmodel import ShardConfig
+from gptqmodel import SaveConfig, ShardConfig
 from tests.test_standalone_llama import _worker
 from tests.test_standalone_rwkv import compare_decoding, write_tokenizer
 
@@ -45,7 +45,7 @@ def packed_checkpoint(request, tmp_path_factory):
     )
     model = MiniCPMForCausalLM(config).half().eval()
     source = tmp_path_factory.mktemp(layout)
-    model.save(source, shard=ShardConfig(layout="flat", max_shard_size="64KB"))
+    model.save(source, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="64KB")))
     write_tokenizer(source)
     target = source / "packed"
     conversion = {

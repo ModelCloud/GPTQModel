@@ -11,7 +11,16 @@ from PIL import Image
 from safetensors.torch import save_file
 from tokenizers import Tokenizer, models, pre_tokenizers
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.idefics import IdeficsQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.idefics.configuration import IdeficsConfig
@@ -236,8 +245,8 @@ def test_images_route_and_cache_preserve_conditioning(checkpoint, tmp_path):
 
 @pytest.mark.parametrize("quantizer", [GPTQConfig, AWQConfig])
 def test_pack_and_reload_dense_gates(checkpoint, tmp_path, quantizer):
-    config = quantizer(bits=4, group_size=16, device="cpu", offload_to_disk=quantizer is GPTQConfig, fallback=None)
-    wrapper = GPTQModel.load(tmp_path, quant=config, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    config = quantizer(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=quantizer is GPTQConfig), fallback=None)
+    wrapper = GPTQModel.load(tmp_path, quantization=config, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     inputs = wrapper.processor(text=[Image.new("RGB", (23, 19), "blue"), "bird"])
     wrapper.quantize(CalibrationConfig(dataset=[dict(inputs)], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     path = tmp_path / "packed"
@@ -309,7 +318,8 @@ def test_idefics_mixed_image_visibility_matches_reference(device, dtype):
     ids = torch.tensor([[1, 33, 5, 33, 7], [1, 2, 2, 5, 9]], device=device)
     visibility = torch.tensor([[[0, 0], [1, 0], [1, 0], [0, 1], [1, 1]], [[0, 0]] * 5], device=device)
     opts = {"input_ids": ids, "image_attention_mask": visibility, "perceiver_embeddings": latents, "use_cache": False}
-    torch.testing.assert_close(model(**opts).logits, reference(**opts).logits, atol=0, rtol=0)
+    reference_opts = {**opts, "perceiver_embeddings": latents.unflatten(0, (ids.size(0), visibility.size(-1)))}
+    torch.testing.assert_close(model(**opts).logits, reference(**reference_opts).logits, atol=0, rtol=0)
 
 
 def test_attn_gate_native_alias():

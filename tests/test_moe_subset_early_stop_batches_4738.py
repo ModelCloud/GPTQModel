@@ -35,6 +35,7 @@ from transformers.models.qwen3_moe.modeling_qwen3_moe import Qwen3MoeConfig, Qwe
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.quantization.config import AWQConfig, QuantizeConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 pytestmark = [pytest.mark.cpu, pytest.mark.slow]
@@ -118,11 +119,11 @@ def test_every_routed_expert_sees_every_calibration_batch(tmp_path: Path, monkey
 
     model = GPTQModel.load(
         str(model_dir),
-        quant=AWQConfig(
+        quantization=AWQConfig(
             bits=4,
             group_size=32,
             desc_act=False,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
         ),
         backend=BACKEND.TORCH,
     )
@@ -181,11 +182,11 @@ def test_every_routed_expert_hessian_sees_every_batch(tmp_path: Path, monkeypatc
 
     model = GPTQModel.load(
         str(model_dir),
-        quant=QuantizeConfig(
+        quantization=QuantizeConfig(
             bits=4,
             group_size=32,
             desc_act=False,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
         ),
         backend=BACKEND.TORCH,
     )

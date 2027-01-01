@@ -256,6 +256,27 @@ exactly once. Exercise explicit pre-shifted targets where supported. See
 [BART](../../../../tests/test_native_aligned_logits.py) and
 [BLIP](../../../../tests/module_tree/test_blip_caption_port.py).
 
+#### Causal loss options
+
+Exercise each public causal head, including wrappers that call the same
+decoder. A default loss can pass when a wrapper drops every option. Hold
+inputs fixed in eval mode, verify logits vary by class and vary one loss
+option at a time with labels present.
+
+- Start with the ordinary next-token shift. Supply `shift_labels` that
+  disagree with it and prove the two reference losses differ. Include a
+  valid final target and change `ignore_index` with a matching sentinel.
+- Choose `num_items_in_batch` different from the local valid count. Compare
+  with FP32 summed cross entropy on the scored rows divided by the supplied
+  global count.
+  Sum two unequal microbatch losses using the same global count and compare
+  with one combined run. See the [causal head matrix](../../../../tests/test_port_causal_loss_options.py).
+- Repeat with `logits_to_keep` where supported. Derive rows from a full
+  forward. [Molmo2](../../../../tests/module_tree/test_molmo2_port.py) scores
+  selected rows with aligned targets. [Step5](../../../../gptqmodel/models/ports/step5/modeling_step5.py)
+  scores all rows before slicing the returned logits. Check both the loss
+  and the returned positions against the family's policy.
+
 #### Dense export to a stock model
 
 A stock loader can initialize a missing weight and still return finite

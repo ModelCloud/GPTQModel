@@ -20,7 +20,7 @@ class TestTokenicer(unittest.TestCase):
     @classmethod
     def setUpClass(self):
         self.pretrained_model_id = "/monster/data/model/Qwen2.5-0.5B-Instruct/"
-        self.model = GPTQModel.load(self.pretrained_model_id, quant=QuantizeConfig(bits=4, group_size=128))
+        self.model = GPTQModel.load(self.pretrained_model_id, quantization=QuantizeConfig(bits=4, group_size=128))
         self.tokenizer = self.model.tokenizer
         self.example = 'Test Case String'
         self.expect_input_ids = [2271, 11538, 923]

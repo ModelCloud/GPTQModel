@@ -103,7 +103,7 @@ def test_safetensors_index_refuses_wrong_format_or_escaping_paths(tmp_path, shar
     (tmp_path / "config.json").write_text(json.dumps({"model_type": "llama"}))
     (tmp_path / "model.safetensors.index.json").write_text(json.dumps({"weight_map": {"weight": shard}}))
     with pytest.raises((UnsafeModelArtifactError, CheckpointPathError), match="checkpoint shard"):
-        GPTQModel.load(str(tmp_path), quant=None, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True))
+        GPTQModel.load(str(tmp_path), quantization=None, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True))
 
 
 def test_safetensors_rejects_overlay_in_nested_shard(tmp_path):

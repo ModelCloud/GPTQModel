@@ -128,7 +128,7 @@ def _quantize_and_save(native: Path, output: Path, pattern: str, method: str, ca
         )
     model = GPTQModel.load(
         str(native),
-        quant=_quantize_config(pattern, method, cast),
+        quantization=_quantize_config(pattern, method, cast),
         backend=BACKEND.TORCH,
     )
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)
@@ -318,8 +318,8 @@ def _packed_tree(module_path: str) -> nn.Module:
     return root
 
 
-def _owner(module_path: str, quantize_config) -> SimpleNamespace:
-    return SimpleNamespace(model=_packed_tree(module_path), quantize_config=quantize_config)
+def _owner(module_path: str, quantization) -> SimpleNamespace:
+    return SimpleNamespace(model=_packed_tree(module_path), quantize_config=quantization)
 
 
 def _validate(owner, **kwargs) -> None:

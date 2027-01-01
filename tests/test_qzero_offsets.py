@@ -162,7 +162,7 @@ def test_qzero_offsets_use_module_contract_for_mixed_width_checkpoint() -> None:
         _make_module(bits=2, pack_dtype=torch.int16),
         _make_module(bits=3, pack_dtype=torch.int32),
     )
-    convert_gptq_v1_to_v2_format(model, quant=QuantizeConfig(bits=3))
+    convert_gptq_v1_to_v2_format(model, quantization=QuantizeConfig(bits=3))
     expected = (
         torch.tensor([[0x1111_1111]], dtype=torch.int32),
         torch.tensor([[0x5555]], dtype=torch.int16),

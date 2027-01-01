@@ -260,7 +260,7 @@ class StandaloneDeepseekV4(_StandaloneDecoder):
         return DecoderOutput(self.lm_head(self.model.norm(self.model.hc_head(streams))), cache)
 
     def continuous_dispatch(
-        self, *, max_batch_size=8, kv=None,
+        self, *, batching=None, kv=None,
     ):
         return ContinuousDispatch(
             self,
@@ -271,5 +271,5 @@ class StandaloneDeepseekV4(_StandaloneDecoder):
             layer_windows=self.layer_windows,
             model_masks=True,
             kv=kv,
-            max_batch_size=max_batch_size,
+            batching=batching,
         )

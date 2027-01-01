@@ -307,3 +307,18 @@ def test_gptq_packed_repack_api_matches_unpacked_path():
     assert torch.equal(packed, expected)
     assert torch.equal(packed_scales, expected_scales)
     assert torch.equal(packed_zeros, expected_zeros)
+
+
+def test_gptq_packed_repack_contiguous_offset_view():
+    """A contiguous int32 slice may start between 16-byte vector boundaries."""
+    assert prewarm_allspark_extension()
+    k = n = 128
+    words = torch.arange(k // 4 * n + 1, dtype=torch.int32, device="cuda")
+    qweight = words[1:].view(k // 4, n)
+    assert qweight.is_contiguous() and qweight.data_ptr() % 16 == 4
+    scales = torch.ones(1, n, dtype=torch.float16, device="cuda")
+    codes = qweight.view(torch.uint8).view(k // 4, n, 4).transpose(1, 2).reshape(k, n)
+    expected, expected_scales, _ = allspark_repack(codes, scales, n, k)
+    packed, packed_scales, _ = allspark_utils.allspark_repack_gptq_packed(qweight, scales, n, k)
+    assert torch.equal(packed, expected)
+    assert torch.equal(packed_scales, expected_scales)

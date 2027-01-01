@@ -183,3 +183,34 @@ def test_int8_grad_enabled_forward_stays_differentiable(monkeypatch):
     out.sum().backward()
     assert x.grad is not None
     assert torch.isfinite(x.grad).all()
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+def test_int8_pack_borrows_source_for_chunked_quantization(monkeypatch, dtype):
+    bnb_module = sys.modules[BitsAndBytesLinear.__module__]
+    monkeypatch.setattr(bnb_module, "_INT8_FP32_QUANT_COMPACT_MAX_ELEMENTS", 0)
+    monkeypatch.setattr(bnb_module, "_INT8_FP32_QUANT_CHUNK_ELEMENTS", 3 * 64)
+    linear = nn.Linear(64, 8, bias=False, dtype=dtype)
+    with torch.no_grad():
+        linear.weight[0].zero_()
+        linear.weight[1, 0] = torch.finfo(dtype).max
+    original = linear.weight.detach().clone()
+    kernel = BitsAndBytesLinear(
+        bits=8, group_size=-1, sym=True, desc_act=False,
+        in_features=64, out_features=8, bias=False, dtype=dtype,
+    )
+    sources = []
+
+    def observe(source):
+        sources.append((source.data_ptr(), source.dtype))
+        return _int8_vectorwise_quant_fp32(source)
+
+    monkeypatch.setattr(bnb_module, "_int8_vectorwise_quant_fp32", observe)
+    kernel.pack_original(linear, None, None)
+    stats = original.float().abs().amax(dim=1)
+    safe = torch.where(stats == 0, 1.0, stats)
+    codes = (original.float() / safe[:, None] * 127).round().clamp(-127, 127).to(torch.int8)
+    assert torch.equal(kernel.weight, codes)
+    assert torch.equal(kernel.weight_scb, stats)
+    assert torch.equal(linear.weight, original)
+    assert sources == [(linear.weight.data_ptr(), dtype)]

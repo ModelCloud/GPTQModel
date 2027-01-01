@@ -147,8 +147,8 @@ def test_vit_mae_packed_reload(tmp_path, recipe, features):
         config.write_text(json.dumps({**json.loads(config.read_text()), "architectures": ["ViTMAEModel"]}))
     (source / "preprocessor_config.json").write_text(json.dumps({"size": 16, "crop_size": 16}), encoding="utf-8")
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
-    quant = recipe(bits=4, group_size=16, device="cpu", fallback=None)
-    working = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder="variants/base", offline=True), **options)
+    quant = recipe(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None)
+    working = GPTQModel.load(tmp_path, quantization=quant, hub=HubConfig(subfolder="variants/base", offline=True), **options)
     rng = torch.Generator().manual_seed(61)
     images = torch.randint(0, 256, (5, 3, 21, 19), generator=rng, dtype=torch.uint8)
     rows = [dict(noise=torch.rand(1, 16, generator=rng), **working.processor(im, return_tensors="pt")) for im in images[:4]]
@@ -174,3 +174,19 @@ def test_vit_mae_packed_reload(tmp_path, recipe, features):
         expected = working(**inputs)
         for key in ("last_hidden_state" if features else "logits", "mask", "ids_restore"):
             torch.testing.assert_close(actual[key], expected[key], atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("ratio", [0.0, 1e-18])
+def test_reconstruction_rejects_empty_effective_mask(ratio):
+    config = ViTMAEConfig(**_TINY, architectures=["ViTMAEModel"], mask_ratio=ratio)
+    assert ViTMAEModel(config).eval()(torch.rand(1, 3, 16, 16)).mask.sum() == 0
+    with pytest.raises(ValueError, match="at least one masked patch"):
+        ViTMAEForPreTraining(config)
+
+
+def test_singleton_patch_reconstruction_requires_unnormalized_target():
+    opts = {**_TINY, "patch_size": 1, "num_channels": 1}
+    with pytest.raises(ValueError, match="two values per patch"):
+        ViTMAEForPreTraining(ViTMAEConfig(**opts, norm_pix_loss=True))
+    output = ViTMAEForPreTraining(ViTMAEConfig(**opts)).eval()(torch.rand(1, 1, 16, 16))
+    assert torch.isfinite(output.loss)

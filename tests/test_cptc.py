@@ -3,12 +3,15 @@
 
 import json
 import math
+import weakref
+from types import SimpleNamespace
 
 import pytest
 import torch
 from safetensors import safe_open
 from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer, models
+from torch.utils._python_dispatch import TorchDispatchMode
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
 from gptqmodel import (
@@ -19,6 +22,7 @@ from gptqmodel import (
     DtypeConfig,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
 )
 from gptqmodel.models._const import DEVICE
@@ -42,7 +46,7 @@ from gptqmodel.quantization.cptc import (
     unpack_states,
     viterbi_encode,
 )
-from gptqmodel.quantization.cptc_hessian import HessianSketch
+from gptqmodel.quantization.cptc_hessian import HessianSketch, collect_hessian_sketches
 from gptqmodel.quantization.cptc_parity import encode_parity, packed_scale_codes
 from gptqmodel.quantization.cptc_yaqa import (
     _wavefront_tiles,
@@ -982,7 +986,7 @@ def test_bf16_instream_scales_recover_cancelled_fp32_overflow(cptc_gpu, rows):
 
 
 def test_config_format_resolution_and_architecture(monkeypatch):
-    raw = CPTCConfig(bits=4, trellis_depth=9, block_size=256, offload_to_disk=False).to_dict()
+    raw = CPTCConfig(bits=4, trellis_depth=9, block_size=256, offload=OffloadConfig(enabled=False)).to_dict()
     assert raw["codebook"] == {"format": CPTC_CODEBOOK_BF16}
     assert "codebook_format" not in raw
     parsed = QuantizeConfig.from_quant_config(raw)
@@ -997,13 +1001,13 @@ def test_config_format_resolution_and_architecture(monkeypatch):
     assert QuantizeConfig.from_quant_config(raw).codebook == CPTCodebookConfig()
     assert parsed.uses_weight_only_lifecycle()
     with pytest.raises(ValueError, match="codebook format"):
-        CPTCConfig(codebook={"format": "fp16"}, offload_to_disk=False)
+        CPTCConfig(codebook={"format": "fp16"}, offload=OffloadConfig(enabled=False))
     with pytest.raises(TypeError, match="CPTCodebookConfig"):
-        CPTCConfig(codebook=CodebookConfig(format="generic"), offload_to_disk=False)
+        CPTCConfig(codebook=CodebookConfig(format="generic"), offload=OffloadConfig(enabled=False))
     with pytest.raises(ValueError, match="trellis_depth"):
-        CPTCConfig(bits=4, trellis_depth=3, offload_to_disk=False)
+        CPTCConfig(bits=4, trellis_depth=3, offload=OffloadConfig(enabled=False))
     with pytest.raises(ValueError, match="group_size"):
-        CPTCConfig(group_size=128, offload_to_disk=False)
+        CPTCConfig(group_size=128, offload=OffloadConfig(enabled=False))
     kernel = select_quant_linear(bits=4, group_size=-1, desc_act=False, sym=True,
                                  backend=BACKEND.AUTO, format=FORMAT.CPTC, quant_method=METHOD.CPTC,
                                  pack=True, device=DEVICE.CPU, pack_dtype=torch.int32)
@@ -1052,11 +1056,10 @@ def test_gptqmodel_cptc_save_reload_and_resave(tmp_path, pack_on_gpu, yaqa, code
     instream = codebook == CPTC_CODEBOOK_INSTREAM
     legacy = codebook == CPTC_CODEBOOK_E2M5
     depth = 16 if instream and pack_on_gpu else 8
-    qcfg = CPTCConfig(bits=4, trellis_depth=depth, yaqa=yaqa, offload_to_disk=False, device=pack_device,
-                      compute_device_filter=lambda devices: [d for d in devices if d == pack_device],
+    qcfg = CPTCConfig(bits=4, trellis_depth=depth, yaqa=yaqa, offload=OffloadConfig(enabled=False), placement=PlacementConfig(device=pack_device, compute_device_filter=lambda devices: [d for d in devices if d == pack_device]),
                       dynamic={r"+:.*\.self_attn\.q$": {"bits": 3}},
                       **({"codebook": CPTCodebookConfig(format=codebook)} if codebook else {}))
-    model = GPTQModel.load(str(dense), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32))
+    model = GPTQModel.load(str(dense), quantization=qcfg, dtypes=DtypeConfig(compute=torch.float32))
     encoder_calls = []
 
     def encode(blocks, decoded, spec, *, native):
@@ -1147,10 +1150,9 @@ def test_gpu_only_cptc_quantization_leaves_cpu_workers_idle(tmp_path, cptc_gpu, 
     tokenizer = Tokenizer(models.WordLevel({"[UNK]": 0, "x": 1}, unk_token="[UNK]"))
     PreTrainedTokenizerFast(tokenizer_object=tokenizer, unk_token="[UNK]").save_pretrained(tmp_path)
     qcfg = CPTCConfig(
-        device=device, trellis_depth=8, offload_to_disk=False,
-        compute_device_filter=lambda devices: [candidate for candidate in devices if candidate == device],
+        placement=PlacementConfig(device=device, compute_device_filter=lambda devices: [candidate for candidate in devices if candidate == device]), trellis_depth=8, offload=OffloadConfig(enabled=False),
     )
-    model = GPTQModel.load(str(tmp_path), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32))
+    model = GPTQModel.load(str(tmp_path), quantization=qcfg, dtypes=DtypeConfig(compute=torch.float32))
 
     pack_calls = []
     pool_calls = []
@@ -1301,6 +1303,49 @@ def test_cptc_ada_seventeen_rows_use_native_mma(cptc_gpu, monkeypatch, out_featu
         torch.testing.assert_close(linear(x), expected, atol=0, rtol=0)
         torch.testing.assert_close(linear(torch.cat((x, x[:1]))), torch.cat((expected, expected[:1])), atol=0, rtol=0)
     assert native_calls == [17]
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_yaqa_hessian_collection_restores_mixed_training_modes(fail):
+    class Teacher(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embedding = torch.nn.Embedding(8, 4)
+            self.dropout = torch.nn.Dropout(1.0)
+            self.proj = torch.nn.Linear(4, 8)
+
+        def get_input_embeddings(self):
+            return self.embedding
+
+        def forward(self, input_ids, use_cache=False):
+            logits = self.proj(self.dropout(self.embedding(input_ids)))
+            return SimpleNamespace(logits=logits)
+
+    model = Teacher().train()
+    model.dropout.eval()
+    model.proj.bias.requires_grad_(False)
+    ids = torch.tensor([[1, 2, 3]])
+    before = model(ids).logits.detach()
+    modes = [m.training for m in model.modules()]
+    gradients = [p.requires_grad for p in model.parameters()]
+
+    def batches():
+        assert not any(m.training for m in model.modules())
+        yield {"input_ids": ids}
+        if fail:
+            raise RuntimeError("calibration interrupted")
+
+    def collect():
+        return collect_hessian_sketches(model, {"proj": model.proj}, batches(), device="cpu", seed=1)
+
+    if fail:
+        with pytest.raises(RuntimeError, match="calibration interrupted"):
+            collect()
+    else:
+        assert collect()["proj"].input.trace() > 0
+    assert [m.training for m in model.modules()] == modes
+    assert [p.requires_grad for p in model.parameters()] == gradients
+    assert torch.equal(model(ids).logits, before)
 
 
 @pytest.mark.parametrize("device", ("cpu", "cuda"))
@@ -1516,6 +1561,26 @@ def test_yaqa_short_partial_trace_preserves_cancellation_direction(device, expon
     assert torch.equal(pack(sketch), pack(reference))
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("transpose", [False, True])
+def test_yaqa_short_partial_trace_preserves_underflowing_token_norm(device, transpose):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    inputs = torch.zeros(1, 2, 32, dtype=torch.bfloat16, device=device)
+    grads = torch.zeros_like(inputs)
+    # The first row has a zero FP32 squared norm but a representable contribution.
+    # The second row is genuinely zero.
+    inputs[0, 0, 0] = 2.0**-80
+    grads[0, 0, 0] = 2.0**40
+    if transpose:
+        inputs, grads = grads, inputs
+    gradient = grads[0].double().T @ inputs[0].double()
+    sketch = HessianSketch.empty(32, 32, device)
+    sketch.add(inputs, grads)
+    torch.testing.assert_close(sketch.input.double(), gradient.T @ gradient, rtol=0, atol=0)
+    torch.testing.assert_close(sketch.output.double(), gradient @ gradient.T, rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("transpose", [False, True])
 def test_yaqa_short_partial_trace_detects_local_cancellation_with_nonzero_remainder(transpose):
     inputs = torch.zeros((1, 3, 32))
@@ -1570,6 +1635,195 @@ def test_yaqa_long_weight_gradient_keeps_a_cancelled_residual(device_type):
     expected_payload = quantize_calibrated_weight(weight, spec, reference, **kwargs)
     for observed, canonical in zip(payload, expected_payload, strict=True):
         torch.testing.assert_close(observed, canonical, rtol=0, atol=0)
+
+
+class _LiveTensorProbe(TorchDispatchMode):
+    """Peak live tensor storage produced by Torch ops during one call."""
+
+    def __init__(self, ignore=()):
+        super().__init__()
+        self._refs = {}
+        self.peak = 0
+        self._ignore = {
+            tensor.untyped_storage().data_ptr()
+            for tensor in ignore
+            if isinstance(tensor, torch.Tensor) and tensor.numel() > 0
+        }
+
+    def _clean(self):
+        for ptr in [ptr for ptr, (ref, _) in self._refs.items() if ref() is None]:
+            del self._refs[ptr]
+
+    def _track(self, result):
+        if isinstance(result, torch.Tensor):
+            items = [result]
+        elif isinstance(result, (tuple, list)):
+            items = [item for item in result if isinstance(item, torch.Tensor)]
+        else:
+            items = []
+        self._clean()
+        for tensor in items:
+            if tensor.numel() == 0:
+                continue
+            storage = tensor.untyped_storage()
+            ptr = storage.data_ptr()
+            if ptr in self._refs or ptr in self._ignore:
+                continue
+            self._refs[ptr] = (weakref.ref(storage), storage.nbytes())
+        self.peak = max(self.peak, self._live_bytes())
+
+    def _live_bytes(self):
+        self._clean()
+        return sum(size for _, size in self._refs.values())
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        result = func(*args, **(kwargs or {}))
+        self._track(result)
+        return result
+
+
+@pytest.mark.parametrize(("tokens", "k", "n"), ((2, 64, 32), (96, 32, 48)))
+def test_yaqa_hessian_add_preserves_fp32_inputs(tokens, k, n):
+    rng = torch.Generator().manual_seed(411)
+    x = torch.randn((1, tokens, k), generator=rng)
+    dy = torch.randn((1, tokens, n), generator=rng)
+    x_before, dy_before = x.clone(), dy.clone()
+    HessianSketch.empty(k, n, "cpu").add(x, dy)
+    assert torch.equal(x, x_before)
+    assert torch.equal(dy, dy_before)
+
+
+def test_yaqa_hessian_empty_tokens_are_a_noop():
+    sketch = HessianSketch.empty(16, 24, "cpu")
+    sketch.add(torch.empty(1, 0, 16), torch.empty(1, 0, 24))
+    assert torch.equal(sketch.input, torch.zeros(16, 16))
+    assert torch.equal(sketch.output, torch.zeros(24, 24))
+
+
+@pytest.mark.parametrize("device_type", ["cpu", "cuda"])
+@pytest.mark.parametrize(
+    ("tokens", "k", "n"),
+    (
+        (4096, 2048, 2048),
+        (1024, 2048, 4096),
+        (31, 32, 48),
+        (32, 32, 48),
+        (33, 32, 48),
+    ),
+)
+def test_yaqa_hessian_chunked_contraction_matches_fp64_oracle(device_type, tokens, k, n):
+    if device_type == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    device = torch.device(device_type)
+    rng = torch.Generator().manual_seed(20261231)
+    x = torch.randn((tokens, k), generator=rng).to(device)
+    dy = torch.randn((tokens, n), generator=rng).to(device)
+    sketch = HessianSketch.empty(k, n, device)
+    sketch.add(x[None], dy[None])
+
+    grad = dy.double().T @ x.double()
+    expected_input = grad.T @ grad
+    expected_output = grad @ grad.T
+    for observed, expected in ((sketch.input, expected_input), (sketch.output, expected_output)):
+        assert observed.dtype is torch.float32
+        assert torch.isfinite(observed).all()
+        error = torch.linalg.norm(observed.double() - expected) / torch.linalg.norm(expected)
+        assert error.item() < 1e-6
+
+
+@pytest.mark.parametrize("device_type", ["cpu", "cuda"])
+def test_yaqa_hessian_chunked_cancellation_matches_fp64_oracle(device_type):
+    if device_type == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    device = torch.device(device_type)
+
+    # Direct branch: cancelling rows straddle the token chunk boundary, leaving
+    # only a 1e-6 residual weight gradient in entry [0, 0].
+    tokens, k, n = 4096, 2048, 2048
+    x = torch.zeros((tokens, k), device=device)
+    dy = torch.zeros((tokens, n), device=device)
+    half = tokens // 2
+    for index in range(half):
+        x[index, 0] = 1.0
+        dy[index, 0] = 1.0
+        x[half + index, 0] = 1.0
+        dy[half + index, 0] = -1.0
+    x[0, 0] = 0.0
+    dy[0, 0] = 0.0
+    x[-1, 0] = 1e-3
+    dy[-1, 0] = 1e-3
+    sketch = HessianSketch.empty(k, n, device)
+    sketch.add(x[None], dy[None])
+    grad = dy.double().T @ x.double()
+    expected = (grad.T @ grad)[0, 0]
+    torch.testing.assert_close(sketch.input[0, 0], expected.float(), rtol=1e-5, atol=0)
+    torch.testing.assert_close(sketch.output[0, 0], (grad @ grad.T)[0, 0].float(), rtol=1e-5, atol=0)
+
+    # Short branch: a cancelling token pair and a tiny residual direction in
+    # the same feature columns, with chunking active on both projections.
+    tokens, k, n = 1536, 2048, 2048
+    x = torch.zeros((tokens, k), device=device)
+    dy = torch.zeros((tokens, n), device=device)
+    x[0, 0], dy[0, 0] = 1.0, 1.0
+    x[1, 0], dy[1, 0] = -1.0, 1.0
+    x[1, 1], dy[1, 1] = 1e-6, 1.0
+    x[2, 2], dy[2, 2] = 1.0, 1.0
+    sketch = HessianSketch.empty(k, n, device)
+    sketch.add(x[None], dy[None])
+    grad = dy.double().T @ x.double()
+    for observed, expected in (
+        (sketch.input, grad.T @ grad),
+        (sketch.output, grad @ grad.T),
+    ):
+        error = torch.linalg.norm(observed.double() - expected) / torch.linalg.norm(expected)
+        assert error.item() < 1e-6
+    torch.testing.assert_close(sketch.input[1, 1], (grad.T @ grad)[1, 1].float(), rtol=1e-5, atol=0)
+
+
+@pytest.mark.parametrize(
+    ("tokens", "k", "n", "budget_mib"),
+    ((1024, 2048, 4096, 74), (4096, 2048, 2048, 72)),
+)
+def test_yaqa_hessian_transient_scratch_is_bounded_cpu(tokens, k, n, budget_mib):
+    rng = torch.Generator().manual_seed(20261231)
+    x = torch.randn((tokens, k), generator=rng, dtype=torch.bfloat16)
+    dy = torch.randn((tokens, n), generator=rng, dtype=torch.bfloat16)
+    sketch = HessianSketch.empty(k, n, "cpu")
+    probe = _LiveTensorProbe(ignore=(x, dy, sketch.input, sketch.output))
+    with probe:
+        sketch.add(x[None], dy[None])
+    assert probe.peak < budget_mib * 1024 * 1024
+    assert torch.isfinite(sketch.input).all()
+    assert torch.isfinite(sketch.output).all()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize(
+    ("tokens", "k", "n", "budget_mib"),
+    (
+        (2048, 4096, 11008, 340),
+        (2048, 11008, 4096, 340),
+        (4096, 4096, 11008, 320),
+        (4096, 11008, 4096, 340),
+        (4095, 4096, 11008, 700),
+    ),
+)
+def test_yaqa_hessian_transient_scratch_is_bounded_cuda(tokens, k, n, budget_mib):
+    device = torch.device("cuda", torch.cuda.current_device())
+    rng = torch.Generator().manual_seed(20261231)
+    x = torch.randn((tokens, k), generator=rng).to(device=device, dtype=torch.bfloat16)
+    dy = torch.randn((tokens, n), generator=rng).to(device=device, dtype=torch.bfloat16)
+    sketch = HessianSketch.empty(k, n, device)
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    torch.cuda.reset_peak_memory_stats()
+    baseline = torch.cuda.memory_allocated()
+    sketch.add(x[None], dy[None])
+    torch.cuda.synchronize()
+    peak = torch.cuda.max_memory_allocated() - baseline
+    assert peak < budget_mib * 1024 * 1024
+    assert torch.isfinite(sketch.input).all()
+    assert torch.isfinite(sketch.output).all()
 
 
 @pytest.mark.parametrize("shape", ((32, 64), (64, 32), (64, 64)))
@@ -1802,8 +2056,8 @@ def test_cptc_calibration_failure_cancels_inflight_pool_prewarm(tmp_path, monkey
     LlamaForCausalLM(config).save_pretrained(folder)
     tokenizer = Tokenizer(models.WordLevel({"[UNK]": 0, "x": 1}, unk_token="[UNK]"))
     PreTrainedTokenizerFast(tokenizer_object=tokenizer, unk_token="[UNK]").save_pretrained(folder)
-    qcfg = CPTCConfig(yaqa=True, trellis_depth=8, offload_to_disk=False, device="cpu")
-    model = GPTQModel.load(str(folder), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32))
+    qcfg = CPTCConfig(yaqa=True, trellis_depth=8, offload=OffloadConfig(enabled=False), placement=PlacementConfig(device="cpu"))
+    model = GPTQModel.load(str(folder), quantization=qcfg, dtypes=DtypeConfig(compute=torch.float32))
     threadx.shutdown_cpu_process_pool()
     monkeypatch.setattr(threadx, "cpu_pack_workers", lambda total=None, *, workers=None: 2)
     entered, resume = threading.Event(), threading.Event()
@@ -1856,8 +2110,8 @@ def test_cptc_legacy_dynamic_rules_survive_canonical_reload_and_resave(tmp_path,
         return {f"-:.*\\.{k}$": {}, f"+:.*\\.{q}$": {"bits": 3}, "+:.*": {"bits": 4}}
 
     options = {'placement': PlacementConfig(plan='cpu'), 'dtypes': DtypeConfig(compute=torch.float32), 'hub': HubConfig(offline=True)}
-    qcfg = CPTCConfig(bits=4, trellis_depth=8, offload_to_disk=False, device="cpu", dynamic=dynamic("q", "k"))
-    source = GPTQModel.load(str(dense), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32), hub=HubConfig(offline=True))
+    qcfg = CPTCConfig(bits=4, trellis_depth=8, offload=OffloadConfig(enabled=False), placement=PlacementConfig(device="cpu"), dynamic=dynamic("q", "k"))
+    source = GPTQModel.load(str(dense), quantization=qcfg, dtypes=DtypeConfig(compute=torch.float32), hub=HubConfig(offline=True))
     source.quantize()
     source.save(str(quantized))
     expected = GPTQModel.load(str(quantized), **options)
@@ -1897,3 +2151,90 @@ def test_cptc_legacy_dynamic_rules_survive_canonical_reload_and_resave(tmp_path,
             for name, tensor in canonical.items():
                 assert torch.equal(state[name], tensor), name
             assert torch.equal(loaded.model(ids, use_cache=False).logits, expected_logits)
+
+
+@pytest.mark.parametrize("masked", [False, True])
+def test_yaqa_flat_sequence_preserves_context(masked):
+    class Teacher(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embedding = torch.nn.Embedding(8, 4)
+            self.proj = torch.nn.Linear(4, 8)
+
+        def get_input_embeddings(self):
+            return self.embedding
+
+        def forward(self, input_ids, use_cache=False):
+            return SimpleNamespace(logits=self.proj(self.embedding(input_ids).cumsum(1)))
+
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(42)
+        model = Teacher()
+
+    def collect(batch):
+        return collect_hessian_sketches(model, {"proj": model.proj}, [batch], device="cpu", seed=1)["proj"]
+
+    expected = collect({"input_ids": torch.tensor([[1, 2, 3]])})
+    batch = {"input_ids": torch.tensor([1, 2, 3])}
+    if masked:
+        batch = {"input_ids": torch.tensor([0, 1, 2, 3]), "attention_mask": torch.tensor([0, 1, 1, 1])}
+    actual = collect(batch)
+    torch.testing.assert_close(actual.input, expected.input, rtol=0, atol=0)
+    torch.testing.assert_close(actual.output, expected.output, rtol=0, atol=0)
+
+
+def test_yaqa_token_exclusion_iterator_survives_multiple_sequences():
+    class Teacher(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embedding = torch.nn.Embedding(8, 4)
+            self.proj = torch.nn.Linear(4, 8)
+
+        def get_input_embeddings(self):
+            return self.embedding
+
+        def forward(self, input_ids, use_cache=False):
+            return SimpleNamespace(logits=self.proj(self.embedding(input_ids)))
+
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(1)
+        model = Teacher()
+    batch = {"input_ids": torch.ones((2, 3), dtype=torch.long)}
+    sketch = collect_hessian_sketches(
+        model, {"proj": model.proj}, [batch], device="cpu", seed=1, exclude_token_ids=iter([1]),
+    )["proj"]
+    assert not sketch.input.count_nonzero()
+    assert not sketch.output.count_nonzero()
+
+
+@pytest.mark.parametrize("factor", [-1, 1])
+def test_yaqa_shared_projection_matches_single_weight_gradient(factor):
+    class Teacher(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embedding = torch.nn.Embedding(8, 4)
+            self.proj = torch.nn.Linear(4, 8)
+            self.shared = False
+
+        def get_input_embeddings(self):
+            return self.embedding
+
+        def forward(self, input_ids, use_cache=False):
+            x = self.embedding(input_ids)
+            logits = self.proj(x)
+            other = self.proj(x) if self.shared else logits
+            return SimpleNamespace(logits=logits + factor * other)
+
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(42)
+        model = Teacher()
+    batches = [{"input_ids": torch.tensor([[1, 2, 3], [4, 5, 6]])}]
+
+    def collect():
+        return collect_hessian_sketches(model, {"proj": model.proj}, batches, device="cpu", seed=1)["proj"]
+
+    expected = collect()
+    model.shared = True
+    actual = collect()
+    torch.testing.assert_close(actual.input, expected.input)
+    torch.testing.assert_close(actual.output, expected.output)

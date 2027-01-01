@@ -100,7 +100,7 @@ def case():
         for block in definition.simple_layer_modules(config, QC)
         for name in block
     )
-    wrapper = definition(model=model, quantized=False, quantize_config=None)
+    wrapper = definition(model=model, quantized=False, quantization=None)
     return SimpleNamespace(
         config=config,
         definition=definition,

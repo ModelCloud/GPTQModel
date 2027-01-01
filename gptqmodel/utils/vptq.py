@@ -33,6 +33,11 @@ _PACK_BLOCK_ELEMENTS = 1 << 20
 # fit in one block keep the one-shot int64 window, which is faster there.
 _UNPACK_BLOCK_ELEMENT_CAP = 1 << 21
 
+# Elements per finite-check chunk. The check materializes a boolean mask with
+# one byte per element, so bounding the chunk keeps that transient independent
+# of the weight matrix size.
+_FINITE_CHECK_ELEMENTS = 1 << 23
+
 
 def vptq_index_bits(num_centroids: int) -> int:
     """Return the number of bits needed to address `num_centroids` entries."""
@@ -40,6 +45,36 @@ def vptq_index_bits(num_centroids: int) -> int:
     if num_centroids < 1:
         raise ValueError(f"VPTQ: `num_centroids` must be positive, got `{num_centroids}`.")
     return int(math.ceil(math.log2(num_centroids)))
+
+
+def vptq_weight_is_finite(
+    weight: torch.Tensor, *, max_elements: int = _FINITE_CHECK_ELEMENTS
+) -> bool:
+    """Report whether every element of ``weight`` is finite.
+
+    The check runs over bounded slices so the boolean mask never grows with
+    the full weight matrix. A 2-D weight is sliced by output row; other
+    layouts use the flat slice only when already contiguous so no full-size
+    staging copy is introduced.
+    """
+
+    if weight.numel() == 0:
+        return True
+    if weight.dim() == 2:
+        columns = max(1, weight.shape[1])
+        rows_per_chunk = max(1, max_elements // columns)
+        for start in range(0, weight.shape[0], rows_per_chunk):
+            chunk = weight[start : start + rows_per_chunk]
+            if not bool(torch.isfinite(chunk).all()):
+                return False
+        return True
+    if weight.is_contiguous():
+        flat = weight.view(-1)
+        for start in range(0, flat.numel(), max_elements):
+            if not bool(torch.isfinite(flat[start : start + max_elements]).all()):
+                return False
+        return True
+    return bool(torch.isfinite(weight).all())
 
 
 def vptq_packed_words(num_elements: int, total_bits: int) -> int:
@@ -249,7 +284,7 @@ def pack_vptq_indices(
         # Low 32 bits of `values << shifts`, then the bits that cross into the
         # next word. `shifts == 0` makes the second term zero.
         packed.scatter_add_(
-            1, word_offsets.expand_as(values), (values << shifts) & mask
+            1, word_offsets.expand_as(values), (values << shifts).bitwise_and_(mask)
         )
         packed.scatter_add_(1, next_word.expand_as(values), values >> spill)
 
@@ -273,16 +308,14 @@ def pack_vptq_indices(
         del main_block
         if flat_res_indices is not None:
             res_block = flat_res_indices[:, start:stop]
-            if res_block.dtype != torch.int64:
-                res_block = res_block.to(torch.int64)
-            add(
-                packed,
-                res_block << index_bits,
-                word_offsets,
-                next_word,
-                shifts,
-                spill,
-            )
+            # Only the widened copy is private. An int64 slice still aliases
+            # caller storage, so shift it out of place.
+            if res_block.dtype == torch.int64:
+                res_block = res_block << index_bits
+            else:
+                res_block = res_block.to(torch.int64).bitwise_left_shift_(index_bits)
+            add(packed, res_block, word_offsets, next_word, shifts, spill)
+            del res_block
 
     return packed[:, :words].to(torch.int32).reshape(*indices.shape[:-1], words)
 

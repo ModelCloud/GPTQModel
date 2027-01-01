@@ -14,6 +14,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     ModelConfig,
+    OffloadConfig,
     PlacementConfig,
 )
 from gptqmodel.models.definitions.idefics3 import Idefics3QModel
@@ -42,7 +43,10 @@ def test_released_tensor_owners_and_decoder_plan():
         model = Idefics3ForConditionalGeneration(config)
     owners = {name: list(tensor.shape) for name, tensor in model.state_dict().items()}
     assert len(owners) == 729
-    assert hashlib.sha256(json.dumps(owners, sort_keys=True).encode()).hexdigest() == (
+    # The release digest predates the native post_attn_layernorm rename.
+    released = {k.replace(".post_attn_layernorm.", ".post_attention_layernorm."): v for k, v in owners.items()}
+    assert {k.replace(".post_attention_layernorm.", ".post_attn_layernorm."): v for k, v in released.items()} == owners
+    assert hashlib.sha256(json.dumps(released, sort_keys=True).encode()).hexdigest() == (
         "d958bb875997413f27966aeecb28340b2bb5aef353c870efc0d43e1042b734bb"
     )
     assert config.image_sequence_length == 169
@@ -147,10 +151,10 @@ def test_padded_images_and_cached_generation(checkpoint, tmp_path):
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_quantized_decoder_reloads_with_native_image_processing(checkpoint, tmp_path, method):
-    quantizer = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
+    quantizer = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     if method is AWQConfig:
         quantizer.fallback = None
-    loaded = GPTQModel.load(tmp_path, quant=quantizer, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    loaded = GPTQModel.load(tmp_path, quantization=quantizer, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     options = {"images": image(), "text": "<image> a red block", "size": {"longest_edge": 16}, "return_tensors": "pt"}
     calibration = loaded.processor(**options)
     loaded.quantize(CalibrationConfig(dataset=[calibration], batch_size=1, min_length=1), backend=BACKEND.TORCH)

@@ -70,6 +70,19 @@ class _LiveBytesProbe(TorchDispatchMode):
         return result
 
 
+class _AmaxCounter(TorchDispatchMode):
+    """Count candidate-axis normalizer reductions during one fit."""
+
+    def __init__(self):
+        super().__init__()
+        self.amax_calls = 0
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        if func == torch.ops.aten.amax.default:
+            self.amax_calls += 1
+        return func(*args, **(kwargs or {}))
+
+
 def _bitwise_equal(actual: torch.Tensor, expected: torch.Tensor) -> bool:
     if actual.shape != expected.shape or actual.dtype != expected.dtype:
         return False
@@ -96,18 +109,26 @@ def test_shrink_grid_default_budget_is_bounded_and_clip_stays_legacy():
     )
 
 
-def test_mse_normalizer_matches_full_reference_and_does_not_mutate_input():
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("scratch_bytes", [None, 3 * 96 * 5])
+def test_mse_normalizer_matches_full_reference_and_does_not_mutate_input(device, scratch_bytes):
     torch.manual_seed(7)
     rows = 96
-    values = torch.randn(80, rows, dtype=torch.float32)
+    values = torch.rand(80, rows, dtype=torch.float32, device=device).add_(0.125)
     values[0, :4] = 0.0
     values[1, :3] = float("nan")
     values[2, 3:7] = float("inf")
     values[3, 7:11] = float("-inf")
     values[4, :5] = -1.0
     values[5, :6] = 0.25
+    values[-1, 11] = float("nan")
+    values[:, 12:15] = 0.25
+    values[-1, 12] = 1.0
+    values[-1, 13] = 1.0 - torch.finfo(torch.float32).eps / 2
+    values[-1, 14] = torch.finfo(torch.float32).max
     before = values.clone()
-    actual = _mse_normalizer(values)
+    options = {} if scratch_bytes is None else {"max_scratch_bytes": scratch_bytes}
+    actual = _mse_normalizer(values, **options)
     expected = torch.where(
         torch.isfinite(values) & (values > 0),
         values,
@@ -122,13 +143,50 @@ def test_mse_normalizer_matches_full_reference_and_does_not_mutate_input():
     assert _bitwise_equal(values, before)
 
 
-def test_mse_normalizer_scratch_is_bounded_by_candidate_chunks():
-    scales = torch.randn(160, 11008, dtype=torch.float32)
+@pytest.mark.parametrize("scratch_bytes", [None, 4 * MIB, 8 * MIB])
+def test_mse_normalizer_scratch_is_bounded_by_candidate_chunks(scratch_bytes):
+    rows = 28672
+    scales = torch.randn(160, rows, dtype=torch.float32)
+    options = {} if scratch_bytes is None else {"max_scratch_bytes": scratch_bytes}
     with _LiveBytesProbe(ignore=[scales]) as probe:
-        out = _mse_normalizer(scales)
-    assert out.shape == (11008,)
-    # The full-grid masked copy is about 16 MiB; chunked reduction stays under 2 MiB.
-    assert probe.peak < 2 * MIB, f"normalizer scratch {probe.peak / MIB:.2f} MiB"
+        out = _mse_normalizer(scales, **options)
+    assert out.shape == (rows,)
+    # The chunk target includes the candidate mask and its masked values.
+    # The reduction also keeps a few per-row vectors live.
+    bound = (256 << 10 if scratch_bytes is None else scratch_bytes) + 6 * rows * scales.element_size()
+    assert probe.peak <= bound, f"normalizer scratch {probe.peak / MIB:.2f} MiB"
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_shrink_grid_normalizer_uses_workspace_sized_chunks(device):
+    """A wide row group must not fold 80 candidates two at a time.
+
+    The explicit 32 MiB search budget provides enough workspace to reduce the
+    normalizer in a handful of chunks.  The old 256 KiB cap forced 40 chunks
+    and 40 reductions for this shape, which is the latency regression.
+    """
+
+    torch.manual_seed(42)
+    rows = 28672
+    x = torch.randn(rows, 32, dtype=torch.float32, device=device)
+    qcfg = QuantizeConfig(
+        bits=4,
+        group_size=32,
+        sym=True,
+        mse=MSEConfig(norm=2.0, grid_budget=32 << 20),
+    )
+    quantizer = Quantizer(qcfg)
+    quantizer.configure(perchannel=True, grid=100, maxshrink=0.8)
+    limits = FitLimits.for_dtype(torch.float32)
+
+    counter = _AmaxCounter()
+    with counter:
+        grid = quantizer.fit_weight(x, limits)
+
+    assert grid.scale.shape == (rows, 1)
+    assert counter.amax_calls <= 4, (
+        f"normalizer reduced the candidate axis in {counter.amax_calls} chunks"
+    )
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")

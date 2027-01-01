@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+import pytest
 import torch
 import torch.nn.functional as F
 
@@ -92,3 +93,35 @@ def test_inkling2_vision_position_embeddings_follow_patch_merge_order():
     finally:
         handle.remove()
     assert output.pooler_output.shape == (2, config.text_hidden_size)
+
+
+@torch.no_grad()
+def test_image_features_stay_within_prompt_boundaries():
+    from gptqmodel.models.ports.inkling2_loop.configuration import Inkling2LoopConfig
+    from gptqmodel.models.ports.inkling2_loop.modeling import Inkling2LoopForConditionalGeneration
+
+    config = Inkling2LoopConfig(
+        image_token_id=47,
+        text_config={
+            "vocab_size": 48, "unpadded_vocab_size": 48, "hidden_size": 32, "num_hidden_layers": 3,
+            "num_attention_heads": 4, "num_key_value_heads": 2, "head_dim": 8, "swa_head_dim": 8,
+            "swa_num_attention_heads": 4, "swa_num_key_value_heads": 2, "n_routed_experts": 4,
+            "num_experts_per_tok": 2, "moe_intermediate_size": 16, "d_rel": 4, "rel_extent": 12,
+            "n_layers_per_attn_res_block": 1, "sliding_window_size": 4, "loop_layer_index_start": 1,
+            "loop_layer_index_end": 2, "loop_num_passes": 2, "loop_gate_rank": 8,
+            "layer_types": ["hybrid_sliding", "hybrid", "hybrid_sliding"],
+        },
+        vision_config={
+            "hidden_size": 32, "text_hidden_size": 32, "num_hidden_layers": 1, "num_attention_heads": 4,
+            "intermediate_size": 64, "projection_hidden_dim": 32, "patch_size": 2, "spatial_merge_size": 2,
+            "posemb_grid_size": 4,
+        },
+    )
+    model = Inkling2LoopForConditionalGeneration(config).eval()
+    media = {"pixel_values": torch.randn(3, 4, 4, 3), "image_grid_thw": torch.tensor([[1, 1, 2], [1, 1, 1]])}
+    with pytest.raises(ValueError, match="split an image"):
+        model(torch.tensor([[1, 47, 3], [1, 47, 47]]), **media)
+    valid = model(torch.tensor([[1, 47, 47], [1, 47, 3]]), **media).logits
+    media["pixel_values"][:2].zero_()
+    changed = model(torch.tensor([[1, 47, 47], [1, 47, 3]]), **media).logits
+    torch.testing.assert_close(valid[1], changed[1])

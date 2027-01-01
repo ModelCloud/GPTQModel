@@ -585,6 +585,10 @@ class SealKVLayer(TurboQuantLayer):
                 assembled[..., left:, :].copy_(incoming_rows[..., :right, :])
                 tensors[name] = assembled
             append_group(tensors, 1)
+            # The paired rotation also caches these one-use input tensors.
+            # Release both owners before staging more blocks or the dense tail.
+            self._encode_ptrs[4] = None
+            del tensors, assembled
             next_block += 1
 
         # Remaining blocks lie entirely inside the incoming rows.
@@ -632,9 +636,11 @@ class SealKVLayer(TurboQuantLayer):
         # cannot keep the entire prefill allocation alive.
         if self._seq_len < self.sink_size:
             count = min(self.sink_size - self._seq_len, key_states.shape[-2])
-            sink = {n: x[..., :count, :].clone(memory_format=torch.contiguous_format) for n, x in incoming.items()}
+            sink = {n: x[..., :count, :] for n, x in incoming.items()}
             if chunks:
                 sink = {n: torch.cat((chunks[0][n], x), -2) for n, x in sink.items()}
+            else:
+                sink = {n: x.clone(memory_format=torch.contiguous_format) for n, x in sink.items()}
             chunks = [sink]
             incoming = {n: x[..., count:, :] for n, x in incoming.items()}
         elif len(chunks) > 1 and "k" in chunks[-1]:

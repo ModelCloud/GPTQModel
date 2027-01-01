@@ -2273,7 +2273,10 @@ class TorchLinear(PackableQuantLinear):
             and scales.device.type == "cuda"
             and torch.cuda.is_current_stream_capturing()
         ):
-            return
+            raise RuntimeError("Warm up TorchLinear after loading or changing scales before CUDA graph capture")
+        # Direct packers may enter eager decode without post_init. A real
+        # decode needs the live range even if construction deferred it.
+        self.__dict__.pop("_decode_range_pending", None)
         self._refresh_decode_dtypes()
 
     def _decode_dtype(self) -> torch.dtype:

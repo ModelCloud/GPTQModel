@@ -13,6 +13,7 @@ import inspect
 
 import pytest
 
+from gptqmodel import RuntimeConfig
 from gptqmodel.utils.kernel import (
     KernelConfig,
     configure_kernel,
@@ -130,7 +131,7 @@ def test_kernel_field_is_runtime_only():
 
     from gptqmodel.quantization.config import QuantizeConfig
 
-    config = QuantizeConfig(bits=4, group_size=128, kernel=KernelConfig(disable_bitblas=True))
+    config = QuantizeConfig(bits=4, group_size=128, runtime=RuntimeConfig(disable_bitblas=True))
     payload = config.to_dict()
     assert "kernel" not in payload
     assert "kernel" not in payload.get("meta", {})

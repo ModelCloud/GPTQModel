@@ -123,6 +123,7 @@ flowchart LR
 | EXL3 Hadamard | `gridDim.y * 128 * blockIdx.x` in unsigned 32-bit | `hadamard.cu` uses `size_t`. |
 | BitsAndBytes 4-bit fused GEMM | int32 `rows * K` and `rows * N`; strided operands copied | `bitsandbytes_triton.py` casts the activation and output row offsets and passes activation, packed-weight, codebook, scale and bias strides directly. |
 | BitsAndBytes CUDA 4-bit decode | Non-contiguous packed weight copied through `reshape(-1).contiguous()` | `bitsandbytes_cuda.py` passes a uniform flat byte stride to `cutlass_bnb_decode`. |
+| W4A native packers and GEMM | Strided activation, `q`, weights, scales, row scale and bias copied contiguous before each launch | `activation.cu`, `grouped.cu`, `nvfp4_pack.cu` and `nvfp4.cu` read row, column, group and outer strides directly; column-strided FP8 activation and prepacked `q`/weight keep local contiguous staging. See [W4A native strided operand scratch](kernel-scratch-lifecycle.md#w4a-native-strided-operand-scratch). |
 
 Two launch limits are handled separately. `launch_linear_f32` and
 `launch_linear_fused` in `tt_blockfloat_cuda.cu` map rows to `gridDim.y`, which
@@ -182,7 +183,11 @@ flowchart TD
 
 - A kernel that takes a pointer or computes dense row offsets requires a
   contiguous operand. Pack at the module boundary and keep a
-  `TORCH_CHECK(is_contiguous())` in the native entry point.
+  `TORCH_CHECK(is_contiguous())` in the native entry point.  The W4A native
+  activation, prepacked FP8 GEMM and NVFP4 pack/decode kernels are documented
+  stride-aware exceptions; column-strided FP8 activation and prepacked
+  `q`/weight keep bounded contiguous staging because vector loads require
+  column stride 1.
 - A Triton or ggml launch enters the device that owns its operands, and a ggml
   call restores the process's previous current device.
 - Row and element offsets are 64-bit when the product can exceed 2^31.

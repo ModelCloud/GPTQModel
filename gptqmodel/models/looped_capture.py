@@ -222,7 +222,7 @@ class LoopedLayerCaptureMixin:
 
         device = normalize_device_like(self.looped_capture_device)
         if device is None:
-            device = normalize_device_like(self.quantize_config.device) or torch.device("cpu")
+            device = normalize_device_like(self.quantize_config.placement.device) or torch.device("cpu")
         self._materialize_looped_capture_model(layers, layer_names, device)
         per_layer = self._capture_looped_layer_invocations(
             layers, layer_names, calibration_data, device

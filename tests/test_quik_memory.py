@@ -11,6 +11,7 @@ import pytest
 import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
+from gptqmodel import OffloadConfig
 from gptqmodel.nn_modules.qlinear.quik import QUIKLinear
 from gptqmodel.quantization import quik_codec
 from gptqmodel.quantization.config import QuikConfig
@@ -318,7 +319,7 @@ def test_rtn_quantize_scratch_bounded_and_parity(device, monkeypatch):
     generator = torch.Generator().manual_seed(41)
     with torch.no_grad():
         layer.weight.copy_((torch.randn(size, size, generator=generator) * 0.2).to(device=device, dtype=dtype))
-    qcfg = QuikConfig(bits=bits, kept_columns=kept, activation_bits=16, offload_to_disk=False)
+    qcfg = QuikConfig(bits=bits, kept_columns=kept, activation_bits=16, offload=OffloadConfig(enabled=False))
 
     def run():
         task = QUIK(layer, qcfg)
@@ -362,7 +363,7 @@ def test_calibrated_quantize_scratch_bounded_and_parity(monkeypatch):
     with torch.no_grad():
         layer.weight.copy_((torch.randn(size, size, generator=generator) * 0.2).to(device=device, dtype=dtype))
         layer.bias.copy_((torch.randn(size, generator=generator) * 0.1).to(device=device, dtype=dtype))
-    qcfg = QuikConfig(bits=bits, kept_columns=kept, activation_bits=16, offload_to_disk=False)
+    qcfg = QuikConfig(bits=bits, kept_columns=kept, activation_bits=16, offload=OffloadConfig(enabled=False))
     calibration = torch.randn(8, size, generator=generator).to(device=device, dtype=dtype)
 
     def run():

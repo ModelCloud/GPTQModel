@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import ShardConfig
+from gptqmodel import SaveConfig, ShardConfig
 from tests.test_llama_local_port import save_tokenizer
 from tests.test_standalone_falcon_h1 import compare_hybrid_checkpoint
 from tests.test_standalone_llama import convert_sharded
@@ -33,7 +33,7 @@ def packed(request, tmp_path_factory):
     )
     torch.manual_seed(153)
     model = ZambaForCausalLM(cfg).half()
-    model.save(root / "dense", shard=ShardConfig(layout="flat", max_shard_size="32KB"), save_original_format=False)
+    model.save(root / "dense", config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="32KB")), save_original_format=False)
     save_tokenizer(root / "dense")
     out = convert_sharded(root / "dense", root / "packed", request.param)
     keys = json.loads((out / "model.safetensors.index.json").read_text())["weight_map"]

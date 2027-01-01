@@ -84,7 +84,7 @@ def quantized_checkpoint() -> str:
 
     source = _tiny_llama_dir()
     output = str(Path(tempfile.mkdtemp(prefix="requant_offload_6348_q_")) / "quantized")
-    model = GPTQModel.load(source, quant=QuantizeConfig(bits=4, group_size=32), placement=PlacementConfig(device="cpu"))
+    model = GPTQModel.load(source, quantization=QuantizeConfig(bits=4, group_size=32), placement=PlacementConfig(device="cpu"))
     model.quantize(CalibrationConfig(dataset=_calibration_texts(), batch_size=2))
     model.save(output)
     return output
@@ -101,7 +101,7 @@ def tied_quantized_checkpoint() -> str:
 
     source = _tiny_llama_dir(tie_word_embeddings=True)
     output = str(Path(tempfile.mkdtemp(prefix="requant_offload_6348_tied_q_")) / "quantized")
-    model = GPTQModel.load(source, quant=QuantizeConfig(bits=4, group_size=32), placement=PlacementConfig(device="cpu"))
+    model = GPTQModel.load(source, quantization=QuantizeConfig(bits=4, group_size=32), placement=PlacementConfig(device="cpu"))
     model.quantize(CalibrationConfig(dataset=_calibration_texts(), batch_size=2))
     model.save(output)
     return output

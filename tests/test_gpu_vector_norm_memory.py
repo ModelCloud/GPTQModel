@@ -272,3 +272,14 @@ def test_fallback_contract_cases_unchanged(device):
     assert actual is out
     expected = torch.linalg.vector_norm(x, ord=1, dim=0, dtype=torch.float32)
     torch.testing.assert_close(out, expected, rtol=1e-5, atol=0)
+
+
+@pytest.mark.parametrize("tail", [0, 1, 257])
+def test_feature_axis_crosses_grid_y_limit(device, tail):
+    """Cross the 65535-block y limit without dropping or overwriting tiles."""
+    rows = 65535 * 256 + tail
+    x = torch.ones((rows, 1), dtype=torch.float32, device=device)
+    x[-1] = -7
+    actual = linalg_dispatch("vector_norm", x, ord=1, dim=0, dtype=torch.float64)
+    expected = torch.linalg.vector_norm(x, ord=1, dim=0, dtype=torch.float64)
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)

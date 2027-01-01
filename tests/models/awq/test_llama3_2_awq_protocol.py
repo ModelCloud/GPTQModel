@@ -140,7 +140,7 @@ class _BaseLlama3_2AWQProtocol(ModelTest):
 
     def _assert_layer0_only_dynamic(self, cfg):
         assert isinstance(cfg, AWQConfig)
-        assert cfg.quant_method == METHOD.AWQ
+        assert cfg.method == METHOD.AWQ
         assert cfg.format == FORMAT.GEMM
         # The compiler prefixes every exclusion selector with `.*(?:...)`:
         # protocol selectors use `pcre.search` while `dynamic` rules are

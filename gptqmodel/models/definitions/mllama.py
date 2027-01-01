@@ -122,22 +122,22 @@ class MLlamaQModel(BaseQModel):
         )
 
     @classmethod
-    def should_quantize_layer(cls, layer, layer_name, layer_index, quantize_config):
+    def should_quantize_layer(cls, layer, layer_name, layer_index, quantization):
         # Mllama cross-attention decoder layers consume vision features. They are
         # not quantized today, so their child modules must also stay dense when
         # loading or re-saving a quantized checkpoint.
         if cls._is_cross_attn_decoder_layer(layer):
             return False
 
-        return super().should_quantize_layer(layer, layer_name, layer_index, quantize_config)
+        return super().should_quantize_layer(layer, layer_name, layer_index, quantization)
 
     @classmethod
-    def should_quantize_module(cls, model, module_name, module, quantize_config):
+    def should_quantize_module(cls, model, module_name, module, quantization):
         decoder_layer, layer_name, layer_index = cls._decoder_layer_context_for_module_name(model, module_name)
         if decoder_layer is not None:
-            return cls.should_quantize_layer(decoder_layer, layer_name, layer_index, quantize_config)
+            return cls.should_quantize_layer(decoder_layer, layer_name, layer_index, quantization)
 
-        return super().should_quantize_module(model, module_name, module, quantize_config)
+        return super().should_quantize_module(model, module_name, module, quantization)
 
     def _core_language_model(self):
         return self._resolve_language_model(self.model)

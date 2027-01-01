@@ -623,7 +623,7 @@ class SqueezeLLM:
         weight_work = weight
         fisher_work = self.fisher.to(device=weight.device)
         output_device = weight.device
-        configured = getattr(self.qcfg, "device", None)
+        configured = getattr(getattr(self.qcfg, "placement", None), "device", None)
         if configured is not None and output_device.type == "cpu":
             try:
                 target = as_torch_device(configured)

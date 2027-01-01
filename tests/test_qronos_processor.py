@@ -10,7 +10,7 @@ import pytest
 import torch
 from torch import nn
 
-from gptqmodel import BACKEND
+from gptqmodel import BACKEND, OffloadConfig
 from gptqmodel.looper.gptq_checkpoint import validate_checkpoint_support
 from gptqmodel.looper.gptq_processor import GPTQProcessor, clone_gptq_config_for_module
 from gptqmodel.looper.named_module import NamedModule
@@ -46,7 +46,7 @@ def _config(**kwargs):
     options = {
         "bits": 4,
         "group_size": 8,
-        "offload_to_disk": False,
+        "offload": OffloadConfig(enabled=False),
         "qronos": QronosConfig(damp_alpha=1e-5, power_iterations=30, device="cpu"),
     }
     options.update(kwargs)
@@ -158,7 +158,7 @@ def test_native_capture_uses_qronos_staging_device():
 
 
 def test_checkpoint_resume_rejects_qronos():
-    config = _config(offload_to_disk=True, true_sequential=True)
+    config = _config(offload=OffloadConfig(enabled=True), true_sequential=True)
     model = SimpleNamespace(
         quantize_config=config,
         model=SimpleNamespace(config=SimpleNamespace(model_type="llama")),
@@ -211,7 +211,7 @@ def _run_qronos_task(
         damp_auto_increment=0.0,
         fallback=None,
         mse=0,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         qronos=QronosConfig(damp_alpha=damp_alpha, device=device),
     )
     task = Qronos(named, qcfg)
@@ -269,7 +269,7 @@ def test_qronos_without_mismatch_matches_plain_gptq_codes():
         "damp_auto_increment": 0.0,
         "fallback": None,
         "mse": 0,
-        "offload_to_disk": False,
+        "offload": OffloadConfig(enabled=False),
     }
     plain_task = GPTQ(named, qcfg=GPTQConfig(**common))
     plain_task.quantizer.configure(perchannel=True)
@@ -312,7 +312,7 @@ def test_qronos_task_uses_transposed_native_cross_term():
         damp_auto_increment=0.0,
         fallback=None,
         mse=0,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         qronos=QronosConfig(damp_alpha=0.0, device="cpu"),
     )
     task = Qronos(named, qcfg)
@@ -459,7 +459,7 @@ def test_qronos_zero_samples_falls_back_without_error():
         damp_auto_increment=0.0,
         fallback=None,
         mse=0,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         qronos=QronosConfig(damp_alpha=0.0, device="cpu"),
     )
     task = Qronos(named, qcfg)
@@ -483,7 +483,7 @@ def test_qronos_spectral_damping_uses_alpha_times_spectral_norm():
         group_size=-1,
         damp_percent=0.05,
         damp_auto_increment=0.0,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         qronos=QronosConfig(damp_alpha=2e-4, power_iterations=30, device="cpu"),
     )
     task = Qronos(named, qcfg)

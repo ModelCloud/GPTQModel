@@ -130,9 +130,9 @@ def test_native_nested_processor_and_depth_load(tiny_release):
 def test_calibration_save_and_reload_preserve_dense_depth_owners(tiny_release, tmp_path, recipe):
     source, dense = tiny_release
     quant = (
-        GPTQConfig(bits=4, group_size=-1, desc_act=False, fallback=None, device="cpu")
+        GPTQConfig(bits=4, group_size=-1, desc_act=False, fallback=None, placement=PlacementConfig(device="cpu"))
         if recipe == "gptq"
-        else AWQConfig(bits=4, group_size=-1, sym=False, device="cpu")
+        else AWQConfig(bits=4, group_size=-1, sym=False, placement=PlacementConfig(device="cpu"))
     )
     opts = {
         "dtypes": DtypeConfig(compute=torch.bfloat16),
@@ -140,7 +140,7 @@ def test_calibration_save_and_reload_preserve_dense_depth_owners(tiny_release, t
         "hub": HubConfig(offline=True),
         "attn": SDPAttn(),
     }
-    working = GPTQModel.load(source, quant=quant, **opts)
+    working = GPTQModel.load(source, quantization=quant, **opts)
     random = torch.Generator().manual_seed(19)
     examples = [
         working.processor(torch.randint(0, 256, (3, 80, 106), generator=random, dtype=torch.uint8)) for _ in range(4)
@@ -163,6 +163,21 @@ def test_calibration_save_and_reload_preserve_dense_depth_owners(tiny_release, t
         after = packed(**packed.processor(held_out)).predicted_depth
     assert after.dtype == torch.float32 and after.isfinite().all()
     torch.testing.assert_close(after, before, atol=0, rtol=0)
+
+
+@torch.inference_mode()
+def test_zoedepth_bicubic_override():
+    from gptqmodel.models.ports.runtime.image_utils import PILImageResampling
+    from gptqmodel.models.ports.zoedepth.processing import ZoeDepthImageProcessor
+
+    processor = ZoeDepthImageProcessor.load(_FIXTURE)
+    pixels = torch.zeros(3, 16, 16)
+    pixels[:, 8, 8] = 1
+    expected = torch.nn.functional.interpolate(pixels[None], (32, 32), mode="bicubic", align_corners=True)
+    actual = processor(pixels, do_pad=False, do_rescale=False, do_normalize=False,
+                       size={"height": 32, "width": 32}, resample=PILImageResampling.BICUBIC,
+                       return_tensors="pt").pixel_values
+    torch.testing.assert_close(actual, expected)
 
 
 @torch.inference_mode()
@@ -191,3 +206,13 @@ def test_padding_and_rectangular_relative_bias_match_reference():
     output = processor.post_process_depth_estimation(actual, [(60, 85)])
     wanted = external.post_process_depth_estimation(target, source_sizes=[(60, 85)])
     torch.testing.assert_close(output[0]["predicted_depth"], wanted[0]["predicted_depth"])
+
+
+def test_zoedepth_defaults_follow_released_preprocessing():
+    from gptqmodel.models.ports.zoedepth.processing import ZoeDepthImageProcessor
+
+    pixels = torch.full((3, 240, 320), 255, dtype=torch.uint8)
+    expected = ZoeDepthImageProcessor.load(_FIXTURE)(pixels, return_tensors="pt").pixel_values
+    actual = ZoeDepthImageProcessor()(pixels, return_tensors="pt").pixel_values
+    torch.testing.assert_close(actual, expected)
+    assert ZoeDepthImageProcessor().size == {"height": 384, "width": 512}

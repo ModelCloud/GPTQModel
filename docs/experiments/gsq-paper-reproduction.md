@@ -327,6 +327,11 @@ within each distributed run report the same globally reduced losses.
 are not matched-draw numerical comparisons. Peak figures are the maximum
 per-rank PyTorch allocator values, excluding external RCCL allocations;
 they are not total device-memory measurements or full-model memory budgets.
+The distributed collectives behind these runs now stream strided gradients and
+buffers in bounded tiles, reduce in 4M-element chunks, and preserve compact
+zero-stride W2 candidate banks in `primary_call`; see
+[GSQ distributed collectives](../gsq-distributed.md) and
+[GSQ distributed collectives scratch](../kernel-scratch-lifecycle.md#gsq-distributed-collectives-scratch).
 
 To reproduce the four-rank timing configuration on an available four-GPU group:
 

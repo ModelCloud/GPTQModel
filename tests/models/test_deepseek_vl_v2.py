@@ -7,6 +7,8 @@ import os
 import os.path
 from types import SimpleNamespace
 
+from gptqmodel.utils.load_policy import PlacementConfig
+
 
 os.environ.setdefault("HF_MODULES_CACHE", "/tmp/hf_modules")
 
@@ -31,7 +33,7 @@ def test_deepseek_vl_v2_pre_quantize_hook_materializes_base_modules():
     nn.Module.__init__(qmodel)
     qmodel.model = model
     qmodel.checkpoint_source = None
-    qmodel.quantize_config = SimpleNamespace(device=torch.device("cpu"))
+    qmodel.quantize_config = SimpleNamespace(placement=PlacementConfig(device=torch.device("cpu")))
     qmodel._direct_parameter_names = ()
     materialized = []
 

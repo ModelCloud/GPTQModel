@@ -7,9 +7,10 @@ import pytest
 import torch
 from test_checkpoint_quantization import _tiny_native
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, OffloadConfig, QuantizeConfig
 from gptqmodel.looper import stage_layer
 from gptqmodel.looper.forward_executor import ForwardExecutor
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 @pytest.mark.parametrize(("device", "data_parallel"), [
@@ -23,9 +24,9 @@ from gptqmodel.looper.forward_executor import ForwardExecutor
 def test_aborted_layer_replay_cleans_its_spill_with_live_traceback(tmp_path, monkeypatch, device, data_parallel):
     native, rows = _tiny_native(tmp_path, "llama")
     config = QuantizeConfig(
-        bits=4, group_size=32, device=device, offload_to_disk=False, auto_forward_data_parallel=data_parallel,
+        bits=4, group_size=32, placement=PlacementConfig(device=device), offload=OffloadConfig(enabled=False), auto_forward_data_parallel=data_parallel,
     )
-    model = GPTQModel.load(str(native), quant=config, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(native), quantization=config, backend=BACKEND.TORCH)
     scratch = tmp_path / "scratch"
     calibration = CalibrationConfig(dataset=rows, batch_size=1, min_length=1, spill_path=scratch)
     replay_outputs = stage_layer._replay_layer_outputs

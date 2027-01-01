@@ -8,6 +8,7 @@ import json
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization.config import (
     ADMMQConfig,
     FOEMConfig,
@@ -25,7 +26,7 @@ from gptqmodel.quantization.config import (
 
 
 def _json_round_trip(config):
-    return QuantizeConfig(**json.loads(json.dumps(config.to_dict())))
+    return QuantizeConfig.from_quant_config(json.loads(json.dumps(config.to_dict())))
 
 
 @pytest.mark.parametrize(
@@ -253,7 +254,7 @@ def test_qronos_dynamic_override_conflicts_with_run_level_rescomp():
 
     layer = "model.layers.0.proj"
     config = GPTQConfig(
-        rescomp=True, dynamic={"+:.*proj$": {"qronos": True}}, offload_to_disk=False
+        rescomp=True, dynamic={"+:.*proj$": {"qronos": True}}, offload=OffloadConfig(enabled=False)
     )
     with pytest.raises(ValueError, match="qronos.*rescomp"):
         clone_gptq_config_for_module(config, layer)

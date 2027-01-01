@@ -229,9 +229,9 @@ class StandaloneLlada2(_StandaloneDecoder, LLaDA2Generation):
             ids, gen_length=budget, page_size=page_size, generator=generator, prefix_index=prefix_index, **options,
         )
 
-    def continuous_dispatch(self, *, max_batch_size=8, page_size=16, max_prefix_pages=256, generation_kwargs=None):
+    def continuous_dispatch(self, *, batching=None, page_size=16, max_prefix_pages=256, generation_kwargs=None):
         return DiffusionDispatch(
-            self, max_batch_size=max_batch_size, page_size=page_size,
+            self, batching=batching, page_size=page_size,
             max_prefix_pages=max_prefix_pages, generation_kwargs=generation_kwargs,
         )
 

@@ -11,7 +11,7 @@ def test_phi3_v_decoder_only():
     assert MODEL_MAP["phi3_v"] is Phi3VQModel
     model = Phi3VForCausalLM(tiny_config())
     _convert_model_with_defuser(Phi3VQModel, model, cleanup_original=False)
-    wrapper = Phi3VQModel(model=model, quantized=False, quantize_config=None)
+    wrapper = Phi3VQModel(model=model, quantized=False, quantization=None)
     plan = wrapper.module_plan()
     assert wrapper.extract_layers_node() == ["model.layers"]
     assert "vision_tower" in wrapper.get_base_modules(model)

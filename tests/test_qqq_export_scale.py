@@ -13,6 +13,7 @@ and next-layer replay consume, and from upstream QQQ, which assigns
 
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.nn_modules.qlinear.qqq import QQQTorchLinear
 from gptqmodel.quantization.config import QQQConfig
 from gptqmodel.quantization.qqq import QQQ, Quantizer
@@ -39,7 +40,7 @@ def _quantize(group_size=GROUP_SIZE):
     original = layer.weight.detach().clone()
 
     config = QQQConfig(
-        group_size=group_size, desc_act=False, damp_percent=0.01, offload_to_disk=False
+        group_size=group_size, desc_act=False, damp_percent=0.01, offload=OffloadConfig(enabled=False)
     )
     task = QQQ(layer, config)
     task.quantizer.configure(

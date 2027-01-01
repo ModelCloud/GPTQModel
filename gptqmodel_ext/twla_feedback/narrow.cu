@@ -27,6 +27,10 @@ extern "C" __global__ void cutlass_twla_narrow(
         #pragma unroll
         for (int j = 0; j < VEC; ++j) {
             float value = values.v[j];
+#if TWLA_NEGATIVE_VIEW
+            // The raw input pointer does not carry the logical sign bit.
+            value = -value;
+#endif
             unsigned short half;
             asm("cvt.rn.f16.f32 %0, %1;" : "=h"(half) : "f"(value));
             result.v[j] = half;

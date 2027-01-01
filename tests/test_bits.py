@@ -99,10 +99,10 @@ class TestBits(unittest.TestCase):
 
         # self.assertTrue(len(errors) == 0, '\n'.join(errors))
 
-    def quant_and_eval(self, calibration_dataset, model_id, quant_backend, quantize_config, tokenizer):
+    def quant_and_eval(self, calibration_dataset, model_id, quant_backend, quantization, tokenizer):
         model = GPTQModel.load(
             model_id,
-            quant=quantize_config,
+            quantization=quantization,
         )
         model.quantize(CalibrationConfig(dataset=calibration_dataset), backend=quant_backend)
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -114,16 +114,16 @@ class TestBits(unittest.TestCase):
             del model
 
             for inference_backend in self.backends:
-                if quantize_config.bits not in self.QLINEAR_DICT[inference_backend].CONSTRAINTS.bits:
+                if quantization.bits not in self.QLINEAR_DICT[inference_backend].CONSTRAINTS.bits:
                     # Skip inference_backend that does not support the current bits
                     continue
 
-                self.eval(inference_backend, quant_backend, quantize_config, tmp_dir)
+                self.eval(inference_backend, quant_backend, quantization, tmp_dir)
 
-    def eval(self, inference_backend, quant_backend, quantize_config, tmp_dir):
+    def eval(self, inference_backend, quant_backend, quantization, tmp_dir):
         print("-----------------------eval-----------------------")
         print(
-            f'bits: {quantize_config.bits}, quant_backend: {quant_backend}, inference_backend: {inference_backend}. start eval')
+            f'bits: {quantization.bits}, quant_backend: {quant_backend}, inference_backend: {inference_backend}. start eval')
         model = GPTQModel.load(
             tmp_dir,
             placement=PlacementConfig(plan="accel"),
@@ -144,7 +144,7 @@ class TestBits(unittest.TestCase):
             metric: value for metric, value in get_eval_task_metrics(results, TASK_NAME).items()
             if metric != 'alias' and 'stderr' not in metric
         }
-        print(f"bits is: {quantize_config.bits}, quant_backend: {quant_backend}, inference_backend: {inference_backend} -> task_results: {task_results}")
+        print(f"bits is: {quantization.bits}, quant_backend: {quant_backend}, inference_backend: {inference_backend} -> task_results: {task_results}")
         del model
 
-        self.check_results(quantize_config.bits, task_results)
+        self.check_results(quantization.bits, task_results)

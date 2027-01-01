@@ -23,7 +23,7 @@ log = setup_logger()
 
 
 def _select_bitblas_kernel_class(qcfg: QuantizeConfig):
-    if qcfg.quant_method == METHOD.AWQ:
+    if qcfg.method == METHOD.AWQ:
         return AWQBitBlasKernel
     return BitBLASLinear
 
@@ -124,7 +124,7 @@ def convert_to_bitblas(
 
             # convert to bitblas format
             if repack:
-                if qcfg.quant_method == METHOD.AWQ:
+                if qcfg.method == METHOD.AWQ:
                     bitblas_module.repack_from_awq(module)
                 else:
                     bitblas_module.repack_from_gptq(module)

@@ -4,6 +4,7 @@
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models._const import DEVICE
 from gptqmodel.models.quantization_run_plan import (
     ProcessorStep,
@@ -356,7 +357,7 @@ def test_solver_preserves_finite_replay_and_falls_back_when_hessian_is_unusable(
         linear.weight.copy_(torch.tensor([[65504.0, 32752.0]], dtype=torch.float16))
     task = OWQ(
         linear,
-        OWQConfig(weak_columns=0, search_steps=1, damp_percent=1e-20, offload_to_disk=False),
+        OWQConfig(weak_columns=0, search_steps=1, damp_percent=1e-20, offload=OffloadConfig(enabled=False)),
     )
     if samples != "none":
         inputs = {
@@ -391,13 +392,13 @@ def test_dynamic_bits_validate_inherited_owq_target():
             bits=3,
             target_bpw=3.5,
             dynamic={r"+:.*q$": {"bits": 4}},
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         )
     config = OWQConfig(
         bits=3,
         target_bpw=3.5,
         dynamic={r"+:.*q$": {"bits": 4, "weak_columns": 1}},
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     assert config.resolve_module_config("layer.q").get("weak_columns") == 1
 
@@ -409,7 +410,7 @@ def test_rtn_weak_selection_keeps_energy_order_at_fp32_extremes(magnitude):
         linear.weight.copy_(torch.tensor([[magnitude, 3 * magnitude, 2 * magnitude]]))
     task = OWQ(
         linear,
-        OWQConfig(weak_columns=1, search_steps=2, offload_to_disk=False),
+        OWQConfig(weak_columns=1, search_steps=2, offload=OffloadConfig(enabled=False)),
     )
 
     result, _, _ = task.quantize()
@@ -424,7 +425,7 @@ def test_rtn_weak_selection_preserves_mixed_energy_and_exact_ties(device):
     linear = torch.nn.Linear(4, 1, bias=False, device=device)
     with torch.no_grad():
         linear.weight.copy_(torch.tensor([[1.0, 1e25, 2.0, 2.0]], device=device))
-    task = OWQ(linear, OWQConfig(weak_columns=2, search_steps=2, offload_to_disk=False))
+    task = OWQ(linear, OWQConfig(weak_columns=2, search_steps=2, offload=OffloadConfig(enabled=False)))
 
     result, _, _ = task.quantize()
 
@@ -435,7 +436,7 @@ def test_dead_outlier_does_not_set_live_column_grid():
     linear = torch.nn.Linear(2, 1, bias=False)
     with torch.no_grad():
         linear.weight.copy_(torch.tensor([[1000.0, 1.0]]))
-    task = OWQ(linear, OWQConfig(weak_columns=0, offload_to_disk=False))
+    task = OWQ(linear, OWQConfig(weak_columns=0, offload=OffloadConfig(enabled=False)))
     task.add_batch(torch.tensor([[0.0, 1.0], [0.0, -2.0]]), None)
 
     result, _, _ = task.quantize()

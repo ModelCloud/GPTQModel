@@ -20,9 +20,9 @@ from gptqmodel.quantization import GPTQConfig
 from gptqmodel.utils.backend import BACKEND
 
 
-def _bare_model(quantize_config):
+def _bare_model(quantization):
     model = BaseQModel.__new__(BaseQModel)
-    model.quantize_config = quantize_config
+    model.quantize_config = quantization
     model.quantized = False
     model._auto_fusion = False
     model.quant_region_timer = None

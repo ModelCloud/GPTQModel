@@ -130,6 +130,6 @@ class RwkvForCausalLM(NativeModelBase, GenerationMixin):
         out = self.rwkv(input_ids, inputs_embeds=inputs_embeds, state=state, use_cache=use_cache, **kwargs)
         indices = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
         logits = self.head(out.last_hidden_state[:, indices])
-        loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab) if labels is not None else None
+        loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab, **kwargs) if labels is not None else None
         output = RwkvCausalLMOutput(loss, logits, out.state, out.hidden_states, out.attentions)
         return output if return_dict is not False else output.to_tuple()

@@ -17,9 +17,10 @@ from tokenizers.pre_tokenizers import Whitespace
 from tokenizers.trainers import WordLevelTrainer
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, GPTQModel, OffloadConfig, QuantizeConfig
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.quantization.config import CalibrationConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 pytestmark = pytest.mark.skipif(
@@ -69,10 +70,10 @@ def test_awq_quantizes_on_mps(tmp_path):
         for text in TEXTS
     ]
     qcfg = QuantizeConfig(
-        bits=4, group_size=128, desc_act=False, device="mps",
-        method=METHOD.AWQ, format=FORMAT.GEMM, offload_to_disk=False,
+        bits=4, group_size=128, desc_act=False, placement=PlacementConfig(device="mps"),
+        method=METHOD.AWQ, format=FORMAT.GEMM, offload=OffloadConfig(enabled=False),
     )
-    model = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(tmp_path), quantization=qcfg, backend=BACKEND.TORCH)
 
     # Before the float64 host fallback this raised
     # "Cannot convert a MPS Tensor to float64 dtype" in the scale search.

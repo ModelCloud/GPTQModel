@@ -101,12 +101,12 @@ def _calibration(native):
 
 
 def _quantize(native, output, cast: str | None):
-    settings = {"bits": 4.0, "device": "cuda:0"}
+    settings = {"bits": 4.0, "placement": PlacementConfig(device="cuda:0")}
     if cast is not None:
         settings["auto_dtype_cast"] = cast
     model = GPTQModel.load(
         str(native),
-        quant=EXL3Config(**settings),
+        quantization=EXL3Config(**settings),
         backend=BACKEND.AUTO,
     )
     model.quantize(

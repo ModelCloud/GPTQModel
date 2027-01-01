@@ -14,7 +14,7 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
-from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig
+from gptqmodel import DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.models.definitions.ernie5_5 import Ernie5_5QModel
 from gptqmodel.models.ports.ernie5_5.configuration import Ernie5_5Config
 from gptqmodel.models.ports.ernie5_5.gptq import ErnieGPTQLinear
@@ -469,10 +469,10 @@ def test_projection_gptq_selection_and_failure_preservation(tmp_path, monkeypatc
         group_size=32,
         desc_act=False,
         act_group_aware=False,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     wrapper = GPTQModel.load(
-        str(FIXTURES / "2"), quant=config, placement=PlacementConfig(device="cpu"), backend="torch"
+        str(FIXTURES / "2"), quantization=config, placement=PlacementConfig(device="cpu"), backend="torch"
     )
     for path in (
         "layers.0.self_attn.gate",
@@ -515,11 +515,11 @@ def test_projection_gptq_selection_and_failure_preservation(tmp_path, monkeypatc
 
 def test_awq_rejection():
     awq = QuantizeConfig(
-        method=METHOD.AWQ, format=FORMAT.GEMM, group_size=32, offload_to_disk=False
+        method=METHOD.AWQ, format=FORMAT.GEMM, group_size=32, offload=OffloadConfig(enabled=False)
     )
     with pytest.raises(ValueError):
         GPTQModel.load(
-            str(FIXTURES / "2"), quant=awq, placement=PlacementConfig(device="cpu"), backend="torch"
+            str(FIXTURES / "2"), quantization=awq, placement=PlacementConfig(device="cpu"), backend="torch"
         )
 
 
@@ -886,12 +886,14 @@ def test_definition_rejections():
             placement=PlacementConfig(device="cpu"),
             backend=BACKEND.MARLIN,
         )
+    from gptqmodel.adapter.adapter import Lora
+
     with pytest.raises(ValueError, match="adapters"):
         GPTQModel.load(
             str(FIXTURES / "1"),
             placement=PlacementConfig(device="cpu"),
             backend="torch",
-            adapter={"name": "lora", "rank": 2, "path": "adapter"},
+            adapter=Lora(rank=2, path="adapter"),
         )
     with pytest.raises(ValueError, match="default load profile"):
         Ernie5_5QModel._load_source(
@@ -909,13 +911,13 @@ def test_projection_gptq_grouped_dynamic_and_exercise(tmp_path, monkeypatch):
             group_size=32,
             desc_act=False,
             act_group_aware=False,
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
             **extra,
         )
 
     wrapper = GPTQModel.load(
         str(FIXTURES / "2"),
-        quant=config(),
+        quantization=config(),
         placement=PlacementConfig(device="cpu"),
         backend="torch",
     )
@@ -960,7 +962,7 @@ def test_projection_gptq_grouped_dynamic_and_exercise(tmp_path, monkeypatch):
 
     duplicate = GPTQModel.load(
         str(FIXTURES / "2"),
-        quant=config(),
+        quantization=config(),
         placement=PlacementConfig(device="cpu"),
         backend="torch",
     )
@@ -972,7 +974,7 @@ def test_projection_gptq_grouped_dynamic_and_exercise(tmp_path, monkeypatch):
 
     excluded = GPTQModel.load(
         str(FIXTURES / "2"),
-        quant=config(
+        quantization=config(
             dynamic={r"-:^layers\.0\.self_attn\.wq_a$": {}}
         ),
         placement=PlacementConfig(device="cpu"),
@@ -988,7 +990,7 @@ def test_projection_gptq_grouped_dynamic_and_exercise(tmp_path, monkeypatch):
 
     all_excluded = GPTQModel.load(
         str(FIXTURES / "2"),
-        quant=config(
+        quantization=config(
             dynamic={r"-:^layers\.0\.self_attn\.wq_a$": {}}
         ),
         placement=PlacementConfig(device="cpu"),
@@ -1003,7 +1005,7 @@ def test_projection_gptq_grouped_dynamic_and_exercise(tmp_path, monkeypatch):
 
     unexercised = GPTQModel.load(
         str(FIXTURES / "2"),
-        quant=config(),
+        quantization=config(),
         placement=PlacementConfig(device="cpu"),
         backend="torch",
     )

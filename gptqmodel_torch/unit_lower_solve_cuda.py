@@ -165,8 +165,8 @@ def unit_lower_solve_supported(system: torch.Tensor, rhs: torch.Tensor) -> bool:
 class _UnitLowerSolve(torch.autograd.Function):
     @staticmethod
     def forward(ctx, system, rhs):
-        system = system.contiguous()
-        rhs = rhs.contiguous()
+        system = system.contiguous().resolve_neg()
+        rhs = rhs.contiguous().resolve_neg()
         solution = _extension().forward(system, rhs)
         ctx.save_for_backward(system, solution)
         return solution
@@ -178,7 +178,7 @@ class _UnitLowerSolve(torch.autograd.Function):
         if not (needs_system or needs_rhs):
             return None, None
         extension = _extension()
-        grad_rhs = extension.backsolve(system, grad.contiguous())
+        grad_rhs = extension.backsolve(system, grad.contiguous().resolve_neg())
         grad_system = extension.dl(grad_rhs, solution, system) if needs_system else None
         return grad_system, grad_rhs if needs_rhs else None
 
@@ -253,4 +253,6 @@ def triangular_solve(
             "path or torch.linalg.solve_triangular otherwise"
         )
     extension = _extension()
-    return extension.triangular(system.contiguous(), rhs.contiguous(), bool(upper), bool(unit_diagonal))
+    return extension.triangular(
+        system.contiguous().resolve_neg(), rhs.contiguous().resolve_neg(), bool(upper), bool(unit_diagonal)
+    )

@@ -117,7 +117,7 @@ def test_nemotron_h_moe_declares_routed_shared_and_router_leaves():
 
     specs = {
         name.split(":", 1)[0]
-        for block in definition.simple_layer_modules(model_config=config, quantize_config=QC)
+        for block in definition.simple_layer_modules(model_config=config, quantization=QC)
         for name in block
     }
     assert "mixer.experts.0.up" in specs
@@ -137,7 +137,7 @@ def test_bailing_moe_uses_the_canonical_attention_container():
         name.split(":", 1)[0]
         for block in BailingMoeQModel.simple_layer_modules(
             model_config=SimpleNamespace(num_experts=2, num_local_experts=2, num_shared_experts=1),
-            quantize_config=QC,
+            quantization=QC,
         )
         for name in block
     }

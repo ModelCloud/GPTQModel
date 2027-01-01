@@ -293,7 +293,7 @@ def test_nemotron_omni_simple_layer_modules_expand_the_routed_experts():
     entries = {
         name
         for block in NemotronOmniQModel.simple_layer_modules(
-            model_config=config, quantize_config=SimpleNamespace(dynamic=None)
+            model_config=config, quantization=SimpleNamespace(dynamic=None)
         )
         for name in block
     }

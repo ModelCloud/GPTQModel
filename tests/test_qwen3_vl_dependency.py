@@ -12,7 +12,9 @@ import torch
 from PIL import Image
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.definitions import base_qwen3_vl
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 def test_qwen3_vl_video_missing_dependency_has_install_hint(monkeypatch):
@@ -87,9 +89,8 @@ def test_qwen3_vl_pre_quantize_hooks_use_inner_model_layout():
     )
     instance.model = _module(model=inner_model)
     instance.quantize_config = types.SimpleNamespace(
-        device="cpu",
-        offload_to_disk=False,
-        offload_to_disk_path="/tmp/unused",
+        placement=PlacementConfig(device="cpu"),
+        offload=OffloadConfig(enabled=False, path='/tmp/unused'),
     )
     instance._checkpoint_source_lock = threading.RLock()
     instance.checkpoint_source = None
@@ -108,9 +109,8 @@ def test_qwen3_vl_pre_quantize_hooks_support_direct_layout():
         visual=nn.Identity(),
     )
     instance.quantize_config = types.SimpleNamespace(
-        device="cpu",
-        offload_to_disk=False,
-        offload_to_disk_path="/tmp/unused",
+        placement=PlacementConfig(device="cpu"),
+        offload=OffloadConfig(enabled=False, path='/tmp/unused'),
     )
     instance._checkpoint_source_lock = threading.RLock()
     instance.checkpoint_source = None
@@ -157,9 +157,8 @@ def test_qwen3_vl_pre_quantize_hooks_materialize_meta_modules_with_nested_layout
         )
     )
     instance.quantize_config = types.SimpleNamespace(
-        device="cpu",
-        offload_to_disk=False,
-        offload_to_disk_path="/tmp/unused",
+        placement=PlacementConfig(device="cpu"),
+        offload=OffloadConfig(enabled=False, path='/tmp/unused'),
     )
 
     materialized = {}

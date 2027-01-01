@@ -327,7 +327,8 @@ def test_packed_prefill_transform_batches_fields_across_groups():
 @pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
 @pytest.mark.parametrize("key_bits,value_bits", [(k, v) for k in (2, 3, 4) for v in (2, 3, 4)])
 @torch.inference_mode()
-def test_packed_attention_matches_the_materialized_cache(key_bits, value_bits):
+@pytest.mark.parametrize("negative", [False, True])
+def test_packed_attention_matches_the_materialized_cache(key_bits, value_bits, negative):
     import torch.nn.functional as F
 
     from gptqmodel.utils import sealkv_cuda
@@ -341,6 +342,8 @@ def test_packed_attention_matches_the_materialized_cache(key_bits, value_bits):
     layer = make_kv_quant_cache(config, SealKVConfig(bits=KVBitsConfig(key_bits, value_bits))).layers[0]
     opts = {"device": "cuda", "dtype": torch.bfloat16}
     q = torch.randn(batch, qheads, 1, dim, **opts)
+    if negative:
+        q = torch._neg_view(q)
     sink = {n: torch.randn(batch, heads, 128, dim, **opts) for n in ("k", "v")}
     if not sealkv_cuda.supported(sink["k"]):
         pytest.skip("requires NVIDIA SM80+ and Triton")
@@ -1191,7 +1194,8 @@ def test_cuda_paired_rotation_prefix_matches_sliced_rows():
 @pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
 @pytest.mark.parametrize("width", [8, 16, 32, 64, 128, 256])
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
-def test_cuda_paired_rotation_matches_torch(width, dtype):
+@pytest.mark.parametrize("negate", ["none", "k", "v", "signs", "both"])
+def test_cuda_paired_rotation_matches_torch(width, dtype, negate):
     from gptqmodel.utils import sealkv_cuda
     from gptqmodel_torch.kv_codec import _hadamard
 
@@ -1200,9 +1204,13 @@ def test_cuda_paired_rotation_matches_torch(width, dtype):
     with torch.cuda.stream(torch.cuda.Stream()):
         rows = torch.randn(2, 1, 3, 5, width, device="cuda", dtype=dtype)
         signs = torch.randn(width, device="cuda").sign()
-        actual = sealkv_cuda.rotate_pair_for_sealing_stacked(rows[0], rows[1], signs)
-        expected = _hadamard(rows) * (width**-0.5) * signs
-        single = sealkv_cuda.rotate_for_sealing(rows[0], signs)
+        k = torch._neg_view(rows[0]) if negate in ("k", "both") else rows[0]
+        v = torch._neg_view(rows[1]) if negate in ("v", "both") else rows[1]
+        if negate == "signs":
+            signs = torch._neg_view(signs)
+        actual = sealkv_cuda.rotate_pair_for_sealing_stacked(k, v, signs)
+        expected = _hadamard(torch.stack((k, v))) * (width**-0.5) * signs
+        single = sealkv_cuda.rotate_for_sealing(k, signs)
         torch.testing.assert_close(single, expected[0], rtol=0, atol=0)
         torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
@@ -2826,7 +2834,7 @@ def test_standalone_trellis_native_crossover(width, rows, bits, monkeypatch):
 
 
 @pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
-@pytest.mark.parametrize("width,bits,limit", [(128, 2, 768), (128, 3, 768), (128, 4, 3072), (256, 4, 1 << 20)])
+@pytest.mark.parametrize("width,bits,limit", [(128, 2, 768), (128, 3, 1024), (128, 4, 3072), (256, 4, 1 << 20)])
 def test_wide_standalone_trellis_dispatch(width, bits, limit, monkeypatch):
     from gptqmodel.utils import sealkv_cuda, sealkv_trellis
     from gptqmodel_torch.kv_codec import _codec_tables
@@ -2866,8 +2874,8 @@ def test_standalone_trellis_mid_batch_boundaries(bits, lower, upper, monkeypatch
 
 
 @pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
-@pytest.mark.parametrize("chunk_rows", [16, 2048, 3072])
-def test_engram_native_pack_does_not_import_fused_cache(monkeypatch, chunk_rows):
+@pytest.mark.parametrize("bits,chunk_rows", [(4, 16), (3, 1024), (4, 2048), (4, 3072)])
+def test_engram_native_pack_does_not_import_fused_cache(monkeypatch, bits, chunk_rows):
     import sys
 
     from gptqmodel import utils
@@ -2880,13 +2888,54 @@ def test_engram_native_pack_does_not_import_fused_cache(monkeypatch, chunk_rows)
         pytest.skip("requires native CUDA and SM80+")
     if chunk_rows > 512 and torch.cuda.get_device_capability() != (12, 1):
         pytest.skip("large native chunks require GB10")
-    table = PackedEngramEmbedding(chunk_rows + 1, 128, 4, device=rows.device, dtype=torch.float32)
+    table = PackedEngramEmbedding(chunk_rows + 1, 128, bits, device=rows.device, dtype=torch.float32)
     rotated = _unrotate(rows, table.signs)
     scale = rotated.square().mean(-1, keepdim=True).sqrt() * 0.5
-    expected = _encode(rotated / scale, 4, table.book)
+    expected = _encode(rotated / scale, bits, table.book)
     monkeypatch.delattr(utils, "sealkv_cuda", raising=False)
     monkeypatch.setitem(sys.modules, "gptqmodel.utils.sealkv_cuda", None)
     # Repeat a small independent oracle across a full chunk and a one-row tail.
     indices = torch.arange(chunk_rows + 1, device=rows.device) % len(rows)
     table.pack(rows[indices], chunk_rows, rows.device)
     assert torch.equal(table.codes, expected[indices])
+
+
+@pytest.mark.parametrize("tokens", [1, 96])
+def test_sealkv_sink_extension_owns_rows_without_staging_clones(tokens):
+    config = LlamaConfig(hidden_size=256, head_dim=128, num_attention_heads=2, num_hidden_layers=1)
+    layer = make_kv_quant_cache(config, SealKVConfig(bits=KVBitsConfig(4, 2))).layers[0]
+    # Interleaved heads give the append a noncontiguous token layout.
+    key, value = torch.randn(2, 2, 32 + tokens, 2, 128, dtype=torch.bfloat16).transpose(2, 3)
+    expected = key.clone(), value.clone()
+    layer.update(key[..., :32, :], value[..., :32, :])
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU], profile_memory=True) as profile:
+        output = layer.update(key[..., 32:, :], value[..., 32:, :])
+    key.zero_()
+    value.zero_()
+    for result in (output, layer.materialize()):
+        torch.testing.assert_close(result, expected, rtol=0, atol=0)
+    assert sum(event.cpu_memory_usage for event in profile.key_averages() if event.key == "aten::clone") == 0
+
+
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
+@pytest.mark.parametrize("key_bits", [2, 4])
+@torch.inference_mode()
+def test_sealkv_split_block_released_before_tail_copy(key_bits):
+    from gptqmodel.utils import sealkv_cuda
+
+    config = LlamaConfig(hidden_size=1024, head_dim=128, num_attention_heads=8, num_hidden_layers=1)
+    layer = make_kv_quant_cache(config, SealKVConfig(bits=KVBitsConfig(key_bits, 2))).layers[0]
+    key, value = torch.randn(2, 4, 8, 385, 128, dtype=torch.bfloat16, device="cuda")
+    if not sealkv_cuda.supported(key):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
+    # Leave one row past the sink so the first sealed block spans both inputs.
+    layer.update(key[..., :129, :], value[..., :129, :])
+    args = key[..., 129:, :], value[..., 129:, :]
+    reference = layer._seal({"k": key[..., 128:144, :], "v": value[..., 128:144, :]})
+    layer._stage(*args)
+    peak, chunks = _peak_delta(lambda: layer._stage(*args))
+    torch.testing.assert_close(chunks[1], reference, rtol=0, atol=0)
+    torch.testing.assert_close(chunks[2], {"k": key[..., 144:, :], "v": value[..., 144:, :]}, rtol=0, atol=0)
+    # Allow allocator rounding, but no overlap with even one 128 KiB scratch operand.
+    live = _unique_tensor_bytes([*chunks[1].values(), *chunks[2].values()])
+    assert peak * MIB < live + 128 * 1024

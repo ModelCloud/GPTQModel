@@ -79,7 +79,7 @@ class TestQuantization(ModelTest):
                 sym=sym,
                 format=format,
                 damp_percent=0.05,
-                quant_method=method,
+                method=method,
                 mse=2.5,
             )
         else:
@@ -87,7 +87,7 @@ class TestQuantization(ModelTest):
 
         model = GPTQModel.load(
             self.pretrained_model_id,
-            quant=quantize_config,
+            quantization=quantize_config,
         )
         model.quantize(
             CalibrationConfig(

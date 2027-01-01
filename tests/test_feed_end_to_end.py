@@ -15,7 +15,7 @@ from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from tokenizers.trainers import WordLevelTrainer
 
-from gptqmodel import BACKEND, CheckpointConfig, GPTQModel, PlacementConfig, QuantizeConfig
+from gptqmodel import BACKEND, CheckpointConfig, GPTQModel, OffloadConfig, PlacementConfig, QuantizeConfig
 from gptqmodel.models.ports.native.gpt_oss.configuration_gpt_oss import GptOssConfig
 from gptqmodel.models.ports.native.gpt_oss.modeling_gpt_oss import GptOssForCausalLM
 from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
@@ -107,12 +107,12 @@ def _quantize(
         bits=4,
         group_size=32,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         feed=feed,
         fallback=fallback,
-        offload_to_disk_path=str(model_dir.parent / "offload"),
+        offload=OffloadConfig(path=str(model_dir.parent / 'offload')),
     )
-    model = GPTQModel.load(str(model_dir), quant=qcfg, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(model_dir), quantization=qcfg, backend=BACKEND.TORCH)
     model.quantize(
         CalibrationConfig(dataset=_calibration(tokenizer), batch_size=1, min_length=1),
         backend=BACKEND.TORCH,
@@ -274,10 +274,10 @@ def test_feed_rejects_checkpoint_before_calibration(tmp_path):
     tokenizer = _build_tiny_fixture(model_dir)
     qcfg = QuantizeConfig(
         feed=FeedConfig(tau=None),
-        device="cpu",
-        offload_to_disk_path=str(tmp_path / "offload"),
+        placement=PlacementConfig(device="cpu"),
+        offload=OffloadConfig(path=str(tmp_path / 'offload')),
     )
-    model = GPTQModel.load(str(model_dir), quant=qcfg, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(model_dir), quantization=qcfg, backend=BACKEND.TORCH)
     checkpoint = tmp_path / "checkpoint"
 
     with pytest.raises(NotImplementedError, match="FEED.*checkpoint"):
@@ -302,8 +302,8 @@ def test_feed_rejects_unsupported_model_before_preparing_calibration(tmp_path):
     model_dir = tmp_path / "native"
     LlamaForCausalLM(config).save(model_dir)
     _save_tokenizer(model_dir)
-    qcfg = QuantizeConfig(feed=FeedConfig(tau=None), device="cpu", offload_to_disk=False)
-    model = GPTQModel.load(str(model_dir), quant=qcfg, backend=BACKEND.TORCH)
+    qcfg = QuantizeConfig(feed=FeedConfig(tau=None), placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
+    model = GPTQModel.load(str(model_dir), quantization=qcfg, backend=BACKEND.TORCH)
 
     def calibration_rows():
         pytest.fail("unsupported FEED models must be rejected before reading calibration")

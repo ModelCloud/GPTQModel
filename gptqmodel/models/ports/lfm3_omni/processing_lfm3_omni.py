@@ -670,7 +670,7 @@ class Lfm3OmniProcessor(ProcessorMixin):
         def expand(match):
             token = match.group(0)
             if token == self.image_token:
-                text = self.replace_image_token(image_inputs, counters["image"])
+                text = self.replace_image_token(image_inputs, counters["image"], **merged["images_kwargs"])
                 counters["image"] += 1
                 return text
             if token == self.audio_token:
@@ -681,7 +681,9 @@ class Lfm3OmniProcessor(ProcessorMixin):
             if token != self.video_token:  # the pair `_attach_soundtracks` made
                 soundtrack = audio_tokens[counters["audio"]]
                 counters["audio"] += 1
-            text = self._video_expansion(video_inputs, counters["video"], soundtrack)
+            text = self._video_expansion(
+                video_inputs, counters["video"], soundtrack, merge_size=merged["videos_kwargs"].get("merge_size"),
+            )
             counters["video"] += 1
             return text
 
@@ -723,9 +725,11 @@ class Lfm3OmniProcessor(ProcessorMixin):
         outputs.update(text_inputs)
         return BatchFeature(outputs, tensor_type=return_tensors, skip_tensor_conversion=self.skip_tensor_conversion)
 
-    def _video_expansion(self, video_inputs: dict, video_idx: int, soundtrack_tokens: int | None = None) -> str:
+    def _video_expansion(
+        self, video_inputs: dict, video_idx: int, soundtrack_tokens: int | None = None, *, merge_size=None,
+    ) -> str:
         grid = video_inputs["video_grid_thw"][video_idx]
-        patch_tokens = int(grid[1:].prod() // self.video_processor.merge_size**2)
+        patch_tokens = int(grid[1:].prod() // (merge_size or self.video_processor.merge_size) ** 2)
         metadata = video_inputs["video_metadata"][video_idx]
         if metadata.frames_indices is None or not (
             metadata.fps is not None and math.isfinite(metadata.fps) and metadata.fps > 0
@@ -785,7 +789,8 @@ class Lfm3OmniProcessor(ProcessorMixin):
         return self.video_processor(videos, **kwargs), []
 
     def replace_image_token(self, image_inputs, image_idx, **kwargs):
-        count = image_inputs["image_grid_thw"][image_idx].prod() // self.image_processor.merge_size**2
+        merge_size = kwargs.get("merge_size") or self.image_processor.merge_size
+        count = image_inputs["image_grid_thw"][image_idx].prod() // merge_size**2
         return self._wrap(self.image_token * int(count), self.vision_markers)
 
     @staticmethod

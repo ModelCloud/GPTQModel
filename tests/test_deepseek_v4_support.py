@@ -18,6 +18,7 @@ from gptqmodel.models.ports.native.deepseek_v4.modeling_deepseek_v4 import (
 from gptqmodel.nn_modules.hooked_linear import HookedLinear
 from gptqmodel.quantization.config import AutoModuleDecoderConfig
 from gptqmodel.utils.exl3_router_candidates import zero_route_recovery_context
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 def _tiny_v4_config() -> DeepseekV4Config:
@@ -75,7 +76,7 @@ def test_deepseek_v4_model_type_selects_definition(tmp_path):
 def test_deepseek_v4_module_tree_matches_v4_attention_and_fused_experts():
     layer_modules = DeepSeekV4QModel.simple_layer_modules(
         model_config=SimpleNamespace(n_routed_experts=256),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
     flat_modules = {name for block in layer_modules for name in block}
 
@@ -181,7 +182,7 @@ def test_deepseek_v4_pre_quantize_materializes_non_packed_target_layer(
         model=SimpleNamespace(layers=nn.ModuleList([first]))
     )
     harness.quantize_config = SimpleNamespace(
-        method=method, format=format_value, device=torch.device("cpu")
+        method=method, format=format_value, placement=PlacementConfig(device=torch.device("cpu"))
     )
     materialized = nn.Linear(2, 2)
     calls = []
@@ -1009,7 +1010,7 @@ def test_rtn_round_trip_keeps_the_deepseek_v4_final_norm(tmp_path):
 
     wrapped = GPTQModel.load(
         str(dense_dir),
-        quant=RTNConfig(bits=4, group_size=-1, format=FORMAT.GPTQ, device="cpu"),
+        quantization=RTNConfig(bits=4, group_size=-1, format=FORMAT.GPTQ, placement=PlacementConfig(device="cpu")),
         dtypes=DtypeConfig(compute=torch.bfloat16),
         backend=BACKEND.GPTQ_TORCH,
     )
@@ -1118,7 +1119,7 @@ def test_default_quantize_keeps_integrated_mtp_tensors_native(tmp_path):
 
     wrapped = GPTQModel.load(
         str(dense_dir),
-        quant=RTNConfig(bits=4, group_size=-1, format=FORMAT.GPTQ, device="cpu"),
+        quantization=RTNConfig(bits=4, group_size=-1, format=FORMAT.GPTQ, placement=PlacementConfig(device="cpu")),
         dtypes=DtypeConfig(compute=torch.bfloat16),
         backend=BACKEND.GPTQ_TORCH,
     )

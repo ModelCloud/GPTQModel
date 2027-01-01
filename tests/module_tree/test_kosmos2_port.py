@@ -10,7 +10,16 @@ import torch
 from PIL import Image
 from tokenizers import Tokenizer, models, pre_tokenizers, processors, trainers
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.kosmos2 import Kosmos2QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.kosmos2.checkpoint import checkpoint_key
@@ -69,8 +78,8 @@ def test_image_conditioning_and_cached_generation_match_reference():
     reference_out = reference(**batch, output_hidden_states=True, output_attentions=True)
     torch.testing.assert_close(native_out.logits, reference_out.logits, atol=2e-6, rtol=1e-5)
     torch.testing.assert_close(native_out.attentions, reference_out.attentions)
-    torch.testing.assert_close(native_out.image_outputs.pooler_output, reference_out.image_outputs.pooler_output)
-    torch.testing.assert_close(native_out.image_outputs.last_hidden_state, reference_out.image_outputs.last_hidden_state)
+    torch.testing.assert_close(native_out.image_outputs.pooler_output, reference_out.image_embeds)
+    torch.testing.assert_close(native_out.image_outputs.last_hidden_state, reference_out.vision_model_output.last_hidden_state)
     options = {"max_new_tokens": 3, "num_beams": 2}
     assert torch.equal(native.generate(**batch, **options), reference.generate(**batch, **options))
     unpadded = {k: v[:1] for k, v in batch.items()}
@@ -154,9 +163,9 @@ def test_grounding_processor_slots_and_phrase_spans(checkpoint):
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_packed_grounded_caption_round_trip(checkpoint, tmp_path, method):
     source, dense = checkpoint
-    config = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
+    config = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     config.fallback = None
-    model = GPTQModel.load(source, dtypes=DtypeConfig(compute=torch.bfloat16), quant=config, backend=BACKEND.TORCH)
+    model = GPTQModel.load(source, dtypes=DtypeConfig(compute=torch.bfloat16), quantization=config, backend=BACKEND.TORCH)
     if method is GPTQConfig:
         name, *_ = model.checkpoint_source.resolve_tensor_source("text_model.token_embedding", "weight")
         assert name == "text_model.model.embed_tokens.weight"

@@ -53,7 +53,7 @@ def test_all_live_checkpoint_weight_owners_have_exact_module_plan_tags(device, k
     )
     with torch.device(device):
         model = SolarOpen2ForCausalLM(config)
-    wrapper = SolarOpen2QModel(model=model, quantized=False, quantize_config=None)
+    wrapper = SolarOpen2QModel(model=model, quantized=False, quantization=None)
     plan = wrapper.module_plan()
     for name, layer in enumerate(model.model.layers):
         for key in layer.state_dict():

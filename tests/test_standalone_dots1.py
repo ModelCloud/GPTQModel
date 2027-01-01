@@ -7,7 +7,7 @@ import json
 import pytest
 import torch
 
-from gptqmodel import ShardConfig
+from gptqmodel import SaveConfig, ShardConfig
 from gptqmodel_torch import load_checkpoint
 from tests.test_standalone_llama import convert_sharded
 from tests.test_standalone_mixtral import check_packed_moe
@@ -39,7 +39,7 @@ def packed(request, tmp_path_factory):
 
     root = tmp_path_factory.mktemp("dots1")
     source = root / "dense"
-    model.save(source, shard=ShardConfig(layout="flat", max_shard_size="35KB"), save_original_format=False)
+    model.save(source, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="35KB")), save_original_format=False)
     save_tokenizer(source)
     config_file = source / "config.json"
     payload = json.loads(config_file.read_text())

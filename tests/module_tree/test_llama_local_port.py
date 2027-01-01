@@ -132,7 +132,7 @@ def test_real_alias_state_owners_and_plan_roles(family, heads, bias, device):
         tree = LlamaQModel._resolve_effective_module_tree(model, None)
         model.gptqmodel_effective_module_tree = tree
         assert LlamaQModel._resolve_effective_module_tree(model, None) == tree
-        wrapper = LlamaQModel(model=model, quantized=False, quantize_config=None)
+        wrapper = LlamaQModel(model=model, quantized=False, quantization=None)
         plan = wrapper.module_plan()
         layer = model.model.layers[0]
         assert set(layer.state_dict()) == expected_keys(family, heads, bias)

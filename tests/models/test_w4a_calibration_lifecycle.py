@@ -125,7 +125,7 @@ def test_failed_config_commit_restores_runtime_and_metadata(monkeypatch, existin
         raise ValueError("deliberate config rejection")
     monkeypatch.setattr(type(qcfg), "from_quant_config", staticmethod(reject))
     with pytest.raises(ValueError, match="deliberate"):
-        calibration.calibrate_nvfp4_producers(core, [torch.arange(2)], quantize_config=qcfg)
+        calibration.calibrate_nvfp4_producers(core, [torch.arange(2)], quantization=qcfg)
     assert qcfg.activation is previous
     assert core._w4a_stream_global_scales is None
     if existing_hf_policy:
@@ -156,7 +156,7 @@ def test_nonfinite_observation_rolls_back_all_producers_and_metadata(monkeypatch
     )
     with pytest.raises(ValueError, match="finite"):
         calibration.calibrate_nvfp4_producers(
-            core, [torch.arange(2), torch.arange(2), torch.arange(2)], quantize_config=qcfg
+            core, [torch.arange(2), torch.arange(2), torch.arange(2)], quantization=qcfg
         )
     assert qcfg.activation is previous
     assert core._w4a_stream_global_scales is None
@@ -177,7 +177,7 @@ def test_mismatched_save_policy_fails_before_observing(monkeypatch, override):
     core, qcfg, specs = _fixture(monkeypatch)
     qcfg.activation.update(override)
     with pytest.raises(ValueError, match="save configuration"):
-        calibration.calibrate_nvfp4_producers(core, [torch.arange(2)], quantize_config=qcfg)
+        calibration.calibrate_nvfp4_producers(core, [torch.arange(2)], quantization=qcfg)
     assert all(not getattr(owner, f"_w4a_{name}_quantizer").calibrated for owner, name, _key in specs)
 
 
@@ -193,7 +193,7 @@ def test_attention_headroom_rejected_before_producer_calibration(monkeypatch, re
 
     monkeypatch.setattr(calibration, "_capture_inputs", unexpected_capture)
     with pytest.raises(ValueError, match="headroom"):
-        calibration.calibrate_nvfp4_producers(core, [torch.arange(2)], quantize_config=qcfg)
+        calibration.calibrate_nvfp4_producers(core, [torch.arange(2)], quantization=qcfg)
     assert core._w4a_stream_global_scales is None
     for owner, name, _key in specs:
         producer = getattr(owner, f"_w4a_{name}_quantizer")

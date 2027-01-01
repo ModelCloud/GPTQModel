@@ -22,6 +22,7 @@ from gptqmodel.models.ports.apertus.modeling_apertus1p5 import (
 from gptqmodel.models.ports.native.apertus.configuration_apertus import ApertusConfig
 from gptqmodel.models.ports.native.apertus.modeling_apertus import ApertusForCausalLM
 from gptqmodel.models.ports.runtime import TokenizersBackend
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
 
@@ -459,7 +460,7 @@ def test_awq_scale_search_covers_every_decoder_projection_and_retry(
     if kind.removesuffix("_pruned") == "apertus1p5":
         model.config.save(tmp_path)
         save_processor(tmp_path)
-    wrapper = definition(model=model, quantized=False, quantize_config=AWQConfig(device="cpu", group_size=8),
+    wrapper = definition(model=model, quantized=False, quantization=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=8),
                          model_local_path=str(tmp_path))
     features, handles = {}, []
     linears = {name: module for name, module in layer.named_modules() if isinstance(module, torch.nn.Linear)}
@@ -482,7 +483,7 @@ def test_awq_scale_search_covers_every_decoder_projection_and_retry(
         (layer.input_layernorm, [layer.self_attn.q, layer.self_attn.k, layer.self_attn.v]),
         (layer.feedforward_layernorm, [layer.mlp.up]),
     ]
-    processor = AWQProcessor(tokenizer=None, qcfg=AWQConfig(device="cpu", group_size=8),
+    processor = AWQProcessor(tokenizer=None, qcfg=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=8),
                              calibration=CalibrationConfig(), gptq_model=wrapper, model=model,
                              calculate_w_wq_diff=False)
     monkeypatch.setattr(processor, "draw_progress", lambda *a, **k: None)
@@ -520,3 +521,20 @@ def test_awq_scale_search_covers_every_decoder_projection_and_retry(
         torch.testing.assert_close(layer.state_dict()[name], value, rtol=0, atol=0)
     with torch.inference_mode():
         assert torch.isfinite(model(torch.tensor([[1, 12, 13]]), use_cache=False).logits).all()
+
+
+@pytest.mark.parametrize("kind", ["apertus1p5", "apertus1p5_pruned"])
+@pytest.mark.parametrize("token,count", [(4, 16), (5, 5)])
+@torch.no_grad()
+def test_apertus_complete_media_per_prompt(kind, token, count):
+    model = tiny_model(kind)
+    media = (
+        {"pixel_values": torch.randn(1, 3, 8, 8), "image_sizes": torch.tensor([[8, 8]])}
+        if token == 4 else
+        {"input_features": torch.randn(1, 1, 17), "feature_attention_mask": torch.ones(1, 17, dtype=torch.long)}
+    )
+    ids = torch.tensor([[token] * count, [1] * count])
+    assert model(ids, **media, use_cache=False).logits.isfinite().all()
+    ids[0, -1], ids[1, 0] = 1, token
+    with pytest.raises(ValueError, match="complete groups"):
+        model(ids, **media, use_cache=False)

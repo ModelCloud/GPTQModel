@@ -136,7 +136,7 @@ def _init_tree_qmodel(qmodel_cls, selected_tree, method=METHOD.GPTQ):
     model.model.layers = nn.ModuleList([nn.Module()])
     qcfg = SimpleNamespace(method=method, adapter=None)
     model.gptqmodel_effective_module_tree = selected_tree
-    return qmodel_cls(model, quantized=False, quantize_config=qcfg)
+    return qmodel_cls(model, quantized=False, quantization=qcfg)
 
 
 def test_single_module_tree_expands_layer_path_base_modules_and_layer_modules():
@@ -298,7 +298,7 @@ def test_fresh_quantized_load_planning_requires_an_explicit_tree():
     instance = _AutoDetectedTreeQModel(
         model,
         quantized=True,
-        quantize_config=qcfg,
+        quantization=qcfg,
         effective_module_tree=effective_tree,
     )
     assert ["model.layers"] == _layer_paths(instance)

@@ -78,7 +78,7 @@ class RecurrentDecoder(nn.Module, metaclass=StandaloneConfigBoundary):
         return DecoderOutput(self.project_logits(hidden), cache)
 
     def continuous_dispatch(
-        self, *, max_batch_size=8, kv=None,
+        self, *, batching=None, kv=None,
     ):
         if self.training or self.device.type not in {"cpu", "cuda"}:
             raise ValueError("Continuous dispatch requires an evaluation-mode CPU or CUDA model")
@@ -90,7 +90,7 @@ class RecurrentDecoder(nn.Module, metaclass=StandaloneConfigBoundary):
             layer_count=len(self.layer_windows) if self.layer_windows is not None else len(self.get_blocks()),
             model_masks=True,
             kv=kv,
-            max_batch_size=max_batch_size,
+            batching=batching,
         )
 
     def continuous_batcher(self, **kwargs):

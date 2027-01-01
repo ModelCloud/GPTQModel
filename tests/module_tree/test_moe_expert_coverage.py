@@ -137,7 +137,7 @@ DEFUSER_FUSED_EXPERTS = frozenset({
 def _quantizable_specs(definition, model_config):
     blocks = definition.simple_layer_modules(
         model_config=model_config,
-        quantize_config=QC,
+        quantization=QC,
     )
     # ``simple_layer_modules`` already drops ``:!``/``:?`` entries; strip any
     # remaining group/flag suffixes defensively.
@@ -257,7 +257,7 @@ def test_fixed_moe_definitions_expand_every_expert_placeholder(model_type):
     specs = _quantizable_specs(definition, config)
     assert not [spec for spec in specs if "{expert_index}" in spec]
 
-    blocks = definition.simple_layer_modules(model_config=config, quantize_config=QC)
+    blocks = definition.simple_layer_modules(model_config=config, quantization=QC)
     for block in blocks:
         for entry in block:
             if ":!" in entry or ":?" in entry:

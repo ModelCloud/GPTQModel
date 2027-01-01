@@ -34,7 +34,7 @@ def _stub_model(**overrides):
 
     model = BaseQModel.__new__(BaseQModel)
     torch.nn.Module.__init__(model)
-    model.quantize_config = SimpleNamespace(device=overrides.get("device", "cpu"))
+    model.quantize_config = SimpleNamespace(placement=PlacementConfig(device=overrides.get("device", "cpu")))
     model.model = SimpleNamespace(
         config=SimpleNamespace(hidden_size=HIDDEN, num_hidden_layers=LAYERS)
     )
@@ -105,7 +105,7 @@ def _build_quantized(tmp_path: Path, calibration: CalibrationConfig | None = Non
 
     model = GPTQModel.load(
         str(source),
-        quant=QuantizeConfig(bits=4, group_size=128),
+        quantization=QuantizeConfig(bits=4, group_size=128),
         backend=BACKEND.TORCH,
         placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float16),

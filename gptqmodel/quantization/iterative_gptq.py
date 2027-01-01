@@ -22,6 +22,8 @@ from .quantizer import SCALE_STORAGE_FLOOR, WeightGrid
 
 _GROUP = 128
 _CPU_ROWS = 256
+_FIT_COLUMN_CHUNK = 1024
+_REENC_CODE_ROWS = 1024
 
 
 def _cuda_workspace_bytes(device):
@@ -84,28 +86,43 @@ def _fit_scales(codes, previous, gram, weight_gram, midpoint, active=None, *, re
         from .gptq_cuda import iterative_group_dot_op
 
         dot = iterative_group_dot_op()
-    # With native contraction only the left GEMM operand needs widening.
-    basis = codes if dot is not None else codes.double()
     if isinstance(weight_gram, PackedRows):
         rhs = weight_gram.read(codes)
+    elif dot is not None:
+        rhs = dot(weight_gram.view(rows, groups, size), codes)
     else:
-        target = weight_gram.view_as(basis)
-        rhs = dot(target, codes) if dot is not None else (basis * target).sum(-1)
+        target = weight_gram.view(rows, groups, size)
+        rhs = weight_gram.new_empty(rows, groups)
+        for index in range(groups):
+            rhs[:, index] = (codes[:, index].double() * target[:, index]).sum(-1)
         del target
     del weight_gram
     system = rhs.new_empty(rows, groups, groups)
     # The calibration Gram is symmetric. Project only the remaining
     # group pairs and mirror each result, reusing the GEMM scratch.
     for index, block in enumerate(gram.split(size)):
-        projected = (basis[:, index].double() @ block[:, index * size:]).view_as(codes[:, index:])
         if dot is not None:
-            values = dot(projected, codes[:, index:])
+            # The native contraction reads the projected columns independently,
+            # so a bounded column window is bitwise identical to the full row
+            # matrix and avoids materializing rows x width FP64 scratch.
+            left = codes[:, index].double()
+            columns = groups * size
+            for start in range(index * size, columns, _FIT_COLUMN_CHUNK):
+                end = min(columns, start + _FIT_COLUMN_CHUNK)
+                first, last = start // size, end // size
+                projected = (left @ block[:, start:end]).view(rows, last - first, size)
+                values = dot(projected, codes[:, first:last])
+                system[:, index, first:last] = values
+                system[:, first:last, index] = values
+                del projected
+            del left
         else:
-            values = projected.mul_(basis[:, index:]).sum(-1)
-        system[:, index, index:] = values
-        system[:, index:, index] = values
-        del projected
-    del basis
+            left = codes[:, index].double()
+            projected = (left @ block[:, index * size:]).view_as(codes[:, index:])
+            values = projected.mul_(codes[:, index:]).sum(-1)
+            system[:, index, index:] = values
+            system[:, index:, index] = values
+            del projected, left
     # A zero projected column leaves its step unconstrained.
     dead = system.diagonal(dim1=1, dim2=2) == 0
     system.masked_fill_(dead.unsqueeze(1) | dead.unsqueeze(2), 0)
@@ -176,8 +193,22 @@ def _row_loss(weight, gram, codes, scales):
     if isinstance(weight, PackedRows):
         error = weight.read(codes, scales)
     else:
-        error = (codes * scales.unsqueeze(-1)).flatten(1).double() - weight
+        error = (codes * scales.unsqueeze(-1)).flatten(1).double()
+        error.sub_(weight)
     return (error @ gram).mul_(error).sum(1)
+
+
+def _initial_codes(initial, scales, rows_per_chunk=512):
+    """Recover the warm-start codes in bounded row slices."""
+    rows, columns = initial.shape
+    groups = columns // _GROUP
+    scales = safe_move_to(scales, initial.device, dtype=torch.float32)
+    codes = torch.empty((rows, groups, _GROUP), dtype=torch.int8, device=initial.device)
+    for start in range(0, rows, rows_per_chunk):
+        end = min(rows, start + rows_per_chunk)
+        values = initial[start:end].float().reshape(end - start, groups, _GROUP)
+        codes[start:end] = (values / scales[start:end].unsqueeze(-1)).round().to(torch.int8)
+    return codes
 
 
 def _symmetric_candidate(codes, steps, loss, target, gram, weight_gram, midpoint):
@@ -242,20 +273,37 @@ class _FixedGrid(GPTQ):
         return self.factors[key]
 
 
-def _cached_reencode(weight, steps, config, factors):
+def _ordered_hessian(gram, perm):
+    """Narrow the FP64 Gram into permuted FP32 working coordinates."""
+    size = gram.size(0)
+    working = torch.empty((size, size), dtype=torch.float32, device=gram.device)
+    step = max(1, min(size, 512))
+    for start in range(0, size, step):
+        end = min(size, start + step)
+        block = gram.index_select(0, perm[start:end]).index_select(1, perm)
+        block.mul_(2)
+        working[start:end].copy_(block)
+        del block
+    return working
+
+
+def _cached_reencode(weight, steps, config, factors, gram=None):
     from ..utils.kernel import resolve_kernel_config
+    from ..utils.rocm import quant_blas_backend
     from .gar import compose_final_perm, invert_perm
-    from .gptq import _propagate_block_error, _uniform_column_group
+    from .gptq import _propagate_block_error, _uniform_column_group, recover_damped_hessian_factor
     from .gptq_cuda import block_update_available, gptq_block_update
 
     # Only a matching, already ordered factor can bypass _FixedGrid.
     key = (weight.device, None)
-    if key not in factors or "ordering" not in factors or config.mock_quantization:
+    if "ordering" not in factors or config.mock_quantization:
         return None
-    factor, _ = factors[key]
-    if factor is None or factor.dtype != torch.float32 or weight.dtype != torch.float32:
+    packed = isinstance(weight, PackedRows)
+    if not packed and weight.dtype != torch.float32:
         return None
-    if not resolve_kernel_config(config).gptq_fused_block_update or not block_update_available():
+    if weight.device.type != "cuda" or not resolve_kernel_config(config).gptq_fused_block_update:
+        return None
+    if not block_update_available():
         return None
     if "perm" not in factors:
         dead, diagonal = factors["ordering"]
@@ -264,31 +312,70 @@ def _cached_reencode(weight, steps, config, factors):
         perm = compose_final_perm(local, order, _GROUP)
         factors["perm"] = (perm, invert_perm(perm), order, dead[perm])
     perm, inv, order, dead = factors["perm"]
-    work = weight.index_select(1, perm).masked_fill_(dead.unsqueeze(0), 0.0)
-    signed = steps.index_select(1, order)
-    # contiguous() may preserve a non-unit stride for a single active
-    # row. The block kernel requires unit stride even on singleton axes.
-    ordered = signed.T.clone(memory_format=torch.contiguous_format)
-    scales = ordered.abs()
-    zeros = (1 << (config.bits - 1)) - (ordered < 0).float()
-    err = work.new_empty(len(work), _GROUP)
-    losses = torch.empty_like(err)
-    total = GPTQ._loss_accumulator(weight.device)
-    columns = _uniform_column_group(_GROUP, weight.device)
-    for i in range(scales.size(0)):
-        start = i * _GROUP
-        end = start + _GROUP
-        block = work[:, start:end]
-        gptq_block_update(
-            block, factor[start:end, start:end], scales[i:i + 1], zeros[i:i + 1],
-            columns, None, None, block, err, losses, (1 << config.bits) - 1,
-        )
-        GPTQ._accumulate_block_loss(total, losses)
-        _propagate_block_error(work[:, end:], err, factor[start:end, end:])
-    if not bool(torch.isfinite(total)):
+    cached = factors.get(key)
+    if cached is not None:
+        factor, _ = cached
+    else:
+        if gram is None:
+            return None
+        working = _ordered_hessian(gram, perm)
+        # Replay the neutralized diagonal so silent channels do not dilute damping.
+        working.diagonal().copy_(factors["ordering"][1].index_select(0, perm))
+        try:
+            with quant_blas_backend(working.device):
+                factors[key] = recover_damped_hessian_factor(
+                    working,
+                    damp_percent=float(config.damp_percent),
+                    damp_auto_increment=float(config.damp_auto_increment),
+                    name="",
+                )
+        finally:
+            del working
+        factor, _ = factors[key]
+    if isinstance(factor, PackedRows):
+        factor = factor.read()
+    if factor is None or factor.dtype != torch.float32:
         return None
-    codes = work.view(*signed.shape, _GROUP).div_(signed.unsqueeze(-1)).round_().to(torch.int8)
-    return codes.flatten(1).index_select(1, inv).view_as(codes)
+    rows, columns = len(weight), perm.numel()
+    groups = columns // _GROUP
+    out = torch.empty((rows, groups, _GROUP), dtype=torch.int8, device=weight.device)
+    total = GPTQ._loss_accumulator(weight.device)
+    column_group = _uniform_column_group(_GROUP, weight.device)
+    for row_start in range(0, rows, _REENC_CODE_ROWS):
+        row_end = min(rows, row_start + _REENC_CODE_ROWS)
+        chunk_rows = row_end - row_start
+        if packed:
+            work = weight[row_start:row_end].read().index_select(1, perm)
+        else:
+            work = weight[row_start:row_end].index_select(1, perm)
+        work.masked_fill_(dead.unsqueeze(0), 0.0)
+        signed = steps[row_start:row_end].index_select(1, order)
+        # contiguous() may preserve a non-unit stride for a single active
+        # row. The block kernel requires unit stride even on singleton axes.
+        ordered = signed.T.clone(memory_format=torch.contiguous_format)
+        scales = ordered.abs()
+        zeros = (1 << (config.bits - 1)) - (ordered < 0).float()
+        err = work.new_empty(chunk_rows, _GROUP)
+        losses = torch.empty_like(err)
+        for i in range(scales.size(0)):
+            column_start = i * _GROUP
+            column_end = column_start + _GROUP
+            block = work[:, column_start:column_end]
+            gptq_block_update(
+                block, factor[column_start:column_end, column_start:column_end],
+                scales[i:i + 1], zeros[i:i + 1],
+                column_group, None, None, block, err, losses, (1 << config.bits) - 1,
+            )
+            GPTQ._accumulate_block_loss(total, losses)
+            _propagate_block_error(
+                work[:, column_end:], err, factor[column_start:column_end, column_end:]
+            )
+        if not bool(torch.isfinite(total)):
+            return None
+        out[row_start:row_end] = (
+            work.view(chunk_rows, groups, _GROUP).div_(signed.unsqueeze(-1)).round_().to(torch.int8)
+        )
+    return out.flatten(1).index_select(1, inv).view_as(out)
 
 
 def _working_hessian(hessian, gram):
@@ -300,11 +387,11 @@ def _working_hessian(hessian, gram):
 
 def _reencode(weight, hessian, steps, config, nsamples, factors, gram=None):
     """Temporarily reflect the zero point for a negative step during search."""
-    if isinstance(weight, PackedRows):
-        weight = weight.read()
-    direct = _cached_reencode(weight, steps, config, factors)
+    direct = _cached_reencode(weight, steps, config, factors, gram)
     if direct is not None:
         return direct
+    if isinstance(weight, PackedRows):
+        weight = weight.read()
     layer = nn.Linear(weight.shape[1], weight.shape[0], device="meta", bias=False)
     layer.weight = nn.Parameter(weight, requires_grad=False)
     task = _FixedGrid(layer, qcfg=config)
@@ -327,12 +414,18 @@ def _reencode(weight, hessian, steps, config, nsamples, factors, gram=None):
         task.release_replay_pack()
 
 
-def _refine_rows(weight, hessian, gram, initial, steps, config, nsamples, factors, diagnostics, tolerance=None):
+def _refine_rows(
+    weight, hessian, gram, initial, steps, config, nsamples, factors, diagnostics,
+    tolerance=None, initial_codes=None, release_factors=False,
+):
     midpoint = 1 << (config.bits - 1)
     cap = config.iterative.max_rounds
     # GPTQ recovers integers with the unrounded grid, then stores scales
     # in FP16. Evaluate even the warm start on the actual storage grid.
-    codes = (initial.float().reshape(*steps.shape, _GROUP) / steps.unsqueeze(-1)).round().to(torch.int8)
+    if initial_codes is None:
+        codes = (initial.float().reshape(*steps.shape, _GROUP) / steps.unsqueeze(-1)).round().to(torch.int8)
+    else:
+        codes = initial_codes.clone()
     steps = steps.half().float()
     if not bool(((steps > 0) & torch.isfinite(steps)).all()):
         raise ValueError("Iterative-GPTQ requires finite positive FP16 initial scales.")
@@ -431,6 +524,8 @@ def _refine_rows(weight, hessian, gram, initial, steps, config, nsamples, factor
         active = selected
         attempt += 1
 
+    if release_factors:
+        factors.clear()
     del weight_gram
     if compact:
         current = _row_loss(weight, gram, codes, steps)
@@ -456,13 +551,6 @@ class IterativeGPTQ(GPTQ):
         if not isinstance(self.module, nn.Linear) or self._tp_pad_cols or self.columns % _GROUP:
             raise ValueError("Iterative-GPTQ requires linear projections with complete, unpadded G128 groups.")
         self.iterative_gptq_diagnostics = {}
-
-    def hessian_inverse(self, H, *, damp_percent_override=None):
-        result = super().hessian_inverse(H, damp_percent_override=damp_percent_override)
-        cache = getattr(self, "_warm_cache", None)
-        if cache is not None and H.device.type == "cuda" and result[0] is not None:
-            cache[(H.device, damp_percent_override)] = result
-        return result
 
     def prepare_block_grid(self, weight, hessian=None, correction=None, *, fit_whole_row=True, energy=None):
         dead = super().prepare_block_grid(
@@ -506,6 +594,7 @@ class IterativeGPTQ(GPTQ):
             return base
         self.release_replay_pack()
         initial, scales, zeros, g_idx, _, _, damp, samples = base
+        del base
         expected_groups = torch.arange(self.columns, device=g_idx.device) // _GROUP
         if not torch.equal(g_idx, expected_groups) or not bool((zeros == (1 << (self.qcfg.bits - 1))).all()):
             raise ValueError("Iterative-GPTQ requires contiguous groups and the symmetric midpoint.")
@@ -514,8 +603,10 @@ class IterativeGPTQ(GPTQ):
         gram = hessian.to(dtype=torch.float64, copy=True).mul_(0.5)
         # The normalized FP64 Gram already contains every FP32 capture bit.
         # Reconstruct directly into the scratch Hessian when a row retries.
-        if device.type == "cuda" and hessian.dtype == torch.float32:
+        if hessian.dtype == torch.float32:
             hessian = None
+        codes = _initial_codes(initial, scales)
+        del initial
         output = None
         stats = self.iterative_gptq_diagnostics
         stats["nf28"] = {}
@@ -539,9 +630,11 @@ class IterativeGPTQ(GPTQ):
                 if count < self.rows and output is None:
                     output = torch.empty((self.rows, self.columns), device=device, dtype=torch.float32)
                 result, refined[rows], exported_zeros[rows], error = _refine_rows(
-                    weight[rows], hessian, gram, safe_move_to(initial[rows], device),
+                    weight[rows], hessian, gram, None,
                     safe_move_to(scales[rows], device, dtype=torch.float32),
                     self.qcfg, samples, factors, stats, tolerance,
+                    safe_move_to(codes[rows], device, copy=True),
+                    start_row + count >= self.rows,
                 )
             except RuntimeError as exc:
                 if budget is None or count == 1 or not _is_memory_allocation_failure(exc):

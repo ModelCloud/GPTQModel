@@ -8,6 +8,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel import RuntimeConfig
 from gptqmodel.quantization import FORMAT, METHOD, QuantizeConfig
 from gptqmodel.utils import bitblas as bitblas_utils
 from gptqmodel.utils.kernel import KernelConfig, configure_kernel, reset_kernel_config
@@ -45,7 +46,7 @@ def test_retired_tuning_env_is_ignored(monkeypatch):
 def test_kernel_config_selects_tuning(enabled, repack, monkeypatch):
     # The opposite ambient value must not override the explicit config.
     monkeypatch.setenv("BITBLAS_ENABLE_TUNING", "0" if enabled else "1")
-    qcfg = _qcfg(kernel=KernelConfig(bitblas_enable_tuning=enabled))
+    qcfg = _qcfg(runtime=RuntimeConfig(bitblas_enable_tuning=enabled))
 
     assert bitblas_utils._should_enable_bitblas_tuning(repack=repack, qcfg=qcfg) is enabled
 
@@ -81,10 +82,10 @@ def test_convert_to_bitblas_passes_configured_tuning(monkeypatch):
     model.proj = _SourceQuantLinear()
     qcfg = _qcfg(
         format=FORMAT.BITBLAS,
-        quant_method=METHOD.GPTQ,
+        method=METHOD.GPTQ,
         pack_dtype=torch.int32,
         # The historical repack=False default is True; the explicit config wins.
-        kernel=KernelConfig(bitblas_enable_tuning=False),
+        runtime=RuntimeConfig(bitblas_enable_tuning=False),
     )
 
     bitblas_utils.convert_to_bitblas(

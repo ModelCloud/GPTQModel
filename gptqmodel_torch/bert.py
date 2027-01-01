@@ -438,7 +438,7 @@ class StandaloneBert(_StandaloneDecoder):
             x = self.generator_predictions(x)
         return DecoderOutput(self.get_submodule(self.head_path)(x), cache)
 
-    def continuous_dispatch(self, *, max_batch_size=8, kv=None):
+    def continuous_dispatch(self, *, batching=None, kv=None):
         if self.training or self.device.type not in {"cpu", "cuda"}:
             raise ValueError("Continuous dispatch requires an evaluation-mode CPU or CUDA model")
         return ContinuousDispatch(
@@ -446,7 +446,7 @@ class StandaloneBert(_StandaloneDecoder):
             device=self.device,
             dtype=self.dtype,
             kv=kv,
-            max_batch_size=max_batch_size,
+            batching=batching,
             layer_count=len(self.layer_windows),
             vocab_size=self.config["vocab"],
             conditional={"roc_bert": CharacterAdapter, "xmod": LanguageAdapter}.get(self.family, _SourceAdapter)(self),

@@ -140,6 +140,19 @@ attention triggers a fresh capture before up/down. The final layer replay
 propagates the accepted weights through the calibration stream and GPTQ
 packs the same integer codes.
 
+### Alternating LPCD scratch
+
+The solver releases the full Adam offset and moments before projecting a
+candidate. It caches current codes once for weights up to 4M elements and
+otherwise streams row chunks through `_candidate_weight`, allocating a
+candidate weight only when a projected code actually differs. Attention
+losses use `_MaskedSquaredError` for the non-softcap Q/K path and a consumed,
+query-row-chunked softmax for V/O probabilities. The full optimizer state and
+`attn_context` product are intentionally unchanged because exact coupled-loss
+Adam needs the state and row-chunking the context matmul changed the low
+bits. See [Alternating LPCD scratch](kernel-scratch-lifecycle.md#alternating-lpcd-scratch)
+for the old and new tensor lifetimes and measured peaks.
+
 `alt_steps` is the number of sweeps over each pair. `gd_steps` is the
 number of optimizer steps per coordinate. `gd_base_lr * perccorr` is the
 Adam learning rate in units of each weight's GPTQ grid spacing. By default,

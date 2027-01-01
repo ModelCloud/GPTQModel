@@ -10,7 +10,7 @@ import torch
 import torch.nn.functional as F
 from huggingface_hub import snapshot_download
 
-from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, LLVQConfig, PlacementConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, LLVQConfig, OffloadConfig, PlacementConfig
 from gptqmodel.nn_modules.qlinear.llvq_torch import LLVQLinear
 
 
@@ -57,8 +57,8 @@ def test_pretrained_llvq_perplexity_and_generation(tmp_path, record_property):
         except LocalEntryNotFoundError:
             pytest.skip(f"cache {MODEL}@{REVISION} or set GPTQMODEL_LLVQ_TEST_MODEL")
 
-    config = LLVQConfig(device="cpu", offload_to_disk=False)
-    wrapper = GPTQModel.load(source, quant=config, dtypes=DtypeConfig(compute=torch.float32))
+    config = LLVQConfig(placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
+    wrapper = GPTQModel.load(source, quantization=config, dtypes=DtypeConfig(compute=torch.float32))
     sequences = [wrapper.tokenizer(text, return_tensors="pt").input_ids for text in HELD_OUT]
     dense_loss = _mean_token_loss(wrapper.model.eval(), sequences)
     wrapper.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=1, min_length=1))

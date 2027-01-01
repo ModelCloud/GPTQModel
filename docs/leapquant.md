@@ -385,6 +385,14 @@ flowchart LR
     end
 ```
 
+The window-boundary compensator fit now decomposes the normalized small Gram
+matrix with SVD instead of batched `eigh`, avoiding the large cuSOLVER
+workspace on NVIDIA GPUs, and the boundary decode path consumes its transient
+`next_state` in place instead of allocating a second full FP32 residual plane.
+The public `quantize_` method still leaves its source tensor untouched. The
+old/new diagrams, peak measurements, and regression references are in
+[LeapQuant boundary fit and residual scratch](kernel-scratch-lifecycle.md#leapquant-boundary-fit-and-residual-scratch).
+
 The other transient reductions are:
 
 - `quantize_` writes the residual, normalization, rounding, and clamping into

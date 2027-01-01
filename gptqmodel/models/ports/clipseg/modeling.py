@@ -5,9 +5,10 @@ from dataclasses import dataclass
 
 import torch
 from torch import nn
+from torch.nn.modules.utils import _pair
 
 from ..model_entry import TypedModelBase
-from ..native.clip.modeling_clip import CLIPMLP, CLIPAttn, CLIPModel
+from ..native.clip.modeling_clip import CLIPMLP, CLIPAttn, CLIPModel, CLIPTextModel, CLIPVisionModel
 from ..runtime import (
     BaseModelOutputWithPooling,
     GradientCheckpointingLayer,
@@ -15,7 +16,7 @@ from ..runtime import (
     can_return_tuple,
     capture_outputs,
 )
-from .configuration import CLIPSegConfig, CLIPSegVisionConfig
+from .configuration import CLIPSegConfig, CLIPSegTextConfig, CLIPSegVisionConfig
 
 
 @dataclass
@@ -120,7 +121,7 @@ class CLIPSegForImageSegmentation(TypedModelBase):
         if pixel_values is None or pixel_values.ndim != 4:
             raise ValueError("CLIPSeg requires batched channel-first pixel_values")
         patch = self.config.vision_config.patch_size
-        patch_grid = tuple(s // patch for s in pixel_values.shape[-2:])
+        patch_grid = tuple(s // p for s, p in zip(pixel_values.shape[-2:], _pair(patch), strict=True))
         # Pixel-only calibration stops at the first vision block, before any prompt is needed.
         vision = self.clip.get_image_features(
             pixel_values, interpolate_pos_encoding=interpolate_pos_encoding,
@@ -148,3 +149,20 @@ class CLIPSegForImageSegmentation(TypedModelBase):
                 last_hidden_state=vision.last_hidden_state, pooler_output=vision.pooler_output, attentions=vision.attentions,
             )
         return CLIPSegOutput(decoded.logits, conditional_embeddings, vision.pooler_output, vision, decoded)
+
+
+class CLIPSegVisionModel(CLIPVisionModel):
+    config_class = CLIPSegVisionConfig
+
+    def get_input_embeddings(self):
+        return self.embeddings.patch_embedding
+
+    def forward(self, pixel_values=None, interpolate_pos_encoding=True, **kwargs):
+        return super().forward(pixel_values, interpolate_pos_encoding=interpolate_pos_encoding, **kwargs)
+
+
+class CLIPSegTextModel(CLIPTextModel):
+    config_class = CLIPSegTextConfig
+
+    def get_input_embeddings(self):
+        return self.embeddings.token_embedding

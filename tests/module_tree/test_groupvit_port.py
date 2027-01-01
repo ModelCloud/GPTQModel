@@ -22,8 +22,8 @@ from gptqmodel import (
 from gptqmodel.models.definitions.groupvit import GroupViTQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.groupvit.checkpoint import checkpoint_key
-from gptqmodel.models.ports.groupvit.configuration import GroupViTConfig
-from gptqmodel.models.ports.groupvit.modeling import Cross, GroupViTModel
+from gptqmodel.models.ports.groupvit.configuration import GroupViTConfig, GroupViTTextConfig
+from gptqmodel.models.ports.groupvit.modeling import Cross, GroupViTModel, GroupViTTextModel, GroupViTVisionModel
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
 from .owl_fixtures import TARGETS, TINY, write_clip_tokenizer
@@ -114,7 +114,9 @@ def test_groupvit_reference_parity(dtype):
             pixel_values=pixel_values, input_ids=input_ids, attention_mask=attention_mask, output_segmentation=True
         )
     for name in ("logits_per_image", "image_embeds", "text_embeds", "segmentation_logits"):
-        torch.testing.assert_close(actual[name], expected[name], atol=0, rtol=0)
+        # Tiny FP32 reduction differences are amplified by both segmentation logit scales.
+        atol = {"image_embeds": 1e-6, "text_embeds": 1e-6, "logits_per_image": 4e-6, "segmentation_logits": 4e-5}
+        torch.testing.assert_close(actual[name], expected[name], atol=atol[name] if dtype == torch.float32 else 0, rtol=0)
 
 
 def test_groupvit_defaults_to_eager_and_rejects_sdpa():
@@ -147,7 +149,8 @@ def test_group_assignment_training_matches_reference(dtype):
 
 
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-def test_groupvit_roundtrip(tmp_path, recipe):
+@pytest.mark.parametrize("standalone", [False, True])
+def test_groupvit_roundtrip(tmp_path, recipe, standalone):
     config = GroupViTConfig(
         **{
             **TINY,
@@ -162,17 +165,19 @@ def test_groupvit_roundtrip(tmp_path, recipe):
         },
         projection_intermediate_dim=64,
     )
-    dense = GroupViTModel(config).eval().bfloat16()
+    dense = GroupViTVisionModel(config.vision_config) if standalone else GroupViTModel(config)
+    dense.eval().bfloat16()
     state = dense.state_dict()
     prefix = "vision_model.stages.0.layers.0."
     state["vision_model.encoder.stages.0.layers.0.self_attn.q_proj.weight"] = state.pop(prefix + "self_attn.q.weight")
     src = tmp_path / "nested/groupvit"
     dense.save(src, state_dict=state)
-    write_clip_tokenizer(src)
+    if not standalone:
+        write_clip_tokenizer(src)
     (src / "preprocessor_config.json").write_text(json.dumps({"size": 64, "crop_size": 64}))
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
-    quant = recipe(bits=4, group_size=16, device="cpu", fallback=None)
-    model = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(offline=True, subfolder="nested/groupvit"), **options)
+    quant = recipe(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None)
+    model = GPTQModel.load(tmp_path, quantization=quant, hub=HubConfig(offline=True, subfolder="nested/groupvit"), **options)
     images = torch.randint(0, 256, (4, 3, 64, 64), dtype=torch.uint8, generator=torch.Generator().manual_seed(234))
     rows = [dict(model.processor(image)) for image in images]
     model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
@@ -183,6 +188,16 @@ def test_groupvit_roundtrip(tmp_path, recipe):
         prefix + target for target in TARGETS
     }
     with torch.inference_mode():
+        if standalone:
+            assert packed.tokenizer is None
+            pixels = packed.processor(images[:2]).pixel_values.bfloat16()
+            features = packed.model(pixel_values=pixels)
+            assert features.last_hidden_state.shape == (2, 4, config.vision_config.hidden_size)
+            torch.testing.assert_close(features.pooler_output, features.last_hidden_state.mean(1))
+            torch.testing.assert_close(
+                features.last_hidden_state, model.model(pixel_values=pixels).last_hidden_state, atol=0, rtol=0
+            )
+            return
         x = packed.processor(images[:2], text=["a", "b", "a b"])
         x["pixel_values"] = x["pixel_values"].bfloat16()
         y = packed.model(**x)
@@ -200,3 +215,79 @@ def test_groupvit_roundtrip(tmp_path, recipe):
         )
         with pytest.raises(ValueError, match="text prompts"):
             packed.model(x["pixel_values"], output_segmentation=True)
+
+
+def test_groupvit_vision_rejects_missing_pooling_stage():
+    from gptqmodel.models.ports.groupvit.configuration import GroupViTVisionConfig
+
+    with pytest.raises(ValueError, match="pooling stage"):
+        GroupViTVisionConfig(depths=[6, 3])
+
+
+def test_groupvit_vision_matches_joint_tower():
+    config = GroupViTConfig(**_PARITY_CONFIG)
+    joint = GroupViTModel(config).eval()
+    standalone = GroupViTVisionModel(config.vision_config).eval()
+    standalone.vision_model.load_state_dict(joint.vision_model.state_dict())
+    pixels = torch.randn(2, 3, 8, 8, generator=torch.Generator().manual_seed(42))
+    with torch.inference_mode():
+        output = standalone(pixel_values=pixels)
+        torch.testing.assert_close(output.last_hidden_state, joint.vision_model(pixels, routes=[]), atol=0, rtol=0)
+        torch.testing.assert_close(output.pooler_output, joint.vision_model(pixels), atol=0, rtol=0)
+
+
+def test_groupvit_vision_mixer_activation():
+    pytest.importorskip("transformers")
+    from transformers import GroupViTVisionConfig as ReferenceConfig
+    from transformers import GroupViTVisionModel as ReferenceModel
+
+    from gptqmodel.models.ports.groupvit.configuration import GroupViTVisionConfig
+
+    config = {**_PARITY_CONFIG["vision_config"], "hidden_act": "relu"}
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(77)
+        reference = ReferenceModel(ReferenceConfig(**config)).eval()
+        model = GroupViTVisionModel(GroupViTVisionConfig(**config)).eval()
+        pixels = torch.randn(2, 3, 8, 8)
+    model.load_state_dict({checkpoint_key(name): value for name, value in reference.state_dict().items()})
+    with torch.inference_mode():
+        expected = reference(pixel_values=pixels)
+        actual = model(pixel_values=pixels)
+    torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state)
+    torch.testing.assert_close(actual.pooler_output, expected.pooler_output)
+
+
+@pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
+def test_groupvit_pretokenized_text_reload(tmp_path, recipe):
+    config = GroupViTTextConfig(**_PARITY_CONFIG["text_config"])
+    model = GroupViTTextModel(config).eval().bfloat16()
+    source = tmp_path / "text"
+    state = model.state_dict()
+    query = "encoder.layers.0.self_attn.q"
+    state[query + "_proj.weight"] = state.pop(query + ".weight")
+    if recipe is GPTQConfig:
+        state = {"text_model." + name: value for name, value in state.items()}
+    model.save(source, state_dict=state)
+    cpu = PlacementConfig(device="cpu")
+    options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "hub": HubConfig(offline=True),
+                   "dtypes": DtypeConfig(compute=torch.bfloat16)}
+    ids = torch.tensor([[0, 3, 5, 31, 31, 31], [0, 7, 9, 8, 4, 31]])
+    mask = torch.tensor([[1, 1, 1, 1, 0, 0], [1] * 6])
+    inputs = {"input_ids": ids, "attention_mask": mask}
+    dense = GPTQModel.load(source, placement=cpu, **options)
+    torch.testing.assert_close(dense.model.state_dict(), model.state_dict(), rtol=0, atol=0)
+    config = recipe(bits=4, group_size=16, placement=cpu, fallback=None)
+    working = GPTQModel.load(source, quantization=config, **options)
+    rows = [{k: v[i:i + 1] for k, v in inputs.items()} for i in range(2)]
+    working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    target = tmp_path / "packed"
+    working.save(target)
+    packed = GPTQModel.load(target, placement=cpu, **options)
+    assert packed.tokenizer is None
+    assert {name for name, m in packed.model.named_modules() if isinstance(m, BaseQuantLinear)} == {
+        "encoder.layers.0." + name for name in TARGETS
+    }
+    with torch.inference_mode():
+        result = packed.model(**inputs)
+        torch.testing.assert_close(result.pooler_output, result.last_hidden_state[[0, 1], [3, 5]])
+        torch.testing.assert_close(result.last_hidden_state, working.model(**inputs).last_hidden_state, rtol=0, atol=0)

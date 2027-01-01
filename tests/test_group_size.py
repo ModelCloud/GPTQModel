@@ -70,10 +70,10 @@ class TestGroupSize(unittest.TestCase):
                     traceback.print_exc()
                     continue
 
-    def quant_and_eval(self, calibration_dataset, model_id, quant_backend, quantize_config, tokenizer):
+    def quant_and_eval(self, calibration_dataset, model_id, quant_backend, quantization, tokenizer):
         model = GPTQModel.load(
             model_id,
-            quant=quantize_config,
+            quantization=quantization,
         )
         model.quantize(CalibrationConfig(dataset=calibration_dataset), backend=quant_backend)
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -85,20 +85,20 @@ class TestGroupSize(unittest.TestCase):
             del model
 
             for inference_backend in self.backends:
-                if quantize_config.group_size not in self.QLINEAR_DICT[inference_backend].CONSTRAINTS.group_sizes:
+                if quantization.group_size not in self.QLINEAR_DICT[inference_backend].CONSTRAINTS.group_sizes:
                     # Skip inference_backend that does not support the current group_size
                     continue
 
                 try:
-                    self.eval(inference_backend, quant_backend, quantize_config, tmp_dir)
+                    self.eval(inference_backend, quant_backend, quantization, tmp_dir)
                 except Exception:
                     traceback.print_exc()
                     continue
 
-    def eval(self, inference_backend, quant_backend, quantize_config, tmp_dir):
+    def eval(self, inference_backend, quant_backend, quantization, tmp_dir):
         print("-----------------------eval-----------------------")
         print(
-            f'{quantize_config.group_size}, quant_backend: {quant_backend}, inference_backend: {inference_backend}. start eval')
+            f'{quantization.group_size}, quant_backend: {quant_backend}, inference_backend: {inference_backend}. start eval')
         model = GPTQModel.load(
             tmp_dir,
             placement=PlacementConfig(plan="accel"),
@@ -121,5 +121,5 @@ class TestGroupSize(unittest.TestCase):
             if metric != 'alias' and 'stderr' not in metric
         }
         print(
-            f"group_size is: {quantize_config.group_size}, quant_backend: {quant_backend}, inference_backend: {inference_backend} -> task_results: {task_results}")
+            f"group_size is: {quantization.group_size}, quant_backend: {quant_backend}, inference_backend: {inference_backend} -> task_results: {task_results}")
         del model

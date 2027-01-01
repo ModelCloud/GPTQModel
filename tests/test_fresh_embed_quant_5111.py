@@ -92,7 +92,7 @@ def _load(path):
     # that affects a dense BF16 decoder.
     return GPTQModel.load(
         path,
-        quant=GPTQConfig(bits=4, group_size=32),
+        quantization=GPTQConfig(bits=4, group_size=32),
         placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float32),
     )

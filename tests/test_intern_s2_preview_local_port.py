@@ -218,6 +218,9 @@ def test_real_media_processor_forward_generation_and_reload(tmp_path, kind):
         data = {"text": ["token_1 <|video_pad|>"],
                     "videos": [torch.arange(3*3*4*8, dtype=torch.uint8).reshape(3,3,4,8)],
                     "video_metadata": [{"fps": 2., "total_num_frames": 3, "frames_indices": [0,1,2]}]}
+    overridden = restored(**data, **{f"{kind}s_kwargs": {"merge_size": 1}}, return_tensors="pt")
+    token_id = getattr(restored, f"{kind}_token_id")
+    assert (overridden["input_ids"] == token_id).sum() == overridden[f"{kind}_grid_thw"].prod()
     batch = restored(**data, return_tensors="pt")
     expected = processor(**data, return_tensors="pt")
     assert batch.keys() == expected.keys()
@@ -342,7 +345,7 @@ def test_public_awq_scaled_quantized_safetensors_roundtrip(tmp_path, monkeypatch
 
     torch.manual_seed(53)
     save_tiny_owned_checkpoint(tmp_path)
-    wrapped = GPTQModel.load(str(tmp_path), quant=AWQConfig(device="cpu", group_size=16, fallback=None),
+    wrapped = GPTQModel.load(str(tmp_path), quantization=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None),
                             backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), remote=RemoteCodeConfig(model=False, tokenizer=False))
     assert type(wrapped.model) is InternS2PreviewForConditionalGeneration
     calibration = [{"input_ids": torch.arange(1,17).reshape(1,-1),
@@ -462,3 +465,13 @@ def test_native_qwen3_5_moe_modules_and_device_map_split_names():
     # Every declared block must exist, or accelerate would split decoder/vision/TS layers.
     assert no_split <= present
     assert {"Qwen3_5MoeDecoderLayer", "Qwen3_5MoeVisionBlock", "InternS2PreviewTimeSeriesEncoderLayer"} <= no_split
+
+
+@pytest.mark.parametrize("keep", [0, 2])
+def test_aligned_loss_and_accumulation_count(keep):
+    model = InternS2PreviewForConditionalGeneration(tiny_config()).eval()
+    ids = torch.tensor([[1, 4, 5, 2]])
+    targets = torch.tensor([[4, 5, 2, -100]])[:, -keep:]
+    output = model(ids, labels=ids, shift_labels=targets, logits_to_keep=keep, num_items_in_batch=6)
+    expected = torch.nn.functional.cross_entropy(output.logits.transpose(1, 2), targets, reduction="sum") / 6
+    torch.testing.assert_close(output.loss, expected)

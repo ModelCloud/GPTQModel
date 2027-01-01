@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.quantization.config import MixLLMConfig
 
 
@@ -98,10 +98,10 @@ def _score(model_id, calibration, eval_tokens, high_percent):
         high_percent=high_percent,
         group_size=128,
         use_clip=True,
-        offload_to_disk=False,
-        device="cuda",
+        offload=OffloadConfig(enabled=False),
+        placement=PlacementConfig(device="cuda"),
     )
-    model = GPTQModel.load(model_id, quant=qcfg, dtypes=DtypeConfig(compute=DTYPE))
+    model = GPTQModel.load(model_id, quantization=qcfg, dtypes=DtypeConfig(compute=DTYPE))
     model.quantize(
         CalibrationConfig(dataset=calibration, batch_size=1, min_length=2),
         backend=BACKEND.MIXLLM_TORCH,

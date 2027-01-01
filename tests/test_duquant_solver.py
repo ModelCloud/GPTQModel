@@ -24,6 +24,23 @@ from gptqmodel.quantization.duquant import (
 )
 
 
+def test_duquant_smoothing_accepts_parameters_and_preserves_first_max(monkeypatch):
+    from gptqmodel.quantization import duquant
+
+    monkeypatch.setattr(duquant, "_CHUNK_VALUES", 8)
+    weight = torch.nn.Parameter(torch.ones(4, 8))
+    x = torch.ones(2, 8, requires_grad=True)
+    scale = compute_smoothing_scale(weight, x, alpha=0.5)
+    scale.sum().backward()
+    for param, expected in ((weight, -0.5), (x, 0.5)):
+        grad = torch.zeros_like(param)
+        grad[0].fill_(expected)
+        torch.testing.assert_close(param.grad, grad)
+    result = fit_duquant(weight, x, max_rotation_steps=0, permutation_rounds=0)
+    torch.testing.assert_close(result.smooth_scale, scale)
+    assert not result.smooth_scale.requires_grad
+
+
 def test_rotation_base_has_uniform_first_row_and_is_orthogonal():
     for block_size in (1, 4, 8):
         base = _rotation_base(block_size, seed=7)
@@ -289,3 +306,13 @@ def test_calibration_sample_preserves_stream_positions_across_batches():
         task.add_batch(rows[1:4])
         torch.testing.assert_close(task._rows, rows[1:4])
         assert task.nsamples == task.total_rows_seen == 3
+
+
+@pytest.mark.parametrize("width", [1, 7, 9])
+def test_duquant_rejects_wrong_calibration_width(width):
+    weight = torch.ones(4, 8)
+    x = torch.ones(2, width)
+    with pytest.raises(ValueError, match="input features, expected 8"):
+        compute_smoothing_scale(weight, x)
+    with pytest.raises(ValueError, match="input features, expected 8"):
+        fit_duquant(weight, x, max_rotation_steps=0, permutation_rounds=0)

@@ -39,7 +39,7 @@ def test_unlimited_ocr_model_type_selects_definition(tmp_path, monkeypatch, mode
 def test_unlimited_ocr_module_tree_expands_mha_and_moe_paths():
     modules = UnlimitedOCRQModel.simple_layer_modules(
         model_config=tiny_config(),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
     flat = {name for block in modules for name in block}
     assert UnlimitedOCRQModel.__bases__ == (BaseQModel,)

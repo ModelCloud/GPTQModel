@@ -423,14 +423,14 @@ def exllama_set_max_input_length(model, max_input_length: int):
     return hf_gptqmodel_post_init(
         model,
         use_act_order=use_act_order,
-        quantize_config=quantize_config,
+        quantization=quantize_config,
         max_input_length=max_input_length,
     )
 
 
 import torch
 
-from gptqmodel_torch.kv_policy import KVCacheConfig, RadixConfig
+from gptqmodel_torch.kv_policy import BatchConfig, KVCacheConfig, RadixConfig
 from gptqmodel_torch.paged_kv import CacheStats
 
 from . import extension
@@ -481,12 +481,13 @@ from .models import (
     ModuleSpec,
     get_best_device,
 )
+from .models.attn_support import ATTN_FEATURE, ATTN_TRAIT, AttnCapabilities  # noqa: E402, F401
 from .models.auto import ASCII_LOGO
 from .models.composer import ModelArtifact, QuantizationRun, Quantize
 from .models.ports.native.auto import NativeConfig as ModelConfig
 from .models.ports.native.auto import NativeProcessor as Processor
 from .models.ports.native.auto import NativeTokenizer as Tokenizer
-from .models.ports.runtime import ConfigBase, ModelBase, TokenizerBase
+from .models.ports.runtime import CompileConfig, ConfigBase, ModelBase, TokenizerBase
 from .packaging import GGUFPackageConfig, PackageConfig, package
 from .quantization import (
     KEEP,
@@ -540,6 +541,7 @@ from .quantization import (
     NormConfig,
     NormType,
     NVFP4Config,
+    OffloadConfig,
     OmniQuantConfig,
     OSAQConfig,
     OstQuantConfig,
@@ -576,12 +578,13 @@ from .quantization import (
     VQRoundConfig,
     WeightOnlyConfig,
 )
-from .reshard import ShardConfig, ShardLayout, reshard
+from .quantization.capabilities import METHOD_FEATURE, METHOD_TRAIT, MethodCapabilities  # noqa: E402, F401
+from .reshard import SaveConfig, ShardConfig, ShardLayout, reshard
 from .utils import BACKEND, PROFILE
 from .utils.engram import EngramConfig
 from .utils.kernel import KernelConfig  # noqa: F401
 from .utils.leapquant import LeapQuantConfig
-from .utils.load_policy import BatchingConfig, PlacementConfig, ServeConfig
+from .utils.load_policy import PlacementConfig, ServerConfig, ServerReady
 from .utils.p2p import P2PConfig
 from .utils.sealkv import KVBitsConfig, SealKVConfig
 from .utils.turboquant import TurboQuantConfig

@@ -271,7 +271,7 @@ signature and pops instead of a hand-written allow-list.
 ```mermaid
 flowchart TD
     A["GPTQModel.load(path, **kwargs)"] --> B{"checkpoint has a GPTQModel<br/>quantization config?"}
-    B -- yes --> C{"quant= also passed?"}
+    B -- yes --> C{"quantization= also passed?"}
     C -- yes --> D["ValueError: config comes<br/>from the checkpoint"]
     C -- no --> E["ModelLoader._load_quantized<br/>(_TrackedKwargs records every pop)"]
     E --> F{"backend is VLLM or SGLang?"}
@@ -383,6 +383,6 @@ continues through the legacy branch. `from_quant_config()` and its public
 
 `QuantizeConfig(method="gptq", format="gemm")` still auto-selects AWQ with a
 warning. That is a separate dispatch contract. `GPTQModel.load(quantized_path,
-quant=X)` now raises instead of ignoring `X`: a quantized
+quantization=X)` now raises instead of ignoring `X`: a quantized
 checkpoint's bits/group_size/method/format come from the checkpoint itself
 (#4945).

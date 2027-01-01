@@ -17,12 +17,13 @@ from torch import nn
 from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.quantization.config import AWQConfig, CalibrationConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 def _processor(model):
     processor = AWQProcessor(
         tokenizer=None,
-        qcfg=AWQConfig(device="cpu"),
+        qcfg=AWQConfig(placement=PlacementConfig(device="cpu")),
         calibration=CalibrationConfig(),
         gptq_model=SimpleNamespace(
             model=model,

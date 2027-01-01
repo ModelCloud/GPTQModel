@@ -26,6 +26,7 @@ from gptqmodel.quantization import qqq as qqq_mod
 from gptqmodel.quantization.config import QuantizeConfig
 from gptqmodel.quantization.gptq import GPTQ
 from gptqmodel.quantization.qqq import QQQ
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 pytestmark = pytest.mark.skipif(
@@ -51,7 +52,7 @@ def _task(device):
         desc_act=False,
         sym=True,
         damp_percent=0.125,
-        device=str(device),
+        placement=PlacementConfig(device=str(device)),
     )
     task = GPTQ(layer, qcfg=qcfg)
     task.quantizer.configure(perchannel=True)
@@ -367,7 +368,7 @@ def _dense_qqq_task(device, rows=DENSE_ROWS, columns=DENSE_COLUMNS, static_group
         static_groups=static_groups,
         sym=True,
         damp_percent=0.01,
-        device=str(device),
+        placement=PlacementConfig(device=str(device)),
     )
     task = QQQ(layer, qcfg=qcfg)
     task.quantizer.configure(4, perchannel=True, sym=True, groupsize=32)

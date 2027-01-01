@@ -353,3 +353,26 @@ def test_triton_q1_0_u32_layout_repair(monkeypatch, fallback):
     assert torch.isfinite(out[1, j0])
     assert out.dtype == torch.bfloat16
     assert torch.equal(out[repaired], expected[repaired])
+
+
+@pytest.mark.cuda
+@requires_triton_cuda
+@pytest.mark.parametrize("bits", ["q4_k", "q5_k", "q6_k", "q1_0"])
+@pytest.mark.parametrize("rows", [1, 128])
+@pytest.mark.parametrize("operand", ["activation", "bias", "biasless"])
+@torch.inference_mode()
+def test_triton_logical_negative_views(bits, rows, operand):
+    _, module = _triton_pair(bits)
+    x = torch.ones(rows, 256, device="cuda", dtype=torch.float32)
+    if operand == "biasless":
+        module.bias = None
+    if operand == "bias":
+        module.bias.fill_(3)
+        module.bias = torch._neg_view(module.bias)
+    else:
+        x = torch._neg_view(x)
+    actual = module(x)
+    if module.bias is not None:
+        module.bias = module.bias.resolve_neg()
+    expected = module(x.resolve_neg())
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)

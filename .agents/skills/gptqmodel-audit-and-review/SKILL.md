@@ -60,6 +60,8 @@ proposals and untested configurations. Never delay filing for optional snippets.
 - Review the whole function a fix touches, not only the diff lines. For a new
   validator, guard or launch check, confirm the following:
   - every launch's stream and graph-capture safety
+  - [logical signs](../gptqmodel-regression-test-design/references/native.md#logical-signs-at-raw-pointer-launches)
+    when a launcher reads raw storage or reuses a pointer table
   - [empty outputs](../gptqmodel-regression-test-design/references/linear.md#empty-linear-batches)
     from zero rows or zero output columns, including width rejection before
     decode, scratch growth with weight size and missing operand gradients

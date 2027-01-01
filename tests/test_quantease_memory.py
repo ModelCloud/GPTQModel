@@ -12,6 +12,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization import quantease
 from gptqmodel.quantization.config import QuantEaseConfig
 from gptqmodel.quantization.quantease import (
@@ -192,7 +193,7 @@ def _quantize_with_desc_act(weight, x):
         desc_act=True,
         rounds=2,
         relax_projection=False,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         mse=0.0,
     )
     solver = QuantEase(layer, qcfg=qcfg)

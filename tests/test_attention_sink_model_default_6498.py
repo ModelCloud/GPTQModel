@@ -30,10 +30,10 @@ LLAMA3 = SimpleNamespace(rope_parameters={"rope_type": "llama3", "factor": 32.0}
 LLAMA2 = SimpleNamespace(rope_parameters={"rope_type": "default"})  # TinyLlama, Llama 2
 
 
-def _resolved(model_cls, quantize_config, model_config=LLAMA3, **sink):
+def _resolved(model_cls, quantization, model_config=LLAMA3, **sink):
     calibration = CalibrationConfig(attention_sink=[SinkTokenPolicy(**sink)])
     return resolve_calibration_attn_sinks(
-        model_cls, quantize_config, calibration, model_config
+        model_cls, quantization, calibration, model_config
     ).attention_sink[0].exclude
 
 

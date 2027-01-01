@@ -95,8 +95,8 @@ def test_vivit_nested_checkpoint_and_packed_reload(tmp_path, recipe, features):
         data["architectures"] = ["VivitModel"]
         config.write_text(json.dumps(data))
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
-    quant = recipe(bits=4, group_size=16, device="cpu", fallback=None)
-    working = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder="variants/base", offline=True), **options)
+    quant = recipe(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None)
+    working = GPTQModel.load(tmp_path, quantization=quant, hub=HubConfig(subfolder="variants/base", offline=True), **options)
     rng = torch.Generator().manual_seed(61)
     clips = torch.randint(0, 256, (5, 4, 3, 21, 19), generator=rng, dtype=torch.uint8)
     rows = [dict(working.processor(im, return_tensors="pt")) for im in clips[:4]]
@@ -135,3 +135,13 @@ def test_vivit_offset_precedes_normalization():
 def test_vivit_requires_whole_tubelets():
     with pytest.raises(ValueError, match="complete spatiotemporal"):
         VivitConfig(num_frames=5, tubelet_size=[2, 16, 16])
+
+
+def test_vivit_offset_override_is_local(tmp_path):
+    processor = VivitImageProcessor(do_resize=False, do_center_crop=False, offset=False)
+    processor.save(tmp_path)
+    loaded = VivitImageProcessor.load(tmp_path)
+    clip = torch.tensor([0, 255], dtype=torch.uint8).view(2, 1, 1, 1).expand(2, 3, 6, 6)
+    for options, expected in [({}, [-1., 3.]), ({"offset": True}, [-3., 1.]), ({}, [-1., 3.])]:
+        output = loaded(clip, **options).pixel_values
+        torch.testing.assert_close(output[0, :, 0, 0, 0], torch.tensor(expected))

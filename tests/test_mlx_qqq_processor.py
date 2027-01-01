@@ -8,6 +8,7 @@ import sys
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.qqq_processor import QQQProcessor
 from gptqmodel.nn_modules.qlinear.qqq import QQQTorchLinear
 from gptqmodel.quantization import qqq as qqq_module
@@ -25,7 +26,7 @@ pytest.importorskip("mlx.core")
 
 def test_qqq_processor_uses_portable_checkpoint_holder_on_macos():
     processor = object.__new__(QQQProcessor)
-    processor.qcfg = QQQConfig(offload_to_disk=False)
+    processor.qcfg = QQQConfig(offload=OffloadConfig(enabled=False))
     # `__init__` records the user's backend request; AUTO keeps macOS on the
     # portable Torch holder instead of the CUDA QQQ kernel.
     processor.requested_backend = BACKEND.AUTO
@@ -70,7 +71,7 @@ def _quantize(source, calibration, group_size):
         group_size=group_size,
         desc_act=False,
         damp_percent=0.01,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     task = QQQ(layer, config)
     task.quantizer.configure(

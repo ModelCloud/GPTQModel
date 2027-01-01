@@ -11,17 +11,19 @@ native validation are separate. It does not enable GSQ in ParoConfig.
 
 import torch
 
-from .paro.optimization import _apply_rotation
+
+# Row chunks bound the transient planes of the reference rotation and the
+# exported-grid replay. Every row is transformed independently, so chunking
+# changes only the live scratch size, not the arithmetic or its order.
+_PARO_GSQ_CHUNK_ELEMENTS = 4 * 1024 * 1024
 
 
-def paro_gsq_basis(weight, inputs, pairs, theta, channel_scales, *, group_size, storage_dtype=torch.float16):
-    """Return teacher W S^-1 R and calibration X S R in export coordinates.
+def _row_chunk_rows(width):
+    return max(1, _PARO_GSQ_CHUNK_ELEMENTS // max(1, int(width)))
 
-    Runtime applies X S R, where S contains *exported reciprocal* channel
-    scales. Do not substitute the optimizer's channel-scale parameters for S.
-    Freeze angles/scales after their export dtype conversion. Accumulate the
-    reference transform in at least FP32; this is not native FP16 kernel parity.
-    """
+
+def _prepare_basis(weight, inputs, pairs, theta, channel_scales, *, group_size, storage_dtype):
+    """Validate the exported transform and resolve its work dtype and geometry."""
     if weight.ndim != 2 or inputs.ndim != 2 or weight.shape[1] != inputs.shape[1]:
         raise ValueError("Paro GSQ requires [out,in] weights and [tokens,in] inputs")
     width = weight.shape[1]
@@ -52,10 +54,133 @@ def paro_gsq_basis(weight, inputs, pairs, theta, channel_scales, *, group_size, 
     scales = channel_scales.reshape(-1).to(storage_dtype).to(dtype)
     if not torch.isfinite(angles).all() or not torch.isfinite(scales).all() or (scales <= 0).any():
         raise ValueError("Paro GSQ exported transform must remain finite with positive channel scales")
-    transformed_teacher = _apply_rotation(weight.to(dtype) / scales, pairs, angles,
-                                          scales=None, group_size=group, fused_rotation=False)
-    transformed_inputs = _apply_rotation(inputs.to(dtype), pairs, angles,
-                                         scales=scales, group_size=group, fused_rotation=False)
+    return group, dtype, angles, scales
+
+
+def _rotation_tables(pairs, angles, group, width):
+    """Precompute the reference rotation indices and trigonometric tables."""
+    num_groups = width // group
+    half = group // 2
+    pairs_view = pairs.to(device=angles.device, dtype=torch.long).view(
+        pairs.shape[0], num_groups, half, 2,
+    )
+    theta_view = angles.view(angles.shape[0], num_groups, half)
+    offsets = torch.arange(num_groups, device=angles.device, dtype=torch.long).unsqueeze(1) * group
+    return pairs_view, torch.cos(theta_view), torch.sin(theta_view), offsets
+
+
+def _apply_reference_rotation_inplace(part, pairs_view, cos_table, sin_table, offsets):
+    """Apply the reference rotation in place with identical elementwise math.
+
+    This mirrors ``_apply_rotation(fused_rotation=False)`` exactly, including
+    its per-rotation rounding, but reuses the fresh chunk buffer instead of
+    cloning a full plane per rotation.
+    """
+    rows = part.shape[0]
+    num_groups, half = cos_table.shape[1:]
+    for rot_idx in range(pairs_view.shape[0]):
+        idx_i = (pairs_view[rot_idx, :, :, 0] + offsets).reshape(-1)
+        idx_j = (pairs_view[rot_idx, :, :, 1] + offsets).reshape(-1)
+        xi = part[:, idx_i].view(rows, num_groups, half)
+        xj = part[:, idx_j].view(rows, num_groups, half)
+        cos_t = cos_table[rot_idx].unsqueeze(0)
+        sin_t = sin_table[rot_idx].unsqueeze(0)
+        part[:, idx_i] = (xi * cos_t + xj * sin_t).reshape(rows, -1)
+        part[:, idx_j] = (-xi * sin_t + xj * cos_t).reshape(rows, -1)
+    return part
+
+
+def _rotate_teacher(weight, pairs, angles, scales, group, dtype):
+    rows, width = weight.shape
+    out = torch.empty((rows, width), dtype=dtype, device=weight.device)
+    pairs_view, cos_table, sin_table, offsets = _rotation_tables(pairs, angles, group, width)
+    step = _row_chunk_rows(width)
+    for start in range(0, rows, step):
+        end = min(start + step, rows)
+        part = weight[start:end].to(dtype) / scales
+        out[start:end] = _apply_reference_rotation_inplace(
+            part, pairs_view, cos_table, sin_table, offsets,
+        )
+    return out
+
+
+def _rotate_inputs(inputs, pairs, angles, scales, group, dtype):
+    rows, width = inputs.shape
+    out = torch.empty((rows, width), dtype=dtype, device=inputs.device)
+    pairs_view, cos_table, sin_table, offsets = _rotation_tables(pairs, angles, group, width)
+    step = _row_chunk_rows(width)
+    for start in range(0, rows, step):
+        end = min(start + step, rows)
+        part = inputs[start:end].to(dtype) * scales.view(1, -1)
+        out[start:end] = _apply_reference_rotation_inplace(
+            part, pairs_view, cos_table, sin_table,
+            offsets,
+        )
+    return out
+
+
+def _clean_input_diff(teacher, teacher_inputs, features, pairs, theta, channel_scales, *,
+                      group_size, storage_dtype):
+    """Return clean_features.float() - features.float() without a clean full plane."""
+    group, dtype, angles, scales = _prepare_basis(
+        teacher, teacher_inputs, pairs, theta, channel_scales,
+        group_size=group_size, storage_dtype=storage_dtype,
+    )
+    rows, width = teacher_inputs.shape
+    diff = torch.empty((rows, width), dtype=torch.float32, device=teacher_inputs.device)
+    pairs_view, cos_table, sin_table, offsets = _rotation_tables(pairs, angles, group, width)
+    step = _row_chunk_rows(width)
+    finite = torch.ones((), dtype=torch.bool, device=teacher_inputs.device)
+    for start in range(0, rows, step):
+        end = min(start + step, rows)
+        part = teacher_inputs[start:end].to(dtype) * scales.view(1, -1)
+        transformed = _apply_reference_rotation_inplace(
+            part, pairs_view, cos_table, sin_table, offsets,
+        )
+        finite.logical_and_(torch.isfinite(transformed).all())
+        diff[start:end] = transformed.float() - features[start:end].float()
+    if not bool(finite):
+        raise ValueError("Paro GSQ transformed reconstruction problem is nonfinite")
+    return diff
+
+
+def _replay_pseudo_weight(codes, fitted, groups, pairs, angles, channel, *, group_size, storage_dtype):
+    """Build the exported replay grid in bounded row chunks."""
+    rows, width = codes.shape
+    out = torch.empty((rows, width), dtype=torch.float32, device=codes.device)
+    stored_scales = fitted.scales.to(storage_dtype).float()
+    pairs_view, cos_table, sin_table, offsets = _rotation_tables(
+        pairs.flip(0), -angles.flip(0), group_size, width,
+    )
+    step = _row_chunk_rows(width)
+    for start in range(0, rows, step):
+        end = min(start + step, rows)
+        chunk_codes = codes[start:end].float()
+        chunk_scales = stored_scales[start:end][:, groups]
+        chunk_zeros = fitted.zeros[start:end][:, groups].float()
+        packed = chunk_scales * (chunk_codes - chunk_zeros)
+        rotated = _apply_reference_rotation_inplace(
+            packed, pairs_view, cos_table, sin_table, offsets,
+        )
+        rotated.mul_(channel)
+        out[start:end] = rotated
+    return out
+
+
+def paro_gsq_basis(weight, inputs, pairs, theta, channel_scales, *, group_size, storage_dtype=torch.float16):
+    """Return teacher W S^-1 R and calibration X S R in export coordinates.
+
+    Runtime applies X S R, where S contains *exported reciprocal* channel
+    scales. Do not substitute the optimizer's channel-scale parameters for S.
+    Freeze angles/scales after their export dtype conversion. Accumulate the
+    reference transform in at least FP32; this is not native FP16 kernel parity.
+    """
+    group, dtype, angles, scales = _prepare_basis(
+        weight, inputs, pairs, theta, channel_scales,
+        group_size=group_size, storage_dtype=storage_dtype,
+    )
+    transformed_teacher = _rotate_teacher(weight, pairs, angles, scales, group, dtype)
+    transformed_inputs = _rotate_inputs(inputs, pairs, angles, scales, group, dtype)
     if not torch.isfinite(transformed_teacher).all() or not torch.isfinite(transformed_inputs).all():
         raise ValueError("Paro GSQ transformed reconstruction problem is nonfinite")
     return transformed_teacher, transformed_inputs
@@ -75,7 +200,6 @@ def refine_paro_export(result, *, teacher, inputs, group_size, config=None, stor
     """
     from .config import normalize_gsq_config
     from .gsq_scalar import affine_codes, refine_affine_scalar
-    from .paro.optimization import _apply_inverse_rotation
 
     config = normalize_gsq_config(config)
 
@@ -94,11 +218,13 @@ def refine_paro_export(result, *, teacher, inputs, group_size, config=None, stor
     if teacher_inputs is not None:
         if teacher_inputs.shape != inputs.shape:
             raise ValueError("Paro GSQ clean/noisy inputs must have identical row-aligned shapes")
-        _, clean_features = paro_gsq_basis(teacher, teacher_inputs, result.pairs, result.theta,
-                                          result.channel_scales, group_size=group_size, storage_dtype=storage_dtype)
+        diff = _clean_input_diff(teacher, teacher_inputs, features, result.pairs, result.theta,
+                                 result.channel_scales, group_size=group_size, storage_dtype=storage_dtype)
         # E = candidate - teacher; expand ||X_noisy E^T -
         # (X_clean-X_noisy) teacher^T||^2 and omit its constant.
-        cross = (clean_features.float() - features.float()).T @ features.float()
+        features32 = features.float()
+        cross = diff.T @ features32
+        del diff, features32
     width = teacher.shape[1]
     group = width if group_size == -1 else group_size
     groups = torch.arange(width, device=teacher.device) // group
@@ -112,10 +238,9 @@ def refine_paro_export(result, *, teacher, inputs, group_size, config=None, stor
     # weights: export casts can otherwise desynchronize replay and inference.
     codes = affine_codes(fitted.weight, fitted.scales, fitted.zeros, groups, 4,
                          packing="awq_gemm", scale_dtype=storage_dtype)
-    packed_grid = fitted.scales.to(storage_dtype).float()[:, groups] * (codes.float() - fitted.zeros[:, groups].float())
     angles = result.theta.to(storage_dtype).float()
-    channel = result.channel_scales.to(storage_dtype).float()
-    pseudo = _apply_inverse_rotation(packed_grid, result.pairs, angles,
-                                     group_size=group, fused_rotation=False) * channel.reshape(-1)
+    channel = result.channel_scales.to(storage_dtype).float().reshape(-1)
+    pseudo = _replay_pseudo_weight(codes, fitted, groups, result.pairs, angles, channel,
+                                   group_size=group, storage_dtype=storage_dtype)
     return {"pack_weight": fitted.weight, "pseudo_weight": pseudo, "q_scales": fitted.scales, "q_zeros": fitted.zeros,
                 "before": fitted.before, "after": fitted.after, "history": fitted.history}

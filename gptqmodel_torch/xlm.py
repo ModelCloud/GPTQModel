@@ -241,11 +241,11 @@ class StandaloneXlm(_StandaloneDecoder):
             context = (context[0], None)
         return self._generation_step(input_ids, attention_mask, cache, context=context).logits[:, -1]
 
-    def continuous_dispatch(self, *, max_batch_size=8, kv=None):
+    def continuous_dispatch(self, *, batching=None, kv=None):
         if self.training:
             raise ValueError("Continuous dispatch requires evaluation mode")
         return ContinuousDispatch(
             self._generation_step, conditional=self, device=self.device, dtype=self.dtype, model_masks=True,
             layer_count=len(self.layer_windows), vocab_size=self.config["vocab"], kv=kv,
-            max_batch_size=max_batch_size,
+            batching=batching,
         )

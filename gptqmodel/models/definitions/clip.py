@@ -50,3 +50,57 @@ class CLIPVisionQModel(CLIPQModel):
 
     def get_input_embeddings(self):
         return self.model.vision_model.embeddings.patch_embedding
+
+
+def vision_checkpoint_key(name):
+    return checkpoint_key(name.removeprefix("vision_model."))
+
+
+class CLIPVisionFeaturesQModel(CLIPVisionQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
+    loader = LocalModelLoader(
+        config_class=CLIPVisionQModel.loader.config_class,
+        model_class="gptqmodel.models.ports.native.clip.modeling_clip.CLIPVisionModel",
+        processor_class=CLIPVisionQModel.loader.processor_class,
+        checkpoint_key_for_load=vision_checkpoint_key,
+    )
+    checkpoint_key_for_load = staticmethod(vision_checkpoint_key)
+    checkpoint_key_for_lazy_load = checkpoint_key_for_load
+    calibration_device_modules = ("embeddings", "pre_layrnorm")
+    lm_head = "final_layernorm"
+    module_tree = CLIPVisionQModel.module_tree[1:]
+
+    def get_input_embeddings(self):
+        return self.model.embeddings.patch_embedding
+
+    def run_input_capture(self, example, use_cache, data_device):
+        return self.model(example["pixel_values"])
+
+
+def text_checkpoint_key(name):
+    return checkpoint_key(name.removeprefix("text_model."))
+
+
+class CLIPTextQModel(ViTQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.clip.configuration_clip.CLIPTextConfig",
+        model_class="gptqmodel.models.ports.native.clip.modeling_clip.CLIPTextModel",
+        tokenizer_class=CLIPQModel.loader.tokenizer_class,
+        tokenicer_options=CLIPQModel.loader.tokenicer_options,
+        checkpoint_key_for_load=text_checkpoint_key,
+    )
+    checkpoint_key_for_load = staticmethod(text_checkpoint_key)
+    checkpoint_key_for_lazy_load = checkpoint_key_for_load
+    require_load_processor = False
+    modality = []
+    calibration_device_modules = ("embeddings",)
+    lm_head = "final_layernorm"
+    module_tree = ViTQModel.module_tree[1:]
+
+    def get_input_embeddings(self):
+        return self.model.embeddings.token_embedding

@@ -16,7 +16,7 @@ import torch
 from llama_cpp import Llama
 from llama_cpp import llama_cpp as llama_low
 
-from gptqmodel import BACKEND, DtypeConfig, GGUFConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
+from gptqmodel import BACKEND, DtypeConfig, GGUFConfig, GPTQModel, OffloadConfig, PlacementConfig, RemoteCodeConfig
 from gptqmodel_torch.tokenization._framework import TokenizerBase, load_tokenizer
 
 
@@ -142,13 +142,12 @@ def _prepare_gptqmodel_quantized(source_model: Path, output_dir: Path, offload_d
         bits=4,
         format="q_k_m",
         smoother=None,
-        offload_to_disk=True,
-        offload_to_disk_path=str(offload_dir),
+        offload=OffloadConfig(enabled=True, path=str(offload_dir)),
     )
 
     model = GPTQModel.load(
         src=str(source_model),
-        quant=qconfig,
+        quantization=qconfig,
         remote=RemoteCodeConfig(model=False, tokenizer=False),
     )
     model.quantize(

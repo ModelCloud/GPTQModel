@@ -12,7 +12,7 @@ from weakref import WeakSet
 import torch
 
 from .compressed_cache import CompressedCacheMixin
-from .kv_policy import KVCacheConfig, RadixConfig
+from .kv_policy import KVCacheConfig, RadixConfig, dispatch_batch_size
 from .paged_kv import CacheStats, PageCodec, SealedRows, paged_attn, read_rows
 
 
@@ -503,7 +503,7 @@ class _BatchCache(CompressedCacheMixin):
             if decode and index:
                 result = decode(query[row], pages, offset + 1, scale, request.cuda_tables, layer_idx)
             if result is None:
-                result = paged_attn(query[row], spans(row, pages, request.position), scale)
+                result = paged_attn(query[row], spans(row, pages, request.position), scale, single_page=index == 0)
             output[row] = result
         return output
 
@@ -614,7 +614,7 @@ class ContinuousDispatch:
         full_prefill=False,
         exact_text_prefill=False,
         prompt_only_prefix=False,
-        max_batch_size=8,
+        batching=None,
         max_prefix_position=None,
         sliding_window=None,
         layer_windows=None,
@@ -629,8 +629,7 @@ class ContinuousDispatch:
         page_size = kv.tokens_per_page
         max_prefix_pages = kv.radix.max_pages if kv.radix else 0
         max_prefix_state_bytes = kv.radix.max_state_bytes if kv.radix else 0
-        if max_batch_size < 1:
-            raise ValueError("invalid batch size")
+        batch = dispatch_batch_size(batching)
         if max_prefix_position is not None and (type(max_prefix_position) is not int or max_prefix_position < 0):
             raise ValueError("max_prefix_position must be a nonnegative integer")
         if sliding_window is not None and (type(sliding_window) is not int or sliding_window < 1):
@@ -671,15 +670,15 @@ class ContinuousDispatch:
         self.vocab_size = vocab_size
         self.stream = torch.cuda.current_stream(self.device) if self.device.type == "cuda" else None
         self.page_size = page_size
-        self.max_batch_size = max_batch_size
+        self.batch = batch
         self.max_prefix_pages = max_prefix_pages
         self.max_prefix_position = max_prefix_position
         self.kv_config = kv
         self._codec = None
-        if self.kv_config.quant is not None:
+        if self.kv_config.quantization is not None:
             if self.full_prefill or replay_prefix or requires_source or sliding_window or self.layer_windows:
                 raise ValueError("Paged SealKV requires token-wise full attention")
-            self._codec = PageCodec(self.kv_config.quant, self.device)
+            self._codec = PageCodec(self.kv_config.quantization, self.device)
         radix = self.kv_config.radix
         self._partial = bool(radix and radix.partial_prefix and not (sliding_window or self.layer_windows))
         self._text_forwards = self._mixed_adapter_forwards = self._mixed_adapter_rows = 0
@@ -795,7 +794,7 @@ class ContinuousDispatch:
             return True
 
     def _admit(self):
-        while self._waiting and len(self._active) < self.max_batch_size:
+        while self._waiting and len(self._active) < self.batch:
             ident, req = self._waiting.popleft()
             self._active[ident] = req
             if req.context is not None or self.replay_prefix or self.full_prefill:

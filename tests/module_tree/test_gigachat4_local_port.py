@@ -86,7 +86,7 @@ def test_all_live_weight_owners_have_exact_plan_tags(
     )
     with torch.device(device):
         model = GigaChat4ForCausalLM(config)
-    wrapper = GigaChat4QModel(model=model, quantized=False, quantize_config=None)
+    wrapper = GigaChat4QModel(model=model, quantized=False, quantization=None)
     plan = wrapper.module_plan()
     quantized_attention = {
         "q",
@@ -128,19 +128,19 @@ def test_out_of_model_tensors_cover_configured_draft_depth():
     config = GigaChat4Config(**tiny_values(num_nextn_predict_layers=2))
     with torch.device("meta"):
         model = GigaChat4ForCausalLM(config)
-    wrapper = GigaChat4QModel(model=model, quantized=False, quantize_config=None)
+    wrapper = GigaChat4QModel(model=model, quantized=False, quantization=None)
     assert wrapper.out_of_model_tensors == {
         "prefixes": ["model.layers.2", "model.layers.3"]
     }
     tiny = tiny_model()
-    wrapper = GigaChat4QModel(model=tiny, quantized=False, quantize_config=None)
+    wrapper = GigaChat4QModel(model=tiny, quantized=False, quantization=None)
     assert wrapper.out_of_model_tensors is None
 
 
 def test_plan_rejects_undeclared_norm_attention_indexer_and_router_descendants():
     model = tiny_model(first_k_dense_replace=1)
     plan = GigaChat4QModel(
-        model=model, quantized=False, quantize_config=None
+        model=model, quantized=False, quantization=None
     ).module_plan()
     for layer in model.model.layers:
         assert plan.find("input_layernorm.unknown") is None
@@ -162,7 +162,7 @@ def test_released_fixture_config_module_plan_covers_all_live_weights():
         with torch.device("meta"):
             model = GigaChat4ForCausalLM(config)
         wrapper = GigaChat4QModel(
-            model=model, quantized=False, quantize_config=None
+            model=model, quantized=False, quantization=None
         )
         plan = wrapper.module_plan()
         quantized = 0
@@ -221,7 +221,7 @@ def test_layernorm_modes_plan_covers_live_weights(layernorm_type):
     )
     with torch.device("meta"):
         model = GigaChat4ForCausalLM(config)
-    wrapper = GigaChat4QModel(model=model, quantized=False, quantize_config=None)
+    wrapper = GigaChat4QModel(model=model, quantized=False, quantization=None)
     plan = wrapper.module_plan()
     for layer in model.model.layers:
         for key in layer.state_dict():

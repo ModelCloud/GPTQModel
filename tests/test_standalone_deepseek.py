@@ -17,7 +17,7 @@ from tests.test_standalone_mixtral import check_packed_moe
 
 @pytest.fixture(scope="module", params=["deepseek_v2", "deepseek_v3", "kimi_k2", "sarvam_mla", "axk1"])
 def packed(request, tmp_path_factory):
-    from gptqmodel import ShardConfig
+    from gptqmodel import SaveConfig, ShardConfig
     from gptqmodel.models.ports.deepseek_v2.configuration_deepseek_v2 import DeepseekV2Config
     from gptqmodel.models.ports.deepseek_v2.modeling_deepseek_v2 import DeepseekV2ForCausalLM
     from gptqmodel.models.ports.deepseek_v3 import DeepseekV3Config, DeepseekV3ForCausalLM
@@ -96,9 +96,9 @@ def packed(request, tmp_path_factory):
         }
         weights["model.layers.1.post_mlp_layernorm.weight"] = torch.linspace(0.7, 1.4, cfg.hidden_size)
         weights["model.layers.0.post_mlp_layernorm.weight"] = torch.zeros(cfg.hidden_size)
-        model.save(source, state_dict=weights, shard=ShardConfig(layout="flat", max_shard_size="32KB"), save_original_format=False)
+        model.save(source, state_dict=weights, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="32KB")), save_original_format=False)
     else:
-        model.save(source, shard=ShardConfig(layout="flat", max_shard_size="32KB"))
+        model.save(source, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="32KB")))
     assert (source / "model.safetensors.index.json").exists()
     if kimi:
         file = source / "config.json"

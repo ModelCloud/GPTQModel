@@ -4,25 +4,30 @@
 """AQLM packed layout and explicit decoder contract tests."""
 
 import math
+from enum import IntEnum
 
 import pytest
 import torch
 
 from gptqmodel.quantization.aqlm_codec import (
+    AQLM_CODE_LAYOUT_SIGNED,
     AQLMQuantResult,
     aqlm_stored_bits_per_weight,
     code_container_dtype,
     codebook_bits_for_size,
+    codebook_size_for_bits,
     decode_aqlm_weight,
     pack_codebook_indices,
     unpack_codebook_indices,
     validate_aqlm_shapes,
+    validate_code_layout,
 )
 
 
 @pytest.mark.parametrize("bits", (8, 12, 16))
 def test_pack_unpack_roundtrip_includes_boundaries(bits):
     size = 1 << bits
+    assert codebook_size_for_bits(bits) == size
     half = size >> 1
     indices = torch.tensor(
         [[0, 1, half - 1, half, size - 2, size - 1], [half, 0, size - 1, 7, 42, 1]],
@@ -353,3 +358,65 @@ def test_signed_layout_explicitly_matches_default_8_16_bit_paths():
             unpack_codebook_indices(default, bits),
             unpack_codebook_indices(explicit, bits, layout_version="signed"),
         )
+
+
+class _CodebookWidth(IntEnum):
+    SIGNED = 8
+    PAIRED = 12
+
+
+@pytest.mark.parametrize("bad_bits", (8.9, 8.0, True, False, "8", 7, None, _CodebookWidth.SIGNED))
+def test_codebook_size_for_bits_rejects_invalid_bits(bad_bits):
+    with pytest.raises(ValueError, match="codebook bits"):
+        codebook_size_for_bits(bad_bits)
+
+
+@pytest.fixture(params=((AQLM_CODE_LAYOUT_SIGNED, 8), (PAIRED12_LAYOUT, 12)), ids=("signed", "paired12"))
+def layout_and_bits(request):
+    return request.param
+
+
+@pytest.fixture(params=("fractional", "float", "string", "enum", "true", "false", "unsupported", "none"))
+def invalid_bits(request, layout_and_bits):
+    _, bits = layout_and_bits
+    return {
+        "fractional": bits + 0.9,
+        "float": float(bits),
+        "string": str(bits),
+        "enum": _CodebookWidth(bits),
+        "true": True,
+        "false": False,
+        "unsupported": 7,
+        "none": None,
+    }[request.param]
+
+
+def test_validate_code_layout_checks_bits_when_supplied(layout_and_bits):
+    layout, bits = layout_and_bits
+    assert validate_code_layout(layout) == layout
+    assert validate_code_layout(layout, bits=bits) == layout
+    with pytest.raises(ValueError, match="codebook bits"):
+        validate_code_layout(layout, bits=float(bits))
+
+
+def test_code_container_dtype_rejects_invalid_bits(layout_and_bits, invalid_bits):
+    layout, _ = layout_and_bits
+    with pytest.raises(ValueError, match="codebook bits"):
+        code_container_dtype(invalid_bits, layout_version=layout)
+
+
+def test_pack_codebook_indices_rejects_invalid_bits_before_packing(layout_and_bits, invalid_bits):
+    layout, _ = layout_and_bits
+    with pytest.raises(ValueError, match="codebook bits"):
+        pack_codebook_indices(torch.zeros((1, 2), dtype=torch.int64), invalid_bits, layout_version=layout)
+    with pytest.raises(ValueError, match="codebook bits"):
+        pack_codebook_indices(object(), invalid_bits, layout_version=layout)
+
+
+def test_unpack_codebook_indices_rejects_invalid_bits_before_decoding(layout_and_bits, invalid_bits):
+    layout, _ = layout_and_bits
+    codes = torch.zeros((1, 3), dtype=torch.uint8) if layout == PAIRED12_LAYOUT else torch.zeros(1, dtype=torch.int8)
+    with pytest.raises(ValueError, match="codebook bits"):
+        unpack_codebook_indices(codes, invalid_bits, layout_version=layout)
+    with pytest.raises(ValueError, match="codebook bits"):
+        unpack_codebook_indices(object(), invalid_bits, layout_version=layout)

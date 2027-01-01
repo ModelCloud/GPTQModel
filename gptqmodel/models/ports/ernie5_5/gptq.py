@@ -154,7 +154,7 @@ def make_gptq_projection(source, spec, *, output_groups=None):
 
 def _quantize_projection(path, module, inputs, config):
     destination = module.weight.device
-    device = destination if config.device is None else as_torch_device(config.device)
+    device = destination if config.placement.device is None else as_torch_device(config.placement.device)
     source = module.decoded_weight().to(device=device, dtype=torch.bfloat16)
     groups = module.groups
     k = module.in_features

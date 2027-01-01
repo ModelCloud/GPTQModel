@@ -12,6 +12,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization.config import SignRoundConfig
 from gptqmodel.quantization.quantizer import FitLimits
 from gptqmodel.quantization.signround import (
@@ -197,7 +198,7 @@ def test_signround_linear_capture_does_not_allocate_full_hessian():
     layer = nn.Linear(columns, 16, bias=False)
     task = SignRound(
         layer,
-        SignRoundConfig(bits=4, group_size=64, iters=1, offload_to_disk=False),
+        SignRoundConfig(bits=4, group_size=64, iters=1, offload=OffloadConfig(enabled=False)),
     )
     inputs = torch.randn(8, columns)
     inputs[:, 3] = 0.0
@@ -220,7 +221,7 @@ def test_signround_diagonal_capture_matches_weighted_energy():
     layer._tp_pad_info = {"pad_cols": 2}
     task = SignRound(
         layer,
-        SignRoundConfig(bits=4, group_size=3, iters=1, offload_to_disk=False),
+        SignRoundConfig(bits=4, group_size=3, iters=1, offload=OffloadConfig(enabled=False)),
     )
     generator = torch.Generator().manual_seed(17)
     inputs = torch.randn(3, 5, 6, generator=generator)
@@ -240,7 +241,7 @@ def test_signround_reservoir_keeps_input_precision_and_rechunks():
     weight = torch.randn(4, 32)
     capacity = 300
     config = SignRoundConfig(
-        bits=4, group_size=16, iters=1, calibration_rows=capacity, offload_to_disk=False
+        bits=4, group_size=16, iters=1, calibration_rows=capacity, offload=OffloadConfig(enabled=False)
     )
     whole = SignRound(_make_layer(weight), config)
     whole.add_batch(rows, None)
@@ -310,7 +311,7 @@ def test_signround_solve_keeps_source_precision_and_cpu_reservoir(monkeypatch):
             iters=2,
             batch_size=4,
             calibration_rows=8,
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         ),
     )
     inputs = torch.randn(12, 16, dtype=torch.bfloat16)

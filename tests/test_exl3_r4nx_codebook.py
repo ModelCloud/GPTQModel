@@ -27,6 +27,7 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.exllamav3.q4nx import unpack_q4nx_states
 from gptqmodel.exllamav3.r4nx import (
     R4NX_ALPHA,
@@ -273,7 +274,7 @@ def test_trellis_rate_reads_the_r4nx_geometry():
 def test_exl3_config_accepts_the_r4nx_rates(rate):
     from gptqmodel.quantization.config import EXL3Config
 
-    config = EXL3Config(bits=rate, codebook="r4nx", offload_to_disk=False)
+    config = EXL3Config(bits=rate, codebook="r4nx", offload=OffloadConfig(enabled=False))
     assert config.codebook == "r4nx"
     assert config.bits == (int(rate) if float(rate).is_integer() else rate)
 
@@ -283,14 +284,14 @@ def test_exl3_config_rejects_unsupported_r4nx_rates(rate):
     from gptqmodel.quantization.config import EXL3Config
 
     with pytest.raises(ValueError, match="r4nx supports"):
-        EXL3Config(bits=rate, codebook="r4nx", offload_to_disk=False)
+        EXL3Config(bits=rate, codebook="r4nx", offload=OffloadConfig(enabled=False))
 
 
 def test_exl3_config_rejects_an_unknown_codebook():
     from gptqmodel.quantization.config import EXL3Config
 
     with pytest.raises(ValueError, match="`codebook` must be one of"):
-        EXL3Config(bits=4, codebook="r4nx2", offload_to_disk=False)
+        EXL3Config(bits=4, codebook="r4nx2", offload=OffloadConfig(enabled=False))
 
 
 def test_r4nx_module_records_the_codebook_marker():

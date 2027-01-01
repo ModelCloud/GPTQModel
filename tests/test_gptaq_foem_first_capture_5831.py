@@ -19,10 +19,11 @@ import pytest
 import torch
 import transformers
 
-from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel import CalibrationConfig, GPTQModel, OffloadConfig
 from gptqmodel.looper import gptq_processor, module_looper, native_processor
 from gptqmodel.models.definitions.qwen2 import Qwen2QModel
 from gptqmodel.quantization.config import FOEMConfig, GPTAQConfig, GPTQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from tests.tiny_remote_models import build_wordlevel_tokenizer
 
 
@@ -71,11 +72,11 @@ def _quantize(model_dir, rows, extra):
     random.seed(5831)
     model = GPTQModel.load(
         str(model_dir),
-        quant=GPTQConfig(
+        quantization=GPTQConfig(
             bits=4,
             group_size=32,
-            device="cpu",
-            offload_to_disk=False,
+            placement=PlacementConfig(device="cpu"),
+            offload=OffloadConfig(enabled=False),
             **extra,
         ),
     )

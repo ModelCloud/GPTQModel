@@ -17,6 +17,7 @@ from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.quantization.config import AWQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from tests.test_ernie4_5_vl_moe_local_port import ALIASES, tiny_config
 
 
@@ -154,7 +155,7 @@ def test_awq_scale_search_quantizes_all_real_dense_and_modality_expert_linears(a
     wrapper.__dict__["qlinear_kernel"] = None
     wrapper.__dict__["rotary_embedding"] = None
     # fallback=None: any failing scale group raises instead of quantizing plainly.
-    processor = AWQProcessor(tokenizer=None, qcfg=AWQConfig(device="cpu", group_size=-1, fallback=None),
+    processor = AWQProcessor(tokenizer=None, qcfg=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=-1, fallback=None),
                              calibration=CalibrationConfig(), gptq_model=wrapper, model=model,
                              calculate_w_wq_diff=False)
     processor.draw_progress = lambda *a, **k: None

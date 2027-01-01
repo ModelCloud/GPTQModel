@@ -5,20 +5,19 @@ from module_tree.looper_doubles import ModelDouble
 
 from gptqmodel.looper import module_looper
 from gptqmodel.utils.kernel import KernelConfig, configure_kernel, get_kernel_config
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 def _dummy_model():
     return ModelDouble(
         support_batch_quantize=False,
         write_shared_kv_cache=False,
-        quantize_config=types.SimpleNamespace(
-            device=torch.device("cpu"),
+        quantization=types.SimpleNamespace(
+            placement=PlacementConfig(device=torch.device("cpu"), compute_device_filter=None),
             dense_vram_strategy="exclusive",
             dense_vram_strategy_devices=None,
             moe_vram_strategy="exclusive",
             moe_vram_strategy_devices=None,
-            compute_device_filter=None,
-            calibration_data_device="balanced",
             auto_forward_data_parallel=True,
             moe_routing_bypass=lambda: False,
         ),

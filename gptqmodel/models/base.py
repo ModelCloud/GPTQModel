@@ -28,6 +28,7 @@ import torch
 import torch.nn as nn
 
 from gptqmodel.kernel_capabilities import KERNEL_FEATURE
+from gptqmodel_torch.kv_policy import BatchConfig
 from gptqmodel_torch.tokenization import Tokenicer, render_chat
 
 from .. import DEVICE_THREAD_POOL
@@ -134,8 +135,8 @@ from ..utils.fd_limit import ensure_nofile_limit
 from ..utils.host import module_to_cpu
 from ..utils.importer import _dynamic_bits_supported, select_quant_linear, signed_scale_backend
 from ..utils.kv_cache import KVCacheEstimate, estimate_kv_cache
-from ..utils.kv_policy import KVCacheConfig, generate_paged, resolve_kv
-from ..utils.load_policy import ServeConfig
+from ..utils.kv_policy import KVCacheConfig, generate_paged, resolve_kv, validate_generation_controls
+from ..utils.load_policy import ServerConfig, ServerReady
 from ..utils.loading import (
     CheckpointSelection,
     autofix_model_config,
@@ -215,7 +216,7 @@ from .fusable import FusableConfig, require_fusable_config
 from .loader import ModelLoader, _setup_rotation_online_had, model_load_lock
 from .local import LocalModelLoader, local_model_loader_for_config
 from .module_plan import ModulePlan, iter_variants, split_spec
-from .ports.runtime import ModelBase, ProcessorMixin, TokenizerBase
+from .ports.runtime import CompileConfig, ModelBase, ProcessorMixin, TokenizerBase
 from .quantization_run_plan import ProcessorStep, QuantizationRunPlan, processor_class
 from .shared_input import SharedInputPlan, build_shared_input_plan
 from .writer import ModelWriter
@@ -229,7 +230,7 @@ if TYPE_CHECKING:
     from ..looper.named_module import NamedModule
     from ..measure.config import MeasureConfig
     from ..measure.report import MeasurementReport
-    from ..reshard import ShardConfig
+    from ..reshard import SaveConfig
     from .fusion import FusionPlanner
 
 
@@ -448,19 +449,19 @@ def _torch_cuda_device(value: object) -> Optional[torch.device]:
     return device
 
 
-def _quantize_vram_devices(quantize_config: object = None) -> List[torch.device]:
+def _quantize_vram_devices(quantization: object = None) -> List[torch.device]:
     """Concrete CUDA devices whose peak counters describe this quantization run.
 
-    `quantize_config.device` names an accelerator family only (ordinals are
+    `quantize_config.placement.device` names an accelerator family only (ordinals are
     stripped by `normalize_device`), so the concrete devices are resolved from
     the same pool the loopers use: every visible device of that family, narrowed
     by `compute_device_filter` when the caller set one. A CPU run resolves to an
     empty list, so it must not reset or read any CUDA peak counter.
     """
 
-    if quantize_config is None or not torch.cuda.is_available():
+    if quantization is None or not torch.cuda.is_available():
         return []
-    raw_device = getattr(quantize_config, "device", None)
+    raw_device = getattr(getattr(quantization, "placement", None), "device", None)
     if raw_device is None:
         # Auto selection on a CUDA host resolves to CUDA; keep reporting it.
         family_type = "cuda"
@@ -477,7 +478,7 @@ def _quantize_vram_devices(quantize_config: object = None) -> List[torch.device]
         return []
 
     candidates: List[object] = [torch.device("cuda", index) for index in range(device_count)]
-    compute_device_filter = getattr(quantize_config, "compute_device_filter", None)
+    compute_device_filter = getattr(getattr(quantization, "placement", None), "compute_device_filter", None)
     if compute_device_filter is not None:
         try:
             filtered = compute_device_filter(candidates)
@@ -506,7 +507,7 @@ def _reset_peak_vram_stats(devices: Sequence[torch.device]) -> None:
 
 
 def _peak_vram_gib(
-    quantize_config: object = None,
+    quantization: object = None,
     devices: Optional[Sequence[torch.device]] = None,
 ) -> Optional[float]:
     """Largest per-device peak allocation across the GPUs this run quantized on.
@@ -519,7 +520,7 @@ def _peak_vram_gib(
     """
 
     if devices is None:
-        devices = _quantize_vram_devices(quantize_config)
+        devices = _quantize_vram_devices(quantization)
     if not devices:
         return None
     peaks: List[float] = []
@@ -1252,7 +1253,7 @@ def _kernel_supports_device(kernel, device) -> bool:
 def select_in_session_quant_linear(qcfg, device, backend=BACKEND.AUTO):
     """Select a quant-linear kernel that can execute on the final device.
 
-    ``quantize()`` selects its packing kernel from ``quantize_config.device``,
+    ``quantize()`` selects its packing kernel from ``quantize_config.placement.device``,
     which may be an accelerator while the finished layers live on CPU. Resolve
     the same method/format for the device the model actually occupies instead
     of reusing the calibration-time choice. ``backend`` narrows the selection
@@ -1280,7 +1281,7 @@ def select_in_session_quant_linear(qcfg, device, backend=BACKEND.AUTO):
 def _backend_can_pack(backend, qcfg, format_code, quant_method) -> bool:
     """Whether the packing selector accepts an inherited backend for this config."""
 
-    device = normalize_device(qcfg.device)
+    device = normalize_device(qcfg.placement.device)
     try:
         kernel = select_quant_linear(
             bits=qcfg.runtime_bits,
@@ -1324,7 +1325,7 @@ def resolve_pack_backend(retained_backend, backend, qcfg, format_code, quant_met
 
 
 def _quant_device_type(device) -> str:
-    """Torch runtime type of ``quantize_config.device`` (``DEVICE.ROCM`` -> ``"cuda"``)."""
+    """Torch runtime type of ``quantize_config.placement.device`` (``DEVICE.ROCM`` -> ``"cuda"``)."""
 
     if isinstance(device, (DEVICE, torch.device)):
         return device.type
@@ -1375,7 +1376,7 @@ def default_pack_backend(qcfg, format_code, export_quant_method) -> BACKEND:
     for other targets.
     """
 
-    device_type = _quant_device_type(qcfg.device)
+    device_type = _quant_device_type(qcfg.placement.device)
     if export_quant_method == METHOD.AWQ:
         if device_type == "npu" and format_code != FORMAT.GEMM:
             raise ValueError(
@@ -1399,7 +1400,7 @@ def default_pack_backend(qcfg, format_code, export_quant_method) -> BACKEND:
     if qcfg.method == METHOD.MACAQ:
         from ..utils.macaq_triton import triton_mxfp4_available
 
-        if device_type in ("cuda", "rocm") and triton_mxfp4_available(qcfg.device):
+        if device_type in ("cuda", "rocm") and triton_mxfp4_available(qcfg.placement.device):
             return BACKEND.MACAQ_TRITON
         return BACKEND.MACAQ_TORCH
     if qcfg.method == METHOD.NVFP4:
@@ -1782,7 +1783,7 @@ def _global_state_reader(method):
 
 
 def resolve_calibration_attn_sinks(
-    model_cls, quantize_config, calibration: CalibrationConfig, model_config=None,
+    model_cls, quantization, calibration: CalibrationConfig, model_config=None,
 ) -> CalibrationConfig:
     """Resolve default attention-sink policies against the model definition.
 
@@ -1800,12 +1801,12 @@ def resolve_calibration_attn_sinks(
     """
 
     sink_policies = calibration.attention_sink
-    staged_gsq = getattr(quantize_config, "gsq_training", None)
+    staged_gsq = getattr(quantization, "gsq_training", None)
     if calibration.has_attn_sink_weight:
-        method = getattr(quantize_config, "method", None)
+        method = getattr(quantization, "method", None)
         if method != METHOD.GPTQ:
             unsupported = f"method `{getattr(method, 'value', method)}`"
-        elif not quantize_config.requires_calibration_dataset():
+        elif not quantization.requires_calibration_dataset():
             unsupported = "a weight-only run"
         elif staged_gsq is not None and getattr(staged_gsq, "enabled", False):
             unsupported = "staged GSQ"
@@ -1819,8 +1820,8 @@ def resolve_calibration_attn_sinks(
 
     methods = model_cls.__dict__.get("attention_sink_exclusion_methods", ())
     default_enabled = bool(
-        getattr(quantize_config, "method", None) in methods
-        and quantize_config.requires_calibration_dataset()
+        getattr(quantization, "method", None) in methods
+        and quantization.requires_calibration_dataset()
         and not (staged_gsq is not None and getattr(staged_gsq, "enabled", False))
     )
     if default_enabled and "attn_sink_exclusion_applies" in model_cls.__dict__:
@@ -1840,7 +1841,7 @@ def resolve_calibration_attn_sinks(
                     "default for %s (issue #6498); set "
                     "`SinkTokenPolicy(exclude=False)` on the BOS policy to keep them.",
                     model_cls.__name__,
-                    getattr(quantize_config.method, "value", quantize_config.method),
+                    getattr(quantization.method, "value", quantization.method),
                 )
             exclude = default_enabled
             changed = True
@@ -2295,7 +2296,7 @@ class BaseQModel(nn.Module):
         self,
         model: ModelBase,
         quantized: bool,
-        quantize_config: Optional[BaseQuantizeConfig],
+        quantization: Optional[BaseQuantizeConfig],
         tokenizer: Optional[TokenizerBase] = None,
         qlinear_kernel: nn.Module = None,
         load_quantized_model: bool = False,
@@ -2324,7 +2325,7 @@ class BaseQModel(nn.Module):
         effective_tree = (
             copy.deepcopy(effective_module_tree)
             if effective_module_tree is not None
-            else type(self)._resolve_effective_module_tree(model, quantize_config, detector=self)
+            else type(self)._resolve_effective_module_tree(model, quantization, detector=self)
         )
 
         # If module_tree is still None after auto-detection, raise an error indicating unsupported model type
@@ -2375,14 +2376,14 @@ class BaseQModel(nn.Module):
                 if model_local_path is not None and subfolder
                 else model_local_path
             )
-        self.quantize_config = quantize_config
+        self.quantize_config = quantization
         # Runtime-only ADMM-Q telemetry published by the processor after a run;
         # it is not part of the checkpoint config and starts empty.
         self.admmq_diagnostics = None
         self.quantization_run_plan: Optional[QuantizationRunPlan] = None
         self.quant_region_timer = QuantizationRegionTimer(logger=log)
         self._runtime_generate = None
-        # Populated by `serve()`; `serve_shutdown()`/`serve_wait_until_ready()` read it.
+        # Populated by `serve()` and cleared by `serve_shutdown()`.
         self.server = None
 
         self.processor: ProcessorMixin = None
@@ -2393,12 +2394,12 @@ class BaseQModel(nn.Module):
         if is_mimo_mixed_source(getattr(model, "config", None)):
             self._source_model_config = copy.deepcopy(model.config)
         dynamic_cache_prepared = (
-            bool(getattr(quantize_config, "dynamic", None))
-            and getattr(model, "_gptqmodel_dynamic_cache_prepared_for", lambda: None)() is quantize_config
+            bool(getattr(quantization, "dynamic", None))
+            and getattr(model, "_gptqmodel_dynamic_cache_prepared_for", lambda: None)() is quantization
         )
         self._dynamic_cache_stats_before = (
             getattr(model, "_gptqmodel_dynamic_cache_stats_before")
-            if dynamic_cache_prepared else dynamic_override_cache_stats(getattr(quantize_config, "dynamic", None))
+            if dynamic_cache_prepared else dynamic_override_cache_stats(getattr(quantization, "dynamic", None))
         )
         self.model = self.after_model_load(model, load_quantized_model=load_quantized_model)
         # transformers 5 materializes checkpoint-absent non-persistent buffers
@@ -2418,17 +2419,17 @@ class BaseQModel(nn.Module):
             hooks = copy.copy(hooks)
             self.moe_lifecycle_hooks = hooks
             hooks.module_plan = self.module_plan()
-        if (getattr(quantize_config, "dynamic", None)
+        if (getattr(quantization, "dynamic", None)
                 and hasattr(self.model, "named_modules")
                 and (not dynamic_cache_prepared or self.model is not model
                      or type(self).after_model_load is not BaseQModel.after_model_load)):
             planning_layer_modules = self.full_layer_modules(
                 model_config=self.model.config,
-                is_awq_quantize=quantize_config.method == METHOD.AWQ,
+                is_awq_quantize=quantization.method == METHOD.AWQ,
                 include_capture_only=True,
             )
             configure_dynamic_override_cache_for_model(
-                self.model, quantize_config,
+                self.model, quantization,
                 layer_modules=planning_layer_modules,
                 layer_prefixes=self.extract_layers_node(),
             )
@@ -2492,7 +2493,7 @@ class BaseQModel(nn.Module):
         from ..adapter.adapter import Lora
 
         # check adapter load and print info so users knows lora(s) are applied
-        if quantize_config and isinstance(self.quantize_config.adapter, Lora):
+        if quantization and isinstance(self.quantize_config.adapter, Lora):
             loaded_loras = 0
             qmodules = find_modules(self.model, layers=[BaseQuantLinear])
             for name, m in qmodules.items():
@@ -2509,7 +2510,7 @@ class BaseQModel(nn.Module):
             self.fuse()
 
     @classmethod
-    def _model_module_tree(cls, model, quantize_config, detector=None):
+    def _model_module_tree(cls, model, quantization, detector=None):
         """Return the declared tree variant that matches this model's config.
 
         Model definitions override this to pick a layout variant (for example
@@ -2521,13 +2522,13 @@ class BaseQModel(nn.Module):
         return cls.module_tree
 
     @classmethod
-    def _resolve_effective_module_tree(cls, model, quantize_config, detector=None):
+    def _resolve_effective_module_tree(cls, model, quantization, detector=None):
         """Resolve a model tree before a loader needs to plan against it."""
-        quant_method = getattr(quantize_config, "method", None) if quantize_config else None
+        quant_method = getattr(quantization, "method", None) if quantization else None
         effective_tree = copy.deepcopy(getattr(model, "gptqmodel_effective_module_tree", None))
         if effective_tree is None:
             effective_tree = copy.deepcopy(
-                cls._model_module_tree(model, quantize_config, detector=detector)
+                cls._model_module_tree(model, quantization, detector=detector)
             )
         if quant_method is not None:
             override = (getattr(cls, "module_tree_overrides", None) or {}).get(quant_method)
@@ -3142,7 +3143,7 @@ class BaseQModel(nn.Module):
         return cls._coerce_expert_count(value)
 
     @classmethod
-    def filter_not_quantize_module(cls, layer_modules, quantize_config):
+    def filter_not_quantize_module(cls, layer_modules, quantization):
         def should_quantize(name: str) -> bool:
             # Check if the module name contains any NON_QUANTIZE_FLAGS that indicates it should NOT be quantized
             return not any(flag in name for flag in NON_QUANTIZE_FLAGS)
@@ -3155,12 +3156,12 @@ class BaseQModel(nn.Module):
 
         layer_modules = [block for block in layer_modules if block]  # Remove empty blocks
 
-        if getattr(quantize_config, "dynamic", None):
+        if getattr(quantization, "dynamic", None):
             new_layer_modules = []
             for modules in layer_modules:
                 filtered = [
                     m for m in modules
-                    if dynamic_get(quantize_config.dynamic, module_name=m) is not False
+                    if dynamic_get(quantization.dynamic, module_name=m) is not False
                 ]
                 if filtered:
                     new_layer_modules.append(filtered)
@@ -3172,14 +3173,14 @@ class BaseQModel(nn.Module):
     # List them in the order executed in model forward() code
     # Many models have same execution order of: attention (q_k_v) projection, attention (output) projection, mlp (n) projections
     @classmethod
-    def simple_layer_modules(cls, model_config, quantize_config, is_awq_quantize: bool = False, include_capture_only: bool = False):
+    def simple_layer_modules(cls, model_config, quantization, is_awq_quantize: bool = False, include_capture_only: bool = False):
         layer_modules = cls.build_layer_modules(
             _module_tree_for_class(cls), include_capture_only=include_capture_only
         )
 
         layer_modules = cls.build_moe_modules_if_need(model_config, layer_modules, is_awq_quantize)
 
-        layer_modules = cls.filter_not_quantize_module(layer_modules, quantize_config)
+        layer_modules = cls.filter_not_quantize_module(layer_modules, quantization)
 
         # print(f"simple_layer_modules layer_modules: {layer_modules}")
         return layer_modules
@@ -3205,7 +3206,7 @@ class BaseQModel(nn.Module):
     def shared_input_plan(
         cls,
         model_config=None,
-        quantize_config=None,
+        quantization=None,
         is_awq_quantize: bool = False,
     ) -> SharedInputPlan:
         """
@@ -3216,7 +3217,7 @@ class BaseQModel(nn.Module):
         unless sibling leaves opt in with the same `:in=<tag>` flag *and* the model type
         is listed in `shared_input_verified_model_types` (see `shared_input_verified`).
         """
-        layer_modules = cls.simple_layer_modules(model_config, quantize_config, is_awq_quantize=is_awq_quantize)
+        layer_modules = cls.simple_layer_modules(model_config, quantization, is_awq_quantize=is_awq_quantize)
         return build_shared_input_plan(
             _module_tree_for_class(cls),
             layer_modules,
@@ -3238,7 +3239,7 @@ class BaseQModel(nn.Module):
         layer: nn.Module,
         layer_name: str,
         layer_index: int | None,
-        quantize_config: BaseQuantizeConfig,
+        quantization: BaseQuantizeConfig,
     ) -> bool:
         """Return whether a decoder layer should be quantized during calibration."""
         return True
@@ -3249,7 +3250,7 @@ class BaseQModel(nn.Module):
         model: nn.Module,
         module_name: str,
         module: nn.Module,
-        quantize_config: BaseQuantizeConfig,
+        quantization: BaseQuantizeConfig,
     ) -> bool:
         """
         Return whether a concrete module should be replaced with a quantized module.
@@ -3351,7 +3352,7 @@ class BaseQModel(nn.Module):
         from ..quantization.activation_calibration import calibrate_nvfp4_producers
 
         return calibrate_nvfp4_producers(
-            self.model, samples, quantize_config=self.quantize_config, progress=progress,
+            self.model, samples, quantization=self.quantize_config, progress=progress,
         )
 
     def _warn_fused_unit_dynamic_overrides(self) -> None:
@@ -3546,10 +3547,10 @@ class BaseQModel(nn.Module):
         quantize_config = getattr(self, "quantize_config", None)
         free_bytes = None
         try:
-            device = normalize_device_like(getattr(quantize_config, "device", None))
+            device = normalize_device_like(getattr(getattr(quantize_config, "placement", None), "device", None))
             if device is not None and device.type == "cuda":
                 devices = select_forward_devices(device)
-                compute_filter = getattr(quantize_config, "compute_device_filter", None)
+                compute_filter = getattr(getattr(quantize_config, "placement", None), "compute_device_filter", None)
                 if compute_filter is not None:
                     devices = compute_filter(devices)
                 free_bytes = min(torch.cuda.mem_get_info(target.index)[0] for target in devices)
@@ -3904,7 +3905,7 @@ class BaseQModel(nn.Module):
         requested_backend = backend_for_activation(self.quantize_config.activation_mode, requested_backend)
 
         if isinstance(self.quantize_config, GPTQConfig) and self.quantize_config.uses_signed_scales():
-            requested_backend = signed_scale_backend(requested_backend, self.quantize_config.device)
+            requested_backend = signed_scale_backend(requested_backend, self.quantize_config.placement.device)
         preferred_backend = requested_backend
         if preferred_backend in (None, BACKEND.AUTO):
             preferred_backend = default_pack_backend(self.quantize_config, format_code, export_quant_method)
@@ -3927,10 +3928,10 @@ class BaseQModel(nn.Module):
             ):
                 raise ValueError("EXL3 q4nx quantization requires NVIDIA CUDA.")
 
-            if _quant_device_type(self.quantize_config.device) != "cuda":
+            if _quant_device_type(self.quantize_config.placement.device) != "cuda":
                 raise ValueError("EXL3 quantization requires a CUDA/HIP quantization device.")
         else:
-            pack_device = self.quantize_config.device
+            pack_device = self.quantize_config.placement.device
             pack_activation_dtype = None
             if export_quant_method == METHOD.QQQ:
                 pack_activation_dtype = getattr(self.model, "dtype", None)
@@ -4140,8 +4141,8 @@ class BaseQModel(nn.Module):
 
             # MPS does not support float64.
             rotation_device = (
-                as_torch_device(self.quantize_config.device)
-                if self.quantize_config.device is not None
+                as_torch_device(self.quantize_config.placement.device)
+                if self.quantize_config.placement.device is not None
                 else None
             )
             if rotation_device is not None and rotation_device.type == "mps":
@@ -4245,7 +4246,7 @@ class BaseQModel(nn.Module):
             from ..quantization.gptq import native_correction_precision
 
             precision_context = native_correction_precision(
-                as_torch_device(self.quantize_config.device or CPU)
+                as_torch_device(self.quantize_config.placement.device or CPU)
             )
         with blas_context, precision_context:
             if is_ostquant:
@@ -4772,13 +4773,13 @@ class BaseQModel(nn.Module):
         # quantization device unset. Requantization still needs a concrete
         # device for kernel selection and calibration replay.
         quantize_config = getattr(self, "quantize_config", None)
-        if quantize_config is not None and quantize_config.device is None:
+        if quantize_config is not None and quantize_config.placement.device is None:
             input_endpoint = self.get_input_embeddings()
             endpoint = input_endpoint if input_endpoint is not None else self.get_output_embeddings()
             endpoint_device = get_device(endpoint) if endpoint is not None else get_device(self.model)
             if endpoint_device.type == "meta":
                 endpoint_device = CPU
-            quantize_config.device = normalize_device(endpoint_device)
+            quantize_config.placement = dataclasses.replace(quantize_config.placement, device=normalize_device(endpoint_device))
 
         # A requantized endpoint is rebuilt on CPU during packing, and its
         # scales keep the checkpoint dtype (FP16 for GPTQ). Record what each
@@ -4872,7 +4873,7 @@ class BaseQModel(nn.Module):
             raise ValueError(
                 "MoEQuant EBSS requires materialized model weights; this model is still a "
                 "lazy checkpoint shell. Load it with "
-                "`QuantizeConfig(offload_to_disk=False)` before calling quantize()."
+                "`QuantizeConfig(offload=OffloadConfig(enabled=False))` before calling quantize()."
             )
         if any(parameter.is_meta for parameter in self.model.parameters()):
             raise ValueError(
@@ -5127,7 +5128,7 @@ class BaseQModel(nn.Module):
                 token_id = resolve_sink_token_id(self.tokenizer, policy.token_id)
                 if token_id is not None and token_id not in exclude_token_ids:
                     exclude_token_ids.append(token_id)
-            device = as_torch_device(self.quantize_config.device or CPU)
+            device = as_torch_device(self.quantize_config.placement.device or CPU)
             resident_devices = {
                 tensor.device
                 for tensor in itertools.chain(self.model.parameters(), self.model.buffers())
@@ -5289,10 +5290,10 @@ class BaseQModel(nn.Module):
 
                     install_w4a_llama_replay(self.model, self.quantize_config)
                 module_looper = ModuleLooper(
-                    self, processors=processors, embed_quant_config=embed_quant_config,
+                    self, processors=processors, embed_quant_config=embed_quant_config, calibration=calibration,
                     extensions=(extension,) if extension is not None else (),
                     disk_write_expected=(
-                        bool(self.quantize_config.offload_to_disk) or checkpoint is not None
+                        bool(self.quantize_config.offload.enabled) or checkpoint is not None
                     ),
                 )
                 use_cache = getattr(self.model.config, "use_cache", False)
@@ -5372,7 +5373,7 @@ class BaseQModel(nn.Module):
                 "the model is still on the meta device."
             )
 
-        configured = qcfg.device
+        configured = qcfg.placement.device
         if configured is not None and str(configured).strip().lower() not in (
             "",
             "auto",
@@ -5648,7 +5649,7 @@ class BaseQModel(nn.Module):
             )
 
             # prepare processor worker (looper)
-            module_looper = ModuleLooper(model=self, processors=processors)
+            module_looper = ModuleLooper(model=self, processors=processors, calibration=calibration)
 
             try:
                 module_looper.loop()
@@ -5962,7 +5963,7 @@ class BaseQModel(nn.Module):
         log.warn.once(
             "Generation: the selected quantized kernels break `torch.compile` graphs, so the "
             "static-cache auto-compile is disabled for this call; it would be slower than eager. "
-            "Pass `disable_compile=False` or a `compile_config` to compile anyway (#4669)."
+            "Pass `compile=CompileConfig()` to compile anyway (#4669)."
         )
         merged = dict(kwargs)
         if generation_config is not None:
@@ -5985,7 +5986,7 @@ class BaseQModel(nn.Module):
         policy = resolve_kv(self, policy)
         if policy is None:
             return kwargs
-        config = policy.quant
+        config = policy.quantization
         if config is None:
             if kwargs.get("use_cache") is False:
                 return kwargs
@@ -5993,6 +5994,8 @@ class BaseQModel(nn.Module):
                 raise ValueError("cache_implementation conflicts with kv.backend")
             if kwargs.get("cache") is not None:
                 raise ValueError("Do not combine an explicit cache with a dense KV policy")
+            if policy.max_cache_len is not None:
+                kwargs = {**kwargs, "max_cache_len": policy.max_cache_len}
             return {**kwargs, "cache_implementation": policy.backend}
         if getattr(self, "_mlx_runtime", False):
             return kwargs
@@ -6033,7 +6036,7 @@ class BaseQModel(nn.Module):
         if _option("compile_config") is not None or _option("disable_compile") is False:
             raise ValueError(
                 "KV-cache quantization does not support compiled or "
-                "static-cache generation yet; pass `disable_compile=True`."
+                "static-cache generation yet; pass `compile=CompileConfig(enabled=False)`."
             )
 
         for name in ("assistant_model", "assistant_early_exit", "prompt_lookup_num_tokens", "custom_generate"):
@@ -6069,13 +6072,13 @@ class BaseQModel(nn.Module):
             merged["cache_implementation"] = None
         return merged
 
-    def continuous_batcher(self, *, kv: KVCacheConfig | None = None, **kwargs):
+    def continuous_batcher(self, *, batching: BatchConfig | None = None, kv: KVCacheConfig | None = None, **kwargs):
         """Start a continuous generation worker for this model."""
         from gptqmodel_torch.dispatch import ContinuousBatcher
         from gptqmodel_torch.musicgen_dispatch import MusicgenBatcher, MusicgenDispatch
         from gptqmodel_torch.speech_dispatch import SpeechBatcher, SpeechDispatch
 
-        dispatcher = self.continuous_dispatch(kv=kv, **kwargs)
+        dispatcher = self.continuous_dispatch(batching=batching, kv=kv, **kwargs)
         if isinstance(dispatcher, MusicgenDispatch):
             return MusicgenBatcher(dispatcher)
         if isinstance(dispatcher, SpeechDispatch):
@@ -6083,7 +6086,7 @@ class BaseQModel(nn.Module):
         return ContinuousBatcher(dispatcher)
 
     def continuous_dispatch(
-        self, *, max_batch_size=8, generation_kwargs=None, kv: KVCacheConfig | None = None,
+        self, *, batching: BatchConfig | None = None, generation_kwargs=None, kv: KVCacheConfig | None = None,
         group_adapters: bool = False,
     ):
         """Schedule native decoding with model-specific cache and generation semantics."""
@@ -6118,14 +6121,14 @@ class BaseQModel(nn.Module):
         if policy and (diffusion or model.config.model_type in MUSICGEN_MODEL_TYPES | SPEECH_MODEL_TYPES):
             raise ValueError("kv requires a paged text dispatcher")
         if model.config.model_type in MUSICGEN_MODEL_TYPES:
-            return MusicgenDispatch(model, max_batch_size=max_batch_size,
+            return MusicgenDispatch(model, batching=batching,
                                    generation_kwargs=generation_kwargs, forward_context=model_global_state_lock().reader)
         if generation_kwargs and not diffusion:
             raise ValueError("generation_kwargs is supported by the native diffusion sampler")
         if model.config.model_type in SPEECH_MODEL_TYPES:
-            return create_speech_dispatch(model, max_batch_size=max_batch_size, forward_context=model_global_state_lock().reader)
+            return create_speech_dispatch(model, batching=batching, forward_context=model_global_state_lock().reader)
         if diffusion:
-            return DiffusionDispatch(model, max_batch_size=max_batch_size,
+            return DiffusionDispatch(model, batching=batching,
                                      generation_kwargs=generation_kwargs, forward_context=model_global_state_lock().reader)
 
         adapter = resolve_dispatch_model(model, forward=self.forward)
@@ -6145,7 +6148,7 @@ class BaseQModel(nn.Module):
             independent_prefix_replay=bool(adapter and adapter.independent_prefix_replay),
             adapter_manager=getattr(self, "adapters", None), group_adapters=group_adapters,
             requires_source=encoder_decoder, full_prefill=getattr(adapter, "full_prefill", False),
-            max_batch_size=max_batch_size,
+            batching=batching,
             forward_context=model_global_state_lock().reader,
         )
 
@@ -6158,6 +6161,9 @@ class BaseQModel(nn.Module):
 
     @_global_state_reader
     def generate_batch(self, inputs, *args, kv: KVCacheConfig | None = None, **kwargs):
+        validate_generation_controls(kwargs)
+        if args:
+            validate_generation_controls({"generation_config": args[0]})
         policy = resolve_kv(self, kv)
         if policy is None:
             return self.model.generate_batch(inputs, *args, **kwargs)
@@ -6167,12 +6173,23 @@ class BaseQModel(nn.Module):
             return generate_paged(self, inputs, policy, kwargs, batch=True)
 
     @_global_state_reader
-    def generate(self, inputs=None, *, kv: KVCacheConfig | None = None, **kwargs):
+    def generate(
+        self, inputs=None, *, kv: KVCacheConfig | None = None, compile: CompileConfig | None = None, **kwargs,
+    ):
+        validate_generation_controls(kwargs)
+        if hasattr(inputs, "get") and not torch.is_tensor(inputs):
+            validate_generation_controls(inputs)
+            if "compile" in inputs or "kv" in inputs:
+                raise TypeError("Pass compile and kv as generation keywords")
         policy = resolve_kv(self, kv)
-        if kwargs.get("cache_implementation") == "paged" or (
-            hasattr(inputs, "get") and inputs.get("cache_implementation") == "paged"
-        ):
-            raise ValueError("Select native paging with kv=KVCacheConfig(backend='paged')")
+        if compile is not None:
+            if not isinstance(compile, CompileConfig):
+                raise TypeError("compile must be a CompileConfig")
+            if getattr(self, "_runtime_generate", None) is not None or (policy and policy.backend == "paged"):
+                raise ValueError("compile requires native dense or dynamic-cache generation")
+            kwargs["disable_compile"] = not compile.enabled
+            if compile.enabled:
+                kwargs["compile_config"] = compile
         # Torch/XLA represents a slice as an in-place view update during graph
         # construction. Inference tensors cannot receive a version counter, so
         # ``torch.inference_mode`` fails before model math on the TT PJRT path.
@@ -6203,7 +6220,7 @@ class BaseQModel(nn.Module):
 
             runtime_generate = getattr(self, "_runtime_generate", None)
             if runtime_generate is not None:
-                kv_config = policy.quant if policy else None
+                kv_config = policy.quantization if policy else None
                 if kv_config is not None:
                     if not getattr(self, "_mlx_runtime", False):
                         raise ValueError(
@@ -6271,48 +6288,31 @@ class BaseQModel(nn.Module):
             self,
             dst: Union[str, os.PathLike[str]],
             *,
-            meta: Optional[Dict[str, str]] = None,
-            shard: Optional[ShardConfig] = None,
-            quantizer: Optional[str] = None,
-            eora_dst: Optional[str] = None,
+            config: Optional[SaveConfig] = None,
             **kwargs,
     ):
-        from ..reshard import ShardConfig
+        """Publish a dense or quantized checkpoint with one save policy."""
+        from ..reshard import SaveConfig, ShardConfig
 
-        policy = ShardConfig.for_save(shard)
+        options = SaveConfig.resolve(config, dense=not self.quantized)
+        retired = {"meta", "quantizer", "shard", "eora_dst"}
+        if self.quantized or retired.intersection(kwargs):
+            accepted = ("dst", "config", *sorted(retired))
+            details = []
+            for key in sorted(kwargs if self.quantized else retired.intersection(kwargs)):
+                matches = difflib.get_close_matches(key, accepted, n=1)
+                details.append(f"`{key}`" + (f" (did you mean `{matches[0]}`?)" if matches else ""))
+            if details:
+                raise TypeError(
+                    "GPTQModel.save: unexpected keyword argument(s) " + ", ".join(details)
+                    + ". Pass checkpoint options with config=SaveConfig(...)."
+                )
+        policy = ShardConfig.for_save(options.shard)
         timer = getattr(self, "quant_region_timer", None)
         start_time = time.perf_counter() if timer else None
 
         try:
             if self.quantized:
-                # The quantized branch has no `save_pretrained` passthrough, so
-                # any extra keyword used to be discarded without a word — a
-                # typo of a real parameter, or an HF option such as
-                # `push_to_hub=True`, reported success and did nothing (#4686).
-                # This is the save-side counterpart of #4052/#4057.
-                if kwargs:
-                    accepted = (
-                        "dst",
-                        "meta",
-                        "shard",
-                        "quantizer",
-                        "eora_dst",
-                    )
-                    details = []
-                    for key in sorted(kwargs):
-                        matches = difflib.get_close_matches(key, accepted, n=1)
-                        details.append(
-                            f"`{key}`" + (f" (did you mean `{matches[0]}`?)" if matches else "")
-                        )
-                    raise TypeError(
-                        "GPTQModel.save: unexpected keyword argument(s) for a quantized "
-                        "model: "
-                        + ", ".join(details)
-                        + ". A quantized save accepts "
-                        + ", ".join(f"`{name}`" for name in accepted)
-                        + "."
-                    )
-
                 # Saving an already quantized model (for example one loaded from
                 # an older checkpoint) is the last point where a `dynamic` rule
                 # the fused engines cannot honor can be reported.
@@ -6325,7 +6325,7 @@ class BaseQModel(nn.Module):
                     # Replacement exports preserve the source layout and cannot export adapters.
                     unsupported = [
                         name
-                        for name, value in (("eora_dst", eora_dst), ("shard", shard))
+                        for name, value in (("eora_dst", options.eora_dst), ("shard", options.shard))
                         if value is not None
                     ]
                     if unsupported:
@@ -6336,15 +6336,15 @@ class BaseQModel(nn.Module):
                             "(module-replacement) checkpoint; only `dst`, "
                             "`meta` and `quantizer` apply."
                         )
-                    self._save_module_replacements(dst=dst, meta=meta, quantizer=quantizer)
+                    self._save_module_replacements(dst=dst, meta=options.meta, quantizer=options.quantizer)
                 else:
+                    if options.eora_dst is not None and not getattr(self, "lora_results", None):
+                        raise ValueError("eora_dst requires generated EoRA adapter weights")
                     self._save_quantized(
-                        dst=dst, meta=meta, shard=policy, quantizer=quantizer, eora_dst=eora_dst,
+                        dst=dst, meta=options.meta, shard=policy, quantizer=options.quantizer, eora_dst=options.eora_dst,
                     )
             else:
-                if meta is not None:
-                    kwargs["meta"] = meta
-                return self.model.save(dst, shard=policy, **kwargs)
+                return self.model.save(dst, config=SaveConfig(meta=options.meta, shard=policy), **kwargs)
         finally:
             # The per-run offload bundles are *not* released here: the quantized
             # modules stay on meta with an offload hook that reads them, so an
@@ -6534,15 +6534,20 @@ class BaseQModel(nn.Module):
 
         return self
 
-    def serve(self, config: ServeConfig = ServeConfig()):
+    def serve(self, config: ServerConfig = ServerConfig()) -> ServerReady:
+        """Start serving. Await the returned handle before sending requests.
+
+        The default background mode returns immediately. Explicit sync mode
+        blocks until shutdown and returns the completed startup handle.
+        """
         from ..utils.openai_server import OpenAiServer
 
-        if not isinstance(config, ServeConfig):
-            raise TypeError("serve requires a ServeConfig")
+        if not isinstance(config, ServerConfig):
+            raise TypeError("serve requires a ServerConfig")
         self.server = OpenAiServer(model=self, api_key=config.api_key, allowed_hosts=config.allowed_hosts,
-                                   batching=config.batching)
+                                   batch=config.batch, kv=config.kv, queue=config.queue)
         try:
-            self.server.start(host=config.host, port=config.port, async_mode=config.async_mode)
+            return self.server.start(host=config.host, port=config.port, mode=config.mode)
         except BaseException:
             self.serve_shutdown()
             raise
@@ -6558,10 +6563,6 @@ class BaseQModel(nn.Module):
             # owns) so a serve/shutdown/reload loop can release the weights.
             # This is safe to call twice and safe when `serve()` was never used.
             self.server = None
-
-    def serve_wait_until_ready(self, timeout: int = 30, check_interval: float = 0.1):
-        if self.server is not None:
-            self.server.wait_until_ready(timeout=timeout, check_interval=check_interval)
 
     def before_model_load(self, model_local_path: str, load_quantized_model: bool):
         pass
@@ -6662,7 +6663,7 @@ class BaseQModel(nn.Module):
                 targets = [module for module in self.model.modules() if getattr(module, "supports_state_quant", False)]
             if state is not None and not targets:
                 raise ValueError(f"{type(self.model).__name__} has no LeapQuant-capable linear-attention port")
-        config = policy.quant if policy is not None and policy.backend == "dynamic" else None
+        config = policy.quantization if policy is not None and policy.backend == "dynamic" else None
         if getattr(self, "_mlx_runtime", False):
             self.kv_config = policy
             return self
@@ -6765,7 +6766,7 @@ class BaseQModel(nn.Module):
             parent, name = get_module_parent(self.model, path)
             module = self.shell_module_materialize(
                 getattr(parent, name),
-                self.quantize_config.device,
+                self.quantize_config.placement.device,
                 module_path=path,
             )
             setattr(parent, name, module)
@@ -6776,12 +6777,12 @@ class BaseQModel(nn.Module):
         for path in self.calibration_device_module_paths():
             parent, name = get_module_parent(self.model, path)
             module = getattr(parent, name)
-            if self.quantize_config.offload_to_disk:
+            if self.quantize_config.offload.enabled:
                 # The offload directory is named relative to the immediate parent.
                 offload_to_disk(
                     model=parent,
                     module=module,
-                    disk_path=self.quantize_config.offload_to_disk_path,
+                    disk_path=self.quantize_config.offload.path,
                 )
             else:
                 setattr(parent, name, move_to(module, device=CPU))
@@ -7501,7 +7502,7 @@ class BaseQModel(nn.Module):
     def _pre_quantize_device(self) -> torch.device:
         """Concrete device on which `pre_quantize` stages one layer.
 
-        ``quantize_config.device`` carries only the accelerator family (the
+        ``quantize_config.placement.device`` carries only the accelerator family (the
         loader strips ordinals through ``normalize_device``), so resolving it
         directly yields the index-less family device, i.e. the *current*
         device (cuda:0). A caller who restricted the run through
@@ -7510,11 +7511,11 @@ class BaseQModel(nn.Module):
         (issue #4233). Follow the same filtered pool the loopers use.
         """
 
-        base_device = normalize_device_like(getattr(self.quantize_config, "device", None))
+        base_device = normalize_device_like(getattr(getattr(self.quantize_config, "placement", None), "device", None))
         if base_device is None:
             return CPU
         devices = select_forward_devices(base_device)
-        compute_device_filter = getattr(self.quantize_config, "compute_device_filter", None)
+        compute_device_filter = getattr(getattr(self.quantize_config, "placement", None), "compute_device_filter", None)
         if compute_device_filter is not None:
             filtered = compute_device_filter(devices)
             # The loopers keep the full pool when the filter rejects everything.
@@ -7548,7 +7549,7 @@ class BaseQModel(nn.Module):
             return self._materialize_pre_quantize_module(
                 module, device=self._pre_quantize_staging_device(), module_path=module_path,
             )
-        if current_device == CPU and self.quantize_config.device != CPU:
+        if current_device == CPU and self.quantize_config.placement.device != CPU:
             return move_to(module, device=self._pre_quantize_staging_device())
         return module
 

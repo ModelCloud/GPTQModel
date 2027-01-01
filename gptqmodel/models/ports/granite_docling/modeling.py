@@ -8,6 +8,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.nn import sinusoidal_2d_positions
+from gptqmodel_torch.visual_tokens import validate_media_groups
 
 from ..native.auto import NativeModelBase
 from ..native.granite.modeling_granite import GraniteModel
@@ -263,8 +264,10 @@ class GraniteDoclingModel(NativeModelBase):
                 else inputs_embeds.eq(self.get_input_embeddings().weight[self.config.image_token_id]).all(-1)
             )
             img = torch.cat(image.pooler_output).to(inputs_embeds)
-            if img.shape[0] != mask.sum():
-                raise ValueError("Image feature count does not match placeholder count")
+            validate_media_groups(
+                mask, (part.size(0) for part in image.pooler_output),
+                "Image feature count does not match placeholder count",
+            )
             inputs_embeds = inputs_embeds.masked_scatter(mask.unsqueeze(-1), img)
         out = self.text_model(
             inputs_embeds=inputs_embeds,

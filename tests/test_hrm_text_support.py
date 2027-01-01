@@ -12,6 +12,7 @@ from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.hrm_text import HrmTextQModel
 from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.model import get_layers_with_prefixes
 from gptqmodel.weight_loader.translate import CheckpointTranslator
 
@@ -146,7 +147,7 @@ def _hrm_wrapper(model):
     instance._checkpoint_source_lock = threading.RLock()
     instance.model = model
     instance.checkpoint_source = None
-    instance.quantize_config = SimpleNamespace(device=torch.device("cpu"))
+    instance.quantize_config = SimpleNamespace(placement=PlacementConfig(device=torch.device("cpu")))
     return instance
 
 

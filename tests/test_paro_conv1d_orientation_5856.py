@@ -17,11 +17,12 @@ import transformers
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import GPT2Config, GPT2LMHeadModel, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.paro_processor import ParoProcessor
 from gptqmodel.quantization.config import ParoConfig
 from gptqmodel.utils.importer import get_auto_backend_kernel_mapping
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 IN_FEATURES = 32
@@ -164,8 +165,8 @@ def test_paro_quantizes_a_gpt2_conv1d_projection(tmp_path, external):
         group_size=16,
         sym=True,
         krot=2,
-        device="cpu",
-        offload_to_disk=False,
+        placement=PlacementConfig(device="cpu"),
+        offload=OffloadConfig(enabled=False),
         opt_train_samples=16,
         opt_validation_samples=4,
         opt_rotation_epochs=0,
@@ -173,7 +174,7 @@ def test_paro_quantizes_a_gpt2_conv1d_projection(tmp_path, external):
         opt_fused_rotation=False,
         opt_quantizer_impl="fast",
     )
-    quantized = GPTQModel.load(str(tmp_path), quant=qcfg, dtypes=DtypeConfig(compute=dtype), backend=BACKEND.PARO)
+    quantized = GPTQModel.load(str(tmp_path), quantization=qcfg, dtypes=DtypeConfig(compute=dtype), backend=BACKEND.PARO)
     if external:
         quantized.model.set_submodule(NATIVE_LAYER_NAME, source)
     calibration = CalibrationConfig(

@@ -234,13 +234,13 @@ def _benchmark_module(
 
 
 def _load_checkpoint_modules(model_path: str, dtype: torch.dtype, device: torch.device, layer: str | None):
-    from gptqmodel import DtypeConfig, GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig
 
     model = GPTQModel.load(
         model_path,
         backend=BACKEND.VPTQ_CUDA,
         dtypes=DtypeConfig.from_compute(dtype),
-        device_map={"": str(device)},
+        placement=PlacementConfig(device=str(device)),
     ).eval()
     modules = [
         (name, module)

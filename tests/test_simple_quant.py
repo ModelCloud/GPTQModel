@@ -77,7 +77,7 @@ def _run_simple_quant_eval():
         log.info(f"Save Path: {QUANT_SAVE_PATH}")
 
         # load un-quantized native model
-        model = GPTQModel.load(MODEL_ID, quant=quant_config)
+        model = GPTQModel.load(MODEL_ID, quantization=quant_config)
 
         # load calibration data
         calibration_dataset = get_calib_data(tokenizer=model.tokenizer, rows=256)

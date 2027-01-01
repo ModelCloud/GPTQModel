@@ -438,6 +438,8 @@ class ExllamaV2Linear(GPTQQuantLinear):
                 from ...utils.exllamav2 import exllamav2_free_q_matrix
 
                 exllamav2_free_q_matrix(handle)
+                # Release compact operands before the bias, adapter and output cast.
+                del temporaries
 
         if self.bias is not None:
             # Every biased launch above requests an FP32 ``out``, so

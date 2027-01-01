@@ -80,10 +80,10 @@ def _run(dispatch, prompt):
 def test_warm_cold_and_branch_ownership(quantize):
     model = _model()
     quant = SealKVConfig(bits=quantize if isinstance(quantize, KVBitsConfig) else KVBitsConfig()) if quantize else None
-    policy = KVCacheConfig(backend="paged", tokens_per_page=4, radix=RadixConfig(), quant=quant)
+    policy = KVCacheConfig(backend="paged", tokens_per_page=4, radix=RadixConfig(), quantization=quant)
     dispatch = BaseQModel.continuous_dispatch(model, kv=policy)
     control = BaseQModel.continuous_dispatch(model, kv=KVCacheConfig(
-        backend="paged", tokens_per_page=4, attn="gather", quant=quant,
+        backend="paged", tokens_per_page=4, attn="gather", quantization=quant,
     ))
     for prompt in ([1, 2, 3, 4, 5], [1, 2, 3, 4, 6], [1, 2, 3, 8, 9]):
         assert _run(dispatch, prompt) == _run(control, prompt)
@@ -111,25 +111,25 @@ def test_paged_policy_replacement_and_snapshot():
         KVCacheConfig(backend="paged", page_size=4)
     model = _model()
     policy = KVCacheConfig(backend="paged", tokens_per_page=4, radix=RadixConfig(max_pages=7),
-                           quant=SealKVConfig(bits=KVBitsConfig(4, 3), seed=8))
+                           quantization=SealKVConfig(bits=KVBitsConfig(4, 3), seed=8))
     BaseQModel.configure_kv(model, policy)
     dispatch = BaseQModel.continuous_dispatch(model)
-    assert dispatch.kv_config.quant.bits == KVBitsConfig(4, 3)
+    assert dispatch.kv_config.quantization.bits == KVBitsConfig(4, 3)
     assert dispatch.page_size == 4
-    assert dispatch.kv_config.quant.seed == 8 and dispatch.max_prefix_pages == 7
+    assert dispatch.kv_config.quantization.seed == 8 and dispatch.max_prefix_pages == 7
     dense = BaseQModel.continuous_dispatch(model, kv=KVCacheConfig(backend="paged"))
-    assert dense.kv_config.quant is None and dense.max_prefix_pages == 0
+    assert dense.kv_config.quantization is None and dense.max_prefix_pages == 0
     assert model.kv_config is policy
     BaseQModel.configure_kv(model, None)
-    assert model.kv_config is None and dispatch.kv_config.quant.bits == KVBitsConfig(4, 3)
+    assert model.kv_config is None and dispatch.kv_config.quantization.bits == KVBitsConfig(4, 3)
 
 
 @pytest.mark.parametrize("options", [
-    {"backend": "static", "quant": SealKVConfig()},
+    {"backend": "static", "quantization": SealKVConfig()},
     {"backend": "dynamic", "radix": RadixConfig()},
-    {"backend": "paged", "quant": TurboQuantConfig()},
+    {"backend": "paged", "quantization": TurboQuantConfig()},
     {"backend": "paged", "tokens_per_page": 0},
-    {"backend": "paged", "quant": SealKVConfig(balance=True)},
+    {"backend": "paged", "quantization": SealKVConfig(balance=True)},
 ])
 def test_invalid_kv_policy(options):
     with pytest.raises(ValueError):
@@ -171,7 +171,7 @@ def test_seal_page_matches_existing_codec(bits):
 @pytest.mark.parametrize("options", [{"full_prefill": True}, {"replay_prefix": True}, {"sliding_window": 8}])
 def test_unsupported_quantization_rejects_silent_fallback(options):
     with pytest.raises(ValueError, match="SealKV"):
-        ContinuousDispatch(None, device="cpu", dtype=torch.float32, kv=KVCacheConfig(backend="paged", quant=SealKVConfig()), **options)
+        ContinuousDispatch(None, device="cpu", dtype=torch.float32, kv=KVCacheConfig(backend="paged", quantization=SealKVConfig()), **options)
 
 
 def test_standalone_uses_shared_kernel_and_batcher_stats():
@@ -188,9 +188,9 @@ def test_standalone_uses_shared_kernel_and_batcher_stats():
         "rope_theta": 10000.0, "rms_norm_eps": 1e-5,
     })
     reference = model.continuous_dispatch(
-        kv=KVCacheConfig(backend="paged", tokens_per_page=4, attn="gather", quant=SealKVConfig())
+        kv=KVCacheConfig(backend="paged", tokens_per_page=4, attn="gather", quantization=SealKVConfig())
     )
-    policy = KVCacheConfig(backend="paged", tokens_per_page=4, radix=RadixConfig(), quant=SealKVConfig())
+    policy = KVCacheConfig(backend="paged", tokens_per_page=4, radix=RadixConfig(), quantization=SealKVConfig())
     with model.continuous_batcher(kv=policy) as batcher:
         for prompt in ([1, 2, 3, 4, 5], [1, 2, 3, 4, 9]):
             assert batcher.submit(prompt, max_new_tokens=2).result(timeout=15) == _run(reference, prompt)
@@ -268,6 +268,23 @@ def test_cuda_fused_pages(monkeypatch, dtype, width, packed):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason="NVIDIA CUDA required")
+@pytest.mark.parametrize("exponent", [125, 127])
+def test_cuda_paged_decode_finite_bf16_average(exponent):
+    pytest.importorskip("cuda.bindings.nvrtc")
+    if torch.cuda.get_device_capability()[0] < 8:
+        pytest.skip("SM80 required")
+    from gptqmodel_torch.paged_kv_cuda import decode
+
+    keys = torch.zeros(1, 16, 64, device="cuda", dtype=torch.bfloat16)
+    values = torch.full_like(keys, 2.0 ** exponent)
+    pages = [(keys, values), (keys, values)]
+    actual = decode(keys[:, :1], pages, 1, 1.0)
+    # Uniform softmax across 17 tokens. Exercise both warp and final reductions.
+    reference = values[:, :1].double().expand(-1, 17, -1).mean(1, keepdim=True)
+    torch.testing.assert_close(actual.double(), reference, atol=0, rtol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason="NVIDIA CUDA required")
 @pytest.mark.parametrize("width", [64, 128])
 def test_cuda_k4v4_storage_matches_separate_fields(width):
     torch.manual_seed(42)
@@ -318,3 +335,66 @@ def test_cuda_page_table_reuse_and_fork():
     with torch.cuda.stream(stream):
         assert run(1, 4) is not second
     torch.cuda.current_stream().wait_stream(stream)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason="NVIDIA CUDA required")
+def test_cuda_paged_decode_respects_negative_query_view():
+    pytest.importorskip("cuda.bindings.nvrtc")
+    if torch.cuda.get_device_capability()[0] < 8:
+        pytest.skip("SM80 required")
+    from gptqmodel_torch.paged_kv_cuda import decode
+
+    page = torch.ones(1, 16, 64, device="cuda", dtype=torch.bfloat16)
+    tail = -page
+    query = torch._neg_view(page[:, :1])
+    # Logits are -64 for the first page and +64 for the last token.
+    actual = decode(query, [(page, page), (tail, tail)], 1, 1.0)
+    assert torch.equal(actual, tail[:, :1])
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA required",
+))])
+def test_finite_padding_mask_preserves_page_mass(device):
+    from gptqmodel_torch.paged_kv import paged_attn
+
+    query = torch.zeros(1, 1, 64, device=device)
+    key = torch.zeros(1, 17, 64, device=device)
+    value = torch.arange(17, device=device, dtype=query.dtype).view(1, 17, 1).expand_as(key)
+    mask = torch.full((1, 1, 17), torch.finfo(query.dtype).min, device=device)
+    spans = [(key[:, i:i + 16], value[:, i:i + 16], mask[..., i:i + 16]) for i in (0, 16)]
+    expected = (query @ key.transpose(-1, -2) + mask).softmax(-1) @ value
+    torch.testing.assert_close(paged_attn(query, spans, 1.0), expected)
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA required",
+))])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_unmasked_large_equal_scores_preserve_page_mass(device, dtype):
+    from gptqmodel_torch.paged_kv import paged_attn
+
+    query = torch.full((1, 1, 64), 4096., device=device, dtype=dtype)
+    key = query.expand(1, 17, 64).contiguous()
+    value = torch.zeros_like(key)
+    value[:, -1] = 1
+    spans = [(key[:, :16], value[:, :16], None), (key[:, 16:], value[:, 16:], None)]
+    torch.testing.assert_close(paged_attn(query, spans, None), torch.full_like(query, 1 / 17))
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA required",
+))])
+@pytest.mark.parametrize("masked", [False, True])
+def test_paged_attention_autocast_preserves_finite_scores(device, masked):
+    from gptqmodel_torch.paged_kv import paged_attn
+
+    query = torch.full((1, 1, 64), 64., device=device, dtype=torch.float16)
+    key = query.expand(1, 17, 64).contiguous()
+    value = torch.zeros_like(key)
+    value[:, -1] = 1
+    mask = torch.arange(17, device=device) > 0
+    spans = [(key[:, i:i + 16], value[:, i:i + 16], mask[i:i + 16] if masked else None) for i in (0, 16)]
+    with torch.autocast(device, dtype=torch.float16):
+        actual = paged_attn(query, spans, None)
+    torch.testing.assert_close(actual, torch.full_like(query, 1 / (16 if masked else 17)))

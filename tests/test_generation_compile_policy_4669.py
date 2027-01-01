@@ -22,10 +22,11 @@ from __future__ import annotations
 import pytest
 import torch
 import torch.nn as nn
-from transformers import CompileConfig, GenerationConfig
 
+from gptqmodel import CompileConfig, KVCacheConfig
 from gptqmodel.kernel_capabilities import KERNEL_FEATURE
 from gptqmodel.models.base import BaseQModel
+from gptqmodel.models.ports.runtime import GenerationConfig
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.nn_modules.qlinear.bitsandbytes import BitsAndBytesLinear
 from gptqmodel.nn_modules.qlinear.fp8 import TorchFP8Linear
@@ -157,7 +158,7 @@ def test_a_separate_generation_config_does_not_drop_an_explicit_compile_config()
     config = GenerationConfig(max_new_tokens=4)
     inputs = {"input_ids": torch.zeros(1, 4, dtype=torch.long)}
 
-    harness.generate(inputs, generation_config=config, compile_config=compile_config)
+    harness.generate(inputs, generation_config=config, compile=compile_config)
 
     passed = harness.model.calls[-1]
     assert passed["compile_config"] is compile_config
@@ -191,7 +192,7 @@ def test_generate_passes_the_opt_out_to_the_model():
     harness = _Harness(_GraphBreakingLinear())
     inputs = {"input_ids": torch.zeros(1, 4, dtype=torch.long)}
 
-    harness.generate(inputs, cache_implementation="static")
+    harness.generate(inputs, kv=KVCacheConfig(backend="static"))
 
     assert harness.model.calls[-1]["disable_compile"] is True
     assert harness.model.calls[-1]["cache_implementation"] == "static"
@@ -214,7 +215,7 @@ def test_generate_keeps_the_callers_kwargs_on_the_tensor_branch():
 
     harness = _Harness(_GraphBreakingLinear())
 
-    harness.generate(torch.zeros(1, 4, dtype=torch.long), max_new_tokens=7, cache_implementation="static")
+    harness.generate(torch.zeros(1, 4, dtype=torch.long), max_new_tokens=7, kv=KVCacheConfig(backend="static"))
 
     call = harness.model.calls[-1]
     assert call["max_new_tokens"] == 7
@@ -226,7 +227,7 @@ def test_generate_keeps_the_callers_kwargs_on_the_string_branch():
     harness = _Harness(_GraphBreakingLinear())
     harness.tokenizer = _FakeTokenizer()
 
-    harness.generate(["a prompt", "another prompt"], max_new_tokens=5, cache_implementation="static")
+    harness.generate(["a prompt", "another prompt"], max_new_tokens=5, kv=KVCacheConfig(backend="static"))
 
     call = harness.model.calls[-1]
     assert call["max_new_tokens"] == 5
@@ -239,7 +240,7 @@ def test_generate_leaves_a_dense_model_alone():
     harness = _Harness(nn.Linear(4, 4))
     inputs = {"input_ids": torch.zeros(1, 4, dtype=torch.long)}
 
-    harness.generate(inputs, cache_implementation="static")
+    harness.generate(inputs, kv=KVCacheConfig(backend="static"))
 
     assert "disable_compile" not in harness.model.calls[-1]
 
@@ -248,7 +249,7 @@ def test_generate_keeps_an_explicit_opt_in():
     harness = _Harness(_GraphBreakingLinear())
     inputs = {"input_ids": torch.zeros(1, 4, dtype=torch.long)}
 
-    harness.generate(inputs, cache_implementation="static", disable_compile=False)
+    harness.generate(inputs, kv=KVCacheConfig(backend="static"), compile=CompileConfig())
 
     assert harness.model.calls[-1]["disable_compile"] is False
 
@@ -343,6 +344,70 @@ def test_a_compile_capable_opt_out_must_record_its_reason():
 
 def test_mapping_cannot_bypass_paged_policy():
     harness = _Harness(nn.Identity())
-    with pytest.raises(ValueError, match="KVCacheConfig"):
+    with pytest.raises(TypeError, match="KVCacheConfig"):
         harness.generate({"input_ids": torch.ones(1, 2), "cache_implementation": "paged"})
     assert not harness.model.calls
+
+
+@pytest.mark.parametrize("name,value", [
+    ("cache_implementation", "static"), ("cache_config", {}), ("max_cache_len", 32),
+    ("disable_compile", False), ("compile_config", CompileConfig()),
+])
+@pytest.mark.parametrize("source", ["keyword", "mapping", "generation_config"])
+def test_generate_rejects_retired_generation_controls(name, value, source):
+    harness = _Harness(nn.Identity())
+    inputs = {"input_ids": torch.ones(1, 2)}
+    options = {}
+    if source == "generation_config":
+        config = GenerationConfig()
+        setattr(config, name, value)
+        options["generation_config"] = config
+    elif source == "keyword":
+        options[name] = value
+    else:
+        inputs[name] = value
+    with pytest.raises(TypeError, match=name):
+        harness.generate(inputs, **options)
+    assert not harness.model.calls
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_static_cache_and_compile_reach_runtime(enabled):
+    harness = _Harness(_GraphBreakingLinear())
+    config = CompileConfig(enabled=enabled, dynamic=True)
+    harness.generate(torch.ones(1, 2), kv=KVCacheConfig(backend="static", max_cache_len=128), compile=config)
+    call = harness.model.calls[-1]
+    assert call["disable_compile"] is not enabled
+    assert call.get("compile_config") is (config if enabled else None)
+    assert call["max_cache_len"] == 128
+    assert "enabled" not in config.to_dict()
+
+
+@pytest.mark.parametrize("options", [
+    {"max_cache_len": 1}, {"backend": "static", "max_cache_len": True},
+    {"backend": "static", "max_cache_len": 0}, {"backend": "paged", "max_cache_len": 4},
+])
+def test_max_cache_len_requires_static_cache(options):
+    with pytest.raises(ValueError, match="max_cache_len"):
+        KVCacheConfig(**options)
+
+
+def test_batch_rejects_legacy_selectors_before_dispatch():
+    harness = _Harness(nn.Identity())
+    with pytest.raises(TypeError, match="cache_config"):
+        BaseQModel.generate_batch(harness, [[1]], generation_config={"cache_config": {}})
+    with pytest.raises(TypeError, match="disable_compile"):
+        BaseQModel.generate_batch(harness, [[1]], GenerationConfig(disable_compile=False))
+
+
+def test_batched_compile_opt_out_suppresses_default_level():
+    from gptqmodel.models.ports.runtime.continuous_batching.initialization import resolve_compile_configs
+    from gptqmodel.models.ports.runtime.generation_config import ContinuousBatchingConfig
+
+    config = ContinuousBatchingConfig(
+        varlen_compile_config=CompileConfig(enabled=False),
+        decode_compile_config=CompileConfig(enabled=False),
+        default_compile_level=2,
+    )
+    resolve_compile_configs(config, None, is_flash_attn=False, decode_fast_path_available=True)
+    assert config.varlen_compile_config is config.decode_compile_config is None

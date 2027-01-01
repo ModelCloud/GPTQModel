@@ -143,7 +143,8 @@ def test_processor_counts_and_metadata_do_not_leak_between_requests():
 
 
 @pytest.mark.parametrize("kind", ["image", "video"])
-def test_processor_emits_mm_token_type_ids_for_media_placeholders(kind):
+@pytest.mark.parametrize("merge_size", [None, 1])
+def test_processor_emits_mm_token_type_ids_for_media_placeholders(kind, merge_size):
     processor = tiny_processor()
     if kind == "image":
         inputs = {
@@ -161,12 +162,15 @@ def test_processor_emits_mm_token_type_ids_for_media_placeholders(kind):
         media_token_id = processor.video_token_id
         media_type = 2
 
+    if merge_size is not None:
+        inputs[f"{kind}s_kwargs"] = {"merge_size": merge_size}
     opted_out = processor(**inputs, return_tensors="pt", return_mm_token_type_ids=False)
     assert "mm_token_type_ids" not in opted_out
 
     batch = processor(**inputs, return_tensors="pt")
     assert torch.equal(batch["input_ids"], opted_out["input_ids"])
-    assert (batch["input_ids"] == media_token_id).sum().item() == (1 if kind == "image" else 2)
+    patches = 4 if kind == "image" else 8
+    assert (batch["input_ids"] == media_token_id).sum().item() == patches // (merge_size or 2) ** 2
     mm_token_type_ids = batch["mm_token_type_ids"]
     assert mm_token_type_ids.shape == batch["input_ids"].shape
     assert mm_token_type_ids.dtype == torch.int64
@@ -752,3 +756,34 @@ def test_generate_appended_media_from_existing_cache(kind):
     assert torch.equal(actual.sequences, expected.sequences)
     for actual_logits, expected_logits in zip(actual.logits, expected.logits):
         torch.testing.assert_close(actual_logits, expected_logits, rtol=2e-5, atol=2e-6)
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize("keep", [0, 2])
+def test_aligned_loss_with_accumulation_count(keep):
+    model = AgnesForConditionalGeneration(tiny_config()).eval()
+    ids = torch.tensor([[1, 4, 5, 2]])
+    targets = torch.tensor([[4, 5, 2, -100]])[:, -keep:]
+    output = model(ids, labels=ids, logits_to_keep=keep, shift_labels=targets, num_items_in_batch=6, use_cache=False)
+    expected = torch.nn.functional.cross_entropy(output.logits.float().transpose(1, 2), targets, reduction="sum") / 6
+    torch.testing.assert_close(output.loss, expected)
+
+
+@pytest.mark.parametrize(
+    "token,pixels_key,grid_key",
+    [(60, "pixel_values", "image_grid_thw"), (61, "pixel_values_videos", "video_grid_thw")],
+)
+@torch.no_grad()
+def test_explicit_positions_require_complete_media_per_prompt(token, pixels_key, grid_key):
+    model = AgnesForConditionalGeneration(tiny_config()).eval()
+    ids = torch.tensor([[1, 62, token, token, token, token, 63, 4], [1] * 8])
+    kwargs = {
+        pixels_key: torch.randn(16, 12),
+        grid_key: torch.tensor([[1, 4, 4]]),
+        "position_ids": torch.arange(8).expand(2, -1),
+        "use_cache": False,
+    }
+    assert model(ids, **kwargs).logits.isfinite().all()
+    ids[0, 5], ids[1, 2] = 1, token
+    with pytest.raises(ValueError, match="complete groups per prompt"):
+        model(ids, **kwargs)

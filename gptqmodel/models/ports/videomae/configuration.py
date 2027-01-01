@@ -19,5 +19,3 @@ class VideoMAEConfig(ViTConfig):
         super().__post_init__(**kwargs)
         if self.tubelet_size < 1 or self.num_frames < 1 or self.num_frames % self.tubelet_size:
             raise ValueError("VideoMAE requires complete temporal tubelets")
-        if not self.use_mean_pooling and self.architectures == ["VideoMAEForVideoClassification"]:
-            raise ValueError("VideoMAE classification requires a mean-pooling checkpoint")

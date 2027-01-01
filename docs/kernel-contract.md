@@ -77,3 +77,61 @@ Regenerate the matrix with `python -m scripts.kernel_capabilities`. Export full
 domains with `python -m scripts.kernel_capabilities --json kernels.json`.
 Run `python -m pytest tests/test_kernel_capabilities.py tests/kernels/test_selection.py`
 and validate the claimed device and packed format on hardware.
+
+## Quantization and attention preflight
+
+Use `quantization=` for a weight recipe and `kv=KVCacheConfig(quantization=...)`
+for cache compression. The earlier keywords `quant=`, `quantize_config=` and
+`quantize=` are rejected by the loader. The stored `model.quantize_config`
+attribute, serialized checkpoint keys and `model.quantize()` action retain
+their names. When opening an already packed model, omit the weight recipe.
+The loader reads the checkpoint settings and rejects a second recipe.
+
+```python
+import torch
+from gptqmodel import GPTQConfig, GPTQModel, KVCacheConfig, METHOD_FEATURE, SDPAttn
+
+recipe = GPTQConfig(bits=4, group_size=128)
+print(GPTQModel.list_methods(supports=[METHOD_FEATURE.QUANTIZE], bits=4))
+print(GPTQModel.method_capabilities(recipe))
+print(GPTQModel.attn_capabilities(SDPAttn()))
+report = GPTQModel.compatibility(
+    "llama", quantization=recipe, device="cpu", backend="torch",
+    attn=SDPAttn(), dtype=torch.float16, kv=KVCacheConfig(),
+)
+print(report.selected_kernel, report.explain(), report.recommendations)
+```
+
+A method identifier describes the factory default. Pass an instance for
+specialized recipes such as RTN that share GPTQ's identifier. A recipe owns
+the bit width, group size, symmetry, activation ordering, format, method,
+packing dtype and dynamic rules. Pass those fields individually only when
+omitting the recipe. The selector checks the exported format's reader.
+
+The attention registry describes device eligibility. A Flash generation
+also requires a compatible installed implementation or provider. Pass
+`local_only=True` to check the local implementation. An optional model
+`config` enables head dimension and dynamic KV layout checks. Eligibility
+of live cache hooks, actual masks and per-layer geometry still depends on
+the loaded model.
+
+Before
+
+```mermaid
+flowchart LR
+    A[Manual selector fields] --> B[Kernel validation]
+    C[Attention request] --> D[Architecture check]
+```
+
+After
+
+```mermaid
+flowchart LR
+    A[Quantization recipe] --> B[Export method and format]
+    B --> C[Kernel selector]
+    D[Architecture and attention registry] --> E[Device and dtype checks]
+    F[KV policy and model config] --> G[Cache layout check]
+    C --> H[Compatibility report]
+    E --> H
+    G --> H
+```

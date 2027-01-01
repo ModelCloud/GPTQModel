@@ -295,7 +295,7 @@ def _measure_model(
         str(model_path),
         placement=PlacementConfig(device=device),
         dtypes=DtypeConfig.from_compute(dtype),
-        kv=KVCacheConfig(quant=policy),
+        kv=KVCacheConfig(quantization=policy),
     )
     config = model.model.config
     text_config = _decoder_config(config)

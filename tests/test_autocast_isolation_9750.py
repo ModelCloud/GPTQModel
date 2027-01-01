@@ -12,6 +12,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.native_processor import NATIVE_INPUTS_STATE_KEY
 from gptqmodel.quantization import foem as foem_mod
@@ -108,7 +109,7 @@ def _build_gptaq(weight, n1, n2, *, alpha: float = 1.0):
         sym=True,
         desc_act=False,
         act_group_aware=False,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         gptaq=GPTAQConfig(alpha=alpha),
     )
     task = GPTAQ(_wrap(_make_layer(weight), [n1.clone(), n2.clone()]), qcfg)
@@ -123,7 +124,7 @@ def _build_foem(weight, n1, n2, *, alpha: float = 1.0, beta: float = 0.2):
         sym=True,
         desc_act=False,
         act_group_aware=False,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         foem=FOEMConfig(alpha=alpha, beta=beta),
     )
     task = FOEM(_wrap(_make_layer(weight), [n1.clone(), n2.clone()]), qcfg)
@@ -138,7 +139,7 @@ def _build_gptq(weight, **extra):
         sym=True,
         desc_act=False,
         act_group_aware=False,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         **extra,
     )
     task = GPTQ(_wrap(_make_layer(weight)), qcfg)
@@ -151,7 +152,7 @@ def _build_qqq(weight, *, gsq: GSQConfig | None = None):
         bits=4,
         group_size=8,
         desc_act=False,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         gsq=gsq,
     )
     task = QQQ(_wrap(_make_layer(weight)), qcfg)
@@ -171,7 +172,7 @@ def _build_jointq(weight, *, device: str = "auto"):
         sym=True,
         desc_act=False,
         act_group_aware=False,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         jointq=JointQConfig(
             device=device,
             dtype="float32",

@@ -75,7 +75,8 @@ struct Block {
 // A half warp searches one 16-element block. Normalize errors by a shared
 // power of two before comparing scales, including for subnormal inputs.
 extern "C" __global__ void cutlass_nvfp4_pack(
-    const Scalar* x, const float* global, Byte* packed, Byte* scales, Index rows, Index width, Index padded) {
+    const Scalar* x, const float* global, Byte* packed, Byte* scales, Index rows, Index width, Index padded,
+    Index row_stride, Index col_stride) {
     Index row = Index(blockIdx.z) * 65535 + blockIdx.y;
     if (row >= padded) return;
     Index group = blockIdx.x;
@@ -88,7 +89,7 @@ extern "C" __global__ void cutlass_nvfp4_pack(
         return;
     }
     Index index = row * width + group * 128 + element;
-    float value = load(x[index]);
+    float value = load(x[row * row_stride + (group * 128 + element) * col_stride]);
     unsigned peak = __float_as_uint(value) & 0x7fffffff;
     #pragma unroll
     for (int step = 8; step; step >>= 1)

@@ -12,6 +12,7 @@ import torch
 import torch.nn as nn
 from torch.utils._python_dispatch import TorchDispatchMode
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.quantization import tsgo as tsgo_mod
 from gptqmodel.quantization.config import TSGOConfig
@@ -386,7 +387,7 @@ def test_task_peak_bounded_and_loss_oracle(device):
         bits=4,
         group_size=128,
         desc_act=False,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         beta_steps=5,
         sweeps=1,
         use_drift=False,

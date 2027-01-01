@@ -10,6 +10,7 @@ import torch
 from gptqmodel.quantization import gptq as gptq_module
 from gptqmodel.quantization.config import GPTQConfig, HessianConfig
 from gptqmodel.quantization.gptq import GPTQ
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 CPU = torch.device("cpu")
@@ -19,7 +20,7 @@ COLUMNS = 64
 def _task():
     return GPTQ(
         torch.nn.Linear(COLUMNS, 32, bias=False),
-        GPTQConfig(device="cpu", group_size=32, hessian=HessianConfig(chunk_size=4)),
+        GPTQConfig(placement=PlacementConfig(device="cpu"), group_size=32, hessian=HessianConfig(chunk_size=4)),
     )
 
 

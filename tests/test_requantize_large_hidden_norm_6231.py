@@ -72,7 +72,7 @@ def _quantized_checkpoint(tmp_path):
 
     model = GPTQModel.load(
         str(source),
-        quant=QuantizeConfig(bits=4, group_size=GROUP_SIZE, desc_act=False),
+        quantization=QuantizeConfig(bits=4, group_size=GROUP_SIZE, desc_act=False),
         placement=PlacementConfig(device="cpu"),
     )
     model.quantize(CalibrationConfig(dataset=_calibration_rows(), batch_size=1))
@@ -104,7 +104,7 @@ def test_requantize_output_head_with_final_norm_above_disk_offload_threshold(tmp
     model = GPTQModel.load(str(checkpoint), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH)
 
     # The regression only exists when the run disk-offloads the final norm.
-    assert model.quantize_config.offload_to_disk is True
+    assert model.quantize_config.offload.enabled is True
     norm = model.model.model.norm
     norm_bytes = norm.weight.numel() * norm.weight.element_size()
     assert norm_bytes > SMALL_MODULE_OFFLOAD_BYTES, (

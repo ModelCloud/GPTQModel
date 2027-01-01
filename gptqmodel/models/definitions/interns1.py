@@ -73,8 +73,8 @@ class InternS1QModel(BaseQModel):
         return getattr(model_config.get_text_config(), "num_experts", 0)
 
     @classmethod
-    def _resolve_effective_module_tree(cls, model, quantize_config, detector=None):
-        tree = super()._resolve_effective_module_tree(model, quantize_config, detector)
+    def _resolve_effective_module_tree(cls, model, quantization, detector=None):
+        tree = super()._resolve_effective_module_tree(model, quantization, detector)
         config = getattr(model, "config", None)
         text = getattr(config, "text_config", None)
         blocks = tree[-1]

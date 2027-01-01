@@ -192,8 +192,8 @@ _SCRIPT = textwrap.dedent(
     before = snapshot()
 
     import gptqmodel  # noqa: F401
-    from gptqmodel import GPTQModel, HubConfig
-    from gptqmodel.quantization import QuantizeConfig
+    from gptqmodel import DtypeConfig, GPTQModel, HubConfig, PlacementConfig
+    from gptqmodel.quantization import OffloadConfig, QuantizeConfig
 
     after_import = snapshot()
 
@@ -227,8 +227,8 @@ _SCRIPT = textwrap.dedent(
 
     model_dir = sys.argv[1]
     loaded = GPTQModel.load(
-        model_dir, device="cpu", dtype=torch.float32,
-        quant=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False),
+        model_dir, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32),
+        quantization=QuantizeConfig(bits=4, group_size=16, offload=OffloadConfig(enabled=False)),
     )
     loaded_models.append(loaded.model)
     with torch.inference_mode():
@@ -303,7 +303,7 @@ _SCRIPT = textwrap.dedent(
     from gptqmodel import BACKEND
 
     quantized = GPTQModel.load(
-        sys.argv[2], backend=BACKEND.GPTQ_TORCH, device="cpu", dtype=torch.float16,
+        sys.argv[2], backend=BACKEND.GPTQ_TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16),
         hub=HubConfig(offline=True),
     )
     loaded_models.append(quantized.model)

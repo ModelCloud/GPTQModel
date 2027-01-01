@@ -1327,6 +1327,8 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
                 compute_dtype=compute_dtype,
             )
             out[:, start:stop] = tile.t()
+            # Release the consumed tile before decoding the next one.
+            del tile
         return out
 
     def _dequantize_cpu(self, *, target_device: torch.device, target_dtype: torch.dtype) -> torch.Tensor:
@@ -1380,6 +1382,7 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
             if target_device.type != "cpu":
                 chunk = chunk.to(device=target_device)
             out[:, start:stop] = chunk.t()
+            del chunk, codes_cpu, scale_chunk
         return out
 
     def _scaled_mm_weight_multiplier(self, *, device: torch.device) -> torch.Tensor:
@@ -2962,7 +2965,7 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
                                 else part.to(device=out.device)
                             )
                             out[row_start:row_stop, start:stop].copy_(source)
-                            del part
+                            del source, part
                         del weight_t, weight
                     return out
             else:

@@ -203,7 +203,7 @@ def _capture_inputs(core, samples):
 
 
 @torch.inference_mode()
-def calibrate_nvfp4_producers(core, samples, *, quantize_config=None, progress=None) -> dict:
+def calibrate_nvfp4_producers(core, samples, *, quantization=None, progress=None) -> dict:
     """Freeze FP32 global scales in topological order, keeping every weight fixed.
 
     Uses maximum calibration with each boundary's runtime block-scale recipe.
@@ -230,15 +230,15 @@ def calibrate_nvfp4_producers(core, samples, *, quantize_config=None, progress=N
     if (recipe not in allowed_recipes
             or (attention_mode == "w4a_nvfp4" and attention_recipe not in allowed_recipes)):
         raise ValueError("Producer calibration cannot use legacy headroom recipes")
-    if quantize_config is not None:
-        saved_attn_mode = quantize_config.activation_attn_mode or quantize_config.activation_mode
-        saved_attn_recipe = ((quantize_config.activation_attn_recipe or quantize_config.activation_recipe)
+    if quantization is not None:
+        saved_attn_mode = quantization.activation_attn_mode or quantization.activation_mode
+        saved_attn_recipe = ((quantization.activation_attn_recipe or quantization.activation_recipe)
                                   if saved_attn_mode == "w4a_nvfp4" else None)
-        if (quantize_config.activation_mode != stream_mode
-                or quantize_config.activation_recipe != recipe
+        if (quantization.activation_mode != stream_mode
+                or quantization.activation_recipe != recipe
                 or saved_attn_mode != attention_mode
                 or saved_attn_recipe != attention_recipe
-                or tuple(quantize_config.activation_mlp_fp8_layers or ()) != mlp_fp8_layers):
+                or tuple(quantization.activation_mlp_fp8_layers or ()) != mlp_fp8_layers):
             raise ValueError("The save configuration must match the installed producer policy")
     # Enumerate only the boundaries the installed policy actually stages as
     # NVFP4. A mixed stream keeps FP8 on attention or on promoted MLP layers;
@@ -255,7 +255,7 @@ def calibrate_nvfp4_producers(core, samples, *, quantize_config=None, progress=N
         raise ValueError("Every producer must have an idle NVFP4 boundary quantizer")
     initial = [(module, module.scale_bits.clone(), module.calibrated) for _, module in producers]
     old_policy = core._w4a_stream_global_scales
-    old_activation = quantize_config.activation if quantize_config is not None else None
+    old_activation = quantization.activation if quantization is not None else None
     had_hf_policy = hasattr(core.config, "quantization_config")
     old_hf_policy = getattr(core.config, "quantization_config", None)
     report, scales = {}, {}
@@ -300,20 +300,20 @@ def calibrate_nvfp4_producers(core, samples, *, quantize_config=None, progress=N
                     raise TypeError("Calibrated decoder did not return an encoded activation")
                 sample.hidden = _move(result, "cpu")
         core._w4a_stream_global_scales = dict(scales)
-        if quantize_config is not None:
-            payload = quantize_config.to_dict()
-            payload["activation"] = {**quantize_config.activation, "global_scales": dict(scales)}
-            validated = type(quantize_config).from_quant_config(payload)
-            quantize_config.activation = validated.activation
-            core.config.quantization_config = quantize_config.to_dict()
+        if quantization is not None:
+            payload = quantization.to_dict()
+            payload["activation"] = {**quantization.activation, "global_scales": dict(scales)}
+            validated = type(quantization).from_quant_config(payload)
+            quantization.activation = validated.activation
+            core.config.quantization_config = quantization.to_dict()
     except BaseException:
         for module, bits, calibrated in initial:
             module.observer = None
             module.scale_bits.copy_(bits)
             module.calibrated = calibrated
         core._w4a_stream_global_scales = old_policy
-        if quantize_config is not None:
-            quantize_config.activation = old_activation
+        if quantization is not None:
+            quantization.activation = old_activation
             if had_hf_policy:
                 core.config.quantization_config = old_hf_policy
             elif hasattr(core.config, "quantization_config"):

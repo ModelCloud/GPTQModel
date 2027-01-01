@@ -12,7 +12,7 @@ from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.looper import gptq_processor
 from gptqmodel.models import writer
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
@@ -87,7 +87,7 @@ def test_quantize_save_reload_without_activation_policy(tmp_path, monkeypatch, l
     lazy = lane.endswith("_lazy")
     method = lane.removesuffix("_lazy")
     kwargs = {"bits": 4, "group_size": 32, "desc_act": False, "sym": True,
-              "offload_to_disk": lazy, "device": device}
+              "offload": OffloadConfig(enabled=lazy), "device": device}
     backend = BACKEND.GPTQ_TORCH
     if method == "awq":
         kwargs.update(method=METHOD.AWQ, format=FORMAT.GEMM, sym=False)
@@ -104,7 +104,7 @@ def test_quantize_save_reload_without_activation_policy(tmp_path, monkeypatch, l
         for candidates in formats.values():
             assert not any("w4a" in candidate.value for candidate in candidates)
 
-    wrapper = GPTQModel.load(str(source), quant=qcfg, dtypes=DtypeConfig(compute=dtype))
+    wrapper = GPTQModel.load(str(source), quantization=qcfg, dtypes=DtypeConfig(compute=dtype))
     assert (wrapper.checkpoint_source is not None) == lazy
     materialized = []
     materialize = wrapper.shell_module_materialize

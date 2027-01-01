@@ -73,7 +73,7 @@ class JevQModel(BaseQModel):
         return model
 
     @classmethod
-    def _model_module_tree(cls, model, quantize_config, detector=None):
+    def _model_module_tree(cls, model, quantization, detector=None):
         if not hasattr(model, "config"):
             # Registry tooling inspects the canonical plan before loading a checkpoint.
             return cls.module_tree

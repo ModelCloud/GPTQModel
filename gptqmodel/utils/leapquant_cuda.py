@@ -184,11 +184,12 @@ def launch_step(
 
     batch, heads = codes.shape[0], codes.shape[1]
     boundary = window_count + 1 == window
-    query = query.contiguous()
-    key = key.contiguous()
-    value = value.contiguous()
-    alpha = alpha.contiguous()
-    beta = beta.contiguous()
+    # Contiguous token views may still carry a sign flag invisible to raw CUDA pointers.
+    query = query.contiguous().resolve_neg()
+    key = key.contiguous().resolve_neg()
+    value = value.contiguous().resolve_neg()
+    alpha = alpha.contiguous().resolve_neg()
+    beta = beta.contiguous().resolve_neg()
 
     def _scratch(name, shape, dtype):
         if scratch is None:

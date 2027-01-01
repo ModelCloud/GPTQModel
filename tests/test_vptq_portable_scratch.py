@@ -13,10 +13,12 @@ from __future__ import annotations
 
 import weakref
 
+import pytest
 import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel.nn_modules.qlinear.vptq_torch import VPTQLinear
+from gptqmodel.quantization.vptq import VPTQQuantResult
 from gptqmodel.utils.vptq import (
     pack_vptq_indices,
     unpack_vptq_indices,
@@ -146,11 +148,14 @@ def test_vptq_pack_does_not_widen_narrow_indices_full_size():
         packed = pack_vptq_indices(
             indices, 12, res_indices=residual, res_bits=4
         )
-    # The int64 accumulator plus bounded column-block conversions stay under
-    # 40 MiB; widening both full int32 inputs first would add another 16 MiB.
+    # Each word holds two independent 12+4 bit pairs, even across blocks.
+    expected = indices | (residual << 12)
+    assert torch.equal(packed, expected[:, ::2] | (expected[:, 1::2] << 16))
+    # Allow the 8 MiB accumulator, one widened 8 MiB input block, one
+    # 8 MiB shift result and metadata. A second shift buffer exceeds this.
     assert packed.shape == (rows, columns * 16 // 32)
     assert packed.dtype == torch.int32
-    assert probe.peak < 44 * 1024 * 1024, (
+    assert probe.peak < 26 * 1024 * 1024, (
         f"pack_vptq_indices live peak {probe.peak / 2**20:.1f} MiB exceeded "
         "the bounded column-block budget"
     )
@@ -260,3 +265,51 @@ def test_vptq_dequantize_bounds_residual_and_index_scratch():
         f"dequantize live peak {probe.peak / 2**20:.1f} MiB exceeded the "
         "bounded residual-tile budget"
     )
+
+
+def test_vptq_load_quant_result_bounds_finite_check_plane():
+    """Packing must validate a large weight without a full-size bool mask."""
+
+    module = VPTQLinear(
+        bits=4,
+        in_features=8,
+        out_features=8,
+        bias=False,
+        vector_lens=(-1, 4),
+        num_centroids=(-1, 16),
+        num_res_centroids=(-1, -1),
+        group_size=8,
+        dtype=torch.float16,
+    )
+    generator = torch.Generator().manual_seed(7041)
+    with torch.no_grad():
+        module.centroids.weight.copy_(
+            (torch.randn(module.centroids.weight.shape, generator=generator) * 0.1).half()
+        )
+        main = torch.randint(
+            0,
+            module.num_centroids,
+            (module.num_indices, module.group_size),
+            generator=generator,
+            dtype=torch.int64,
+        )
+    quantized_weight = torch.zeros(4096, 4096, dtype=torch.float16)
+    result = VPTQQuantResult(
+        centroids={1: module.centroids.weight[0].clone()},
+        indices={1: main.clone()},
+        quantized_weight=quantized_weight,
+    )
+    probe = LiveBytes(ignore=(quantized_weight,))
+    with torch.inference_mode(), probe:
+        module.load_quant_result(result)
+    # The 16 MiB boolean mask from `isfinite(weight).all()` becomes an 8 MiB
+    # row chunk. The codebook/index copies stay far below the remaining 4 MiB.
+    assert probe.peak < 12 * 1024 * 1024, (
+        f"finite check live peak {probe.peak / 2**20:.1f} MiB exceeded the "
+        "bounded chunk budget"
+    )
+
+    # The final row must still be validated, not only the first chunk.
+    quantized_weight[-1, -1] = float("inf")
+    with pytest.raises(ValueError, match="non-finite"):
+        module.load_quant_result(result)

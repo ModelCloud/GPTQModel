@@ -12,6 +12,7 @@ transform the layer never runs.
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization import macaq
 
 
@@ -123,7 +124,7 @@ def test_macaq_balances_finite_weights_with_unrepresentable_fp32_variance(device
     calibration = torch.eye(32, dtype=torch.bfloat16, device=device)
     task = macaq.Macaq(layer, MacaqConfig(
         pre_mode="balance", rotation="none", do_flip=False, ridge=0.0,
-        exp_screen=False, offload_to_disk=False,
+        exp_screen=False, offload=OffloadConfig(enabled=False),
     ))
     task.add_batch(calibration, None)
     std = (2.0**70) * (8.0 / 7.0)**0.5

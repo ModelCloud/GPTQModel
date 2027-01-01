@@ -12,6 +12,7 @@ import copy
 
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
 from gptqmodel.models.ports.native.llama.modeling_llama import LlamaDecoderLayer
 from gptqmodel.quantization import gsq_training
@@ -80,7 +81,7 @@ def test_rtn_initializer_matches_a_direct_rtn_fit():
 
     expected_weight, expected_scales, *_ = RTN(
         layer.self_attn.k,
-        RTNConfig(bits=4, group_size=128, sym=True, desc_act=False, offload_to_disk=False),
+        RTNConfig(bits=4, group_size=128, sym=True, desc_act=False, offload=OffloadConfig(enabled=False)),
     ).quantize()
 
     weight, scales = initializers["self_attn.k"]

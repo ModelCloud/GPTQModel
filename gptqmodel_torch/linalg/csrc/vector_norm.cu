@@ -446,11 +446,19 @@ void launch_feature_norm_mode(
   if (width > 8192) {
     const int tiles = 1 + (width - 1) / kFeatureTile;
     auto partial = at::empty({tiles, rows}, x.options().dtype(c10::CppTypeToScalarType<Acc>::value));
-    cutlass_split_feature_norm<Mode, T, kFeatureRowsPerBlock, kFeatureTile, Acc>
-        <<<dim3(1 + (rows - 1) / kFeatureRowsPerBlock, tiles), kThreads, 0, stream>>>(
-            x.template const_data_ptr<T>(), partial.template mutable_data_ptr<Acc>(), rows, width,
-            x.stride(0), p);
-    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    // grid.y has a 65535-block limit. Preserve global tile order for
+    // the final reduction by advancing both pointers by whole tiles.
+    constexpr int max_tiles = 65535;
+    for (int first = 0; first < tiles; first += max_tiles) {
+      const int count = std::min(max_tiles, tiles - first);
+      const int offset = first * kFeatureTile;
+      cutlass_split_feature_norm<Mode, T, kFeatureRowsPerBlock, kFeatureTile, Acc>
+          <<<dim3(1 + (rows - 1) / kFeatureRowsPerBlock, count), kThreads, 0, stream>>>(
+              x.template const_data_ptr<T>() + offset * x.stride(0),
+              partial.template mutable_data_ptr<Acc>() + static_cast<int64_t>(first) * rows,
+              rows, width - offset, x.stride(0), p);
+      C10_CUDA_KERNEL_LAUNCH_CHECK();
+    }
     cutlass_finish_feature_norm<Mode, kFeatureRowsPerBlock, kFeatureThreads, Out, Acc>
         <<<1 + (rows - 1) / kFeatureRowsPerBlock, kFeatureThreads, 0, stream>>>(
             partial.template const_data_ptr<Acc>(), out.template mutable_data_ptr<Out>(), rows, tiles, p);

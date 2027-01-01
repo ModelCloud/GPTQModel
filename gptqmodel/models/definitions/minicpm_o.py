@@ -89,7 +89,7 @@ class MiniCPMOQModel(BaseQModel):
     def pre_quantize_generate_hook_end(self):
         super().pre_quantize_generate_hook_end()
         # `tts` is never staged by the start hook; the CPU release still moves it.
-        if not self.quantize_config.offload_to_disk and hasattr(self.model, "tts"):
+        if not self.quantize_config.offload.enabled and hasattr(self.model, "tts"):
             self.model.tts = move_to(self.model.tts, device=CPU)
 
     def load_processor(self) -> ProcessorMixin:

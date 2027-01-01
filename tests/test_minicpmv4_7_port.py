@@ -22,6 +22,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
     SDPAttn,
 )
@@ -161,10 +162,10 @@ def test_offline_quantization_keeps_canvas_processor_and_untied_weights(tmp_path
     assert isinstance(loaded, MiniCPMV4_7Processor)
     rows = [dict(loaded(images=[Image.new("RGB", (8, 8), color)], text="name <pic> color"))
             for color in ("red", "green")]
-    quant = method(bits=4, group_size=16, device="cpu", fallback=None, offload_to_disk=False)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=False))
     options = {'backend': BACKEND.TORCH, 'dtypes': DtypeConfig(compute=torch.bfloat16), 'attn': SDPAttn()}
     with eager_torch_ssm_kernels(), torch.inference_mode():
-        packed = GPTQModel.load(source, hub=HubConfig(subfolder=subfolder, offline=True), quant=quant, **options)
+        packed = GPTQModel.load(source, hub=HubConfig(subfolder=subfolder, offline=True), quantization=quant, **options)
         packed.quantize(CalibrationConfig(dataset=rows, min_length=1), backend=BACKEND.TORCH)
         before = packed.model(**rows[0], use_cache=False).logits
         destination = tmp_path / "packed"

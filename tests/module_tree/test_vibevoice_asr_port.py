@@ -20,6 +20,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
 )
 from gptqmodel.models.definitions.vibevoice_asr import VibeVoiceAsrQModel
@@ -212,11 +213,11 @@ def test_packed_decoder_reload_preserves_dense_audio(nested_checkpoint, tmp_path
         "attn": EagerAttn(), "backend": BACKEND.TORCH,
     }
     quant = method(
-        bits=4, group_size=16, sym=method is GPTQConfig, fallback=None, device="cpu",
-        offload_to_disk=method is GPTQConfig,
+        bits=4, group_size=16, sym=method is GPTQConfig, fallback=None, placement=PlacementConfig(device="cpu"),
+        offload=OffloadConfig(enabled=method is GPTQConfig),
     )
     dense = GPTQModel.load(root, hub=HubConfig(subfolder=folder, offline=True), placement=PlacementConfig(device="cpu"), **options)
-    model = GPTQModel.load(root, hub=HubConfig(subfolder=folder, offline=True), quant=quant, **options)
+    model = GPTQModel.load(root, hub=HubConfig(subfolder=folder, offline=True), quantization=quant, **options)
     clips = [torch.sin(torch.arange(87) / f) * 0.03 for f in (5, 7, 9, 11)]
     rows = [model.processor.apply_transcription_request(clip) for clip in clips]
     model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)

@@ -33,10 +33,28 @@ ZERO_MAX = 32767
 # and returned code tensor are sized by the caller, but the intermediate
 # INT64/byte planes never need to cover more than this many elements at once.
 _CODEC_CHUNK_VALUES = 1 << 20
+_FINITE_CHUNK_VALUES = 1 << 20
 
 
 def _row_chunk(rows: int, columns: int) -> int:
     return max(1, min(rows, _CODEC_CHUNK_VALUES // max(1, columns)))
+
+
+def _isfinite_chunked(tensor: torch.Tensor) -> bool:
+    """Check finiteness in bounded row slices instead of full planes."""
+
+    if tensor.numel() == 0:
+        return True
+    if tensor.ndim < 2:
+        return bool(torch.isfinite(tensor).all())
+    rows = int(tensor.shape[0])
+    per_row = int(tensor.numel() // rows) if rows else 0
+    rows_per_chunk = max(1, min(rows, _FINITE_CHUNK_VALUES // max(1, per_row)))
+    for start in range(0, rows, rows_per_chunk):
+        stop = min(start + rows_per_chunk, rows)
+        if not bool(torch.isfinite(tensor[start:stop]).all()):
+            return False
+    return True
 
 
 def _validate_bits(bits, *, activation=False) -> int:
@@ -273,10 +291,10 @@ def quantize_affine(
         raise TypeError("RPTQ values must be a torch tensor.")
     if not values.is_floating_point():
         raise TypeError("RPTQ values must be a floating tensor.")
-    if not bool(torch.isfinite(values).all()):
+    if not _isfinite_chunked(values):
         raise ValueError("RPTQ values must be finite.")
     work_dtype = torch.float64 if values.dtype == torch.float64 or scale.dtype == torch.float64 else torch.float32
-    work = values.to(work_dtype)
+    work = values.to(work_dtype, copy=True)
     scale_f = scale.to(device=values.device, dtype=work_dtype)
     zero_f = zero.to(device=values.device, dtype=work_dtype)
     if not bool(torch.isfinite(scale_f).all()) or bool((scale_f <= 0).any()):
@@ -285,9 +303,11 @@ def quantize_affine(
         raise ValueError("RPTQ affine zero point must be finite.")
     code_lo = -(1 << (bits - 1))
     code_hi = (1 << (bits - 1)) - 1
-    q = torch.round(work / scale_f) + zero_f
-    q = q.clamp(min=code_lo, max=code_hi)
-    return q.to(torch.int32)
+    work.div_(scale_f)
+    work.round_()
+    work.add_(zero_f)
+    work.clamp_(min=code_lo, max=code_hi)
+    return work.to(torch.int32)
 
 
 def dequantize_affine(
@@ -307,7 +327,9 @@ def dequantize_affine(
     work = codes.to(work_dtype)
     scale_f = scale.to(device=codes.device, dtype=work_dtype)
     zero_f = zero.to(device=codes.device, dtype=work_dtype)
-    return scale_f * (work - zero_f)
+    work.sub_(zero_f)
+    work.mul_(scale_f)
+    return work
 
 
 def _stream_layout(columns: int, bits: int):
@@ -330,8 +352,12 @@ def _validate_codes(codes: torch.Tensor, bits: int) -> tuple[int, int]:
         raise ValueError("RPTQ codes must be an integer tensor.")
     lo = -(1 << (bits - 1))
     hi = (1 << (bits - 1)) - 1
-    if bool(((codes < lo) | (codes > hi)).any()):
-        raise ValueError(f"RPTQ signed codes out of range [{lo}, {hi}] for {bits}-bit.")
+    rows_per_chunk = _row_chunk(rows, columns)
+    for start in range(0, rows, rows_per_chunk):
+        stop = min(start + rows_per_chunk, rows)
+        chunk = codes[start:stop]
+        if bool(((chunk < lo) | (chunk > hi)).any()):
+            raise ValueError(f"RPTQ signed codes out of range [{lo}, {hi}] for {bits}-bit.")
     return int(rows), int(columns)
 
 
@@ -346,23 +372,28 @@ def pack_codes(codes: torch.Tensor, bits: int) -> torch.Tensor:
     if bits == 8:
         for start in range(0, rows, rows_per_chunk):
             stop = min(start + rows_per_chunk, rows)
-            packed[start:stop] = (codes[start:stop].to(torch.int32) + 128).to(torch.uint8)
+            out = packed[start:stop]
+            out.copy_(codes[start:stop])
+            out.add_(128)
         return packed
     if bits == 4:
         padded_columns = columns + (columns & 1)
+        scratch = torch.zeros(
+            (rows_per_chunk, padded_columns),
+            dtype=torch.uint8,
+            device=codes.device,
+        )
         for start in range(0, rows, rows_per_chunk):
             stop = min(start + rows_per_chunk, rows)
-            unsigned = codes[start:stop].to(torch.int32) + 8
-            if padded_columns != columns:
-                padded = torch.zeros(
-                    (stop - start, padded_columns),
-                    dtype=torch.int32,
-                    device=codes.device,
-                )
-                padded[:, :columns] = unsigned
-            else:
-                padded = unsigned
-            packed[start:stop] = (padded[:, 0::2] | (padded[:, 1::2] << 4)).to(torch.uint8)
+            chunk_rows = stop - start
+            body = scratch[:chunk_rows, :columns]
+            body.copy_(codes[start:stop])
+            body.add_(8)
+            high = scratch[:chunk_rows, 1::2]
+            high.mul_(16)
+            out = packed[start:stop]
+            out.copy_(scratch[:chunk_rows, 0::2])
+            out.bitwise_or_(high)
         return packed
     codes_per_chunk, bytes_per_chunk, chunks, full_bytes = _stream_layout(columns, bits)
     offset = 1 << (bits - 1)
@@ -424,7 +455,9 @@ def unpack_codes(
     if bits == 8:
         for start in range(0, out_features, rows_per_chunk):
             stop = min(start + rows_per_chunk, out_features)
-            signed_out[start:stop] = packed[start:stop].to(torch.int32) - 128
+            out = signed_out[start:stop]
+            out.copy_(packed[start:stop])
+            out.sub_(128)
         return signed_out
     if bits == 4:
         pairs = in_features // 2
@@ -432,11 +465,21 @@ def unpack_codes(
         for start in range(0, out_features, rows_per_chunk):
             stop = min(start + rows_per_chunk, out_features)
             chunk = packed[start:stop]
+            out = signed_out[start:stop]
             if pairs:
-                signed_out[start:stop, 0 : 2 * pairs : 2] = (chunk[:, :pairs] & 0x0F).to(torch.int32) - 8
-                signed_out[start:stop, 1 : 2 * pairs : 2] = (chunk[:, :pairs] >> 4).to(torch.int32) - 8
+                even = out[:, 0 : 2 * pairs : 2]
+                even.copy_(chunk[:, :pairs])
+                even.bitwise_and_(0x0F)
+                even.sub_(8)
+                odd_columns = out[:, 1 : 2 * pairs : 2]
+                odd_columns.copy_(chunk[:, :pairs])
+                odd_columns.bitwise_right_shift_(4)
+                odd_columns.sub_(8)
             if odd:
-                signed_out[start:stop, -1] = (chunk[:, pairs] & 0x0F).to(torch.int32) - 8
+                last = out[:, -1]
+                last.copy_(chunk[:, pairs])
+                last.bitwise_and_(0x0F)
+                last.sub_(8)
         return signed_out
     codes_per_chunk, bytes_per_chunk, chunks, full_bytes = _stream_layout(in_features, bits)
     padded_columns = chunks * codes_per_chunk
@@ -632,8 +675,13 @@ def _dynamic_activation_inplace(
         raw_scale = torch.where(constant, safe_scale, torch.maximum(span_scale, offset_scale))
         scale = raw_scale.clamp_min(SCALE_FLOOR)
         zero = -torch.round(midpoint_value / scale)
-        codes = (torch.round(segment / scale) + zero).clamp(min=code_lo, max=code_hi)
-        work[:, start:stop] = scale * (codes - zero)
+        codes = segment / scale
+        codes.round_()
+        codes.add_(zero)
+        codes.clamp_(min=code_lo, max=code_hi)
+        codes.sub_(zero)
+        codes.mul_(scale)
+        segment.copy_(codes)
     return work.clamp_(min=-limit, max=limit)
 
 
@@ -667,7 +715,7 @@ def _quantize_dequantize_activations_dynamic_fp32_inplace(
     ):
         raise ValueError("RPTQ cluster bounds must cover the activation width monotonically.")
     work = values.to(torch.float32)
-    if not bool(torch.isfinite(work).all()):
+    if not _isfinite_chunked(work):
         raise ValueError("RPTQ activations must be finite.")
     out = _dynamic_activation_inplace(work, bounds_list, bits, torch.finfo(torch.float32).max)
     return out.to(dtype=values.dtype)
@@ -693,7 +741,7 @@ def quantize_dequantize_activations_dynamic(
         return values
     bounds_list = _dynamic_activation_bounds(bounds, values.shape[1])
     work = values.to(torch.float32, copy=True)
-    if not bool(torch.isfinite(work).all()):
+    if not _isfinite_chunked(work):
         raise ValueError("RPTQ activations must be finite.")
     out = _dynamic_activation_inplace(work, bounds_list, bits, torch.finfo(values.dtype).max)
     return out.to(dtype=values.dtype)

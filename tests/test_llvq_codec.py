@@ -408,6 +408,7 @@ def test_cuda_indexing_and_shortlist_match_reference(monkeypatch):
     points = _walk(tables, cosets, rank=words - tables.offsets[cosets])
     assert torch.equal(kernels.walk(words | GAIN_BIT, None, tables), points)
     assert torch.equal(kernels.walk(points, cosets, tables), words)
+    assert torch.equal(kernels.walk(torch._neg_view(-points.float()), torch._neg_view(-cosets), tables), words)
 
     # Large decode batches launch a single warp per block and can end on
     # an incomplete warp. Reuse known boundary points as the expected values.
@@ -425,6 +426,7 @@ def test_cuda_indexing_and_shortlist_match_reference(monkeypatch):
     costs[0, 1::2] = -0.0
     expected = costs.argsort(dim=-1, stable=True)[:, :8]
     assert torch.equal(kernels.shortlist(costs, 8), expected)
+    assert torch.equal(kernels.shortlist(torch._neg_view(-costs), 8), expected)
 
     blocks = torch.randn(259, 24, generator=rng, device="cuda")
     blocks[0].zero_()
@@ -468,3 +470,16 @@ def test_llvq_quiet_input_reference_excludes_zero_column_magnitudes(device):
     err = probes @ (result.quantized_weight.double() - weight.double()).T
     assert err.square().sum().item() < 2
     assert result.rotation_signs[7].abs() == 0.03125
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason="NVIDIA CUDA required")
+def test_cuda_decode_negative_view_preserves_logical_words():
+    pytest.importorskip("cuda.bindings")
+    tables = llvq_tables(torch.device("cuda"))
+    # Both sign interpretations select valid but distinct shell points.
+    words = torch.tensor([GAIN_BIT // 2 - 1, GAIN_BIT // 2 + 1], device="cuda")
+    scales = torch.ones(2, device="cuda")
+    gains = torch.ones(1, device="cuda")
+    expected, _ = llvq_decode_words(words, scales, gains, tables)
+    actual, _ = llvq_decode_words(torch._neg_view(-words), scales, gains, tables)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)

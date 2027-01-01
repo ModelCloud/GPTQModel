@@ -27,6 +27,7 @@ from ..utils.fallback import normalize_fallback
 from ..utils.logger import log_time_block, setup_logger
 from ..utils.model import move_to
 from ..utils.torch import CPU
+from ..utils.vptq import vptq_weight_is_finite
 
 
 log = setup_logger()
@@ -157,6 +158,24 @@ class VPTQProcessor(SharedInputCaptureProcessor):
             return weight.t()
         return weight
 
+    @staticmethod
+    def _w_wq_diff(source: torch.Tensor, quantized: torch.Tensor) -> torch.Tensor:
+        """Build the FP32 ``w - wq`` EoRA consumes with one FP32 plane.
+
+        The previous expression widened both operands before subtracting,
+        keeping two extra full-weight FP32 temporaries alive alongside the
+        result. Subtracting the reconstructed weight in place keeps the same
+        FP32 rounding (the narrow operand converts exactly) and leaves only
+        the retained diff plane.
+        """
+
+        # ``copy=True`` keeps a source already stored as FP32 from aliasing
+        # the destination, so the in-place subtraction never mutates the live
+        # weight parameter.
+        diff = source.to(dtype=torch.float32, copy=True)
+        diff.sub_(quantized)
+        return diff
+
     def process(
         self,
         module: NamedModule,
@@ -182,13 +201,19 @@ class VPTQProcessor(SharedInputCaptureProcessor):
 
         wq = result.quantized_weight
         replay_wq = self._replay_weight(module, wq)
-        if self.calculate_w_wq_diff:
-            w_wq_diff = (
-                module.weight.data.to(dtype=torch.float32)
-                - replay_wq.to(dtype=torch.float32)
+        if wq is not None and not vptq_weight_is_finite(wq):
+            raise ValueError(
+                f"VPTQProcessor `{module.full_name}`: `quantized_weight` contains non-finite values."
             )
+        if self.calculate_w_wq_diff:
+            w_wq_diff = self._w_wq_diff(module.weight.data, replay_wq)
         else:
             w_wq_diff = None
+
+        # The live module keeps the reconstructed weight in `module.weight`.
+        # Copying the same dense matrix into the pack payload only duplicates
+        # host memory until finalization; the codebooks and indices still move.
+        result.quantized_weight = None
 
         # The packed codebooks/indices are small relative to the weight matrix,
         # so a direct host copy is cheaper than a pinned staging round trip.

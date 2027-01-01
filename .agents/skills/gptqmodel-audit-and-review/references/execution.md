@@ -7,6 +7,11 @@ SPDX-License-Identifier: Apache-2.0 -->
   check which concrete cache and layer types the port accepts. Verify the
   injected failure reaches the active runtime after a write and that retry
   preserves the caller's cache identity.
+- For [partitioned attention](../../gptqmodel-regression-test-design/references/arithmetic.md#partitioned-attention),
+  does the second query chunk see the broadcast bias? Do unequal KV pages
+  retain their relative softmax mass under a finite padding bias?
+- For [compatibility reports](../../gptqmodel-regression-test-design/references/configuration-and-replay.md#compatibility-and-kernel-selection),
+  trace the exported rate, zero points and concrete device into the kernel validator.
 - For [inherited quantizer options](../../gptqmodel-regression-test-design/references/configuration-and-replay.md#inherited-quantizer-options),
   check whether a layer override bypasses global validation and how the
   loader handles previously serialized values.

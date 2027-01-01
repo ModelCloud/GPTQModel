@@ -25,7 +25,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, HubConfig, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, HubConfig, OffloadConfig, PlacementConfig
 from gptqmodel.nn_modules.qlinear.nvfp4 import NVFP4Linear
 from gptqmodel.quantization.config import METHOD, NVFP4Config
 
@@ -134,7 +134,7 @@ def _packed_state(model):
 def _quantize_and_save(model_id, load_kwargs, qcfg, calibration, input_ids, saved):
     model = GPTQModel.load(
         model_id,
-        quant=qcfg,
+        quantization=qcfg,
         placement=PlacementConfig(device="cuda"),
         dtypes=DtypeConfig(compute=DTYPE),
         backend=BACKEND.NVFP4_TORCH,
@@ -212,7 +212,7 @@ def test_qwen_nvfp4_schur_replay_real_model(tmp_path):
         "group_size": 16,
         "sym": True,
         "desc_act": False,
-        "offload_to_disk": False,
+        "offload": OffloadConfig(enabled=False),
     }
 
     max_path = tmp_path / "nvfp4-max"

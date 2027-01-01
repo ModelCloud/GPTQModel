@@ -9,7 +9,7 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.nn_modules.qlinear.quik import QUIKLinear
 from gptqmodel.quantization.config import QuikConfig
 
@@ -49,10 +49,10 @@ def test_quik_tiny_model_quantize_save_reload_resave(tmp_path):
         kept_columns=4,
         activation_bits=16,
         dynamic={r"+:^model\.layers\.0\.self_attn\.q$": {"kept_columns": 2}},
-        offload_to_disk=False,
-        device="cpu",
+        offload=OffloadConfig(enabled=False),
+        placement=PlacementConfig(device="cpu"),
     )
-    model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
+    model = GPTQModel.load(str(source_dir), quantization=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     calibration = [
         {
             "input_ids": torch.tensor([[1, 3, 5, 7, 9, 11, 13, 15]]),
@@ -154,10 +154,10 @@ def test_quik_a4_and_a16_round_trip(tmp_path, activation_bits, placement):
         bits=4,
         **options,
         activation_bits=activation_bits,
-        offload_to_disk=False,
-        device="cpu",
+        offload=OffloadConfig(enabled=False),
+        placement=PlacementConfig(device="cpu"),
     )
-    model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32))
+    model = GPTQModel.load(str(source_dir), quantization=qcfg, dtypes=DtypeConfig(compute=torch.float32))
     calibration = [
         {
             "input_ids": torch.tensor([[1, 3, 5, 7, 9, 11, 13, 15]]),

@@ -10,6 +10,7 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | afmoe | causal, moe | Y | Y | Y | Y | Y | Y | - | - | - |
 | agnes | vision | Y | Y | Y | Y | Y | - | - | - | - |
 | altclip | vision | Y | Y | Y | Y | Y | Y | - | - | - |
+| altclip_vision_model | vision | Y | Y | Y | Y | Y | Y | - | - | - |
 | apertus | causal | Y | Y | Y | Y | Y | Y | - | - | - |
 | apertus1p5 | vision | Y | Y | Y | Y | Y | Y | - | - | - |
 | apertus1p5_text | causal | Y | Y | Y | Y | Y | Y | - | - | - |
@@ -37,6 +38,7 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | blenderbot-small | causal | Y | Y | Y | Y | Y | Y | - | - | - |
 | blip | vision | Y | - | - | - | - | - | - | - | - |
 | blip-2 | vision | Y | Y | - | - | - | - | - | - | - |
+| blip_vision_model | vision | Y | - | - | - | - | - | - | - | - |
 | bloom | causal | Y | - | - | - | - | - | - | - | - |
 | blt | causal | Y | Y | - | - | - | - | - | - | - |
 | bridgetower | vision | Y | Y | - | - | - | - | - | - | - |
@@ -45,10 +47,16 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | canary | audio | Y | Y | - | - | - | - | - | - | - |
 | chatglm | causal | Y | Y | - | - | - | - | - | - | - |
 | chinese_clip | vision | Y | Y | Y | Y | Y | Y | - | - | - |
+| chinese_clip_text_model | text | Y | Y | - | - | - | - | - | - | - |
+| chinese_clip_vision_model | vision | Y | Y | Y | Y | Y | Y | - | - | - |
 | clap | audio | Y | - | - | - | - | - | - | - | - |
+| clap_audio_model | audio | Y | - | - | - | - | - | - | - | - |
 | clip | vision | Y | Y | Y | Y | Y | Y | - | - | - |
+| clip_text_model | text | Y | Y | Y | Y | Y | Y | - | - | - |
 | clip_vision_model | vision | Y | Y | Y | Y | Y | Y | - | - | - |
 | clipseg | vision | Y | Y | - | - | - | - | - | - | - |
+| clipseg_text_model | text | Y | Y | - | - | - | - | - | - | - |
+| clipseg_vision_model | vision | Y | Y | - | - | - | - | - | - | - |
 | clover_moe | moe | Y | Y | - | - | - | - | - | - | - |
 | codegen | causal | Y | Y | Y | Y | Y | Y | - | - | - |
 | cohere | causal, dense, rope | Y | Y | Y | Y | Y | Y | - | - | - |
@@ -178,6 +186,8 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | grinmoe | causal, moe | Y | Y | - | - | - | - | - | - | - |
 | grounding-dino | vision | Y | - | - | - | - | - | - | - | - |
 | groupvit | vision | Y | - | - | - | - | - | - | - | - |
+| groupvit_text_model | text | Y | - | - | - | - | - | - | - | - |
+| groupvit_vision_model | vision | Y | - | - | - | - | - | - | - | - |
 | helium | causal, dense, rope | Y | Y | Y | Y | Y | Y | - | - | - |
 | hiera | vision | Y | - | - | - | - | - | - | - | - |
 | hrm_text | causal | Y | Y | Y | Y | Y | Y | - | - | - |
@@ -345,7 +355,10 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | ovis2_6_moe | causal, moe | Y | Y | - | - | - | - | - | - | - |
 | ovis2_6_next | causal, moe | Y | Y | - | - | - | - | - | - | - |
 | owlv2 | vision | Y | Y | - | - | - | - | - | - | - |
+| owlv2_vision_model | vision | Y | Y | - | - | - | - | - | - | - |
 | owlvit | vision | Y | Y | - | - | - | - | - | - | - |
+| owlvit_text_model | text | Y | Y | - | - | - | - | - | - | - |
+| owlvit_vision_model | vision | Y | Y | - | - | - | - | - | - | - |
 | paddleocr_vl | vision | Y | Y | - | - | - | - | - | - | - |
 | paligemma | vision | Y | Y | - | - | - | - | - | - | - |
 | parakeet_ctc | audio | Y | Y | - | - | - | - | - | - | - |
@@ -440,6 +453,9 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | sew-d | audio | Y | - | - | - | - | - | - | - | - |
 | siglip | vision | Y | Y | Y | Y | Y | Y | - | - | - |
 | siglip2 | vision | Y | Y | Y | Y | Y | Y | - | - | - |
+| siglip2_vision_model | vision | Y | Y | Y | Y | Y | Y | - | - | - |
+| siglip_text_model | dense, text | Y | Y | Y | Y | Y | Y | - | - | - |
+| siglip_vision_model | vision | Y | Y | Y | Y | Y | Y | - | - | - |
 | smollm3 | causal, dense, rope | Y | Y | Y | Y | Y | Y | - | - | - |
 | smolvlm | vision | Y | Y | Y | Y | Y | Y | - | - | - |
 | solar_open | causal, moe | Y | Y | Y | Y | Y | Y | - | - | - |
@@ -499,6 +515,7 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | wavlm | audio | Y | - | - | - | - | - | - | - | - |
 | whisper | audio, causal | Y | Y | Y | Y | Y | Y | - | - | - |
 | xclip | video, vision | Y | Y | Y | Y | Y | Y | - | - | - |
+| xclip_vision_model | video, vision | Y | Y | - | - | - | - | - | - | - |
 | xglm | causal | Y | Y | - | - | - | - | - | - | - |
 | xing4_0 | causal, moe | Y | Y | - | - | - | - | - | - | - |
 | xlm | text | Y | - | - | - | - | - | - | - | - |

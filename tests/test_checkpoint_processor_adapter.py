@@ -9,6 +9,7 @@ import pytest
 import torch
 
 import gptqmodel
+from gptqmodel import OffloadConfig
 from gptqmodel.adapter.adapter import Lora
 from gptqmodel.looper import checkpoint as checkpoint_module
 from gptqmodel.looper import gptq_checkpoint
@@ -54,8 +55,7 @@ def test_auto_checkpoint_path_uses_offload_root(tmp_path):
 
     model = SimpleNamespace(
         quantize_config=SimpleNamespace(
-            offload_to_disk=True,
-            offload_to_disk_path=str(offload_root),
+            offload=OffloadConfig(enabled=True, path=str(offload_root)),
         )
     )
     with (
@@ -67,7 +67,7 @@ def test_auto_checkpoint_path_uses_offload_root(tmp_path):
     assert attempt.parent == offload_root
     # The attempt is run-owned state; the caller's config keeps its root so a
     # second model sharing it still resolves `auto` there (#5361).
-    assert model.quantize_config.offload_to_disk_path == str(offload_root)
+    assert model.quantize_config.offload.path == str(offload_root)
     assert not hasattr(model, "_checkpoint_offload_attempt_root")
 
 
@@ -89,8 +89,7 @@ def test_auto_checkpoint_path_reuses_root_after_retry(tmp_path):
 
     model = SimpleNamespace(
         quantize_config=SimpleNamespace(
-            offload_to_disk=True,
-            offload_to_disk_path=str(offload_root),
+            offload=OffloadConfig(enabled=True, path=str(offload_root)),
         )
     )
     checkpoint = CheckpointConfig()
@@ -102,15 +101,14 @@ def test_auto_checkpoint_path_reuses_root_after_retry(tmp_path):
     assert captured == [str(offload_root), str(offload_root)]
     assert first_attempt != second_attempt
     assert first_attempt.parent == second_attempt.parent == offload_root
-    assert model.quantize_config.offload_to_disk_path == str(offload_root)
+    assert model.quantize_config.offload.path == str(offload_root)
 
 
 def test_checkpoint_session_restores_run_state_after_failure(tmp_path):
     offload_root = tmp_path / "offload"
     offload_root.mkdir()
     shared = SimpleNamespace(
-        offload_to_disk=True,
-        offload_to_disk_path=str(offload_root),
+        offload=OffloadConfig(enabled=True, path=str(offload_root)),
     )
     model = SimpleNamespace(quantize_config=shared)
 
@@ -134,7 +132,7 @@ def test_checkpoint_session_restores_run_state_after_failure(tmp_path):
 
     assert not hasattr(model, "_checkpoint_offload_attempt_root")
     assert model.quantize_config is shared
-    assert shared.offload_to_disk_path == str(offload_root)
+    assert shared.offload.path == str(offload_root)
 
 
 @pytest.mark.parametrize("rocm", [True, False])
@@ -144,8 +142,7 @@ def test_checkpoint_session_drains_rocm_warmups_before_installing_handlers(
 ):
     model = SimpleNamespace(
         quantize_config=SimpleNamespace(
-            offload_to_disk=True,
-            offload_to_disk_path=str(tmp_path),
+            offload=OffloadConfig(enabled=True, path=str(tmp_path)),
         )
     )
     previous = signal.getsignal(sig)
@@ -176,7 +173,7 @@ def test_checkpoint_session_drains_rocm_warmups_before_installing_handlers(
 
 def test_checkpoint_identity_includes_method_specific_settings():
     config = GPTQConfig(
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         adapter=Lora(rank=4, path="adapter-source"),
     )
     baseline = gptq_checkpoint._checkpoint_quantization_identity(config)
@@ -197,7 +194,7 @@ def test_checkpoint_identity_includes_method_specific_settings():
 
 def test_checkpoint_resume_rejects_changed_method_settings(tmp_path):
     config = GPTQConfig(
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         adapter=Lora(rank=4, path="adapter-source"),
     )
     baseline = {

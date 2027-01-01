@@ -9,10 +9,12 @@ from types import SimpleNamespace
 import torch
 
 import gptqmodel.quantization.config as quant_config_module
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.exllamav3_processor import EXL3Processor
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.models.shared_input import build_shared_input_plan
 from gptqmodel.quantization import EXL3Config, QuantizeConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 def test_quantize_config_offload_path_defaults_to_tempdir(monkeypatch):
@@ -26,9 +28,9 @@ def test_quantize_config_offload_path_defaults_to_tempdir(monkeypatch):
 
     monkeypatch.setattr(quant_config_module, "_SharedTemporaryDirectory", FakeTemporaryDirectory)
 
-    cfg = QuantizeConfig(offload_to_disk=True)
+    cfg = QuantizeConfig(offload=OffloadConfig(enabled=True))
 
-    assert cfg.offload_to_disk_path == "/tmp/gptqmodel_quant_cfg"
+    assert cfg.offload.path == "/tmp/gptqmodel_quant_cfg"
     assert isinstance(cfg._offload_temp_dir, FakeTemporaryDirectory)
 
 
@@ -43,9 +45,9 @@ def test_exl3_config_offload_path_defaults_to_tempdir(monkeypatch):
 
     monkeypatch.setattr(quant_config_module, "_SharedTemporaryDirectory", FakeTemporaryDirectory)
 
-    cfg = EXL3Config(offload_to_disk=True)
+    cfg = EXL3Config(offload=OffloadConfig(enabled=True))
 
-    assert cfg.offload_to_disk_path == "/tmp/gptqmodel_exl3_cfg"
+    assert cfg.offload.path == "/tmp/gptqmodel_exl3_cfg"
     assert isinstance(cfg._offload_temp_dir, FakeTemporaryDirectory)
 
 
@@ -63,9 +65,8 @@ def test_exl3_projection_capture_does_not_allocate_an_offload_tempdir(
     )
     qcfg = EXL3Config(
         bits=2.0,
-        offload_to_disk=True,
-        offload_to_disk_path=str(tmp_path / "shared-offload"),
-        device="cpu",
+        offload=OffloadConfig(enabled=True, path=str(tmp_path / 'shared-offload')),
+        placement=PlacementConfig(device="cpu"),
     )
     processor = EXL3Processor.__new__(EXL3Processor)
     processor.qcfg = qcfg
@@ -81,9 +82,9 @@ def test_exl3_projection_capture_does_not_allocate_an_offload_tempdir(
     processor.preprocess(module)
 
     capture = processor.tasks[module.name]["capture"]
-    assert capture.qcfg.offload_to_disk is False
-    assert capture.qcfg.offload_to_disk_path is None
-    assert processor.tasks[module.name]["qcfg"].offload_to_disk_path == str(
+    assert capture.qcfg.offload.enabled is False
+    assert capture.qcfg.offload.path is None
+    assert processor.tasks[module.name]["qcfg"].offload.path == str(
         tmp_path / "shared-offload"
     )
 
@@ -91,9 +92,8 @@ def test_exl3_projection_capture_does_not_allocate_an_offload_tempdir(
 def test_exl3_gate_up_uses_the_placement_device_and_generic_dedup(tmp_path):
     qcfg = EXL3Config(
         bits=2.0,
-        offload_to_disk=True,
-        offload_to_disk_path=str(tmp_path / "shared-offload"),
-        device="cpu",
+        offload=OffloadConfig(enabled=True, path=str(tmp_path / 'shared-offload')),
+        placement=PlacementConfig(device="cpu"),
         moe_vram_strategy_devices=["cpu"],
     )
     processor = EXL3Processor.__new__(EXL3Processor)

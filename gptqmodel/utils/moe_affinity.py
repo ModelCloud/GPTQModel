@@ -26,6 +26,9 @@ from typing import Any, Dict, Optional, Tuple
 import torch
 
 
+_VALIDATION_CHUNK_BYTES = 4 * 1024 * 1024
+
+
 @dataclass
 class _RoutingEntry:
     hidden_states: torch.Tensor
@@ -172,18 +175,14 @@ class MoEAffinityCapture:
             raise RuntimeError("MoEQuant AGQ: expert input must be a 2-D routed tensor.")
 
         # The eager routed loop is slot-major and Defuser's linear loop is
-        # token-major. Validate against the actual input before weighting a Hessian.
+        # token-major. Validate against the actual input before weighting a
+        # Hessian, in bounded row chunks so the validation copy does not scale
+        # with the full routed activation.
         selected = entry.top_k_index == expert_index
         slots, tokens = torch.where(selected.T)
-        expected = entry.hidden_states[tokens.to(entry.hidden_states.device)].to(
-            device=inp.device, dtype=inp.dtype
-        )
-        if not torch.equal(expected, inp):
+        if not self._rows_match(entry.hidden_states, tokens, inp):
             tokens, slots = torch.where(selected)
-            expected = entry.hidden_states[tokens.to(entry.hidden_states.device)].to(
-                device=inp.device, dtype=inp.dtype
-            )
-            if not torch.equal(expected, inp):
+            if not self._rows_match(entry.hidden_states, tokens, inp):
                 raise RuntimeError(
                     f"MoEQuant AGQ: routed rows for `{container_name}.{expert_index}` "
                     "do not match the captured routing order."
@@ -200,8 +199,52 @@ class MoEAffinityCapture:
             )
         entry.rows_by_expert[expert_index] = (tokens, weights)
 
+    @staticmethod
+    def _rows_match(
+        hidden_states: torch.Tensor, tokens: torch.Tensor, inp: torch.Tensor
+    ) -> bool:
+        if (
+            hidden_states.ndim != 2
+            or hidden_states.shape[1] != inp.shape[1]
+            or tokens.numel() != inp.shape[0]
+        ):
+            return False
+        if tokens.numel() == 0:
+            return True
+        width = max(1, int(inp.shape[1]))
+        row_step = max(
+            1,
+            _VALIDATION_CHUNK_BYTES // max(1, inp.element_size()) // width,
+        )
+        if inp.device.type == "cpu":
+            for start in range(0, tokens.numel(), row_step):
+                stop = min(start + row_step, tokens.numel())
+                expected = hidden_states[tokens[start:stop].to(hidden_states.device)].to(
+                    device=inp.device, dtype=inp.dtype
+                )
+                matched = torch.equal(expected, inp[start:stop])
+                del expected
+                if not matched:
+                    return False
+            return True
+        matched = None
+        for start in range(0, tokens.numel(), row_step):
+            stop = min(start + row_step, tokens.numel())
+            expected = hidden_states[tokens[start:stop].to(hidden_states.device)].to(
+                device=inp.device, dtype=inp.dtype
+            )
+            chunk_match = torch.all(expected == inp[start:stop])
+            matched = chunk_match if matched is None else matched & chunk_match
+            del expected
+        return True if matched is None else bool(matched)
+
     def calibration_rows(
-        self, name: str, inp: torch.Tensor, keep_mask: Optional[torch.Tensor] = None
+        self,
+        name: str,
+        inp: torch.Tensor,
+        keep_mask: Optional[torch.Tensor] = None,
+        *,
+        all_kept: bool = False,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """Return the expert's calibration inputs and affinities in matching order."""
         container_name, expert_index = self._experts[name]
@@ -225,5 +268,7 @@ class MoEAffinityCapture:
             raise RuntimeError(
                 f"MoEQuant AGQ: calibration mask for `{name}` does not match the experts container's token rows."
             )
+        if all_kept:
+            return inp, weights
         keep_rows = keep_mask.reshape(-1).to(device=tokens.device, dtype=torch.bool)[tokens].to(inp.device)
         return inp[keep_rows].contiguous(), weights[keep_rows]

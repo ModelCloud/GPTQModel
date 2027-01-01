@@ -561,8 +561,10 @@ def range_safe_vector_norm_rows(x: torch.Tensor) -> torch.Tensor:
     """Compute FP64 row norms, accumulating wide only on exceptional native rows."""
     if x.device.type == "cpu" and x.dtype in (torch.bfloat16, torch.float32):
         norms = torch.linalg.vector_norm(x, dim=1, dtype=torch.float32).double()
-        exceptional = torch.where(norms.isinf() | (norms < 2.0**-63))[0]
         width = x.shape[1]
+        # Match CUDA needs_wide_sum. The loss from subnormal squares grows with row width.
+        threshold = math.sqrt(width * torch.finfo(torch.float32).tiny)
+        exceptional = torch.where(norms.isinf() | (norms < threshold))[0]
         step = max(1, _CPU_EXCEPTIONAL_ROW_ELEMENTS // max(1, width))
         for start in range(0, exceptional.numel(), step):
             indices = exceptional[start : start + step]

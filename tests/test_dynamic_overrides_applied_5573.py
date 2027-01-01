@@ -12,6 +12,7 @@ import threading
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper import paro_processor as paro_processor_module
 from gptqmodel.looper.gptq_processor import clone_gptq_config_for_module
 from gptqmodel.looper.paro_processor import ParoProcessor
@@ -60,13 +61,13 @@ def test_rtn_dynamic_mse_override_changes_the_quantized_weight():
     with torch.no_grad():
         linear.weight.copy_(torch.randn(64, 256) * 0.02)
 
-    base = RTNConfig(bits=4, group_size=128, offload_to_disk=False)
-    top_level = RTNConfig(bits=4, group_size=128, mse=2.0, offload_to_disk=False)
+    base = RTNConfig(bits=4, group_size=128, offload=OffloadConfig(enabled=False))
+    top_level = RTNConfig(bits=4, group_size=128, mse=2.0, offload=OffloadConfig(enabled=False))
     dynamic = RTNConfig(
         bits=4,
         group_size=128,
         dynamic={"+:.*": {"mse": 2.0}},
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     clone = clone_weight_only_config_for_module(dynamic, MODULE_NAME)
 
@@ -93,7 +94,7 @@ def test_gptq_dynamic_damp_auto_increment_is_copied_to_the_module_clone():
         bits=4,
         group_size=128,
         dynamic={"+:.*q_proj": {"damp_auto_increment": 0.5}},
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     clone = clone_gptq_config_for_module(dynamic, MODULE_NAME)
 
@@ -114,7 +115,7 @@ def test_paro_module_clone_applies_optimizer_fields_without_mutating_the_run_con
     qcfg = ParoConfig(
         bits=4,
         group_size=128,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         dynamic={
             "+:.*q_proj": {
                 "krot": 1,
@@ -162,7 +163,7 @@ def test_paro_quantize_one_module_forwards_the_per_module_clone(monkeypatch):
         bits=4,
         group_size=128,
         opt_stage_impl="reference",
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         dynamic={
             "+:.*q_proj": {
                 "krot": 1,
@@ -218,7 +219,7 @@ def test_paro_grouped_scope_applies_per_module_rotation_keys(monkeypatch):
         bits=4,
         group_size=8,
         opt_scope="layer",
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         dynamic={"+:.*q_proj": {"krot": 1, "opt_pair_ratio": 0.25, "opt_seed": 7}},
     )
     processor = _bare_paro_processor(qcfg)
@@ -240,7 +241,7 @@ def test_paro_module_scope_accepts_shared_optimizer_keys_per_module():
     cfg = ParoConfig(
         bits=4,
         group_size=128,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         dynamic={"+:.*": {"opt_rotation_epochs": 0, "opt_rotation_lr": 0.5}},
     )
 
@@ -256,7 +257,7 @@ def test_paro_grouped_scope_rejects_optimizer_keys_it_cannot_apply():
             bits=4,
             group_size=128,
             opt_scope="layer",
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
             dynamic={"+:.*": {"opt_rotation_epochs": 0}},
         )
 
@@ -269,6 +270,6 @@ def test_paro_rejects_per_module_opt_scope():
         ParoConfig(
             bits=4,
             group_size=128,
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
             dynamic={"+:.*": {"opt_scope": "module"}},
         )

@@ -4,12 +4,13 @@
 import json
 from pathlib import Path
 
+import pytest
 import torch
 from datashoal import SafeTensors
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, OffloadConfig
 from gptqmodel.models.definitions.molmo3 import Molmo3QModel
 from gptqmodel.models.ports.molmo3.configuration_molmo3 import Molmo3Config
 from gptqmodel.models.ports.molmo3.grounding import GroundingState
@@ -20,6 +21,7 @@ from gptqmodel.models.ports.molmo3.video_processing_molmo3 import Molmo3VideoPro
 from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization import AWQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.weight_loader.source import CheckpointSource
 
 
@@ -168,9 +170,9 @@ def test_molmo3_awq_plain_quantization_packs_the_language_decoder(tmp_path):
         image_processor=Molmo2ImageProcessor(), video_processor=Molmo3VideoProcessor(), tokenizer=tokenizer,
     ).save(tmp_path)
 
-    quantize_config = AWQConfig(bits=4, group_size=-1, device="cpu", offload_to_disk=False, fallback=None)
+    quantize_config = AWQConfig(bits=4, group_size=-1, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False), fallback=None)
     model = GPTQModel.load(
-        str(tmp_path), quant=quantize_config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.AWQ_TORCH, attn=EagerAttn(),
+        str(tmp_path), quantization=quantize_config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.AWQ_TORCH, attn=EagerAttn(),
     )
     expected = {
         name for name, module in model.model.named_modules()
@@ -183,3 +185,13 @@ def test_molmo3_awq_plain_quantization_packs_the_language_decoder(tmp_path):
     assert {name for name, module in model.model.named_modules() if isinstance(module, BaseQuantLinear)} == expected
     with torch.inference_mode():
         assert torch.isfinite(model.model(input_ids=ids[:1, :8], use_cache=False).logits).all()
+
+
+@pytest.mark.parametrize("keep", [0, 2])
+def test_aligned_loss_and_accumulation_count(keep):
+    model = Molmo3ForConditionalGeneration.build(tiny_molmo3_config(), attn_implementation="eager").eval()
+    ids = torch.tensor([[1, 4, 5, 2]])
+    targets = torch.tensor([[4, 5, 2, -100]])[:, -keep:]
+    output = model(ids, labels=ids, shift_labels=targets, logits_to_keep=keep, num_items_in_batch=6)
+    expected = torch.nn.functional.cross_entropy(output.logits.transpose(1, 2), targets, reduction="sum") / 6
+    torch.testing.assert_close(output.loss, expected)

@@ -175,8 +175,8 @@ def test_videomae_nested_checkpoint_and_packed_reload(tmp_path, recipe, architec
     torch.testing.assert_close(direct.state_dict(), dense.state_dict(), rtol=0, atol=0)
     (source / "preprocessor_config.json").write_text(json.dumps({"size": 16, "crop_size": 16}), encoding="utf-8")
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
-    quant = recipe(bits=4, group_size=16, device="cpu", fallback=None)
-    working = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder="variants/base", offline=True), **options)
+    quant = recipe(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None)
+    working = GPTQModel.load(tmp_path, quantization=quant, hub=HubConfig(subfolder="variants/base", offline=True), **options)
     rng = torch.Generator().manual_seed(61)
     clips = torch.randint(0, 256, (5, 4, 3, 21, 19), generator=rng, dtype=torch.uint8)
     rows = [dict(working.processor(im, return_tensors="pt")) for im in clips[:4]]
@@ -201,3 +201,28 @@ def test_videomae_nested_checkpoint_and_packed_reload(tmp_path, recipe, architec
     with torch.inference_mode():
         field = "last_hidden_state" if architecture is VideoMAEModel else "logits"
         torch.testing.assert_close(packed(**inputs)[field], working(**inputs)[field], atol=0, rtol=0)
+
+
+@torch.inference_mode()
+def test_videomae_single_sample_tubelets_require_unnormalized_loss():
+    opts = dict(
+        _TINY, image_size=2, num_frames=2, patch_size=1, tubelet_size=1,
+        decoder_hidden_size=32, decoder_num_attention_heads=4,
+        decoder_intermediate_size=64, decoder_num_hidden_layers=1,
+    )
+    with pytest.raises(ValueError, match="two samples per channel"):
+        VideoMAEForPreTraining(VideoMAEConfig(**opts))
+    model = VideoMAEForPreTraining(VideoMAEConfig(**opts, norm_pix_loss=False)).eval()
+    output = model(torch.randn(1, 2, 3, 2, 2), torch.arange(8)[None] % 2 == 0)
+    assert torch.isfinite(output.loss)
+
+
+@pytest.mark.parametrize("architectures", [None, ["VideoMAEForVideoClassification"]])
+@torch.inference_mode()
+def test_videomae_classifier_without_mean_pooling(architectures):
+    config = VideoMAEConfig(**_TINY, use_mean_pooling=False, architectures=architectures)
+    model = VideoMAEForVideoClassification(config).eval()
+    assert model.fc_norm is None
+    pixels = torch.randn(2, 4, 3, 16, 16)
+    expected = model.classifier(model.videomae(pixels)[:, 0])
+    torch.testing.assert_close(model(pixels).logits, expected)

@@ -77,8 +77,8 @@ class Llama4QModel(BaseQModel):
                     branch.pop("", None)
 
     @classmethod
-    def _resolve_effective_module_tree(cls, model, quantize_config, detector=None):
-        tree = super()._resolve_effective_module_tree(model, quantize_config, detector=detector)
+    def _resolve_effective_module_tree(cls, model, quantization, detector=None):
+        tree = super()._resolve_effective_module_tree(model, quantization, detector=detector)
         config = cls._decoder_config(getattr(model, "config", None))
         num_layers = getattr(config, "num_hidden_layers", None)
         moe_layers = getattr(config, "moe_layers", None)

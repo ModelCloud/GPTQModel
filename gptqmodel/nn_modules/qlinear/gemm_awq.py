@@ -10,7 +10,7 @@ import torch
 from torch import nn
 
 from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
-from gptqmodel_torch.awq import awq_affine_codes
+from gptqmodel_torch.awq import _AWQ_AFFINE_TILE_ELEMENTS, awq_affine_codes
 
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
@@ -45,6 +45,7 @@ from ._numerics import (
     needs_wide_bias_epilogue,
     scales_narrowed_by,
 )
+from ._pack_validation import validate_pack_tensor
 
 
 # Scratch contract:
@@ -65,6 +66,16 @@ _AWQ_MAX_ROW_CHUNKS = 4
 # product plane can use a 32 MiB row-chunk budget without increasing peak
 # memory over the old full-weight path.
 _AWQ_GEMM_NATIVE_PRODUCT_CHUNK_BYTES = 32 * 1024 * 1024
+# The full-weight fallback keeps the full reconstructed weight but bounds the
+# FP32 product plane. With a stored bias, the fused add-and-round saves a
+# separate bias pass, so Blackwell long prefills use up to six chunks. Without
+# a bias the per-chunk cast only pays when rows exceed in_features, and three
+# chunks stay within measurement noise. Ada keeps two chunks because its wide
+# layers already take the output-column tiled path and two chunks measured
+# faster than one full-row GEMM.
+_AWQ_FULL_WEIGHT_MAX_ROW_CHUNKS = 6
+_AWQ_FULL_WEIGHT_NO_BIAS_MAX_ROW_CHUNKS = 3
+_AWQ_ADA_FULL_WEIGHT_MAX_ROW_CHUNKS = 2
 # Bound each reconstructed weight tile to one 8 MiB output-column panel.
 # A 4096x4096 FP16 weight is 32 MiB, so four 1024-column panels keep the
 # resident weight plane small while each GEMM stays wide enough to fill SMs.
@@ -140,6 +151,49 @@ def _awq_chunk_rows(rows: int, out_features: int, budget_bytes: int) -> int:
         return rows
     chunks = min(
         _AWQ_MAX_ROW_CHUNKS, max(1, (rows + budget_rows - 1) // budget_rows)
+    )
+    return (rows + chunks - 1) // chunks
+
+
+def _awq_full_weight_chunk_rows(
+    rows: int,
+    in_features: int,
+    out_features: int,
+    device,
+    has_bias: bool,
+) -> int:
+    """Row chunk for the full-weight fallback, or ``0`` to keep one GEMM.
+
+    Row splitting measured neutral or faster only on Ada and Blackwell, and
+    only for long prefills where the output plane already dominates the
+    reconstructed weight. A stored bias allows Blackwell to use up to six
+    chunks because the fused add-and-round pays for the extra GEMM launches.
+    Without a bias the per-chunk cast only pays when rows exceed in_features,
+    capped at three chunks on Blackwell and two on Ada. Shapes outside that
+    domain keep the single-GEMM path and its original allocation order.
+    """
+
+    family = tuning_family(device)
+    if family not in ("ada", "blackwell"):
+        return 0
+    if rows <= 0 or rows < in_features:
+        return 0
+    if not has_bias and rows <= in_features:
+        return 0
+    budget_rows = max(
+        1,
+        _AWQ_GEMM_NATIVE_PRODUCT_CHUNK_BYTES // max(1, out_features * 4),
+    )
+    if rows <= 2 * budget_rows:
+        return 0
+    if family == "ada":
+        max_chunks = _AWQ_ADA_FULL_WEIGHT_MAX_ROW_CHUNKS
+    elif has_bias:
+        max_chunks = _AWQ_FULL_WEIGHT_MAX_ROW_CHUNKS
+    else:
+        max_chunks = _AWQ_FULL_WEIGHT_NO_BIAS_MAX_ROW_CHUNKS
+    chunks = min(
+        max_chunks, max(1, (rows + budget_rows - 1) // budget_rows)
     )
     return (rows + chunks - 1) // chunks
 
@@ -255,6 +309,40 @@ def _awq_tiled_forward(
             )
             del product
         del weight
+    return output
+
+
+def _awq_full_weight_row_chunked(
+    x_2d: torch.Tensor,
+    weight: torch.Tensor,
+    bias: Optional[torch.Tensor],
+    chunk_rows: int,
+) -> torch.Tensor:
+    """Full reconstructed weight over bounded FP32 product row chunks.
+
+    The GEMM keeps the full output-column width, so each row chunk uses the
+    same matrix shape as the single-GEMM path except for fewer rows. The
+    activation-dtype output is filled chunk by chunk and each FP32 product is
+    released before the next chunk. A stored bias is added and rounded into
+    the output in one kernel, so a wider bias needs no promoted plane.
+    """
+
+    rows = x_2d.shape[0]
+    out_features = weight.shape[1]
+    bias_addend = None if bias is None else fp32_bias_operand(bias, x_2d.device)
+    output = torch.empty(
+        (rows, out_features), dtype=x_2d.dtype, device=x_2d.device
+    )
+    for row_start in range(0, rows, chunk_rows):
+        row_stop = min(row_start + chunk_rows, rows)
+        product = _awq_fp32_output_mm(x_2d[row_start:row_stop], weight)
+        if bias_addend is None:
+            output[row_start:row_stop].copy_(product)
+        else:
+            # The wide add and the activation-dtype rounding run in one
+            # kernel, so a wider bias needs no promoted product plane.
+            torch.add(product, bias_addend, out=output[row_start:row_stop])
+        del product
     return output
 
 
@@ -541,19 +629,31 @@ class AwqGemmFn(torch.autograd.Function):
                 # matmul rounds before the bias add and is measurably less accurate.
                 if weight.dtype != x.dtype:
                     weight = weight.to(dtype=x.dtype)
-                out = _awq_fp32_output_mm(x_2d, weight)
-                if bias is not None:
-                    bias_addend = fp32_bias_operand(bias, out.device)
-                    if out.dtype != bias_addend.dtype:
-                        out = out.to(
-                            torch.promote_types(out.dtype, bias_addend.dtype)
-                        )
-                    out.add_(bias_addend)
-                # The reconstructed weight is only needed by the matmul; release it
-                # before the final cast so the weight and output planes never
-                # overlap with the wide product.
-                del weight
-                out = out.to(dtype=x.dtype)
+                chunk_rows = _awq_full_weight_chunk_rows(
+                    rows,
+                    x_2d.shape[-1],
+                    out_features,
+                    x_2d.device,
+                    bias is not None,
+                )
+                if chunk_rows:
+                    out = _awq_full_weight_row_chunked(
+                        x_2d, weight, bias, chunk_rows
+                    )
+                    del weight
+                else:
+                    out = _awq_fp32_output_mm(x_2d, weight)
+                    # The reconstructed weight is only needed by the matmul;
+                    # release it before the bias add and final cast.
+                    del weight
+                    if bias is None:
+                        out = out.to(dtype=x.dtype)
+                    else:
+                        bias_addend = fp32_bias_operand(bias, out.device)
+                        rounded = torch.empty_like(out, dtype=x.dtype)
+                        torch.add(out, bias_addend, out=rounded)
+                        del out
+                        out = rounded
         elif bias is not None:
             # The split-K partials are already FP32. Ask for an FP32 result and
             # add the stored bias there, so a finite sum that overflows the
@@ -913,10 +1013,16 @@ class AwqGEMMLinear(AWQuantLinear):
         return out.reshape(out_shape)
 
     def pack(self, linear: nn.Module, scales: torch.Tensor, zeros: torch.Tensor, g_idx: torch.Tensor=None):
-        # need scales and zeros info for real quantization
-        assert scales is not None and zeros is not None
         if self.bits != 4:
             raise NotImplementedError("Only 4-bit are supported for now.")
+
+        weight = source_weight_out_in(linear)
+        n, k = weight.shape
+        # Affine arithmetic can broadcast a singleton row, but the packed
+        # checkpoint requires one value per output and input group.
+        shape = (n, (k + self.group_size - 1) // self.group_size)
+        for field, value in (("scales", scales), ("zeros", zeros)):
+            validate_pack_tensor(value, context="AWQ GEMM", field=field, shape=shape, dtype=None)
 
         scale_dtype = scales.dtype if scales.dtype in (torch.float16, torch.bfloat16) else torch.float16
         # Validate the storage cast before replacing any module state: a scale
@@ -929,27 +1035,37 @@ class AwqGEMMLinear(AWQuantLinear):
             stored_bias = linear.bias.detach().clone()
         else:
             stored_bias = None
-        weight = source_weight_out_in(linear)
         # The checkpoint decodes with the stored scale, so derive the affine
         # codes from that same grid (#5605).
-        intweight = awq_affine_codes(
-            weight, stored_scales, zeros, self.group_size, (1 << self.bits) - 1,
-        ).t().to(torch.int32).contiguous()
-
         best_device = str(linear.weight.device)
 
-        # Avoid: The operator 'aten::__lshift__.Scalar' is not currently implemented for the MPS device
-        if "mps" in best_device:
-            intweight = to_cpu(intweight)
+        def pack_rows(rows: slice) -> torch.Tensor:
+            codes = awq_affine_codes(
+                weight[rows], stored_scales[rows], zeros[rows], self.group_size, (1 << self.bits) - 1,
+            ).t().to(torch.int32).contiguous()
+            # MPS lacks the scalar left shift used by the packer.
+            return _pack_awq_columns(to_cpu(codes) if "mps" in best_device else codes, self.bits)
 
-        qweight = _pack_awq_columns(intweight, self.bits)
+        # Tile along N on whole word boundaries. Only the packed destination
+        # survives between tiles, even for a short final group of words.
+        lanes = 32 // self.bits
+        tile_rows = lanes * max(1, _AWQ_AFFINE_TILE_ELEMENTS // (lanes * max(1, k)))
+        if n <= tile_rows:
+            qweight = pack_rows(slice(None))
+        else:
+            target = "cpu" if "mps" in best_device else weight.device
+            qweight = torch.empty((k, n // lanes), dtype=torch.int32, device=target)
+            for start in range(0, n, tile_rows):
+                stop = min(n, start + tile_rows)
+                qweight[:, start // lanes:stop // lanes].copy_(pack_rows(slice(start, stop)))
+
         zeros = zeros.t().contiguous().to(dtype=torch.int32, device=best_device)
 
         if "mps" in best_device:
             zeros = to_cpu(zeros)
 
         qzeros = _pack_awq_columns(zeros, self.bits)
-        self.register_buffer("scales", stored_scales.t().contiguous().clone())
+        self.register_buffer("scales", stored_scales.t().clone(memory_format=torch.contiguous_format))
         if stored_bias is not None:
             self.register_buffer("bias", stored_bias)
         else:

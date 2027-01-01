@@ -25,6 +25,7 @@ import pcre
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization import config as C
 from gptqmodel.quantization.config import (
     AWQConfig,
@@ -41,6 +42,7 @@ from gptqmodel.quantization.config import (
     VPTQConfig,
 )
 from gptqmodel.quantization.rtn import RTN
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 CALIBRATED_UNSUPPORTED = [
@@ -176,8 +178,8 @@ def test_rtn_smoother_still_changes_the_quantized_weights():
         config = RTNConfig(
             bits=4,
             group_size=128,
-            device="cuda",
-            offload_to_disk=False,
+            placement=PlacementConfig(device="cuda"),
+            offload=OffloadConfig(enabled=False),
             smoother=smoother,
         )
         weight, scales, zeros, *_ = RTN(layer, qcfg=config).quantize()
@@ -212,8 +214,8 @@ def test_gptq_fallback_smoother_still_changes_the_fallback_grid():
         config = GPTQConfig(
             bits=4,
             group_size=32,
-            device="cuda",
-            offload_to_disk=False,
+            placement=PlacementConfig(device="cuda"),
+            offload=OffloadConfig(enabled=False),
             fallback=Fallback(strategy=FallbackStrategy.RTN, threshold=True, smooth=smooth),
         )
         task = GPTQ(layer, qcfg=config)
@@ -259,7 +261,7 @@ def test_pre_fix_checkpoint_drops_a_top_level_smoother_on_factory_reload():
     payload["smoother"] = {"type": "mad", "k": 1.0}
     payload["smooth"] = {"type": "mad", "k": 1.0}
 
-    restored = QuantizeConfig(**payload)
+    restored = QuantizeConfig.from_quant_config(payload)
 
     assert isinstance(restored, AWQConfig)
     assert restored.smoother is None

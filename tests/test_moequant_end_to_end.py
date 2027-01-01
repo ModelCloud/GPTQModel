@@ -15,7 +15,7 @@ from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from tokenizers.trainers import WordLevelTrainer
 
-from gptqmodel import BACKEND, CPTCConfig, GPTQModel, PlacementConfig, QuantizeConfig
+from gptqmodel import BACKEND, CPTCConfig, GPTQModel, OffloadConfig, PlacementConfig, QuantizeConfig
 from gptqmodel.models.ports.native.qwen3_moe.configuration_qwen3_moe import Qwen3MoeConfig
 from gptqmodel.models.ports.native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeForCausalLM
 from gptqmodel.models.ports.runtime import TokenizersBackend
@@ -105,10 +105,10 @@ def test_gptq_agq_tiny_moe_roundtrip(tmp_path: Path):
         bits=4,
         group_size=32,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         moequant=MoEQuantConfig(agq=True),
     )
-    model = GPTQModel.load(str(model_dir), quant=qcfg, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(model_dir), quantization=qcfg, backend=BACKEND.TORCH)
     model.quantize(
         CalibrationConfig(dataset=_calibration(tokenizer), batch_size=1, min_length=1),
         backend=BACKEND.TORCH,
@@ -135,16 +135,16 @@ def test_awq_ebss_tiny_moe_roundtrip(tmp_path: Path):
         bits=4,
         group_size=32,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         method=METHOD.AWQ,
         format=FORMAT.GEMM,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         moequant=MoEQuantConfig(
             agq=False,
             ebss=EBSSConfig(num_sentences=2, seq_len=4, width=2, seed=0),
         ),
     )
-    model = GPTQModel.load(str(model_dir), quant=qcfg, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(model_dir), quantization=qcfg, backend=BACKEND.TORCH)
     model.quantize(
         CalibrationConfig(dataset=None, batch_size=1, min_length=1),
         backend=BACKEND.TORCH,
@@ -172,13 +172,13 @@ def test_ebss_rejects_caller_dataset(tmp_path: Path):
         bits=4,
         group_size=32,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         moequant=MoEQuantConfig(
             agq=False,
             ebss=EBSSConfig(num_sentences=1, seq_len=2, width=1),
         ),
     )
-    model = GPTQModel.load(str(model_dir), quant=qcfg, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(model_dir), quantization=qcfg, backend=BACKEND.TORCH)
     with pytest.raises(ValueError, match="do not pass"):
         model.quantize(
             CalibrationConfig(
@@ -195,13 +195,13 @@ def test_ebss_rejects_lazy_checkpoint_shell(tmp_path: Path):
         bits=4,
         group_size=32,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         moequant=MoEQuantConfig(
             agq=False,
             ebss=EBSSConfig(num_sentences=1, seq_len=2, width=1),
         ),
     )
-    model = GPTQModel.load(str(model_dir), quant=qcfg, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(model_dir), quantization=qcfg, backend=BACKEND.TORCH)
     with pytest.raises(ValueError, match="materialized"):
         model.quantize(
             CalibrationConfig(dataset=None, batch_size=1, min_length=1),
@@ -219,11 +219,11 @@ def test_gptq_agq_changes_only_routed_expert_packing(tmp_path: Path):
             bits=4,
             group_size=32,
             desc_act=False,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             moequant=MoEQuantConfig(agq=agq) if agq else None,
         )
         model = GPTQModel.load(
-            str(model_dir), quant=qcfg, backend=BACKEND.TORCH
+            str(model_dir), quantization=qcfg, backend=BACKEND.TORCH
         )
         model.quantize(
             CalibrationConfig(
@@ -260,9 +260,9 @@ def test_cptc_yaqa_tiny_moe_roundtrip(tmp_path: Path):
     model_dir = tmp_path / "native"
     tokenizer = _build_tiny_fixture(model_dir)
     qcfg = CPTCConfig(
-        bits=4, trellis_depth=8, yaqa=True, offload_to_disk=False, device="cpu"
+        bits=4, trellis_depth=8, yaqa=True, offload=OffloadConfig(enabled=False), placement=PlacementConfig(device="cpu")
     )
-    model = GPTQModel.load(str(model_dir), quant=qcfg, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(model_dir), quantization=qcfg, backend=BACKEND.TORCH)
     model.quantize(
         CalibrationConfig(dataset=_calibration(tokenizer), batch_size=1, min_length=1),
         backend=BACKEND.TORCH,

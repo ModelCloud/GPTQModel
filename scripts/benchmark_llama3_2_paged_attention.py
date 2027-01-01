@@ -308,7 +308,6 @@ def run_generate(
     max_new_tokens: int,
     pad_token_id: int,
     eos_token_id: int | None,
-    cache_implementation: str | None = None,
 ):
     kwargs = dict(inputs)
     kwargs.update(
@@ -321,8 +320,6 @@ def run_generate(
             "eos_token_id": eos_token_id,
         }
     )
-    if cache_implementation is not None:
-        kwargs["cache_implementation"] = cache_implementation
     return model.generate(**kwargs)
 
 
@@ -498,7 +495,6 @@ def benchmark_mode(
     device_index = 0
 
     inputs, padded_prompt_len, pad_token_id, eos_token_id = prepare_inputs(tokenizer, prompts, model.device)
-    cache_impl = "paged" if use_paged_cache else None
 
     warmup_output = run_generate(
         model,
@@ -507,7 +503,6 @@ def benchmark_mode(
         max_new_tokens=warmup_tokens,
         pad_token_id=pad_token_id,
         eos_token_id=eos_token_id,
-        cache_implementation=cache_impl,
     )
     del warmup_output
     cuda_sync(device_index)
@@ -524,7 +519,6 @@ def benchmark_mode(
         max_new_tokens=max_new_tokens,
         pad_token_id=pad_token_id,
         eos_token_id=eos_token_id,
-        cache_implementation=cache_impl,
     )
     cuda_sync(device_index)
     elapsed = time.perf_counter() - started

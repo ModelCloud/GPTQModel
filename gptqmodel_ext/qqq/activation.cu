@@ -54,6 +54,11 @@ extern "C" __global__ void __launch_bounds__(THREADS) cutlass_qqq_quantize(
         #pragma unroll
         for (int j = 0; j < VEC; ++j) {
             values[i + j] = read_value(input.v[j]);
+#if QQQ_NEGATIVE_VIEW
+            // A raw pointer omits PyTorch's logical sign. Apply it before
+            // asymmetric INT8 saturation without materializing the input.
+            values[i + j] = -values[i + j];
+#endif
             peak = max(peak, __float_as_uint(values[i + j]) & 0x7fffffffu);
         }
     }

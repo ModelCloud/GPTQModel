@@ -429,3 +429,28 @@ def test_lora16_prefill_uses_native_backend(monkeypatch):
         lora_cuda.lora16_into(base, projection, b[:, :64], out[:, :64])
         expected = (base.double() + projection.double() @ b[:, :64].double()).half()
         torch.testing.assert_close(out[:, :64], expected, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires accelerator")
+@pytest.mark.parametrize("negative", range(4))
+@torch.no_grad()
+def test_lora16_logical_signs(negative):
+    from gptqmodel.nn_modules.qlinear.lora_cuda import lora16_decode, lora16_into
+
+    def operand(index, shape, dtype, value=1):
+        tensor = torch.full(shape, value, device="cuda", dtype=dtype)
+        return torch._neg_view(tensor) if index == negative else tensor
+
+    x = operand(0, (1, 4096), torch.float16)
+    a = operand(1, (4096, 16), torch.float16, 1 / 4096)
+    b = operand(2, (16, 4096), torch.float16)
+    base = operand(3, (1, 4096), torch.float32)
+    result = lora16_decode(x, base, Lora(rank=16, lora_A=a, lora_B=b))
+    expected = base.double() + x.double() @ a.double() @ b.double()
+    torch.testing.assert_close(result, expected.half(), atol=0, rtol=0)
+
+    out = operand(0, (32, 4096), torch.float16)
+    projection = operand(1, (32, 16), torch.float32)
+    base = operand(3, out.shape, torch.float32)
+    lora16_into(base, projection, b, out)
+    torch.testing.assert_close(out, (base.double() + projection.double() @ b.double()).half(), atol=0, rtol=0)

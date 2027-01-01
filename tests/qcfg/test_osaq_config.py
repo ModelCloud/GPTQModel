@@ -7,6 +7,7 @@ import json
 
 import pytest
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization.config import (
     ADMMQConfig,
     AWQConfig,
@@ -23,7 +24,7 @@ LAYER = "model.layers.0.self_attn.v_proj"
 
 
 def _json_round_trip(config):
-    return QuantizeConfig(**json.loads(json.dumps(config.to_dict())))
+    return QuantizeConfig.from_quant_config(json.loads(json.dumps(config.to_dict())))
 
 
 def _config_pairs():
@@ -191,7 +192,7 @@ def test_from_quant_config_normalizes_legacy_bool_osaq(value, expected):
     else:
         assert restored.osaq == expected
 
-    factory = QuantizeConfig(**json.loads(json.dumps(payload)))
+    factory = QuantizeConfig.from_quant_config(json.loads(json.dumps(payload)))
     if expected is None:
         assert factory.osaq is None
     else:
@@ -246,15 +247,9 @@ def test_other_gptq_subclasses_reject_osaq(config_cls):
         config_cls(bits=4, group_size=128, osaq=OSAQConfig())
 
 
-def test_non_gptq_awq_methods_drop_osaq():
-    config = QuantizeConfig(
-        method="paro",
-        bits=4,
-        group_size=128,
-        osaq=OSAQConfig(),
-    )
-
-    assert not hasattr(config, "osaq")
+def test_paro_rejects_osaq():
+    with pytest.raises(TypeError, match="ParoConfig.*osaq"):
+        QuantizeConfig(method="paro", bits=4, group_size=128, osaq=OSAQConfig())
 
 
 def test_legacy_unsupported_method_checkpoint_drops_osaq():
@@ -328,7 +323,7 @@ def test_osaq_dynamic_only_preserves_effective_order_after_reload():
     from gptqmodel.looper.gptq_processor import clone_gptq_config_for_module
 
     config = GPTQConfig(
-        bits=4, group_size=128, dynamic={LAYER: {"osaq": True}}, offload_to_disk=False
+        bits=4, group_size=128, dynamic={LAYER: {"osaq": True}}, offload=OffloadConfig(enabled=False)
     )
     restored = QuantizeConfig.from_quant_config(config.to_dict())
     assert config.dynamic == {LAYER: {"osaq": True}}
@@ -344,7 +339,7 @@ def test_osaq_dynamic_only_preserves_effective_order_after_reload():
 
 @pytest.mark.parametrize("config_cls,base_kwargs", _config_pairs())
 def test_disabled_osaq_stays_disabled_when_resaving_loaded_config(config_cls, base_kwargs):
-    original = config_cls(**base_kwargs, osaq=True, offload_to_disk=False)
+    original = config_cls(**base_kwargs, osaq=True, offload=OffloadConfig(enabled=False))
     restored = QuantizeConfig.from_quant_config(original.to_dict())
     assert restored.osaq == OSAQConfig()
     restored.osaq = None

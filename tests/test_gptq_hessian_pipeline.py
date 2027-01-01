@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization.config import HessianConfig, QuantizeConfig
 from gptqmodel.quantization.gptq import GPTQ, SharedHessianFactorCache
 
@@ -51,7 +52,7 @@ def test_unchunked_capture_keeps_hessian_and_codes_under_autocast(device):
     batches[0][:, :16] += 0.7 * batches[0][:, 16:]
     inputs = torch.cat(batches).double()
     oracle = 2 * (inputs.T @ inputs) / len(inputs)
-    cfg = QuantizeConfig(bits=4, group_size=8, desc_act=False, offload_to_disk=False)
+    cfg = QuantizeConfig(bits=4, group_size=8, desc_act=False, offload=OffloadConfig(enabled=False))
     packets = []
     for enabled in (False, True):
         task = GPTQ(layer, cfg)

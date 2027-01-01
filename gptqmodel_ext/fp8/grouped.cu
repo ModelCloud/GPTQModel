@@ -5,6 +5,16 @@ using Index = long long;
 using Byte = unsigned char;
 using Half = unsigned short;
 
+#ifndef STRIDED
+#define STRIDED 0
+#endif
+#ifndef QALIGNED
+#define QALIGNED 0
+#endif
+#ifndef COL_MASK
+#define COL_MASK 15
+#endif
+
 template<int Type> __device__ float read(const void* data, Index i) {
     if (Type == 0) return ((const float*)data)[i];
     Half bits = ((const Half*)data)[i];
@@ -39,7 +49,12 @@ __device__ unsigned pack(unsigned word) {
 
 extern "C" __global__ void cutlass_grouped_fp8_gemm(
     const Byte* a, const void* weights, const void* scales, const float* tokens,
-    const void* bias, void* out, Index rows, Index n, Index k) {
+    const void* bias, void* out, Index rows, Index n, Index k
+#if STRIDED
+    , Index q_rs, Index q_cs, Index w_rs, Index w_cs, Index s_rs, Index s_cs,
+    Index t_s, Index b_s
+#endif
+) {
     int lane = threadIdx.x % 32, r = lane / 4, t = lane % 4;
     // Visit adjacent row tiles first when the unpacked matrix exceeds L2.
     bool reuse = !PACKED && n > 4096 && rows > 16 && gridDim.z == 1 && n <= 65535 * 32;
@@ -57,7 +72,23 @@ extern "C" __global__ void cutlass_grouped_fp8_gemm(
             #pragma unroll
             for (int l = 0; l < 4; ++l) {
                 Index m = row + r + (l % 2) * 8;
+#if STRIDED
+#if QALIGNED
+                av[l] = m < rows ? *(const unsigned*)(a + m * q_rs + base + t * 4 + (l / 2) * 16) : 0;
+#else
+                unsigned v = 0;
+                if (m < rows) {
+                    #pragma unroll
+                    for (int q = 0; q < 4; ++q) {
+                        Index col = base + t * 4 + (l / 2) * 16 + q;
+                        v |= unsigned(a[m * q_rs + col * q_cs]) << (8 * q);
+                    }
+                }
+                av[l] = v;
+#endif
+#else
                 av[l] = m < rows ? *(const unsigned*)(a + m * k + base + t * 4 + (l / 2) * 16) : 0;
+#endif
             }
             // Assign four adjacent output columns per row of each MMA
             // fragment. Each lane transposes four E4M3 bytes per load.
@@ -69,12 +100,38 @@ extern "C" __global__ void cutlass_grouped_fp8_gemm(
 #if PACKED
                 #pragma unroll
                 for (int j = 0; j < 4; ++j) {
+#if STRIDED
+#if COL_MASK & 1
+                    unsigned word = c + j < n ? ((const unsigned*)weights)[(b / 8) * w_rs + c + j] : 0;
+#else
+                    unsigned word = c + j < n ? ((const unsigned*)weights)[(b / 8) * w_rs + (c + j) * w_cs] : 0;
+#endif
+#else
                     unsigned word = c+j < n ? ((const unsigned*)weights)[b / 8 * n + c+j] : 0;
+#endif
                     bv[j][l] = pack(word >> ((t & 1) * 16));
                 }
 #else
                 #pragma unroll
                 for (int i = 0; i < 4; ++i) {
+#if STRIDED
+                    const Byte* src = (const Byte*)weights + (b + i) * w_rs;
+                    unsigned word = 0;
+#if ALIGNED
+                    if (c < n) word = *(const unsigned*)(src + c);
+#else
+                    #pragma unroll
+                    for (int j = 0; j < 4; ++j)
+#if COL_MASK & 1
+                        if (c + j < n) word |= unsigned(src[c + j]) << (8 * j);
+#else
+                        if (c + j < n) word |= unsigned(src[(c + j) * w_cs]) << (8 * j);
+#endif
+#endif
+                    #pragma unroll
+                    for (int j = 0; j < 4; ++j)
+                        bv[j][l] |= ((word >> (j * 8)) & 255) << (i * 8);
+#else
                     const Byte* src = (const Byte*)weights + (b + i) * n;
                     unsigned word = 0;
 #if ALIGNED
@@ -87,6 +144,7 @@ extern "C" __global__ void cutlass_grouped_fp8_gemm(
                     #pragma unroll
                     for (int j = 0; j < 4; ++j)
                         bv[j][l] |= ((word >> (j * 8)) & 255) << (i * 8);
+#endif
                 }
 #endif
             }
@@ -103,7 +161,15 @@ extern "C" __global__ void cutlass_grouped_fp8_gemm(
             #pragma unroll
             for (int l = 0; l < 4; ++l) {
                 Index c = col + (t * 2 + l % 2) * 4 + j;
+#if STRIDED
+#if COL_MASK & 2
+                if (c < n) total[j][l] += tile[j][l] * read<SCALE>(scales, group * s_rs + c);
+#else
+                if (c < n) total[j][l] += tile[j][l] * read<SCALE>(scales, group * s_rs + c * s_cs);
+#endif
+#else
                 if (c < n) total[j][l] += tile[j][l] * read<SCALE>(scales, group * n + c);
+#endif
             }
         }
     }
@@ -114,8 +180,21 @@ extern "C" __global__ void cutlass_grouped_fp8_gemm(
             Index c = col + (t * 2 + l % 2) * 4 + j;
             Index m = row + r + (l / 2) * 8;
             if (m < rows && c < n) {
+#if STRIDED
+#if COL_MASK & 4
+                float v = total[j][l] * tokens[m];
+#else
+                float v = total[j][l] * tokens[m * t_s];
+#endif
+#if COL_MASK & 8
+                if (bias) v += read<BIAS>(bias, c);
+#else
+                if (bias) v += read<BIAS>(bias, c * b_s);
+#endif
+#else
                 float v = total[j][l] * tokens[m];
                 if (bias) v += read<BIAS>(bias, c);
+#endif
                 write(out, m * n + c, v);
             }
         }

@@ -310,6 +310,15 @@
       }
     }
   },
+  "blip_vision_model": {
+    "default": {
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "blip-2": {
     "default": {
       "layers": {
@@ -535,6 +544,36 @@
       "spec": {"fixture": "fixtures/ports/owlvit/config.json"},
       "layers": {
         "owlvit.vision_model.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "owlvit_text_model": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/owlvit_text_model/config.json"},
+      "layers": {
+        "text_model.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "owlvit_vision_model": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/owlvit_vision_model/config.json"},
+      "layers": {
+        "vision_model.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "owlv2_vision_model": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/owlv2_vision_model/config.json"},
+      "layers": {
+        "vision_model.encoder.layers": [
         {"layers": "0-11", "groups": []}
         ]
       }
@@ -998,6 +1037,16 @@
       }
     }
   },
+  "clap_audio_model": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/clap/config.json", "key": ["audio_config"]},
+      "layers": {
+        "encoder.stages.3.layers": [
+        {"layers": "0-1", "groups": []}
+        ]
+      }
+    }
+  },
   "beit": {
     "default": {
       "spec": {"fixture": "fixtures/ports/beit/config.json"},
@@ -1068,6 +1117,16 @@
       }
     }
   },
+  "clip_text_model": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/clip/config.json", "key": ["text_config"]},
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "clip_vision_model": {
     "default": {
       "spec": {"fixture": "fixtures/ports/clip_vision_model/config.json"},
@@ -1093,6 +1152,46 @@
       "spec": {"fixture": "fixtures/ports/xclip/config.json"},
       "layers": {
         "vision_model.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "xclip_vision_model": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/xclip_vision_model/config.json"},
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "siglip_text_model": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/siglip_text_model/config.json"},
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "siglip_vision_model": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/siglip_vision_model/config.json"},
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "siglip2_vision_model": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/siglip2_vision_model/config.json"},
+      "layers": {
+        "encoder.layers": [
         {"layers": "0-11", "groups": []}
         ]
       }
@@ -1124,6 +1223,36 @@
       "layers": {
         "vision_model.encoder.layers": [
         {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
+  "altclip_vision_model": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/altclip/config.json", "key": ["vision_config"]},
+      "layers": {
+        "vision_model.encoder.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
+  "chinese_clip_text_model": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/chinese_clip/config.json", "key": ["text_config"]},
+      "layers": {
+        "encoder.layer": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "chinese_clip_vision_model": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/chinese_clip_vision_model/config.json"},
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-11", "groups": []}
         ]
       }
     }
@@ -1208,11 +1337,51 @@
       }
     }
   },
+  "groupvit_text_model": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/groupvit/config.json", "key": ["text_config"]},
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "groupvit_vision_model": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/groupvit/config.json", "key": ["vision_config"]},
+      "layers": {
+        "vision_model.stages.0.layers": [
+        {"layers": "0-5", "groups": []}
+        ]
+      }
+    }
+  },
   "clipseg": {
     "default": {
       "spec": {"fixture": "fixtures/ports/clipseg/config.json"},
       "layers": {
         "clip.vision_model.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "clipseg_vision_model": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/clipseg_vision_model/config.json"},
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "clipseg_text_model": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/clipseg_text_model/config.json"},
+      "layers": {
+        "encoder.layers": [
         {"layers": "0-11", "groups": []}
         ]
       }

@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from ..owlvit.checkpoint import normalize_checkpoint_state
-from ..owlvit.modeling import OwlViTBoxHead, OwlViTForObjectDetection
-from .checkpoint import checkpoint_key
-from .configuration import Owlv2Config
+from ..owlvit.modeling import OwlViTBoxHead, OwlViTForObjectDetection, OwlViTVisionModel
+from .checkpoint import checkpoint_key, vision_checkpoint_key
+from .configuration import Owlv2Config, Owlv2VisionConfig
 
 
 class Owlv2ForObjectDetection(OwlViTForObjectDetection):
@@ -22,3 +22,11 @@ class Owlv2ForObjectDetection(OwlViTForObjectDetection):
         # OWLv2 chooses one exemplar per image using the learned objectness head.
         best = self.objectness_head(features.detach()).argmax(dim=1)
         return embeddings.gather(1, best.unsqueeze(-1).expand(-1, 1, embeddings.size(-1)))
+
+
+class Owlv2VisionModel(OwlViTVisionModel):
+    config_class = Owlv2VisionConfig
+
+    @staticmethod
+    def _normalize_checkpoint_state_dict(state_dict):
+        return normalize_checkpoint_state(state_dict, vision_checkpoint_key)

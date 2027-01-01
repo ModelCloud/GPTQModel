@@ -15,6 +15,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
 )
 from gptqmodel.models.definitions.clip import CLIPQModel
@@ -54,8 +55,8 @@ def test_clip_image_calibration_and_dual_reload(tmp_path, recipe):
     write_clip_tokenizer(tmp_path)
     options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "attn": EagerAttn(),
                    "backend": BACKEND.TORCH, "hub": HubConfig(offline=True)}
-    quant = recipe(bits=4, group_size=32, device="cpu", fallback=None, offload_to_disk=recipe is GPTQConfig)
-    loaded = GPTQModel.load(tmp_path, quant=quant, **options)
+    quant = recipe(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=recipe is GPTQConfig))
+    loaded = GPTQModel.load(tmp_path, quantization=quant, **options)
     images = torch.randint(0, 256, (3, 3, 72, 80), dtype=torch.uint8, generator=torch.Generator().manual_seed(9))
     rows = [dict(loaded.processor(image, return_tensors="pt")) for image in images]
     loaded.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
@@ -80,16 +81,18 @@ def test_clip_image_calibration_and_dual_reload(tmp_path, recipe):
 
 
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-def test_clip_projected_encoder(tmp_path, recipe):
+@pytest.mark.parametrize("projected", [False, True])
+def test_clip_vision_encoder(tmp_path, recipe, projected):
     from gptqmodel.models.ports.native.clip.configuration_clip import CLIPVisionConfig
-    from gptqmodel.models.ports.native.clip.modeling_clip import CLIPVisionModelWithProjection
+    from gptqmodel.models.ports.native.clip.modeling_clip import CLIPVisionModel, CLIPVisionModelWithProjection
 
-    native = CLIPVisionModelWithProjection(CLIPVisionConfig(**TINY["vision_config"], projection_dim=32)).eval()
+    model_class = CLIPVisionModelWithProjection if projected else CLIPVisionModel
+    native = model_class(CLIPVisionConfig(**TINY["vision_config"], projection_dim=32)).eval()
     native.save(tmp_path)
     options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "attn": EagerAttn(),
                "backend": BACKEND.TORCH, "hub": HubConfig(offline=True)}
-    quant = recipe(bits=4, group_size=32, device="cpu", fallback=None, offload_to_disk=False)
-    loaded = GPTQModel.load(tmp_path, quant=quant, **options)
+    quant = recipe(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=False))
+    loaded = GPTQModel.load(tmp_path, quantization=quant, **options)
     images = torch.randint(0, 256, (2, 3, 72, 80), dtype=torch.uint8, generator=torch.Generator().manual_seed(9))
     rows = [dict(loaded.processor(image, return_tensors="pt")) for image in images]
     loaded.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
@@ -97,13 +100,20 @@ def test_clip_projected_encoder(tmp_path, recipe):
     loaded.save(dst)
     packed = GPTQModel.load(dst, placement=PlacementConfig(device="cpu"), **options)
     assert {name for name, module in packed.model.named_modules() if isinstance(module, BaseQuantLinear)} == {
-        f"vision_model.encoder.layers.{i}.{path}" for i in range(2) for path in TARGETS
+        ("vision_model." if projected else "") + f"encoder.layers.{i}.{path}" for i in range(2) for path in TARGETS
     }
     with torch.inference_mode():
         pixels = packed.processor(images, return_tensors="pt").pixel_values.bfloat16()
         result = packed.model(pixels)
+        expected = loaded.model(pixels)
+        torch.testing.assert_close(result.last_hidden_state, expected.last_hidden_state, atol=0, rtol=0)
+        if not projected:
+            assert "image_embeds" not in result
+            torch.testing.assert_close(result.pooler_output, packed.model.final_layernorm(result.last_hidden_state[:, 0]))
+            torch.testing.assert_close(result.pooler_output, expected.pooler_output, atol=0, rtol=0)
+            return
         assert result.image_embeds.shape == (2, 32)
-        torch.testing.assert_close(result.image_embeds, loaded.model(pixels).image_embeds, atol=0, rtol=0)
+        torch.testing.assert_close(result.image_embeds, expected.image_embeds, atol=0, rtol=0)
         torch.testing.assert_close(packed.model.visual_projection.weight, native.visual_projection.weight.bfloat16())
 
 
@@ -122,5 +132,51 @@ def test_clip_vision_projected_plan():
     owners = {name.rpartition(".")[0] for name in model.vision_model.encoder.layers[0].state_dict()}
     assert {owner for owner in owners if plan.find(owner).quantize} == TARGETS
     config.architectures = ["CLIPVisionModel"]
+    assert select_model_definition(config.model_type, config).module_tree == definition.module_tree[1:]
+    config.architectures = ["CLIPTextModel"]
     with pytest.raises(ValueError, match="CLIPVisionModelWithProjection"):
+        select_model_definition(config.model_type, config)
+
+
+@pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
+def test_clip_text_encoder_pretokenized_reload(tmp_path, recipe):
+    from gptqmodel.models.ports.native.clip.configuration_clip import CLIPTextConfig
+    from gptqmodel.models.ports.native.clip.modeling_clip import CLIPTextModel
+
+    native = CLIPTextModel(CLIPTextConfig(**TINY["text_config"])).eval()
+    weights = native.state_dict()
+    key = "encoder.layers.0.self_attn.q.weight"
+    weights[key.replace(".q.", ".q_proj.")] = weights.pop(key)
+    if recipe is GPTQConfig:
+        weights = {"text_model." + name: value for name, value in weights.items()}
+    native.save(tmp_path, state_dict=weights)
+    cpu = PlacementConfig(device="cpu")
+    options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "attn": EagerAttn(),
+               "backend": BACKEND.TORCH, "hub": HubConfig(offline=True)}
+    quant = recipe(bits=4, group_size=32, placement=cpu, fallback=None, offload=OffloadConfig(enabled=False))
+    loaded = GPTQModel.load(tmp_path, quantization=quant, **options)
+    ids = torch.tensor([[62, 6, 5, 63], [62, 4, 63, 0]])
+    rows = [{"input_ids": row, "attention_mask": row.ne(0).long()} for row in ids.split(1)]
+    loaded.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    dst = tmp_path / "packed"
+    loaded.save(dst)
+    packed = GPTQModel.load(dst, placement=cpu, **options)
+    assert {name for name, module in packed.model.named_modules() if isinstance(module, BaseQuantLinear)} == {
+        f"encoder.layers.0.{path}" for path in TARGETS
+    }
+    with torch.inference_mode():
+        mask = ids.ne(0).long()
+        result = packed.model(input_ids=ids, attention_mask=mask)
+        expected = loaded.model(input_ids=ids, attention_mask=mask)
+        for field in ("last_hidden_state", "pooler_output"):
+            torch.testing.assert_close(result[field], expected[field], atol=0, rtol=0)
+        torch.testing.assert_close(result.pooler_output, result.last_hidden_state[[0, 1], [3, 2]])
+
+
+def test_clip_text_rejects_projection_head():
+    from gptqmodel.models.auto import select_model_definition
+    from gptqmodel.models.ports.native.clip.configuration_clip import CLIPTextConfig
+
+    config = CLIPTextConfig(architectures=["CLIPTextModelWithProjection"])
+    with pytest.raises(ValueError, match="require CLIPTextModel"):
         select_model_definition(config.model_type, config)

@@ -47,6 +47,50 @@ log = setup_logger()
 _REPLAY_KWARG_BLOCKLIST = frozenset({"cache"})
 _REPLAY_MANAGED_KWARGS = frozenset({"attention_mask", "position_ids", "use_cache"})
 _SUPPORTED_ROLES = ("q", "k", "v", "o", "gate", "up", "down")
+# Bound the per-chunk reduction working set for peak statistics.  Large
+# dim-0 reductions can allocate a device reduction workspace proportional to
+# the input plane; chunking rows keeps that workspace small and bounded.
+_PEAK_CHUNK_ROWS = 512
+
+
+def _column_abs_peak(
+    rows: torch.Tensor,
+    *,
+    keep: Optional[torch.Tensor] = None,
+    chunk_rows: Optional[int] = None,
+) -> Optional[torch.Tensor]:
+    """Reduce ``rows`` [N, C] to the per-column maximum absolute value."""
+
+    if rows.ndim == 1:
+        rows = rows.reshape(1, -1)
+    if chunk_rows is None:
+        chunk_rows = _PEAK_CHUNK_ROWS
+    columns = rows.shape[-1]
+    if columns == 0 or rows.shape[0] == 0:
+        return None
+    chunk_rows = max(1, int(chunk_rows))
+    max_columns = None
+    min_columns = None
+    floating = rows.dtype.is_floating_point or rows.dtype.is_complex
+    for start in range(0, rows.shape[0], chunk_rows):
+        tile = rows[start : start + chunk_rows]
+        if keep is not None:
+            tile = tile[keep[start : start + chunk_rows]]
+        if tile.numel() == 0:
+            continue
+        if floating:
+            hi = tile.amax(dim=0)
+            lo = tile.amin(dim=0)
+            max_columns = hi if max_columns is None else torch.maximum(max_columns, hi)
+            min_columns = lo if min_columns is None else torch.minimum(min_columns, lo)
+        else:
+            hi = tile.abs().amax(dim=0)
+            max_columns = hi if max_columns is None else torch.maximum(max_columns, hi)
+    if max_columns is None:
+        return None
+    if floating:
+        return torch.maximum(max_columns, -min_columns).abs().float()
+    return max_columns.float()
 
 
 def _first_tensor(value: Any) -> Optional[torch.Tensor]:
@@ -79,7 +123,10 @@ def _move_value(value: Any, device: torch.device) -> Any:
 
 def _clone_to(value: Any, device: torch.device) -> Any:
     if torch.is_tensor(value):
-        return value.detach().clone().to(device=device)
+        detached = value.detach()
+        if detached.device == device:
+            return detached.clone()
+        return detached.to(device=device, copy=True)
     if isinstance(value, dict):
         return {key: _clone_to(item, device) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
@@ -332,13 +379,15 @@ class OmniQuantProcessor(GPTQProcessor):
                 rows = inp[0].detach()
                 if rows.ndim < 2:
                     return
-                rows = rows.reshape(-1, rows.shape[-1]).float()
+                rows = rows.reshape(-1, rows.shape[-1])
                 keep = current_keep[0]
                 if torch.is_tensor(keep) and keep.numel() == rows.shape[0]:
-                    rows = rows[keep.reshape(-1).to(device=rows.device, dtype=torch.bool)]
-                if rows.numel() == 0:
+                    keep = keep.reshape(-1).to(device=rows.device, dtype=torch.bool)
+                else:
+                    keep = None
+                peak = _column_abs_peak(rows, keep=keep)
+                if peak is None:
                     return
-                peak = rows.abs().amax(dim=0)
                 previous = peaks.get(path)
                 peaks[path] = (
                     peak if previous is None else torch.maximum(previous, peak)
@@ -403,7 +452,7 @@ class OmniQuantProcessor(GPTQProcessor):
                 raise RuntimeError(
                     f"OmniQuantProcessor: anchor projection `{path}` has no weight."
                 )
-            peaks[path] = weight.detach().float().abs().amax(dim=0)
+            peaks[path] = _column_abs_peak(weight.detach())
         return peaks
 
     def _optimize_and_prepare_layer(self, layer_index: int) -> None:
@@ -547,11 +596,20 @@ class OmniQuantProcessor(GPTQProcessor):
 
         let_scales = trainer.let_scales if bool(getattr(qcfg, "let", True)) else {}
         lwc_factors = trainer.lwc_factors
+        # The trainer owns a full float32 copy of the block. Its learned
+        # factors and scales are independent copies, so release the training
+        # block before the per-projection folded and packed planes are built.
+        del trainer
         live_layer = state.get("layer")
         if live_layer is None:
             raise RuntimeError(
                 f"OmniQuantProcessor: layer {layer_index} has no live module."
             )
+        # The clean targets and calibration inputs are no longer needed after
+        # training; drop the captured buffers before full-plane results are
+        # materialized for every projection.
+        state.clear()
+        del inputs, targets_clean, kwargs_list, masks, positions
 
         # Map each projection to its LET input/output channel scales. The
         # folded weights are computed from the pristine source so the live
@@ -614,28 +672,48 @@ class OmniQuantProcessor(GPTQProcessor):
                 g_idx = (
                     torch.arange(in_features, dtype=torch.int32) // group_size_mod
                 )
+            # ``fake_quant_weight`` returns freshly allocated planes. Convert
+            # them directly to their destination device/dtype instead of
+            # cloning a second full plane after ``to``.
+            replay_weight = result.quantized.detach()
+            if (
+                replay_weight.device != weight.device
+                or replay_weight.dtype != weight.dtype
+            ):
+                replay_weight = replay_weight.to(
+                    device=weight.device, dtype=weight.dtype
+                )
+            pack_wq = result.quantized.detach()
+            if pack_wq.device.type != "cpu" or pack_wq.dtype != torch.float32:
+                pack_wq = pack_wq.to(device="cpu", dtype=torch.float32)
+            q_scales = result.scales.detach()
+            if q_scales.device.type != "cpu" or q_scales.dtype != torch.float32:
+                q_scales = q_scales.to(device="cpu", dtype=torch.float32)
+            q_zeros = result.zeros.detach()
+            if q_zeros.device.type != "cpu" or q_zeros.dtype != torch.float32:
+                q_zeros = q_zeros.to(device="cpu", dtype=torch.float32)
+            replay_bias = (
+                None
+                if folded_bias is None
+                else checked_let_parameter(
+                    f"{named.full_name}.bias", folded_bias.detach(), source_bias
+                )
+            )
             results[named.full_name] = {
                 "module": named,
-                "replay_weight": result.quantized.detach()
-                .to(device=weight.device, dtype=weight.dtype)
-                .clone(),
-                "replay_bias": (
-                    None
-                    if folded_bias is None
-                    else checked_let_parameter(
-                        f"{named.full_name}.bias", folded_bias.detach(), source_bias
-                    ).clone()
-                ),
+                "replay_weight": replay_weight,
+                "replay_bias": replay_bias,
                 # Hand off the exact affine reconstruction. The GPTQ packer
                 # otherwise rounds after adding the zero point, which changes
                 # ties when the zero point is odd.
-                "pack_wq": result.quantized.detach().to(device="cpu", dtype=torch.float32).clone(),
-                "q_scales": result.scales.detach().to(device="cpu", dtype=torch.float32).clone(),
-                "q_zeros": result.zeros.detach().to(device="cpu", dtype=torch.float32).clone(),
-                "q_g_idx": g_idx.clone(),
+                "pack_wq": pack_wq,
+                "q_scales": q_scales,
+                "q_zeros": q_zeros,
+                "q_g_idx": g_idx,
                 "loss": float(loss) if loss is not None else 0.0,
                 "duration": duration,
             }
+            del folded, folded_bias, result
 
         with self._omni_lock:
             self._omni_fold_meta[id(live_layer)] = {

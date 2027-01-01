@@ -8,7 +8,7 @@ import torch
 from gptqmodel import capabilities as caps
 
 from ...quantization.config import METHOD, QuantizeConfig
-from ...reshard import ShardConfig
+from ...reshard import SaveConfig, ShardConfig
 from ...utils.backend import BACKEND, PROFILE, normalize_backend
 from ...utils.loading import (
     INTERNAL_CHECKPOINT_SELECTION_KWARG,
@@ -57,16 +57,16 @@ class DeepSeekV41FlashQModel(BaseQModel):
     }]
 
     @classmethod
-    def _load_source(cls, src, quantize_config=None, profile=PROFILE.AUTO, **kwargs):
-        if quantize_config is not None and quantize_config.method not in (METHOD.GPTQ, METHOD.EXL3):
+    def _load_source(cls, src, quantization=None, profile=PROFILE.AUTO, **kwargs):
+        if quantization is not None and quantization.method not in (METHOD.GPTQ, METHOD.EXL3):
             raise ValueError("DeepSeek V4.1 projection quantization uses GPTQ or Q4NX EXL3")
         if profile != PROFILE.AUTO:
             raise ValueError("DeepSeek V4.1 Flash supports the default load profile")
         loaded = cls._load_quantized(src, **kwargs)
-        if quantize_config is not None:
+        if quantization is not None:
             if loaded.quantized:
                 raise ValueError("DeepSeek V4.1 projection quantization requires a published source checkpoint")
-            loaded.quantize_config = quantize_config
+            loaded.quantize_config = quantization
         return loaded
 
     @classmethod
@@ -142,7 +142,7 @@ class DeepSeekV41FlashQModel(BaseQModel):
         quantized = bool(model.config.gptqmodel_v41_projections)
         quantize_config = QuantizeConfig.from_quant_config(model.config.quantization_config) if quantized else None
         return cls(
-            model, quantized=quantized, quantize_config=quantize_config, tokenizer=tokenizer, model_local_path=local_path,
+            model, quantized=quantized, quantization=quantize_config, tokenizer=tokenizer, model_local_path=local_path,
         ).eval()
 
     @torch.compiler.disable
@@ -152,12 +152,11 @@ class DeepSeekV41FlashQModel(BaseQModel):
         with self.model.calibration():
             return quantize_projections(self, calibration, projections)
 
-    def save(
-        self, dst, *, meta=None, shard: ShardConfig | None = None, quantizer=None, eora_dst=None,
-    ):
+    def save(self, dst, *, config: SaveConfig | None = None):
         from ..ports.deepseek_v41_flash.writer import save_checkpoint
 
-        policy = ShardConfig.for_save(shard)
-        if eora_dst is not None or policy.per_layer:
+        options = SaveConfig.resolve(config)
+        policy = ShardConfig.for_save(options.shard)
+        if options.eora_dst is not None or policy.per_layer:
             raise ValueError("DeepSeek V4.1 checkpoint save uses a single indexed model with all its components")
-        return save_checkpoint(self, dst, meta=meta, shard=policy, quantizer=quantizer)
+        return save_checkpoint(self, dst, meta=options.meta, shard=policy, quantizer=options.quantizer)

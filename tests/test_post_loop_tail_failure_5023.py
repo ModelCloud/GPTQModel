@@ -24,13 +24,14 @@ import torch
 from tokenizers import Tokenizer, models
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, DtypeConfig, GPTQModel
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, OffloadConfig
 from gptqmodel.quantization.config import (
     AutoDtypeCast,
     CalibrationConfig,
     QuantizeConfig,
     RTNConfig,
 )
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 DEVICE = "cpu"
@@ -70,14 +71,14 @@ def _load_qmodel(source: Path, *, weight_only: bool = False):
     config_cls = RTNConfig if weight_only else QuantizeConfig
     return GPTQModel.load(
         str(source),
-        quant=config_cls(
+        quantization=config_cls(
             bits=4,
             group_size=32,
             desc_act=False,
-            device=DEVICE,
+            placement=PlacementConfig(device=DEVICE),
             # The default; pinned so the test cannot silently stop covering the
             # disk-offload shell.
-            offload_to_disk=True,
+            offload=OffloadConfig(enabled=True),
             auto_dtype_cast=AutoDtypeCast.OFF,
         ),
         dtypes=DtypeConfig(compute=torch.float16),

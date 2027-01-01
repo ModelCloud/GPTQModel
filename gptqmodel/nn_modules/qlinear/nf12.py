@@ -50,6 +50,20 @@ from ._numerics import (
 
 log = setup_logger()
 
+# Output-row tile budget for the decoded weight of the Torch fallback. The
+# NF12 layout groups output rows in 16-row bands, so each tile is a multiple of
+# 16 rows and only one tile is live beside the GEMM product. A 4096x4096 FP32
+# decode is four tiles and a 11008x4096 layer is eleven.
+_NF12_FALLBACK_TILE_BYTES = 16 * 1024 * 1024
+# On accelerators the fallback only tiles where the column-split GEMM measured
+# faster than the single full-width GEMM: short batches (decode and small
+# prefills) on layers whose decoded weight plane is at least 96 MiB. Large-M
+# prefill keeps the full-width GEMM because splitting its columns regressed
+# latency on RTX 4090 and RTX 5090. CPU always tiles: it measured 1.1-3x faster
+# and holds one tile instead of the full decoded weight.
+_NF12_ACCEL_TILE_MAX_ROWS = 64
+_NF12_ACCEL_TILE_MIN_WEIGHT_BYTES = 96 * 1024 * 1024
+
 
 def _weight_dtype_is_lossless(activation_dtype: torch.dtype) -> bool:
     """Whether every BF16 NF12 weight survives a cast to the activation dtype.
@@ -480,7 +494,24 @@ class NF12Linear(WeightOnlyQuantLinear):
         target = self.nf12_packed.device if device is None else torch.device(device)
         packed = self.nf12_packed.to(device=target)
         escapes = self.nf12_escapes.to(device=target)
-        base = self._exp_base()
+        return self._decode_weight_rows(
+            packed, escapes, self._exp_base(), 0, self.out_features, dtype
+        )
+
+    def _decode_weight_rows(
+        self,
+        packed: torch.Tensor,
+        escapes: torch.Tensor,
+        base: int,
+        start: int,
+        stop: int,
+        dtype: torch.dtype,
+    ) -> torch.Tensor:
+        """Decode a 16-row-aligned output slice, retaining no dense weight."""
+
+        rows = stop - start
+        target = packed.device
+        tile = packed if start == 0 and rows == self.out_features else packed.narrow(0, start, rows)
         # FP32 consumers decode and widen in one pass, so no 2 B/element BF16
         # matrix is materialized and re-read. BF16 -> FP32 is exact, so the
         # result is bit-identical to decoding BF16 and casting.
@@ -488,34 +519,34 @@ class NF12Linear(WeightOnlyQuantLinear):
         if target.type == "cuda" and _hip_path(target):
             try:
                 if want_fp32 and hasattr(nf12_hip_runtime, "decode_fp32"):
-                    weight = nf12_hip_runtime.decode_fp32(packed, escapes, base)
+                    weight = nf12_hip_runtime.decode_fp32(tile, escapes, base)
                 else:
-                    weight = nf12_hip_runtime.decode(packed, escapes, base)
+                    weight = nf12_hip_runtime.decode(tile, escapes, base)
             except Exception as exc:  # noqa: BLE001 - fall back to the codec
                 log.warn.once(
                     f"NF12 HIP decode failed ({type(exc).__name__}: {exc}); "
                     "using the Torch codec."
                 )
                 weight = nf12_codec.decode(
-                    packed, escapes, base, self.out_features, self.in_features
+                    tile, escapes, base, rows, self.in_features
                 )
         elif target.type == "cuda" and nf12_runtime.available():
             try:
                 if want_fp32 and hasattr(nf12_runtime, "decode_fp32"):
-                    weight = nf12_runtime.decode_fp32(packed, escapes, base)
+                    weight = nf12_runtime.decode_fp32(tile, escapes, base)
                 else:
-                    weight = nf12_runtime.decode(packed, escapes, base)
+                    weight = nf12_runtime.decode(tile, escapes, base)
             except Exception as exc:  # noqa: BLE001 - fall back to the codec
                 log.warn.once(
                     f"NF12 native decode failed ({type(exc).__name__}: {exc}); "
                     "using the Torch codec."
                 )
                 weight = nf12_codec.decode(
-                    packed, escapes, base, self.out_features, self.in_features
+                    tile, escapes, base, rows, self.in_features
                 )
         else:
             weight = nf12_codec.decode(
-                packed, escapes, base, self.out_features, self.in_features
+                tile, escapes, base, rows, self.in_features
             )
         # Deliberately no ``_as_normal_tensor`` here: it calls
         # ``tensor.is_inference()``, which dynamo cannot trace, so wrapping the
@@ -525,6 +556,148 @@ class NF12Linear(WeightOnlyQuantLinear):
         # itself runs under ``inference_mode`` the decoded tensor is an
         # inference tensor, and that caller cannot need a gradient through it.
         return weight.to(dtype=dtype).contiguous()
+
+    def _fallback_tile_rows(self, compute_dtype: torch.dtype) -> int:
+        row_bytes = max(1, self.in_features * (torch.finfo(compute_dtype).bits // 8))
+        budget_rows = max(1, _NF12_FALLBACK_TILE_BYTES // row_bytes)
+        aligned = max(16, (budget_rows // 16) * 16)
+        return min(self.out_features, aligned)
+
+    def _fallback_should_tile(
+        self, x: torch.Tensor, compute_dtype: torch.dtype, tile_rows: int
+    ) -> bool:
+        if tile_rows >= self.out_features:
+            return False
+        device_type = x.device.type
+        if device_type == "cpu":
+            return True
+        if device_type != "cuda":
+            return False
+        rows = x.numel() // self.in_features
+        if rows > _NF12_ACCEL_TILE_MAX_ROWS:
+            return False
+        item_bytes = torch.finfo(compute_dtype).bits // 8
+        weight_bytes = self.out_features * self.in_features * item_bytes
+        return weight_bytes >= _NF12_ACCEL_TILE_MIN_WEIGHT_BYTES
+
+    def _fallback_tiled(
+        self,
+        x: torch.Tensor,
+        bias: torch.Tensor | None,
+        *,
+        wide: bool,
+        compute_dtype: torch.dtype,
+        tile_rows: int,
+    ) -> torch.Tensor:
+        """Decode output-row tiles and fill one activation-dtype result."""
+
+        target = x.device
+        packed = self.nf12_packed.to(device=target)
+        escapes = self.nf12_escapes.to(device=target)
+        base = self._exp_base()
+        out_shape = x.shape[:-1] + (self.out_features,)
+        out_dtype = x.dtype
+        track_grad = torch.is_grad_enabled() and (
+            x.requires_grad or (bias is not None and bias.requires_grad)
+        )
+
+        if not wide:
+            parts = [] if track_grad else None
+            if not track_grad:
+                out = torch.empty(out_shape, dtype=out_dtype, device=target)
+                out_flat = out.reshape(-1, self.out_features)
+            for start in range(0, self.out_features, tile_rows):
+                stop = min(start + tile_rows, self.out_features)
+                weight = self._decode_weight_rows(
+                    packed, escapes, base, start, stop, compute_dtype
+                )
+                tile_bias = None if bias is None else bias[start:stop]
+                part = linear_fp32_reduce(x, weight, tile_bias)
+                del weight, tile_bias
+                if track_grad:
+                    parts.append(part)
+                else:
+                    out_flat[:, start:stop].copy_(part.reshape(-1, stop - start))
+                del part
+            if track_grad:
+                out = parts[0] if len(parts) == 1 else torch.cat(parts, dim=-1)
+                return out.reshape(out_shape)
+            return out
+
+        operand = x.reshape(-1, self.in_features).to(compute_dtype)
+        compute_bias = None if bias is None else bias.to(compute_dtype)
+        out_shape_flat = (operand.shape[0], self.out_features)
+        parts = [] if track_grad else None
+        if not track_grad:
+            out = torch.empty(out_shape, dtype=out_dtype, device=target)
+            out_flat = out.reshape(out_shape_flat)
+        cpu_recovery = x.device.type == "cpu" and x.dtype in (
+            torch.bfloat16,
+            torch.float32,
+        )
+        compiling = dynamo_is_compiling()
+        needs_cpu_retry = False
+        all_finite = None
+        autocast = (
+            torch.autocast(device_type=x.device.type, enabled=False)
+            if _autocast_enabled(x.device.type)
+            else nullcontext()
+        )
+        with autocast:
+            for start in range(0, self.out_features, tile_rows):
+                stop = min(start + tile_rows, self.out_features)
+                weight = self._decode_weight_rows(
+                    packed, escapes, base, start, stop, compute_dtype
+                )
+                tile_bias = (
+                    None if compute_bias is None else compute_bias[start:stop]
+                )
+                part = torch.mm(operand, weight.t())
+                if tile_bias is not None:
+                    part.add_(tile_bias)
+                if cpu_recovery:
+                    if compiling:
+                        # Reduce before rounding to the activation dtype. The
+                        # whole projection must share one FP64 retry decision.
+                        finite = torch.isfinite(part).all()
+                        all_finite = finite if all_finite is None else all_finite & finite
+                    elif not needs_cpu_retry and not bool(
+                        torch.isfinite(part).all()
+                    ):
+                        needs_cpu_retry = True
+                if track_grad:
+                    rounded = part.to(out_dtype)
+                    parts.append(rounded)
+                    del rounded
+                else:
+                    out_flat[:, start:stop].copy_(part)
+                del weight, part, tile_bias
+
+        if track_grad and not needs_cpu_retry:
+            out = torch.cat(parts, dim=-1).reshape(out_shape)
+
+        def retry():
+            # Decode one tile at a time, including on the FP64 retry. Write
+            # into a fresh result so torch.cond never mutates a branch input.
+            if compiling or track_grad:
+                retried = torch.empty(out_shape_flat, device=target, dtype=out_dtype)
+            else:
+                retried = out_flat
+            operand64 = operand.double()
+            for start in range(0, self.out_features, tile_rows):
+                stop = min(start + tile_rows, self.out_features)
+                weight = self._decode_weight_rows(
+                    packed, escapes, base, start, stop, compute_dtype
+                )
+                tile_bias = None if compute_bias is None else compute_bias[start:stop].double()
+                part = torch.nn.functional.linear(operand64, weight.double(), tile_bias)
+                retried[:, start:stop].copy_(part.to(compute_dtype))
+                del weight, part
+            return retried.reshape(out_shape)
+
+        if all_finite is not None:
+            return torch.cond(all_finite, lambda: out.clone(), retry, ())
+        return retry() if needs_cpu_retry else out
 
     def dequantize(self, *, dtype: torch.dtype = torch.bfloat16) -> torch.Tensor:
         return self.dequantize_weight(dtype=dtype)
@@ -618,7 +791,7 @@ class NF12Linear(WeightOnlyQuantLinear):
             return out
 
         if self.input_rows(x) == 0:
-            return self.empty_linear_output(x)
+            return self.empty_linear_output(x, operands=(bias,))
 
         # Answer the empty-rows case before the online rotation. The rotation
         # used to run first and both its native and Torch implementations
@@ -655,31 +828,48 @@ class NF12Linear(WeightOnlyQuantLinear):
                 or (bias is not None and bias.dtype != x.dtype)
             )
             compute_dtype = wide_dtype if wide else x.dtype
-            weight = self.dequantize_weight(device=x.device, dtype=compute_dtype)
-            if wide:
-                out_shape = x.shape[:-1] + (self.out_features,)
-                # Autocast would narrow this wide GEMM back to the autocast
-                # dtype and lose the weight range this branch exists to
-                # preserve. CPU autocast narrows an FP32 matmul just like the
-                # CUDA path, so the guard covers every device, not only
-                # accelerators.
-                autocast = (
-                    torch.autocast(device_type=x.device.type, enabled=False)
-                    if _autocast_enabled(x.device.type)
-                    else nullcontext()
+            tile_rows = self._fallback_tile_rows(compute_dtype)
+            tileable = (
+                self._fallback_should_tile(x, compute_dtype, tile_rows)
+                and (
+                    bias is None
+                    or (bias.dim() == 1 and bias.shape[0] == self.out_features)
                 )
-                with autocast:
-                    operand = x.reshape(-1, x.shape[-1]).to(compute_dtype)
-                    out = torch.mm(operand, weight.t())
-                    compute_bias = None if bias is None else bias.to(compute_dtype)
-                    if compute_bias is not None:
-                        out = out + compute_bias
-                    if x.device.type == "cpu" and x.dtype in (torch.bfloat16, torch.float32):
-                        out = recover_nonfinite_cpu_linear(out, operand, weight, compute_bias)
-                out = out.to(x.dtype).reshape(out_shape)
+            )
+            if tileable:
+                out = self._fallback_tiled(
+                    x,
+                    bias,
+                    wide=wide,
+                    compute_dtype=compute_dtype,
+                    tile_rows=tile_rows,
+                )
             else:
-                out = linear_fp32_reduce(x, weight, bias)
-            del weight
+                weight = self.dequantize_weight(device=x.device, dtype=compute_dtype)
+                if wide:
+                    out_shape = x.shape[:-1] + (self.out_features,)
+                    # Autocast would narrow this wide GEMM back to the autocast
+                    # dtype and lose the weight range this branch exists to
+                    # preserve. CPU autocast narrows an FP32 matmul just like the
+                    # CUDA path, so the guard covers every device, not only
+                    # accelerators.
+                    autocast = (
+                        torch.autocast(device_type=x.device.type, enabled=False)
+                        if _autocast_enabled(x.device.type)
+                        else nullcontext()
+                    )
+                    with autocast:
+                        operand = x.reshape(-1, x.shape[-1]).to(compute_dtype)
+                        out = torch.mm(operand, weight.t())
+                        compute_bias = None if bias is None else bias.to(compute_dtype)
+                        if compute_bias is not None:
+                            out = out + compute_bias
+                        if x.device.type == "cpu" and x.dtype in (torch.bfloat16, torch.float32):
+                            out = recover_nonfinite_cpu_linear(out, operand, weight, compute_bias)
+                    out = out.to(x.dtype).reshape(out_shape)
+                else:
+                    out = linear_fp32_reduce(x, weight, bias)
+                del weight
 
         return finish_adapter(x, out, self.adapter)
 

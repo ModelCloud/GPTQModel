@@ -53,7 +53,7 @@ def test_deepseek_v32_module_tree_covers_dsa_dense_and_moe_paths():
     config = _tiny_config()
     layer_modules = DeepSeekV32QModel.simple_layer_modules(
         model_config=config,
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
     flat_modules = {name for block in layer_modules for name in block}
 
@@ -109,7 +109,7 @@ def test_deepseek_v32_defusion_preserves_forward_and_exposes_quantizable_experts
 
     layer_modules = DeepSeekV32QModel.simple_layer_modules(
         model_config=config,
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
     suffixes = {name for block in layer_modules for name in block}
     matched = {

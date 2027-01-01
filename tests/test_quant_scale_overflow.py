@@ -6,6 +6,7 @@
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.nn_modules.qlinear import _scales_for_storage
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization.config import QuantizeConfig
@@ -205,7 +206,7 @@ def test_near_dead_quantizer_codes_and_packed_bytes(device, dtype, bits, sym, ms
     ))
     row = samples.repeat(13)[:128]
     weights = torch.stack((row, row.abs(), -row.abs())).repeat(11, 1)[:32]
-    qcfg = QuantizeConfig(bits=bits, group_size=128, sym=sym, mse=mse, offload_to_disk=False)
+    qcfg = QuantizeConfig(bits=bits, group_size=128, sym=sym, mse=mse, offload=OffloadConfig(enabled=False))
     quantizer = Quantizer(qcfg)
     quantizer.configure(perchannel=True)
     quantizer.find_params(weights, weight=True)
@@ -241,7 +242,7 @@ def test_near_dead_quantizer_codes_and_packed_bytes(device, dtype, bits, sym, ms
 @pytest.mark.parametrize("device", _SCALE_DEVICES)
 @pytest.mark.parametrize("mse", [0.0, 2.4])
 def test_positive_weight_range_that_arithmetically_underflows_is_bounded(device, mse):
-    quantizer = Quantizer(QuantizeConfig(bits=8, group_size=128, mse=mse, offload_to_disk=False))
+    quantizer = Quantizer(QuantizeConfig(bits=8, group_size=128, mse=mse, offload=OffloadConfig(enabled=False)))
     quantizer.configure(perchannel=True)
     weights = torch.full((4, 128), 1e-44, device=device)
     quantizer.find_params(weights, weight=True)
@@ -253,7 +254,7 @@ def test_positive_weight_range_that_arithmetically_underflows_is_bounded(device,
 @pytest.mark.parametrize("device", _SCALE_DEVICES)
 def test_activation_scale_is_not_floored_by_weight_storage(device):
     for mse in (0.0, 2.4):
-        quantizer = Quantizer(QuantizeConfig(bits=4, group_size=128, mse=mse, offload_to_disk=False))
+        quantizer = Quantizer(QuantizeConfig(bits=4, group_size=128, mse=mse, offload=OffloadConfig(enabled=False)))
         quantizer.configure(perchannel=True)
         quantizer.find_params(torch.full((128, 4), 1e-7, device=device), weight=False)
         assert torch.all(quantizer.scale < 2.0**-24)

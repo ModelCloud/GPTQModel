@@ -18,6 +18,7 @@ from gptqmodel.models.definitions.inkling import InklingMMQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.native.inkling.configuration_inkling import InklingConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.weight_loader import plan
 from gptqmodel.weight_loader.session import CheckpointSession
 from gptqmodel.weight_loader.source import CheckpointSource
@@ -97,7 +98,7 @@ def test_inkling_model_type_selects_definition(monkeypatch):
 def test_inkling_module_tree_covers_attention_dense_and_routed_experts():
     layer_modules = InklingMMQModel.simple_layer_modules(
         model_config=SimpleNamespace(text_config=SimpleNamespace(n_routed_experts=2)),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
     flat_modules = {name for block in layer_modules for name in block}
 
@@ -158,7 +159,7 @@ def test_inkling_multimodal_capture_materializes_preforward_modules_on_quant_dev
     wrapper = RecordingInklingMMQModel.__new__(RecordingInklingMMQModel)
     nn.Module.__init__(wrapper)
     wrapper.model = model
-    wrapper.quantize_config = SimpleNamespace(device=torch.device("cuda:0"))
+    wrapper.quantize_config = SimpleNamespace(placement=PlacementConfig(device=torch.device("cuda:0")))
     wrapper.materialize_calls = []
 
     wrapper.pre_quantize_generate_hook_start()

@@ -29,7 +29,7 @@ class Pix2StructQModel(T5QModel):
     module_tree = T5QModel._gated_module_tree
 
     @classmethod
-    def _model_module_tree(cls, model, quantize_config, detector=None):
+    def _model_module_tree(cls, model, quantization, detector=None):
         return cls.module_tree
 
     def move_input_capture_example(self, example, data_device):

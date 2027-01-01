@@ -29,6 +29,7 @@ from gptqmodel import (
     DtypeConfig,
     EagerAttn,
     GPTQModel,
+    OffloadConfig,
     PlacementConfig,
     QuantizeConfig,
     RemoteCodeConfig,
@@ -584,16 +585,16 @@ def test_text_only_quantizes_decoder_projections_and_round_trips(method):
         shutil.copy2(FIXTURES / "weights.safetensors", staged / "model.safetensors")
         if method == "gptq":
             config = QuantizeConfig(
-                bits=4, group_size=16, device="cpu", desc_act=False, sym=True, offload_to_disk=False
+                bits=4, group_size=16, placement=PlacementConfig(device="cpu"), desc_act=False, sym=True, offload=OffloadConfig(enabled=False)
             )
         else:
             config = AWQConfig(
-                bits=4, group_size=16, format=FORMAT.GEMM, device="cpu", fallback=None,
-                offload_to_disk=True, offload_to_disk_path=str(staged / "offload"),
+                bits=4, group_size=16, format=FORMAT.GEMM, placement=PlacementConfig(device="cpu"), fallback=None,
+                offload=OffloadConfig(enabled=True, path=str(staged / 'offload')),
             )
         wrapper = GPTQModel.load(
             str(staged),
-            quant=config,
+            quantization=config,
             backend=BACKEND.TORCH,
             dtypes=DtypeConfig(compute=torch.float16),
             attn=EagerAttn(),

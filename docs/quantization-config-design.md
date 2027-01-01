@@ -571,7 +571,7 @@ The redesign reuses shipped class names with different arguments: main accepts `
 | `activation` | `activations` |
 | `dynamic`, `lm_head`, `modules_to_not_convert`, EXL3 `head_bits` and `module_include` | [`RecipeMix` parts](quantization-recipe-mixes.md#3-part-names), `Rules` and component targets |
 | `format`, `pack_dtype` | `ExportConfig` |
-| `device`, `compute_device_filter`, `offload_to_disk`, `p2p`, `pack_impl`, `telemetry` | `Local` and execution settings |
+| `device`, `compute_device_filter`, `offload`, `p2p`, `pack_impl`, `telemetry` | `Local` and execution settings |
 | `CalibrationConfig` | `QDataSet` and `CalibrationDataSet`; `adapter_dataset` becomes the `adapter` role and `spill_path` a `Local` buffer setting |
 | `QuantizeEmbedConfig`, `NormConfig` | Endpoint targets and the `TuneNorms` action |
 | `GPTQModel.load(placement=, engram=, kv=, state=)` | Inference configuration. Quantized KV and recurrent state are runtime settings, not weight recipes |
@@ -743,7 +743,7 @@ These are declared dataclass fields, extracted from the audited source. Concrete
 |---|---|
 | Representation and method | `bits`, `group_size`, `sym`, `desc_act`, `method`, `format`, `pack_dtype`, `activation` |
 | Target and recipe policy | `dynamic`, `true_sequential`, `lm_head`, `mse`, `adapter`, `rotation`, `fallback`, `moe`, `meta` |
-| Execution | `device`, `telemetry`, `pack_impl`, `compile`, `offload_to_disk`, `offload_to_disk_path`, `keep_processor_logs`, `compute_device_filter`, `calibration_data_device`, `auto_forward_data_parallel`, `p2p`, `dense_vram_strategy`, `dense_vram_strategy_devices`, `moe_vram_strategy`, `moe_vram_strategy_devices`, `gc_mode`, `wait_for_submodule_finalizers` |
+| Execution | `device`, `telemetry`, `pack_impl`, `compile`, `offload`, `keep_processor_logs`, `compute_device_filter`, `CalibrationConfig.device`, `auto_forward_data_parallel`, `p2p`, `dense_vram_strategy`, `dense_vram_strategy_devices`, `moe_vram_strategy`, `moe_vram_strategy_devices`, `gc_mode`, `wait_for_submodule_finalizers` |
 | Private state | `_offload_temp_dir` |
 | `PreProcessorConfig` additions | `preprocessors`, `smoother`, `smooth` |
 

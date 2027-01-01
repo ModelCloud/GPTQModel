@@ -8,6 +8,7 @@ from gptqmodel.models import auto
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.definitions.hunyuan_vl import HunYuanVLQModel
 from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.model import MODALITY
 
 
@@ -20,7 +21,7 @@ def test_hunyuan_vl_model_type_selects_definition(tmp_path):
 def test_hunyuan_vl_module_tree_matches_dense_text_backbone():
     layer_modules = HunYuanVLQModel.simple_layer_modules(
         model_config=SimpleNamespace(),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
     flat_modules = {name for block in layer_modules for name in block}
 
@@ -62,7 +63,7 @@ def test_hunyuan_vl_keeps_multimodal_and_embedding_modules_in_base_dtype():
 def test_hunyuan_vl_materialize_uses_canonical_device_and_module_path():
     qmodel = object.__new__(HunYuanVLQModel)
     nn.Module.__init__(qmodel)
-    qmodel.quantize_config = SimpleNamespace(device="cuda")
+    qmodel.quantize_config = SimpleNamespace(placement=PlacementConfig(device="cuda"))
     parent = nn.Module()
     parent.token_embedding = nn.Embedding(8, 4, device="meta")
     calls = []

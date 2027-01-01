@@ -18,6 +18,7 @@ import copy
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.nn_modules.qlinear.macaq import MacaqLinear, MacaqTritonLinear
 from gptqmodel.quantization import FORMAT, MacaqConfig, QuantizeConfig, macaq, nvfp4
 from gptqmodel.quantization.module_config import resolve_module_constructor_config
@@ -176,9 +177,9 @@ def test_macaq_quantize_weight_rounding(rounding):
 
 
 def test_macaq_config_rounding_roundtrip_and_dynamic_override():
-    assert MacaqConfig(offload_to_disk=False).rounding == "reference"
-    assert MacaqConfig(rounding=None, offload_to_disk=False).rounding == "reference"
-    config = MacaqConfig(rounding=" RNE ", offload_to_disk=False)
+    assert MacaqConfig(offload=OffloadConfig(enabled=False)).rounding == "reference"
+    assert MacaqConfig(rounding=None, offload=OffloadConfig(enabled=False)).rounding == "reference"
+    config = MacaqConfig(rounding=" RNE ", offload=OffloadConfig(enabled=False))
     assert config.rounding == "rne"
     payload = config.to_dict()
     assert payload["rounding"] == "rne"
@@ -188,7 +189,7 @@ def test_macaq_config_rounding_roundtrip_and_dynamic_override():
     assert config.quant_linear_init_kwargs()["rounding"] == "rne"
 
     dynamic = MacaqConfig(
-        dynamic={"mlp": {"rounding": "rne"}}, offload_to_disk=False
+        dynamic={"mlp": {"rounding": "rne"}}, offload=OffloadConfig(enabled=False)
     )
     assert dynamic.dynamic_get("mlp")["rounding"] == "rne"
     module_config = resolve_module_constructor_config(
@@ -198,12 +199,12 @@ def test_macaq_config_rounding_roundtrip_and_dynamic_override():
         sym=True,
         pack_dtype=torch.int32,
         format=FORMAT.MXFP4_MACAQ,
-        init_kwargs=MacaqConfig(offload_to_disk=False).quant_linear_init_kwargs(),
+        init_kwargs=MacaqConfig(offload=OffloadConfig(enabled=False)).quant_linear_init_kwargs(),
         overrides=dynamic.resolve_module_config("mlp").overrides,
     )
     assert module_config.options_dict()["rounding"] == "rne"
     with pytest.raises(ValueError, match="rounding"):
-        MacaqConfig(rounding="ties-to-away", offload_to_disk=False)
+        MacaqConfig(rounding="ties-to-away", offload=OffloadConfig(enabled=False))
 
 
 def test_macaq_linear_rounding_runtime_and_checkpoint_config():
@@ -218,7 +219,7 @@ def test_macaq_linear_rounding_runtime_and_checkpoint_config():
         rotation="none",
         pre_mode="none",
         rounding="rne",
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     module = MacaqLinear(
         bits=4,
@@ -248,7 +249,7 @@ def test_macaq_linear_rounding_runtime_and_checkpoint_config():
         group_size=BLOCK,
         rotation="none",
         pre_mode="none",
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     legacy_restored = restore_packed_module(
         legacy, name="layer", config=legacy_config, kernel=MacaqLinear, lm_head_name="lm_head"
@@ -322,7 +323,7 @@ def test_macaq_quantizer_passes_rounding_from_config():
         exp_screen=False,
         exp_offsets=(0,),
         rounding="rne",
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     task = macaq.Macaq(layer, config)
     task.add_batch(torch.eye(BLOCK))
@@ -362,7 +363,7 @@ def test_macaq_processor_replay_uses_configured_rounding():
         exp_screen=False,
         exp_offsets=(0,),
         rounding="rne",
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     processor = MacaqProcessor(
         tokenizer=None, qcfg=config, calibration=None, backend=BACKEND.MACAQ_TORCH,

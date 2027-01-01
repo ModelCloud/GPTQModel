@@ -204,7 +204,7 @@ materialization. A model that uses the default `_init_weights` and exposes
 modules untouched.
 
 Wikitext-2 perplexity, 40 windows of 512 tokens, bf16, native load through
-`GPTQModel.load(quant=None)`, measured on an RTX 4090
+`GPTQModel.load(quantization=None)`, measured on an RTX 4090
 (`GPU-d458708b-c760-bbf1-08fb-8b8803a2157d`). "Before" is the same command on
 `origin/main`; "after" includes the restore.
 
@@ -397,7 +397,7 @@ flowchart TD
 
 ## K. Native loads run the pre-load hook; one legacy `generate()` adapter (issue #4121 items 2-3)
 
-`GPTQModel.load(..., quant=None)` (native evaluation) is a distinct
+`GPTQModel.load(..., quantization=None)` (native evaluation) is a distinct
 load branch in `models/loader.py`. It used to skip `before_model_load`, the hook
 where a definition adapts the checkpoint's own remote code before
 `from_pretrained` runs it. The hook ran for quantize and quantized reload only,
@@ -408,7 +408,7 @@ missing exactly when a native model called `generate()`
 
 ```mermaid
 flowchart TD
-    A["GPTQModel.load(path, quant=None)"] --> B{"native branch<br/>models/loader.py:1823"}
+    A["GPTQModel.load(path, quantization=None)"] --> B{"native branch<br/>models/loader.py:1823"}
     B --> C["_call_before_model_load(cls, load_quantized_model=False)"]
     C --> D["cls.before_model_load(cls, ...)"]
     D --> E["definition patches remote module<br/>create_causal_mask / config aliases"]

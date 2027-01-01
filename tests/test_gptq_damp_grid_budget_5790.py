@@ -17,6 +17,7 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization.config import QuantizeConfig
 from gptqmodel.quantization.gptq import GPTQ
 
@@ -34,7 +35,7 @@ def _build(damp_percent: float, increment: float) -> GPTQ:
         group_size=2,
         damp_percent=damp_percent,
         damp_auto_increment=increment,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     return GPTQ(nn.Linear(2, 2, bias=False), qcfg=qcfg)
 

@@ -15,6 +15,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     ModelConfig,
+    OffloadConfig,
     PlacementConfig,
 )
 from gptqmodel.models.definitions.speech_to_text import Speech2TextQModel
@@ -148,10 +149,10 @@ def test_padded_encoder_memory_and_decoder_cache(tmp_path, checkpoint):
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_packed_speech_recognition_round_trip(tmp_path, checkpoint, method):
-    config = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
+    config = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     if method is AWQConfig:
         config.fallback = None
-    wrapper = GPTQModel.load(tmp_path, quant=config, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    wrapper = GPTQModel.load(tmp_path, quantization=config, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     signal = waveform(4633)
     original = wrapper.processor(signal, text="transcribe this utterance", sampling_rate=16000)
     wrapper.quantize(CalibrationConfig(dataset=[original], batch_size=1, min_length=1), backend=BACKEND.TORCH)

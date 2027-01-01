@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 
 import torch
 
+from gptqmodel.quantization.config import OffloadConfig
 from gptqmodel_torch.attention_keys import resolve_post_attn_layernorm
 from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
 
@@ -121,6 +122,10 @@ class _ScalarRelaxation(torch.autograd.Function):
             noise.add_(1e-8)
             noise.log_()
             noise.neg_()
+            if noise.dtype == torch.float16:
+                # Both 1e-8 terms round to zero in half. Restore the FP32
+                # endpoint values while preserving interior draws bit for bit.
+                noise.clamp_(-math.log(-math.log(1e-8) + 1e-8), -math.log(1e-8))
             chunk_logits = logits[:, start:stop]
             if valid is not None:
                 chunk_logits = chunk_logits.masked_fill(~valid[:, start:stop], -torch.inf)
@@ -1348,7 +1353,7 @@ def initialize_llama_gptq(layer, batches, *, bits, group_size, damp_percent=.01,
                 group_size=group_size,
                 sym=True,
                 desc_act=False,
-                offload_to_disk=False,
+                offload=OffloadConfig(enabled=False),
             )
             quantizer = RTN(module, config)
             weight, scales, zeros, groups, _, loss, damp, samples = quantizer.quantize()
@@ -1369,7 +1374,7 @@ def initialize_llama_gptq(layer, batches, *, bits, group_size, damp_percent=.01,
                 raise ValueError('The public staged path currently requires a GPTQ initializer')
             config = GPTQConfig(bits=nbits, group_size=group_size, sym=True, desc_act=False,
                                 damp_percent=damp_percent, gsq=None, act_group_aware=False,
-                                offload_to_disk=False)
+                                offload=OffloadConfig(enabled=False))
             task = GPTQ(module, config)
             task.quantizer.configure(perchannel=True)
             tasks[name] = task

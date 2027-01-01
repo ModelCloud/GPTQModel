@@ -18,6 +18,7 @@ from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.codegen.configuration_codegen import CodeGenConfig
 from gptqmodel.models.ports.codegen.modeling_codegen import CodeGenForCausalLM
 from gptqmodel.quantization.config import AWQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 CONFIGS = json.loads((Path(__file__).parents[1] / "fixtures/ports/codegen/upstream_configs.json").read_text())
@@ -33,7 +34,7 @@ def test_full_official_geometry_meta_ownership(name):
     with torch.device("meta"):
         model = CodeGenQModel.loader.build(config)
     _convert_model_with_defuser(CodeGenQModel, model, cleanup_original=False)
-    wrapper = CodeGenQModel(model=model, quantized=False, quantize_config=None)
+    wrapper = CodeGenQModel(model=model, quantized=False, quantization=None)
     assert MODEL_MAP["codegen"] is CodeGenQModel
     assert wrapper.extract_layers_node() == ["transformer.h"]
     declared = {path for subset in wrapper.simple_layer_modules(config, None) for path in subset}
@@ -64,7 +65,7 @@ def test_awq_plain_quantization_reaches_every_supported_linear(monkeypatch, part
                            n_positions=32, n_ctx=32, vocab_size=41, qkv_layout=f"qvk_{partitions}",
                            bos_token_id=1, eos_token_id=2, pad_token_id=0)
     model = CodeGenForCausalLM(config).eval()
-    wrapper = CodeGenQModel(model=model, quantized=False, quantize_config=None)
+    wrapper = CodeGenQModel(model=model, quantized=False, quantization=None)
     layer = model.transformer.h[0]
     features = {}
     handles = []
@@ -82,7 +83,7 @@ def test_awq_plain_quantization_reaches_every_supported_linear(monkeypatch, part
             handle.remove()
     assert set(features) == LINEARS
     assert wrapper.awq_get_modules_for_scaling(layer, features, {}) == []
-    qcfg = AWQConfig(device="cpu", group_size=16, fallback=None)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None)
     processor = AWQProcessor(tokenizer=None, qcfg=qcfg, calibration=CalibrationConfig(),
                              gptq_model=wrapper, model=model, calculate_w_wq_diff=False)
     processor.draw_progress = lambda *args, **kwargs: None

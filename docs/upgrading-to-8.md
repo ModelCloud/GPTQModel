@@ -7,6 +7,51 @@ SPDX-License-Identifier: Apache-2.0 -->
 until you have compared both versions on the same inputs. For the published API,
 use the [7.15 README](https://github.com/ModelCloud/GPTQModel/blob/v7.15.0/README.md).
 
+## Configuration ownership
+
+The public constructors reject retired spellings. `QuantizeConfig` also raises
+`TypeError` for fields owned by another method, even when set to their defaults.
+For example, remove GPTQ options such as `static_groups` and `damp_percent`
+when selecting AWQ.
+The factory can infer AWQ from `format="gemm"` alone. Specifying
+`method="gptq"` alongside that format raises `ValueError`. Use
+`QuantizeConfig(method="awq", format="gemm")` for an explicit AWQ recipe.
+Read external quantization metadata with `QuantizeConfig.from_quant_config(payload)`.
+
+| Control | Owner |
+| --- | --- |
+| Quantization method and storage | `method`, `format`, `bits`, `sym` |
+| Kernel selection and resource limits | Typed `backend=` and `runtime=RuntimeConfig(...)` |
+| Quantization worker pool | `quant.placement = PlacementConfig(device=..., compute_device_filter=..., p2p=...)` |
+| Inference placement | `GPTQModel.load(..., placement=PlacementConfig(...))` |
+| Scratch storage | `quant.offload = OffloadConfig(enabled=True, path=...)` |
+| Calibration capture | `CalibrationConfig(dataset=..., device=...)` |
+| Torch linear kernel compilation | `RuntimeConfig(torch_compile=False)` |
+| Generation compilation and cache | `model.generate(..., compile=CompileConfig(enabled=False), kv=KVCacheConfig(backend="static", max_cache_len=2048))` |
+| Request scheduling | `batching=BatchConfig(...)` on the dispatcher or `ServerConfig(batch=2, queue=4)` for serving |
+| Serving | `model.serve(ServerConfig(port=8000))` |
+| Checkpoint publication | `model.save(dst, config=SaveConfig(...))` |
+
+Dynamic rules accept fields declared by the selected recipe, including fields
+added by subclasses. Keep `placement`, `runtime` and `offload` on the recipe.
+For GGUF, choose a quantization type such as `bits="q4_k_m"` and omit the
+fixed fields `group_size`, `sym` and `desc_act`.
+
+Native serving always uses [continuous batching](continuous-decoding.md#http-batch-and-queue-limits).
+`ServerConfig(batch=2, queue=4)` allows two active requests and four waiting.
+Changing `mode` controls how the server starts. Both modes use the same scheduler.
+
+`model.serve()` now runs the server in a background thread by default, with
+or without the Python GIL. Omit the old `async_mode=True` argument. Save the
+returned handle with `ready = model.serve(ServerConfig(port=8000))`. Use
+`await ready` in async code or `ready.result(timeout=30)` in synchronous code.
+The handle resolves to `True` once the server is listening and raises on startup
+failure. Call `model.serve_shutdown()` when finished. To block until shutdown, use
+`model.serve(ServerConfig(mode="sync"))`.
+
+The port must be an integer from 0 to 65535. Port 0 asks the operating system
+to choose a free port.
+
 ## Start in a separate environment
 
 Use Python 3.11 or later and install a PyTorch build for your hardware
@@ -79,9 +124,9 @@ Use automatic selection unless you need a specific backend.
 | Task | 8.0 call or option |
 | --- | --- |
 | Open an existing packed checkpoint | `GPTQModel.load(src="./packed")` reads the saved quantization settings. |
-| Prepare dense weights for GPTQ | `GPTQModel.load(src="./dense", quant=GPTQConfig(bits=4))` |
+| Prepare dense weights for GPTQ | `GPTQModel.load(src="./dense", quantization=GPTQConfig(bits=4))` |
 | Supply calibration samples and batching | `model.quantize(CalibrationConfig(dataset=texts, batch_size=1))` |
-| Save the result | `model.save(dst="./packed")` uses flat output by default. Set `shard=ShardConfig(layout="single")` for one weight file. |
+| Save the result | `model.save(dst="./packed")` uses flat output by default. Set `config=SaveConfig(shard=ShardConfig(layout="single"))` for one weight file. |
 | Control placement and precision | Use `placement=` for device placement and `dtypes=` for storage and compute policy. |
 | Load a Hub adapter | Supply a `RemoteAdapter` with a pinned revision and SHA-256 digest. |
 

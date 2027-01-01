@@ -410,9 +410,21 @@ def main() -> None:
 
     if not args.skip_gemm and device.type == "cuda" and awq_runtime_available():
         gemm_cases = [
+            ("gemm fp16 1x4096->4096", 1, 4096, 4096, torch.float16, False, True),
+            ("gemm fp16 512x4096->4096", 512, 4096, 4096, torch.float16, False, True),
+            ("gemm fp16 512x4096->11008", 512, 4096, 11008, torch.float16, False, True),
             ("gemm fp16 2048x4096->4096", 2048, 4096, 4096, torch.float16, False, True),
             ("gemm fp16 4096x4096->4096", 4096, 4096, 4096, torch.float16, False, True),
             ("gemm fp16 2048x4096->11008", 2048, 4096, 11008, torch.float16, False, True),
+            ("gemm fp16 4096x4096->11008", 4096, 4096, 11008, torch.float16, False, True),
+            ("gemm fp16 4096x4096->11008 no-bias", 4096, 4096, 11008, torch.float16, False, False),
+            ("gemm fp16 8192->4096 bias", 8192, 4096, 4096, torch.float16, False, True),
+            ("gemm fp16 8192->4096 no-bias", 8192, 4096, 4096, torch.float16, False, False),
+            ("gemm fp16 8192->11008 bias", 8192, 4096, 11008, torch.float16, False, True),
+            ("gemm fp16 8192->11008 no-bias", 8192, 4096, 11008, torch.float16, False, False),
+            ("gemm fp16 4096->16384 bias", 4096, 4096, 16384, torch.float16, False, True),
+            ("gemm fp16 8192->16384 bias", 8192, 4096, 16384, torch.float16, False, True),
+            ("gemm bf16 2048x4096->11008", 2048, 4096, 11008, torch.bfloat16, False, True),
             ("gemm bf16 2048x4096->4096", 2048, 4096, 4096, torch.bfloat16, False, True),
             ("gemm fp16 4096x4096->4096 no-bias", 4096, 4096, 4096, torch.float16, False, False),
             ("gemm wide 2048x4096->4096", 2048, 4096, 4096, torch.float16, True, True),

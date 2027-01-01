@@ -18,6 +18,7 @@ import torch
 
 from gptqmodel.quantization.config import GPTQConfig, HessianConfig
 from gptqmodel.quantization.gptq import GPTQ, release_workspace_cache
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 ROWS = 1024
@@ -30,7 +31,7 @@ def _task(*, staging_dtype, chunk_size=CHUNK, desc_act=False) -> GPTQ:
     cfg = GPTQConfig(
         bits=4,
         group_size=32,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         desc_act=desc_act,
         hessian=HessianConfig(chunk_size=chunk_size, staging_dtype=staging_dtype),
     )

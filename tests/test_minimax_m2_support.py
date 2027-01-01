@@ -36,7 +36,7 @@ def test_minimax_m2_module_tree_targets_defused_expert_projections():
 def test_minimax_m2_simple_layer_modules_cover_expert_projections():
     layer_modules = MiniMaxM2GPTQ.simple_layer_modules(
         model_config=SimpleNamespace(num_local_experts=2),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
     flat_modules = {name for block in layer_modules for name in block}
 
@@ -62,7 +62,7 @@ def test_minimax_original_targets_full_and_linear_attention():
 
     layer_modules = MiniMaxQModel.simple_layer_modules(
         model_config=SimpleNamespace(num_local_experts=2),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
     flat_modules = {name for block in layer_modules for name in block}
 

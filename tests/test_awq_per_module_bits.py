@@ -20,6 +20,7 @@ from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import FORMAT, AWQConfig, CalibrationConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 def _stub(bits=4, dynamic=None):
@@ -88,7 +89,7 @@ def test_tensor_into_matches_the_allocating_path():
 
 def _processor(model, **config):
     processor = AWQProcessor(
-        tokenizer=None, qcfg=AWQConfig(device="cpu", **config), calibration=CalibrationConfig(),
+        tokenizer=None, qcfg=AWQConfig(placement=PlacementConfig(device="cpu"), **config), calibration=CalibrationConfig(),
         gptq_model=SimpleNamespace(
             model=model, qlinear_kernel=AwqTorchLinear, rotary_embedding=None, lm_head="lm_head",
         ), model=model, calculate_w_wq_diff=False,

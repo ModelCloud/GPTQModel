@@ -9,6 +9,7 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.looper.loop_processor import bind_resolved_module_config
 from gptqmodel.looper.named_module import NamedModule
@@ -21,6 +22,7 @@ from gptqmodel.quantization.config import (
     OSAQConfig,
 )
 from gptqmodel.quantization.osaq import osaq_preprocess
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 def _named_stub(name: str = "proj", layer_index: int = 0):
@@ -115,8 +117,8 @@ def _run_awq(weight, features, *, osaq=None, dynamic=None):
         bits=4,
         group_size=4,
         sym=True,
-        device="cpu",
-        offload_to_disk=False,
+        placement=PlacementConfig(device="cpu"),
+        offload=OffloadConfig(enabled=False),
         fallback=Fallback(strategy=FallbackStrategy.RTN, threshold=False),
         osaq=osaq,
         dynamic=dynamic,

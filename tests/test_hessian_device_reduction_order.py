@@ -8,6 +8,7 @@ import pytest
 import torch
 
 import gptqmodel.quantization.gsq_qqq as gsq_qqq
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization import QuantizeConfig
 from gptqmodel.quantization.aqlm import AQLM
 from gptqmodel.quantization.config import (
@@ -76,7 +77,7 @@ def _task_factories():
                 epochs=0,
                 steps_per_epoch=0,
                 kmeans_iters=0,
-                offload_to_disk=False,
+                offload=OffloadConfig(enabled=False),
             ),
         ),
         "qqq": lambda: QQQ(linear(), QQQConfig()),
@@ -183,7 +184,7 @@ def test_qqq_gsq_moment_merge_uses_device_order_not_arrival(arrival, monkeypatch
             group_size=-1,
             desc_act=False,
             gsq=GSQConfig(enabled=True, steps=1, candidates=2),
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         ),
     )
     task._gsq_moments = {

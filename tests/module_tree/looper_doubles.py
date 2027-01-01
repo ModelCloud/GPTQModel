@@ -88,7 +88,7 @@ class ModelDouble(BaseQModel):
         self,
         *,
         model: "nn.Module | None" = None,
-        quantize_config=None,
+        quantization=None,
         model_local_path=None,
         checkpoint_source=None,
         effective_module_tree=None,
@@ -97,7 +97,7 @@ class ModelDouble(BaseQModel):
     ):
         nn.Module.__init__(self)
         self.model = model
-        self.quantize_config = quantize_config
+        self.quantize_config = quantization
         self.model_local_path = model_local_path
         self.checkpoint_source = checkpoint_source
         self.effective_module_tree = effective_module_tree

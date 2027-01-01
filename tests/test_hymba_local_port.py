@@ -10,7 +10,7 @@ import torch
 from module_tree.looper_doubles import ProcessorDouble
 from torch.nn import functional as F
 
-from gptqmodel import ShardConfig
+from gptqmodel import SaveConfig, ShardConfig
 from gptqmodel.models.definitions.hymba import HymbaQModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.hymba.configuration_hymba import HymbaConfig
@@ -389,7 +389,7 @@ def test_safetensors_save_reload_resave_equivalence(tmp_path, tied):
     expected = model(ids, use_cache=False).logits
     for index in range(2):
         destination = tmp_path / str(index)
-        model.save(destination, shard=ShardConfig(layout="flat", max_shard_size="5KB"))
+        model.save(destination, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="5KB")))
         assert list(destination.glob("*.safetensors"))
         assert not list(destination.glob("*.bin")) and not list(destination.glob("*.pt"))
         loaded = HymbaQModel.loader.load(destination)
@@ -489,7 +489,7 @@ def test_awq_actual_plain_fallback_consumes_all_declared_projections_without_fol
     from gptqmodel.quantization.config import FORMAT, AWQConfig
 
     model = tiny_model(**options)
-    wrapper = HymbaQModel(model=model, quantized=False, quantize_config=None)
+    wrapper = HymbaQModel(model=model, quantized=False, quantization=None)
     processor = AWQProcessor(tokenizer=None, qcfg=AWQConfig(format=FORMAT.GEMM, group_size=4, sym=False),
                              calibration=CalibrationConfig(), gptq_model=wrapper,
                              model=model, calculate_w_wq_diff=False)
@@ -548,7 +548,7 @@ def test_actual_calibration_worker_preserves_native_layer_masks_and_shared_kv(so
     # Layer 0 is global; layer 1/2 are local. Capture exactly the first-layer
     # kwargs that StageInputsCapture replays, including its stale use_swa=False.
     model = tiny_model(kv_reuse_group=sources, global_attn_idx=[0])
-    wrapper = HymbaQModel(model=model, quantized=False, quantize_config=None)
+    wrapper = HymbaQModel(model=model, quantized=False, quantization=None)
     ids = torch.tensor([[1, 8, 6, 11, 4, 7, 13], [1, 3, 9, 15, 20, 6, 4]])
     captured, native = {}, []
     def first_input(layer, args, kwargs):

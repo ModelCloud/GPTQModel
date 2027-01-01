@@ -94,7 +94,7 @@ class QQQProcessor(SharedInputCaptureProcessor):
             if requested_backend == BACKEND.QQQ:
                 raise NotImplementedError(QQQ_ROCM_UNSUPPORTED)
             return QQQTorchLinear, BACKEND.QQQ_TORCH
-        device = self.qcfg.device
+        device = self.qcfg.placement.device
         if isinstance(device, DEVICE):
             if device in (DEVICE.CPU, DEVICE.NPU):
                 return QQQTorchLinear, BACKEND.QQQ_TORCH
@@ -374,7 +374,7 @@ class QQQProcessor(SharedInputCaptureProcessor):
                 zeros=q_zeros,
                 g_idx=q_g_idx,
                 extra_scales=q_scales_extra,
-                quant=self.qcfg,
+                quantization=self.qcfg,
                 device=module.state.get("quant_device"),
             )
 

@@ -33,7 +33,7 @@ def test_mage_vl_model_type_selects_definition(tmp_path):
 def test_mage_vl_definition_matches_qwen3_decoder_contract():
     layer_modules = MageVLQModel.simple_layer_modules(
         model_config=SimpleNamespace(),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
 
     assert layer_modules == [

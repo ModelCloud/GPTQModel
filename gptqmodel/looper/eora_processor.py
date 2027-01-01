@@ -10,6 +10,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import torch
 from torch.nn import Module
 
+from gptqmodel_torch.conv1d import is_conv1d
+
 from ..adapter.adapter import Lora
 from ..eora.eora import eora_compute_lora, eora_process_input
 from ..looper.loop_processor import (
@@ -302,9 +304,10 @@ class EoraProcessor(LoopProcessor):
 
         eigen_scaling_diag_matrix = self._finalize_eigen_scaling_matrix(module.name)
 
+        transposed_storage = is_conv1d(getattr(module, "module", module))
         tp_info = module.state.get("tp_pad_info")
         pad_cols = 0
-        original_cols = module.weight.data.shape[1]
+        original_cols = module.weight.shape[0 if transposed_storage else 1]
         if isinstance(tp_info, dict):
             pad_cols = int(tp_info.get("pad_cols", 0) or 0)
             original_cols = int(tp_info.get("original_columns", original_cols))
@@ -315,12 +318,14 @@ class EoraProcessor(LoopProcessor):
             dtype=torch.float32,
             device=target_device,
         )
+        wq: torch.Tensor = module.state["wq"]
+        # The covariance and LoRA factors use [out, in] weight coordinates.
+        if transposed_storage:
+            w_wq_delta = w_wq_delta.t()
+            wq = wq.t()
         if pad_cols:
             valid_cols = original_cols + pad_cols
             w_wq_delta = w_wq_delta[:, :valid_cols]
-
-        wq: torch.Tensor = module.state["wq"]
-        if pad_cols:
             wq = wq[:, :valid_cols]
 
         # print(f"types: w = `{w.dtype}`, device = `{w.device}`, wq = `{wq.dtype}`,  device = `{wq.device}`")
@@ -354,6 +359,10 @@ class EoraProcessor(LoopProcessor):
         else:
             computed_wq_trim = computed_wq
             wq_trim = wq
+
+        if transposed_storage:
+            computed_wq_trim = computed_wq_trim.t()
+            wq_trim = wq_trim.t()
 
         module.state.update(
             {

@@ -14,7 +14,7 @@ def test_ministral3_model_type_selects_definition(tmp_path):
 def test_ministral3_module_tree_matches_text_only_layout():
     layer_modules = Ministral3GPTQ.simple_layer_modules(
         model_config=SimpleNamespace(),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
     flat_modules = {name for block in layer_modules for name in block}
 

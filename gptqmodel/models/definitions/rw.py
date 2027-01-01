@@ -55,8 +55,8 @@ class RwgQModel(BaseQModel):
     ]
 
     @classmethod
-    def _resolve_effective_module_tree(cls, model, quantize_config, detector=None):
-        tree = super()._resolve_effective_module_tree(model, quantize_config, detector)
+    def _resolve_effective_module_tree(cls, model, quantization, detector=None):
+        tree = super()._resolve_effective_module_tree(model, quantization, detector)
         config = getattr(model, "config", None)
         if config is not None:
             grouped = config.new_decoder_architecture
@@ -142,7 +142,7 @@ class FalconQModel(RwgQModel):
     module_tree_two_norm = _FALCON_TWO_NORM_TREE
 
     @classmethod
-    def _model_module_tree(cls, model, quantize_config, detector=None):
+    def _model_module_tree(cls, model, quantization, detector=None):
         """Mirror transformers' FalconDecoderLayer norm layout selection."""
 
         config = getattr(model, "config", None)
@@ -155,7 +155,7 @@ class FalconQModel(RwgQModel):
             num_ln = 2
         if parallel and num_ln == 2:
             return cls.module_tree_two_norm
-        return super()._model_module_tree(model, quantize_config, detector=detector)
+        return super()._model_module_tree(model, quantization, detector=detector)
 
 
 

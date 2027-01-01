@@ -13,8 +13,10 @@ from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.definitions import base_qwen2_5_omni, base_qwen2_vl
 from gptqmodel.models.ports.runtime import TokenizersBackend
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.loading import load_tokenizer
 from gptqmodel.weight_loader import translate as translate_module
 from gptqmodel_torch.tokenization import Tokenicer
@@ -81,9 +83,8 @@ def test_qwen2_vl_pre_quantize_hooks_use_inner_model_layout():
         visual=nn.Identity(),
     )
     instance.quantize_config = types.SimpleNamespace(
-        device="cpu",
-        offload_to_disk=False,
-        offload_to_disk_path="/tmp/unused",
+        placement=PlacementConfig(device="cpu"),
+        offload=OffloadConfig(enabled=False, path='/tmp/unused'),
     )
     instance._checkpoint_source_lock = threading.RLock()
     instance.checkpoint_source = None
@@ -128,9 +129,8 @@ def test_qwen2_vl_pre_quantize_hooks_materialize_meta_modules():
         visual=nn.Linear(4, 4, device="meta"),
     )
     instance.quantize_config = types.SimpleNamespace(
-        device="cpu",
-        offload_to_disk=False,
-        offload_to_disk_path="/tmp/unused",
+        placement=PlacementConfig(device="cpu"),
+        offload=OffloadConfig(enabled=False, path='/tmp/unused'),
     )
 
     materialized = {}
@@ -347,9 +347,8 @@ def test_qwen2_5_omni_pre_quantize_hooks_use_thinker_layout():
         thinker=_Thinker(),
     )
     instance.quantize_config = types.SimpleNamespace(
-        device="cpu",
-        offload_to_disk=False,
-        offload_to_disk_path="/tmp/unused",
+        placement=PlacementConfig(device="cpu"),
+        offload=OffloadConfig(enabled=False, path='/tmp/unused'),
     )
     instance.shell_module_materialize = lambda module, device: materialized.append((module, device)) or module
 

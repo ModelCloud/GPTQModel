@@ -19,7 +19,7 @@ import torch
 from safetensors.torch import load_file
 from transformers import LlamaConfig, LlamaForCausalLM
 
-from gptqmodel import BACKEND, GPTQConfig, GPTQModel, PlacementConfig, Quantize
+from gptqmodel import BACKEND, GPTQConfig, GPTQModel, OffloadConfig, PlacementConfig, Quantize
 from gptqmodel.adapter.adapter import HF_ADAPTER_FILE_NAME, HF_ADAPTER_WEIGHT_KEY_PREFIX, Lora
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
@@ -62,7 +62,7 @@ def quantized(tmp_path_factory, request):
         group_size=32,
         adapter=Lora(path=str(adapter_dir), rank=BASE_RANK),
         dynamic={request.param: {"adapter": {"rank": GATE_RANK}}},
-        offload_to_disk_path=str(root / "offload"),
+        offload=OffloadConfig(path=str(root / 'offload')),
     )
     Quantize(config, model=str(dense), data=rows, placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH).Run().save(str(out))
     return str(out), str(adapter_dir)

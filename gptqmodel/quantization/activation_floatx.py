@@ -379,6 +379,16 @@ def _nvfp4_mse_quantize_block_chunk(
     blocks: torch.Tensor, global_scale: torch.Tensor, recipe: str
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Run the block-scale search on one bounded slice of blocks."""
+    value_dtype = torch.promote_types(blocks.dtype, torch.float32)
+    # Every E2M1 level is exactly representable in E4M3.  On the non-grad path,
+    # retain candidate E2M1 assignments in that compact one-byte form instead
+    # of keeping three full FP32 candidate planes live at once.  The
+    # differentiable path stays out-of-place so autograd sees the original
+    # graph and no in-place op mutates a graph input.
+    grad_scale = isinstance(global_scale, torch.Tensor) and global_scale.requires_grad
+    compact = not (
+        torch.is_grad_enabled() and (blocks.requires_grad or grad_scale)
+    )
     block_amax = torch.linalg.vector_norm(blocks, ord=float("inf"), dim=-1, keepdim=True)
     # Compare candidates and solve the least-squares scale in units of a
     # per-block power of two.  Scaling by 2**-e is exact for finite values, so
@@ -392,7 +402,10 @@ def _nvfp4_mse_quantize_block_chunk(
     block_exponent = block_exponent.to(torch.int32)
     best_error = torch.full_like(block_amax, torch.inf)
     best_local = torch.ones_like(block_amax).to(torch.float8_e4m3fn)
-    best_values = torch.zeros_like(blocks)
+    best_values = (
+        torch.zeros_like(blocks, dtype=torch.float8_e4m3fn)
+        if compact else torch.zeros_like(blocks)
+    )
     seeds = []
 
     def normalized(value: torch.Tensor) -> torch.Tensor:
@@ -416,12 +429,25 @@ def _nvfp4_mse_quantize_block_chunk(
         scaled_blocks = normalized(blocks)
         scaled_scale = normalized(scale)
         reconstructed = values * scaled_scale
-        # A zero code reconstructs to exactly zero; avoid 0 * inf when the
-        # candidate scale itself overflows.
-        reconstructed = torch.where(
-            values == 0, torch.zeros_like(reconstructed), reconstructed
-        )
-        error = (reconstructed - scaled_blocks).square().sum(dim=-1, keepdim=True)
+        if compact:
+            # Reconstructed values, residuals and squares are owned temporaries
+            # of this candidate; overwrite them in place to keep one FP32 plane
+            # per operation instead of holding every intermediate at once.
+            # A zero code reconstructs to exactly zero; avoid 0 * inf when the
+            # candidate scale itself overflows.
+            reconstructed.masked_fill_(values == 0, 0.0)
+            error = reconstructed.sub_(scaled_blocks).square_().sum(
+                dim=-1, keepdim=True
+            )
+        else:
+            # A zero code reconstructs to exactly zero; avoid 0 * inf when the
+            # candidate scale itself overflows.
+            reconstructed = torch.where(
+                values == 0, torch.zeros_like(reconstructed), reconstructed
+            )
+            error = (reconstructed - scaled_blocks).square().sum(
+                dim=-1, keepdim=True
+            )
         # A zero or non-finite scale cannot produce a meaningful candidate.
         valid = torch.isfinite(scale) & (scale > 0)
         return values, torch.where(valid, error, torch.full_like(error, torch.inf))
@@ -442,8 +468,13 @@ def _nvfp4_mse_quantize_block_chunk(
         # coordinates as the error and divide by the equally normalized global
         # scale: the ratio is unchanged, and the division and the later E4M3
         # rounding both happen at a safe magnitude.
-        optimal = (normalized(blocks) * values).sum(dim=-1, keepdim=True) / \
-            denominator.clamp_min(1.0)
+        scaled = normalized(blocks)
+        if compact:
+            scaled.mul_(values)
+            optimal = scaled.sum(dim=-1, keepdim=True) / denominator.clamp_min(1.0)
+        else:
+            optimal = (scaled * values).sum(dim=-1, keepdim=True) / \
+                denominator.clamp_min(1.0)
         inverse = optimal / normalized_global_scale()
         inverse = torch.where(
             denominator > 0,
@@ -455,6 +486,14 @@ def _nvfp4_mse_quantize_block_chunk(
         # the same E4M3 upper bound the absolute division clamped to.
         return inverse.to(torch.float8_e4m3fn)
 
+    def keep_best(
+        incumbent: torch.Tensor, values: torch.Tensor, use: torch.Tensor
+    ) -> torch.Tensor:
+        if compact:
+            packed = values.to(torch.float8_e4m3fn)
+            return torch.where(use, packed, incumbent, out=incumbent)
+        return torch.where(use, values, incumbent)
+
     maxima = (FP4_E2M1_MAX,) if recipe == "nvidia" else (4.0, FP4_E2M1_MAX)
     for maximum in maxima:
         inverse = block_amax / (maximum * global_scale)
@@ -465,33 +504,47 @@ def _nvfp4_mse_quantize_block_chunk(
         )
         local = inverse.to(torch.float8_e4m3fn)
         values, error = evaluate(local)
-        seeds.append((local, values))
+        seeds.append((
+            local,
+            values.to(torch.float8_e4m3fn) if compact else values,
+        ))
         use = error < best_error
         best_error = torch.where(use, error, best_error)
         best_local = torch.where(use, local, best_local)
-        best_values = torch.where(use, values, best_values)
+        best_values = keep_best(best_values, values, use)
+        del values
 
     if recipe in {"nvidia", "four_six"}:
         require_finite(best_error)
+        if compact:
+            return best_local, best_values.to(value_dtype)
         return best_local, best_values
 
-    for _local, values in seeds:
+    for _local, packed in seeds:
+        values = packed.to(value_dtype) if compact else packed
         local = refine(values)
+        del values
         values, error = evaluate(local)
         use = error < best_error
         best_error = torch.where(use, error, best_error)
         best_local = torch.where(use, local, best_local)
-        best_values = torch.where(use, values, best_values)
+        best_values = keep_best(best_values, values, use)
+        del values
 
-    local = refine(best_values)
+    values = best_values.to(value_dtype) if compact else best_values
+    local = refine(values)
+    del values
     values, error = evaluate(local)
     use = error < best_error
     best_error = torch.where(use, error, best_error)
     best_local = torch.where(use, local, best_local)
-    best_values = torch.where(use, values, best_values)
+    best_values = keep_best(best_values, values, use)
+    del values
 
     if recipe == "least_squares":
         require_finite(best_error)
+        if compact:
+            return best_local, best_values.to(value_dtype)
         return best_local, best_values
 
     # Coordinate refinement can stop at a local E2M1 assignment.  Search a
@@ -508,8 +561,11 @@ def _nvfp4_mse_quantize_block_chunk(
         use = error < best_error
         best_error = torch.where(use, error, best_error)
         best_local = torch.where(use, candidate, best_local)
-        best_values = torch.where(use, values, best_values)
+        best_values = keep_best(best_values, values, use)
+        del values
     require_finite(best_error)
+    if compact:
+        return best_local, best_values.to(value_dtype)
     return best_local, best_values
 
 

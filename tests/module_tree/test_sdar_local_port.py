@@ -50,7 +50,7 @@ def test_sdar_registered_plan_and_real_layer_ownership():
     with torch.device("meta"):
         model = SDARForCausalLM(config)
     _convert_model_with_defuser(SDARQModel, model, cleanup_original=False)
-    wrapper = SDARQModel(model=model, quantized=False, quantize_config=None)
+    wrapper = SDARQModel(model=model, quantized=False, quantization=None)
     plan = wrapper.module_plan()
     assert isinstance(plan, ModulePlan)
     quantizable = {path for block in wrapper.simple_layer_modules(config, None) for path in block}

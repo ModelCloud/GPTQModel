@@ -47,6 +47,8 @@ _CPU_BF16X3_MIN_WEIGHT_ELEMENTS = 1 << 19
 _CPU_BF16X3_MIN_MACS = 1 << 23
 # Bound each transient decode to 512 output columns without serializing many small GEMMs.
 _EXL3_OUTPUT_TILES_PER_CHUNK = 32
+# Bound the transient state-window product to 6M int64 elements (48 MiB) per slice.
+_EXL3_UNPACK_WINDOW_ELEMENTS = 6 << 20
 
 
 @lru_cache(maxsize=1)
@@ -471,16 +473,30 @@ class ExllamaV3TorchLinear(ForwardDtypeLockMixin, nn.Module):
 
         # The EXL3 stream is tail-biting: encoded[i] is the low 16 bits of the
         # sliding window ending at i, with the previous `warmup` symbols taken
-        # from the end of the 256-symbol block. Build all windows at once
-        # instead of replaying the recurrence 256 times in Python.
-        padded = torch.cat((symbols[..., -warmup:], symbols), dim=-1)
-        windows = padded.unfold(-1, warmup + 1, 1)
+        # from the end of the 256-symbol block. Build all windows per bounded
+        # tile-row slice instead of materializing every window plane at once.
+        flat = symbols.reshape(-1, 256)
         weights = torch.tensor(
             [1 << (bits * (warmup - index)) for index in range(warmup + 1)],
             dtype=torch.long,
             device=symbols.device,
         )
-        return (windows * weights).sum(dim=-1) & 0xFFFF
+        rows = max(
+            1, _EXL3_UNPACK_WINDOW_ELEMENTS // (256 * (warmup + 1))
+        )
+        if flat.shape[0] <= rows:
+            padded = torch.cat((flat[:, -warmup:], flat), dim=-1)
+            windows = padded.unfold(-1, warmup + 1, 1)
+            return ((windows * weights).sum(dim=-1) & 0xFFFF).view(*symbols.shape)
+        out = torch.empty_like(flat)
+        for start in range(0, flat.shape[0], rows):
+            stop = min(start + rows, flat.shape[0])
+            chunk = flat[start:stop]
+            padded = torch.cat((chunk[:, -warmup:], chunk), dim=-1)
+            windows = padded.unfold(-1, warmup + 1, 1)
+            torch.sum(windows * weights, dim=-1, out=out[start:stop])
+            out[start:stop].bitwise_and_(0xFFFF)
+        return out.view(*symbols.shape)
 
     def _decode_inner_weight(
         self,

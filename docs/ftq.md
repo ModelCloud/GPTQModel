@@ -45,6 +45,10 @@ The stand-alone reader accepts FTQ Safetensors v1 entries for 16×16 tiles, incl
 
 The GB10 projection writes an ungated single split directly to the output. For other projections, a native CUDA kernel sums FP32 partials on the current stream, adds expert bias, applies optional SiLU gating and casts once to FP16, BF16 or FP32. Torch handles reduction during graph compilation, when CUDA bindings are missing or when the launch exceeds grid limits. Beam search and the compressed product still require Triton.
 
+### Bounded GB10 projection scratch
+
+The GB10 projection no longer stages a whole-token FP32 split plane. It computes the split count and K tiling once from the full task list, then slices the token range (or the grouped task plan) into partial planes bounded by a 64 MiB budget. A single token row of an unusually wide layer can exceed that budget. The portable reduction fallback also processes bounded 16 MiB row slices. Block sizes, split order, bias and the FP32 SiLU/up epilogue stay unchanged, so chunked and single-launch outputs are bitwise equal. The encoder's beam history stays bounded by the 4096-tile encode batch. See [FTQ GB10 split partials](kernel-scratch-lifecycle.md#ftq-gb10-split-partials) for the old/new flow and measured peaks.
+
 ```python
 import torch
 from gptqmodel import FTQGroupedLinear, FTQLinear

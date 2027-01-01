@@ -5,7 +5,6 @@ import torch
 
 from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig, RuntimeConfig
 from gptqmodel.utils.backend_config import resolve_backend_config
-from gptqmodel.utils.kernel import KernelConfig
 
 
 def test_dtype_config_required_for_dtypes(tmp_path):
@@ -13,9 +12,9 @@ def test_dtype_config_required_for_dtypes(tmp_path):
         GPTQModel.load(tmp_path, dtypes=torch.float16)
 
 
-def test_kernel_and_runtime_compose():
+def test_runtime_owns_mixed_settings():
     _, policy = resolve_backend_config(
-        "auto", KernelConfig(cpu_bf16x3_matmul=False), RuntimeConfig(cpu_workers=2),
+        "auto", runtime=RuntimeConfig(cpu_bf16x3_matmul=False, cpu_workers=2),
     )
     assert policy.cpu_workers == 2
     assert policy.cpu_bf16x3_matmul is False

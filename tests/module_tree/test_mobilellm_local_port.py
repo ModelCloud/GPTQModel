@@ -35,7 +35,7 @@ def test_live_weight_owners_and_plan(device, kv, bias, sharing, shared_embedding
     with torch.device(device):
         model = MobileLLMForCausalLM(config)
     _convert_model_with_defuser(MobileLLMQModel, model, cleanup_original=False)
-    wrapper = MobileLLMQModel(model=model, quantized=False, quantize_config=None)
+    wrapper = MobileLLMQModel(model=model, quantized=False, quantization=None)
     plan = wrapper.module_plan()
     expected = {"model.token_embedding.weight", "model.norm.weight"}
     if not shared_embedding:

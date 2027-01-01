@@ -321,7 +321,8 @@ and explicit capture/model/solve partitioning capabilities. Revision 0.4 adds
 `QDataSet` cursor/shard identity and role-specific split/replay semantics. A
 serial reference profile remains useful but is not the general executor
 contract. See
-[GSQ distributed support](../gptqmodel/quantization/gsq_distributed.py) and the
+[GSQ distributed support](../gptqmodel/quantization/gsq_distributed.py), the
+[distributed collectives contract](gsq-distributed.md), and the
 [parallel execution proposal](quantization-parallel-execution.md).
 
 Revision 0.11 puts device and mapping configuration on each lifecycle action.

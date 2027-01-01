@@ -111,19 +111,32 @@ The captured row weights are `c_i`; GPTQ applies `sqrt(c_i)` to the input rows
 before `X^T X`. The existing sink-row cap and Hessian chunking compose with
 that scale.
 
+## Calibration scratch
+
+EBSS keeps one preallocated flat score buffer per beam step, stores each
+candidate's log-probabilities once instead of retaining raw logits, and
+releases the previous candidates and model logits before building the next
+beam. AGQ validates routed rows in bounded 4 MiB chunks and returns captured
+rows as views when the calibration mask keeps every token; a mismatched row
+order or mask still raises. Both changes leave the beam order, score values,
+affinities and Hessian math unchanged and retain no transient cache after the
+step. See
+[EBSS and AGQ calibration scratch](kernel-scratch-lifecycle.md#ebss-and-agq-calibration-scratch)
+for the old/new flows and measured peaks.
+
 ## Configuration
 
 GPTQ with both techniques:
 
 ```python
-from gptqmodel import EBSSConfig, GPTQConfig, MoEQuantConfig, Quantize
+from gptqmodel import OffloadConfig, EBSSConfig, GPTQConfig, MoEQuantConfig, Quantize
 
 qcfg = GPTQConfig(
     bits=4,
     group_size=128,
     desc_act=False,
     # EBSS needs a materialized model; the lazy checkpoint shell is rejected.
-    offload_to_disk=False,
+    offload=OffloadConfig(enabled=False),
     moequant=MoEQuantConfig(
         agq=True,
         ebss=EBSSConfig(num_sentences=128, seq_len=512, width=4, temperature=1.2),
@@ -135,14 +148,14 @@ run = Quantize(qcfg, model="Qwen/Qwen3-30B-A3B").Run()  # EBSS generates the cal
 AWQ with EBSS:
 
 ```python
-from gptqmodel import EBSSConfig, GPTQModel, MoEQuantConfig, AWQConfig
+from gptqmodel import OffloadConfig, EBSSConfig, GPTQModel, MoEQuantConfig, AWQConfig
 from gptqmodel.quantization import FORMAT
 
 qcfg = AWQConfig(
     bits=4,
     group_size=128,
     format=FORMAT.GEMM,
-    offload_to_disk=False,
+    offload=OffloadConfig(enabled=False),
     moequant=MoEQuantConfig(
         agq=False,
         ebss=EBSSConfig(num_sentences=128, seq_len=512, width=4, temperature=1.2),
@@ -162,7 +175,7 @@ moequant={"agq": True, "ebss": {"num_sentences": 64, "seq_len": 256}}
 - EBSS replaces `CalibrationConfig.dataset`. Passing both raises; the search
   never silently appends to or ignores caller data.
 - EBSS requires materialized weights. A lazy checkpoint shell raises before the
-  search; load with `GPTQConfig(offload_to_disk=False)` or materialize the
+  search; load with `GPTQConfig(offload=OffloadConfig(enabled=False))` or materialize the
   model first.
 - The search runs on the quantization device (`device=` or
   `QuantizeConfig.device`). The full model is staged there when it fits and

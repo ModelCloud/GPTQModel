@@ -32,7 +32,7 @@ def test_instella_tree_uses_real_norm_names():
 
     blocks = InstellaQModel.simple_layer_modules(
         model_config=SimpleNamespace(model_type="instella"),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
     flat = {name for block in blocks for name in block}
 
@@ -44,7 +44,7 @@ def test_instella_tree_uses_real_norm_names():
 def test_instella_attention_and_mlp_read_their_own_norm():
     blocks = InstellaQModel.simple_layer_modules(
         model_config=SimpleNamespace(model_type="instella"),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
     block_sets = [set(block) for block in blocks]
 

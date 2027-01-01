@@ -51,6 +51,8 @@ class Siglip2VisionEmbeddings(nn.Module):
         return result[0] if len(result) == 1 else torch.cat(result, dim=1)
 
     def forward(self, pixel_values, spatial_shapes):
+        if pixel_values.ndim != 3 or spatial_shapes.shape != (pixel_values.shape[0], 2):
+            raise ValueError("SigLIP2 requires one spatial grid per image in the patch batch")
         embedded = self.patch_embedding(pixel_values.to(self.patch_embedding.weight.dtype))
         grid = self.position_embedding.weight.view(self.position_embedding_size, self.position_embedding_size, -1)
         return embedded + self.resize_positional_embeddings(grid, spatial_shapes, embedded.shape[1])

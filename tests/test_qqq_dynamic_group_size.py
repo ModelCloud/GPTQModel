@@ -3,6 +3,7 @@
 
 from types import SimpleNamespace
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper import qqq_processor as qqq_processor_module
 from gptqmodel.looper.qqq_processor import QQQProcessor
 from gptqmodel.quantization.config import QQQConfig
@@ -30,7 +31,7 @@ def test_qqq_dynamic_group_size_configures_the_cloned_quantizer(monkeypatch):
         bits=4,
         group_size=-1,
         dynamic={"proj": {"group_size": 128}},
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     processor.tasks = {}
     processor.total_calibration_tokens = 16

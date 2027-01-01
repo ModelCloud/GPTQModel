@@ -11,7 +11,7 @@ import pytest
 import torch
 from safetensors.torch import load_file
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.models.definitions.phi3small import Phi3SmallQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.phi3small import (
@@ -158,7 +158,7 @@ def test_phi3small_module_plan_targets_and_exclusions():
     with torch.device("meta"):
         model = Phi3SmallForCausalLM(config)
     _convert_model_with_defuser(Phi3SmallQModel, model, cleanup_original=False)
-    wrapper = Phi3SmallQModel(model=model, quantized=False, quantize_config=None)
+    wrapper = Phi3SmallQModel(model=model, quantized=False, quantization=None)
     plan = wrapper.module_plan()
     declared_blocks = wrapper.build_layer_modules(
         wrapper.module_tree, include_capture_only=True
@@ -219,15 +219,15 @@ def test_phi3small_gptq_capture_pack_save_reload_generate(tmp_path, device, monk
     monkeypatch.setattr(GPTQ, "add_batch", spy_add_batch)
 
     qcfg = GPTQConfig(
-        device=device,
+        placement=PlacementConfig(device=device),
         bits=4,
         group_size=16,
         desc_act=False,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     wrapper = GPTQModel.load(
         str(source),
-        quant=qcfg,
+        quantization=qcfg,
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
@@ -290,15 +290,15 @@ def test_phi3small_awq_policy_replay_and_supported_paths(tmp_path, device):
         baseline = model(ids, attention_mask=mask, use_cache=False).logits
 
     qcfg = AWQConfig(
-        device=device,
+        placement=PlacementConfig(device=device),
         bits=4,
         group_size=16,
         fallback=None,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     wrapper = GPTQModel.load(
         str(source),
-        quant=qcfg,
+        quantization=qcfg,
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),

@@ -11,14 +11,14 @@ the run-level ``_resolved_kernel``.
 
 import pytest
 
+from gptqmodel import ParoTritonConfig
 from gptqmodel.quantization.config import (
     GPTQConfig,
     GSQConfig,
     ParoConfig,
     clone_config_for_module,
 )
-from gptqmodel.utils.backend_config import BACKEND, resolve_quantize_backend
-from gptqmodel.utils.kernel import KernelConfig
+from gptqmodel.utils.backend_config import resolve_quantize_backend
 
 
 MODULE = "model.layers.0.mlp.down_proj"
@@ -116,10 +116,9 @@ def test_dynamic_kernel_rule_wins_over_the_resolved_kernel():
     """Red on main: the run-level ``_resolved_kernel`` shadowed the rule."""
 
     qcfg = ParoConfig(
-        kernel=KernelConfig(paro_cpu_avx512=False),
         dynamic={MODULE: {"kernel": {"paro_cpu_avx512": True}}},
     )
-    resolve_quantize_backend(BACKEND.AUTO, qcfg)
+    resolve_quantize_backend(ParoTritonConfig(cpu_avx512=False), qcfg)
 
     clone = clone_config_for_module(qcfg, MODULE)
     assert clone is not None
@@ -130,10 +129,9 @@ def test_dynamic_kernel_rule_merges_onto_the_run_level_policy():
     """A partial rule only changes the fields it names."""
 
     qcfg = ParoConfig(
-        kernel=KernelConfig(paro_cpu_avx512=False, paro_triton_autotune=False),
         dynamic={MODULE: {"kernel": {"paro_cpu_avx512": True}}},
     )
-    resolve_quantize_backend(BACKEND.AUTO, qcfg)
+    resolve_quantize_backend(ParoTritonConfig(cpu_avx512=False, autotune=False), qcfg)
 
     kernel = clone_config_for_module(qcfg, MODULE).quant_linear_init_kwargs()["kernel"]
     assert kernel.paro_cpu_avx512 is True
@@ -142,10 +140,9 @@ def test_dynamic_kernel_rule_merges_onto_the_run_level_policy():
 
 def test_unknown_per_module_kernel_option_is_rejected():
     qcfg = ParoConfig(
-        kernel=KernelConfig(),
         dynamic={MODULE: {"kernel": {"not_a_kernel_option": True}}},
     )
-    resolve_quantize_backend(BACKEND.AUTO, qcfg)
+    resolve_quantize_backend(ParoTritonConfig(), qcfg)
 
     with pytest.raises(TypeError, match="unknown per-module `kernel` option"):
         clone_config_for_module(qcfg, MODULE)

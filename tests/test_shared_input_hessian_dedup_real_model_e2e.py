@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, HubConfig, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, HubConfig, OffloadConfig, PlacementConfig
 from gptqmodel.looper import stage_subset
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization.config import (
@@ -120,15 +120,14 @@ def test_shared_input_dedup_real_model_quantize_save_reload_generate(
         bits=4,
         group_size=128,
         desc_act=False,
-        device="cuda:0",
-        calibration_data_device="cuda:0",
-        offload_to_disk=False,
+        placement=PlacementConfig(device="cuda:0"),
+        offload=OffloadConfig(enabled=False),
         hessian=HessianConfig(dedup_shared_inputs=True),
         moe=MoEConfig(routing=ExpertsRoutingOverride()) if case.is_moe else None,
     )
     model = GPTQModel.load(
         str(case.model_path),
-        quant=quantize_config,
+        quantization=quantize_config,
         backend=BACKEND.TORCH,
         hub=HubConfig(offline=True),
     )
@@ -136,7 +135,7 @@ def test_shared_input_dedup_real_model_quantize_save_reload_generate(
 
     plan = model.shared_input_plan(
         model_config=model.model.config,
-        quantize_config=model.quantize_config,
+        quantization=model.quantize_config,
     )
     layer_count = model.model.config.num_hidden_layers
     expected_dedup_count = plan.dedup_count * layer_count
@@ -145,6 +144,7 @@ def test_shared_input_dedup_real_model_quantize_save_reload_generate(
     calibration = _calibration(model.tokenizer)
     model.quantize(
         CalibrationConfig(
+            device="cuda:0",
             dataset=calibration,
             batch_size=1,
             sort=None,

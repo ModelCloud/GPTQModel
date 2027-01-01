@@ -53,7 +53,7 @@ def test_ost_state_builds_on_native_llama_projection_names():
     from gptqmodel.quantization.ost.state import build_ost_state
 
     model = _native_llama()
-    owner = LlamaQModel(model, quantized=False, quantize_config=OstQuantConfig())
+    owner = LlamaQModel(model, quantized=False, quantization=OstQuantConfig())
     state = build_ost_state(
         owner,
         device=torch.device("cpu"),

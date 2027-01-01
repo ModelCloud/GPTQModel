@@ -16,6 +16,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
 )
 from gptqmodel.models.definitions.canary import CanaryQModel
@@ -207,8 +208,8 @@ def test_dense_native_factory_can_load_released_names(tmp_path):
 def test_quantized_decoder_round_trip(tmp_path, method):
     source = tmp_path / "source"
     dense = build_checkpoint(source)
-    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig, fallback=None)
-    wrapped = GPTQModel.load(source, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig), fallback=None)
+    wrapped = GPTQModel.load(source, quantization=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     rows = []
     for waveform, target in zip(waveforms(), ("en", "fr"), strict=True):
         prompt, = wrapped.processor.apply_transcription_request(waveform, target_language=target, tokenize=False)
@@ -231,3 +232,12 @@ def test_quantized_decoder_round_trip(tmp_path, method):
         cached = packed.generate(**batch, **generation)
         assert cached.shape == (2, 6)
         assert torch.equal(cached, packed.generate(**batch, use_cache=False, **generation))
+
+
+@pytest.mark.parametrize("prefix", ["", "model."])
+@pytest.mark.parametrize("suffix", ["weight", "bias"])
+def test_decoder_cross_attn_norm_checkpoint_aliases(prefix, suffix):
+    layer = f"{prefix}decoder.layers.0."
+    target = f"{layer}cross_attn_layer_norm.{suffix}"
+    for alias in ("post_attention_layernorm", "post_attn_layernorm", "cross_attn_layer_norm"):
+        assert checkpoint_key(f"{layer}{alias}.{suffix}") == target

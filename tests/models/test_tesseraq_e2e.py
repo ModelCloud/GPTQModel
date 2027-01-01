@@ -10,7 +10,7 @@ import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, QuantizeEmbed
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig, QuantizeEmbed
 from gptqmodel.adapter.adapter import Lora
 from gptqmodel.quantization.config import FORMAT, METHOD, TesseraQConfig
 
@@ -95,9 +95,9 @@ def test_tiny_llama_tesseraq_roundtrip(tmp_path, quant_out, bits, checkpoint_for
         iterations=2,
         batch_size=1,
         quant_out=quant_out,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
-    model = GPTQModel.load(str(source), quant=qcfg, placement=PlacementConfig(device=DEVICE), dtypes=DtypeConfig(compute=torch.float16))
+    model = GPTQModel.load(str(source), quantization=qcfg, placement=PlacementConfig(device=DEVICE), dtypes=DtypeConfig(compute=torch.float16))
     calibration = [
         "A short calibration sentence about a fox.",
         "Another sentence.",

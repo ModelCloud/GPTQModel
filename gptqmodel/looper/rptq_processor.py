@@ -6,7 +6,7 @@ from typing import Any, Dict, Optional
 
 import torch
 
-from gptqmodel_torch.conv1d import Conv1D
+from gptqmodel_torch.conv1d import is_conv1d
 
 from ..looper.checkpoint_modules import is_packed_module
 from ..looper.gptq_processor import GPTQProcessor, clone_gptq_config_for_module
@@ -24,6 +24,8 @@ from ..utils.torch import CPU
 
 
 log = setup_logger()
+
+_RPTQ_DIFF_CHUNK_VALUES = 1 << 18
 
 
 class RPTQProcessor(GPTQProcessor):
@@ -77,7 +79,7 @@ class RPTQProcessor(GPTQProcessor):
 
     @staticmethod
     def _replay_weight(module: NamedModule, weight: torch.Tensor) -> torch.Tensor:
-        if isinstance(module.module, Conv1D):
+        if is_conv1d(module.module):
             return weight.t()
         return weight
 
@@ -103,19 +105,37 @@ class RPTQProcessor(GPTQProcessor):
             bits=result.bits,
             in_features=result.in_features,
             out_features=result.out_features,
-            bias=linear.bias is not None,
+            bias=getattr(linear, "bias", None) is not None,
             pack_dtype=task.qcfg.pack_dtype,
             dtype=module.module_dtype,
             activation_bits=result.activation_bits,
             activation_dynamic=result.activation_dynamic,
             clusters=result.clusters,
         )
+        target = linear.weight.device
+        if replay.rptq_codes.device != target:
+            replay = replay.to(target)
         replay.pack(linear=linear, rptq_result=result)
         # A registered child follows the source during device moves and
         # replication. The replay method resolves the child on each replica.
-        linear._rptq_replay = replay.to(linear.weight.device)
+        linear._rptq_replay = replay
         module.state["rptq_original_forward"] = linear.__dict__.get("forward")
         linear.forward = MethodType(self._packed_replay_forward, linear)
+
+    @staticmethod
+    def _weight_diff_fp32(weight: torch.Tensor, replay_weight: torch.Tensor) -> torch.Tensor:
+        """Compute ``weight - replay_weight`` in FP32 with bounded row staging."""
+
+        rows, columns = int(weight.shape[0]), int(weight.shape[1])
+        diff = torch.empty((rows, columns), dtype=torch.float32, device=weight.device)
+        rows_per_chunk = max(1, _RPTQ_DIFF_CHUNK_VALUES // max(1, columns))
+        for start in range(0, rows, rows_per_chunk):
+            stop = min(start + rows_per_chunk, rows)
+            diff[start:stop] = (
+                weight[start:stop].to(dtype=torch.float32)
+                - replay_weight[start:stop].to(dtype=torch.float32)
+            )
+        return diff
 
     @staticmethod
     def _remove_packed_replay(module: NamedModule) -> None:
@@ -160,10 +180,7 @@ class RPTQProcessor(GPTQProcessor):
 
         replay_wq = self._replay_weight(module, result.quantized_weight)
         if self.calculate_w_wq_diff:
-            w_wq_diff = (
-                module.weight.data.to(dtype=torch.float32)
-                - replay_wq.to(dtype=torch.float32)
-            )
+            w_wq_diff = self._weight_diff_fp32(module.weight.data, replay_wq)
         else:
             w_wq_diff = None
 

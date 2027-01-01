@@ -2918,3 +2918,24 @@ def test_mlx_auto_selection_honors_model_dtype(monkeypatch):
         assert select(torch.bfloat16) is BACKEND.AUTO
     finally:
         clear_validation_cache()
+
+
+def test_integer_device_validates_only_requested_marlin_gpu(monkeypatch, nvidia_runtime):
+    from gptqmodel import GPTQModel
+
+    monkeypatch.setattr(model_const, "HAS_CUDA", True)
+    monkeypatch.setattr(importer, "_current_accelerator_type", lambda: "cuda")
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr("gptqmodel.nn_modules.qlinear.marlin.IS_ROCM", False)
+    monkeypatch.setattr("gptqmodel.utils.marlin.IS_ROCM", False)
+    monkeypatch.setattr(MarlinLinear, "cached_validate_once", lambda: (True, None))
+
+    def capability(device):
+        ordinal = device if isinstance(device, int) else device.index
+        return (8, 0) if ordinal == 1 else (7, 5)
+
+    monkeypatch.setattr(torch.cuda, "get_device_capability", capability)
+
+    assert GPTQModel.compatibility("llama", device="cuda:1", backend=BACKEND.MARLIN).kernel is MarlinLinear
+    assert GPTQModel.compatibility("llama", device=1, backend=BACKEND.MARLIN).kernel is MarlinLinear

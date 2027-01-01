@@ -20,6 +20,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import FORMAT
 from gptqmodel.quantization.config import (
@@ -63,7 +64,7 @@ def _rtn_config() -> RTNConfig:
         desc_act=False,
         mse=None,
         gsq=None,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
 
 
@@ -75,7 +76,7 @@ def _gptq_config(*, group_size: int = GROUP_SIZE, fallback=None) -> QuantizeConf
         desc_act=False,
         act_group_aware=False,
         format=FORMAT.GPTQ,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         fallback=fallback,
     )
 
@@ -191,7 +192,7 @@ def test_rtn_tiny_nonzero_group_keeps_a_storable_fp16_scale():
         desc_act=False,
         mse=None,
         gsq=None,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     quantized, scale, zero, g_idx, *_rest = RTN(layer, config).quantize()
 

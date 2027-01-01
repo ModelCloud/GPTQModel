@@ -68,7 +68,7 @@ def test_mimo_v2_5_base_local_modeling_signature_snapshot():
 def test_mimo_v2_module_tree_expands_fused_attention_dense_mlp_and_moe_paths():
     layer_modules = MimoV2QModel.simple_layer_modules(
         model_config=SimpleNamespace(n_routed_experts=4),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
     flat_modules = {name for block in layer_modules for name in block}
 

@@ -29,7 +29,7 @@ def test_every_native_checkpoint_owner_has_an_explicit_plan(monkeypatch, kv_head
     _convert_model_with_defuser(LFM3VLQModel, model, cleanup_original=False)
     with monkeypatch.context() as context:
         context.setattr(LFM3VLQModel, "require_load_processor", False)
-        wrapper = LFM3VLQModel(model=model, quantized=False, quantize_config=None)
+        wrapper = LFM3VLQModel(model=model, quantized=False, quantization=None)
     plan = wrapper.module_plan()
     assert MODEL_MAP["lfm3_vl"] is LFM3VLQModel
     assert LFM3VLQModel.extract_layers_node() == ["model.language_model.layers"]

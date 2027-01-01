@@ -52,8 +52,8 @@ _RTN_GROUP_BATCH_ELEMENTS = 4 * 1024 * 1024
 _RTN_GROUP_CPU_BATCH_ELEMENTS = 512 * 1024
 # Cap the FP32 working tile of one streamed row chunk. RTN rows are
 # independent, so a chunked fit bounds the transient copy without changing any
-# per-row arithmetic. The CUDA tile matches the gathered group-batch budget;
-# the CPU tile is smaller to keep the working set near the host cache.
+# per-row arithmetic. The accelerator tile is 64 MiB at FP32; the CPU tile
+# is smaller to keep the working set near the host cache.
 _RTN_ROW_CHUNK_ELEMENTS = 16 * 1024 * 1024
 _RTN_ROW_CPU_CHUNK_ELEMENTS = 1024 * 1024
 
@@ -588,7 +588,7 @@ class RTN:
             else _RTN_GROUP_BATCH_ELEMENTS
         )
         if (
-            device_family in (DEVICE.CPU, DEVICE.CUDA)
+            device_family in (DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM)
             and self._can_stream_rows(smooth_method, use_gsq, use_mlx)
         ):
             quantized, scale, zero, g_idx, duration, avg_loss, samples = self._quantize_streamed(

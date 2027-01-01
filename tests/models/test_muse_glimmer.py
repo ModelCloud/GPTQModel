@@ -56,7 +56,7 @@ def test_muse_glimmer_model_type_selects_definition(monkeypatch):
 def test_muse_glimmer_module_tree_matches_text_decoder_order():
     layer_modules = MuseGlimmerQModel.simple_layer_modules(
         model_config=SimpleNamespace(),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
 
     assert layer_modules == [

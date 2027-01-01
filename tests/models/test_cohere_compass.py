@@ -17,6 +17,7 @@ from gptqmodel.models import auto
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.definitions.cohere_compass import CohereCompassQModel
 from gptqmodel.quantization.awq.quantize.scale import apply_scale
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 MODEL_ID = "/monster/data/model/North-Micro-Vision-Instruct"
@@ -34,7 +35,7 @@ def test_cohere_compass_model_type_selects_definition(monkeypatch):
 def test_cohere_compass_module_tree_matches_parallel_residual_decoder():
     layer_modules = CohereCompassQModel.simple_layer_modules(
         model_config=SimpleNamespace(),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
 
     assert layer_modules == [
@@ -96,7 +97,7 @@ def test_cohere_compass_pre_quantize_hook_materializes_multimodal_roots():
     qmodel = object.__new__(CohereCompassQModel)
     nn.Module.__init__(qmodel)
     qmodel.model = model
-    qmodel.quantize_config = SimpleNamespace(device=torch.device("cpu"))
+    qmodel.quantize_config = SimpleNamespace(placement=PlacementConfig(device=torch.device("cpu")))
     materialized = []
 
     def shell_module_materialize(module, device, module_path=None):

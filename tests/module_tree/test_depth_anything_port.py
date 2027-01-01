@@ -146,12 +146,12 @@ def test_native_nested_processor_and_depth_load(tiny_release):
 def test_calibration_save_and_reload_preserve_dense_depth_owners(tiny_release, tmp_path, recipe):
     source, dense = tiny_release
     quant = (
-        GPTQConfig(bits=4, group_size=-1, desc_act=False, fallback=None, device="cpu")
-        if recipe == "gptq" else AWQConfig(bits=4, group_size=-1, sym=False, device="cpu")
+        GPTQConfig(bits=4, group_size=-1, desc_act=False, fallback=None, placement=PlacementConfig(device="cpu"))
+        if recipe == "gptq" else AWQConfig(bits=4, group_size=-1, sym=False, placement=PlacementConfig(device="cpu"))
     )
     opts = {"dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH,
             "hub": HubConfig(offline=True), "attn": SDPAttn()}
-    working = GPTQModel.load(source, quant=quant, **opts)
+    working = GPTQModel.load(source, quantization=quant, **opts)
     random = torch.Generator().manual_seed(19)
     examples = [working.processor(torch.randint(0, 256, (3, 80, 106), generator=random, dtype=torch.uint8))
                 for _ in range(4)]

@@ -170,7 +170,7 @@ def test_remote_mla_projection_stages_follow_the_checkpoint_forward():
     blocks = [
         set(block)
         for block in BailingMoeQModel.simple_layer_modules(
-            model_config=CONFIG, quantize_config=QC
+            model_config=CONFIG, quantization=QC
         )
     ]
 
@@ -223,7 +223,7 @@ def test_native_bailing_attention_branch_still_resolves():
     blocks = {
         name
         for block in BailingMoeQModel.simple_layer_modules(
-            model_config=CONFIG, quantize_config=QC
+            model_config=CONFIG, quantization=QC
         )
         for name in block
     }

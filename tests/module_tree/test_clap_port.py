@@ -22,8 +22,9 @@ from gptqmodel import (
 from gptqmodel.models.definitions.clap import ClapQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.clap.configuration import ClapConfig
-from gptqmodel.models.ports.clap.modeling import ClapModel
+from gptqmodel.models.ports.clap.modeling import ClapAudioModel, ClapModel
 from gptqmodel.models.ports.clap.processing import ClapFeatureExtractor
+from gptqmodel.models.ports.native.auto import NativeProcessor
 from gptqmodel.weight_loader import safe_open
 
 
@@ -58,7 +59,8 @@ def test_clap_rejects_unsupported_inputs():
 
 @pytest.mark.parametrize("fused", [False, True])
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-def test_clap_reload(tmp_path, recipe, fused):
+@pytest.mark.parametrize("standalone", [False, True])
+def test_clap_reload(tmp_path, recipe, fused, standalone):
     root = tmp_path
     tmp_path = root / "nested" / "clap"
     config = ClapConfig(
@@ -69,19 +71,28 @@ def test_clap_reload(tmp_path, recipe, fused):
     )
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(234)
-        dense = ClapModel(config).eval().bfloat16()
+        dense = (ClapAudioModel(config.audio_config) if standalone else ClapModel(config)).eval().bfloat16()
     state = dense.state_dict()
     legacy = "audio_model.audio_encoder.layers.3.blocks.0.attention.self.query.weight"
+    if standalone:
+        legacy = legacy.removeprefix("audio_model.")
     state[legacy] = state.pop("encoder.stages.3.layers.0.self_attn.q.weight")
     dense.save(tmp_path, state_dict=state)
-    (tmp_path / "vocab.json").write_text(json.dumps({"<s>": 0, "<pad>": 1, "</s>": 2, "<unk>": 3, "a": 4, "b": 5}))
-    (tmp_path / "merges.txt").write_text("#version: 0.2\n")
-    (tmp_path / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "RobertaTokenizer"}))
+    if not standalone:
+        (tmp_path / "vocab.json").write_text(json.dumps({"<s>": 0, "<pad>": 1, "</s>": 2, "<unk>": 3, "a": 4, "b": 5}))
+        (tmp_path / "merges.txt").write_text("#version: 0.2\n")
+        (tmp_path / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "RobertaTokenizer"}))
     ClapFeatureExtractor(truncation="fusion" if fused else "rand_trunc").save(tmp_path)
+    if standalone:
+        path = tmp_path / "preprocessor_config.json"
+        metadata = json.loads(path.read_text())
+        metadata["processor_class"] = "ClapProcessor"
+        path.write_text(json.dumps(metadata))
+        assert isinstance(NativeProcessor.load(tmp_path, local_files_only=True), ClapFeatureExtractor)
     opts = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "hub": HubConfig(offline=True),
                 "dtypes": DtypeConfig(compute=torch.bfloat16)}
-    q = recipe(bits=4, group_size=16, device="cpu", fallback=None)
-    working = GPTQModel.load(root, quant=q, **{**opts, "hub": HubConfig(subfolder="nested/clap", offline=True)})
+    q = recipe(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None)
+    working = GPTQModel.load(root, quantization=q, **{**opts, "hub": HubConfig(subfolder="nested/clap", offline=True)})
     rows = [dict(working.processor(audio=torch.sin(torch.arange(24000) * rate))) for rate in (0.1, 0.2)]
     working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dst = tmp_path / "packed"
@@ -93,6 +104,16 @@ def test_clap_reload(tmp_path, recipe, fused):
             if k.rpartition(".")[0] not in targets:
                 torch.testing.assert_close(packed.get_tensor(k), v, atol=0, rtol=0)
     loaded = GPTQModel.load(dst, placement=PlacementConfig(device="cpu"), **opts)
+    if standalone:
+        assert loaded.tokenizer is None
+        inputs = loaded.processor(audio=torch.sin(torch.arange(24000) * 0.1))
+        inputs["input_features"] = inputs.input_features.bfloat16()
+        with torch.inference_mode():
+            result = loaded.model(**inputs)
+            assert result.last_hidden_state.shape == (1, 64, 2, 32)
+            torch.testing.assert_close(result.pooler_output, result.last_hidden_state.mean((2, 3)))
+            torch.testing.assert_close(result.last_hidden_state, working.model(**inputs).last_hidden_state, atol=0, rtol=0)
+        return
     inputs = loaded.processor(audio=torch.sin(torch.arange(24000) * 0.1), text=["a", "b"])
     torch.testing.assert_close(rows[0]["input_features"], inputs.input_features, atol=0, rtol=0)
     inputs["input_features"] = inputs.input_features.bfloat16()
@@ -103,14 +124,15 @@ def test_clap_reload(tmp_path, recipe, fused):
         torch.testing.assert_close(result.logits_per_audio, working.model(**inputs).logits_per_audio, atol=0, rtol=0)
 
 
-@pytest.mark.parametrize("fused", [False, True])
-def test_clap_reference(fused):
+@pytest.mark.parametrize(("fused", "patch"), [(False, 4), (True, 4), (True, 8)])
+def test_clap_reference(fused, patch):
     from transformers import ClapConfig as ReferenceConfig
     from transformers import ClapModel as Reference
 
     from gptqmodel.models.ports.clap.checkpoint import checkpoint_key
 
     audio = {"patch_embeds_hidden_size": 8, "num_attention_heads": [1, 2, 4, 8], "depths": [2, 1, 1, 1],
+             "window_size": 32 // patch, "patch_size": patch, "patch_stride": [patch, patch],
              "projection_hidden_size": 64, "hidden_size": 64, "enable_fusion": fused, "projection_dim": 16}
     text = {"vocab_size": 16, "num_hidden_layers": 1, "hidden_size": 32, "intermediate_size": 64,
             "num_attention_heads": 4, "projection_hidden_size": 32, "projection_dim": 16,
@@ -130,7 +152,14 @@ def test_clap_reference(fused):
     assert mapped.pop("text_model.embeddings.position_ids").equal(torch.arange(514)[None])
     assert not mapped.pop("text_model.embeddings.token_type_ids").any()
     model.load_state_dict(mapped, strict=True)
+    standalone = ClapAudioModel(model.config.audio_config).eval()
+    standalone.load_state_dict({key: mapped[key] for key in standalone.state_dict()}, strict=True)
     with torch.inference_mode():
+        audio_inputs = {key: inputs[key] for key in ("input_features", "is_longer")}
+        reference_features = ref.audio_model(**audio_inputs)
+        features = standalone(**audio_inputs)
+        for field in ("last_hidden_state", "pooler_output"):
+            torch.testing.assert_close(features[field], reference_features[field], atol=1e-5, rtol=1e-5)
         expected = ref(**inputs)
         actual = model(**inputs)
     for name in ("audio_embeds", "text_embeds", "logits_per_audio", "logits_per_text"):
@@ -202,3 +231,16 @@ def test_clap_attention_matches_reference(dtype):
     atol = 1e-5 if dtype == torch.float32 else 0.0
     for name in ("audio_embeds", "text_embeds", "logits_per_audio", "logits_per_text"):
         torch.testing.assert_close(actual[name], expected[name], atol=atol, rtol=0)
+
+
+@pytest.mark.parametrize("padding", ["pad", "repeat", "repeatpad"])
+def test_clap_waveform_padding(padding):
+    audio = torch.linspace(-0.5, 0.5, 145000)
+    if padding == "repeat":
+        expected = audio.repeat(4)[:480000]
+    else:
+        copies = audio.repeat(3) if padding == "repeatpad" else audio
+        expected = torch.nn.functional.pad(copies, (0, 480000 - copies.numel()))
+    reference = ClapFeatureExtractor()(expected).input_features
+    torch.testing.assert_close(ClapFeatureExtractor(padding=padding)(audio).input_features, reference)
+    torch.testing.assert_close(ClapFeatureExtractor()(audio, padding=padding).input_features, reference)

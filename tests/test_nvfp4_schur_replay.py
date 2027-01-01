@@ -10,6 +10,7 @@ import weakref
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization.config import NVFP4Config
 from gptqmodel.quantization.gptq import SharedHessianFactorCache
 from gptqmodel.quantization.nvfp4 import (
@@ -526,7 +527,7 @@ def test_high_range_finite_covariance_has_same_nvfp4_payload(device, selector):
     assert h64.diag().max() > torch.finfo(torch.float32).max / 2
     assert torch.isfinite(h64.float()).all()
 
-    config = NVFP4Config(scale_selector=selector, offload_to_disk=False)
+    config = NVFP4Config(scale_selector=selector, offload=OffloadConfig(enabled=False))
     reference = NVFP4Task(layer, config)
     reference.add_batch(ordinary)
     expected, _, expected_loss = reference.quantize()
@@ -665,7 +666,7 @@ def test_rtn_fallback_skips_hessian_allocation_and_factorization(device, monkeyp
     monkeypatch.setattr(NVFP4Task, "materialize_hessian", forbidden)
     monkeypatch.setattr("gptqmodel.quantization.nvfp4._solve_factor", forbidden)
     monkeypatch.setattr("gptqmodel.quantization.nvfp4._damped_inverse_factor", forbidden)
-    config = NVFP4Config(fallback={"threshold": 1}, offload_to_disk=False)
+    config = NVFP4Config(fallback={"threshold": 1}, offload=OffloadConfig(enabled=False))
     task = NVFP4Task(layer, config)
     actual, _, loss = task.quantize()
     assert actual.stats is None
@@ -728,7 +729,7 @@ def test_rtn_fallback_payload_and_loss_match_full_projection_with_unequal_tile_m
     assert len(set(tile_peaks)) == 3
 
     reference = _rtn_full_projection_reference(layer.weight)
-    task = NVFP4Task(layer, NVFP4Config(fallback={"threshold": 1}, offload_to_disk=False))
+    task = NVFP4Task(layer, NVFP4Config(fallback={"threshold": 1}, offload=OffloadConfig(enabled=False)))
     result, _, loss = task.quantize()
 
     torch.testing.assert_close(layer.weight, values, rtol=0, atol=0)
@@ -750,7 +751,7 @@ def test_rtn_fallback_peak_allocation_is_row_bounded():
     layer = torch.nn.Linear(columns, rows, bias=False, device="cuda", dtype=torch.bfloat16)
     with torch.no_grad():
         layer.weight[:, 0] = 0.125
-    task = NVFP4Task(layer, NVFP4Config(fallback={"threshold": 1}, offload_to_disk=False))
+    task = NVFP4Task(layer, NVFP4Config(fallback={"threshold": 1}, offload=OffloadConfig(enabled=False)))
 
     torch.cuda.synchronize()
     torch.cuda.reset_peak_memory_stats()
@@ -834,11 +835,11 @@ def test_solver_rejects_invalid_half_window(half_window):
 @pytest.mark.parametrize("half_window", _INVALID_HALF_WINDOWS)
 def test_config_rejects_invalid_half_window(half_window):
     with pytest.raises(ValueError, match="half_window"):
-        NVFP4Config(half_window=half_window, offload_to_disk=False)
+        NVFP4Config(half_window=half_window, offload=OffloadConfig(enabled=False))
 
 
 def test_task_does_not_coerce_a_mutated_half_window():
-    cfg = NVFP4Config(offload_to_disk=False)
+    cfg = NVFP4Config(offload=OffloadConfig(enabled=False))
     task = NVFP4Task(torch.nn.Linear(NVFP4_BLOCK, 4, bias=False), qcfg=cfg)
     task.add_batch(torch.eye(NVFP4_BLOCK))
     cfg.half_window = 32.5
@@ -858,7 +859,7 @@ def test_half_window_bounds_are_accepted(half_window):
         grid=grid,
         half_window=half_window,
     )
-    cfg = NVFP4Config(half_window=half_window, offload_to_disk=False)
+    cfg = NVFP4Config(half_window=half_window, offload=OffloadConfig(enabled=False))
     result = gptq_nvfp4_quantize(weight, torch.eye(NVFP4_BLOCK), half_window=cfg.half_window)
 
     assert cfg.half_window == half_window

@@ -19,6 +19,7 @@ from types import SimpleNamespace
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.awq_processor import AWQProcessor, _AWQLayerState, _TokenRowPlan
 from gptqmodel.looper.paro_processor import ParoProcessor, _ParoLayerState
 from gptqmodel.quantization.config import AWQConfig, CalibrationConfig, DRQConfig, SinkTokenPolicy
@@ -113,7 +114,7 @@ def test_awq_drq_preserves_the_base_token_budget_for_scale_and_clip_search():
 
     def capture(drq):
         processor = _create_awq_processor(cache, max_tokens=8)
-        processor.qcfg = AWQConfig(bits=4, group_size=32, drq=drq, offload_to_disk=False)
+        processor.qcfg = AWQConfig(bits=4, group_size=32, drq=drq, offload=OffloadConfig(enabled=False))
         for batch_index, (rows,) in enumerate(cache.layer_inputs):
             processor._set_current_batch_index(batch_index)
             processor._record_input_feature(module_name, rows)

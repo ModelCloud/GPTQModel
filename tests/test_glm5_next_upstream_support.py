@@ -84,7 +84,7 @@ def test_glm5_next_module_tree_preserves_upstream_quantization_boundary():
     config = SimpleNamespace(text_config=SimpleNamespace(n_routed_experts=2))
     layer_modules = Glm5NextQModel.simple_layer_modules(
         model_config=config,
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
     flat = {name for block in layer_modules for name in block}
 
@@ -125,7 +125,7 @@ def test_glm5_next_quantizes_every_loaded_decoder_layer():
             layer=layer,
             layer_name=f"model.language_model.layers.{index}",
             layer_index=index,
-            quantize_config=SimpleNamespace(),
+            quantization=SimpleNamespace(),
         )
         for index in range(45)
     )
@@ -172,7 +172,7 @@ def test_glm5_next_defuser_registry_preserves_expert_forward():
 
     layer_modules = Glm5NextQModel.simple_layer_modules(
         model_config=SimpleNamespace(text_config=text_model.config),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
     suffixes = {name for block in layer_modules for name in block}
     matched = {name for name in modules if any(name.endswith(suffix) for suffix in suffixes)}

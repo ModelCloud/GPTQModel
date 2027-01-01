@@ -79,7 +79,7 @@ def bind_private_offload_root(model: nn.Module) -> Optional[str]:
     instead of the caller's shared root (issue #5361).
     """
     config = getattr(model, "quantize_config", None)
-    if config is None or not getattr(config, "offload_to_disk", False):
+    if config is None or not getattr(getattr(config, "offload", None), "enabled", False):
         return None
 
     base = getattr(model, "_private_offload_base_root", None)
@@ -91,7 +91,7 @@ def bind_private_offload_root(model: nn.Module) -> Optional[str]:
         if attempt:
             base = os.path.abspath(os.path.expanduser(os.fspath(attempt)))
     if not base:
-        configured = getattr(config, "offload_to_disk_path", None)
+        configured = getattr(getattr(config, "offload", None), "path", None)
         if not configured:
             return None
         base = os.path.abspath(os.path.expanduser(os.fspath(configured)))
@@ -105,7 +105,8 @@ def bind_private_offload_root(model: nn.Module) -> Optional[str]:
     os.makedirs(run_root, exist_ok=True)
 
     private_config = copy.copy(config)
-    private_config.offload_to_disk_path = run_root
+    private_config.offload = copy.copy(config.offload)
+    private_config.offload.path = run_root
     model.quantize_config = private_config
     model._private_offload_base_root = base
     model._private_offload_run_root = run_root

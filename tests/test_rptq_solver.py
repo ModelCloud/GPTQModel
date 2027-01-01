@@ -8,6 +8,7 @@ from __future__ import annotations
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization.config import RPTQConfig
 from gptqmodel.quantization.rptq import (
     RPTQ,
@@ -531,7 +532,7 @@ def test_dead_column_decodes_exact_zero_in_negative_cluster():
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")
 def test_add_batch_channel_stats_merge_across_devices():
     layer = torch.nn.Linear(4, 2, bias=False)
-    task = RPTQ(layer, qcfg=RPTQConfig(offload_to_disk=False))
+    task = RPTQ(layer, qcfg=RPTQConfig(offload=OffloadConfig(enabled=False)))
     first = torch.tensor([[1.0, -2.0, 3.0, -4.0], [2.0, -1.0, 4.0, -3.0]])
     second = torch.tensor([[-5.0, 6.0, -7.0, 8.0]])
     task.add_batch(first)
@@ -656,7 +657,7 @@ def _task_config(**kwargs):
         "bits": 4,
         "activation_bits": 16,
         "clusters": 2,
-        "offload_to_disk": False,
+        "offload": OffloadConfig(enabled=False),
     }
     options.update(kwargs)
     return RPTQConfig(**options)

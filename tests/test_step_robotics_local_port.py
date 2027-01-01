@@ -21,7 +21,7 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.models.definitions.step_robotics import StepRoboticsQModel
 from gptqmodel.models.ports.runtime import DynamicCache, TokenizersBackend
 from gptqmodel.models.ports.step_robotics import (
@@ -887,13 +887,13 @@ def test_tiny_gptq_calibration_pack_save_reload_and_generation():
     quantize_config = GPTQConfig(
         bits=4,
         group_size=16,
-        device="cpu",
-        offload_to_disk=False,
+        placement=PlacementConfig(device="cpu"),
+        offload=OffloadConfig(enabled=False),
         fallback=None,
     )
     model = GPTQModel.load(
         str(source),
-        quant=quantize_config,
+        quantization=quantize_config,
         dtypes=DtypeConfig(compute=torch.float16),
         backend=BACKEND.TORCH,
         attn=EagerAttn(),
@@ -1127,3 +1127,17 @@ def test_nested_images_must_match_each_prompt():
 
     with pytest.raises(ValueError, match="image group"):
         processor(images=[[image], []], text=texts, padding=True)
+
+
+@torch.inference_mode()
+def test_complete_image_groups_per_prompt():
+    path = _artifact("image-groups")
+    _write_fixture_checkpoint(path)
+    model, _ = _load_fixture_checkpoint(path)
+    pixels = _fixture_inputs()["pixel_values"][:1]
+    token = model.config.image_token_id
+    ids = torch.tensor([[1, token, token, token, token], [1] * 5])
+    assert model(input_ids=ids, pixel_values=pixels, use_cache=False).logits.isfinite().all()
+    ids[0, 4], ids[1, 1] = 1, token
+    with pytest.raises(ValueError, match="complete image groups"):
+        model(input_ids=ids, pixel_values=pixels, use_cache=False)

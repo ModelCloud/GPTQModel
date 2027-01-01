@@ -89,7 +89,7 @@ class CheckpointConfig:
         if self._resolved_path is None:
             if offload_path is None or not str(offload_path):
                 raise ValueError(
-                    "checkpoint path='auto' requires quantize_config.offload_to_disk_path"
+                    "checkpoint path='auto' requires quantize_config.offload.path"
                 )
             object.__setattr__(self, "_resolved_path", offload_path)
         return self._resolved_path

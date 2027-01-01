@@ -15,6 +15,7 @@ import torch
 from .dimensions import dispatch_layers_hidden, dispatch_vocab
 from .dispatch import _BatchCache, _Page, _PrefixPageIndex
 from .encoder_decoder import _CrossAttnCache, _CrossLayer, _EncoderDecoderCache
+from .kv_policy import dispatch_batch_size
 from .speech_dispatch import SpeechBatcher
 
 
@@ -63,7 +64,7 @@ class MusicgenDispatch:
     """
 
     def __init__(
-        self, model, *, max_batch_size=8, page_size=16, max_prefix_pages=256,
+        self, model, *, batching=None, page_size=16, max_prefix_pages=256,
         generation_kwargs=None, forward_context=nullcontext,
     ):
         self.config = model.codebook_config if isinstance(model.config, dict) else model.config
@@ -76,10 +77,10 @@ class MusicgenDispatch:
         self.device = model.device
         self.stream = torch.cuda.current_stream(self.device) if self.device.type == "cuda" else None
         self.forward_context = forward_context
-        self.max_batch_size = index(max_batch_size)
+        self.batch = dispatch_batch_size(batching)
         self.page_size = index(page_size)
-        if min(self.max_batch_size, self.page_size) < 1:
-            raise ValueError("max_batch_size and page_size must be positive")
+        if self.page_size < 1:
+            raise ValueError("page_size must be positive")
         max_prefix_pages = index(max_prefix_pages)
         if max_prefix_pages < 0:
             raise ValueError("max_prefix_pages must be nonnegative")
@@ -288,7 +289,7 @@ class MusicgenDispatch:
                     self._admit_prefix(req)
                 signature = next(iter(self._pending.values())).group()
                 group = list(
-                    islice(((k, r) for k, r in self._pending.items() if r.group() == signature), self.max_batch_size)
+                    islice(((k, r) for k, r in self._pending.items() if r.group() == signature), self.batch)
                 )
                 for key, _ in group:
                     self._pending.move_to_end(key)

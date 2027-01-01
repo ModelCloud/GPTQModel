@@ -13,8 +13,13 @@ import pytest
 import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
+from gptqmodel import CalibrationConfig, OffloadConfig
+from gptqmodel.looper.named_module import NamedModule
+from gptqmodel.looper.rptq_processor import RPTQProcessor
+from gptqmodel.nn_modules.hooked_linear import HookedLinear
 from gptqmodel.nn_modules.qlinear.rptq import RPTQLinear
 from gptqmodel.quantization import FORMAT
+from gptqmodel.quantization.config import RPTQConfig
 from gptqmodel.quantization.rptq import decode_result_weight, solve_rptq_weight
 from gptqmodel.quantization.rptq_codec import (
     balanced_bounds,
@@ -446,3 +451,163 @@ def test_solver_bounded_scratch(device, solver, limit_mib):
 
     peak = _measure_peak(device, run, ignore=(weight, hessian, channel_min, channel_max))
     assert peak < limit_mib * MIB, f"{device} {solver} solver peak {peak / MIB:.2f} MiB"
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_linear_decode_scratch_avoids_broadcast_planes(device):
+    rows, columns, clusters, bits = 2048, 2048, 32, 4
+    (
+        module,
+        _,
+        _,
+        _,
+        _,
+        _,
+        _,
+        _,
+        _,
+    ) = _make_module(
+        rows,
+        columns,
+        clusters,
+        bits,
+        device,
+        activation_bits=16,
+        activation_dynamic=False,
+    )
+    x = torch.randn((16, columns), device=device)
+    peak = _measure_peak(device, lambda: module(x), ignore=(x, *_persistent_tensors(module)))
+    assert peak < 14 * MIB, f"{device} decode forward peak {peak / MIB:.2f} MiB"
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_dynamic_activation_prefill_scratch(device):
+    rows, columns, out_features = 2048, 2048, 32
+    module = _make_module(
+        out_features,
+        columns,
+        32,
+        4,
+        device,
+        activation_bits=4,
+        activation_dynamic=True,
+    )[0]
+    generator = torch.Generator().manual_seed(113)
+    x = torch.randn((rows, columns), generator=generator).to(device)
+    peak = _measure_peak(device, lambda: module(x), ignore=(x, *_persistent_tensors(module)))
+    assert peak < 30 * MIB, f"{device} dynamic activation prefill peak {peak / MIB:.2f} MiB"
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_processor_weight_diff_uses_bounded_fp32_planes(monkeypatch, device):
+    rows, columns, clusters, bits = 1024, 4096, 32, 4
+    linear = torch.nn.Linear(columns, rows, bias=False, dtype=torch.bfloat16, device=device)
+    named = NamedModule(HookedLinear.from_linear(linear), "proj", "proj", 0)
+    qcfg = RPTQConfig(
+        bits=bits,
+        activation_bits=16,
+        clusters=clusters,
+        solver="rtn",
+        offload=OffloadConfig(enabled=False),
+    )
+    processor = RPTQProcessor(
+        tokenizer=None,
+        qcfg=qcfg,
+        calibration=CalibrationConfig(),
+        calculate_w_wq_diff=True,
+    )
+    monkeypatch.setattr(processor, "draw_progress", lambda *args, **kwargs: None)
+    monkeypatch.setattr(processor, "record_stat_row", lambda *args, **kwargs: None)
+    processor.preprocess(named)
+    task = processor.tasks["proj"]
+    monkeypatch.setattr(task, "free", lambda: None)
+    task.nsamples = 4
+
+    generator = torch.Generator().manual_seed(901)
+    signed = torch.randint(-(1 << (bits - 1)), 1 << (bits - 1), (rows, columns), generator=generator, dtype=torch.int32)
+    qweight = torch.randn((rows, columns), generator=generator).to(device=device, dtype=torch.bfloat16)
+    result = SimpleNamespace(
+        codes=pack_codes(signed, bits),
+        scales=(torch.rand((rows, clusters), generator=generator) * 0.2 + 0.01).to(torch.float16),
+        zeros=torch.randint(-8, 8, (rows, clusters), generator=generator, dtype=torch.int16),
+        perm=torch.randperm(columns, generator=generator).to(torch.int32),
+        bounds=balanced_bounds(columns, clusters).to(torch.int32),
+        act_scales=torch.ones(clusters, dtype=torch.float16),
+        act_zeros=torch.zeros(clusters, dtype=torch.int16),
+        quantized_weight=qweight,
+        in_features=columns,
+        out_features=rows,
+        bits=bits,
+        activation_bits=16,
+        activation_dynamic=False,
+        clusters=clusters,
+        stats={},
+    )
+    monkeypatch.setattr(task, "quantize", lambda: (result, 0.0, 0.0))
+
+    original_weight = named.weight.detach().to(device="cpu", dtype=torch.float32)
+    expected_diff = original_weight - qweight.detach().to(device="cpu", dtype=torch.float32)
+    peak = _measure_peak(device, lambda: processor.process(named), ignore=(named.weight,))
+    assert peak < 40 * MIB, f"{device} processor weight diff peak {peak / MIB:.2f} MiB"
+    assert torch.equal(named.state["w_wq_diff"].to(device="cpu"), expected_diff)
+    processor.prepare_layer_post_quantize(
+        model=None,
+        layer_module=named.module,
+        layer_index=0,
+        processed_modules={"proj": named},
+        is_lm_head_module=False,
+    )
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize(("solver", "limit_mib"), [("rtn", 18), ("gptq", 30)])
+def test_solver_bounded_scratch_after_chunk_reduction(device, solver, limit_mib):
+    size = 1024
+    generator = torch.Generator().manual_seed(137)
+    weight = torch.randn((size, size), generator=generator).to(device)
+    hessian = torch.eye(size, dtype=torch.float32, device=device)
+    channel_min = torch.zeros(size, dtype=torch.float32, device=device)
+    channel_max = torch.ones(size, dtype=torch.float32, device=device)
+
+    def run():
+        return solve_rptq_weight(
+            weight,
+            hessian if solver == "gptq" else None,
+            channel_min,
+            channel_max,
+            bits=4,
+            activation_bits=16,
+            activation_dynamic=False,
+            clusters=32,
+            solver=solver,
+            hessian_mode="full",
+            blocksize=128,
+            cluster_iters=3,
+            name="memory-peak",
+        )
+
+    peak = _measure_peak(device, run, ignore=(weight, hessian, channel_min, channel_max))
+    assert peak < limit_mib * MIB, f"{device} {solver} solver peak {peak / MIB:.2f} MiB"
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_codec_nibble_pack_scratch(device):
+    rows, columns, bits = 512, 2048, 4
+    generator = torch.Generator().manual_seed(31)
+    codes = torch.randint(-8, 8, (rows, columns), generator=generator, dtype=torch.int32).to(device)
+    peak = _measure_peak(device, lambda: pack_codes(codes, bits), ignore=(codes,))
+    assert peak < 6 * MIB, f"{device} nibble pack peak {peak / MIB:.2f} MiB"
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_codec_nibble_unpack_scratch(device):
+    rows, columns, bits = 512, 2048, 4
+    generator = torch.Generator().manual_seed(37)
+    codes = torch.randint(-8, 8, (rows, columns), generator=generator, dtype=torch.int32).to(device)
+    packed = pack_codes(codes, bits)
+    peak = _measure_peak(
+        device,
+        lambda: unpack_codes(packed, rows, columns, bits),
+        ignore=(packed,),
+    )
+    assert peak < 6 * MIB, f"{device} nibble unpack peak {peak / MIB:.2f} MiB"

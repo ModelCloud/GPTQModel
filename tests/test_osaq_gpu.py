@@ -11,6 +11,7 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization.config import GPTQConfig, OSAQConfig
 from gptqmodel.quantization.gptq import GPTQ
 from gptqmodel.quantization.osaq import osaq_preprocess
@@ -151,7 +152,7 @@ def test_gptq_osaq_gpu_quantize_releases_hessian_and_preserves_codes_layout():
         act_group_aware=False,
         osaq=OSAQConfig(gamma=0.2, dtype="float32"),
         fallback=None,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         mse=0,
     )
     task = GPTQ(layer, qcfg=qcfg)

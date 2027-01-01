@@ -19,9 +19,11 @@ regression is that the two paths agree.
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.nn_modules.qlinear import qqq as qqq_mod
 from gptqmodel.quantization.gsq_qqq import qqq_calibration_moments
 from gptqmodel.quantization.qqq_activation import qqq_activation_quantize
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 CPU = pytest.mark.cpu
@@ -353,7 +355,7 @@ def test_qqq_gsq_does_not_copy_single_device_moments(device):
     torch.manual_seed(4319)
     linear = torch.nn.Linear(128, 16, bias=False, dtype=torch.float16, device=device)
     config = QQQConfig(
-        bits=4, group_size=-1, desc_act=False, offload_to_disk=False,
+        bits=4, group_size=-1, desc_act=False, offload=OffloadConfig(enabled=False),
         gsq=GSQConfig(enabled=True, steps=1, candidates=3),
     )
     task = QQQ(linear, config)
@@ -506,8 +508,8 @@ def test_qqq_gsq_accumulates_mixed_autocast_batches_in_fp32(device):
     batches = [x.to(device=device, dtype=torch.bfloat16) for x in rows]
     linear = torch.nn.Linear(32, 8, bias=False, dtype=torch.bfloat16, device=device)
     config = QQQConfig(
-        bits=4, group_size=-1, sym=True, device=device,
-        gsq=GSQConfig(enabled=True, steps=2), offload_to_disk=False,
+        bits=4, group_size=-1, sym=True, placement=PlacementConfig(device=device),
+        gsq=GSQConfig(enabled=True, steps=2), offload=OffloadConfig(enabled=False),
     )
     expected = [_oracle_moments(*qqq_activation_quantize(x), x) for x in batches]
     gram = sum(h for h, _ in expected)

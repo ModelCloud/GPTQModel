@@ -73,7 +73,7 @@ def test_dots3_note_routed_experts_split_into_declared_linears():
     sparse = [i for i, kind in enumerate(model.config.mlp_layer_types) if kind == "sparse"]
     assert sparse
     plan = ModulePlan.from_tree(definition.module_tree)
-    blocks = definition.simple_layer_modules(model_config=model.config, quantize_config=SimpleNamespace(dynamic=None))
+    blocks = definition.simple_layer_modules(model_config=model.config, quantization=SimpleNamespace(dynamic=None))
     declared = {entry.split(":")[0] for block in blocks for entry in block}
     for index in sparse:
         resolved = find_modules(layers[index])

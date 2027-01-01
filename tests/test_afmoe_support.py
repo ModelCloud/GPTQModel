@@ -24,7 +24,7 @@ def test_afmoe_model_type_selects_definition(tmp_path):
 def test_afmoe_simple_layer_modules_cover_attention_and_mlp():
     layer_modules = AfMoeQModel.simple_layer_modules(
         model_config=_config(),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
     flat_modules = {name for block in layer_modules for name in block}
 

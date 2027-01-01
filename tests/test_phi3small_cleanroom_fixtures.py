@@ -554,19 +554,21 @@ def test_checkpoint_key_translation():
         "model.layers.1.mlp.down_proj.bias": "model.layers.1.mlp.down.bias",
         "model.final_layernorm.weight": "model.final_layernorm.weight",
         "model.layers.2.input_layernorm.bias": "model.layers.2.input_layernorm.bias",
-        "model.layers.2.post_attn_layernorm.weight": "model.layers.2.post_attn_layernorm.weight",
+        "model.layers.2.post_attention_layernorm.weight": "model.layers.2.post_attn_layernorm.weight",
     }
     for released, runtime in pairs.items():
         assert runtime_checkpoint_name(released) == runtime
         assert released_checkpoint_name(runtime) == released
         assert phi3small_key_for_load(released) == runtime
         assert phi3small_key_for_save(runtime) == released
+    canonical = "model.layers.2.post_attn_layernorm.weight"
+    assert runtime_checkpoint_name(canonical) == canonical
     unknown = "model.layers.0.self_attn.rotary_emb.inv_freq"
     assert runtime_checkpoint_name(unknown) is None
     assert released_checkpoint_name(unknown) is None
     assert phi3small_key_for_load(unknown) == unknown
     assert phi3small_key_for_save(unknown) == unknown
-    assert len(CHECKPOINT_MAP) == len(conversion_map()) == 5
+    assert len(CHECKPOINT_MAP) == len(conversion_map()) == 6
 
 
 def test_public_package_exports_and_config_defaults():
@@ -1091,3 +1093,12 @@ def test_dense_fully_masked_additive_row(work_dir, cleanroom, implementation):
     expected = model(input_ids=ids, attention_mask=keep).logits
     actual = model(input_ids=ids, attention_mask=additive).logits
     torch.testing.assert_close(actual, expected)
+
+
+def test_standalone_released_layer_norms(cleanroom):
+    config = Phi3SmallConfig.from_dict(cleanroom["configs"]["mixed"])
+    model = Phi3SmallForCausalLM(config)
+    state = {phi3small_key_for_load(k): v for k, v in cleanroom["weights"].items()}
+    info = model.load_state_dict(state, strict=False)
+    assert not info.unexpected_keys
+    assert set(info.missing_keys) <= {"lm_head.weight"}

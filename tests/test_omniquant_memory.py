@@ -9,13 +9,19 @@ import gc
 import os
 import subprocess
 import sys
+import threading
+import weakref
 from pathlib import Path
 
 import pytest
 import torch
 import torch.nn as nn
+from torch.utils._python_dispatch import TorchDispatchMode
 
+import gptqmodel.looper.omniquant_processor as processor_module
 import gptqmodel.quantization.omniquant as omniquant
+from gptqmodel.looper.input_cache import CapturedAttnMasks
+from gptqmodel.looper.omniquant_processor import OmniQuantProcessor, _clone_to
 from gptqmodel.quantization.omniquant import (
     OmniQuantBlockTrainer,
     _clone_block,
@@ -32,6 +38,71 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 MIB = 1024 * 1024
 _MIN_SCALE = 1e-5
 _MAX_SCALE = 1e4
+
+
+class _LiveBytesProbe(TorchDispatchMode):
+    """Peak live storage bytes of tensors produced by one measured call."""
+
+    def __init__(self, ignore=()):
+        super().__init__()
+        self._refs = {}
+        self.peak = 0
+        self._ignore = set()
+        for tensor in ignore:
+            if isinstance(tensor, torch.Tensor) and tensor.numel() > 0:
+                storage = tensor.untyped_storage()
+                self._ignore.add((tensor.device.type, tensor.device.index, storage.data_ptr()))
+
+    def _clean(self):
+        for key in [key for key, (ref, _) in self._refs.items() if ref() is None]:
+            del self._refs[key]
+
+    def _track(self, result):
+        items = []
+        pending = [result]
+        while pending:
+            value = pending.pop()
+            if isinstance(value, torch.Tensor):
+                items.append(value)
+            elif isinstance(value, (tuple, list)):
+                pending.extend(value)
+            elif isinstance(value, dict):
+                pending.extend(value.values())
+        self._clean()
+        for tensor in items:
+            if tensor.numel() == 0:
+                continue
+            storage = tensor.untyped_storage()
+            key = (tensor.device.type, tensor.device.index, storage.data_ptr())
+            if key in self._refs or key in self._ignore:
+                continue
+            self._refs[key] = (weakref.ref(storage), storage.nbytes())
+        self.peak = max(self.peak, sum(size for _, size in self._refs.values()))
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        result = func(*args, **(kwargs or {}))
+        self._track(result)
+        return result
+
+
+def _live_peak(fn, ignore=()):
+    probe = _LiveBytesProbe(ignore)
+    with probe:
+        result = fn()
+    return probe.peak, result
+
+
+def _cuda_peak_bytes(fn, device):
+    torch.cuda.synchronize(device)
+    torch.cuda.empty_cache()
+    torch.cuda.reset_peak_memory_stats(device)
+    baseline = torch.cuda.memory_allocated(device)
+    result = fn()
+    torch.cuda.synchronize(device)
+    peak = torch.cuda.max_memory_allocated(device) - baseline
+    del result
+    torch.cuda.empty_cache()
+    return peak
 
 
 def _run_peak_script(script: str) -> int:
@@ -967,3 +1038,325 @@ def test_clone_block_peak_bounded_cuda():
     # Full source-dtype copy plus float32 copy peaks near 208 MiB; direct
     # float32 materialization stays under 185 MiB.
     assert peak < 185 * MIB, f"clone peak {peak / MIB:.1f} MiB"
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize(
+    "dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64]
+)
+def test_weight_peaks_avoid_full_plane_copies(monkeypatch, device, dtype):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+    monkeypatch.setattr(processor_module, "_PEAK_CHUNK_ROWS", 64, raising=False)
+    torch.manual_seed(11)
+    rows, cols = 1024, 1024
+    holder = nn.Module()
+    holder.proj = nn.Linear(cols, rows, bias=False, device=device, dtype=dtype)
+    with torch.no_grad():
+        weight = torch.randn(rows, cols, device=device, dtype=dtype)
+        weight[:, 0] = 0.0
+        weight[:, 1] = -(weight[:, 1].abs() + 1.0)
+        weight[0, :] = 0.0
+        holder.proj.weight.copy_(weight)
+    expected = holder.proj.weight.detach().float().abs().amax(dim=0)
+
+    processor = object.__new__(OmniQuantProcessor)
+    peak, peaks = _live_peak(
+        lambda: processor._weight_peaks(
+            pristine=holder,
+            anchor_paths=["proj"],
+        ),
+        ignore=(holder.proj.weight,),
+    )
+    assert torch.equal(peaks["proj"], expected)
+    # The old path cast the whole plane to float32 and then built a second
+    # full-plane abs copy. The reduction now stays in 1-D.
+    assert peak < 256 * 1024, f"weight peaks live peak {peak / 1024:.1f} KiB"
+    if device == "cuda":
+        cuda_device = torch.device("cuda", torch.cuda.current_device())
+        cuda_peak = _cuda_peak_bytes(
+            lambda: processor._weight_peaks(
+                pristine=holder,
+                anchor_paths=["proj"],
+            ),
+            cuda_device,
+        )
+        assert cuda_peak < 1024 * 1024, f"weight peaks CUDA peak {cuda_peak / MIB:.2f} MiB"
+
+
+class _AnchorPristine(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.proj = nn.Identity()
+
+    def forward(self, x):
+        self.proj(x)
+        return x
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize(
+    "dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64]
+)
+def test_activation_peaks_avoid_full_plane_copies(device, dtype):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+    torch.manual_seed(17)
+    x = torch.randn(2, 256, 1024, device=device, dtype=dtype)
+    processor = object.__new__(OmniQuantProcessor)
+    processor.gptq_model = None
+    expected = x.detach().reshape(-1, 1024).float().abs().amax(dim=0)
+
+    peak, peaks = _live_peak(
+        lambda: processor._collect_activation_peaks(
+            pristine=_AnchorPristine(),
+            anchor_paths=["proj"],
+            clean_inputs=[[x]],
+            layer_kwargs=[{}],
+            attention_masks=None,
+            position_ids=None,
+            device=torch.device(device),
+        ),
+        ignore=(x,),
+    )
+    assert torch.equal(peaks["proj"], expected)
+    input_bytes = x.numel() * x.element_size()
+    # The replay clone is the only full-plane allocation the hook needs.
+    assert peak <= input_bytes + 64 * 1024, f"activation peak {peak / 1024:.1f} KiB"
+    if device == "cuda":
+        cuda_device = torch.device("cuda", torch.cuda.current_device())
+        cuda_peak = _cuda_peak_bytes(
+            lambda: processor._collect_activation_peaks(
+                pristine=_AnchorPristine(),
+                anchor_paths=["proj"],
+                clean_inputs=[[x]],
+                layer_kwargs=[{}],
+                attention_masks=None,
+                position_ids=None,
+                device=cuda_device,
+            ),
+            cuda_device,
+        )
+        assert cuda_peak <= input_bytes + 512 * 1024, (
+            f"activation CUDA peak {cuda_peak / MIB:.2f} MiB"
+        )
+
+
+@pytest.mark.parametrize(
+    "dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64]
+)
+def test_activation_peaks_match_reference_with_masks_and_empty_batches(
+    monkeypatch, dtype
+):
+    monkeypatch.setattr(processor_module, "_PEAK_CHUNK_ROWS", 1, raising=False)
+    torch.manual_seed(23)
+    device = torch.device("cpu")
+    xs = [
+        torch.randn(1, 4, 8, dtype=dtype),
+        torch.randn(0, 8, dtype=dtype),
+        torch.randn(2, 3, 8, dtype=dtype),
+    ]
+    keeps = [
+        torch.tensor([True, False, True, False]),
+        torch.empty(0, dtype=torch.bool),
+        torch.tensor([[False, True, False], [True, False, True]]),
+    ]
+    masks = CapturedAttnMasks()
+    for keep in keeps:
+        masks.capture(torch.ones(1, 1, 1, 1), keep)
+
+    processor = object.__new__(OmniQuantProcessor)
+    processor.gptq_model = None
+    peaks = processor._collect_activation_peaks(
+        pristine=_AnchorPristine(),
+        anchor_paths=["proj"],
+        clean_inputs=[[x] for x in xs],
+        layer_kwargs=[{} for _ in xs],
+        attention_masks=masks,
+        position_ids=None,
+        device=device,
+    )
+
+    reference = None
+    for x, keep in zip(xs, keeps):
+        rows = x.detach().reshape(-1, x.shape[-1]).float()
+        if keep.numel() == rows.shape[0]:
+            rows = rows[keep.reshape(-1)]
+        if rows.numel() == 0:
+            continue
+        peak = rows.abs().amax(dim=0)
+        reference = peak if reference is None else torch.maximum(reference, peak)
+    assert reference is not None
+    assert torch.equal(peaks["proj"], reference)
+
+    assert (
+        processor._collect_activation_peaks(
+            pristine=_AnchorPristine(),
+            anchor_paths=["proj"],
+            clean_inputs=[],
+            layer_kwargs=[],
+            attention_masks=None,
+            position_ids=None,
+            device=device,
+        )
+        == {}
+    )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires an accelerator")
+def test_clone_to_cross_device_copies_once():
+    torch.manual_seed(29)
+    x = torch.randn(2048, 2048)
+    peak, cloned = _live_peak(
+        lambda: _clone_to(x, torch.device("cuda")),
+        ignore=(x,),
+    )
+    assert cloned.device.type == "cuda"
+    assert torch.equal(cloned.cpu(), x)
+    x.add_(1.0)
+    assert not torch.equal(cloned.cpu(), x)
+    size = x.numel() * x.element_size()
+    assert peak <= int(size * 1.25), f"cross-device clone peak {peak / size:.2f}x input"
+
+
+class _ProcessorBlock(nn.Module):
+    def __init__(self, hidden, mlp, heads, kv_heads):
+        super().__init__()
+        head_dim = hidden // heads
+        self.input_layernorm = nn.LayerNorm(hidden)
+        self.self_attn = nn.Module()
+        self.self_attn.q = nn.Linear(hidden, heads * head_dim, bias=True)
+        self.self_attn.k = nn.Linear(hidden, kv_heads * head_dim, bias=True)
+        self.self_attn.v = nn.Linear(hidden, kv_heads * head_dim, bias=True)
+        self.self_attn.out = nn.Linear(kv_heads * head_dim, hidden, bias=False)
+        self.post_attn_layernorm = nn.LayerNorm(hidden)
+        self.mlp = nn.Module()
+        self.mlp.gate = nn.Linear(hidden, mlp, bias=False)
+        self.mlp.up = nn.Linear(hidden, mlp, bias=False)
+        self.mlp.down = nn.Linear(mlp, hidden, bias=False)
+
+    def forward(self, x):
+        normed = self.input_layernorm(x)
+        value = self.self_attn.v(normed)
+        hidden = x + self.self_attn.out(value)
+        normed2 = self.post_attn_layernorm(hidden)
+        gate = self.mlp.gate(normed2)
+        up = self.mlp.up(normed2)
+        return hidden + self.mlp.down(torch.nn.functional.silu(gate) * up)
+
+
+def _processor_fixture(block):
+    from types import SimpleNamespace
+
+    roles = (
+        ("q", "self_attn.q"),
+        ("k", "self_attn.k"),
+        ("v", "self_attn.v"),
+        ("o", "self_attn.out"),
+        ("gate", "mlp.gate"),
+        ("up", "mlp.up"),
+        ("down", "mlp.down"),
+    )
+    qcfg = SimpleNamespace(
+        bits=4,
+        group_size=32,
+        lwc=True,
+        let=False,
+        alpha=0.5,
+        epochs=1,
+        lwc_lr=0.01,
+        let_lr=0.01,
+        weight_decay=0.0,
+    )
+    tasks = {}
+    for role, path in roles:
+        named = SimpleNamespace(
+            layer_index=0,
+            state={"projection_roles": (role,)},
+            name=path,
+            full_name=f"layers.0.{path}",
+        )
+        tasks[path] = {
+            "module": named,
+            "qcfg": SimpleNamespace(**vars(qcfg)),
+            "fwd_counter": 0,
+        }
+    x = torch.randn(1, 4, 256, dtype=next(block.parameters()).dtype)
+    with torch.no_grad():
+        output = block(x)
+    inputs = [[x]]
+    outputs = [[output]]
+    state = {
+        "inputs": inputs,
+        "targets": outputs,
+        "kwargs": [{}],
+        "attention_masks": None,
+        "position_ids": None,
+        "layer": block,
+    }
+    plan = SimpleNamespace(
+        flagged=lambda kind: (
+            ("input_layernorm", "post_attn_layernorm") if kind == "norm" else ()
+        )
+    )
+    gptq_model = SimpleNamespace(
+        model=SimpleNamespace(
+            config=SimpleNamespace(
+                num_attention_heads=4,
+                num_key_value_heads=2,
+            )
+        ),
+        module_plan=lambda: plan,
+    )
+    processor = object.__new__(OmniQuantProcessor)
+    processor.qcfg = SimpleNamespace(lpcd=None)
+    processor.tasks = tasks
+    processor.gptq_model = gptq_model
+    processor._omni_lock = threading.Lock()
+    processor._omni_pristine = {0: block}
+    processor._omni_layer_state = {0: state}
+    processor._omni_results = {}
+    processor._omni_fold_meta = {}
+    processor._omni_clean_layer_inputs = {0: inputs}
+    return processor, x, output
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
+def test_processor_results_avoid_duplicate_full_planes(monkeypatch, dtype):
+    torch.manual_seed(31)
+    block = _ProcessorBlock(hidden=256, mlp=512, heads=4, kv_heads=2).to(dtype=dtype)
+    processor, x, output = _processor_fixture(block)
+    monkeypatch.setattr(omniquant, "_FAKE_QUANT_TILE_ELEMENTS", 65536, raising=False)
+
+    peak, _ = _live_peak(
+        lambda: processor._optimize_and_prepare_layer(0),
+        ignore=(
+            *block.parameters(),
+            *block.buffers(),
+            x,
+            output,
+        ),
+    )
+    results = processor._omni_results
+    assert len(results) == 7
+    for name, result in results.items():
+        assert torch.isfinite(result["replay_weight"]).all(), name
+        assert torch.isfinite(result["pack_wq"]).all(), name
+        assert result["replay_weight"].dtype == dtype
+        assert result["pack_wq"].dtype == torch.float32
+        assert result["q_scales"].dtype == torch.float32
+        assert result["q_zeros"].dtype == torch.float32
+        assert result["q_g_idx"].dtype == torch.int32
+        if dtype == torch.float32:
+            # On CPU FP32 the replay copy and the packer's exact
+            # reconstruction are the same freshly allocated tensor.
+            assert result["replay_weight"].data_ptr() == result["pack_wq"].data_ptr()
+        else:
+            assert torch.equal(
+                result["replay_weight"],
+                result["pack_wq"].to(dtype=dtype),
+            )
+    # The training copy is released before result planes are built, and the
+    # packer/replay copies share the freshly quantized planes instead of
+    # cloning them again.
+    assert peak < 7.5 * MIB, f"processor result peak {peak / MIB:.2f} MiB"

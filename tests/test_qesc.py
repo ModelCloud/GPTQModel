@@ -12,6 +12,7 @@ import torch
 from torch import nn
 from torch.overrides import TorchFunctionMode
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization.config import FORMAT, METHOD, QuantizeConfig
 
 
@@ -482,8 +483,8 @@ def test_qesc_config_validation():
     for routing in (ExpertsRoutingBypass(), ExpertsRoutingOverride()):
         with pytest.raises(ValueError, match="MoE routing"):
             QescConfig(qesc_top_k=4, moe=MoEConfig(routing=routing))
-    cfg = QescConfig(qesc_top_k=4, offload_to_disk=True, auto_forward_data_parallel=True)
-    assert cfg.offload_to_disk is False
+    cfg = QescConfig(qesc_top_k=4, offload=OffloadConfig(enabled=True), auto_forward_data_parallel=True)
+    assert cfg.offload.enabled is False
     assert cfg.auto_forward_data_parallel is False
     cfg = QescConfig(qesc_top_k=2, group_size=16)
     assert cfg.act_group_aware is True
@@ -503,10 +504,11 @@ def test_qesc_config_dynamic_overrides_are_restricted():
         {"activation": "w4afp8"},
         {"true_sequential": False},
         {"qesc_top_k": 8},
-        {"offload_to_disk": True},
     ):
         with pytest.raises(ValueError, match="dynamic overrides"):
             QescConfig(qesc_top_k=2, dynamic={"model.layers.0.*": rule})
+    with pytest.raises(TypeError, match="unknown .*offload"):
+        QescConfig(qesc_top_k=2, dynamic={"model.layers.0.*": {"offload": OffloadConfig(enabled=True)}})
 
 
 @pytest.mark.parametrize("backend", ["auto", "torch"])
@@ -608,12 +610,12 @@ def test_qesc_tiny_moe_end_to_end_roundtrip(tmp_path: Path, device):
         bits=4,
         group_size=16,
         desc_act=False,
-        device=device,
+        placement=PlacementConfig(device=device),
         qesc_top_k=3,
         qesc_steps=2,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
-    model = GPTQModel.load(str(model_dir), quant=qcfg, backend=backend)
+    model = GPTQModel.load(str(model_dir), quantization=qcfg, backend=backend)
     router = model.model.model.layers[0].mlp.router
     before = router.weight.detach().clone()
     bad_cfg = PublicQuantizeConfig(
@@ -621,13 +623,13 @@ def test_qesc_tiny_moe_end_to_end_roundtrip(tmp_path: Path, device):
         bits=4,
         group_size=16,
         desc_act=False,
-        device=device,
+        placement=PlacementConfig(device=device),
         qesc_top_k=3,
         qesc_steps=2,
         true_sequential=False,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
-    bad_model = GPTQModel.load(str(model_dir), quant=bad_cfg, backend=backend)
+    bad_model = GPTQModel.load(str(model_dir), quantization=bad_cfg, backend=backend)
     with pytest.raises(ValueError, match="true_sequential"):
         bad_model.quantize(
             CalibrationConfig(dataset=_qesc_calibration(), batch_size=1, min_length=1, attention_sink=()),

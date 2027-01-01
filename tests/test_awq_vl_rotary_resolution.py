@@ -27,6 +27,7 @@ import torch.nn as nn
 
 from gptqmodel import CalibrationConfig
 from gptqmodel.looper.awq_processor import AWQProcessor
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 QWEN2_VL_PATH = Path("/monster/data/model/Qwen2-VL-2B-Instruct")
@@ -223,13 +224,13 @@ def test_tiny_qwen2_vl_quantizes_with_awq_and_gptq(method, tmp_path, monkeypatch
     target = build_tiny_qwen2_vl(QWEN2_VL_PATH, tmp_path / "tiny")
 
     quantize_config = (
-        AWQConfig(bits=4, group_size=32, device="cpu")
+        AWQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"))
         if method == "awq"
-        else GPTQConfig(bits=4, group_size=32, device="cpu")
+        else GPTQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"))
     )
     model = GPTQModel.load(
         str(target),
-        quant=quantize_config,
+        quantization=quantize_config,
         remote=RemoteCodeConfig(model=True, tokenizer=True),
         # `AwqTorchLinear` only supports fp16/bf16.
         dtypes=DtypeConfig(compute=torch.float16),

@@ -5,7 +5,7 @@
 import pytest
 import torch
 
-from gptqmodel import ShardConfig
+from gptqmodel import SaveConfig, ShardConfig
 from tests.test_standalone_falcon_h1 import compare_request_state
 from tests.test_standalone_llama import convert_sharded
 from tests.test_standalone_mixtral import check_packed_moe
@@ -35,7 +35,7 @@ def packed_minicpm5(request, tmp_path_factory):
             for name, weight in _split_banks(weights).items()
         }
     source = tmp_path_factory.mktemp("minicpm5-moe") / "dense"
-    model.save(source, state_dict=weights, shard=ShardConfig(layout="flat", max_shard_size="32KB"), save_original_format=False)
+    model.save(source, state_dict=weights, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="32KB")), save_original_format=False)
     write_tokenizer(source)
     return convert_sharded(source, source.parent / "packed", request.param)
 

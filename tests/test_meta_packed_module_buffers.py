@@ -9,6 +9,7 @@ template into real host memory before its checkpoint tensors are materialized.
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.checkpoint_modules import (
     packed_module_config,
     restore_packed_module,
@@ -38,7 +39,7 @@ _CASES = [
             "out_features": 8,
             "had_block": 64,
         },
-        {"bits": 4, "group_size": 32, "offload_to_disk": False},
+        {"bits": 4, "group_size": 32, "offload": OffloadConfig(enabled=False)},
         id="macaq",
     ),
     pytest.param(
@@ -56,7 +57,7 @@ _CASES = [
         {
             "bits": 4,
             "group_size": 32,
-            "offload_to_disk": False,
+            "offload": OffloadConfig(enabled=False),
             "rotation": "none",
             "pre_mode": "none",
             "activation_precision": "w4a16",
@@ -67,21 +68,21 @@ _CASES = [
         FITQLinear,
         FITQConfig,
         {"bits": 4, "in_features": 64, "out_features": 16},
-        {"bits": 4, "offload_to_disk": False},
+        {"bits": 4, "offload": OffloadConfig(enabled=False)},
         id="fitq",
     ),
     pytest.param(
         TetraLinear,
         TetraConfig,
         {"bits": 2, "in_features": 64, "out_features": 8},
-        {"bits": 2, "offload_to_disk": False},
+        {"bits": 2, "offload": OffloadConfig(enabled=False)},
         id="tetra",
     ),
     pytest.param(
         LLVQLinear,
         LLVQConfig,
         {"bits": 2, "in_features": 64, "out_features": 8},
-        {"bits": 2, "offload_to_disk": False},
+        {"bits": 2, "offload": OffloadConfig(enabled=False)},
         id="llvq",
     ),
 ]

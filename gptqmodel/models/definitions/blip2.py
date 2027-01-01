@@ -36,11 +36,11 @@ class Blip2QModel(BlipQModel):
     module_tree = ["language_model", *OptQModel.module_tree]
 
     @classmethod
-    def _model_module_tree(cls, model, quantize_config, detector=None):
+    def _model_module_tree(cls, model, quantization, detector=None):
         config = getattr(model, "config", None)
         if getattr(config, "is_encoder_decoder", False):
-            return ["language_model", *T5QModel._model_module_tree(model.language_model, quantize_config, detector)]
-        return super()._model_module_tree(model, quantize_config, detector)
+            return ["language_model", *T5QModel._model_module_tree(model.language_model, quantization, detector)]
+        return super()._model_module_tree(model, quantization, detector)
 
     def calibration_device_module_paths(self):
         paths = super().calibration_device_module_paths()

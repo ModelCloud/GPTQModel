@@ -86,12 +86,12 @@ def test_ostquant_quantize_save_and_metadata(tmp_path: Path, monkeypatch, model_
         group_size=16,
         desc_act=False,
         lm_head=quantize_head,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         ost_steps=1,
         ost_kl_top=8,
         ost_seed=5,
     )
-    model = GPTQModel.load(str(model_dir), quant=quantize_config, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(model_dir), quantization=quantize_config, backend=BACKEND.TORCH)
     if model_type == "qwen2":
         assert model.model.get_input_embeddings().weight is model.model.get_output_embeddings().weight
 
@@ -217,14 +217,14 @@ def test_ostquant_bf16_documented_path_quantizes_and_saves(tmp_path: Path):
         bits=4,
         group_size=16,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         ost_steps=1,
         ost_kl_top=8,
         ost_seed=5,
     )
     model = GPTQModel.load(
         str(model_dir),
-        quant=quantize_config,
+        quantization=quantize_config,
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.bfloat16),
     )
@@ -267,13 +267,13 @@ def test_ostquant_mse_grid_quantizes_saves_and_reloads(tmp_path: Path):
         bits=4,
         group_size=16,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         ost_steps=1,
         ost_kl_top=8,
         ost_seed=5,
         mse={"norm": 2.4, "grid_budget": "4K"},
     )
-    model = GPTQModel.load(str(model_dir), quant=quantize_config, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(model_dir), quantization=quantize_config, backend=BACKEND.TORCH)
     model.quantize(
         CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
         backend=BACKEND.TORCH,
@@ -324,14 +324,14 @@ def test_ostquant_staged_fused_checkpoint_quantizes_saves_and_reloads(
         bits=4,
         group_size=16,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         ost_steps=1,
         ost_kl_top=8,
         ost_seed=5,
         ost_stage_fused_checkpoint=True,
     )
     model = GPTQModel.load(
-        str(model_dir), quant=quantize_config, backend=BACKEND.TORCH
+        str(model_dir), quantization=quantize_config, backend=BACKEND.TORCH
     )
 
     materialized_paths = []
@@ -395,14 +395,14 @@ def test_ostquant_staged_fused_checkpoint_preserves_quantized_tensors(tmp_path: 
             bits=4,
             group_size=16,
             desc_act=False,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             ost_steps=0,
             ost_womi=True,
             ost_seed=5,
             ost_stage_fused_checkpoint=stage,
         )
         model = GPTQModel.load(
-            str(model_dir), quant=quantize_config, backend=BACKEND.TORCH
+            str(model_dir), quantization=quantize_config, backend=BACKEND.TORCH
         )
         model.quantize(
             CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
@@ -432,13 +432,13 @@ def test_ostquant_staging_failure_keeps_the_fused_model(tmp_path: Path, monkeypa
         bits=4,
         group_size=16,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         ost_steps=0,
         ost_womi=False,
         ost_stage_fused_checkpoint=True,
     )
     model = GPTQModel.load(
-        str(model_dir), quant=quantize_config, backend=BACKEND.TORCH
+        str(model_dir), quantization=quantize_config, backend=BACKEND.TORCH
     )
 
     def fail_save(*args, **kwargs):
@@ -510,14 +510,14 @@ def test_ostquant_staged_fused_checkpoint_on_accelerator(tmp_path: Path):
         bits=4,
         group_size=16,
         desc_act=False,
-        device="cuda:0",
+        placement=PlacementConfig(device="cuda:0"),
         ost_steps=0,
         ost_womi=True,
         ost_seed=5,
         ost_stage_fused_checkpoint=True,
     )
     model = GPTQModel.load(
-        str(model_dir), quant=quantize_config, backend=BACKEND.TORCH
+        str(model_dir), quantization=quantize_config, backend=BACKEND.TORCH
     )
     model.quantize(
         CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),

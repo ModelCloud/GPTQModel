@@ -18,8 +18,10 @@ from ..quantization.lpcd import (
     GPTQGrid,
     alternating_projection,
     attn_context,
+    attn_heads,
+    attn_logits,
+    attn_masked_squared_error,
     attn_probabilities,
-    attn_scores,
 )
 from ..utils.logger import setup_logger
 from .loop_processor import active_padding_mask
@@ -328,15 +330,18 @@ def _attn_losses(mode, layer, weights, biases, pairs, device, layout, postproces
     clip = attn.config.clip_qkv if layout.clip_qkv else None
     softcap = getattr(attn, "attn_logit_softcapping", None)
 
-    def scores(q, k, rows):
+    def heads(q, k, rows):
         if clip is not None:
             q, k = q.clamp(-clip, clip), k.clamp(-clip, clip)
-        logits = attn_scores(
-            q, k, rows.cosine, rows.sine, head_dim, scaling, *norms,
+        return attn_heads(
+            q, k, rows.cosine, rows.sine, head_dim, *norms,
             norm_layout=layout.norm_layout, interleaved=layout.interleaved,
             scale_queries=getattr(attn, "scale_queries", None), positions=rows.positions,
         )
-        return logits if softcap is None else (logits / softcap).tanh() * softcap
+
+    def scores(q, k, rows):
+        query_heads, key_heads = heads(q, k, rows)
+        return attn_logits(query_heads, key_heads, scaling, softcap)
 
     def projected(weight, inputs, name):
         return F.linear(inputs, weight[name], biases[name])
@@ -350,10 +355,15 @@ def _attn_losses(mode, layer, weights, biases, pairs, device, layout, postproces
         count = int(selected.sum())
 
         def loss(current):
-            prediction = scores(
+            query_heads, key_heads = heads(
                 projected(current, live.inputs, "self_attn.q"),
                 projected(current, live.inputs, "self_attn.k"), live.attn,
             )
+            if softcap is None:
+                return attn_masked_squared_error(
+                    query_heads, key_heads, target, selected, scaling, count,
+                )
+            prediction = attn_logits(query_heads, key_heads, scaling, softcap)
             return (prediction - target).masked_fill(~selected, 0).square().sum() / count
         return loss
 
@@ -362,7 +372,9 @@ def _attn_losses(mode, layer, weights, biases, pairs, device, layout, postproces
             projected(weights, live.inputs, "self_attn.q"),
             projected(weights, live.inputs, "self_attn.k"), live.attn,
         )
-        probabilities = attn_probabilities(fixed_scores, live.attn.allowed, live.attn.bias)
+        probabilities = attn_probabilities(
+            fixed_scores, live.attn.allowed, live.attn.bias, consume=True,
+        )
         gate = projected(weights, live.inputs, "self_attn.gate").sigmoid() if layout.gated_query else None
         target = postprocess(dense.target[live.keep]) + dense.residual[live.keep] - live.residual[live.keep]
 

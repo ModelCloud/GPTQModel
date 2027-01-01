@@ -9,6 +9,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.altclip.configuration.AltCLIPConfig": [
         "altclip"
     ],
+    "gptqmodel.models.ports.altclip.configuration.AltCLIPVisionConfig": [
+        "altclip_vision_model"
+    ],
     "gptqmodel.models.ports.apertus.configuration_apertus1p5.Apertus1p5Config": [
         "apertus1p5"
     ],
@@ -97,6 +100,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.blip.configuration.BlipConfig": [
         "blip"
     ],
+    "gptqmodel.models.ports.blip.configuration.BlipVisionConfig": [
+        "blip_vision_model"
+    ],
     "gptqmodel.models.ports.blip2.configuration.Blip2Config": [
         "blip-2"
     ],
@@ -118,11 +124,26 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.chinese_clip.configuration.ChineseCLIPConfig": [
         "chinese_clip"
     ],
+    "gptqmodel.models.ports.chinese_clip.configuration.ChineseCLIPTextConfig": [
+        "chinese_clip_text_model"
+    ],
+    "gptqmodel.models.ports.chinese_clip.configuration.ChineseCLIPVisionConfig": [
+        "chinese_clip_vision_model"
+    ],
+    "gptqmodel.models.ports.clap.configuration.ClapAudioConfig": [
+        "clap_audio_model"
+    ],
     "gptqmodel.models.ports.clap.configuration.ClapConfig": [
         "clap"
     ],
     "gptqmodel.models.ports.clipseg.configuration.CLIPSegConfig": [
         "clipseg"
+    ],
+    "gptqmodel.models.ports.clipseg.configuration.CLIPSegTextConfig": [
+        "clipseg_text_model"
+    ],
+    "gptqmodel.models.ports.clipseg.configuration.CLIPSegVisionConfig": [
+        "clipseg_vision_model"
     ],
     "gptqmodel.models.ports.clover_moe.configuration_clover_moe.CloverMoeConfig": [
         "clover_moe"
@@ -359,6 +380,12 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.groupvit.configuration.GroupViTConfig": [
         "groupvit"
+    ],
+    "gptqmodel.models.ports.groupvit.configuration.GroupViTTextConfig": [
+        "groupvit_text_model"
+    ],
+    "gptqmodel.models.ports.groupvit.configuration.GroupViTVisionConfig": [
+        "groupvit_vision_model"
     ],
     "gptqmodel.models.ports.hiera.configuration.HieraConfig": [
         "hiera"
@@ -799,6 +826,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.native.clip.configuration_clip.CLIPConfig": [
         "clip"
     ],
+    "gptqmodel.models.ports.native.clip.configuration_clip.CLIPTextConfig": [
+        "clip_text_model"
+    ],
     "gptqmodel.models.ports.native.clip.configuration_clip.CLIPVisionConfig": [
         "clip_vision_model"
     ],
@@ -820,8 +850,17 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.native.siglip.configuration_siglip.SiglipConfig": [
         "siglip"
     ],
+    "gptqmodel.models.ports.native.siglip.configuration_siglip.SiglipTextConfig": [
+        "siglip_text_model"
+    ],
+    "gptqmodel.models.ports.native.siglip.configuration_siglip.SiglipVisionConfig": [
+        "siglip_vision_model"
+    ],
     "gptqmodel.models.ports.native.siglip2.configuration_siglip2.Siglip2Config": [
         "siglip2"
+    ],
+    "gptqmodel.models.ports.native.siglip2.configuration_siglip2.Siglip2VisionConfig": [
+        "siglip2_vision_model"
     ],
     "gptqmodel.models.ports.native.whisper.configuration_whisper.WhisperConfig": [
         "whisper"
@@ -874,8 +913,17 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.owlv2.configuration.Owlv2Config": [
         "owlv2"
     ],
+    "gptqmodel.models.ports.owlv2.configuration.Owlv2VisionConfig": [
+        "owlv2_vision_model"
+    ],
     "gptqmodel.models.ports.owlvit.configuration.OwlViTConfig": [
         "owlvit"
+    ],
+    "gptqmodel.models.ports.owlvit.configuration.OwlViTTextConfig": [
+        "owlvit_text_model"
+    ],
+    "gptqmodel.models.ports.owlvit.configuration.OwlViTVisionConfig": [
+        "owlvit_vision_model"
     ],
     "gptqmodel.models.ports.paddleocr_vl.configuration_paddleocr_vl.PaddleOCRVLConfig": [
         "paddleocr_vl"
@@ -1202,6 +1250,9 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.xclip.modeling.XCLIPConfig": [
         "xclip"
+    ],
+    "gptqmodel.models.ports.xclip.modeling.XCLIPVisionConfig": [
+        "xclip_vision_model"
     ],
     "gptqmodel.models.ports.xglm.XGLMConfig": [
         "xglm"

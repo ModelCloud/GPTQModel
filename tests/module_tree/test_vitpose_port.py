@@ -137,8 +137,8 @@ def test_vitpose_nested_checkpoint_and_packed_reload(tmp_path, recipe, plus):
         (_PORT / "preprocessor_config.json").read_text(), encoding="utf-8"
     )
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
-    quant = recipe(bits=4, group_size=16, device="cpu", fallback=None)
-    working = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder="variants/base", offline=True), **options)
+    quant = recipe(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None)
+    working = GPTQModel.load(tmp_path, quantization=quant, hub=HubConfig(subfolder="variants/base", offline=True), **options)
     rng = torch.Generator().manual_seed(61)
     images = torch.randint(0, 256, (5, 3, 61, 59), generator=rng, dtype=torch.uint8)
     rows = [dict(working.processor(im, boxes=[[[0, 0, 59, 61]]], return_tensors="pt")) for im in images[:4]]
@@ -176,3 +176,17 @@ def test_pose_person_boxes_and_image_padding():
     assert (crops[1] > 0).all()
     with pytest.raises(ValueError, match="positive"):
         processor(image, boxes=[[[0, 0, 0, 256]]])
+
+
+def test_fractional_pose_crop_and_transform_overrides():
+    from gptqmodel.models.ports.vitpose.processing import VitPoseImageProcessor
+
+    processor = VitPoseImageProcessor(do_rescale=False, do_normalize=False)
+    image = torch.full((3, 64, 64), 0.25)
+    boxes = [[[24, 24, 12, 16]]]
+    raw = processor(image, boxes=boxes).pixel_values
+    torch.testing.assert_close(raw, torch.full_like(raw, 0.25))
+    transformed = processor(image, boxes=boxes, do_rescale=True, rescale_factor=2., do_normalize=True,
+                            image_mean=[0., .25, .5], image_std=[.25] * 3).pixel_values
+    expected = torch.tensor([2., 1., 0.])[None, :, None, None]
+    torch.testing.assert_close(transformed, expected.expand_as(transformed))

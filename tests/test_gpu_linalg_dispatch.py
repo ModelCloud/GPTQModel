@@ -63,3 +63,9 @@ def test_svd_retries_with_torch_when_jacobi_cannot_converge(monkeypatch):
     monkeypatch.setattr(_gpu_dispatch, "_implementation", lambda _name: (jacobi, lambda _matrix: True))
     result = _gpu_dispatch.linalg_dispatch("svd", matrix)
     torch.testing.assert_close(result.S, torch.ones(3))
+
+
+def test_vector_norm_preserves_torch_input_keyword():
+    x = torch.tensor([[3., 4.], [5., 12.]])
+    actual = _gpu_dispatch.linalg_dispatch("vector_norm", input=x, dim=1, keepdim=True)
+    torch.testing.assert_close(actual, torch.linalg.vector_norm(input=x, dim=1, keepdim=True))

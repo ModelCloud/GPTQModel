@@ -47,7 +47,7 @@ def test_zamba2_model_type_selects_definition(tmp_path):
 def test_zamba2_module_tree_expands_mamba_and_hybrid_paths():
     layer_modules = Zamba2QModel.simple_layer_modules(
         model_config=_tiny_zamba2_config(),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
     flat_modules = {name for block in layer_modules for name in block}
     full_layer_modules = Zamba2QModel.full_layer_modules(model_config=_tiny_zamba2_config())

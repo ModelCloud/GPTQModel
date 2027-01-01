@@ -7,7 +7,16 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.ports.granite_speech.configuration import GraniteSpeechConfig
 from gptqmodel.models.ports.granite_speech.modeling import GraniteSpeechForConditionalGeneration
 from gptqmodel.models.ports.granite_speech.processing import GraniteSpeechProcessor
@@ -112,8 +121,8 @@ def test_speech_adapter_cache_and_batch(tmp_path, checkpoint):
 def test_speech_quantization_reload(tmp_path, checkpoint, method):
     reference, processor = checkpoint
     data = processor("<|audio|> transcribe this clip", audio=waveform(8000))
-    config = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
-    wrapper = GPTQModel.load(str(tmp_path), quant=config, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    config = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
+    wrapper = GPTQModel.load(str(tmp_path), quantization=config, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     wrapper.quantize(CalibrationConfig(dataset=[data], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dest = tmp_path / "packed"
     wrapper.save(str(dest))
@@ -171,3 +180,25 @@ def test_conformer_attention_matches_reference(dtype, length):
     expected = reference(hidden, attention_dists)
     actual = local(hidden)
     torch.testing.assert_close(actual, expected, atol=1e-5, rtol=1e-5)
+
+
+@pytest.mark.parametrize("keep", [0, 2])
+def test_granite_speech_aligned_loss_and_accumulation_count(checkpoint, keep):
+    model, _ = checkpoint
+    ids = torch.tensor([[1, 4, 5, 2]])
+    targets = torch.tensor([[4, 5, 2, -100]])[:, -keep:]
+    output = model(ids, labels=ids, shift_labels=targets, logits_to_keep=keep, num_items_in_batch=6)
+    expected = torch.nn.functional.cross_entropy(output.logits.transpose(1, 2), targets, reduction="sum") / 6
+    torch.testing.assert_close(output.loss, expected)
+
+
+@torch.no_grad()
+def test_speech_clip_boundaries(checkpoint):
+    model, processor = checkpoint
+    audio = [waveform(1300), waveform(7320)]
+    batch = processor(["<|audio|> transcribe", "<|audio|> this clip"], audio=audio, padding=True)
+    assert batch.input_features_mask.sum(1).tolist() == [3, 6]
+    with pytest.raises(ValueError, match="clip"):
+        model(**dict(batch, input_features_mask=batch.input_features_mask.flip(0)))
+    combined = processor(["<|audio|> transcribe <|audio|>", "this clip"], audio=audio, padding=True)
+    assert model(**combined).logits.isfinite().all()

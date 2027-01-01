@@ -409,3 +409,69 @@ def test_cache_layers_restorable_checks_factory_and_live_layers():
     assert not cache_layers_restorable(framework_dynamic, frozenset({"dynamic"}))
     framework_dynamic.layer_class_to_replicate = framework.DynamicSlidingWindowLayer
     assert not cache_layers_restorable(framework_dynamic, frozenset({"dynamic"}))
+
+
+@pytest.mark.parametrize("device", _DEVICES)
+def test_fp8_batch_expansion_and_selection_preserve_history(device):
+    layer = cache.Fp8QuantizedLayer()
+    keys = torch.tensor([1., -1.], device=device).reshape(2, 1, 1, 1)
+    values = -2 * keys
+    layer.update(keys, values)
+    layer.batch_repeat_interleave(2)
+    layer.batch_select_indices(torch.tensor([3, 1, 2]))
+    rows = torch.tensor([1, 0, 1])
+    k, v = keys[rows], values[rows]
+    actual = layer.update(-k, -v)
+    torch.testing.assert_close(actual[0], torch.cat((k, -k), dim=2))
+    torch.testing.assert_close(actual[1], torch.cat((v, -v), dim=2))
+    assert layer.get_seq_length() == 2
+
+
+@pytest.mark.parametrize("device", _DEVICES)
+@pytest.mark.parametrize("kind", [cache.LinearAttnLayer, cache.LinearAttnAndFullAttnLayer,
+                                  cache.LinearAttnAndSlidingWindowAttnLayer])
+def test_linear_batch_transforms_preserve_rollback(kind, device):
+    layer = kind(sliding_window=8)
+    history = cache.Cache(layers=[layer])
+    layer.activate_past_recording(2)
+    x = torch.tensor([1., 2.], device=device).view(2, 1, 1, 1)
+    for state in (x, x + 3):
+        if kind is not cache.LinearAttnLayer:
+            layer.update(state, -state)
+        layer.update_conv_state(state.flatten(2))
+        layer.update_recurrent_state(state)
+    history.batch_repeat_interleave(2)
+    history.batch_select_indices(torch.tensor([3, 0, 2]))
+    expected = x[[1, 0, 1]]
+    torch.testing.assert_close(layer.recurrent_states[0], expected + 3)
+    history.crop(-1)
+    torch.testing.assert_close(layer.recurrent_states[0], expected)
+    torch.testing.assert_close(layer.conv_states[0], expected.flatten(2))
+    if kind is not cache.LinearAttnLayer:
+        torch.testing.assert_close(layer.keys, expected)
+        torch.testing.assert_close(layer.values, -expected)
+
+
+@pytest.mark.parametrize("device", _DEVICES)
+@pytest.mark.parametrize("kind", [cache.DynamicCompressedLayer, cache.DynamicSlidingWindowCompressedLayer,
+                                  cache.StaticCompressedLayer, cache.StaticSlidingWindowCompressedLayer])
+def test_compressed_history_follows_batch_before_crop(device, kind):
+    layer = kind(max_cache_len=8, sliding_window=2)
+    layer.activate_past_recording()
+    x = torch.arange(1., 9., device=device).reshape(2, 4, 1)
+    layer.update(x[:, None], -x[:, None])
+    counts = torch.arange(5, device=device).expand(2, -1)
+    groups = x.reshape(2, 2, 2, 1)
+    layer.update_compressed_states(groups.mean(2), counts, 4, 2, tail=torch.zeros_like(x[:, :2]), groups=groups)
+    rows = torch.tensor([1, 0])
+    layer.reorder_cache(rows)
+    if isinstance(layer, cache.DynamicCompressedLayer):
+        layer.batch_repeat_interleave(2)
+        layer.batch_select_indices(torch.tensor([2, 0, 1]))
+        rows = torch.tensor([0, 1, 1])
+    layer.crop(-1)
+    expected = x[rows]
+    torch.testing.assert_close(layer.compression_tails["indexer"][:, 0], expected[:, 2])
+    if isinstance(layer, cache.StaticSlidingWindowCompressedLayer):
+        torch.testing.assert_close(layer.keys[:, 0], expected[:, 1:3])
+        torch.testing.assert_close(layer.values[:, 0], -expected[:, 1:3])

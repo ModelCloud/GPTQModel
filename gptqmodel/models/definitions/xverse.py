@@ -30,8 +30,8 @@ class XverseQModel(LlamaQModel):
     _MODULE_TREE_RUNTIME_METHODS = LlamaQModel._MODULE_TREE_RUNTIME_METHODS | {"awq_input_feature_aggregation"}
 
     @classmethod
-    def _resolve_effective_module_tree(cls, model, quantize_config, detector=None):
-        tree = super()._resolve_effective_module_tree(model, quantize_config, detector=detector)
+    def _resolve_effective_module_tree(cls, model, quantization, detector=None):
+        tree = super()._resolve_effective_module_tree(model, quantization, detector=detector)
         blocks = tree[-1]
         attn = blocks["self_attn"]
         if not isinstance(attn, dict):

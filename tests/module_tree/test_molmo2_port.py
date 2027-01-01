@@ -18,6 +18,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
     SDPAttn,
 )
@@ -69,7 +70,15 @@ def test_molmo2_release_plan():
     assert len(schema) == 813
     assert schema["model.language_model.token_embedding.weight"] == [152064, 2560]
     assert schema["lm_head.weight"] == [151936, 2560]
-    assert hashlib.sha256(json.dumps(schema, sort_keys=True).encode()).hexdigest() == "6c57d26c0490690ac59e2497289e9922398a5e6e6534553f65cd3fd10a204169"
+    # Keep the original reference digest across the runtime norm rename.
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
+
+    reference = {k.replace(".post_attn_layernorm.", ".post_attention_layernorm."): shape
+                 for k, shape in schema.items()}
+    for name, shape in reference.items():
+        if ".post_attention_layernorm." in name:
+            assert schema[canonicalize_checkpoint_leaf(name)] == shape
+    assert hashlib.sha256(json.dumps(reference, sort_keys=True).encode()).hexdigest() == "6c57d26c0490690ac59e2497289e9922398a5e6e6534553f65cd3fd10a204169"
     plan = ModulePlan.from_tree(Molmo2QModel.module_tree)
     assert len(model.model.language_model.layers) == 36
     for layer in model.model.language_model.layers:
@@ -143,8 +152,8 @@ def test_molmo2_nested_assets_and_quantized_reload(tiny_release, tmp_path, metho
     dense = GPTQModel.load(source.parent, hub=hub, placement=PlacementConfig(device="cpu"), **options)
     for key, weight in dense.model.state_dict().items():
         torch.testing.assert_close(weight, expected.state_dict()[key].to(weight), atol=0, rtol=0)
-    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig, fallback=None)
-    wrapper = GPTQModel.load(source.parent, hub=hub, quant=quant, **options)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig), fallback=None)
+    wrapper = GPTQModel.load(source.parent, hub=hub, quantization=quant, **options)
     calibration = [dict(example) for example in _inputs(wrapper.processor)]
     wrapper.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     destination = tmp_path / "packed"
@@ -201,3 +210,13 @@ def test_molmo2_visual_residual_and_cached_logits_match_oracle(tiny_release):
             model.generate(**batch, **greedy),
             model.generate(**batch, **greedy, cache_implementation="static", disable_compile=True),
         )
+
+
+@pytest.mark.parametrize("keep", [0, 2])
+def test_molmo2_aligned_loss_and_accumulation_count(keep):
+    model = Molmo2ForConditionalGeneration(Molmo2Config(**tiny_config())).eval()
+    ids = torch.tensor([[1, 4, 5, 2]])
+    targets = torch.tensor([[4, 5, 2, -100]])[:, -keep:]
+    output = model(ids, labels=ids, shift_labels=targets, logits_to_keep=keep, num_items_in_batch=6)
+    expected = torch.nn.functional.cross_entropy(output.logits.transpose(1, 2), targets, reduction="sum") / 6
+    torch.testing.assert_close(output.loss, expected)

@@ -523,3 +523,14 @@ def test_native_config_with_retained_checkpoint_metadata_uses_mla(tmp_path):
         restored = BailingMoeQModel.loader.load(tmp_path).eval()
         assert type(restored) is BailingForCausalLM
         torch.testing.assert_close(restored(ids, use_cache=False).logits, expected, atol=1e-6, rtol=1e-5)
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize("keep", [0, 2])
+def test_aligned_loss_with_accumulation_count(keep):
+    model = BailingForCausalLM(tiny_config()).eval()
+    ids = torch.tensor([[1, 4, 5, 2]])
+    targets = torch.tensor([[4, 5, 2, -100]])[:, -keep:]
+    output = model(ids, labels=ids, logits_to_keep=keep, shift_labels=targets, num_items_in_batch=6, use_cache=False)
+    expected = torch.nn.functional.cross_entropy(output.logits.float().transpose(1, 2), targets, reduction="sum") / 6
+    torch.testing.assert_close(output.loss, expected)

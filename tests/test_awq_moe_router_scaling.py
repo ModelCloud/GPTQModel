@@ -29,6 +29,7 @@ from gptqmodel.models.ports.native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeC
 from gptqmodel.quantization.awq.quantize.scale import apply_scale
 from gptqmodel.quantization.awq.utils.module import get_op_name
 from gptqmodel.quantization.config import AWQConfig, CalibrationConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel_torch import defusing as defuser
 
 
@@ -171,7 +172,7 @@ def test_moe_identity_search_preserves_router_logits(definition, builder, chunke
     inp = layer.post_attn_layernorm(torch.randn(1, 64, hf_model.config.hidden_size))
     processor = AWQProcessor(
         tokenizer=None,
-        qcfg=AWQConfig(device="cpu", group_size=16, scale_search_chunked_activations=chunked, fallback=None),
+        qcfg=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, scale_search_chunked_activations=chunked, fallback=None),
         calibration=CalibrationConfig(), gptq_model=SimpleNamespace(rotary_embedding=None),
         model=hf_model, calculate_w_wq_diff=False,
     )

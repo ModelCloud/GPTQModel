@@ -251,7 +251,9 @@ forward-path hits that discover model geometry or select a module.
      For encoder-decoder ports, check [source visibility](../gptqmodel-regression-test-design/references/model-ports.md#encoder-and-cross-attention-visibility)
      during unpadded prompt processing and cached decoding. Exercise
      [generation and labeled scoring](../gptqmodel-regression-test-design/references/model-ports.md#generation-and-labeled-logits)
-     with the same position selector.
+     with the same position selector. For causal heads, verify that
+     [aligned targets and accumulation counts](../gptqmodel-regression-test-design/references/model-ports.md#causal-loss-options)
+     reach scoring through every public wrapper.
    - **Routed experts and packed vision.** Test [router selection](../gptqmodel-regression-test-design/references/arithmetic.md#router-precision)
      before fixing the expert IDs for a multiplication test.
      For grouped routing, distinguish inactive scores from negative winners

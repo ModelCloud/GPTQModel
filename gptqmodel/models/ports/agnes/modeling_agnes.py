@@ -28,6 +28,8 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from gptqmodel_torch.llava import _ImageTokenDecoder
+
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
 from ..native.qwen3_5.modeling_qwen3_5 import (
@@ -928,17 +930,25 @@ class AgnesModel(AgnesModelBase):
             inputs_embeds = self.get_input_embeddings()(input_ids)
 
         if pixel_values is not None:
-            feats = torch.cat(
-                self.get_image_features(pixel_values, image_grid_thw, return_dict=True, **kwargs).pooler_output, dim=0
-            ).to(inputs_embeds.device, inputs_embeds.dtype)
+            groups = self.get_image_features(pixel_values, image_grid_thw, return_dict=True, **kwargs).pooler_output
+            feats = torch.cat(groups, dim=0).to(inputs_embeds.device, inputs_embeds.dtype)
             mask, _ = self.get_placeholder_mask(input_ids, inputs_embeds=inputs_embeds, image_features=feats)
+            if inputs_embeds.size(0) > 1:
+                _ImageTokenDecoder.validate_media_groups(
+                    mask.squeeze(-1), (group.size(0) for group in groups),
+                    "Agnes image tokens must preserve complete groups per prompt",
+                )
             inputs_embeds = inputs_embeds.masked_scatter(mask, feats)
 
         if pixel_values_videos is not None:
-            feats = torch.cat(
-                self.get_video_features(pixel_values_videos, video_grid_thw, return_dict=True, **kwargs).pooler_output, dim=0
-            ).to(inputs_embeds.device, inputs_embeds.dtype)
+            groups = self.get_video_features(pixel_values_videos, video_grid_thw, return_dict=True, **kwargs).pooler_output
+            feats = torch.cat(groups, dim=0).to(inputs_embeds.device, inputs_embeds.dtype)
             _, mask = self.get_placeholder_mask(input_ids, inputs_embeds=inputs_embeds, video_features=feats)
+            if inputs_embeds.size(0) > 1:
+                _ImageTokenDecoder.validate_media_groups(
+                    mask.squeeze(-1), (group.size(0) for group in groups),
+                    "Agnes video tokens must preserve complete groups per prompt",
+                )
             inputs_embeds = inputs_embeds.masked_scatter(mask, feats)
 
         if position_ids is None:
@@ -1098,7 +1108,7 @@ class AgnesForConditionalGeneration(AgnesModelBase, GenerationMixin):
         logits = self.lm_head(slice_logits_to_keep(out.last_hidden_state, logits_to_keep))
         loss = None
         if labels is not None:
-            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.text_config.vocab)
+            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.text_config.vocab, **kwargs)
         result = AgnesCausalLMOutput(
             loss=loss, logits=logits, cache=out.cache,
             hidden_states=out.hidden_states, attentions=out.attentions, rope_deltas=out.rope_deltas,

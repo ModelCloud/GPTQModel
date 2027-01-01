@@ -13,7 +13,7 @@ from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from transformers import LogitsProcessor
 
-from gptqmodel import CalibrationConfig
+from gptqmodel import CalibrationConfig, OffloadConfig
 from gptqmodel.models.definitions.ovis2_6_moe import Ovis2_6_MoeQModel, Ovis2_6_NextQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.native.siglip.image_processing_siglip import SiglipImageProcessor
@@ -347,13 +347,12 @@ def test_public_missing_post_ln_corrupt_payload_repair_retry(definition, config_
     file.write_bytes(payload)
     options.pop("device")
     qcfg = AWQConfig(
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         group_size=16,
         fallback=None,
-        offload_to_disk=offload,
-        offload_to_disk_path=str(tmp_path / "offload"),
+        offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload')),
     )
-    loaded = GPTQModel.load(str(tmp_path), quant=qcfg, **options)
+    loaded = GPTQModel.load(str(tmp_path), quantization=qcfg, **options)
     if offload:
         loaded.pre_quantize_generate_hook_start()
         loaded.quantize(
@@ -381,14 +380,13 @@ def test_public_image_calibrated_scaled_awq_pack_infer_two_reloads(definition, c
     source = tmp_path / "source"
     checkpoint(source, definition, config_class, generation_config=released_generation_policy())
     qcfg = AWQConfig(
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         group_size=16,
         fallback=None,
-        offload_to_disk=offload,
-        offload_to_disk_path=str(tmp_path / "offload"),
+        offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload')),
     )
     loaded = GPTQModel.load(
-        str(source), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
+        str(source), quantization=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
     )
     # Image assets drive actual processor patchification and multimodal capture.
     image = Image.fromarray(np.arange(48, dtype=np.uint8).reshape(4, 4, 3))

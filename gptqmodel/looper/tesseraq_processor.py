@@ -940,7 +940,7 @@ class TesseraQProcessor(GPTQProcessor):
                 zeros=zeros,
                 g_idx=g_idx,
                 codes=codes,
-                quant=self.qcfg,
+                quantization=self.qcfg,
                 device=module.state.get("quant_device"),
             )
         self.publish_quant_module(module, model, qmodule)

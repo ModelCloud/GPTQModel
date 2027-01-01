@@ -236,6 +236,11 @@ chunks. The residual gather temporary is therefore at most 16 MiB per call
 instead of a second full decoded tile; the arithmetic order, dtype casts,
 padding trim, permutation and normalization are unchanged.
 
+`load_quant_result()` validates the dense reconstruction in bounded row
+chunks through `vptq_weight_is_finite()`, and the processor performs the same
+check before dropping the dense payload reference. A full-weight
+`isfinite().all()` boolean mask therefore no longer grows with the layer size.
+
 Measured on an RTX 4090 (SM 89), torch 2.15.0+cu132, a synthetic 4096x4096
 layer (`vector_len=8`, `4096` main and `16` residual centroids, one group),
 20 repeats after warmup. Peak is the `torch.cuda.max_memory_allocated` delta
@@ -303,6 +308,26 @@ The CPU live-storage probe measured 96.1 -> 80.1 MiB for 1024 x 4096 indices.
 The regression is `test_vptq_unpack_windowed_bounds_large_peak` in
 `tests/test_vptq_portable_scratch.py`; it fails at 96.1 MiB on the base tree
 and passes under the 88 MiB bound.
+
+### Processor EoRA diff and pack payload staging
+
+`VPTQProcessor` keeps the reconstructed dense weight on the live module for
+layer replay and EoRA, but the pack payload only needs the codebooks, indices,
+permutation and norm tensors. Previously the processor widened both weight
+operands to FP32 for the EoRA difference, keeping three full FP32 planes live,
+and `_result_to_cpu()` copied the full reconstructed weight into the payload
+before moving it to host memory.
+
+Now `_w_wq_diff()` allocates one FP32 plane, subtracts the reconstructed weight
+in place, and returns a bitwise-identical diff. The processor checks finiteness
+in bounded row chunks, clears `result.quantized_weight` after the live module
+already owns that tensor, and moves only the small codebooks and indices to
+host. A `4096x4096` FP16 layer's EoRA diff peak falls from 192 to 64 MiB, the
+combined pack payload's host peak falls from 144 to 32 MiB, and the finite-check
+transient falls from 80 to 40 MiB.
+
+The flow diagrams, measured latency, and regression commands are in
+[VPTQ processor staging and portable CUDA scratch](kernel-scratch-lifecycle.md#vptq-processor-staging-and-portable-cuda-scratch).
 
 ## Group layout resolution
 
@@ -666,6 +691,72 @@ The estimate covers tile selection. Backend GEMM workspace, compiler
 temporaries, and output storage can make the measured forward peak larger.
 Packed codebooks and indices remain the only weight representation retained
 by the inference module.
+
+### Portable Torch CUDA group-major and prefill scratch
+
+The portable `VPTQLinear` path is selected explicitly with `BACKEND.VPTQ_TORCH`
+or by AUTO when the native CUDA extension is unavailable. On an NVIDIA CUDA
+host, two of its transients were bounded without changing dispatch or numerics:
+
+- A plain-codebook group-major decode previously gathered codebook values and
+  widened the whole weight to FP32 before casting to the requested dtype. It
+  now casts each gathered value directly to the requested dtype; the result is
+  bitwise identical for FP16, BF16, FP32 and FP64 targets.
+- A prefill reduction over more than 16 tokens previously kept the full
+  `rows x out_features x 4` FP32 product plane. It now decodes the weight once
+  and splits only the reduction rows into 2048-row chunks when
+  `out_features <= 8192`, or 1024-row chunks above that, whenever the full
+  product plane exceeds 32 MiB. CPU, ROCm and FP32 activations keep one
+  reduction; decode-sized batches keep the existing output-row tile budget.
+- Both portable and native CUDA prefill slice transposed batches before
+  flattening. Each input copy covers at most one row chunk. The final chunk
+  of each leading batch dimension may be smaller to keep slices in row order.
+
+```mermaid
+flowchart TD
+    A["VPTQLinear.forward"] --> B{"Group-major plain codebook on CUDA?"}
+    B -- yes --> C["_dequantize_cuda_group_major"]
+    C --> D["gather codebook values and cast once to requested dtype"]
+    D --> E{"Prefill rows x out x 4 above 32 MiB?"}
+    B -- no --> E
+    E -- yes --> F["_vptq_chunked_fp32_reduce over 2048 or 1024 rows"]
+    E -- no --> G["linear_fp32_reduce over all rows"]
+    F --> H["activation-dtype output"]
+    G --> H
+```
+
+| Field | Contract |
+| --- | --- |
+| Operation | Gather codebook rows for the requested dtype, multiply the activation, add the stored bias once and round to the activation dtype. |
+| Regimes | CUDA FP16/BF16 decode `rows <= 16` and prefill `rows > 16`; prefill row chunks apply only when `rows * out_features * 4 > 32 MiB` and `rows > chunk_rows`. |
+| Dispatch domain | `VPTQLinear.forward` on NVIDIA CUDA with `IS_ROCM` false; group-major requires no residual, norm, outlier or permutation. CPU, ROCm, FP32 activations and the wide FP64 codebook path are unchanged. |
+| Layouts | Packed `indices` and codebook buffers stay in checkpoint layout; the decoded weight is `[out_features, in_features]` in the requested dtype and is released after the forward. No chunk buffer survives. |
+| Numerics | Direct codebook cast is bitwise identical to the old FP32 intermediate for FP16/BF16/FP32/FP64 targets. Row chunks keep the same per-row FP32 reduction; chunked vs single GEMM differs only by GEMM reduction-order rounding and stays within the 2e-3 inference gate and the FP64 codebook oracle. |
+| Determinism | Static chunk bounds, no atomics or split-K state; repeated calls are bitwise identical. |
+| Resources | Group-major `4096x4096` FP16 decode peak falls from 176.0 to 80.0 MiB. A `14336x1024` residual prefill peak falls from 476.0 to 252.0 MiB at 4096 rows. |
+| Arch coverage | Measured on RTX 4090 (SM 8.9) and RTX 5090 (SM 12.0); other CUDA architectures were not run. |
+| Selectability | `BACKEND.VPTQ_TORCH` selects the portable kernel; `BACKEND.VPTQ_CUDA` selects the native kernel. The pre-change paths are the same-commit baseline in `scripts/bench_vptq_portable_cuda_scratch.py`; no environment switch selects them. |
+
+Measured with `scripts/bench_vptq_portable_cuda_scratch.py` on an idle selected
+GPU on a shared host, torch 2.15.0+cu132, FP16 activation and codebook,
+`bench_ab --self-check` 3.0% A/A noise floor. All arms were bitwise equal.
+
+| GPU | Case | Rows | Peak before | Peak after | Latency before | Latency after |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| RTX 4090 | Group-major forward | 1 | 176.00 MiB | 80.01 MiB | 488.4 us | 240.8 us |
+| RTX 4090 | Group-major forward | 8 | 176.00 MiB | 80.01 MiB | 495.5 us | 244.5 us |
+| RTX 4090 | Prefill forward | 2048 | 252.03 MiB | 196.03 MiB | 1327.2 us | 1259.0 us |
+| RTX 4090 | Prefill forward | 4096 | 476.03 MiB | 252.03 MiB | 2084.4 us | 1962.6 us |
+| RTX 5090 | Group-major forward | 1 | 176.00 MiB | 80.01 MiB | 488.1 us | 238.5 us |
+| RTX 5090 | Group-major forward | 8 | 176.00 MiB | 80.01 MiB | 491.5 us | 239.6 us |
+| RTX 5090 | Prefill forward | 2048 | 252.03 MiB | 196.03 MiB | 1312.4 us | 1249.1 us |
+| RTX 5090 | Prefill forward | 4096 | 476.03 MiB | 252.03 MiB | 2074.8 us | 1956.7 us |
+
+Every arm was bitwise equal, and every row exceeded the 3.0% noise floor on
+both GPUs. The regressions are `tests/kernels/test_vptq_portable_cuda_scratch.py`
+and the finite-check node in `tests/test_vptq_portable_scratch.py`; the
+lifecycle evidence is in
+[VPTQ processor staging and portable CUDA scratch](kernel-scratch-lifecycle.md#vptq-processor-staging-and-portable-cuda-scratch).
 
 ### Apple Silicon MLX/Metal
 

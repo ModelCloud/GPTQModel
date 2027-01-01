@@ -4,12 +4,18 @@
 """Quantization-time transient scratch bounds for CDQuant and ReCast."""
 
 import math
+import threading
 import weakref
 
 import pytest
 import torch
+import torch.nn.functional as F
+from torch import nn
 from torch.utils._python_dispatch import TorchDispatchMode
 
+from gptqmodel.looper.cdquant_processor import CDQuantProcessor
+from gptqmodel.looper.named_module import NamedModule
+from gptqmodel.looper.recast_processor import ReCastProcessor
 from gptqmodel.quantization import cdquant as cdquant_mod
 from gptqmodel.quantization import recast
 from gptqmodel.quantization import recast_codec as codec
@@ -18,7 +24,14 @@ from gptqmodel.quantization.cdquant import (
     cdquant_gradient,
     solve_cdquant_weight,
 )
-from gptqmodel.quantization.config import CDQuantConfig
+from gptqmodel.quantization.config import (
+    CalibrationConfig,
+    CDQuantConfig,
+    ReCastConfig,
+)
+
+
+DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
 
 
 class _LiveBytesProbe(TorchDispatchMode):
@@ -737,4 +750,314 @@ def test_cdquant_quantize_weight_energy_bounds_and_parity(monkeypatch):
     # The pre-fix full FP64 energy plane peaked at 63.2 MB on this shape.
     assert probe.peak < 52_000_000, (
         f"CDQuant energy held {probe.peak / (1 << 20):.2f} MiB of live scratch"
+    )
+
+
+class _ToyReCastBlock(nn.Module):
+    def __init__(self, dim: int, dtype=torch.bfloat16):
+        super().__init__()
+        self.norm = nn.LayerNorm(dim, dtype=dtype)
+        self.a = nn.Linear(dim, dim, bias=True, dtype=dtype)
+        self.b = nn.Linear(dim, dim, bias=True, dtype=dtype)
+        self.c = nn.Linear(dim, dim, bias=True, dtype=dtype)
+
+    def forward(self, hidden):
+        return self.c(self.b(self.a(self.norm(hidden))))
+
+
+class _ReCastTask:
+    def __init__(self, named, qcfg):
+        self._named_module = named
+        self.qcfg = qcfg
+
+
+class _CDQuantStubTask:
+    def __init__(self, result):
+        self.result = result
+        self.nsamples = 2
+
+    def quantize(self):
+        return self.result, 0.0, 0.0
+
+    def free(self):
+        pass
+
+
+def _toy_recast_processor(block, qcfg, layer_index=0):
+    processor = ReCastProcessor.__new__(ReCastProcessor)
+    processor._recast_lock = threading.Lock()
+    processor.qcfg = qcfg
+    processor.tasks = {}
+    for name, child in block.named_modules():
+        if not isinstance(child, nn.Linear):
+            continue
+        named = NamedModule(
+            child, name, f"model.layers.{layer_index}.{name}", layer_index
+        )
+        processor.tasks[named.name] = _ReCastTask(named, qcfg)
+    processor._recast_pristine = {layer_index: block}
+    processor._recast_layer_state = {}
+    processor._recast_noisy_input_by_layer = {}
+    processor._recast_results_by_layer = {}
+    processor._recast_shaped = {}
+    processor._recast_model = None
+    processor.inputs_cache = None
+    return processor
+
+
+def _toy_recast_state(block, hidden, layer_index=0):
+    with torch.inference_mode():
+        target = block(hidden)
+    return {
+        "inputs": [[hidden]],
+        "kwargs": [{}],
+        "targets": [[target]],
+        "layer": block,
+        "position_ids": [None],
+        "attention_masks": None,
+    }
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_recast_shape_layer_bounds_clone_and_penalty_scratch(device):
+    torch.manual_seed(707)
+    dim, seq = 1024, 8
+    block = _ToyReCastBlock(dim).to(device)
+    hidden = torch.randn(1, seq, dim, dtype=torch.bfloat16, device=device)
+    with torch.inference_mode():
+        target = block(hidden)
+    qcfg = ReCastConfig(
+        bits=2,
+        group_size=64,
+        quantizer="rtn",
+        steps=1,
+        prefix_width=0,
+        micro_batch=1,
+        learning_rate=1e-4,
+    )
+    processor = _toy_recast_processor(block, qcfg)
+    processor._recast_layer_state[0] = _toy_recast_state(block, hidden)
+    probe = _LiveBytesProbe(
+        ignore=tuple(block.parameters()) + (hidden, target)
+    )
+    with probe:
+        processor._shape_layer(0)
+    assert len(processor._recast_shaped) == 3
+    for shaped in processor._recast_shaped.values():
+        assert shaped["weight"].dtype == torch.float32
+        assert shaped["weight"].shape == (dim, dim)
+        assert torch.isfinite(shaped["weight"]).all()
+        assert torch.isfinite(shaped["scales"]).all()
+        assert torch.isfinite(shaped["zeros"]).all()
+    # The pre-fix path cloned the whole block into FP32 and kept the
+    # autograd-saved penalty planes for every projection: 130.7 MiB here.
+    assert probe.peak < 100 * (1 << 20), (
+        f"ReCast block shaping held {probe.peak / (1 << 20):.2f} MiB of live scratch"
+    )
+
+
+def test_recast_shape_layer_steps_zero_matches_grid_and_dead_columns():
+    torch.manual_seed(808)
+    dim, seq = 128, 4
+    block = _ToyReCastBlock(dim)
+    with torch.no_grad():
+        block.norm.weight[0] = 0.0
+    hidden = torch.randn(1, seq, dim, dtype=torch.bfloat16)
+    hidden[..., 0] = 0.0
+    qcfg = ReCastConfig(
+        bits=2,
+        group_size=32,
+        quantizer="rtn",
+        steps=0,
+        prefix_width=0,
+        micro_batch=1,
+        learning_rate=1e-4,
+    )
+    processor = _toy_recast_processor(block, qcfg)
+    processor._recast_layer_state[0] = _toy_recast_state(block, hidden)
+    processor._shape_layer(0)
+    assert set(processor._recast_shaped) == {
+        f"model.layers.0.{name}" for name in ("a", "b", "c")
+    }
+
+    with torch.inference_mode():
+        a_input = block.norm(hidden)
+    energy = (
+        a_input.float().reshape(-1, dim).square().sum(dim=0) / float(seq)
+    )
+    dead = (energy <= 0) | ~torch.isfinite(energy)
+    assert bool(dead[0])
+    expected_weight = (
+        block.a.weight.detach().to(dtype=torch.float32).clone()
+    )
+    expected_weight.masked_fill_(dead.unsqueeze(0), 0.0)
+    expected_grid = recast.initialize_recast_grid(
+        expected_weight,
+        energy,
+        bits=2,
+        group_size=32,
+        mode="signed",
+        clip_ratios=recast.recast_clip_ratios(
+            qcfg.clip_min, qcfg.clip_max, qcfg.clip_step
+        ),
+    )
+    shaped = processor._recast_shaped["model.layers.0.a"]
+    _assert_bitwise_equal(shaped["weight"], expected_weight)
+    _assert_bitwise_equal(shaped["scales"], expected_grid.scales)
+    _assert_bitwise_equal(shaped["zeros"], expected_grid.zeros)
+    assert torch.equal(shaped["weight"][:, 0], torch.zeros(dim))
+
+    # An empty capture batch leaves the shaped staging untouched.
+    processor._recast_layer_state[0] = {
+        **_toy_recast_state(block, hidden),
+        "inputs": [],
+    }
+    processor._shape_layer(0)
+    assert set(processor._recast_shaped) == {
+        f"model.layers.0.{name}" for name in ("a", "b", "c")
+    }
+
+
+def _prefix_chain(rows, cols, group_size, count, seed):
+    torch.manual_seed(seed)
+    values = torch.randint(0, 4, (rows, cols), dtype=torch.int64)
+    packed = codec.pack_recast_codes(values, bits=2, mode="signed")
+    modules = []
+    originals = []
+    for _ in range(count):
+        scales = torch.rand(rows, cols // group_size) * 0.2 + 0.05
+        originals.append((packed.clone(), scales.clone()))
+        modules.append(
+            recast.ReCastPrefixLinear(
+                packed.clone(),
+                scales.clone().requires_grad_(True),
+                None,
+                in_features=cols,
+                out_features=rows,
+                bits=2,
+                group_size=group_size,
+                mode="signed",
+                work_dtype=torch.float32,
+            )
+        )
+    return modules, originals
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_recast_prefix_linear_bounds_decoded_weight_planes(device):
+    rows = cols = 1024
+    group_size = 64
+    modules, originals = _prefix_chain(rows, cols, group_size, 3, 909)
+    modules = [module.to(device) for module in modules]
+    originals = [
+        (codes.to(device), scales.to(device))
+        for codes, scales in originals
+    ]
+    hidden = torch.randn(2, cols, device=device)
+    probe = _LiveBytesProbe(
+        ignore=tuple(tensor for _, tensor in originals)
+        + tuple(module.codes for module in modules)
+        + (hidden,)
+    )
+    with probe:
+        out = hidden
+        for module in modules:
+            out = module(out)
+        loss = out.square().mean()
+        loss.backward()
+    # The pre-fix path saved every decoded prefix plane until backward: 32 MiB.
+    assert probe.peak < 26 * (1 << 20), (
+        f"ReCast prefix replay held {probe.peak / (1 << 20):.2f} MiB of live scratch"
+    )
+
+    reference_scales = [
+        scales.clone().requires_grad_(True) for _, scales in originals
+    ]
+    reference_out = hidden
+    for (codes, _), scales in zip(originals, reference_scales):
+        weight = codec.decode_recast_weight(
+            codes,
+            scales,
+            None,
+            in_features=cols,
+            group_size=group_size,
+            bits=2,
+            mode="signed",
+            dtype=torch.float32,
+            out_features=rows,
+        )
+        reference_out = F.linear(reference_out, weight)
+    reference_loss = reference_out.square().mean()
+    reference_loss.backward()
+    assert torch.equal(out.detach(), reference_out.detach())
+    for module, reference in zip(modules, reference_scales):
+        _assert_bitwise_equal(module.scales.grad, reference.grad)
+
+    empty = torch.empty(0, cols, dtype=torch.float32, device=device)
+    empty_out = modules[0](empty)
+    assert empty_out.shape == (0, rows)
+
+
+@pytest.mark.parametrize(
+    "dtype", (torch.bfloat16, torch.float16, torch.float32)
+)
+@pytest.mark.parametrize("device", DEVICES)
+def test_cdquant_processor_diff_scratch_and_parity(
+    dtype, device, monkeypatch
+):
+    rows, cols = 1024, 4096
+    torch.manual_seed(1010)
+    layer = nn.Linear(cols, rows, bias=False, dtype=dtype).to(device)
+    named = NamedModule(layer, "proj", "model.layers.0.proj", 0)
+    original = layer.weight.detach().clone()
+    replay = (original.float() * 0.9).to(dtype)
+    result = cdquant_mod.CDQuantQuantResult(
+        codes=torch.zeros(
+            (rows, cols // 4), dtype=torch.uint8, device=device
+        ),
+        scales=torch.ones(
+            (rows, cols // 8), dtype=torch.float16, device=device
+        ),
+        offsets=torch.ones(
+            (rows, cols // 8), dtype=torch.float16, device=device
+        ),
+        quantized_weight=replay,
+        in_features=cols,
+        out_features=rows,
+        bits=2,
+        group_size=8,
+    )
+    processor = CDQuantProcessor(
+        tokenizer=None,
+        qcfg=CDQuantConfig(bits=2, group_size=8),
+        calibration=CalibrationConfig(),
+    )
+    processor.calculate_w_wq_diff = True
+    monkeypatch.setattr(
+        processor, "record_stat_row", lambda *args, **kwargs: None
+    )
+    processor.tasks[named.name] = _CDQuantStubTask(result)
+    probe = _LiveBytesProbe(
+        ignore=(
+            original,
+            layer.weight,
+            replay,
+            result.codes,
+            result.scales,
+            result.offsets,
+        )
+    )
+    with probe:
+        processor.process(named)
+
+    expected_diff = original.to(dtype=torch.float32) - replay.to(
+        dtype=torch.float32
+    )
+    _assert_bitwise_equal(named.state["w_wq_diff"], expected_diff)
+    _assert_bitwise_equal(named.state["wq"], replay.cpu())
+    _assert_bitwise_equal(named.weight.data, replay)
+    # The pre-fix subtraction materialized both FP32 operands and the result:
+    # 48 MiB for a half-precision weight at this shape.
+    assert probe.peak < 40 * (1 << 20), (
+        f"CDQuant processor diff held {probe.peak / (1 << 20):.2f} MiB of live scratch"
     )

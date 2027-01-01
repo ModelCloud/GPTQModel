@@ -270,7 +270,7 @@ def main(argv: list) -> int:
     )
     print(
         f"[Q] logits cosine={cosine:.5f} "
-        f"argmax dense={int(dense.argmax())} quant={int(quantized.argmax())}",
+        f"argmax dense={int(dense.argmax())} quantization={int(quantized.argmax())}",
         flush=True,
     )
 

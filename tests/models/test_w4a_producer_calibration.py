@@ -970,7 +970,7 @@ def test_producer_calibration_uses_each_boundary_recipe_and_round_trips(tmp_path
                              attention_mode="w4a_nvfp4", attention_recipe=attention_recipe)
     weights = {name: value.clone() for name, value in core.state_dict().items()}
     samples = [torch.arange(8), torch.arange(11)]
-    report = calibrate_nvfp4_producers(core, samples, quantize_config=qcfg)
+    report = calibrate_nvfp4_producers(core, samples, quantization=qcfg)
     for key, row in report["boundaries"].items():
         is_mlp = ".mlp." in key or key.endswith("post_attention_residual")
         effective = recipe if is_mlp else attention_recipe

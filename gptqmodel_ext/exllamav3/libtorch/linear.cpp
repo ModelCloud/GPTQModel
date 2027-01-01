@@ -104,9 +104,12 @@ int64_t bc_linear_exl3_run_configured
             ? at::empty({per_chunk, size_n}, y.options().dtype(at::kFloat))
             : at::Tensor();
         int64_t dispatch = 0;
-        for (int64_t start = 0; start < rows; start += per_chunk)
+        // Spread the remainder across tiles. A fixed ceil stride can leave
+        // one or two rows and switch a prefill tail to decode arithmetic.
+        for (int64_t tile = 0; tile < chunks; ++tile)
         {
-            const int64_t count = std::min(per_chunk, rows - start);
+            const int64_t start = rows * tile / chunks;
+            const int64_t count = rows * (tile + 1) / chunks - start;
             const at::Tensor xc = x2d.narrow(0, start, count);
             at::Tensor yc = y2d.narrow(0, start, count);
             const at::Tensor xhc = xh.narrow(0, 0, count);
@@ -244,9 +247,12 @@ int64_t bc_linear_exl3_run_guarded
         at::Tensor accum = at::empty({per_chunk, size_n}, y.options().dtype(at::kFloat));
         at::Tensor row_amax = at::empty({per_chunk}, x.options().dtype(at::kDouble));
         int64_t dispatch = 0;
-        for (int64_t start = 0; start < rows; start += per_chunk)
+        // Spread the remainder across tiles. A fixed ceil stride can leave
+        // one or two rows and switch a prefill tail to decode arithmetic.
+        for (int64_t tile = 0; tile < chunks; ++tile)
         {
-            const int64_t count = std::min(per_chunk, rows - start);
+            const int64_t start = rows * tile / chunks;
+            const int64_t count = rows * (tile + 1) / chunks - start;
             const at::Tensor xc = x2d.narrow(0, start, count);
             at::Tensor yc = y2d.narrow(0, start, count);
             const at::Tensor xhc = xh.narrow(0, 0, count);

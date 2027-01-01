@@ -18,6 +18,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
 )
 from gptqmodel.models.definitions.hyperclovax_vision_v2 import HyperCLOVAXVisionV2QModel
@@ -57,7 +58,15 @@ def test_released_tensor_inventory_and_quantization_plan():
         model = HyperCLOVAXVisionV2ForConditionalGeneration(config)
     owners = {name: list(tensor.shape) for name, tensor in model.state_dict().items()}
     assert len(owners) == 1043
-    assert hashlib.sha256(json.dumps(owners, sort_keys=True).encode()).hexdigest() == "2cd7d0807aea6c13f9edab9223631fab5abeccc03d6a6de0c93c63888cfb2086"
+    # Keep the original reference digest across the runtime norm rename.
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
+
+    reference = {k.replace(".post_attn_layernorm.", ".post_attention_layernorm."): shape
+                 for k, shape in owners.items()}
+    for name, shape in reference.items():
+        if ".post_attention_layernorm." in name:
+            assert owners[canonicalize_checkpoint_leaf(name)] == shape
+    assert hashlib.sha256(json.dumps(reference, sort_keys=True).encode()).hexdigest() == "2cd7d0807aea6c13f9edab9223631fab5abeccc03d6a6de0c93c63888cfb2086"
     assert {checkpoint_key(name) for name in owners} == owners.keys()
     assert model.lm_head.weight is not model.get_input_embeddings().weight
     plan = ModulePlan.from_tree(HyperCLOVAXVisionV2QModel.module_tree)
@@ -166,8 +175,8 @@ def test_native_processor_and_packed_reload(tmp_path, method):
         "dtypes": DtypeConfig(compute=torch.bfloat16),
         "backend": BACKEND.TORCH, "hub": HubConfig(offline=True), "attn": EagerAttn(),
     }
-    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=True, fallback=None)
-    wrapped = GPTQModel.load(source, quant=quant, **load_options)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=True), fallback=None)
+    wrapped = GPTQModel.load(source, quantization=quant, **load_options)
     sample = wrapped.processor(**args)
     torch.testing.assert_close(dict(sample), dict(wrapped.processor(text=explicit, **options)))
     assert sample.image_grid_thw.tolist() == [[1, 4, 4]]
@@ -187,3 +196,29 @@ def test_native_processor_and_packed_reload(tmp_path, method):
     with torch.inference_mode():
         torch.testing.assert_close(wrapped(**sample).logits, packed(**sample).logits, atol=0, rtol=0)
         assert packed.generate(**sample, max_new_tokens=2).size(-1) > sample.input_ids.size(-1)
+
+
+@pytest.mark.parametrize("keep", [0, 2])
+def test_hyperclovax_vision_v2_aligned_loss_and_accumulation_count(keep):
+    model = HyperCLOVAXVisionV2ForConditionalGeneration(HyperCLOVAXVisionV2Config(**tiny_options())).eval()
+    ids = torch.tensor([[1, 4, 5, 2]])
+    targets = torch.tensor([[4, 5, 2, -100]])[:, -keep:]
+    output = model(ids, labels=ids, shift_labels=targets, logits_to_keep=keep, num_items_in_batch=6)
+    expected = torch.nn.functional.cross_entropy(output.logits.transpose(1, 2), targets, reduction="sum") / 6
+    torch.testing.assert_close(output.loss, expected)
+
+
+@pytest.mark.parametrize("modality, token", [("image", 61), ("video", 62)])
+@torch.no_grad()
+def test_prompt_rows_cannot_split_projected_media(modality, token):
+    model = HyperCLOVAXVisionV2ForConditionalGeneration(HyperCLOVAXVisionV2Config(**tiny_options())).eval()
+    pixels = torch.randn(40, 24)
+    grid = torch.tensor([[1, 4, 8], [1, 2, 4]])
+    media = {"pixel_values": pixels, "image_grid_thw": grid} if modality == "image" else {
+        "pixel_values_videos": pixels, "video_grid_thw": grid,
+    }
+    ids = torch.tensor([[token] * 8, [token] * 2 + [1] * 6])
+    assert model(input_ids=ids, use_cache=False, **media).logits.isfinite().all()
+    ids[0, -1], ids[1, 2] = 1, token
+    with pytest.raises(ValueError, match="placeholder count"):
+        model(input_ids=ids, use_cache=False, **media)

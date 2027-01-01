@@ -5,7 +5,7 @@ from typing import Any, Dict, Optional
 
 import torch
 
-from gptqmodel_torch.conv1d import Conv1D
+from gptqmodel_torch.conv1d import is_conv1d
 
 from ..looper.checkpoint_modules import is_packed_module
 from ..looper.gptq_processor import GPTQProcessor, clone_gptq_config_for_module
@@ -75,7 +75,7 @@ class CDQuantProcessor(GPTQProcessor):
 
     @staticmethod
     def _replay_weight(module: NamedModule, weight: torch.Tensor) -> torch.Tensor:
-        if isinstance(module.module, Conv1D):
+        if is_conv1d(module.module):
             return weight.t()
         return weight
 
@@ -100,15 +100,16 @@ class CDQuantProcessor(GPTQProcessor):
             task.free()
 
         replay_wq = self._replay_weight(module, result.quantized_weight)
+        result = self._result_to_cpu(result)
         if self.calculate_w_wq_diff:
-            w_wq_diff = (
-                module.weight.data.to(dtype=torch.float32)
-                - replay_wq.to(dtype=torch.float32)
+            # One FP32 plane, cast in place from the original weight, instead
+            # of materializing both operands and their difference together.
+            w_wq_diff = module.weight.data.to(
+                dtype=torch.float32, copy=True
             )
+            w_wq_diff.sub_(replay_wq)
         else:
             w_wq_diff = None
-
-        result = self._result_to_cpu(result)
 
         with self.lock:
             module.state["cdquant_result"] = result

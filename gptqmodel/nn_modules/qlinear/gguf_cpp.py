@@ -2270,7 +2270,7 @@ class GGUFCudaKernel(GGUFTorchLinear):
         # the empty output is allocated on the input's own device, so no CUDA
         # context is needed here.
         if self.input_rows(x) == 0:
-            return self.empty_linear_output(x)
+            return self.empty_linear_output(x, operands=(self.bias,))
 
         original_shape = x.shape[:-1] + (self.out_features,)
         x_flat = x.reshape(-1, x.shape[-1])

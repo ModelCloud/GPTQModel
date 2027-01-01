@@ -82,17 +82,17 @@ export can therefore produce different weights and perplexities.
 ### Native signed scales
 
 ```python
-from gptqmodel import BACKEND, GPTQConfig, IterativeGPTQConfig
+from gptqmodel import BACKEND, GPTQConfig, IterativeGPTQConfig, PlacementConfig
 from gptqmodel.quantization import FORMAT
 
 config = GPTQConfig(
     bits=3, group_size=128, sym=True, format=FORMAT.GPTQ_V2,
-    device="cpu", iterative=IterativeGPTQConfig(mode="signed"),
+    placement=PlacementConfig(device="cpu"), iterative=IterativeGPTQConfig(mode="signed"),
 )
 backend = BACKEND.TORCH
 ```
 
-Quantize with Torch. For NVIDIA CUDA, set `device="cuda:0"` in the config.
+Quantize with Torch. For NVIDIA CUDA, set `placement=PlacementConfig(device="cuda:0")` in the config.
 On reload, pass `placement=PlacementConfig(device="cpu")` or
 `placement=PlacementConfig(device="cuda:0")` to `GPTQModel.load`.
 AUTO selects TorchLinear on both devices, including the export shell
@@ -278,6 +278,29 @@ limit or the storage policy. A proposal with the same integer codes and
 FP16-rounded scales stops the row even if changing the batch dimension
 shifts the FP64 loss by a rounding unit.
 
+### Bounded refinement scratch
+
+The warm-start replay is converted once to INT8 codes in 512-row slices, so
+the full FP32 replay is released before row batches start. A CPU-resident FP32
+Hessian is likewise dropped after the FP64 Gram is formed; the solver rebuilds
+the FP32 working matrix from the Gram when a row batch retries or re-encodes.
+
+On CUDA, `_fit_scales` contracts the symmetric group system in 1024-column
+windows (eight G128 groups). The native group-dot kernel reads each projected
+column block independently, so the windowed result is bitwise identical to the
+full projection while the transient FP64 scratch is bounded by
+`rows x 1024 x 8` bytes. The eager fallback widens one group at a time and
+subtracts the original weight in place.
+
+The cached re-encode path reconstructs the permuted FP32 Hessian in 512-row
+slices, computes the damped inverse factor once per projection on the first
+re-encode, and processes weight rows in 1024-row chunks that write INT8 codes
+directly. The factor is released before the final row-loss pass. This avoids
+holding a full FP32 decoded weight and a second full permuted copy while the
+packed weight and FP64 Gram remain live. The full scratch flow and measured
+peak-memory comparison are in
+[kernel scratch lifecycle](kernel-scratch-lifecycle.md#iterative-gptq-refinement-scratch).
+
 ## Verification
 
 `tests/test_iterative_gptq_solver.py` checks projected errors against
@@ -298,6 +321,9 @@ time, peak allocated CUDA memory and calibration loss for up to three rounds.
 It includes the initial GPTQ pass. Scale fitting computes one triangle of
 the symmetric group system. After the first fit, rows whose codes did not
 change stop before another solve.
+`tests/test_iterative_gptq_cuda.py` also pins the bounded column-window
+scale-fit scratch (native and eager) and compares the windowed system against
+a direct pairwise FP64 reference.
 
 ### CUDA scoring and refinement
 

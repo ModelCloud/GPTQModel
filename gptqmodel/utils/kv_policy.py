@@ -2,7 +2,19 @@
 # SPDX-License-Identifier: Apache-2.0
 """Runtime-only policy for generation and native continuous dispatch."""
 
+from collections.abc import Mapping
+
 from gptqmodel_torch.kv_policy import KVCacheConfig
+
+
+def validate_generation_controls(options):
+    """Reject framework selectors before dispatching to any generation backend."""
+    config = options.get("generation_config")
+    for key in ("cache_implementation", "cache_config", "max_cache_len", "disable_compile", "compile_config"):
+        value = config.get(key) if isinstance(config, Mapping) else getattr(config, key, None)
+        if key in options or value is not None:
+            target = "compile=CompileConfig(...)" if "compile" in key else "kv=KVCacheConfig(...)"
+            raise TypeError(f"Generation option {key} was removed. Use {target}")
 
 
 def resolve_kv(model, kv, *, configuring=False):
@@ -43,6 +55,7 @@ def generate_paged(model, inputs, policy, options, *, batch=False):
     eos = () if eos is None else (eos,) if isinstance(eos, int) else tuple(eos)
     pad = options.pop("pad_token_id", getattr(config, "pad_token_id", None))
     mask = options.pop("attention_mask", None)
+    batching = options.pop("batching", None)
     if options:
         raise ValueError(f"Unsupported paged generation options: {sorted(options)}")
     if batch:
@@ -65,7 +78,7 @@ def generate_paged(model, inputs, policy, options, *, batch=False):
             prompts = [row[-n:] if n else [] for row, n in zip(prompts, mask.sum(-1).long().tolist())]
     if not prompts or any(not row for row in prompts):
         raise ValueError("Paged generation requires nonempty prompts")
-    dispatch = model.continuous_dispatch(kv=policy)
+    dispatch = model.continuous_dispatch(kv=policy, batching=batching)
     generated = [[] for _ in prompts]
     for i, prompt in enumerate(prompts):
         dispatch.submit(i, prompt, max_new_tokens=budget, eos_token_ids=eos)

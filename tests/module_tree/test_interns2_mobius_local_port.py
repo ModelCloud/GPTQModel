@@ -9,6 +9,7 @@ import pytest
 import torch
 from safetensors.torch import load_file
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.looper.loop_processor import CalibrationConfig
 from gptqmodel.looper.named_module import NamedModule
@@ -24,6 +25,7 @@ from gptqmodel.models.ports.interns2_mobius import (
 )
 from gptqmodel.models.ports.interns2_mobius.checkpoint_keys import checkpoint_key_for_load
 from gptqmodel.quantization.config import AWQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.model import MODALITY
 
 
@@ -79,7 +81,7 @@ def _tiny_model():
 
 def _wrapper(model, monkeypatch):
     monkeypatch.setattr(InternS2MobiusQModel, "require_load_processor", False)
-    return InternS2MobiusQModel(model=model, quantized=False, quantize_config=None)
+    return InternS2MobiusQModel(model=model, quantized=False, quantization=None)
 
 
 def test_registration_loader_policy_and_metadata():
@@ -260,7 +262,7 @@ def test_awq_plain_packing_quantizes_every_selected_linear(monkeypatch):
     processor = AWQProcessor(
         tokenizer=None,
         qcfg=AWQConfig(
-            device="cpu", group_size=4, fallback=None, offload_to_disk=False
+            placement=PlacementConfig(device="cpu"), group_size=4, fallback=None, offload=OffloadConfig(enabled=False)
         ),
         calibration=CalibrationConfig(),
         gptq_model=wrapper,

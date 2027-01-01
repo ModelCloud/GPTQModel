@@ -25,6 +25,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | BitNet | `bitnet` |
 | BlenderBot / BlenderBot Small | `blenderbot`, `blenderbot-small` |
 | [BLIP captioning, VQA and retrieval](#blip-image-captioning) | `blip` |
+| [BLIP image features](#blip-image-features) | `blip_vision_model` |
 | [Kosmos-2 grounded captioning](#kosmos-2-grounded-captioning) | `kosmos-2` |
 | [Florence-2](#florence-2) | `florence2` |
 | [UDOP](#udop) | `udop` |
@@ -208,11 +209,19 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [TimeSformer Base](#timesformer-video-classification), [video features](#timesformer-video-features) | `timesformer` |
 | [ViT-MAE Base](#vit-mae-base) | `vit_mae` |
 | [CLIP ViT-B/32](#clip-vit-b32) | `clip` |
-| [CLIP ViT-H/14 image projection](#clip-vit-h14-image-projection) | `clip_vision_model` |
+| [CLIP text features](#clip-text-features) | `clip_text_model` |
+| [CLIP image features](#clip-image-features), [CLIP ViT-H/14 image projection](#clip-vit-h14-image-projection) | `clip_vision_model` |
+| [X-CLIP vision encoder](#x-clip-vision-encoder) | `xclip_vision_model` |
 | [X-CLIP Base](#x-clip-base) | `xclip` |
 | [SigLIP Base](#siglip-base) | `siglip` |
+| [SigLIP text encoder](#siglip-text-encoder) | `siglip_text_model` |
+| [SigLIP vision encoder](#siglip-vision-encoder) | `siglip_vision_model` |
+| [SigLIP2 vision encoder](#siglip2-vision-encoder) | `siglip2_vision_model` |
 | [FLAVA](#flava) | `flava` |
 | [AltCLIP](#altclip) | `altclip` |
+| [AltCLIP Vision](#altclip-vision) | `altclip_vision_model` |
+| [Chinese CLIP text](#chinese-clip-text) | `chinese_clip_text_model` |
+| [Chinese CLIP vision](#chinese-clip-vision) | `chinese_clip_vision_model` |
 | [Chinese CLIP](#chinese-clip) | `chinese_clip` |
 | [LayoutLM Base, document QA and token classification](#layoutlm-base) | `layoutlm` |
 | [LXMERT VQA](#lxmert-vqa) | `lxmert` |
@@ -220,8 +229,13 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [LayoutLMv3 Base](#layoutlmv3-base), [FUNSD token classification](#layoutlmv3-funsd), [document QA](#layoutlmv3-document-qa) | `layoutlmv3` |
 | [BridgeTower retrieval and masked tokens](#bridgetower-retrieval) | `bridgetower` |
 | [ViLT VQA](#vilt-vqa), [ViLT NLVR2](#vilt-nlvr2), [ViLT retrieval](#vilt-retrieval) | `vilt` |
+| [GroupViT text](#groupvit-text) | `groupvit_text_model` |
+| [GroupViT vision](#groupvit-vision) | `groupvit_vision_model` |
 | [GroupViT scoring and segmentation](#groupvit-image-text-scoring) | `groupvit` |
 | [CLAP fused and unfused](#clap) | `clap` |
+| [CLIPSeg text encoder](#clipseg-text-encoder) | `clipseg_text_model` |
+| [CLIPSeg vision encoder](#clipseg-vision-encoder) | `clipseg_vision_model` |
+| [CLAP Audio](#clap-audio) | `clap_audio_model` |
 | [CLIPSeg RD64 refined](#clipseg-rd64-refined) | `clipseg` |
 | [SigLIP2 Base NaFlex](#siglip2-base-naflex) | `siglip2` |
 | [ViT Base](#vit-image-classification), [ViT Base features](#vit-base-features) | `vit` |
@@ -251,7 +265,10 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Swin2SR Lightweight](#swin2sr-lightweight) | `swin2sr` |
 | [SwinV2 Tiny classification and features](#swinv2-tiny) | `swinv2` |
 | [OWL-ViT Base Patch32](#owl-vit-base-patch32) | `owlvit` |
+| [OWL-ViT text encoder](#owl-vit-text-encoder) | `owlvit_text_model` |
+| [OWL-ViT vision encoder](#owl-vit-vision-encoder) | `owlvit_vision_model` |
 | [OWLv2 Base Patch16 Ensemble](#owlv2-base-patch16-ensemble) | `owlv2` |
+| [OWLv2 vision encoder](#owlv2-vision-encoder) | `owlv2_vision_model` |
 | [YOLOS Tiny](#yolos-tiny) | `yolos` |
 | [D-FINE Nano](#d-fine-nano) | `d_fine` |
 | [DEIMv2 Nano](#deimv2-nano) | `deimv2` |
@@ -567,7 +584,7 @@ from gptqmodel import CalibrationConfig, GPTQConfig, GPTQModel
 
 
 def quantize_parser(pages, src="nvidia/NVIDIA-Nemotron-Parse-2.0"):
-    model = GPTQModel.load(src=src, quant=GPTQConfig(bits=4, group_size=128))
+    model = GPTQModel.load(src=src, quantization=GPTQConfig(bits=4, group_size=128))
     prompt = "</s><s><predict_bbox><predict_classes><output_markdown><predict_no_text_in_pic>"
     batches = [model.processor(images=page, text=prompt) for page in pages]  # PIL images
     model.quantize(CalibrationConfig(dataset=batches, batch_size=1, min_length=1))
@@ -805,6 +822,22 @@ flowchart LR
 GPTQ and plain AWQ quantize six projections per decoder block. The vision
 encoder, image resampler, segment embeddings, and tied token weights stay
 dense. For calibration, provide processor output for each image and task prompt.
+
+### BLIP image features
+
+Load standalone `BlipVisionModel` checkpoints with
+`model = GPTQModel.load(path, placement=PlacementConfig(device="cpu"))`.
+For the [BLIP retrieval encoder](https://huggingface.co/Salesforce/blip-itm-base-coco),
+save the nested `vision_config` as `config.json` with
+`"model_type": "blip_vision_model"` and `"architectures": ["BlipVisionModel"]`.
+Keep the image processor configuration and vision weights in the same directory.
+Both bare and `vision_model.`-prefixed encoder tensors are supported.
+
+Use `model.processor(image)` to prepare image-only calibration rows.
+GPTQ and plain AWQ pack fused QKV, attention output and both MLP projections.
+For a 384-pixel square image, `model.model(**model.processor(image))` returns
+577 tokens in `last_hidden_state` and a 768-dimensional `pooler_output`.
+The text encoder and retrieval heads are unnecessary.
 
 ### BLIP image captioning
 
@@ -1841,12 +1874,57 @@ values to retain all 196 patches in image order.
 reconstruction decoder. Use explicit noise for reproducible comparisons
 before and after quantization.
 
+### X-CLIP vision encoder
+
+For per-frame features, load a standalone `XCLIPVisionModel` directory with
+`GPTQModel.load(path)`. A local copy of X-CLIP Base can use its nested
+`vision_config` as `config.json` with `model_type` set to `xclip_vision_model`
+and `architectures` set to `["XCLIPVisionModel"]`. Retain the video processor.
+The loader accepts bare and `vision_model.`-prefixed vision weights.
+
+Provide `pixel_values` as complete clips in batch, frame, channel, height,
+width order or flatten the first two dimensions. Base expects eight frames
+per clip. Each frame yields 50 tokens and one pooled vector. GPTQ and plain
+AWQ pack the spatial attention and MLP projections. Temporal messages stay
+dense. The text tower and video classification projections are omitted.
+
 ### X-CLIP Base
 
 Load [Microsoft X-CLIP Base](https://huggingface.co/microsoft/xclip-base-patch32/tree/a2e27a78a2b5d802e894b8a1ef14f3a8ce490963) with `model = GPTQModel.load("microsoft/xclip-base-patch32", placement=PlacementConfig(device="cpu"))`.
 Pass eight decoded RGB frames per video to `model.processor(videos=frames, return_tensors="pt")` and prompts to `model.tokenizer(prompts, padding=True, return_tensors="pt")`.
 Call `model.model(**video_inputs, **text_inputs).logits_per_video` with pixels cast to the model dtype.
 Use video inputs alone for calibration. GPTQ and plain AWQ pack 72 spatial projections. Temporal messages, video pooling, prompt adaptation and the text encoder stay dense.
+
+### CLIP text features
+
+Load an unprojected `CLIPTextModel` with `model_type="clip_text_model"`.
+To extract the [OpenAI ViT-B/32 text encoder](https://huggingface.co/openai/clip-vit-base-patch32),
+save its nested `text_config` in a local `config.json` with
+`"architectures": ["CLIPTextModel"]` and the text model type above.
+Keep only the text encoder weights. Both bare and `text_model.`-prefixed keys work.
+
+Load with `model = GPTQModel.load(path, placement=PlacementConfig(device="cpu"))`.
+Supply pretokenized `input_ids` and `attention_mask` to calibration and inference.
+When CLIP tokenizer assets are available, use Tokenicer through
+`model.loader.load_tokenizer(path)`. For ViT-B/32 use at most 77 tokens per
+sequence. `model.model(**inputs)` returns token states in `last_hidden_state`
+and the end-of-text representation in `pooler_output`. GPTQ and plain AWQ
+pack the four attention and two MLP projections in each block.
+
+### CLIP image features
+
+Load a standalone `CLIPVisionModel` with `model_type="clip_vision_model"`.
+For [OpenAI ViT-B/32](https://huggingface.co/openai/clip-vit-base-patch32),
+copy the nested `vision_config` to a local `config.json`, set
+`"architectures": ["CLIPVisionModel"]`, and keep the `vision_model.*`
+weights and image processor in that directory. Encoder-only weights
+without the prefix also work.
+
+Load with `model = GPTQModel.load(path, placement=PlacementConfig(device="cpu"))`.
+Pass `pixel_values` to `model.model` for patch and class tokens in
+`last_hidden_state` and the normalized class token in `pooler_output`.
+GPTQ and plain AWQ target six projections per block. The embedding and
+normalization layers stay dense. No text tokenizer or image projection is required.
 
 ### CLIP ViT-H/14 image projection
 
@@ -1878,6 +1956,25 @@ Calibrate with image-only rows such as `dict(model.processor(image))`.
 GPTQ and plain AWQ pack the four attention and two MLP projections in each
 of 12 vision blocks. The text tower, embedding layers, norms, both output
 projections and logit scale stay dense. No AWQ scales are folded.
+
+### SigLIP text encoder
+
+Extract the `text_config` object from [SigLIP Base](#siglip-base) into a local
+`config.json` and set `architectures` to `["SiglipTextModel"]`. Keep the
+text weights with or without the `text_model.` prefix. Supply pretokenized
+`input_ids` and `attention_mask` tensors from Tokenicer. The projection
+reads the final position, so preserve the original padding length. GPTQ
+and plain AWQ pack six encoder linears per block and keep the projection dense.
+
+### SigLIP vision encoder
+
+For image-only patch states and pooled features, use a local copy of the
+[SigLIP Base release](https://huggingface.co/google/siglip-base-patch16-224/tree/7fd15f0689c79d79e38b1c2e2e2370a7bf2761ed).
+Replace the copy’s `config.json` with its `vision_config` object and set
+`architectures` to `["SiglipVisionModel"]`. Keep `preprocessor_config.json`
+and the vision weights. The loader accepts both `vision_model.` prefixes and
+bare encoder keys. GPTQ and plain AWQ pack six projections per block while
+keeping the pooling head dense. No tokenizer is needed.
 
 ### SigLIP Base
 
@@ -1921,6 +2018,17 @@ Calibrate with audio-only rows from `dict(model.processor(audio=clip, sampling_r
 GPTQ and plain AWQ pack 12 attention and feed-forward projections in the
 last audio stage. The earlier stages, text encoder, projection heads and
 normalization layers stay dense. AWQ folds no scales.
+
+### CLAP Audio
+
+To extract standalone features, use a local copy of either CLAP release
+above. Keep the weights and preprocessor settings. Replace the copy's
+`config.json` with its `audio_config` object and set `model_type` to
+`clap_audio_model` and `architectures` to `["ClapAudioModel"]`.
+Load the directory with `GPTQModel.load` and use the same audio-only rows
+for calibration and inference. The model returns the unprojected feature map
+in `last_hidden_state` and its spatial mean in `pooler_output`. It requires
+no tokenizer and packs the same 12 final-stage projections.
 
 ### FLAVA
 
@@ -1976,6 +2084,21 @@ projections in each of the 24 vision blocks. The text encoder, text
 transformation, alignment projections, embeddings and norms stay dense.
 AWQ does not fold scales.
 
+### AltCLIP Vision
+
+For standalone image features, make a local copy of the converted BAAI/AltCLIP
+checkpoint above. Keep the image processor configuration and weights.
+Replace the copy's `config.json` with its `vision_config` object, setting
+`model_type` to `altclip_vision_model` and `architectures` to
+`["AltCLIPVisionModel"]`. The loader accepts both the original
+`vision_model.` prefix and bare vision weights.
+
+Load that directory with `GPTQModel.load`. Pass `pixel_values` to the model
+for `last_hidden_state` and the normalized class token in `pooler_output`.
+The standalone encoder needs no tokenizer. GPTQ and plain AWQ pack all
+144 attention and feed-forward projections with the same image-only
+calibration rows as AltCLIP.
+
 ### Chinese CLIP
 
 Download the [Chinese CLIP ViT-B/16 safetensors revision](https://huggingface.co/OFA-Sys/chinese-clip-vit-base-patch16/tree/f2a455dcf33a4efd2db7c1e02f7f431a70a4b0cd)
@@ -1991,6 +2114,31 @@ Calibrate with image-only rows from `dict(model.processor(images=image))`.
 GPTQ and plain AWQ pack Q, K, V, attention output and both feed-forward
 projections in each vision layer. The text tower, embedding layers, norms,
 feature projections and logit scale stay dense. AWQ folds no scales.
+
+### Chinese CLIP text
+
+Save the [Chinese CLIP](#chinese-clip) snapshot's `text_config` as
+`config.json` with model type `chinese_clip_text_model` and architecture
+`ChineseCLIPTextModel`. For this joint release set `add_pooling_layer`
+to `false` because the text tower has no pooler weights. Save the
+`text_model.` tensors without that prefix in `model.safetensors` and copy
+`vocab.txt` for Tokenicer. Supply pretokenized `input_ids`, `attention_mask`
+and optional `token_type_ids` to obtain bidirectional `last_hidden_state`.
+Standalone checkpoints with a trained pooler also return `pooler_output`.
+GPTQ and plain AWQ pack six attention and feed-forward projections in
+each block. Embeddings, layer norms and the optional pooler stay dense.
+
+### Chinese CLIP vision
+
+For image features alone, save the [Chinese CLIP](#chinese-clip) snapshot's
+`vision_config` as a separate `config.json` with model type
+`chinese_clip_vision_model` and architecture `ChineseCLIPVisionModel`.
+Copy `preprocessor_config.json` and save the `vision_model.` tensors in
+`model.safetensors` with that prefix removed. The standalone encoder takes
+`pixel_values` and returns `last_hidden_state` and the normalized class
+token in `pooler_output`. It requires no vocabulary. GPTQ and plain AWQ
+pack the same six projections per block as the joint model.
+
 ### LayoutLMv3 Base
 
 Load [Microsoft LayoutLMv3 Base](https://huggingface.co/microsoft/layoutlmv3-base/tree/cfbbbff0762e6aab37086fdd4739ad14fe7d5db4)
@@ -2220,6 +2368,28 @@ GPTQ and plain AWQ pack 48 projections across the 12 vision blocks.
 The text encoder, bridges, fusion layers and selected head stay dense.
 AWQ applies no scale folds.
 
+### GroupViT text
+
+To extract text features from [GroupViT GCC-YFCC](#groupvit-image-text-scoring),
+save its `text_config` as `config.json` with model type `groupvit_text_model`
+and architecture `GroupViTTextModel`. Keep the converted safetensors weights.
+Load this directory with `GPTQModel.load`. Supply pretokenized `input_ids`
+and `attention_mask` from the release tokenizer through Tokenicer. Use the
+same keys for calibration. The encoder returns `last_hidden_state` and
+`pooler_output` before the contrastive projection. GPTQ and plain AWQ
+pack 72 projections across all 12 text layers.
+
+### GroupViT vision
+
+To extract group features from [GroupViT GCC-YFCC](#groupvit-image-text-scoring),
+save its `vision_config` as `config.json` with model type `groupvit_vision_model`
+and architecture `GroupViTVisionModel`. Copy `preprocessor_config.json` and
+save the `vision_model.` weights with their prefix in `model.safetensors`.
+Pass `pixel_values` to obtain the eight final group tokens in `last_hidden_state`
+and their mean in `pooler_output`. GPTQ and plain AWQ pack six projections
+in each of the six first-stage blocks. Group assignment and later stages
+stay dense. Use eager attention.
+
 ### GroupViT image-text scoring
 
 Load [NVIDIA GroupViT GCC-YFCC](https://huggingface.co/nvidia/groupvit-gcc-yfcc/tree/751f6d9a37c9e9e42ba527cc99d3c21b137bd2a3)
@@ -2236,6 +2406,32 @@ Calibrate with image-only rows from `dict(model.processor(images=image))`.
 GPTQ and plain AWQ pack 36 attention and MLP projections across the first six
 vision blocks. The two grouping operations, later vision stages, text encoder
 and projection heads stay dense. AWQ applies no scale folds.
+
+### CLIPSeg text encoder
+
+Load a standalone `CLIPSegTextModel` directory with `GPTQModel.load(path)`.
+For RD64 refined, use the nested `text_config` as the local `config.json`,
+set `model_type` to `clipseg_text_model` and set `architectures` to
+`["CLIPSegTextModel"]`. The loader accepts bare and `clip.text_model.`
+weights. Supply pretokenized `input_ids` and an optional `attention_mask`
+for calibration and inference. Use Tokenicer externally for text encoding.
+
+The encoder returns per-token `last_hidden_state` and `pooler_output`
+before text projection. GPTQ and plain AWQ pack six projections per
+encoder block and preserve the embeddings and normalization layers.
+
+### CLIPSeg vision encoder
+
+Load a standalone `CLIPSegVisionModel` directory with `GPTQModel.load(path)`.
+For the RD64 refined release, use a local copy containing the nested
+`vision_config` as `config.json` with `model_type` set to `clipseg_vision_model`
+and `architectures` set to `["CLIPSegVisionModel"]`. Keep the image processor.
+The loader accepts the original `clip.vision_model.` prefix or bare vision keys.
+Pass `pixel_values` to obtain class and patch tokens in `last_hidden_state`
+and the normalized class token in `pooler_output`. At 352 pixels per side
+the encoder interpolates the position grid and returns 485 tokens.
+GPTQ and plain AWQ pack six projections per block. The text tower and
+segmentation decoder are absent from the standalone export.
 
 ### CLIPSeg RD64 refined
 
@@ -2773,6 +2969,36 @@ with torch.inference_mode():
 The depth values express relative distance within the image. The V2 Small
 release has the DINOv2 GELU backbone and a relative-depth head.
 
+### OWL-ViT text encoder
+
+To encode queries independently of images, copy the [Base Patch32](#owl-vit-base-patch32)
+safetensors into a new directory and save its `text_config` as `config.json`.
+Set `model_type` to `owlvit_text_model` and `architectures` to `["OwlViTTextModel"]`.
+The loader accepts both `text_model.*` and `owlvit.text_model.*` weights.
+
+Pass `input_ids` and `attention_mask` to the loaded model and use the same
+keys for GPTQ or plain AWQ calibration. The released context holds 16 tokens
+including special tokens. For raw queries, copy the detector tokenizer files
+and call `gptqmodel.utils.loading.load_tokenizer(path, model_config=model.model.config, return_tokenicer=True)`.
+Tokenicer pads queries with ID zero. The encoder returns token states and the
+pooled state at the highest token ID. All 72 attention and MLP projections
+are eligible for quantization.
+
+### OWL-ViT vision encoder
+
+Load an `OwlViTVisionModel` directory with `GPTQModel.load(path)`. To use the
+[Base Patch32 detector](#owl-vit-base-patch32) as a vision encoder, copy
+`preprocessor_config.json` and the safetensors weights into a new directory.
+Use the detector's `vision_config` as the entire new `config.json`, setting
+`model_type` to `owlvit_vision_model` and `architectures` to `["OwlViTVisionModel"]`.
+Both `vision_model.*` and `owlvit.vision_model.*` weights are supported.
+
+Pass `model.processor(images=image)` as keyword arguments to the model.
+At 768 × 768, Base Patch32 returns 577 class and patch states in
+`last_hidden_state` and the normalized class state in `pooler_output`.
+Use image-only calibration rows for GPTQ or plain AWQ. Each of the 12
+encoder blocks packs six projections. No tokenizer is needed.
+
 ### OWL-ViT Base Patch32
 
 Load [google/owlvit-base-patch32](https://huggingface.co/google/owlvit-base-patch32/tree/cbc355fb364588351c5d51c7f74465e8e7ec6f72)
@@ -2794,6 +3020,17 @@ For image-guided detection, supply one cropped exemplar per target image with
 `result = detector.model.image_guided_detection(**pair)`. Match
 `result.logits.sigmoid()` to `result.target_pred_boxes` in patch order.
 Boxes contain normalized center coordinates, width and height.
+
+### OWLv2 vision encoder
+
+For standalone features from [OWLv2 Base Patch16 Ensemble](#owlv2-base-patch16-ensemble),
+follow the [OWL-ViT vision workflow](#owl-vit-vision-encoder) using OWLv2 weights
+and preprocessing. Set `model_type` to `owlv2_vision_model` and `architectures`
+to `["Owlv2VisionModel"]` in the extracted vision configuration.
+Both standalone `vision_model.*` and detector `owlv2.vision_model.*` keys work.
+The image processor pads to a square before resizing to 960 pixels. Each image
+returns 3,601 token states and a pooled class vector. GPTQ and plain AWQ pack
+72 visual projections with image-only calibration.
 
 ### OWLv2 Base Patch16 Ensemble
 
@@ -5309,6 +5546,16 @@ flowchart LR
     C --> D["VitsLatentFlow"]
     D --> E["VitsVocoder waveform"]
 ```
+
+### SigLIP2 vision encoder
+
+For standalone NaFlex features, copy the [SigLIP2 Base NaFlex](#siglip2-base-naflex)
+checkpoint locally and replace `config.json` with its `vision_config` object.
+Set `architectures` to `["Siglip2VisionModel"]` and keep the image processor
+configuration and vision weights. Pass the processor’s `pixel_values`,
+`pixel_attention_mask` and `spatial_shapes` together during calibration and
+inference. GPTQ and plain AWQ pack the encoder projections and leave the
+attention pooling head dense.
 
 ### SigLIP2 Base NaFlex
 

@@ -59,8 +59,8 @@ class BloomQModel(BaseQModel):
     ]
 
     @classmethod
-    def _resolve_effective_module_tree(cls, model, quantize_config, detector=None):
-        tree = super()._resolve_effective_module_tree(model, quantize_config, detector=detector)
+    def _resolve_effective_module_tree(cls, model, quantization, detector=None):
+        tree = super()._resolve_effective_module_tree(model, quantization, detector=detector)
         config = getattr(model, "config", None)
         if _uses_ordered_partial_sums(config):
             # Both projections read dense weight shards directly to preserve ordered accumulation.

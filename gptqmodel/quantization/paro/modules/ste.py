@@ -38,6 +38,12 @@ def _launch(phase, weight, scale, zero, out, size, qmin, qmax, saved_scale=None,
     tensors = (weight, scale, zero, out, saved_scale, saved_zero, grad, partial)
     args = tuple(t.data_ptr() if t is not None else 0 for t in tensors) + (count, size, float(qmin), float(qmax))
     with torch.cuda.device(weight.device):
+        # A fresh autograd worker can have the correct ordinal but no CUDA
+        # context yet. Bind the runtime primary context before raw driver calls.
+        if not int(_check(driver.cuCtxGetCurrent())):
+            from cuda.bindings import runtime
+
+            _check(runtime.cudaSetDevice(weight.device.index))
         group = size if size in (16, 32, 64, 128, 256) else "size"
         vec = 4 if phase < 2 and size % 4 == 0 and not args[0] % 16 else 1
         _, kernel = _kernel(weight.device, zero is not None, phase, group, vec)
@@ -48,10 +54,10 @@ def _launch(phase, weight, scale, zero, out, size, qmin, qmax, saved_scale=None,
 def _forward(ctx, weight, scale, zero, qmin, qmax, group_size):
     if scale.device != weight.device or (zero is not None and zero.device != weight.device):
         raise ValueError("Paro STE inputs must share a device")
-    view = weight.reshape(-1, group_size).contiguous()
-    scale = scale.contiguous()
+    view = weight.reshape(-1, group_size).contiguous().resolve_neg()
+    scale = scale.contiguous().resolve_neg()
     if zero is not None:
-        zero = zero.contiguous()
+        zero = zero.contiguous().resolve_neg()
     out = torch.empty_like(view)
     if ctx is None:
         _launch(0, view, scale, zero, out, group_size, qmin, qmax)
@@ -119,7 +125,7 @@ class _AffineQuantDequantCudaSTE(torch.autograd.Function):
     @staticmethod
     def backward(ctx, grad_output):
         weight, scale, zero = ctx.saved_tensors
-        grad = grad_output.reshape_as(weight).contiguous()
+        grad = grad_output.reshape_as(weight).contiguous().resolve_neg()
         gw = torch.empty_like(weight)
         partial = torch.empty_like(weight)
         args = weight, scale, zero, gw, ctx.group_size, ctx.qmin, ctx.qmax

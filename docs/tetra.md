@@ -225,11 +225,11 @@ can exceed 65,535 rows.
 | Contract | Behavior |
 | --- | --- |
 | Selection | Explicit NVIDIA backend with CUDA Python bindings and NVRTC. AUTO stays on the portable kernel. |
-| Layout | Contiguous, row-strided and non-viewable FP16, BF16 or FP32 activation rows. Row-strided views pass row and column strides; non-viewable leading layouts of up to four dimensions resolve row offsets from scalar sizes and strides inside the kernel. Byte-packed codes and FP32 checkpoint metadata. Bias can have an arbitrary stride. |
+| Layout | Contiguous, row-strided and non-viewable FP16, BF16 or FP32 activation rows. Row-strided views pass row and column strides. Non-viewable leading layouts drop size-one dimensions, merge contiguous runs, and pass up to sixteen effective leading sizes and strides in a compact struct; the kernel resolves each row's storage offset from them. Byte-packed codes and FP32 checkpoint metadata. Bias can have an arbitrary stride. |
 | Rotation | Up to 8192 input columns and 128 odd chunks. For multiple chunks the power-of-two chunk width must be at most 1024. |
 | Resources | One row per tile below 16 rows. Prefill shares a decoded tile across up to four rows while keeping the FP32 rotation buffer at or below 32 KiB. The activation is read in place, with no full staging copy for supported non-contiguous layouts. |
 | Numerics | FP32 rotation, dot product, tail and bias. One final cast to the input dtype. No atomics. |
-| Execution | Current CUDA device and stream of the input. Eager execution only. Unsupported widths and noncanonical metadata layouts use Torch. Small non-viewable batches (below 32 rows) or deeper than four leading dimensions stage a short contiguous copy. |
+| Execution | Current CUDA device and stream of the input. Eager execution only. Unsupported widths and noncanonical metadata layouts use Torch. Small non-viewable batches are read in place; only a layout with more than sixteen effective leading dimensions stages a contiguous copy. |
 | Verification | [Decoder tests](../tests/kernels/test_tetra_cuda_linear.py) compare with independent Torch decoding, including partial tiles, strided bias, oversized widths, large batches and non-contiguous row layouts. |
 
 
@@ -246,11 +246,14 @@ synthetic packed weights, so the medians describe this operation alone.
 
 Non-contiguous activations are no longer flattened through a full contiguous
 staging copy.  The launcher classifies contiguous rows, row-strided views and
-non-viewable leading layouts, passing the strides or up to four leading shape
-and stride scalars to the same kernel; only small non-viewable batches or
-deeper leading ranks keep a short staging copy.  The packed buffers, launch
-geometry, arithmetic order and output dtype are unchanged.  See
-[Tetra CUDA strided-row staging scratch](kernel-scratch-lifecycle.md#tetra-cuda-strided-row-staging-scratch).
+non-viewable leading layouts, passing the strides or a compressed layout of up
+to sixteen leading sizes and strides to the same kernel.  Small non-viewable
+batches no longer stage a copy; only a layout with more than sixteen effective
+leading dimensions keeps the defensive contiguous copy.  The packed buffers,
+launch geometry, arithmetic order and output dtype are unchanged.  See
+[Tetra CUDA strided-row staging scratch](kernel-scratch-lifecycle.md#tetra-cuda-strided-row-staging-scratch)
+and
+[Tetra CUDA deep-rank and small-batch staging scratch](kernel-scratch-lifecycle.md#tetra-cuda-deep-rank-and-small-batch-staging-scratch).
 
 | Aspect (4096 × 4096 FP16, row-strided) | Before | After |
 | --- | ---: | ---: |
@@ -258,6 +261,13 @@ geometry, arithmetic order and output dtype are unchanged.  See
 | Peak above resident inputs, 512 rows | 8.0 MiB | 4.0 MiB |
 | Peak above resident inputs, 2048 rows | 32.0 MiB | 16.0 MiB |
 | 2048-row median latency | 46.304 ms | 46.407 ms |
+
+| Aspect (4096 × 4096 FP16, residual layouts) | Before | After |
+| --- | ---: | ---: |
+| Peak above inputs, 16-row non-viewable batch | 0.250 MiB | 0.125 MiB |
+| Peak above inputs, 32-row five-leading-dim layout | 0.500 MiB | 0.250 MiB |
+| Peak above inputs, 2048-row five-leading-dim layout | 32.0 MiB | 16.0 MiB |
+| 2048-row five-leading-dim median latency | 44.917 ms | 44.886 ms |
 
 `TetraLinear` and `TetraCudaLinear` keep only the packed payload: `codes`
 (`uint8` `[out, nblocks, 6]`, little-endian words), `row_scales`,

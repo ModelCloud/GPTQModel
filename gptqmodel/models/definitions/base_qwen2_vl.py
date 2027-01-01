@@ -120,7 +120,7 @@ class BaseQwen2VLGPTQ(BaseQModel):
             to_runtime=True,
         )
 
-    def prepare_quantize_config_for_save(self, quantize_config) -> None:
+    def prepare_quantize_config_for_save(self, quantization) -> None:
         # Qwen2-VL / Qwen2.5-VL keep their vision tower (and the projector it
         # owns) in the source dtype. SGLang and vLLM's GPTQ loaders use
         # `dynamic` `-:` rules to decide which layers stay unquantized, so
@@ -136,9 +136,9 @@ class BaseQwen2VLGPTQ(BaseQModel):
             # A headless `qwen2_vl_text` / `qwen2_5_vl_text` backbone has no
             # vision tower to exclude.
             return
-        dynamic = dict(quantize_config.dynamic or {})
+        dynamic = dict(quantization.dynamic or {})
         dynamic.setdefault(r"-:(?:model\.)?visual\..*", {})
-        quantize_config.dynamic = dynamic
+        quantization.dynamic = dynamic
 
     @classmethod
     def extract_layers_node(cls):

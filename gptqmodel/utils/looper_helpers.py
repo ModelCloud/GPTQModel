@@ -216,7 +216,7 @@ def move_replay_kwarg_to_device(key: str, value, device: torch.device):
 
 
 def find_last_quantized_layer_index(
-    quantize_config: "BaseQuantizeConfig",
+    quantization: "BaseQuantizeConfig",
     *,
     layer_modules: List[List[str]],
     layer_names: Optional[List[str]],
@@ -225,7 +225,7 @@ def find_last_quantized_layer_index(
 ) -> Optional[int]:
     """Return the final layer containing a live module eligible for quantization."""
 
-    if quantize_config.lm_head or not layer_names:
+    if quantization.lm_head or not layer_names:
         return None
 
     layer_module_names = {
@@ -237,7 +237,7 @@ def find_last_quantized_layer_index(
     if not layer_module_names:
         return None
 
-    if layers is not None and not getattr(quantize_config, "dynamic", None):
+    if layers is not None and not getattr(quantization, "dynamic", None):
         return layer_count - 1
 
     for candidate_layer_index in range(layer_count - 1, -1, -1):
@@ -247,7 +247,7 @@ def find_last_quantized_layer_index(
             module_names = {name for name, _ in layers[candidate_layer_index].named_modules()}
             candidates = layer_module_names & module_names
         if any(
-            quantize_config.dynamic_get(layer_name=f"{layer_name}.{module_name}") is not False
+            quantization.dynamic_get(layer_name=f"{layer_name}.{module_name}") is not False
             for module_name in candidates
         ):
             return candidate_layer_index
@@ -278,7 +278,7 @@ def _resolve_device_ctx_target(dev) -> Optional[torch.device]:
     """Resolve a device-like value without pinning an indexless family to device 0.
 
     ``device_ctx`` only needs to make the right device *current*. Collapsing an
-    index-less family selector (``quantize_config.device`` holds the family) to
+    index-less family selector (``quantize_config.placement.device`` holds the family) to
     ``cuda:0`` would switch the thread's current device and create a primary
     context on GPU 0 even when the run excluded it (issue #4653).
     """
@@ -309,7 +309,7 @@ def device_ctx(dev: Optional[torch.device | "DEVICE" | str]):
     if target is None:
         raise ValueError("device_ctx received an invalid device")
 
-    # An index-less family selector (``quantize_config.device`` holds only the
+    # An index-less family selector (``quantize_config.placement.device`` holds only the
     # family) used to be collapsed to ``<type>:0``. That silently created the
     # default device's primary context, which claimed a GPU the run excluded
     # (issue #4653). Keep the old "select device 0" behaviour when that device

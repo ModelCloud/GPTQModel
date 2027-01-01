@@ -199,31 +199,35 @@ class RadixConfig:
 
 @dataclass(frozen=True, kw_only=True)
 class KVCacheConfig:
-    """A complete cache policy. None for quant or radix disables that feature."""
+    """A complete cache policy. None for quantization or radix disables that feature."""
 
     backend: Literal["dynamic", "static", "paged"] = "dynamic"
     tokens_per_page: int | None = None
     radix: RadixConfig | None = None
-    quant: SealKVConfig | TurboQuantConfig | None = None
+    quantization: SealKVConfig | TurboQuantConfig | None = None
     state: LeapQuantConfig | None = None
+    max_cache_len: int | None = None
     attn: Literal["native", "gather"] = "native"
 
     def __post_init__(self):
+        if self.max_cache_len is not None:
+            if self.backend != "static" or type(self.max_cache_len) is not int or self.max_cache_len < 1:
+                raise ValueError("max_cache_len requires a static cache and a positive integer")
         if self.state is not None:
             if not isinstance(self.state, LeapQuantConfig):
                 raise TypeError("state requires LeapQuantConfig")
-            if self.quant is not None or self.backend != "dynamic":
+            if self.quantization is not None or self.backend != "dynamic":
                 raise ValueError("LeapQuant and KV quantization or non-dynamic caches cannot be combined")
         if self.backend not in ("dynamic", "static", "paged"):
             raise ValueError("KV backend must be dynamic, static or paged")
-        if self.quant is not None and not isinstance(self.quant, (SealKVConfig, TurboQuantConfig)):
-            raise TypeError("quant requires SealKVConfig, TurboQuantConfig or None")
+        if self.quantization is not None and not isinstance(self.quantization, (SealKVConfig, TurboQuantConfig)):
+            raise TypeError("quantization requires SealKVConfig, TurboQuantConfig or None")
         if self.radix is not None and not isinstance(self.radix, RadixConfig):
             raise TypeError("radix requires RadixConfig or None")
         if self.backend != "paged":
             if self.radix is not None or self.tokens_per_page is not None or self.attn != "native":
                 raise ValueError("radix, tokens_per_page and paged attention require the paged backend")
-            if self.backend == "static" and self.quant is not None:
+            if self.backend == "static" and self.quantization is not None:
                 raise ValueError("Static KV quantization is unsupported")
             return
         if self.tokens_per_page is None:
@@ -232,8 +236,36 @@ class KVCacheConfig:
             raise ValueError("tokens_per_page must be a positive integer")
         if self.attn not in ("native", "gather"):
             raise ValueError("attn must be native or gather")
-        quant = self.quant
+        quant = self.quantization
         if quant is not None and (
             not isinstance(quant, SealKVConfig) or quant.balance or quant.dynamic or quant.two_direction_fit
         ):
             raise ValueError("Paged KV requires plain SealKV without MLX or value-fit options")
+
+
+DEFAULT_BATCH = 2
+
+
+@dataclass(frozen=True, kw_only=True)
+class BatchConfig:
+    """Request and token budgets. The runtime scheduler can infer both from its workload."""
+
+    batch: int | None = DEFAULT_BATCH
+    max_batch_tokens: int | None = None
+
+    def __post_init__(self):
+        for name in ("batch", "max_batch_tokens"):
+            value = getattr(self, name)
+            if value is not None and (type(value) is not int or value < 1):
+                raise ValueError(f"{name} must be a positive integer or None")
+
+
+def dispatch_batch_size(batching: BatchConfig | None) -> int:
+    """Native dispatch has a fixed request cap and cannot budget prompt tokens."""
+    if batching is None:
+        batching = BatchConfig()
+    if not isinstance(batching, BatchConfig):
+        raise TypeError("batching must be a BatchConfig")
+    if batching.max_batch_tokens is not None or batching.batch is None:
+        raise ValueError("Native dispatch requires batch and does not support max_batch_tokens")
+    return batching.batch

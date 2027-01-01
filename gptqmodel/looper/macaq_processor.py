@@ -22,7 +22,7 @@ from typing import Callable, Dict, Optional, Tuple
 import torch
 from torch.nn import Module
 
-from gptqmodel_torch.conv1d import Conv1D
+from gptqmodel_torch.conv1d import is_conv1d
 
 from ..looper.loop_processor import (
     CalibrationTypes,
@@ -179,12 +179,13 @@ class MacaqProcessor(SharedInputCaptureProcessor):
 
         qlinear_cls, _ = self._linear_cls()
         qcfg = task.qcfg
+        bias = getattr(linear, "bias", None)
         replay = qlinear_cls(
             bits=4,
             group_size=qcfg.group_size,
             in_features=task.columns,
             out_features=task.rows,
-            bias=linear.bias is not None,
+            bias=bias is not None,
             pack_dtype=qcfg.pack_dtype,
             block_size=qcfg.block_size,
             had_block=qcfg.had_block,
@@ -195,7 +196,7 @@ class MacaqProcessor(SharedInputCaptureProcessor):
             rounding=qcfg.rounding,
             dtype=module.module_dtype,
         ).to(module.weight.device)
-        replay.load_quant_result(result, bias=linear.bias)
+        replay.load_quant_result(result, bias=bias)
 
         # Retain the original forward only for this calibration layer. In
         # particular, W4A4 activation rounding must affect the next block's
@@ -249,7 +250,7 @@ class MacaqProcessor(SharedInputCaptureProcessor):
 
         effective_weight = self._effective_weight(result)
         replay_weight = effective_weight.to(dtype=module.weight.dtype, device=module.weight.device)
-        if isinstance(module.module, Conv1D):
+        if is_conv1d(module.module):
             replay_weight = replay_weight.T.contiguous()
         if self.calculate_w_wq_diff:
             w_wq_diff = module.weight.data.to(torch.float32) - replay_weight.to(torch.float32)

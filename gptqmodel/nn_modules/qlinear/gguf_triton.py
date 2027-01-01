@@ -2548,7 +2548,7 @@ class GGUFTritonKernel(GGUFTorchLinear):
                 "Load GGUF models on CUDA/ROCm or use BACKEND.GGUF_TORCH for the torch fallback."
             )
         if self.input_rows(x) == 0:
-            return self.empty_linear_output(x)
+            return self.empty_linear_output(x, operands=(self.bias,))
 
         # The fused Triton matmuls are raw launches with no backward. Use the
         # differentiable GGUF torch path when autograd must flow through the
@@ -2561,6 +2561,8 @@ class GGUFTritonKernel(GGUFTorchLinear):
         original_shape = x.shape[:-1] + (self.out_features,)
         x_flat = x.reshape(-1, x.shape[-1])
 
+        # Triton and CUDA repair read physical storage, including on contiguous views.
+        x_flat = x_flat.resolve_neg()
         input_dtype = x_flat.dtype
         wide_dot = input_dtype in (torch.float32, torch.bfloat16)
         bias_mode = (
@@ -2591,7 +2593,7 @@ class GGUFTritonKernel(GGUFTorchLinear):
             # The stored bias is the launch operand: casting it to FP32 here
             # would allocate and copy a full bias tensor on every decode step
             # for no arithmetic difference. Kernels widen it in-register.
-            bias = self.bias
+            bias = self.bias.resolve_neg()
             if bias.device != x_work.device:
                 bias = bias.to(device=x_work.device)
             if not bias.is_contiguous():

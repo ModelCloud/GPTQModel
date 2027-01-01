@@ -13,6 +13,7 @@ import torch
 import torch.nn as nn
 from torch.utils._python_dispatch import TorchDispatchMode
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization.squeezellm import (
     fit_squeezellm_weight,
     select_squeezellm_outliers,
@@ -590,7 +591,7 @@ def test_processor_failed_run_clears_fisher_store(tmp_path):
     store.put("proj", torch.zeros((2, 2), dtype=torch.float32))
     processor = SqueezeLLMProcessor(
         tokenizer=None,
-        qcfg=SqueezeLLMConfig(offload_to_disk=False),
+        qcfg=SqueezeLLMConfig(offload=OffloadConfig(enabled=False)),
         calibration=CalibrationConfig(),
         squeezellm_fishers=store,
     )
@@ -611,7 +612,7 @@ def test_processor_hydrates_fisher_when_its_solver_runs(tmp_path):
         store.put(module.full_name, torch.ones((8, 8), dtype=torch.float32))
     processor = SqueezeLLMProcessor(
         tokenizer=None,
-        qcfg=SqueezeLLMConfig(offload_to_disk=False, max_iters=2),
+        qcfg=SqueezeLLMConfig(offload=OffloadConfig(enabled=False), max_iters=2),
         calibration=CalibrationConfig(),
         squeezellm_fishers=store,
     )

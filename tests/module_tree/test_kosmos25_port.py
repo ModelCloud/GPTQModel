@@ -19,7 +19,9 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
+    SaveConfig,
     ShardConfig,
 )
 from gptqmodel.models.definitions.kosmos25 import Kosmos25QModel
@@ -65,6 +67,29 @@ def images():
 
 
 @torch.no_grad()
+def test_calibration_keeps_patch_coordinates_exact():
+    config = settings()
+    config["vision_config"]["max_num_patches"] = 512
+    qmodel = object.__new__(Kosmos25QModel)
+    torch.nn.Module.__init__(qmodel)
+    qmodel.model = Kosmos25ForConditionalGeneration(Kosmos25Config(**config)).to(torch.bfloat16).eval()
+
+    # BF16 rounds these coordinates before the vision embedding can read them.
+    patches = torch.full((1, 1, 14), 0.125, dtype=torch.float32)
+    patches[..., :2] = torch.tensor([257.0, 259.0])
+    example, = qmodel.prepare_dataset({
+        "input_ids": torch.tensor([[4, 0, 0, 0, 5]]),
+        "flattened_patches": patches.clone(),
+        "image_embeds_position_mask": torch.tensor([[-1, 1, 1, 1, -1]]),
+    })
+    staged = qmodel.move_input_capture_example(example, torch.device("cpu"))
+
+    torch.testing.assert_close(staged["flattened_patches"], patches, rtol=0, atol=0)
+    logits = qmodel.model(**staged, use_cache=False).logits
+    assert logits.dtype == torch.bfloat16 and torch.isfinite(logits).all()
+
+
+@torch.no_grad()
 def test_processor_vision_segment_embeddings_and_cached_decode_match_reference():
     hf = pytest.importorskip("transformers")
     native_processor = Kosmos25ImageProcessor(patch_size={"height": 2, "width": 2}, max_patches=24)
@@ -95,8 +120,8 @@ def test_processor_vision_segment_embeddings_and_cached_decode_match_reference()
     torch.testing.assert_close(native_out.logits, reference_out.logits, atol=3e-6, rtol=2e-5)
     torch.testing.assert_close(native_out.hidden_states, reference_out.hidden_states, atol=3e-6, rtol=2e-5)
     torch.testing.assert_close(native_out.attentions, reference_out.attentions)
-    torch.testing.assert_close(native_out.image_outputs.last_hidden_state, reference_out.image_outputs.last_hidden_state)
-    torch.testing.assert_close(native_out.image_outputs.pooler_output, reference_out.image_outputs.pooler_output)
+    torch.testing.assert_close(native_out.image_outputs.last_hidden_state, reference_out.vision_model_output.last_hidden_state)
+    torch.testing.assert_close(native_out.image_outputs.pooler_output, reference_out.image_embeds)
     assert torch.equal(native.generate(**actual, max_new_tokens=3), reference.generate(**expected, max_new_tokens=3))
     single = {name: value[:1] for name, value in actual.items()}
     assert torch.equal(native.generate(**single, max_new_tokens=3), native.generate(**single, max_new_tokens=3, use_cache=False))
@@ -189,11 +214,11 @@ def test_half_precision_matches_reference(dtype):
     torch.testing.assert_close(native_out.hidden_states, reference_out.hidden_states, atol=tolerance, rtol=tolerance)
     torch.testing.assert_close(native_out.attentions, reference_out.attentions, atol=tolerance, rtol=tolerance)
     torch.testing.assert_close(
-        native_out.image_outputs.last_hidden_state, reference_out.image_outputs.last_hidden_state,
+        native_out.image_outputs.last_hidden_state, reference_out.vision_model_output.last_hidden_state,
         atol=tolerance, rtol=tolerance,
     )
     torch.testing.assert_close(
-        native_out.image_outputs.pooler_output, reference_out.image_outputs.pooler_output,
+        native_out.image_outputs.pooler_output, reference_out.image_embeds,
         atol=tolerance, rtol=tolerance,
     )
 
@@ -219,7 +244,7 @@ def checkpoint(tmp_path):
         "image_to_text_projection.query_embeddings": "image_to_text_projection.latent_query",
     }
     source = {names.get(name, name): value for name, value in model.state_dict().items() if name != "lm_head.weight"}
-    model.save(root, state_dict=source, shard=ShardConfig(layout="flat", max_shard_size=20000))
+    model.save(root, state_dict=source, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size=20000)))
     return root, model
 
 
@@ -267,9 +292,9 @@ def test_local_loader_selects_nested_processor_assets(checkpoint, tmp_path):
 def test_sharded_checkpoint_quantize_and_reload(checkpoint, tmp_path, method):
     source, dense = checkpoint
     assert (source / "model.safetensors.index.json").is_file()
-    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     quant.fallback = None
-    model = GPTQModel.load(source, dtypes=DtypeConfig(compute=torch.bfloat16), quant=quant, backend=BACKEND.TORCH)
+    model = GPTQModel.load(source, dtypes=DtypeConfig(compute=torch.bfloat16), quantization=quant, backend=BACKEND.TORCH)
     assert "text_model.segment_embedding" in model.calibration_device_module_paths()
     if method is GPTQConfig:
         assert model.checkpoint_source.resolve_tensor_source("text_model.segment_embedding", "weight")[0] == "text_model.model.segment_emb.weight"

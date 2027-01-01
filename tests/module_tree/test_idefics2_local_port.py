@@ -15,6 +15,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     ModelConfig,
+    OffloadConfig,
     PlacementConfig,
 )
 from gptqmodel.models.definitions.idefics2 import Idefics2QModel
@@ -43,7 +44,10 @@ def test_released_tensor_owners_and_decoder_plan(vocab, digest):
         model = Idefics2ForConditionalGeneration(config)
     owners = {name: list(tensor.shape) for name, tensor in model.state_dict().items()}
     assert len(owners) == 763
-    assert hashlib.sha256(json.dumps(owners, sort_keys=True).encode()).hexdigest() == digest
+    # The release digest predates the native post_attn_layernorm rename.
+    released = {k.replace(".post_attn_layernorm.", ".post_attention_layernorm."): v for k, v in owners.items()}
+    assert {k.replace(".post_attention_layernorm.", ".post_attn_layernorm."): v for k, v in released.items()} == owners
+    assert hashlib.sha256(json.dumps(released, sort_keys=True).encode()).hexdigest() == digest
     plan = ModulePlan.from_tree(Idefics2QModel.module_tree)
     dense = {"input_layernorm", "post_attn_layernorm"}
     packed = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.gate", "mlp.up", "mlp.down"}
@@ -157,10 +161,10 @@ def test_split_override_and_aligned_image_features(checkpoint, tmp_path):
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_quantize_and_reload_existing_perceiver(checkpoint, tmp_path, method):
-    quantizer = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
+    quantizer = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     if method is AWQConfig:
         quantizer.fallback = None
-    source = GPTQModel.load(tmp_path, quant=quantizer, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    source = GPTQModel.load(tmp_path, quantization=quantizer, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     args = {"images": image(), "text": "<image> a red rectangle", "return_tensors": "pt"}
     inputs = source.processor(**args)
     source.quantize(CalibrationConfig(dataset=[inputs], batch_size=1, min_length=1), backend=BACKEND.TORCH)

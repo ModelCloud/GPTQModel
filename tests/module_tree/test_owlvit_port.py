@@ -17,6 +17,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
 )
 from gptqmodel.models.definitions.owlv2 import Owlv2QModel
@@ -148,8 +149,8 @@ def test_owlvit_packed_reload(tmp_path, method, model, aliases):
     processor(size={"height": 64, "width": 64}).save(source)
     write_clip_tokenizer(source)
     options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "attn": EagerAttn(), "backend": BACKEND.TORCH}
-    quant = method(bits=4, group_size=32, device="cpu", fallback=None, offload_to_disk=method is GPTQConfig)
-    loaded = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder="nested", offline=True), **options)
+    quant = method(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=method is GPTQConfig))
+    loaded = GPTQModel.load(tmp_path, quantization=quant, hub=HubConfig(subfolder="nested", offline=True), **options)
     generator = torch.Generator().manual_seed(19)
     images = torch.randint(0, 256, (4, 3, 73, 82), dtype=torch.uint8, generator=generator)
     rows = [loaded.processor(images=image) for image in images]
@@ -258,3 +259,140 @@ def test_image_query_suppression_and_display_scores(square):
     torch.testing.assert_close(result["boxes"], expected)
     assert decode(outputs, nms_threshold=1)[0]["scores"].numel() == 4
     assert decode(outputs, threshold=0.9)[0]["boxes"].shape == (0, 4)
+
+
+@pytest.mark.parametrize("variant", ["owlvit", "owlv2"])
+def test_owlvit_detector_calibration_interpolates_larger_images(tmp_path, variant):
+    from gptqmodel.models.ports.owlvit.processing import OwlViTImageProcessor
+
+    cls = OwlViTForObjectDetection if variant == "owlvit" else Owlv2ForObjectDetection
+    native = cls(cls.config_class(**TINY))
+    write_clip_tokenizer(tmp_path)
+    native.save(tmp_path)
+    OwlViTImageProcessor(size={"height": 64, "width": 64}).save(tmp_path)
+    recipe = GPTQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None,
+                        offload=OffloadConfig(enabled=False))
+    loaded = GPTQModel.load(tmp_path, quantization=recipe, backend=BACKEND.TORCH, hub=HubConfig(offline=True),
+                           attn=EagerAttn(), dtypes=DtypeConfig(compute=torch.bfloat16))
+    row = {"pixel_values": torch.randn(2, 3, 72, 80), "interpolate_pos_encoding": torch.tensor([True, True])}
+    loaded.quantize(CalibrationConfig(dataset=[row], batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    assert any(isinstance(layer, BaseQuantLinear) for layer in loaded.model.modules())
+
+
+@pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
+@pytest.mark.parametrize("detector_cls", [OwlViTForObjectDetection, Owlv2ForObjectDetection])
+def test_owl_standalone_vision(tmp_path, method, detector_cls):
+    pytest.importorskip("torchvision")
+    from gptqmodel.models.ports.owlv2.modeling import Owlv2VisionModel
+    from gptqmodel.models.ports.owlv2.processing import Owlv2ImageProcessor
+    from gptqmodel.models.ports.owlvit.modeling import OwlViTVisionModel
+    from gptqmodel.models.ports.owlvit.processing import OwlViTImageProcessor
+
+    v2 = detector_cls is Owlv2ForObjectDetection
+    vision_cls = Owlv2VisionModel if v2 else OwlViTVisionModel
+    processor = Owlv2ImageProcessor if v2 else OwlViTImageProcessor
+    source = tmp_path / "vision"
+    detector = detector_cls(detector_cls.config_class(**TINY)).eval()
+    state = detector.state_dict()
+    for released, owner in (_V2_RELEASED if v2 else _RELEASED).items():
+        state[released] = state.pop(owner)
+    if v2:
+        state = {key.replace("owlvit.", "owlv2."): value for key, value in state.items()}
+    detector.save(source, state_dict=state)
+    config = {**TINY["vision_config"], "model_type": vision_cls.config_class.model_type,
+              "architectures": [vision_cls.__name__]}
+    (source / "config.json").write_text(json.dumps(config))
+    processor(size={"height": 64, "width": 64}).save(source)
+    cpu = PlacementConfig(device="cpu")
+    options = {"hub": HubConfig(offline=True), "attn": EagerAttn(), "backend": BACKEND.TORCH}
+    dense = GPTQModel.load(source, placement=cpu, dtypes=DtypeConfig(compute=torch.float32), **options)
+    assert type(dense.model) is vision_cls
+    assert dense.tokenizer is None
+    images = torch.randint(256, (4, 3, 64, 64), dtype=torch.uint8, generator=torch.Generator().manual_seed(17))
+    pixels = dense.processor(images=images).pixel_values
+    with torch.inference_mode():
+        reference = detector.owlvit.vision_model(pixels)
+        result = dense(pixel_values=pixels)
+        for key in ("last_hidden_state", "pooler_output"):
+            torch.testing.assert_close(result[key], reference[key])
+
+    options["dtypes"] = DtypeConfig(compute=torch.bfloat16)
+    quant = method(bits=4, group_size=32, placement=cpu, fallback=None, offload=OffloadConfig(enabled=False))
+    loaded = GPTQModel.load(source, quantization=quant, **options)
+    rows = [loaded.processor(images=image) for image in images]
+    loaded.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    dst = tmp_path / "packed"
+    loaded.save(dst)
+    packed = GPTQModel.load(dst, placement=cpu, **options)
+    assert {path for path, module in packed.model.named_modules() if isinstance(module, BaseQuantLinear)} == {
+        f"vision_model.encoder.layers.{i}.{path}" for i in range(2) for path in TARGETS
+    }
+    with torch.inference_mode():
+        before = loaded(pixel_values=pixels.bfloat16())
+        after = packed(pixel_values=pixels.bfloat16())
+        for key in ("last_hidden_state", "pooler_output"):
+            torch.testing.assert_close(before[key], after[key], atol=0, rtol=0)
+
+
+def test_owlvit_vision_interpolates_calibration_batch(tmp_path):
+    from gptqmodel.models.ports.owlvit.modeling import OwlViTVisionModel
+    from gptqmodel.models.ports.owlvit.processing import OwlViTImageProcessor
+
+    native = OwlViTVisionModel(OwlViTVisionModel.config_class(**TINY["vision_config"]))
+    native.save(tmp_path)
+    OwlViTImageProcessor(size={"height": 64, "width": 64}).save(tmp_path)
+    recipe = GPTQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None,
+                        offload=OffloadConfig(enabled=False))
+    loaded = GPTQModel.load(tmp_path, quantization=recipe, backend=BACKEND.TORCH, hub=HubConfig(offline=True),
+                           attn=EagerAttn(), dtypes=DtypeConfig(compute=torch.bfloat16))
+    row = {"pixel_values": torch.randn(2, 3, 72, 80), "interpolate_pos_encoding": torch.tensor([True, True])}
+    loaded.quantize(CalibrationConfig(dataset=[row], batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    assert any(isinstance(layer, BaseQuantLinear) for layer in loaded.model.modules())
+
+
+@pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
+def test_owlvit_text_encoder_padded_queries(tmp_path, method):
+    from gptqmodel.models.ports.owlvit.modeling import OwlViTTextModel
+    from gptqmodel.utils.loading import load_tokenizer
+
+    source = tmp_path / "text"
+    text = {**TINY["text_config"], "hidden_size": 64, "intermediate_size": 128}
+    detector = OwlViTForObjectDetection(OwlViTForObjectDetection.config_class(
+        **{**TINY, "text_config": text, "projection_dim": 64}
+    )).eval()
+    state = detector.state_dict()
+    for released, owner in _RELEASED.items():
+        state[released] = state.pop(owner)
+    detector.save(source, state_dict=state)
+    config = {**text, "model_type": "owlvit_text_model", "architectures": ["OwlViTTextModel"]}
+    (source / "config.json").write_text(json.dumps(config))
+    options = {"hub": HubConfig(offline=True), "attn": EagerAttn(), "backend": BACKEND.TORCH}
+    cpu = PlacementConfig(device="cpu")
+    dense = GPTQModel.load(source, placement=cpu, dtypes=DtypeConfig(compute=torch.float32), **options)
+    assert isinstance(dense.model, OwlViTTextModel)
+    assert dense.tokenizer is None
+    write_clip_tokenizer(source)
+    tokenizer = load_tokenizer(source, model_config=dense.model.config, return_tokenicer=True)
+    batch = tokenizer(["a", "a b"], padding=True, return_tensors="pt")
+    assert batch.input_ids.tolist() == [[62, 1, 63, 0], [62, 1, 2, 63]]
+    with torch.inference_mode():
+        expected = detector.owlvit.text_model(**batch)
+        actual = dense(**batch)
+        torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state)
+        torch.testing.assert_close(actual.pooler_output, actual.last_hidden_state[[0, 1], [2, 3]])
+
+    quant = method(bits=4, group_size=32, placement=cpu, fallback=None, offload=OffloadConfig(enabled=False))
+    options["dtypes"] = DtypeConfig(compute=torch.bfloat16)
+    loaded = GPTQModel.load(source, quantization=quant, **options)
+    rows = [{key: value[i:i + 1] for key, value in batch.items()} for i in range(2)]
+    loaded.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    dst = tmp_path / "packed"
+    loaded.save(dst)
+    packed = GPTQModel.load(dst, placement=cpu, **options)
+    assert {path for path, module in packed.model.named_modules() if isinstance(module, BaseQuantLinear)} == {
+        f"text_model.encoder.layers.0.{path}" for path in TARGETS
+    }
+    with torch.inference_mode():
+        before, after = loaded(**batch), packed(**batch)
+        for key in ("last_hidden_state", "pooler_output"):
+            torch.testing.assert_close(before[key], after[key], atol=0, rtol=0)

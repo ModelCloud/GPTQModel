@@ -136,18 +136,47 @@ print(loaded.tokenizer.decode(tokens, skip_special_tokens=True))
 Give each recipe a different `quant_path`. After validating the saved model,
 try `backend=BACKEND.AUTO` when reloading to select a faster installed kernel.
 
-`model.save(..., shard=ShardConfig(layout="per_layer"))` writes one sub-directory per decoder layer
+### Checkpoint publication
+
+Import `SaveConfig` and `ShardConfig` from `gptqmodel`. Pass a single
+`config=SaveConfig(...)` to `model.save(dst, ...)` or `run.save(dst, ...)`.
+The same policy applies to native models. Omit it for default sharding.
+
+| Option | Previous behavior | Current behavior |
+| --- | --- | --- |
+| `meta`, `shard` | Separate save keywords | Fields on `SaveConfig`. Replacement exports keep the source layout and reject explicit sharding. |
+| `quantizer` | Ignored on dense models | Requires a writer supporting quantizer metadata and a `name:version` string. |
+| `eora_dst` | Ignored on dense models | Exports generated EoRA weights to a directory. An inference adapter cannot supply these weights. |
+
+Set `QuantizeConfig.adapter` to a `Lora` before training. By default the
+writer exports generated weights to the training adapter's path. Set
+`SaveConfig(eora_dst=...)` to choose a different destination for each export.
+For inference, supply a typed adapter or `RemoteAdapter` to `GPTQModel.load`.
+
+```mermaid
+flowchart TD
+    A["BaseQModel.save"] --> B{"SaveConfig.resolve"}
+    B -- "Invalid options" --> X["Raise before writing"]
+    B -- "Dense" --> D["Native checkpoint_io.save"]
+    B -- "Quantized" --> Q{"Replacement only?"}
+    Q -- "Yes" --> R["_save_module_replacements"]
+    Q -- "No" --> E{"Adapter destination without generated weights?"}
+    E -- "Yes" --> X
+    E -- "No" --> W["_save_quantized"]
+```
+
+`model.save(..., config=SaveConfig(shard=ShardConfig(layout="per_layer")))` writes one sub-directory per decoder layer
 (`model.layers.0/layer.safetensors`, ...) plus `model.safetensors.index.json`
 and root files for non-layer leaf modules such as the embedding, final norm
 and `lm_head`, with `max_shard_size` applied inside each layer directory.
 GPT-QModel loads this layout. SGLang currently has a loading bug with it, so
-load such a checkpoint with GPT-QModel or re-save it with `shard=None` for
+load such a checkpoint with GPT-QModel or re-save it with `config=SaveConfig(shard=None)` for
 SGLang deployments. The same directory layout is produced by `reshard()` with
 a per-layer `ShardLayout`.
 
 ```mermaid
 flowchart TD
-    A["model.save(shard=...)"] --> B["ShardConfig.layout"]
+    A["model.save(config=SaveConfig(...))"] --> B["ShardConfig.layout"]
     B -- "flat or single" --> C["streaming_state_dict_to_shards"]
     B -- "per-layer layouts" --> W["log.warning: SGLang cannot load this layout"]
     B -- "other" --> X["ValueError: unsupported layout"]

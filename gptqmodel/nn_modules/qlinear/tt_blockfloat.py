@@ -289,8 +289,8 @@ class _BlockfloatStorage(nn.Module):
         """Decode ``[start, stop)`` output rows without expanding the layer.
 
         ``start``/``stop`` are output-row indices in the logical
-        ``[out_features, in_features]`` orientation.  Input-axis storage is
-        byte-aligned per row for every supported width; output-axis storage is
+        ``[out_features, in_features]`` orientation.  Software block sizes may share
+        a byte across rows. Output-axis storage is
         sliced on ``block`` boundaries so the packed exponent fields stay
         whole.
         """
@@ -301,6 +301,17 @@ class _BlockfloatStorage(nn.Module):
         if getattr(self, "block_axis", "in") == "out":
             if start % self.block or stop % self.block:
                 raise ValueError("out-axis weight slices must align to the block size")
+            per_byte = 8 // self.bits
+            if self.out_features % per_byte or start % per_byte or stop % per_byte:
+                # A tied embedding can use a software block narrower than
+                # one packed byte. Locate just this tile in the flat stream.
+                offsets = torch.arange(self.in_features, device=self.codes.device)[:, None] * self.out_features
+                indices = offsets + torch.arange(start, stop, device=self.codes.device)
+                words = self.codes.flatten()[indices // per_byte]
+                shifts = (indices % per_byte).to(torch.uint8) * self.bits
+                codes = (words >> shifts) & ((1 << self.bits) - 1)
+                exponents = self.exponents[:, start // self.block : stop // self.block]
+                return recompose_blockfloat(codes, exponents, bits=self.bits, block=self.block).T.contiguous().to(dtype)
             bytes_per_row = self.out_features * self.bits // 8
             packed = self.codes.reshape(self.in_features, bytes_per_row)[
                 :, start * self.bits // 8 : stop * self.bits // 8
@@ -310,6 +321,13 @@ class _BlockfloatStorage(nn.Module):
             weight = recompose_blockfloat(codes, exponents, bits=self.bits, block=self.block).T.contiguous()
             return weight.to(dtype)
 
+        per_byte = 8 // self.bits
+        if self.in_features % per_byte:
+            first, skip = divmod(start * self.in_features, per_byte)
+            count = rows * self.in_features
+            packed = self.codes.flatten()[first:first + packed_code_bytes(skip + count, self.bits)]
+            codes = _unpack_codes(packed, self.bits, (1, skip + count))[:, skip:].reshape(rows, self.in_features)
+            return recompose_blockfloat(codes, self.exponents[start:stop], bits=self.bits, block=self.block).to(dtype)
         bytes_per_row = self.in_features * self.bits // 8
         packed = self.codes.reshape(self.out_features, bytes_per_row)[start:stop]
         codes = _unpack_codes(packed, self.bits, (rows, self.in_features))

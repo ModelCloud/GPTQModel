@@ -770,7 +770,7 @@ class RCOBlock:
         return tuple(f'{self.path}.{name}' for name in self.projections)
 
 
-def discover_blocks(model, *, model_definition=None, quantize_config=None):
+def discover_blocks(model, *, model_definition=None, quantization=None):
     """Resolve RCO's inventory from the model definition, never from name heuristics.
 
     Prefer a loaded BaseQModel wrapper: its effective tree includes per-instance
@@ -788,14 +788,14 @@ def discover_blocks(model, *, model_definition=None, quantize_config=None):
     if isinstance(model, BaseQModel):
         definition = type(model)
         tree = model.effective_module_tree
-        quantize_config = model.quantize_config if quantize_config is None else quantize_config
+        quantization = model.quantize_config if quantization is None else quantization
         model = model.model
     else:
         definition = model_definition
         if (not isinstance(definition, type) or not issubclass(definition, BaseQModel)
                 or definition.module_tree is None):
             raise ValueError('RCO discovery requires an explicit model definition or a loaded BaseQModel wrapper')
-        tree = definition._resolve_effective_module_tree(model, quantize_config)
+        tree = definition._resolve_effective_module_tree(model, quantization)
 
     if not tree:
         raise ValueError('RCO discovery requires a nonempty model definition tree')
@@ -813,13 +813,13 @@ def discover_blocks(model, *, model_definition=None, quantize_config=None):
         # effective tree rather than the class's unmodified declaration.
         with definition._module_tree_context(variant):
             prefixes = definition.extract_layers_node()
-            groups = definition.simple_layer_modules(model.config, quantize_config)
+            groups = definition.simple_layer_modules(model.config, quantization)
             declared = tuple(dict.fromkeys(name for group in groups for name in group))
             for prefix in prefixes:
                 container = model.get_submodule(prefix)
                 for local_index, (child, layer) in enumerate(container.named_children()):
                     path = f'{prefix}.{child}'
-                    if not definition.should_quantize_layer(layer, path, local_index, quantize_config):
+                    if not definition.should_quantize_layer(layer, path, local_index, quantization):
                         raise ValueError(f'RCO staged arms do not support a skipped decoder block: {path}')
                     projections = found.setdefault(path, [])
                     for name in declared:
@@ -831,8 +831,8 @@ def discover_blocks(model, *, model_definition=None, quantize_config=None):
                             continue  # optional leaf in a heterogeneous decoder
                         full_name = f'{path}.{name}'
                         if (id(module) in embeddings
-                                or dynamic_get(getattr(quantize_config, 'dynamic', None), full_name) is False
-                                or not definition.should_quantize_module(model, full_name, module, quantize_config)):
+                                or dynamic_get(getattr(quantization, 'dynamic', None), full_name) is False
+                                or not definition.should_quantize_module(model, full_name, module, quantization)):
                             continue
                         if not isinstance(module, (torch.nn.Linear, TorchLinear)):
                             raise ValueError(f'RCO cannot restore declared projection {full_name}: {type(module).__name__}')
@@ -844,11 +844,11 @@ def discover_blocks(model, *, model_definition=None, quantize_config=None):
                  for index, (path, names) in enumerate(found.items()))
 
 
-def discover_projections(model, *, model_definition=None, quantize_config=None, exclude=()):
+def discover_projections(model, *, model_definition=None, quantization=None, exclude=()):
     """Return declared projection paths in decoder order, with exact exclusions."""
     excluded = set(exclude)
     return tuple(name for block in discover_blocks(
-        model, model_definition=model_definition, quantize_config=quantize_config)
+        model, model_definition=model_definition, quantization=quantization)
         for name in block.names if name not in excluded)
 
 

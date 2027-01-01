@@ -86,13 +86,13 @@ def save_quantized_awq_artifact(
     quantize_config = QuantizeConfig(
         bits=4,
         group_size=group_size,
-        quant_method=METHOD.AWQ,
+        method=METHOD.AWQ,
         format=checkpoint_format,
     )
 
     model = GPTQModel.load(
         PRETRAINED_MODEL_ID,
-        quant=quantize_config,
+        quantization=quantize_config,
     )
     model.quantize(CalibrationConfig(dataset=get_awq_calibration_dataset(), batch_size=1))
     model.save(artifact_root)

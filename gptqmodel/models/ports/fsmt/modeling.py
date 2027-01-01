@@ -31,7 +31,8 @@ class FSMTPositionEmbedding(nn.Embedding):
         self.weight.requires_grad_(False)
 
     def forward(self, visible, seen):
-        indices = visible.cumsum(dim=-1) * visible + self.padding_idx + seen
+        offset, seen = seen if isinstance(seen, tuple) else (seen, seen)
+        indices = (visible.cumsum(dim=-1) + offset) * visible + self.padding_idx
         if visible.shape[-1] + seen + self.padding_idx >= self.num_embeddings:
             return self._position_rows(indices).to(self.weight)
         return super().forward(indices)
@@ -86,6 +87,12 @@ class FSMTEncoder(_FSMTStack, BartEncoder):
 class FSMTDecoder(_FSMTStack, BartDecoder):
     def __init__(self, config):
         super().__init__(config, decoder=True)
+
+    def _decoder_position_offset(self, seen, attention_mask):
+        # The physical length still bounds the position table lookup.
+        if seen and attention_mask is not None and attention_mask.ndim == 2 and attention_mask.size(1) > seen:
+            return attention_mask[:, :seen].bool().sum(-1, keepdim=True), seen
+        return seen
 
 
 class FSMTModel(nn.Module):

@@ -125,6 +125,16 @@ class OmniASRModel(TypedModelBase):
                 positions = input_ids == self.config.audio_token_id
             features = audio.pooler_output.to(inputs_embeds)
             torch_compilable_check(positions.sum() == features.shape[0], "Audio feature count must match audio placeholder count")
+            if positions.size(0) > 1:
+                # Complete clips may share a prompt, but a row must never consume part of another clip.
+                ends = positions.sum(-1).cumsum(0)
+                if audio.attention_mask is None:
+                    frames = audio.last_hidden_state.size(1)
+                    aligned = (ends % max(frames, 1) == 0).all()
+                else:
+                    counts = audio.attention_mask.bool().sum(-1).to(ends.device)
+                    aligned = torch.isin(ends, torch.cat((counts.new_zeros(1), counts.cumsum(0)))).all()
+                torch_compilable_check(aligned, "Audio placeholders must respect clip boundaries in each prompt")
             inputs_embeds = inputs_embeds.masked_scatter(positions.unsqueeze(-1), features)
         decoded = self.language_model(inputs_embeds=inputs_embeds, return_dict=True, **kwargs)
         return SpeechDecoderOutput(**decoded, audio_features=audio.last_hidden_state if audio is not None else None)

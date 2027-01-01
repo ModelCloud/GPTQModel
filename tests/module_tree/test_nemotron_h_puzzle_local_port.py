@@ -134,7 +134,7 @@ def test_pinned_full_released_decoder_inventory_and_shapes():
 
 
 def _assert_all_owners(model):
-    wrapped = NemotronHPuzzleQModel(model=model, quantized=False, quantize_config=None)
+    wrapped = NemotronHPuzzleQModel(model=model, quantized=False, quantization=None)
     plan = wrapped.module_plan()
     for layer in model.model.layers:
         for key in layer.state_dict():

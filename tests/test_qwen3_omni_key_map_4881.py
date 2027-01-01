@@ -197,12 +197,12 @@ def test_qwen3_omni_quantize_save_reload_round_trip(tiny_qwen3_omni_checkpoint, 
         group_size=32,
         desc_act=False,
         lm_head=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         format=FORMAT.GPTQ,
     )
     model = GPTQModel.load(
         str(tiny_qwen3_omni_checkpoint),
-        quant=qcfg,
+        quantization=qcfg,
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float16),
     )

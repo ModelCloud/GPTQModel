@@ -7,9 +7,19 @@ import numpy as np
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.moonshine import MoonshineQModel
 from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.models.ports.moonshine.checkpoint import checkpoint_key
 from gptqmodel.models.ports.moonshine.configuration import MoonshineConfig
 from gptqmodel.models.ports.moonshine.modeling import MoonshineForConditionalGeneration
 from gptqmodel.models.ports.moonshine.processing import MoonshineFeatureExtractor, MoonshineProcessor
@@ -28,7 +38,10 @@ def test_moonshine_release_geometry_and_plan(width, depth, digest):
         model = MoonshineForConditionalGeneration(config)
     # Both released checkpoints omit the tied output head.
     shapes = {key: tuple(value.shape) for key, value in model.state_dict().items() if key != "lm_head.weight"}
-    assert hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest() == digest
+    # Preserve the original geometry digest and verify released encoder aliases.
+    released = {key.replace(".post_attn_layernorm.", ".post_attention_layernorm."): value for key, value in shapes.items()}
+    assert {checkpoint_key(key): value for key, value in released.items()} == shapes
+    assert hashlib.sha256(json.dumps(released, sort_keys=True).encode()).hexdigest() == digest
 
     plan = ModulePlan.from_tree(MoonshineQModel.module_tree)
     layer = model.model.decoder.layers[0]
@@ -42,8 +55,8 @@ def test_moonshine_release_geometry_and_plan(width, depth, digest):
     assert plan.find("self_attn.q.extra") is None
 
 
-@pytest.fixture
-def checkpoint(tmp_path):
+@pytest.fixture(params=["post_attn_layernorm", "post_attention_layernorm"])
+def checkpoint(tmp_path, request):
     write_tiny_tokenizer(tmp_path, vocab_size=64, texts=["transcribe this clip", "ready to test"])
     tokenizer = TokenizersBackend.load(tmp_path)
     config = MoonshineConfig(
@@ -62,7 +75,7 @@ def checkpoint(tmp_path):
             layer.cross_attn_layer_norm.weight.copy_(torch.linspace(0.5, 1.25, 48))
             layer.pre_mlp_layernorm.weight.copy_(torch.linspace(1.25, 0.5, 48))
     state = dict(model.state_dict())
-    for original, target in (("cross_attn_layer_norm", "post_attn_layernorm"),
+    for original, target in (("cross_attn_layer_norm", request.param),
                              ("pre_mlp_layernorm", "final_layernorm"), ("mlp.fused_gate_up", "mlp.fc1")):
         original, target = ("model.decoder.layers.0." + name for name in (original, target))
         for name in tuple(state):
@@ -123,8 +136,8 @@ def test_moonshine_decoder_quantization_and_reload(tmp_path, checkpoint, method)
     initial, processor = checkpoint
     calibration = processor(wave(3230), text="transcribe this clip", sampling_rate=16000)
     assert int(calibration.labels.max()) < initial.config.vocab
-    config = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
-    wrapper = GPTQModel.load(str(tmp_path), quant=config, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    config = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
+    wrapper = GPTQModel.load(str(tmp_path), quantization=config, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     wrapper.quantize(CalibrationConfig(dataset=[calibration], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dest = tmp_path / "packed"
     wrapper.save(str(dest))

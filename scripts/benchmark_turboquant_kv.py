@@ -249,7 +249,7 @@ def main() -> None:
     rows = []
     for name in [item.strip() for item in args.configs.split(",") if item.strip()]:
         policy = _policy(name)
-        model.configure_kv(KVCacheConfig(quant=policy))
+        model.configure_kv(KVCacheConfig(quantization=policy))
         prefill_ppl = _prefill_perplexity(model.model, tokens, args.eval_seq_len, policy)
         decode_ppl = _decode_perplexity(
             model.model,

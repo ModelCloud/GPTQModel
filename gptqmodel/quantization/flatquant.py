@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.utils.checkpoint import checkpoint as _checkpoint
 
 from ..nn_modules.qlinear._numerics import fp32_epilogue_context
 from .flatquant_codec import (
@@ -33,6 +34,8 @@ from .flatquant_codec import (
 
 _MIN_SCALE = 1e-5
 _MAX_CONDITION = 1e8
+_ACTIVATION_TILE_ELEMENTS = 4 << 20
+_WEIGHT_TILE_ELEMENTS = 2 << 20
 
 
 class FlatQuantError(ValueError):
@@ -68,6 +71,20 @@ def _validate_tensor(tensor: Any, name: str) -> torch.Tensor:
     if not bool(torch.isfinite(tensor).all()):
         raise FlatQuantError(f"FlatQuant {name} contains non-finite values.")
     return tensor
+
+
+def _training_tensor(tensor: torch.Tensor, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+    moved = tensor.detach().to(device=device, dtype=dtype)
+    if moved.is_inference():
+        moved = moved.clone()
+    return moved
+
+
+def _device_tensor(tensor: torch.Tensor, device: torch.device) -> torch.Tensor:
+    moved = tensor.detach() if tensor.device == device else tensor.detach().to(device=device)
+    if moved.is_inference():
+        moved = moved.clone()
+    return moved
 
 
 # ---------------------------------------------------------------------------
@@ -339,6 +356,10 @@ def _round_ste(value: torch.Tensor) -> torch.Tensor:
     return (torch.round(value) - value).detach() + value
 
 
+def _quant_work_dtype(tensor: torch.Tensor) -> torch.Tensor:
+    return tensor if tensor.dtype in (torch.float32, torch.float64) else tensor.to(torch.float32)
+
+
 def _prepare_row_logit(
     logit: Optional[torch.Tensor],
     rows: int,
@@ -440,6 +461,7 @@ def fake_quant_weight(
     group_size,
     low_logit: Optional[torch.Tensor] = None,
     up_logit: Optional[torch.Tensor] = None,
+    tile_elements: int = _WEIGHT_TILE_ELEMENTS,
 ) -> torch.Tensor:
     """Symmetric per-row group fake quantization with optional row clipping."""
 
@@ -452,15 +474,96 @@ def fake_quant_weight(
     rows, columns = int(weight.shape[0]), int(weight.shape[1])
     low = _prepare_row_logit(low_logit, rows, name="low_logit", reference=weight)
     up = _prepare_row_logit(up_logit, rows, name="up_logit", reference=weight)
-    work = weight.to(torch.float32) if weight.dtype not in (torch.float32, torch.float64) else weight
+    tile = int(tile_elements)
+    if tile <= 0:
+        raise FlatQuantError(f"FlatQuant weight tile size must be positive, got {tile_elements!r}.")
+    rows_per_chunk = max(1, tile // max(1, columns))
+    chunks = []
+    for start in range(0, rows, rows_per_chunk):
+        stop = min(start + rows_per_chunk, rows)
+        part_weight = weight[start:stop]
+        low_chunk = low[start:stop] if low is not None else None
+        up_chunk = up[start:stop] if up is not None else None
+        if torch.is_grad_enabled() and part_weight.requires_grad:
+            if low_chunk is None and up_chunk is None:
+                chunk = _checkpoint(
+                    lambda w: _fake_quant_weight_chunk(_quant_work_dtype(w), None, None, bits, group_size),
+                    part_weight,
+                    use_reentrant=False,
+                )
+            elif low_chunk is None:
+                chunk = _checkpoint(
+                    lambda w, u: _fake_quant_weight_chunk(_quant_work_dtype(w), None, u, bits, group_size),
+                    part_weight,
+                    up_chunk,
+                    use_reentrant=False,
+                )
+            elif up_chunk is None:
+                chunk = _checkpoint(
+                    lambda w, l: _fake_quant_weight_chunk(_quant_work_dtype(w), l, None, bits, group_size),
+                    part_weight,
+                    low_chunk,
+                    use_reentrant=False,
+                )
+            else:
+                chunk = _checkpoint(
+                    lambda w, l, u: _fake_quant_weight_chunk(
+                        _quant_work_dtype(w), l, u, bits, group_size
+                    ),
+                    part_weight,
+                    low_chunk,
+                    up_chunk,
+                    use_reentrant=False,
+                )
+        else:
+            chunk = _fake_quant_weight_chunk(
+                _quant_work_dtype(part_weight), low_chunk, up_chunk, bits, group_size
+            )
+        chunks.append(chunk.to(dtype=weight.dtype))
+    return chunks[0] if len(chunks) == 1 else torch.cat(chunks, dim=0)
+
+
+def _fake_quant_weight_chunk(
+    work: torch.Tensor,
+    low: Optional[torch.Tensor],
+    up: Optional[torch.Tensor],
+    bits: int,
+    group_size,
+) -> torch.Tensor:
     work = _clip_weight_rows(work, low, up)
+    return _fake_quant_weight_rows(work, bits=bits, group_size=group_size)
+
+
+def _fake_quant_weight_rows(
+    work: torch.Tensor,
+    *,
+    bits: int,
+    group_size,
+) -> torch.Tensor:
+    rows = int(work.shape[0])
+    columns = int(work.shape[1])
     qmax = float((1 << (bits - 1)) - 1)
     lower = -(qmax + 1.0)
     if group_size <= 0 or group_size >= columns:
         peak = work.abs().amax(dim=1, keepdim=True)
         scale = torch.clamp(peak, min=_MIN_SCALE) / qmax
         codes = _round_ste(work / scale).clamp(lower, qmax)
-        return (codes * scale).to(dtype=weight.dtype)
+        return codes * scale
+    full = columns // group_size
+    tail = columns - full * group_size
+    if full > 0 and work.is_contiguous():
+        view = work.as_strided((rows, full, group_size), (columns, group_size, 1))
+        peak = view.abs().amax(dim=2, keepdim=True)
+        scale = torch.clamp(peak, min=_MIN_SCALE) / qmax
+        codes = _round_ste(view / scale).clamp(lower, qmax)
+        result = (codes * scale).reshape(rows, full * group_size)
+        if tail > 0:
+            part = work[:, full * group_size :]
+            peak = part.abs().amax(dim=1, keepdim=True)
+            scale = torch.clamp(peak, min=_MIN_SCALE) / qmax
+            codes = _round_ste(part / scale).clamp(lower, qmax)
+            result = torch.cat([result, codes * scale], dim=1)
+        return result
     parts = []
     start = 0
     while start < columns:
@@ -471,7 +574,7 @@ def fake_quant_weight(
         codes = _round_ste(part / scale).clamp(lower, qmax)
         parts.append(codes * scale)
         start = stop
-    return torch.cat(parts, dim=1).to(dtype=weight.dtype)
+    return torch.cat(parts, dim=1)
 
 
 def fake_quant_activation(
@@ -480,6 +583,7 @@ def fake_quant_activation(
     a_bits: int,
     low_logit: Optional[torch.Tensor] = None,
     up_logit: Optional[torch.Tensor] = None,
+    tile_elements: int = _ACTIVATION_TILE_ELEMENTS,
 ) -> torch.Tensor:
     """Symmetric per-token activation fake quantization with optional clipping."""
 
@@ -497,18 +601,71 @@ def fake_quant_activation(
     if columns <= 0:
         raise FlatQuantError("FlatQuant activation must have a positive last dimension.")
     rows = int(math.prod(lead)) if len(lead) else 1
-    work = x.to(torch.float32) if x.dtype not in (torch.float32, torch.float64) else x
-    flat = work.reshape(rows, columns)
-    low = _prepare_row_logit(low_logit, rows, name="low_logit", reference=flat)
-    up = _prepare_row_logit(up_logit, rows, name="up_logit", reference=flat)
-    quantized = _quantize_activation_rows(
-        flat,
-        a_bits,
-        torch.sigmoid(low) if low is not None else None,
-        torch.sigmoid(up) if up is not None else None,
-        ste=True,
-    )
-    return quantized.reshape(x.shape).to(dtype=x.dtype)
+    work_dtype = torch.float32 if x.dtype not in (torch.float32, torch.float64) else x.dtype
+    reference = torch.empty(0, dtype=work_dtype, device=x.device)
+    low = _prepare_row_logit(low_logit, rows, name="low_logit", reference=reference)
+    up = _prepare_row_logit(up_logit, rows, name="up_logit", reference=reference)
+    flat = x.reshape(rows, columns)
+    if rows == 0:
+        return x.clone()
+    tile = int(tile_elements)
+    if tile <= 0:
+        raise FlatQuantError(f"FlatQuant activation tile size must be positive, got {tile_elements!r}.")
+    low_factor = torch.sigmoid(low) if low is not None else None
+    up_factor = torch.sigmoid(up) if up is not None else None
+    rows_per_chunk = max(1, tile // max(1, columns))
+    chunks = []
+    for start in range(0, rows, rows_per_chunk):
+        stop = min(start + rows_per_chunk, rows)
+        work = flat[start:stop]
+        low_chunk = low_factor[start:stop] if low_factor is not None else None
+        up_chunk = up_factor[start:stop] if up_factor is not None else None
+        if torch.is_grad_enabled() and (
+            work.requires_grad
+            or (low_chunk is not None and low_chunk.requires_grad)
+            or (up_chunk is not None and up_chunk.requires_grad)
+        ):
+            if low_chunk is None and up_chunk is None:
+                quantized = _checkpoint(
+                    lambda w: _quantize_activation_rows(_quant_work_dtype(w), a_bits, None, None, ste=True),
+                    work,
+                    use_reentrant=False,
+                )
+            elif up_chunk is None:
+                quantized = _checkpoint(
+                    lambda w, l: _quantize_activation_rows(_quant_work_dtype(w), a_bits, l, None, ste=True),
+                    work,
+                    low_chunk,
+                    use_reentrant=False,
+                )
+            elif low_chunk is None:
+                quantized = _checkpoint(
+                    lambda w, u: _quantize_activation_rows(_quant_work_dtype(w), a_bits, None, u, ste=True),
+                    work,
+                    up_chunk,
+                    use_reentrant=False,
+                )
+            else:
+                quantized = _checkpoint(
+                    lambda w, l, u: _quantize_activation_rows(
+                        _quant_work_dtype(w), a_bits, l, u, ste=True
+                    ),
+                    work,
+                    low_chunk,
+                    up_chunk,
+                    use_reentrant=False,
+                )
+        else:
+            quantized = _quantize_activation_rows(
+                _quant_work_dtype(work),
+                a_bits,
+                low_chunk,
+                up_chunk,
+                ste=True,
+            )
+        chunks.append(quantized.to(dtype=x.dtype))
+    result = chunks[0] if len(chunks) == 1 else torch.cat(chunks, dim=0)
+    return result.reshape(x.shape)
 
 
 # ---------------------------------------------------------------------------
@@ -619,12 +776,12 @@ class _FlatQuantLinear(nn.Module):
         self.lac = lac and spec.a_bits < 16
         self.register_buffer(
             "weight",
-            source.weight.detach().to(device=device, dtype=torch.float32).clone(),
+            source.weight.detach().to(device=device, dtype=torch.float32),
         )
         if source.bias is not None:
             self.register_buffer(
                 "bias",
-                source.bias.detach().to(device=device, dtype=torch.float32).clone(),
+                source.bias.detach().to(device=device, dtype=torch.float32),
             )
         else:
             self.register_buffer("bias", None)
@@ -899,7 +1056,7 @@ class FlatQuantBlockTrainer:
             for tensor in batch:
                 if not torch.is_tensor(tensor):
                     raise FlatQuantError("FlatQuant input batch entries must be tensors.")
-                moved = tensor.detach().to(device=self._device, dtype=torch.float32).clone()
+                moved = _training_tensor(tensor, self._device, torch.float32)
                 if not bool(torch.isfinite(moved).all()):
                     raise FlatQuantError("FlatQuant inputs contain non-finite values.")
                 tensors.append(moved)
@@ -914,7 +1071,7 @@ class FlatQuantBlockTrainer:
             tensor = _extract_tensor(target)
             if tensor is None:
                 raise FlatQuantError("FlatQuant target batch has no tensor.")
-            moved = tensor.detach().to(device=self._device, dtype=torch.float32).clone()
+            moved = _training_tensor(tensor, self._device, torch.float32)
             if not bool(torch.isfinite(moved).all()):
                 raise FlatQuantError("FlatQuant targets contain non-finite values.")
             result.append(moved)
@@ -935,10 +1092,10 @@ class FlatQuantBlockTrainer:
             converted: Dict[str, Any] = {}
             for key, value in kwargs.items():
                 if torch.is_tensor(value):
-                    converted[key] = value.to(device=self._device)
+                    converted[key] = _device_tensor(value, self._device)
                 elif isinstance(value, (list, tuple)):
                     converted[key] = [
-                        item.to(device=self._device) if torch.is_tensor(item) else item for item in value
+                        _device_tensor(item, self._device) if torch.is_tensor(item) else item for item in value
                     ]
                 else:
                     converted[key] = value
@@ -1127,6 +1284,7 @@ class FlatQuantBlockTrainer:
             with torch.no_grad():
                 weight = source.weight.detach().to(device=self._device, dtype=torch.float32)
                 folded = kron_right(weight / diag, inv_left_t, inv_right_t)
+                del weight
                 if not bool(torch.isfinite(folded).all()):
                     raise FlatQuantError(f"FlatQuant folded weight for `{spec.name}` is non-finite.")
                 if self._lwc:
@@ -1162,7 +1320,7 @@ class FlatQuantBlockTrainer:
                     left=left,
                     right=right,
                     diag=diag,
-                    transformed_weight=folded.detach().clone(),
+                    transformed_weight=folded.detach(),
                     codes=grid.codes,
                     scales=grid.scales,
                     act_clip=act_clip,

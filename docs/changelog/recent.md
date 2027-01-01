@@ -14,7 +14,7 @@ These changes are on `main`. For a working 7.15 installation, start with the
 - The main package runs on PyTorch without a runtime Transformers dependency.
   Native model definitions handle loading and generation. Tokenicer handles
   tokenization and chat templates. See [runtime coverage](../standalone-transformers-coverage.md).
-- Load with `src=` and save with `dst=`. Pass `quant=` to prepare dense
+- Load with `src=` and save with `dst=`. Pass `quantization=` to prepare dense
   weights. Packed checkpoints carry their own recipe. See the
   [migration table](../loader-quantized-redirect.md) for placement, attention,
   compute dtypes, authentication and sharding.

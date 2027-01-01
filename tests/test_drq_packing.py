@@ -16,6 +16,7 @@ import torch
 import torch.nn as nn
 from safetensors.torch import load_file, save_file
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.nn_modules.qlinear.gemv_awq import AwqGEMVTorchLinear
@@ -37,6 +38,7 @@ from gptqmodel.quantization.config import (
     GPTQConfig,
 )
 from gptqmodel.quantization.gptq import GPTQ
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.model_dequant import _dequantize_awq_gemv_fast
 from gptqmodel_torch.awq import awq_affine_codes
 
@@ -71,7 +73,7 @@ def _run_gptq(bits, sym, group_size, fmt=FORMAT.GPTQ, *, use_drq=True):
         sym=sym,
         desc_act=False,
         act_group_aware=False,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         format=fmt,
         drq=_gptq_drq_config() if use_drq else None,
     )
@@ -119,7 +121,7 @@ def test_gptq_drq_replays_the_codes_that_are_actually_packed(scale, device):
             sym=True,
             desc_act=False,
             act_group_aware=False,
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
             drq=drq,
         )
         gptq = GPTQ(layer, qcfg=qcfg)
@@ -292,7 +294,7 @@ def test_gptq_drq_changes_packed_codes_without_payload_growth(tmp_path):
 def _awq_processor(model, kernel, **kwargs):
     processor = AWQProcessor(
         tokenizer=None,
-        qcfg=AWQConfig(device="cpu", offload_to_disk=False, **kwargs),
+        qcfg=AWQConfig(placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False), **kwargs),
         calibration=CalibrationConfig(),
         gptq_model=SimpleNamespace(
             model=model,

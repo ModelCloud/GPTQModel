@@ -19,11 +19,12 @@ import torch
 from tokenizers import Tokenizer, models
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig
+from gptqmodel import BACKEND, CalibrationConfig, OffloadConfig
 from gptqmodel.looper.module_looper import StopMainLoop
 from gptqmodel.models.definitions.llama import LlamaQModel
 from gptqmodel.quantization import QuantizeConfig
 from gptqmodel.quantization.config import AutoDtypeCast
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 DEVICE = "cuda:0" if torch.cuda.is_available() else "cpu"
@@ -59,12 +60,12 @@ def _build_qmodel(tmp_path: Path) -> LlamaQModel:
         model=model,
         quantized=False,
         tokenizer=tokenizer,
-        quantize_config=QuantizeConfig(
+        quantization=QuantizeConfig(
             bits=4,
             group_size=32,
             desc_act=False,
-            device=DEVICE,
-            offload_to_disk=False,
+            placement=PlacementConfig(device=DEVICE),
+            offload=OffloadConfig(enabled=False),
             auto_dtype_cast=AutoDtypeCast.OFF,
         ),
         model_local_path=str(source),

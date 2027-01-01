@@ -21,6 +21,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
 )
 from gptqmodel.models.definitions.minicpm_ocr import MiniCPMOcrQModel
@@ -153,11 +154,11 @@ def test_public_ocr_calibration_packs_and_reloads_with_image_conditioning(tmp_pa
     batch = MiniCPMOcrQModel.prepare_inputs_for_conversations(processor, red_prompt)
     assert batch.target_sizes.tolist() == [[4, 4]]
     assert batch.input_ids.eq(62).sum().item() == 4
-    qconfig = method(bits=4, group_size=16, device="cpu", fallback=None, offload_to_disk=False)
+    qconfig = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=False))
     options = {'backend': BACKEND.TORCH, 'dtypes': DtypeConfig(compute=torch.bfloat16)}
 
     with eager_torch_ssm_kernels(), torch.inference_mode():
-        model = GPTQModel.load(source, hub=HubConfig(subfolder=subfolder, offline=True), quant=qconfig, **options)
+        model = GPTQModel.load(source, hub=HubConfig(subfolder=subfolder, offline=True), quantization=qconfig, **options)
         rows = [red_prompt, blue_prompt]
         if method is AWQConfig:
             rows = [MiniCPMOcrQModel.prepare_inputs_for_conversations(processor, row) for row in rows]

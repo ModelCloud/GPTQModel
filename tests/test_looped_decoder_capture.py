@@ -35,6 +35,7 @@ from gptqmodel.models.definitions.ouro import OuroQModel
 from gptqmodel.models.definitions.qwen3_5 import Qwen3_5QModel
 from gptqmodel.models.definitions.sensenova_loop import SenseNovaLoopQModel
 from gptqmodel.models.looped_capture import LoopedLayerCaptureMixin
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.model import get_layers_with_prefixes
 
 
@@ -91,7 +92,7 @@ def _wrapper(model, qmodel_cls):
     instance._checkpoint_source_lock = threading.RLock()
     instance.model = model
     instance.checkpoint_source = None
-    instance.quantize_config = SimpleNamespace(device=torch.device("cpu"))
+    instance.quantize_config = SimpleNamespace(placement=PlacementConfig(device=torch.device("cpu")))
     return instance
 
 

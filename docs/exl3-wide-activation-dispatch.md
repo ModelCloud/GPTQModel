@@ -322,3 +322,19 @@ op, non-contiguous, FP16/FP32, CPU), the absence of any retained dense weight,
 and an M=1 `bf16 <= 1.3x fp16` per-linear bound. That last test measures the
 eager chain in the same process with the fused ops disabled, so it fails on
 17a488e41 by construction (2.7x) rather than relying on a historical number.
+
+## Eager fallback and Torch window scratch
+
+The eager reference/fallback now bounds its whole-tensor planes by splitting
+only leading rows.  `ExllamaV3Linear._prescale_from_row_amax` writes an FP16
+output in chunks of at most `_PRESCALE_CHUNK_ELEMENTS = 1 << 21` elements, and
+`_rescale_native_output` writes its FP64/FP32 output in chunks of at most
+`_RESCALE_CHUNK_ELEMENTS = 1 << 20` elements, adding bias in place.  Decode
+tensors below the budget keep the original single expression.  The portable
+Torch `_unpack_indices` builds the tail-biting window in slices of at most
+`_EXL3_UNPACK_WINDOW_ELEMENTS = 6 << 20` int64 elements instead of one
+`(tiles, 256, warmup + 1)` product plane.  All three arms are bit-identical to
+the unchunked formulas; the peak and parity regressions are in
+`tests/test_exl3_bf16_fused_prescale_5148.py` and
+`tests/test_exllamav3_cpu.py`.  [EXL3 Python fallback scratch](kernel-scratch-lifecycle.md#exl3-python-fallback-scratch)
+records the before/after peaks and the alternating benchmark.

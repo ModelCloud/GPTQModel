@@ -158,7 +158,7 @@ class StandaloneDeepseekV41(V41Backbone, nn.Module, metaclass=StandaloneConfigBo
         )
 
     def continuous_dispatch(
-        self, *, max_batch_size=8, kv=None,
+        self, *, batching=None, kv=None,
     ):
         return ContinuousDispatch(
             self,
@@ -168,7 +168,7 @@ class StandaloneDeepseekV41(V41Backbone, nn.Module, metaclass=StandaloneConfigBo
             model_masks=True,
             layer_count=len(self.layers),
             kv=kv,
-            max_batch_size=max_batch_size,
+            batching=batching,
         )
 
     def continuous_batcher(self, **kwargs):

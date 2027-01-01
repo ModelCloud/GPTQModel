@@ -140,13 +140,13 @@ def test_tiny_qwen3_moe_quantization_smoke(tmp_path: Path):
         bits=4,
         group_size=32,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         moe=MoEConfig(routing=ExpertsRoutingOverride()),
     )
 
     model = GPTQModel.load(
         str(model_dir),
-        quant=quantize_config,
+        quantization=quantize_config,
         backend=BACKEND.TORCH,
     )
     assert_model_tensors_contiguous(model.model, label="post-load")
@@ -199,12 +199,12 @@ def test_tiny_qwen3_moe_quantizes_dense_and_sparse_mlps(tmp_path, method, checkp
         bits=4,
         group_size=32,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         method=method,
         format=checkpoint_format,
         moe=MoEConfig(routing=ExpertsRoutingOverride()),
     )
-    model = GPTQModel.load(str(model_dir), quant=quantize_config, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(model_dir), quantization=quantize_config, backend=BACKEND.TORCH)
     model.quantize(
         CalibrationConfig(dataset=_build_calibration_dataset(tokenizer)[:2], batch_size=1, min_length=1),
         backend=BACKEND.TORCH,
@@ -250,14 +250,14 @@ def test_tiny_qwen3_moe_awq_routing_override_scales_every_expert(tmp_path: Path,
         bits=4,
         group_size=32,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         method=METHOD.AWQ,
         format=FORMAT.GEMM,
         moe=MoEConfig(routing=ExpertsRoutingOverride()),
     )
     model = GPTQModel.load(
         str(model_dir),
-        quant=quantize_config,
+        quantization=quantize_config,
         backend=BACKEND.TORCH,
     )
     with caplog.at_level(logging.WARNING):

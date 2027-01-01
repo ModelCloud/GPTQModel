@@ -68,7 +68,8 @@ def from_groups(groups: torch.Tensor, n: int, k: int) -> torch.Tensor:
 def _as_int16(w: torch.Tensor) -> torch.Tensor:
     if w.dtype != torch.bfloat16:
         raise TypeError(f"expected bfloat16, got {w.dtype}")
-    return w.contiguous().view(torch.int16)
+    # A contiguous lazy negative view still requires sign resolution before reinterpreting its bits.
+    return w.contiguous().resolve_neg().view(torch.int16)
 
 
 def _bits(w: torch.Tensor) -> torch.Tensor:
@@ -131,10 +132,10 @@ def _pack_group_bytes(
 
     if not 0 <= exp_base <= MAX_EXP_BASE:
         raise ValueError(f"exp_base must be in [0, {MAX_EXP_BASE}], got {exp_base}")
-    exponent = (gbits >> 7) & 0xFF
-    offset = exponent - 2 * exp_base
+    # Reuse the private exponent scratch through window and metadata encoding.
+    offset = (gbits >> 7).bitwise_and_(0xFF).sub_(2 * exp_base)
     in_window = ((offset >= 0) & (offset <= 15)).all(1)
-    offset_hi = (offset >> 1) & 7
+    offset_hi = offset.bitwise_right_shift_(1).bitwise_and_(7)
     sign = gbits >> 15
     meta = (
         (sign[:, 0::2] << 7)
@@ -143,7 +144,11 @@ def _pack_group_bytes(
         | offset_hi[:, 0::2]
     )
     escaped = ~in_window | (meta == 0).all(1)
-    out = torch.cat([meta, gbits & 0xFF], dim=1)
+    del offset, offset_hi, sign
+    # Narrow directly into the byte stream. Integer copy retains the low byte.
+    out = torch.empty((gbits.shape[0], 12), dtype=torch.uint8, device=gbits.device)
+    out[:, :4].copy_(meta)
+    out[:, 4:].copy_(gbits)
 
     escape_ids = escaped.nonzero().squeeze(1)
     index = torch.arange(escape_ids.numel(), device=gbits.device, dtype=torch.int64)
@@ -151,7 +156,7 @@ def _pack_group_bytes(
     shifts = torch.tensor([0, 8, 16, 24], device=gbits.device)
     escape_row[:, 4:8] = ((index.view(-1, 1) >> shifts) & 0xFF).to(out.dtype)
     out[escape_ids] = escape_row
-    return out.to(torch.uint8), graw[escape_ids].contiguous()
+    return out, graw[escape_ids].contiguous()
 
 
 def group_bytes(w: torch.Tensor, exp_base: int) -> tuple[torch.Tensor, torch.Tensor]:
@@ -306,9 +311,15 @@ def rowmajor_pack_cpu(packed: torch.Tensor, escapes: torch.Tensor, exp_base: int
         # [super-row, K block, lane=4*row+group, atom, row-half, metadata/low bytes]
         # -> [logical row, K block, group=4*atom+group, metadata/low bytes]
         order = (0, 5, 2, 1, 4, 3, 6)
-        metas = selected.unflatten(2, (8, 4)).permute(order).reshape(len(slab), k_blocks, 32)
-        lows = row_lows.unflatten(2, (8, 4)).permute(order).reshape(len(slab), k_blocks, 64)
-        result[start : start + len(slab)].copy_(torch.cat((metas, lows), -1).reshape(len(slab), width))
+        # View the destination in lane order so neither permuted plane nor
+        # their concatenation needs a contiguous slab-sized temporary.
+        metas = selected.unflatten(2, (8, 4)).permute(order)
+        lows = row_lows.unflatten(2, (8, 4)).permute(order)
+        dest = result[start : start + len(slab)].view(len(slab), k_blocks, 96)
+        dest[..., :32].view_as(metas).copy_(metas)
+        dest[..., 32:].view_as(lows).copy_(lows)
+        # Release low-byte scratch and masks before preparing the next slab.
+        del lows, row_words, row_lows, low, escaped, collision, old_ids
     return result, torch.cat(parts)
 
 

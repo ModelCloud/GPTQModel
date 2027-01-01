@@ -22,6 +22,7 @@ from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.agnes.configuration_agnes import AgnesConfig
 from gptqmodel.models.ports.agnes.modeling_agnes import AgnesForConditionalGeneration
 from gptqmodel.quantization.config import AWQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from tests.test_agnes_local_port import tiny_config
 
 
@@ -198,7 +199,7 @@ def test_awq_scaled_quantization_covers_every_declared_linear(parallel, monkeypa
         for handle in handles:
             handle.remove()
 
-    qcfg = AWQConfig(device="cpu", group_size=4, fallback=None)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=4, fallback=None)
     processor = AWQProcessor(
         tokenizer=None, qcfg=qcfg, calibration=CalibrationConfig(), gptq_model=wrapper,
         model=model, calculate_w_wq_diff=False,

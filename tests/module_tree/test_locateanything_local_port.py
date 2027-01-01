@@ -11,12 +11,14 @@ import torch
 from test_locateanything_cleanroom_fixtures import tiny_config
 from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.locateanything import LocateAnythingQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.locateanything.configuration_locateanything import LocateAnythingConfig
 from gptqmodel.models.ports.locateanything.modeling_locateanything import LocateAnythingForConditionalGeneration
 from gptqmodel.quantization import QuantizeConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.model import get_layers_with_prefixes
 
 
@@ -50,7 +52,7 @@ def test_real_plan_covers_every_decoder_weight_and_concrete_consumer(architectur
     tree = LocateAnythingQModel._resolve_effective_module_tree(model, config)
     model.gptqmodel_effective_module_tree = tree
     assert LocateAnythingQModel._resolve_effective_module_tree(model, config) == tree
-    wrapper = LocateAnythingQModel(model=model, quantized=False, quantize_config=config)
+    wrapper = LocateAnythingQModel(model=model, quantized=False, quantization=config)
     plan = wrapper.module_plan()
     layers, prefixes = get_layers_with_prefixes(model, wrapper.extract_layers_node())
     assert len(layers) == 2 and prefixes == [f"language_model.model.layers.{i}" for i in range(2)]
@@ -85,7 +87,7 @@ def test_full_released_checkpoint_keys_shapes_and_alias_ownership_on_meta():
     assert hashlib.sha256(inventory.encode()).hexdigest() == RELEASED_INVENTORY_SHA256
     assert tuple(actual["language_model.model.token_embedding.weight"].shape) == (152681, 2048)
     assert model.language_model.lm_head.weight is model.language_model.model.token_embedding.weight
-    wrapper = LocateAnythingQModel(model=model, quantized=False, quantize_config=QuantizeConfig())
+    wrapper = LocateAnythingQModel(model=model, quantized=False, quantization=QuantizeConfig())
     plan = wrapper.module_plan()
     for name in actual:
         if name.startswith("language_model.model.layers."):
@@ -116,7 +118,7 @@ def test_capture_stages_the_decoder_modules_executed_before_layer_zero(monkeypat
     wrapper = LocateAnythingQModel(
         model=model,
         quantized=False,
-        quantize_config=QuantizeConfig(device=None, offload_to_disk=False),
+        quantization=QuantizeConfig(placement=PlacementConfig(device=None), offload=OffloadConfig(enabled=False)),
     )
     started, released = [], []
 

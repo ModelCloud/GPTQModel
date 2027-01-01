@@ -12,6 +12,7 @@ import pytest
 import torch
 from torch.profiler import ProfilerActivity, profile
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.quantization import jointq as jointq_mod
 from gptqmodel.quantization.config import GPTQConfig, JointQConfig
@@ -524,7 +525,7 @@ def test_jointq_tiled_quantization_matches_default_bitwise(device, monkeypatch):
         bits=4,
         group_size=group_size,
         desc_act=False,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         jointq=JointQConfig(
             dtype="float32",
             regularization=0.0,

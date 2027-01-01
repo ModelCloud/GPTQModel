@@ -23,6 +23,7 @@ import torch
 import torch.nn as nn
 from torch.utils._python_dispatch import TorchDispatchMode
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.quantization.config import TSGOConfig
 from gptqmodel.quantization.tsgo import (
@@ -231,7 +232,7 @@ def scenario_task(device="cpu"):
         bits=4,
         group_size=128,
         desc_act=False,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         beta_steps=5,
         sweeps=1,
         use_drift=False,

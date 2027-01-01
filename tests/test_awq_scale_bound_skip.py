@@ -38,6 +38,7 @@ from gptqmodel.looper.awq_processor import (
     _awq_symmetric_code_bound,
 )
 from gptqmodel.quantization.config import FORMAT, AWQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel_torch.awq_search import wide_float64
 
 
@@ -174,7 +175,7 @@ def _fixture(seed):
     ).eval()
     processor = AWQProcessor(
         tokenizer=None,
-        qcfg=AWQConfig(device="cpu", group_size=GROUP_SIZE, sym=True),
+        qcfg=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=GROUP_SIZE, sym=True),
         calibration=CalibrationConfig(),
         gptq_model=types.SimpleNamespace(model=layer, rotary_embedding=None),
         model=layer,

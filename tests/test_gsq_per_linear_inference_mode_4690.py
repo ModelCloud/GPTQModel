@@ -148,11 +148,11 @@ def test_tiny_awq_gsq_quantizes_and_reloads(tmp_path: Path):
 
     model = GPTQModel.load(
         str(model_dir),
-        quant=AWQConfig(
+        quantization=AWQConfig(
             bits=4,
             group_size=32,
             desc_act=False,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             gsq=GSQConfig(enabled=True, steps=2),
         ),
         backend=BACKEND.TORCH,

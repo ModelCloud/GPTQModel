@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from gptqmodel import FITQConfig
+from gptqmodel import FITQConfig, OffloadConfig
 from gptqmodel.nn_modules.qlinear.fitq import FITQLinear
 from gptqmodel.nn_modules.qlinear.tetra_torch import TetraLinear
 from gptqmodel.quantization.config import TetraConfig
@@ -22,7 +22,7 @@ def tetra_fixture():
     hessian = torch.eye(26, dtype=torch.float32)
     task = Tetra(
         linear,
-        TetraConfig(search_effort="fast", percdamp=0.05, offload_to_disk=False),
+        TetraConfig(search_effort="fast", percdamp=0.05, offload=OffloadConfig(enabled=False)),
     )
     task.nsamples = 256
     result, _ = task.quantize_weight(linear.weight.detach().float(), hessian)
@@ -36,7 +36,7 @@ def fitq_fixture():
     inputs = torch.randn(128, 32)
     task = FITQ(
         linear,
-        FITQConfig(bits=3, keep=16, offload_to_disk=False),
+        FITQConfig(bits=3, keep=16, offload=OffloadConfig(enabled=False)),
         bits=3,
     )
     task.add_batch(inputs)

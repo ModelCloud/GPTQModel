@@ -17,6 +17,8 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel.utils.load_policy import PlacementConfig
+
 
 _CALIBRATION_TEXTS = [
     "tiny jointq calibration sample one with enough tokens to survive minimum length filtering",
@@ -83,11 +85,11 @@ def _quantize(model_dir: Path, output_dir: Path, jointq, calibration, *, dynamic
         desc_act=False,
         jointq=jointq,
         dynamic=dynamic,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     model = GPTQModel.load(
         str(model_dir),
-        quant=quantize_config,
+        quantization=quantize_config,
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.bfloat16),
     )

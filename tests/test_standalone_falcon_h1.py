@@ -26,7 +26,7 @@ def save_hybrid_tokenizer(dst):
 
 @pytest.fixture(scope="module", params=["ungated_norm", "norm_first", "gate_first", "gate_first_gptq"])
 def packed(request, tmp_path_factory):
-    from gptqmodel import ShardConfig
+    from gptqmodel import SaveConfig, ShardConfig
     from gptqmodel.models.ports.native.falcon_h1.configuration_falcon_h1 import FalconH1Config
     from gptqmodel.models.ports.native.falcon_h1.modeling_falcon_h1 import FalconH1ForCausalLM
 
@@ -62,7 +62,7 @@ def packed(request, tmp_path_factory):
         time_step_limit=(0.05, 0.2),
     )
     torch.manual_seed(123)
-    FalconH1ForCausalLM(cfg).half().save(root / "dense", shard=ShardConfig(layout="flat", max_shard_size="32KB"))
+    FalconH1ForCausalLM(cfg).half().save(root / "dense", config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="32KB")))
     save_hybrid_tokenizer(dst=root / "dense")
     mode = "convert_gptq_v2" if request.param.endswith("_gptq") else "convert"
     return convert_sharded(root / "dense", root / "packed", mode)

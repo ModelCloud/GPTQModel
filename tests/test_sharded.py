@@ -6,7 +6,7 @@
 # -- do not touch
 import os
 
-from gptqmodel import ShardConfig
+from gptqmodel import SaveConfig, ShardConfig
 
 
 os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
@@ -43,7 +43,7 @@ class TestSharded(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             model.save(
                 tmp_dir,
-                shard=ShardConfig(layout="flat", max_shard_size="100MB")
+                config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="100MB"))
             )
 
             del model
@@ -78,7 +78,7 @@ class TestSharded(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             model.save(
                 tmp_dir,
-                shard=ShardConfig(layout="single"),
+                config=SaveConfig(shard=ShardConfig(layout="single")),
             )
 
             del model

@@ -6,7 +6,7 @@ import json
 import pytest
 import torch
 
-from gptqmodel import ShardConfig
+from gptqmodel import SaveConfig, ShardConfig
 from gptqmodel.models.ports.inkling2 import Inkling2TextConfig
 from gptqmodel.models.ports.inkling2_loop.configuration import Inkling2LoopTextConfig
 from gptqmodel.models.ports.native.inkling.configuration_inkling import InklingTextConfig
@@ -59,7 +59,7 @@ def test_omitted_physical_rows_reload_from_checkpoint(tmp_path):
     with torch.inference_mode():
         expected = model(ids).logits
     assert expected.shape[-1] == 63
-    model.save(tmp_path, shard=ShardConfig(layout="flat", max_shard_size="32KB"))
+    model.save(tmp_path, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="32KB")))
     path = tmp_path / "config.json"
     data = json.loads(path.read_text())
     del data["lm_head_size"]

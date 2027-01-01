@@ -4,6 +4,7 @@ from torch.nn import functional as F
 
 from ..depth_anything.processing import DepthAnythingImageProcessor, DepthAnythingProcessor
 from ..runtime import BatchFeature
+from ..runtime.image_utils import PILImageResampling
 
 
 def padding(height, width):
@@ -11,14 +12,19 @@ def padding(height, width):
 
 
 class ZoeDepthImageProcessor(DepthAnythingImageProcessor):
+    resample = PILImageResampling.BILINEAR
     do_pad = True
     ensure_multiple_of = 32
+    image_mean = [0.5] * 3
+    image_std = [0.5] * 3
+    size = {"height": 384, "width": 512}
 
     def _preprocess(
         self,
         images,
         *,
         do_resize,
+        resample,
         size,
         do_rescale,
         rescale_factor,
@@ -31,6 +37,10 @@ class ZoeDepthImageProcessor(DepthAnythingImageProcessor):
         ensure_multiple_of,
         **kwargs,
     ):
+        from ..runtime.image_utils import pil_torch_interpolation_mapping
+
+        interpolation = pil_torch_interpolation_mapping.get(resample, resample)
+        mode = interpolation.value if interpolation is not None else "bilinear"
         values = []
         for image in images:
             batch = image[None].float()
@@ -41,7 +51,10 @@ class ZoeDepthImageProcessor(DepthAnythingImageProcessor):
                 batch = F.pad(batch, (w, w, h, h), "reflect")
             if do_resize:
                 target = self._resize_target(batch.shape[-2:], size, keep_aspect_ratio, ensure_multiple_of)
-                batch = F.interpolate(batch, (target.height, target.width), mode="bilinear", align_corners=True)
+                if mode in ("bilinear", "bicubic"):
+                    batch = F.interpolate(batch, (target.height, target.width), mode=mode, align_corners=True)
+                else:
+                    batch = self.resize(batch, target, resample=resample)
             if do_normalize:
                 batch = self.normalize(batch, image_mean, image_std)
             values.append(batch[0])

@@ -33,6 +33,7 @@ from awq_neutrality import (
 )
 from transformers.cache_utils import Cache, LinearAttentionLayer
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.module_looper import ModuleLooper
 from gptqmodel.models._const import EXPERT_INDEX_PLACEHOLDER
 from gptqmodel.models.auto import MODEL_MAP
@@ -41,6 +42,7 @@ from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.looped_capture import LoopedLayerCaptureMixin
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.quantization.awq.utils.module import get_op_name
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.model import find_modules, get_layers_with_prefixes
 
 
@@ -285,7 +287,7 @@ def inkling2_case():
     previous = definition.require_load_processor
     definition.require_load_processor = False
     try:
-        wrapper = definition(model=model, quantized=False, quantize_config=None)
+        wrapper = definition(model=model, quantized=False, quantization=None)
     finally:
         definition.require_load_processor = previous
 
@@ -301,7 +303,7 @@ def inkling2_case():
 
 
 def _quantizable_specs(definition, config) -> tuple[str, ...]:
-    blocks = definition.simple_layer_modules(model_config=config, quantize_config=QC)
+    blocks = definition.simple_layer_modules(model_config=config, quantization=QC)
     return tuple(sorted({name.split(":", 1)[0] for block in blocks for name in block}))
 
 
@@ -514,7 +516,7 @@ def test_inkling2_loop_looper_and_moe_hooks_use_the_plan(inkling2_case):
     assert looper._extract_moe_group_key("mlp.experts.1.gate") == "mlp.experts.1"
     assert looper._extract_moe_group_key("mlp.gate") is None
 
-    blocks = definition.simple_layer_modules(model_config=inkling2_case.config, quantize_config=QC)
+    blocks = definition.simple_layer_modules(model_config=inkling2_case.config, quantization=QC)
     expert_blocks = [block for block in blocks if any(".experts." in name for name in block)]
     assert expert_blocks
 
@@ -702,7 +704,7 @@ def test_inkling2_loop_replay_rebuilds_block_states_and_masks():
     previous = definition.require_load_processor
     definition.require_load_processor = False
     try:
-        wrapper = definition(model=model, quantized=False, quantize_config=None)
+        wrapper = definition(model=model, quantized=False, quantization=None)
     finally:
         definition.require_load_processor = previous
 
@@ -814,15 +816,14 @@ def test_inkling2_loop_replay_serves_every_loop_invocation():
     previous = definition.require_load_processor
     definition.require_load_processor = False
     try:
-        wrapper = definition(model=model, quantized=False, quantize_config=None)
+        wrapper = definition(model=model, quantized=False, quantization=None)
     finally:
         definition.require_load_processor = previous
     wrapper.quantize_config = SimpleNamespace(
-        device=torch.device("cpu"),
+        placement=PlacementConfig(device=torch.device("cpu"), compute_device_filter=None),
         activation_mode=None,
         activation_recipe=None,
-        offload_to_disk=False,
-        compute_device_filter=None,
+        offload=OffloadConfig(enabled=False),
     )
 
     cache = wrapper.build_quantization_input_cache(
@@ -948,15 +949,14 @@ def test_inkling2_loop_looped_capture_populates_lm_head_banks():
     previous = definition.require_load_processor
     definition.require_load_processor = False
     try:
-        wrapper = definition(model=model, quantized=False, quantize_config=None)
+        wrapper = definition(model=model, quantized=False, quantization=None)
     finally:
         definition.require_load_processor = previous
     wrapper.quantize_config = SimpleNamespace(
-        device=torch.device("cpu"),
+        placement=PlacementConfig(device=torch.device("cpu"), compute_device_filter=None),
         activation_mode=None,
         activation_recipe=None,
-        offload_to_disk=False,
-        compute_device_filter=None,
+        offload=OffloadConfig(enabled=False),
     )
 
     wrapper.build_quantization_input_cache(
@@ -1066,15 +1066,14 @@ def test_inkling2_loop_looped_lm_head_banks_use_batch_identity():
     previous = definition.require_load_processor
     definition.require_load_processor = False
     try:
-        wrapper = definition(model=model, quantized=False, quantize_config=None)
+        wrapper = definition(model=model, quantized=False, quantization=None)
     finally:
         definition.require_load_processor = previous
     wrapper.quantize_config = SimpleNamespace(
-        device=torch.device("cpu"),
+        placement=PlacementConfig(device=torch.device("cpu"), compute_device_filter=None),
         activation_mode=None,
         activation_recipe=None,
-        offload_to_disk=False,
-        compute_device_filter=None,
+        offload=OffloadConfig(enabled=False),
     )
 
     wrapper.build_quantization_input_cache(
@@ -1418,15 +1417,14 @@ def inkling2_lm_head_case():
     previous = definition.require_load_processor
     definition.require_load_processor = False
     try:
-        wrapper = definition(model=model, quantized=False, quantize_config=None)
+        wrapper = definition(model=model, quantized=False, quantization=None)
     finally:
         definition.require_load_processor = previous
     wrapper.quantize_config = SimpleNamespace(
-        device=torch.device("cpu"),
+        placement=PlacementConfig(device=torch.device("cpu"), compute_device_filter=None),
         activation_mode=None,
         activation_recipe=None,
-        offload_to_disk=False,
-        compute_device_filter=None,
+        offload=OffloadConfig(enabled=False),
     )
     return SimpleNamespace(model=model, wrapper=wrapper, layers=layers)
 

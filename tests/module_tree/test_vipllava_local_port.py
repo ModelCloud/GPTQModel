@@ -15,6 +15,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     ModelConfig,
+    OffloadConfig,
     PlacementConfig,
 )
 from gptqmodel.models.definitions.vipllava import VipLlavaQModel
@@ -124,10 +125,10 @@ def test_projection_uses_ordered_layers_and_released_norm(tmp_path, checkpoint):
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_packed_round_trip_with_image_processor(tmp_path, checkpoint, method):
-    quantizer = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
+    quantizer = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     if method is AWQConfig:
         quantizer.fallback = None
-    model = GPTQModel.load(tmp_path, quant=quantizer, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    model = GPTQModel.load(tmp_path, quantization=quantizer, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     image_prompt = {"images": pixels(), "text": "<image>what is in the red box", "return_tensors": "pt"}
     batch = model.processor(**image_prompt)
     model.quantize(CalibrationConfig(dataset=[batch], batch_size=1, min_length=1), backend=BACKEND.TORCH)

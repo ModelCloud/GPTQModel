@@ -278,7 +278,7 @@ class StageInputsCapture:
 
         # materialize / move.to CPU for initial input capture and for first layer to minimize VRAM usage, inputs will be stored on CPU
         # and to mimic behavior of offload_to_disk=False for offload_to_disk=True
-        # Use calibration_data_device to specify device for calibration data (or "balanced" for round-robin across GPUs)
+        # Use CalibrationConfig.device to specify device for calibration data (or "balanced" for round-robin across GPUs)
         def _materialize_capture_layer(index: int, path: Optional[str]) -> torch.nn.Module:
             layer = layers[index]
             layer_device = resident_execution_device(layer)
@@ -320,16 +320,16 @@ class StageInputsCapture:
             layers[0] = _materialize_capture_layer(0, module_path)
         cur_layer_device = CPU
 
-        # Use calibration_data_device if specified, otherwise use cur_layer_device
-        calib_device_cfg = self.gptq_model.quantize_config.calibration_data_device
+        # Use CalibrationConfig.device if specified, otherwise use cur_layer_device
+        calib_device_cfg = getattr(getattr(self.looper, "calibration", None), "device", None)
 
         # Prepare devices for balanced mode
         balanced_devices: List[torch.device] = []
         if calib_device_cfg == "balanced":
             # Get all available devices of same type as the quantization device
-            all_devices = select_forward_devices(self.gptq_model.quantize_config.device)
+            all_devices = select_forward_devices(self.gptq_model.quantize_config.placement.device)
             # Apply compute_device_filter if set
-            compute_device_filter = self.gptq_model.quantize_config.compute_device_filter
+            compute_device_filter = self.gptq_model.quantize_config.placement.compute_device_filter
             if compute_device_filter is not None:
                 balanced_devices = compute_device_filter(all_devices)
                 if not balanced_devices:
@@ -546,7 +546,7 @@ class StageInputsCapture:
             # All CPU-bound setup is done here, so joining now costs only the prewarm's
             # remaining tail; racing it instead would pay the init a second time inline.
             await_torch_linear_prewarm(
-                self.gptq_model.quantize_config.device,
+                self.gptq_model.quantize_config.placement.device,
                 _forward_dtype(self.gptq_model.model),
             )
             if spill_path is not None and calibration_batches and not multi_branch:
@@ -556,10 +556,10 @@ class StageInputsCapture:
                 if balanced_devices:
                     batch_device = balanced_devices[(batch_index - 1) % len(balanced_devices)]
                 if self.gptq_model.ATTN_MASKS_REQUIRED_FOR_INPUT:
-                    forward_device = self.gptq_model.quantize_config.device
+                    forward_device = self.gptq_model.quantize_config.placement.device
                 else:
                     forward_device = (
-                        self.gptq_model.quantize_config.device
+                        self.gptq_model.quantize_config.placement.device
                         if _has_vision_inputs(example)
                         else cur_layer_device
                     )
@@ -584,8 +584,8 @@ class StageInputsCapture:
                     begin_example(example=example, batch_device=forward_device)
                 try:
                     with ctx(
-                        DEVICE_THREAD_POOL.read_lock(self.gptq_model.quantize_config.device),
-                        device_ctx(self.gptq_model.quantize_config.device),
+                        DEVICE_THREAD_POOL.read_lock(self.gptq_model.quantize_config.placement.device),
+                        device_ctx(self.gptq_model.quantize_config.placement.device),
                     ):
                         self.gptq_model.run_input_capture(
                             example,

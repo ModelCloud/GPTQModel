@@ -52,7 +52,7 @@ def test_config_defaults_and_validation():
     assert config.share_gate_up is True
     assert config.warmup_steps == 0
     assert config.layout_version == "flatquant-v1"
-    assert config.offload_to_disk is False
+    assert config.offload.enabled is False
     assert config.lm_head is False
 
     for bits in (2, 3, 4, 8):

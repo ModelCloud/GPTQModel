@@ -35,7 +35,7 @@ def test_minimax_m3_local_config_selects_definition():
 def test_minimax_m3_module_tree_covers_dense_sparse_and_indexer_paths():
     layer_modules = MiniMaxM3VLGPTQ.simple_layer_modules(
         model_config=SimpleNamespace(text_config=SimpleNamespace(num_local_experts=2)),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
     flat_modules = {name for block in layer_modules for name in block}
 

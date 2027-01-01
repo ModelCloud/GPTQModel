@@ -3,6 +3,7 @@
 """Map published Fun-ASR-Nano tensor names to the runtime projections."""
 
 _ALIASES = {
+    "post_attention_layernorm": "post_attn_layernorm",
     "embed_tokens": "token_embedding", "q_proj": "q", "k_proj": "k", "v_proj": "v", "o_proj": "out",
     "gate_proj": "gate", "up_proj": "up", "down_proj": "down", "fc1": "up", "fc2": "down",
     "linear_1": "up", "linear_2": "down",

@@ -20,7 +20,7 @@ from tests.test_standalone_llama import convert_sharded
 def checkpoint(request, tmp_path_factory):
     from tokenizers import Tokenizer, models
 
-    from gptqmodel import ShardConfig
+    from gptqmodel import SaveConfig, ShardConfig
     from gptqmodel.models.ports.runtime import TokenizersBackend
     from tests.test_hymba_local_port import tiny_model
 
@@ -46,7 +46,7 @@ def checkpoint(request, tmp_path_factory):
         calc_logits_for_entire_prompt=True,
     ).half()
     dense = root / "dense"
-    model.save(dense, shard=ShardConfig(layout="flat", max_shard_size="4KB"))
+    model.save(dense, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="4KB")))
     TokenizersBackend(
         tokenizer_object=Tokenizer(models.WordLevel({str(i): i for i in range(37)}, unk_token="0")),
         unk_token="0", pad_token="0", bos_token="1",

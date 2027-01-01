@@ -23,6 +23,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.gptq_processor import GPTQProcessor
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.native_processor import NATIVE_INPUTS_STATE_KEY
@@ -123,7 +124,7 @@ def test_padding_only_capture_reaches_rtn_fallback(use_foem):
     config = QuantizeConfig(
         bits=4,
         group_size=8,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         foem=FOEMConfig(alpha=0.25) if use_foem else None,
     )
     processor = GPTQProcessor(

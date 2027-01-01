@@ -17,6 +17,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
 )
 from gptqmodel.models.definitions.fsmt import FSMTQModel
@@ -232,8 +233,8 @@ def test_nested_checkpoint_tokenizer_and_packed_reload(tmp_path, legacy_checkpoi
     assert native_tokenizer.encode("a b") == [4, 5, 2]
 
     options = {'backend': BACKEND.TORCH, 'dtypes': DtypeConfig(compute=torch.bfloat16), 'attn': EagerAttn()}
-    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig, fallback=None)
-    model = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder=subfolder, offline=True), **options)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig), fallback=None)
+    model = GPTQModel.load(tmp_path, quantization=quant, hub=HubConfig(subfolder=subfolder, offline=True), **options)
     training = [
         model.tokenizer(text, text_target=target, return_tensors="pt")
         for text, target in (("a b a c", "b c a c"), ("b c a a", "c a b b"), ("a c c b", "a c b a"))
@@ -256,3 +257,16 @@ def test_nested_checkpoint_tokenizer_and_packed_reload(tmp_path, legacy_checkpoi
         before = model(**input_ids, decoder_input_ids=prefix).logits
         after = reloaded(**input_ids, decoder_input_ids=prefix).logits
     torch.testing.assert_close(before, after, rtol=0, atol=0)
+
+
+@torch.no_grad()
+def test_left_padded_cached_decode_matches_full():
+    torch.manual_seed(37)
+    model = FSMTForConditionalGeneration(FSMTConfig(**_TINY)).eval()
+    src = torch.tensor([[7, 8], [9, 10]])
+    ids = torch.tensor([[1, 2, 5, 7], [2, 4, 6, 8]])
+    mask = ids.ne(1).long()
+    full = model(input_ids=src, decoder_input_ids=ids, decoder_attention_mask=mask, use_cache=False)
+    pre = model(input_ids=src, decoder_input_ids=ids[:, :3], decoder_attention_mask=mask[:, :3], use_cache=True)
+    step = model(input_ids=src, decoder_input_ids=ids[:, 3:], decoder_attention_mask=mask, cache=pre.cache, use_cache=True)
+    torch.testing.assert_close(step.logits, full.logits[:, 3:], atol=1e-6, rtol=1e-5)

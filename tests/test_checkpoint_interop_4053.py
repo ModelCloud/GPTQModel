@@ -52,6 +52,8 @@ from gptqmodel.quantization.awq.utils.packing_utils import pack_awq
 from gptqmodel.utils.gemv import calculate_zeros_width
 from gptqmodel.utils.model import convert_gptq_v2_to_v1_format
 from gptqmodel.utils.python import has_gil_disabled
+from gptqmodel_torch import BatchConfig
+from tests.accelerator_gates import requires_nvidia_cuda
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
@@ -546,8 +548,8 @@ def _build_legacy_qzeros_checkpoint(tmp_path):
 
     wrapped = GPTQModel.load(
         str(current_dir),
-        quant=QuantizeConfig(
-            bits=BITS, group_size=GROUP, desc_act=False, sym=True, device="cpu",
+        quantization=QuantizeConfig(
+            bits=BITS, group_size=GROUP, desc_act=False, sym=True, placement=PlacementConfig(device="cpu"),
         ),
         backend=BACKEND.GPTQ_TORCH,
     )
@@ -799,8 +801,8 @@ def test_hf_bridge_save_pretrained_refuses_runtime_layout(tmp_path, backend, ker
     marks only the loaded instance, leaving Transformers untouched.
     """
 
-    if not torch.cuda.is_available():
-        pytest.skip("a Marlin/ExLlamaV2 runtime needs a CUDA device")
+    if not requires_nvidia_cuda():
+        pytest.skip("a Marlin/ExLlamaV2 runtime needs an NVIDIA CUDA device")
 
     from gptqmodel.utils.checkpoint_state import is_checkpoint_serialization
 
@@ -842,8 +844,8 @@ def test_native_writer_still_saves_runtime_layout_kernel(tmp_path, backend):
     loadable.
     """
 
-    if not torch.cuda.is_available():
-        pytest.skip("a Marlin/ExLlamaV2 runtime needs a CUDA device")
+    if not requires_nvidia_cuda():
+        pytest.skip("a Marlin/ExLlamaV2 runtime needs an NVIDIA CUDA device")
 
     source = _hf_bridge_checkpoint(tmp_path / "source")
     model = GPTQModel.load(
@@ -1279,7 +1281,7 @@ def test_native_paged_dispatch_interleaved_quantized_model(tmp_path, device, fam
         tiny = GraniteForCausalLM(config).half()
     _build_gptq_v1_checkpoint(path, (config, tiny))
     wrapper = _load(path, device=runtime_device)
-    dispatch = wrapper.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, radix=RadixConfig()), max_batch_size=2)
+    dispatch = wrapper.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, radix=RadixConfig()), batching=BatchConfig(batch=2))
     prompts = {"a": [1, 7, 8, 3, 4], "b": [1, 7, 9], "c": [1, 7, 8, 3, 5]}
     expected = {}
     for name, prompt in prompts.items():
@@ -1307,7 +1309,7 @@ def test_native_paged_dispatch_interleaved_quantized_model(tmp_path, device, fam
     assert actual == expected
     assert finished == set(prompts)
 
-    with wrapper.continuous_batcher(kv=KVCacheConfig(backend="paged", tokens_per_page=2, radix=RadixConfig()), max_batch_size=2) as batcher:
+    with wrapper.continuous_batcher(kv=KVCacheConfig(backend="paged", tokens_per_page=2, radix=RadixConfig()), batching=BatchConfig(batch=2)) as batcher:
         futures = [batcher.submit(prompt, max_new_tokens=3) for prompt in prompts.values()]
         assert [future.result(timeout=60) for future in futures] == list(expected.values())
         eos = expected["a"][0]

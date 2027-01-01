@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from torch.utils._python_dispatch import TorchDispatchMode
 
 import gptqmodel.utils.exl3_capture_frontier as frontier_module
 from gptqmodel.looper.exllamav3_processor import EXL3Processor
@@ -395,3 +396,174 @@ def test_processor_commits_and_restores_before_replay(tmp_path, monkeypatch) -> 
             "count": 32,
         }
     assert load_devices == ["cpu", "cpu"]
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_processor_hydrates_frontier_directly_to_cuda(
+    tmp_path, monkeypatch
+) -> None:
+    subset = _subset()
+    root = tmp_path / "frontier"
+    configure_kernel(KernelConfig(exl3_capture_frontier=str(root)))
+    try:
+        captured = _processor(subset, captured=True)
+        captured.commit_subset_capture_frontier(
+            layer_index=3,
+            subset_index=1,
+            subset_total=4,
+            subset=subset,
+        )
+        resumed = _processor(subset, captured=False)
+        assert resumed.restore_subset_capture_frontier(
+            layer_index=3,
+            subset_index=1,
+            subset_total=4,
+            subset=subset,
+        )
+        load_devices = []
+        load_record_hessian = EXL3CaptureFrontierStore.load_record_hessian
+
+        def tracked_load(record, *, device="cpu"):
+            load_devices.append(str(device))
+            return load_record_hessian(record, device=device)
+
+        monkeypatch.setattr(
+            EXL3CaptureFrontierStore,
+            "load_record_hessian",
+            staticmethod(tracked_load),
+        )
+        target = torch.device("cuda", torch.cuda.current_device())
+        for task in resumed.tasks.values():
+            capture = task["capture"]
+            resumed._hydrate_capture_frontier(
+                task_entry=task,
+                capture=capture,
+                target_device=target,
+            )
+            assert capture.H.device == target
+            assert torch.equal(
+                capture.H.cpu(), torch.eye(4, dtype=torch.float32)
+            )
+        assert load_devices == [str(target), str(target)]
+    finally:
+        configure_kernel(None)
+
+
+class _LiveTensorProbe(TorchDispatchMode):
+    """Peak live tensor storage allocated by Torch ops inside one call."""
+
+    def __init__(self, ignore=()):
+        super().__init__()
+        self._refs = {}
+        self.peak = 0
+        self._ignore = {
+            tensor.untyped_storage().data_ptr()
+            for tensor in ignore
+            if isinstance(tensor, torch.Tensor) and tensor.numel() > 0
+        }
+
+    def _clean(self):
+        for ptr in [ptr for ptr, (ref, _) in self._refs.items() if ref() is None]:
+            del self._refs[ptr]
+
+    def _track(self, result):
+        if isinstance(result, torch.Tensor):
+            items = [result]
+        elif isinstance(result, (tuple, list)):
+            items = [item for item in result if isinstance(item, torch.Tensor)]
+        else:
+            items = []
+        self._clean()
+        for tensor in items:
+            if tensor.numel() == 0:
+                continue
+            storage = tensor.untyped_storage()
+            ptr = storage.data_ptr()
+            if ptr in self._refs or ptr in self._ignore:
+                continue
+            self._refs[ptr] = (weakref.ref(storage), storage.nbytes())
+        self.peak = max(self.peak, self.live_bytes())
+
+    def live_bytes(self):
+        self._clean()
+        return sum(size for _, size in self._refs.values())
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        result = func(*args, **(kwargs or {}))
+        self._track(result)
+        return result
+
+
+def test_streaming_commit_bounds_duplicate_hessian_scratch(tmp_path) -> None:
+    side = 4096
+    generator = torch.Generator().manual_seed(1806)
+    hessian = torch.randn((side, side), generator=generator)
+    store = EXL3CaptureFrontierStore(tmp_path / "frontier", family_join=FAMILY_JOIN)
+    descriptors = [
+        EXL3CaptureDescriptor(
+            module=named.full_name,
+            sample_count=32,
+            route_evidence={"schema": "test-route", "expert": 7, "count": 32},
+        )
+        for named in _subset().values()
+    ]
+
+    def load_hessian(_module):
+        return hessian.clone()
+
+    probe = _LiveTensorProbe(ignore=(hessian,))
+    with probe:
+        manifest = store.commit_streaming(
+            layer_index=3,
+            subset_index=1,
+            subset_total=4,
+            subset=_subset(),
+            descriptors=descriptors,
+            hessian_loader=load_hessian,
+        )
+    assert probe.peak < 96 * 1024 * 1024
+    assert len(manifest["captures"]) == 2
+    assert len(list(store.root.rglob("*.safetensors"))) == 1
+    restored = store.restore(
+        layer_index=3,
+        subset_index=1,
+        subset_total=4,
+        subset=_subset(),
+    )
+    assert restored is not None
+    for state in restored.values():
+        assert torch.equal(state.hessian, hessian)
+
+
+def test_streaming_commit_rejects_drift_in_tail_chunk(tmp_path) -> None:
+    store = EXL3CaptureFrontierStore(tmp_path / "frontier", family_join=FAMILY_JOIN)
+    side = 2048
+    hessian = torch.eye(side, dtype=torch.float32)
+    descriptors = [
+        EXL3CaptureDescriptor(
+            module=named.full_name,
+            sample_count=32,
+            route_evidence={"schema": "test-route", "expert": 7, "count": 32},
+        )
+        for named in _subset().values()
+    ]
+    loads = 0
+
+    def load_hessian(_module):
+        nonlocal loads
+        loads += 1
+        result = hessian.clone()
+        if loads == 2:
+            result[-1, -1] += 1.0
+        return result
+
+    with pytest.raises(EXL3CaptureFrontierError, match="not identical"):
+        store.commit_streaming(
+            layer_index=3,
+            subset_index=1,
+            subset_total=4,
+            subset=_subset(),
+            descriptors=descriptors,
+            hessian_loader=load_hessian,
+        )
+    assert not list(store.root.iterdir())

@@ -4,6 +4,7 @@
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.nn_modules.qlinear.w4a_nvfp4 import W4ANVFP4Linear, _swizzle_scales, nvfp4_input
 from gptqmodel.nn_modules.qlinear.w4a_nvfp4_cuda import nvfp4_decode, nvfp4_pack_and_swizzle
 from gptqmodel.quantization.activation_floatx import (
@@ -233,7 +234,7 @@ def _module(k=128, n=128, device="cpu"):
 def test_nvfp4_config_and_exact_weight_planes(tmp_path):
     config = QuantizeConfig(
         bits=4, group_size=128, sym=True, desc_act=False,
-        activation="w4a_nvfp4", offload_to_disk=False,
+        activation="w4a_nvfp4", offload=OffloadConfig(enabled=False),
     )
     config.save(str(tmp_path))
     loaded = QuantizeConfig.load(str(tmp_path))
@@ -241,26 +242,26 @@ def test_nvfp4_config_and_exact_weight_planes(tmp_path):
     assert loaded.activation_recipe == "least_squares"
     legacy = QuantizeConfig(
         bits=4, group_size=128, sym=True, desc_act=False,
-        activation={"mode": "w4a_nvfp4"}, offload_to_disk=False,
+        activation={"mode": "w4a_nvfp4"}, offload=OffloadConfig(enabled=False),
     )
     assert legacy.activation == {"mode": "w4a_nvfp4", "recipe": "least_squares"}
     assert legacy.activation_recipe == "least_squares"
     nvidia = QuantizeConfig(
         bits=4, group_size=128, sym=True, desc_act=False,
         activation={"mode": "w4a_nvfp4", "recipe": "nvidia"},
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     assert nvidia.activation_recipe == "nvidia"
     headroom = QuantizeConfig(
         bits=4, group_size=128, sym=True, desc_act=False,
         activation={"mode": "w4a_nvfp4", "recipe": "nvidia_headroom"},
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     assert headroom.activation_recipe == "nvidia_headroom"
     least_squares_headroom = QuantizeConfig(
         bits=4, group_size=128, sym=True, desc_act=False,
         activation={"mode": "w4a_nvfp4", "recipe": "least_squares_headroom"},
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     assert least_squares_headroom.activation_recipe == "least_squares_headroom"
     module = _module()

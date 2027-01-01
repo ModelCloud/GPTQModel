@@ -60,7 +60,7 @@ def _checkpoint_key(name):
 
 
 def _wrapper(model):
-    return KlearQModel(model=model, quantized=False, quantize_config=None)
+    return KlearQModel(model=model, quantized=False, quantization=None)
 
 
 @pytest.mark.parametrize("device", ["cpu", "meta"])

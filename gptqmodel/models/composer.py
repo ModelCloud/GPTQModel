@@ -78,8 +78,8 @@ class Quantize:
             raise TypeError(
                 "Quantize: `model` is a model name or path. For a loaded model, call `model.quantize(...)`."
             )
-        if "quant" in load:
-            raise TypeError("Quantize: the first argument is the recipe; `quant` is not accepted.")
+        if {"quant", "quantize_config", "quantize", "quantization"}.intersection(load):
+            raise TypeError("Quantize: the first argument is the recipe; omit quantization=.")
         if isinstance(data, (str, bytes)):
             raise TypeError("Quantize: `data` is a list of texts or samples, not one string.")
         self.recipe = recipe if isinstance(recipe, RecipeMix) else as_recipe(recipe, "Quantize: the recipe")
@@ -132,7 +132,7 @@ class Quantize:
 
         from .auto import GPTQModel
 
-        model = GPTQModel.load(self.model, quant=config, **self.load)
+        model = GPTQModel.load(self.model, quantization=config, **self.load)
         if isinstance(self.recipe, RecipeMix):
             # A rule that matches nothing would otherwise be ignored in silence.
             self.recipe.check(name for name, _ in model.model.named_modules())

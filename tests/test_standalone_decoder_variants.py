@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from gptqmodel import ShardConfig
+from gptqmodel import SaveConfig, ShardConfig
 from tests.test_standalone_llama import _worker, compare_decoding
 from tests.test_standalone_rwkv import write_tokenizer
 
@@ -66,7 +66,7 @@ def packed_decoder(request, tmp_path_factory):
         for key, weight in model.named_parameters():
             if "norm" in key or key.endswith(".bias"):
                 weight.add_(torch.randn_like(weight) * 0.05)
-    model.save(source, shard=ShardConfig(layout="flat", max_shard_size="64KB"))
+    model.save(source, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="64KB")))
     write_tokenizer(source)
     target = source / "packed"
     _worker(mode, source, "cpu", target)

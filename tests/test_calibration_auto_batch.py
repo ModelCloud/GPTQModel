@@ -25,6 +25,7 @@ from gptqmodel.utils.calibration import (
     AUTO_BATCH_SIZE,
     auto_batch_size,
 )
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 def _pick(**overrides):
@@ -90,7 +91,7 @@ def _stub_qmodel(*, device="cpu", hidden=64, layers=2):
         config=types.SimpleNamespace(hidden_size=hidden, num_hidden_layers=layers),
         parameters=lambda: iter(parameters),
     )
-    return types.SimpleNamespace(model=model, quantize_config=types.SimpleNamespace(device=device))
+    return types.SimpleNamespace(model=model, quantize_config=types.SimpleNamespace(placement=PlacementConfig(device=device)))
 
 
 def test_cpu_runs_stay_at_one_row():
@@ -277,7 +278,7 @@ def _composite_qmodel(text_config, *, device="cuda:0"):
         config=_CompositeConfig(text_config),
         parameters=lambda: iter(parameters),
     )
-    return types.SimpleNamespace(model=model, quantize_config=types.SimpleNamespace(device=device))
+    return types.SimpleNamespace(model=model, quantize_config=types.SimpleNamespace(placement=PlacementConfig(device=device)))
 
 
 def test_composite_config_reads_the_text_config_dims(monkeypatch):

@@ -9,7 +9,7 @@ import pytest
 import torch
 from model_test import ModelTest
 
-from gptqmodel import BACKEND
+from gptqmodel import BACKEND, OffloadConfig
 from gptqmodel.nn_modules.qlinear import macaq as macaq_linear_module
 from gptqmodel.nn_modules.qlinear.macaq import MacaqTritonLinear
 from gptqmodel.quantization import FORMAT, METHOD
@@ -70,7 +70,7 @@ class TestLlama3_2_MACaQ(ModelTest):
             n_flip_iters=self.MACAQ_N_FLIP_ITERS,
             had_block=self.MACAQ_HAD_BLOCK,
             pre_alpha=self.MACAQ_PRE_ALPHA,
-            offload_to_disk=self.OFFLOAD_TO_DISK,
+            offload=OffloadConfig(enabled=self.OFFLOAD_TO_DISK),
         )
 
     def run_eval_tasks(self, model, backend, trust_remote_code=False):

@@ -25,6 +25,7 @@ import gc
 import sys
 import threading
 import time
+import weakref
 
 import pytest
 import torch
@@ -52,6 +53,7 @@ def _kernel(
     codes: torch.Tensor | None = None,
     bias: torch.Tensor | None = None,
     activation_quant_method: str = "none",
+    weight_dtype: torch.dtype = torch.float8_e4m3fn,
 ) -> TorchFP8Linear:
     module = TorchFP8Linear(
         bits=8,
@@ -61,7 +63,7 @@ def _kernel(
         in_features=in_features,
         out_features=out_features,
         bias=bias is not None,
-        format="float8_e4m3fn",
+        format=str(weight_dtype).removeprefix("torch."),
         weight_scale_method=method,
         weight_block_size=block,
         weight_scale_semantics=semantics,
@@ -70,7 +72,7 @@ def _kernel(
     )
     if codes is None:
         codes = torch.ones((out_features, in_features), dtype=torch.float32)
-    module.register_buffer("weight", codes.to(torch.float8_e4m3fn))
+    module.register_buffer("weight", codes.to(weight_dtype))
     if isinstance(scale, torch.Tensor):
         scale_tensor = scale.to(torch.float32)
     elif method == "tensor":
@@ -281,11 +283,20 @@ def test_fp8_dequant_chunks_match_independent_reference(
     monkeypatch.setattr(
         fp8_module, "_FP8_DECODE_SCRATCH_BYTES", chunk_bytes, raising=False
     )
-    calls = _chunk_recorder(
-        module,
-        monkeypatch,
-        "_decode_weight_chunk" if device == "cuda" else "_expanded_scale_chunk",
-    )
+    if device == "cuda" and (
+        fp8_module.IS_ROCM or fp8_module.device_supports_native_fp8(module.weight.device)
+    ):
+        calls = _chunk_recorder(module, monkeypatch, "_decode_weight_chunk")
+    else:
+        # CUDA devices without native E4M3 also use the CPU LUT decoder.
+        calls = []
+        original = fp8_module.dequantize_fp8
+
+        def counted(codes, **kwargs):
+            calls.append(codes.shape[0])
+            return original(codes, **kwargs)
+
+        monkeypatch.setattr(fp8_module, "dequantize_fp8", counted)
 
     with torch.inference_mode():
         actual = module.dequantize_weight(dtype=dtype)
@@ -295,10 +306,7 @@ def test_fp8_dequant_chunks_match_independent_reference(
     assert actual.shape == (cols, rows)
     assert actual.device.type == device
     assert torch.equal(actual.view(torch.uint8), expected.view(torch.uint8))
-    if device == "cuda":
-        assert len(calls) >= 2, "the bounded native decode did not chunk the rows"
-    elif method == "block":
-        assert len(calls) >= 2, "the bounded CPU block decode did not chunk the rows"
+    assert len(calls) >= 2, "the bounded decode did not chunk the rows"
 
 
 @pytest.mark.parametrize(
@@ -599,9 +607,13 @@ def test_fp8_w8a8_block_fast_epilogue_bounds_fp64_plane():
     """The per-token epilogue must not hold a full ``M x N`` FP64 plane."""
 
     out_features, in_features, rows = 8192, 4096, 2048
+    if torch.version.hip is not None or torch.cuda.get_device_capability() < (8, 0):
+        pytest.skip("native FP8 block decode requires NVIDIA SM80 or newer")
+    weight_dtype = torch.float8_e4m3fn if torch.cuda.get_device_capability() >= (8, 9) else torch.float8_e5m2
     module = _kernel(
         out_features,
         in_features,
+        weight_dtype=weight_dtype,
         method="block",
         block=(128, 128),
         scale=1.0,
@@ -756,7 +768,20 @@ def test_fp8_w8a8_block_wide_row_chunks_match_unbounded(monkeypatch):
             return module(x)
 
     full = run(1 << 60)
+    products = []
+    mm = torch.mm
+
+    def track_product(left, right, **kwargs):
+        if left.dtype != torch.float64:
+            return mm(left, right, **kwargs)
+        assert all(ref() is None for ref in products)
+        product = mm(left, right, **kwargs)
+        products.append(weakref.ref(product))
+        return product
+
+    monkeypatch.setattr(torch, "mm", track_product)
     split = run(16 * _MIB)
+    assert len(products) == 2
     assert torch.equal(split.view(torch.uint8), full.view(torch.uint8))
 
 

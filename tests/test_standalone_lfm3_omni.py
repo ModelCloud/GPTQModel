@@ -13,7 +13,7 @@ from gptqmodel_torch import KVCacheConfig, RadixConfig
 
 
 def _create_source(root):
-    from gptqmodel import ShardConfig
+    from gptqmodel import SaveConfig, ShardConfig
     from gptqmodel.models.ports.lfm3_omni.configuration_liquid_codec import LiquidCodecConfig
     from gptqmodel.models.ports.lfm3_omni.modeling_liquid_codec import LiquidCodecModel
     from tests.test_lfm3_omni_local_port import tiny_model, tiny_processor
@@ -26,7 +26,7 @@ def _create_source(root):
             for weight in native.model.audio_encoder.downsample.parameters():
                 weight.mul_(8)
         native.config.auto_map = {"AutoModelForMultimodalLM": "missing.Model"}
-        native.save(source, shard=ShardConfig(layout="flat", max_shard_size="16KB"))
+        native.save(source, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="16KB")))
         processor = tiny_processor()
         codec = LiquidCodecConfig(
             encoder_dim=16, encoder_conv_dim=8, stft_n_fft=16, stft_win_length=16,

@@ -62,7 +62,7 @@ def test_locateanything_definition_contract():
     assert LocateAnythingQModel.extract_layers_node() == ["language_model.model.layers"]
     assert LocateAnythingQModel.simple_layer_modules(
         model_config=SimpleNamespace(),
-        quantize_config=QuantizeConfig(),
+        quantization=QuantizeConfig(),
     ) == [
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],

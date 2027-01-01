@@ -27,7 +27,7 @@ from gptqmodel.quantization.config import (
 
 
 def _json_round_trip(config):
-    return QuantizeConfig(**json.loads(json.dumps(config.to_dict())))
+    return QuantizeConfig.from_quant_config(json.loads(json.dumps(config.to_dict())))
 
 
 @pytest.mark.parametrize(
@@ -284,8 +284,5 @@ def test_dynamic_jointq_device_round_trips(as_dict):
 
 @pytest.mark.parametrize("value", [True, {}, False, None])
 def test_weight_only_dynamic_jointq(value):
-    if value is False or value is None:
-        assert RTNConfig(dynamic={LAYER: {"jointq": value}}).uses_weight_only_lifecycle()
-    else:
-        with pytest.raises(ValueError, match="jointq.*calibrat"):
-            RTNConfig(dynamic={LAYER: {"jointq": value}})
+    with pytest.raises(TypeError, match="jointq"):
+        RTNConfig(dynamic={LAYER: {"jointq": value}})

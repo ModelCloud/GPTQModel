@@ -101,13 +101,13 @@ class MistralLarge4QModel(BaseQModel):
     checkpoint_key_for_lazy_load = staticmethod(checkpoint_key_for_lazy_load)
 
     @classmethod
-    def _load_source(cls, src, quantize_config=None, *args, **kwargs):
-        if quantize_config is not None and quantize_config.method == METHOD.AWQ:
+    def _load_source(cls, src, quantization=None, *args, **kwargs):
+        if quantization is not None and quantization.method == METHOD.AWQ:
             raise NotImplementedError(
                 "Mistral Large 4 AWQ scaling is not qualified; use GPTQ or another supported method"
             )
         return super()._load_source(
-            src, quantize_config, *args, **kwargs
+            src, quantization, *args, **kwargs
         )
 
     @classmethod

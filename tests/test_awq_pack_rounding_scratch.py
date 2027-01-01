@@ -169,11 +169,11 @@ def _pack_exllama_oracle(codes: torch.Tensor, zeros: torch.Tensor, bits: int) ->
 
     rows, columns = codes.shape
     code_rows = codes.cpu().tolist()
-    qweight = torch.zeros((rows // 8, columns), dtype=torch.int32, device=codes.device)
-    for group in range(rows // 8):
+    qweight = torch.zeros((math.ceil(rows / 8), columns), dtype=torch.int32, device=codes.device)
+    for group in range(math.ceil(rows / 8)):
         for column in range(columns):
             word = 0
-            for lane in range(8):
+            for lane in range(min(8, rows - group * 8)):
                 word |= (int(code_rows[group * 8 + lane][column]) & 15) << (4 * lane)
             qweight[group, column] = _signed32(word)
 
@@ -311,6 +311,60 @@ def test_pack_exllama_matches_reference(bits):
 
     assert torch.equal(actual_weight, expected_weight)
     assert torch.equal(actual_zeros, expected_zeros)
+
+
+@pytest.mark.parametrize("bits,rows", [(4, 1), (4, 9), (4, 17), (2, 10), (8, 10), (2, 33), (8, 33)])
+def test_pack_exllama_partial_tail_matches_reference(bits, rows):
+    torch.manual_seed(22)
+    columns = 24
+    codes = torch.randint(0, 1 << bits, (rows, columns), dtype=torch.int32)
+    zeros = torch.randint(0, 1 << bits, (4, columns), dtype=torch.int32)
+
+    actual_weight, actual_zeros = pack_exllama(codes, zeros, bits)
+    expected_weight, expected_zeros = _pack_exllama_oracle(codes, zeros, bits)
+
+    assert torch.equal(actual_weight, expected_weight)
+    assert torch.equal(actual_zeros, expected_zeros)
+
+
+@pytest.mark.parametrize("bits,rows", [(4, 1), (4, 9), (4, 17), (2, 33), (3, 33), (5, 33), (8, 33)])
+def test_unpack_reorder_pack_partial_tail_matches_reference(bits, rows):
+    torch.manual_seed(23)
+    columns = 24
+    words = math.ceil(columns * bits / 32)
+    qweight = torch.randint(-(2**31), 2**31 - 1, (rows, words), dtype=torch.int32)
+    qzeros = torch.randint(-(2**31), 2**31 - 1, (4, words), dtype=torch.int32)
+
+    expected_weight, expected_zeros = _pack_exllama_oracle(
+        _unpack_natural_oracle(qweight, bits, None),
+        _unpack_natural_oracle(qzeros, bits, None),
+        bits,
+    )
+    actual_weight, actual_zeros = unpack_reorder_pack(qweight, qzeros, bits)
+
+    assert torch.equal(actual_weight, expected_weight)
+    assert torch.equal(actual_zeros, expected_zeros)
+
+
+@pytest.mark.parametrize("bits", [2, 4, 8])
+def test_unpack_reorder_pack_accepts_missing_qzeros(bits):
+    torch.manual_seed(24)
+    rows, columns = 32, 24
+    words = math.ceil(columns * bits / 32)
+    if bits == 4:
+        words = columns // 8
+    qweight = torch.randint(-(2**31), 2**31 - 1, (rows, words), dtype=torch.int32)
+
+    actual_weight, actual_zeros = unpack_reorder_pack(qweight, None, bits)
+    dummy_zeros = torch.zeros((4, columns), dtype=torch.int32, device=qweight.device)
+    expected_weight, _ = _pack_exllama_oracle(
+        _unpack_natural_oracle(qweight, bits, None),
+        dummy_zeros,
+        bits,
+    )
+
+    assert actual_zeros is None
+    assert torch.equal(actual_weight, expected_weight)
 
 
 @pytest.mark.parametrize(
@@ -460,6 +514,68 @@ def test_pack_exllama_avoids_full_int64_code_plane():
     assert probe.peak_bytes <= codes.nbytes
 
 
+@pytest.mark.parametrize("bits", [2, 4])
+def test_pack_contiguous_direct_widths_bound_output_plane(bits):
+    torch.manual_seed(18)
+    rows = columns = 2048
+    values = torch.randint(0, 256, (rows, columns), dtype=torch.uint8).T
+    packed_bytes = rows * math.ceil(columns * bits / 32) * 4
+    with _AllocationProbe([values]) as probe:
+        packed = _pack_contiguous(values, bits)
+
+    assert packed.shape == (rows, math.ceil(columns * bits / 32))
+    assert probe.peak_bytes <= 2 * packed_bytes
+
+
+@pytest.mark.parametrize("bits", [2, 4, 8])
+def test_pack_exllama_bounds_output_and_lane_scratch(bits):
+    torch.manual_seed(19)
+    rows = columns = 4096
+    codes = torch.randint(0, 1 << bits, (rows, columns), dtype=torch.int32)
+    zeros = torch.randint(0, 1 << bits, (32, columns), dtype=torch.int32)
+    pack_num = 32 // bits
+    groups = rows // pack_num if bits == 4 else math.ceil(rows / pack_num)
+    zero_words = columns // pack_num if bits == 4 else math.ceil(columns * bits / 32)
+    packed_bytes = (groups * columns + 32 * zero_words) * 4
+    with _AllocationProbe([codes, zeros]) as probe:
+        qweight, qzeros = pack_exllama(codes, zeros, bits)
+
+    assert qweight.shape == (groups, columns)
+    assert qzeros.shape == (32, zero_words)
+    assert probe.peak_bytes <= {2: 2.5, 4: 1.6, 8: 1.4}[bits] * packed_bytes
+
+
+@pytest.mark.parametrize("bits", [2, 4, 8])
+def test_unpack_reorder_pack_direct_widths_bound_scratch(bits):
+    torch.manual_seed(20)
+    rows = columns = 2048
+    words = math.ceil(columns * bits / 32)
+    if bits == 4:
+        words = columns // 8
+    qweight = torch.randint(-(2**31), 2**31 - 1, (rows, words), dtype=torch.int32)
+    qzeros = torch.randint(-(2**31), 2**31 - 1, (32, words), dtype=torch.int32)
+    pack_num = 32 // bits
+    out_rows = rows // pack_num if bits == 4 else math.ceil(rows / pack_num)
+    packed_bytes = (out_rows * words * pack_num + 32 * words) * 4
+    with _AllocationProbe([qweight, qzeros]) as probe:
+        unpack_reorder_pack(qweight, qzeros, bits)
+
+    assert probe.peak_bytes <= 2.25 * packed_bytes
+
+
+@pytest.mark.parametrize("bits", [3, 5, 6, 7])
+def test_unpack_reorder_pack_generic_widths_bound_scratch(bits):
+    torch.manual_seed(21)
+    rows = columns = 2048
+    words = math.ceil(columns * bits / 32)
+    qweight = torch.randint(-(2**31), 2**31 - 1, (rows, words), dtype=torch.int32)
+    qzeros = torch.randint(-(2**31), 2**31 - 1, (32, words), dtype=torch.int32)
+    with _AllocationProbe([qweight, qzeros]) as probe:
+        unpack_reorder_pack(qweight, qzeros, bits)
+
+    assert probe.peak_bytes <= 22 * 1024 * 1024
+
+
 def test_bound_affine_codes_peak_below_full_plane():
     torch.manual_seed(12)
     rows = columns = 4096
@@ -515,4 +631,121 @@ def test_unpack_reorder_pack_cuda_peak_bounded():
     unpack_reorder_pack(qweight, qzeros, 4)
     torch.cuda.synchronize(device)
     peak = torch.cuda.max_memory_allocated(device) - baseline
-    assert peak <= 2 * rows * columns * 4
+    packed_bytes = ((rows // 8) * columns + 32 * (columns // 8)) * 4
+    assert peak <= 2.5 * packed_bytes
+
+
+@pytest.mark.parametrize("bits", [2, 3, 5, 6, 7, 8])
+@pytest.mark.parametrize("dtype", [torch.int32, torch.int64])
+def test_repacked_zero_words_are_contiguous_int32(bits, dtype):
+    # A checkpoint view may be transposed or carry unsigned words in int64.
+    source = torch.tensor([[0xFFFFFFFF, 3], [4, 5], [7, 9]], dtype=torch.int64).to(dtype).T
+    weight = torch.zeros((32, 3), dtype=torch.int32)
+    expected = _pack_contiguous_oracle(_unpack_natural_oracle(source, bits, None), bits)
+    _, actual = unpack_reorder_pack(weight, source, bits)
+
+    assert actual.is_contiguous()
+    assert actual.dtype == torch.int32
+    assert torch.equal(actual, expected)
+    assert actual.data_ptr() != source.data_ptr()
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA unavailable",
+))])
+def test_gemm_pack_bounds_affine_scratch_and_preserves_words(device):
+    from gptqmodel.nn_modules.qlinear.gemm_awq import AwqGEMMLinear
+
+    # Two full tiles and a short tail, with different scales at group boundaries.
+    n, k, group = 2176, 1024, 128
+    linear = torch.nn.Linear(k, n, bias=False, dtype=torch.float16)
+    gen = torch.Generator().manual_seed(19)
+    with torch.no_grad():
+        linear.weight.uniform_(-5, 5, generator=gen)
+    scales = torch.rand(n, k // group, generator=gen, dtype=torch.float16) + 0.125
+    zeros = torch.randint(0, 16, scales.shape, generator=gen, dtype=torch.int32)
+    # Exercise packing without requiring the inference extension on CPU.
+    module = torch.nn.Module()
+    module.bits = 4
+    module.group_size = group
+    linear = linear.to(device)
+    scales, zeros = scales.to(device), zeros.to(device)
+    with _AllocationProbe((linear.weight, scales, zeros)) as probe:
+        AwqGEMMLinear.pack(module, linear, scales, zeros)
+
+    quotient = linear.weight.detach().double().reshape(n, -1, group) / scales.double().unsqueeze(-1)
+    codes = (quotient.round() + zeros.unsqueeze(-1)).clamp(0, 15).int().reshape(n, k)
+    for actual, source in ((module.qweight, codes), (module.qzeros, zeros)):
+        lanes = source.T.reshape(source.shape[1], -1, 8)[..., [0, 2, 4, 6, 1, 3, 5, 7]]
+        expected = (lanes << (4 * torch.arange(8, device=device))).sum(-1).int()
+        assert torch.equal(actual, expected)
+    assert torch.equal(module.scales, scales.T)
+    assert probe.peak_bytes <= (8 << 20) + module.qweight.nbytes
+    assert probe.max_bytes <= 4 << 20, probe.peak_bytes
+
+
+@pytest.mark.parametrize("field", ["scales", "zeros"])
+@pytest.mark.parametrize("bad_shape", [(1, 2), (128, 3)])
+def test_gemm_pack_rejects_malformed_affine_grid_before_replacing_buffers(field, bad_shape):
+    from gptqmodel.nn_modules.qlinear.gemm_awq import AwqGEMMLinear
+
+    linear = torch.nn.Linear(256, 128, bias=False, dtype=torch.float16)
+    module = torch.nn.Module()
+    module.bits = 4
+    module.group_size = 128
+    grid = {
+        "scales": torch.ones(128, 2, dtype=torch.float16),
+        "zeros": torch.zeros(128, 2, dtype=torch.int32),
+    }
+    AwqGEMMLinear.pack(module, linear, **grid)
+    original = dict(module.named_buffers())
+    grid[field] = grid[field].new_ones(bad_shape)
+    with pytest.raises(ValueError, match=rf"{field}.*shape"):
+        AwqGEMMLinear.pack(module, linear, **grid)
+    for name, tensor in original.items():
+        assert getattr(module, name) is tensor
+
+
+@pytest.mark.parametrize("group_size", [64, 128])
+@pytest.mark.parametrize("rows", [1, 128])
+def test_portable_gemv_bounds_decode_scratch(group_size, rows):
+    from gptqmodel.nn_modules.qlinear.gemv_awq import AwqGEMVTorchLinear
+
+    # Two full output tiles and a short final tile.
+    n, k = 2176, 1024
+    layer = AwqGEMVTorchLinear(
+        bits=4, group_size=group_size, sym=False, desc_act=False, in_features=k,
+        out_features=n, bias=True, register_buffers=True,
+    )
+    gen = torch.Generator().manual_seed(19)
+    layer.qweight.random_(-(1 << 31), 1 << 31, generator=gen)
+    layer.qzeros.random_(-(1 << 31), 1 << 31, generator=gen)
+    layer.scales.random_(1, 4, generator=gen)
+    layer.bias.random_(0, 8, generator=gen)
+    x = torch.randint(-1, 2, (rows, k), generator=gen).half()
+    with _AllocationProbe((x, *layer.buffers())) as probe:
+        actual = layer(x)
+
+    # Independent word and lane addressing. Integer operands keep all sums exact.
+    def unpack(words, column):
+        return ((words[:, column // 8] >> (4 * (column % 8))) & 15).double()
+
+    columns = torch.arange(k)
+    groups = columns // group_size
+    weight = (unpack(layer.qweight, columns) - unpack(layer.qzeros, groups)) * layer.scales[:, groups]
+    expected = x.double() @ weight.T + layer.bias.double()
+    assert torch.equal(actual, expected.half())
+    assert probe.peak_bytes < 11 << 20
+
+
+@pytest.mark.parametrize("field", ["scales", "qzeros"])
+def test_portable_gemv_rejects_short_group_metadata(field):
+    from gptqmodel.nn_modules.qlinear.gemv_awq import AwqGEMVTorchLinear
+
+    layer = AwqGEMVTorchLinear(
+        bits=4, group_size=64, sym=False, desc_act=False, in_features=1024,
+        out_features=128, bias=False, register_buffers=True,
+    )
+    setattr(layer, field, getattr(layer, field)[:, :1])
+    with pytest.raises(RuntimeError):
+        layer(torch.ones(1, 1024, dtype=torch.float16))

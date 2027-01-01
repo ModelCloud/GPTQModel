@@ -280,7 +280,7 @@ def _run_expert_layer(monkeypatch, *, clamp_enabled: bool, modules: int = 4):
     monkeypatch.setattr(torch, "empty_like", fake_empty_like)
 
     qcfg = QuantizeConfig(
-        quant_method=METHOD.AWQ,
+        method=METHOD.AWQ,
         format=FORMAT.GEMM,
         bits=4,
         group_size=128,

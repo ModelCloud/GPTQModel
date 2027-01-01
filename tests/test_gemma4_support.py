@@ -10,7 +10,7 @@ from tokenizers import Tokenizer, models
 from torch import nn
 from transformers import AutoConfig, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig, QuantizeConfig
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig, QuantizeConfig
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.gemma4 import Gemma4ForConditionalGenerationGPTQ, Gemma4TextQModel
 from gptqmodel.models.ports.native.diffusion_gemma.configuration_diffusion_gemma import DiffusionGemmaTextConfig
@@ -67,7 +67,7 @@ def test_gemma4_text_model_type_selects_text_definition(tmp_path):
 def test_gemma4_module_tree_keeps_optional_variant_paths_non_strict():
     layer_modules = Gemma4TextQModel.simple_layer_modules(
         model_config=SimpleNamespace(num_experts=None),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
     flat_modules = {name for block in layer_modules for name in block}
 
@@ -359,12 +359,12 @@ def test_gemma4_composite_default_offload_quantize_materializes_audio_tower(tmp_
 
     qmodel = GPTQModel.load(
         str(source),
-        quant=QuantizeConfig(
+        quantization=QuantizeConfig(
             bits=4,
             group_size=16,
             desc_act=False,
-            device="cpu",
-            offload_to_disk=True,
+            placement=PlacementConfig(device="cpu"),
+            offload=OffloadConfig(enabled=True),
             auto_dtype_cast=AutoDtypeCast.OFF,
         ),
         dtypes=DtypeConfig(compute=torch.float32),
@@ -553,7 +553,7 @@ def test_gemma4_quantized_save_keeps_processor_config(tmp_path, unified):
 
     model = GPTQModel.load(
         source,
-        quant=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False),
+        quantization=QuantizeConfig(bits=4, group_size=16, offload=OffloadConfig(enabled=False)),
         placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float32),
     )

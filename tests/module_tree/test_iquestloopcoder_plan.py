@@ -32,7 +32,7 @@ def tiny_model():
 
 def test_every_checkpoint_owned_weight_has_a_dense_or_quantizable_owner():
     model = tiny_model()
-    wrapper = IQuestLoopCoderQModel(model=model, quantized=False, quantize_config=None)
+    wrapper = IQuestLoopCoderQModel(model=model, quantized=False, quantization=None)
     plan = wrapper.module_plan()
     assert MODEL_MAP["iquestloopcoder"] is IQuestLoopCoderQModel
     assert wrapper.extract_layers_node() == ["model.layers"]

@@ -58,7 +58,7 @@ def test_lfm3_local_config_selects_definition(model_type, definition):
 def _flat_layer_modules(definition):
     layer_modules = definition.simple_layer_modules(
         model_config=SimpleNamespace(),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
     return {name for block in layer_modules for name in block}
 

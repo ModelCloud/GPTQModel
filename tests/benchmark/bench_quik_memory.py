@@ -19,6 +19,7 @@ import weakref
 import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
+from gptqmodel import OffloadConfig
 from gptqmodel.nn_modules.qlinear.quik import QUIKLinear
 from gptqmodel.quantization.config import QuikConfig
 from gptqmodel.quantization.quik import QUIK, QUIKQuantResult
@@ -275,7 +276,7 @@ def main():
     layer = torch.nn.Linear(size, size, bias=False, device=device, dtype=dtype)
     with torch.no_grad():
         layer.weight.copy_((torch.randn(size, size, generator=generator) * 0.2).to(device=device, dtype=dtype))
-    rtn_cfg = QuikConfig(bits=bits, kept_columns=kept, activation_bits=16, offload_to_disk=False)
+    rtn_cfg = QuikConfig(bits=bits, kept_columns=kept, activation_bits=16, offload=OffloadConfig(enabled=False))
 
     def rtn():
         return QUIK(layer, rtn_cfg).quantize()

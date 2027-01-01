@@ -15,6 +15,7 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.nn_modules.qlinear.qqq import QQQLinear, QQQTorchLinear
 from gptqmodel.quantization import qqq as qqq_quant
 from gptqmodel.quantization.config import (
@@ -273,7 +274,7 @@ def test_smoothed_qqq_fallback_matches_gptq_scale_floor(strategy):
             group_size=IN_FEATURES,
             sym=True,
             fallback=fallback,
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         ),
     )
     gptq.quantizer.configure(perchannel=True)

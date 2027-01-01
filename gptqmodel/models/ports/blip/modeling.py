@@ -439,8 +439,10 @@ class BlipForQuestionAnswering(BlipForConditionalGeneration):
         if decoder_input_ids is None and labels is None:
             raise ValueError("Provide decoder_input_ids or labels for BLIP answers")
         images, question = self._encode_question(input_ids, pixel_values, attention_mask, interpolate_pos_encoding)
+        if decoder_input_ids is None:
+            decoder_input_ids = labels.masked_fill(labels == -100, self.config.text_config.pad_token_id)
         outputs = self.text_decoder(
-            input_ids=decoder_input_ids if decoder_input_ids is not None else labels,
+            input_ids=decoder_input_ids,
             attention_mask=decoder_attention_mask, encoder_hidden_states=question, labels=labels, **kwargs,
         )
         return BlipCaptionOutput(

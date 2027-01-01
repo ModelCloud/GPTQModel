@@ -519,7 +519,7 @@ def tiny_llama_bos_dir(tmp_path_factory) -> str:
 
 
 def _quantize(path, weight, stale_meta=False):
-    model = GPTQModel.load(path, quant=QuantizeConfig(bits=4, group_size=32), placement=PlacementConfig(device="cpu"))
+    model = GPTQModel.load(path, quantization=QuantizeConfig(bits=4, group_size=32), placement=PlacementConfig(device="cpu"))
     assert model.tokenizer.bos_token_id == 0
     if stale_meta:
         model.quantize_config.meta_set(

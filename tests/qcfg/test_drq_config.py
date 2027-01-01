@@ -39,7 +39,7 @@ LAYER = "model.layers.0.self_attn.v_proj"
 
 
 def _json_round_trip(config):
-    return QuantizeConfig(**json.loads(json.dumps(config.to_dict())))
+    return QuantizeConfig.from_quant_config(json.loads(json.dumps(config.to_dict())))
 
 
 def _config_pairs():
@@ -252,7 +252,7 @@ def test_from_quant_config_normalizes_legacy_bool_drq(value, expected):
     else:
         assert restored.drq == expected
 
-    factory = QuantizeConfig(**json.loads(json.dumps(payload)))
+    factory = QuantizeConfig.from_quant_config(json.loads(json.dumps(payload)))
     if expected is None:
         assert factory.drq is None
     else:
@@ -411,16 +411,9 @@ def test_awq_dynamic_drq_rule_is_accepted_and_resolved():
     assert clone.drq.rounds == 2
 
 
-@pytest.mark.parametrize(
-    "flag,fragment",
-    [
-        ("static_groups", "static_groups"),
-        ("act_group_aware", "act_group_aware"),
-        ("mock_quantization", "mock quantization"),
-    ],
-)
-def test_awq_drq_dynamic_rule_rejects_unsupported_flags(flag, fragment):
-    with pytest.raises(ValueError, match=fragment):
+@pytest.mark.parametrize("flag", ["static_groups", "act_group_aware", "mock_quantization"])
+def test_awq_drq_dynamic_rule_rejects_unsupported_flags(flag):
+    with pytest.raises(TypeError, match=flag):
         AWQConfig(
             bits=4,
             group_size=128,

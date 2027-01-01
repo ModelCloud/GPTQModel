@@ -32,6 +32,7 @@ import time
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.native_processor import NATIVE_INPUTS_STATE_KEY
 from gptqmodel.quantization.admmq import ADMMQ, _Grid
@@ -109,7 +110,7 @@ def _layer(rows, cols, dtype, device):
 
 
 def _rtn_config():
-    return RTNConfig(bits=4, group_size=128, sym=True, offload_to_disk=False)
+    return RTNConfig(bits=4, group_size=128, sym=True, offload=OffloadConfig(enabled=False))
 
 
 def _gptq_config(**overrides):
@@ -119,7 +120,7 @@ def _gptq_config(**overrides):
         "sym": True,
         "fallback": None,
         "mse": 0,
-        "offload_to_disk": False,
+        "offload": OffloadConfig(enabled=False),
     }
     base.update(overrides)
     return QuantizeConfig(**base)
@@ -244,7 +245,7 @@ def _case_rescomp(device, dtype):
         act_group_aware=False,
         damp_percent=0.01,
         damp_auto_increment=0.0,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         rescomp=ResCompConfig(alpha=1.0, beta=1.0),
     )
 
@@ -278,7 +279,7 @@ def _case_rescomp_snapshot(device, dtype):
         act_group_aware=False,
         damp_percent=0.01,
         damp_auto_increment=0.0,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         rescomp=ResCompConfig(alpha=1.0, beta=1.0),
     )
     task = ResComp(named, config)

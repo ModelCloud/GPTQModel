@@ -303,3 +303,17 @@ def test_nvfp4_accumulate_portable_fallback_peak_is_bounded(monkeypatch):
         f"nvfp4_accumulate_group fallback peaked at {peak / _MIB:.1f} MiB for "
         "2048 x 14336 FP32 planes; expected bounded row chunks."
     )
+
+
+@_CUDA
+def test_nvfp4_activation_decode_all_e4m3_scales():
+    from gptqmodel.nn_modules.qlinear.w4a_activation import W4AActivation
+
+    codes = torch.full((128, 64), 0x22, device="cuda", dtype=torch.uint8).view(torch.float4_e2m1fn_x2)
+    scales = torch.arange(256, device="cuda", dtype=torch.uint8).repeat(1, 4).view(torch.float8_e4m3fn)
+    global_scale = torch.tensor(1.0, device="cuda")
+    activation = W4AActivation("w4a_nvfp4", codes, scales, (128, 128), torch.float32, global_scale)
+    actual = activation.decode()
+    expected = _decode_oracle(codes, scales, global_scale, 128).float()
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0, equal_nan=True)
+    assert torch.equal(torch.signbit(actual[expected == 0]), torch.signbit(expected[expected == 0]))

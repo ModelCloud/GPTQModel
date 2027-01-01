@@ -11,7 +11,7 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
-from gptqmodel import ShardConfig
+from gptqmodel import SaveConfig, ShardConfig
 from tests.test_standalone_llama import _block_model_dependencies, convert_sharded
 from tests.test_standalone_mixtral import check_packed_moe
 from tests.test_standalone_moe_calibration import _SAMPLES, _block_fp8_fixture, _dense_fixture
@@ -36,7 +36,7 @@ def packed(tmp_path_factory, request):
     root = tmp_path_factory.mktemp("longcat")
     source = root / "source"
     torch.manual_seed(5912)
-    LongcatFlashForCausalLM(LongcatFlashConfig(**_TINY)).save(source, shard=ShardConfig(layout="flat", max_shard_size="64KB"))
+    LongcatFlashForCausalLM(LongcatFlashConfig(**_TINY)).save(source, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="64KB")))
     save_tokenizer(source)
     return convert_sharded(source, root / "packed", request.param)
 

@@ -26,6 +26,7 @@ from .attention import attn_backend_name
 from .cache import ALL_COMPRESSED_CACHES, Cache
 from .compiler import is_tracing
 from .configuration import ConfigBase
+from .flash_attention import _use_fixed_shape_unpadding
 from .generic import GeneralInterface, is_flash_attn_requested
 from .import_utils import is_torch_flex_attn_available, is_torch_xpu_available, is_torchdynamo_exporting
 from .paged_attention_cache import PagedAttnCache
@@ -626,6 +627,7 @@ def flash_attn_mask(
     kv_offset: int = 0,
     mask_function: Callable = causal_mask_function,
     attention_mask: torch.Tensor | None = None,
+    allow_is_causal_skip: bool = True,
     **kwargs,
 ):
     """
@@ -648,6 +650,8 @@ def flash_attn_mask(
             The mask factory function describing the mask pattern.
         attention_mask (`torch.Tensor`, optional):
             The 2D attention mask corresponding to padded tokens of shape (batch_size, number_of_seen_tokens+q_length)
+        allow_is_causal_skip (`bool`, optional):
+            Whether compiled single-token decode may elide an all-valid mask.
     """
     if attention_mask is not None:
         # Here we need to slice from the right if using sliding or chunked (for full attention, this is equivalent to doing nothing)
@@ -655,8 +659,13 @@ def flash_attn_mask(
         # We only return an actual mask if there is at least 1 padding token OR the mask length is different from the kv_length (it
         # can only be smaller, if and only if we use a StaticCache, in which case we need a mask to properly slice k/v), otherwise we
         # return `None` and use `is_causal` in FA2 (note that the attention_mask is of boolean dtype here)
-        if attention_mask.shape[1] == kv_length and attention_mask.all():
-            attention_mask = None
+        if attention_mask.shape[1] == kv_length:
+            # Static-cache decode can keep the mask in the graph. Prefill may
+            # need an elided all-valid mask to select packed attention.
+            if q_length == 1 and not allow_is_causal_skip and _use_fixed_shape_unpadding(q_length, attention_mask):
+                return attention_mask
+            if attention_mask.all():
+                attention_mask = None
 
     return attention_mask
 

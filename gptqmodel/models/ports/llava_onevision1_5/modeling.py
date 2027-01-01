@@ -3,6 +3,8 @@
 import torch
 from torch import nn
 
+from gptqmodel_torch.visual_tokens import validate_media_groups
+
 from ..native.auto import NativeModelBase
 from ..native.qwen3.modeling_qwen3 import Qwen3Model
 from ..native.qwen3_vl.modeling_qwen3_vl import (
@@ -130,8 +132,10 @@ class LlavaOnevision15Model(NativeModelBase):
                 mask = inputs_embeds.eq(embedding).all(-1)
             else:
                 mask = input_ids.eq(token)
-            if mask.sum() != feats.shape[0]:
-                raise ValueError(f"{kind} feature count does not match placeholder count")
+            validate_media_groups(
+                mask, (part.size(0) for part in output.pooler_output),
+                f"{kind} feature count does not match placeholder count",
+            )
             inputs_embeds = inputs_embeds.masked_scatter(mask.unsqueeze(-1), feats)
         out = self.language_model(inputs_embeds=inputs_embeds, **kwargs)
         return MultimodalBaseModelOutputWithPast(

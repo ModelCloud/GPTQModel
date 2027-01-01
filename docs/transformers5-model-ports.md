@@ -178,7 +178,7 @@ selected sidecar only if it needs one of its declared tensors. A readout
 sidecar supplies `proj.weight`, and an absent `proj.bias` initializes to zero.
 The loader raises if a required sidecar file or tensor is missing.
 The meta-shell path
-(`GPTQModel.load(..., quant=..., offload_to_disk=True)`) still loads
+(`GPTQModel.load(..., quantization=..., offload_to_disk=True)`) still loads
 the sidecar in `JevQModel.after_model_load` when `proj.weight` is meta.
 
 ```mermaid

@@ -8,7 +8,7 @@ import pytest
 import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
-from gptqmodel import FITQConfig, QuantizeConfig
+from gptqmodel import FITQConfig, OffloadConfig, QuantizeConfig, RuntimeConfig
 from gptqmodel.nn_modules.qlinear.fitq import FITQCpuLinear, FITQCudaLinear, FITQLinear
 from gptqmodel.quantization import fitq as fitq_quant
 from gptqmodel.quantization import fitq_codec as codec
@@ -96,8 +96,8 @@ def test_kernel_config_selects_cpu_isa(monkeypatch, isa):
         return original(*args, **kwargs)
 
     monkeypatch.setattr(fitq_quant, "fitq_ldlq", record)
-    kernel = KernelConfig(fitq_cpu_isa=isa) if isa is not None else None
-    q = FITQ(lin, FITQConfig(bits=3, keep=16, scale_grid=(1.0,), kernel=kernel), bits=3)
+    runtime = RuntimeConfig(fitq_cpu_isa=isa) if isa is not None else None
+    q = FITQ(lin, FITQConfig(bits=3, keep=16, scale_grid=(1.0,), runtime=runtime), bits=3)
     q.add_batch(x)
     previous_policy = get_kernel_config()
     configure_kernel(KernelConfig(fitq_cpu_isa=2))
@@ -661,7 +661,7 @@ def test_fitq_solve_retains_packed_streams_under_autocast(device):
     module.weight.data.copy_(torch.randn(32, 64, generator=generator) * 0.12)
     samples = torch.randn(129, 64, generator=generator)
     samples[:, :16] += 1.1 * samples[:, 20:36]
-    config = FITQConfig(bits=3, keep=16, offload_to_disk=False, refit_scales=True)
+    config = FITQConfig(bits=3, keep=16, offload=OffloadConfig(enabled=False), refit_scales=True)
 
     def solve(enabled):
         task = FITQ(module, config)
@@ -687,7 +687,7 @@ def test_fitq_subnormal_scale_round_trips_packed_weight(device, refit):
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("requires CUDA")
     source = _constant_linear(1e-6).to(device)
-    config = FITQConfig(bits=4, keep=32, refit_scales=refit, offload_to_disk=False)
+    config = FITQConfig(bits=4, keep=32, refit_scales=refit, offload=OffloadConfig(enabled=False))
     solver = FITQ(source, config)
     solver.add_batch(torch.eye(32, device=device))
     result, _, loss = solver.quantize()

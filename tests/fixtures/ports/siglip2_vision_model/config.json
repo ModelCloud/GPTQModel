@@ -1,0 +1,6 @@
+{
+  "model_type": "siglip2_vision_model",
+  "architectures": [
+    "Siglip2VisionModel"
+  ]
+}

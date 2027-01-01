@@ -10,6 +10,7 @@ import torch
 
 import gptqmodel.nn_modules.qlinear.torch_awq as torch_awq
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
+from tests.kernels.blas_workspace import cuda_peak_bytes, isolated_blas_workspace
 
 
 _CUDA = torch.cuda.is_available()
@@ -148,22 +149,6 @@ def _manual_oracle(module: AwqTorchLinear, x: torch.Tensor) -> torch.Tensor:
     return output.to(dtype=x.dtype)
 
 
-def _peak_delta_mib(module: AwqTorchLinear, x: torch.Tensor):
-    with torch.inference_mode():
-        for _ in range(2):
-            output = module(x)
-    del output
-    torch.cuda.synchronize()
-    torch.cuda.empty_cache()
-    torch.cuda.reset_peak_memory_stats()
-    baseline = torch.cuda.memory_allocated()
-    with torch.inference_mode():
-        output = module(x)
-    torch.cuda.synchronize()
-    peak = torch.cuda.max_memory_allocated() - baseline
-    return peak / _MIB, output
-
-
 @pytest.mark.parametrize(
     ("activation_dtype", "scale_dtype", "bias_dtype", "autocast"),
     [
@@ -279,10 +264,10 @@ def test_large_decode_peak_is_bounded():
     module = _random_module(in_features, out_features)
     x = torch.randn(1, in_features, dtype=torch.float16, device=_CUDA_DEVICE)
 
-    peak, first = _peak_delta_mib(module, x)
-    assert peak <= 96, f"decode forward peaked at {peak:.1f} MiB"
+    peak, first = cuda_peak_bytes(lambda: module(x), warmup=2)
+    assert peak <= 96 * _MIB, f"decode forward peaked at {peak / _MIB:.1f} MiB"
 
-    with torch.inference_mode():
+    with isolated_blas_workspace(), torch.inference_mode():
         second = module(x)
     assert torch.equal(first, second)
     retained = list(vars(module).values()) + list(module.buffers()) + list(
@@ -301,9 +286,9 @@ def test_large_prefill_peak_is_bounded():
     module = _random_module(in_features, out_features)
     x = torch.randn(rows, in_features, dtype=torch.float16, device=_CUDA_DEVICE)
 
-    peak, output = _peak_delta_mib(module, x)
+    peak, output = cuda_peak_bytes(lambda: module(x), warmup=2)
     assert output.shape == (rows, out_features)
-    assert peak <= 144, f"prefill forward peaked at {peak:.1f} MiB"
+    assert peak <= 144 * _MIB, f"prefill forward peaked at {peak / _MIB:.1f} MiB"
 
 
 @pytest.mark.skipif(not _CUDA, reason="needs a CUDA/ROCm device")

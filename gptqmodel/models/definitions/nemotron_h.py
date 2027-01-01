@@ -106,8 +106,8 @@ class NemotronHQModel(BaseQModel):
         )
 
     @classmethod
-    def _resolve_effective_module_tree(cls, model, quantize_config, detector=None):
-        tree = super()._resolve_effective_module_tree(model, quantize_config, detector=detector)
+    def _resolve_effective_module_tree(cls, model, quantization, detector=None):
+        tree = super()._resolve_effective_module_tree(model, quantization, detector=detector)
         if cls is NemotronHQModel and getattr(getattr(model, "config", None), "model_type", None) == "nemotron_h":
             # The SSM state parameters are not modules, so they must not close the
             # attention q/k/v subset. Appended to `mixer` they became its last

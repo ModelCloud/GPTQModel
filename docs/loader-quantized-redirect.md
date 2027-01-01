@@ -4,17 +4,17 @@
 # Loading and saving checkpoints
 
 Use `src` to read a checkpoint and `dst` to write one. The same calls work
-for dense and packed models. Pass `quant=` to prepare a model for
+for dense and packed models. Pass `quantization=` to prepare a model for
 quantization. Packed checkpoints supply their own settings.
 Options after `src` and `dst` are keyword-only. For a gated repository, pass
 `auth=os.environ["HF_TOKEN"]` to supply a credential string. Omit `auth`
 to use the Hub client’s default credential handling.
 Use [`dtypes=`](#weight-storage-and-compute) for mixed precision. Saves default to flat output. Import
-`ShardConfig` from `gptqmodel` to select a layout and size limit, for example
-`model.save(dst="./output", shard=ShardConfig(layout="flat", max_shard_size="4GB"))`.
+`SaveConfig` and `ShardConfig` from `gptqmodel` to select a layout and size limit, for example
+`model.save(dst="./output", config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="4GB")))`.
 Use `layout="single"` for a single file or `layout="per_layer"` for layer directories.
 An explicit `ShardConfig()` groups non-layer tensors in one `global.safetensors`.
-Pass `meta={"author": "ModelCloud"}` to add custom safetensors header fields.
+Pass `config=SaveConfig(meta={"author": "ModelCloud"})` to add custom safetensors header fields.
 
 
 For a dense text model, save the tokenizer alongside the weights so the
@@ -96,7 +96,7 @@ Previously, `GPTQModel.load` forwarded individual Hub and trust keywords.
 It now rejects them before reading the checkpoint, even for `None`.
 Import `HubConfig` and `RemoteCodeConfig` from `gptqmodel`, and `Placement`
 from `gptqmodel.weight_loader`. Keep `src`, `auth`, `dtypes`, `placement`, `backend`
-and `quant` on the load call.
+and `quantization` on the load call.
 
 | Former load keyword | Current spelling |
 | --- | --- |
@@ -462,7 +462,8 @@ remaining key belongs and sorts the affected suffix if it spans at most 32
 prefix names. For more distant moves, the loader sorts and inserts the group
 as a block if all its keys fit in the same gap. A key equal to the next prefix
 key must follow it, so ties at that boundary require individual insertions.
-The gap check, block sort and local suffix sort reuse up to 32 natural keys.
+For scattered insertions, the loader sorts the tail once and starts each
+search after the previous insertion. Both paths reuse up to 32 natural keys.
 Longer tails within the final eighth use a suffix sort. Other inversions
 trigger a full sort.
 
@@ -477,10 +478,10 @@ mapping. Dense plans with renames or custom converters replay resolved entries o
 
 ```mermaid
 flowchart LR
-    A[Local suffix sort] -->|Before| B[Parse every suffix name again]
-    A -->|Now| C[Reuse trailing keys and parse only prefix names]
-    B --> D[Stable natural order]
-    C --> D
+    A[Scattered tail] -->|Before| B[Parse again and search the entire list]
+    A -->|Now| C[Stable sort using cached keys]
+    C --> D[Insert first name at known position]
+    D --> E[Search after the previous insertion]
 ```
 
 The loader adds or removes a nonempty base model prefix only when the

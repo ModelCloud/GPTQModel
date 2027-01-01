@@ -97,6 +97,19 @@ def test_mobilevit_segmentation_released_layout_and_plan():
         mobilevit_definition(["MobileViTForSemanticSegmentation", "MobileViTForImageClassification"])
 
 
+@pytest.mark.parametrize("setting", ["do_flip_channel_order", "do_flip_channels"])
+def test_mobilevit_channel_order_override(setting, tmp_path):
+    processor = MobileViTImageProcessor(do_resize=False, do_center_crop=False, **{setting: False})
+    processor.save(tmp_path)
+    loaded = MobileViTImageProcessor.load(tmp_path)
+    red = torch.zeros(3, 8, 8, dtype=torch.uint8)
+    red[0] = 255
+    rgb = red.float().unsqueeze(0) / 255
+    flipped = loaded(red, do_flip_channel_order=True, return_tensors="pt").pixel_values
+    torch.testing.assert_close(flipped, rgb.flip(1))
+    torch.testing.assert_close(loaded(red, return_tensors="pt").pixel_values, rgb)
+
+
 def test_mobilevit_channel_order_and_scale():
     red = torch.zeros(3, 288, 300, dtype=torch.uint8)
     red[0] = 255
@@ -148,8 +161,8 @@ def test_mobilevit_packed_reload(tmp_path, method, model_class):
         path.write_text(json.dumps({**json.loads(path.read_text()), "architectures": ["MobileViTModel"]}))
     MobileViTImageProcessor.load(_RELEASE, size=72, crop_size=64).save(src)
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
-    quant = method(bits=4, group_size=32, device="cpu", fallback=None)
-    wrapper = GPTQModel.load(tmp_path, hub=HubConfig(subfolder="assets", offline=True), quant=quant, **options)
+    quant = method(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None)
+    wrapper = GPTQModel.load(tmp_path, hub=HubConfig(subfolder="assets", offline=True), quantization=quant, **options)
     image = torch.arange(3 * 56 * 70).reshape(3, 56, 70).byte()
     rows = [dict(wrapper.processor(image.roll(i, 1))) for i in range(3)]
     wrapper.quantize(CalibrationConfig(dataset=rows, min_length=1, batch_size=1), backend=BACKEND.TORCH)

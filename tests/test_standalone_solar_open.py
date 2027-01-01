@@ -8,7 +8,7 @@ import json
 import pytest
 import torch
 
-from gptqmodel import ShardConfig
+from gptqmodel import SaveConfig, ShardConfig
 from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.test_standalone_falcon_h1 import compare_request_state
 from tests.test_standalone_llama import _PROMPTS, convert_sharded
@@ -60,7 +60,7 @@ def packed(request, tmp_path_factory):
     source = tmp_path_factory.mktemp("solar-open") / "dense"
     state = model.state_dict()
     model.save(source, state_dict=_split_banks(state) if use_legacy else state,
-                          shard=ShardConfig(layout="flat", max_shard_size="32KB"), save_original_format=False)
+                          config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="32KB")), save_original_format=False)
     save_tokenizer(source)
     if use_legacy:
         path = source / "config.json"

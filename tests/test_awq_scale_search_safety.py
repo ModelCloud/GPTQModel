@@ -17,6 +17,7 @@ from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.quantization.awq.fold_rules import RAISE, check_layer
 from gptqmodel.quantization.awq.quantize.scale import apply_scale
 from gptqmodel.quantization.config import AWQConfig, CalibrationConfig, ExpertsRoutingOverride, MoEConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 class _RoutedBlock(nn.Module):
@@ -106,7 +107,7 @@ def _selected_experts(block, x):
 def _processor(layer, chunked=True, fallback=None):
     processor = AWQProcessor(
         tokenizer=None,
-        qcfg=AWQConfig(device="cpu", group_size=2, sym=True,
+        qcfg=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=2, sym=True,
                        scale_search_chunked_activations=chunked, fallback=fallback),
         calibration=CalibrationConfig(),
         gptq_model=SimpleNamespace(rotary_embedding=None, model=layer),
@@ -122,7 +123,7 @@ def _moe_processor(layer, routing_override="all", chunked=True):
     processor = AWQProcessor(
         tokenizer=None,
         qcfg=AWQConfig(
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             group_size=4,
             sym=True,
             scale_search_chunked_activations=chunked,

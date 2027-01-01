@@ -5,7 +5,16 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.ports.qwen3_asr.modeling import Qwen3ASRConfig, Qwen3ASRForConditionalGeneration
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
@@ -51,8 +60,8 @@ def test_audio_quantization(tmp_path, method):
     model.save(tmp_path)
     write_tiny_tokenizer(tmp_path, vocab_size=64)
     (tmp_path / "processor_config.json").write_text(json.dumps({"feature_extractor": {"feature_size": 16}}))
-    cfg = method(bits=4, group_size=16, device="cpu", offload_to_disk=False)
-    loaded = GPTQModel.load(str(tmp_path), quant=cfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.bfloat16))
+    cfg = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
+    loaded = GPTQModel.load(str(tmp_path), quantization=cfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.bfloat16))
     data = prompt()
     loaded.quantize(CalibrationConfig(dataset=[data], batch_size=1, min_length=0), backend=BACKEND.TORCH)
     dest = tmp_path / "quantized"
@@ -66,3 +75,20 @@ def test_audio_quantization(tmp_path, method):
     for key, value in model.model.audio_tower.state_dict().items():
         actual = restored.model.audio_tower.state_dict()[key]
         assert torch.equal(actual, value.to(actual.dtype))
+
+
+@pytest.mark.parametrize("precomputed", [False, True])
+@torch.no_grad()
+def test_qwen3_audio_slots_preserve_clip_boundaries(precomputed):
+    model = tiny_model()
+    features = torch.randn(2, 16, 16)
+    mask = torch.arange(16)[None] < torch.tensor([[8], [16]])
+    options = {"input_features_mask": mask, "use_cache": False}
+    if precomputed:
+        options["mm_encoder_outputs"] = {"audio": model.get_audio_features(features, mask)}
+    else:
+        options["input_features"] = features
+    ids = torch.tensor([[2, 61, 5, 5], [2, 61, 61, 5]])
+    assert model(ids, **options).logits.isfinite().all()
+    with pytest.raises(ValueError, match="clip boundaries"):
+        model(ids.flip(0), **options)

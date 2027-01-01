@@ -485,7 +485,7 @@ def test_public_awq_scales_and_quantizes_only_text_linears_and_reloads(tmp_path,
 
     source = tiny_model(kv_heads=kv_heads, bias=bias).half()
     write_checkpoint(tmp_path, source)
-    wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(device="cpu", group_size=16, fallback=None),
+    wrapper = GPTQModel.load(str(tmp_path), quantization=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None),
                             backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     # Fold sources (ffn_norm, conv-layer operator_norm) absorb AWQ scales; every
     # other norm, the attention head gate and the depthwise kernel stay exact.
@@ -526,3 +526,21 @@ def test_public_awq_scales_and_quantizes_only_text_linears_and_reloads(tmp_path,
                                    atol=2e-4, rtol=2e-3)
     for key, value in wrapper.model.state_dict().items():
         torch.testing.assert_close(reloaded.model.state_dict()[key], value, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("with_video", [False, True])
+def test_processor_merge_overrides(with_video):
+    from PIL import Image
+
+    processor = tiny_processor()
+    pixels = np.zeros((4, 4, 3), dtype=np.uint8)
+    options = {}
+    if with_video:
+        options = {"videos": np.stack([pixels] * 4),
+                       "videos_kwargs": {"input_data_format": "channels_last", "merge_size": 1},
+                       "video_metadata": {"fps": 2, "total_num_frames": 4, "frames_indices": [0, 1, 2, 3]}}
+    inputs = processor(text="<|image|>" + (" <|video|>" if with_video else ""), images=Image.fromarray(pixels),
+                       images_kwargs={"merge_size": 1}, return_tensors="pt", **options)
+    if with_video:
+        assert (inputs["input_ids"] == 56).sum() == inputs["video_grid_thw"].prod()
+    assert (inputs["input_ids"] == 55).sum() == inputs["image_grid_thw"].prod()

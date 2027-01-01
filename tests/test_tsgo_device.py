@@ -9,6 +9,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization.config import TSGOConfig
@@ -41,7 +42,7 @@ def _solve(device):
         bits=2,
         group_size=4,
         desc_act=False,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         sym=False,
         beta_steps=11,
         sweeps=1,
@@ -87,7 +88,7 @@ def test_tsgo_packed_forward_on_device(device, literal):
         bits=2,
         group_size=16,
         desc_act=False,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         sym=False,
         literal=literal,
         beta_steps=7,
@@ -216,7 +217,7 @@ def test_tsgo_captures_hessian_and_drift_on_worker_streams():
     features = torch.arange(32, dtype=torch.float32).reshape(4, 2, 4) / 16
     native = features.roll(1, dims=-1)
     named.state["native_inp"] = list(enumerate(native))
-    task = TSGO(named, TSGOConfig(bits=2, group_size=2, offload_to_disk=False))
+    task = TSGO(named, TSGOConfig(bits=2, group_size=2, offload=OffloadConfig(enabled=False)))
 
     def capture(index):
         device = torch.device("cuda", index % 2)

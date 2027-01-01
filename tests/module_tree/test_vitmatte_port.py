@@ -81,8 +81,8 @@ def test_vitmatte_nested_checkpoint_and_packed_reload(tmp_path, recipe):
         (_PORT / "preprocessor_config.json").read_text(), encoding="utf-8"
     )
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
-    quant = recipe(bits=4, group_size=16, device="cpu", fallback=None)
-    working = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder="variants/base", offline=True), **options)
+    quant = recipe(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None)
+    working = GPTQModel.load(tmp_path, quantization=quant, hub=HubConfig(subfolder="variants/base", offline=True), **options)
     rng = torch.Generator().manual_seed(61)
     images = torch.randint(0, 256, (5, 3, 61, 59), generator=rng, dtype=torch.uint8)
     rows = [dict(working.processor(im, trimaps=im[:1], return_tensors="pt")) for im in images[:4]]
@@ -102,6 +102,22 @@ def test_vitmatte_nested_checkpoint_and_packed_reload(tmp_path, recipe):
     inputs["pixel_values"] = inputs.pixel_values.bfloat16()
     with torch.inference_mode():
         torch.testing.assert_close(packed(**inputs).alphas, working(**inputs).alphas, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("divisor_key", ["size_divisor", "size_divisibility"])
+def test_vitmatte_preprocessed_float_inputs(divisor_key):
+    from gptqmodel.models.ports.vitmatte.processing import VitMatteImageProcessor
+
+    processor = VitMatteImageProcessor(do_rescale=False, do_normalize=False, do_pad=False, **{divisor_key: 8})
+    image = torch.full((3, 9, 13), 0.5)
+    mask = image[:1]
+    expected = torch.full((1, 4, 9, 13), 0.5)
+    torch.testing.assert_close(processor(image, trimaps=mask).pixel_values, expected)
+    padded = processor(image, trimaps=mask, do_pad=True, do_normalize=True).pixel_values
+    assert padded.shape == (1, 4, 16, 16)
+    assert not padded[:, :3].count_nonzero()
+    torch.testing.assert_close(padded[:, 3, :9, :13], mask)
+    torch.testing.assert_close(processor(image, trimaps=mask).pixel_values, expected)
 
 
 def test_vitmatte_normalizes_rgb_only_and_pads_after_rescaling():
@@ -135,3 +151,18 @@ def test_vitmatte_matches_reference(dtype):
     torch.testing.assert_close(
         local(pixels).alphas.float(), reference(pixel_values=pixels).alphas.float(), atol=1e-6, rtol=1e-6
     )
+
+
+@pytest.mark.parametrize("as_numpy", [False, True])
+def test_vitmatte_2d_trimaps(as_numpy):
+    from gptqmodel.models.ports.vitmatte.processing import VitMatteProcessor
+
+    processor = VitMatteProcessor.load(_PORT)
+    image = torch.zeros(3, 9, 13, dtype=torch.uint8)
+    mask = torch.arange(9 * 13, dtype=torch.uint8).reshape(9, 13)
+    if as_numpy:
+        mask = mask.numpy()
+    expected = processor(image, trimaps=mask[None]).pixel_values
+    torch.testing.assert_close(processor(image, trimaps=mask).pixel_values, expected)
+    batch = processor([image, image], trimaps=[mask, mask]).pixel_values
+    torch.testing.assert_close(batch, expected.expand(2, -1, -1, -1))

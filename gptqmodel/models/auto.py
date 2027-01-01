@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import copy
 import os
 
 from .._alloc_conf import apply_default_alloc_conf
@@ -90,7 +91,7 @@ from ..utils.torch import torch_empty_cache  # noqa: E402
 from ._const import normalize_device  # noqa: E402
 from ..utils.looper_helpers import normalize_device_like, select_forward_devices  # noqa: E402
 from .base import BaseQModel  # noqa: E402
-from .loader import _explicit_requested_devices, native_floatx_source_format  # noqa: E402
+from .loader import _explicit_requested_devices, _quantization_placement, native_floatx_source_format  # noqa: E402
 from .definitions.afmoe import AfMoeQModel  # noqa: E402
 from .definitions.agnes import AgnesQModel  # noqa: E402
 from .definitions.apertus import Apertus1p5QModel, Apertus1p5TextQModel, ApertusQModel  # noqa: E402
@@ -398,7 +399,7 @@ from .definitions.exaone_moe import ExaoneMoeQModel  # noqa: E402
 from .definitions.flex_olmo import FlexOlmoQModel  # noqa: E402
 from .definitions.fuyu import FuyuQModel  # noqa: E402
 from .definitions.git import GitQModel  # noqa: E402
-from .definitions.blip import BlipQModel, BlipRetrievalQModel, BlipVQAQModel  # noqa: E402
+from .definitions.blip import BlipQModel, BlipRetrievalQModel, BlipVisionQModel, BlipVQAQModel  # noqa: E402
 from .definitions.kosmos2 import Kosmos2QModel  # noqa: E402
 from .definitions.kosmos25 import Kosmos25QModel  # noqa: E402
 from .definitions.florence2 import Florence2QModel  # noqa: E402
@@ -432,22 +433,22 @@ from .definitions.videomae import VideoMAEQModel, videomae_definition  # noqa: E
 from .definitions.vivit import VivitQModel, vivit_definition  # noqa: E402
 from .definitions.timesformer import TimesformerFeaturesQModel, TimesformerQModel  # noqa: E402
 from .definitions.vit_mae import ViTMAEFeaturesQModel, ViTMAEQModel  # noqa: E402
-from .definitions.clip import CLIPQModel, CLIPVisionQModel  # noqa: E402
-from .definitions.xclip import XCLIPQModel  # noqa: E402
+from .definitions.clip import CLIPQModel, CLIPTextQModel, CLIPVisionFeaturesQModel, CLIPVisionQModel  # noqa: E402
+from .definitions.xclip import XCLIPQModel, XCLIPVisionQModel  # noqa: E402
 from .definitions.flava import FlavaQModel  # noqa: E402
-from .definitions.altclip import AltCLIPQModel  # noqa: E402
-from .definitions.chinese_clip import ChineseCLIPQModel  # noqa: E402
-from .definitions.clap import ClapQModel  # noqa: E402
+from .definitions.altclip import AltCLIPQModel, AltCLIPVisionQModel  # noqa: E402
+from .definitions.chinese_clip import ChineseCLIPQModel, ChineseCLIPTextQModel, ChineseCLIPVisionQModel  # noqa: E402
+from .definitions.clap import ClapAudioQModel, ClapQModel  # noqa: E402
 from .definitions.layoutlm import LayoutLMQModel, LayoutLMQuestionAnsweringQModel, LayoutLMTokenQModel  # noqa: E402
 from .definitions.lxmert import LxmertQModel  # noqa: E402
 from .definitions.visual_bert import VisualBertMultipleChoiceQModel, VisualBertQModel, VisualBertReasoningQModel  # noqa: E402
 from .definitions.layoutlmv3 import LayoutLMv3QAModel, LayoutLMv3QModel, LayoutLMv3TokenQModel  # noqa: E402
 from .definitions.bridgetower import BridgeTowerMaskedQModel, BridgeTowerQModel  # noqa: E402
 from .definitions.vilt import ViltPairQModel, ViltQModel, ViltRetrievalQModel  # noqa: E402
-from .definitions.groupvit import GroupViTQModel  # noqa: E402
-from .definitions.clipseg import CLIPSegQModel  # noqa: E402
-from .definitions.siglip import SiglipQModel  # noqa: E402
-from .definitions.siglip2 import Siglip2QModel  # noqa: E402
+from .definitions.groupvit import GroupViTQModel, GroupViTTextQModel, GroupViTVisionQModel  # noqa: E402
+from .definitions.clipseg import CLIPSegQModel, CLIPSegTextQModel, CLIPSegVisionQModel  # noqa: E402
+from .definitions.siglip import SiglipQModel, SiglipTextQModel, SiglipVisionQModel  # noqa: E402
+from .definitions.siglip2 import Siglip2QModel, Siglip2VisionQModel  # noqa: E402
 from .definitions.vit import ViTQModel  # noqa: E402
 from .definitions.vit_hybrid import ViTHybridFeaturesQModel, ViTHybridQModel  # noqa: E402
 from .definitions.ijepa import IJepaQModel  # noqa: E402
@@ -523,8 +524,8 @@ from .definitions.pp_doclayout_v2 import PPDocLayoutV2QModel  # noqa: E402
 from .definitions.pp_doclayout_v3 import PPDocLayoutV3QModel  # noqa: E402
 from .definitions.pp_doclayout_v4 import PPDocLayoutV4QModel  # noqa: E402
 from .definitions.rt_detr_v2 import RTDetrQModel, RTDetrV2QModel  # noqa: E402
-from .definitions.owlvit import OwlViTQModel  # noqa: E402
-from .definitions.owlv2 import Owlv2QModel  # noqa: E402
+from .definitions.owlvit import OwlViTQModel, OwlViTTextQModel, OwlViTVisionQModel  # noqa: E402
+from .definitions.owlv2 import Owlv2QModel, Owlv2VisionQModel  # noqa: E402
 from .definitions.yolos import YolosFeaturesQModel, YolosQModel  # noqa: E402
 from .definitions.d_fine import DFineQModel  # noqa: E402
 from .definitions.deimv2 import Deimv2QModel  # noqa: E402
@@ -612,6 +613,7 @@ MODEL_MAP = {
     "fuyu": FuyuQModel,
     "git": GitQModel,
     "blip": BlipQModel,
+    "blip_vision_model": BlipVisionQModel,
     "kosmos-2": Kosmos2QModel,
     "kosmos-2.5": Kosmos25QModel,
     "florence2": Florence2QModel,
@@ -648,12 +650,18 @@ MODEL_MAP = {
     "timesformer": TimesformerQModel,
     "vit_mae": ViTMAEQModel,
     "clip": CLIPQModel,
+    "clip_text_model": CLIPTextQModel,
     "clip_vision_model": CLIPVisionQModel,
     "xclip": XCLIPQModel,
+    "xclip_vision_model": XCLIPVisionQModel,
     "flava": FlavaQModel,
     "altclip": AltCLIPQModel,
+    "altclip_vision_model": AltCLIPVisionQModel,
     "chinese_clip": ChineseCLIPQModel,
+    "chinese_clip_text_model": ChineseCLIPTextQModel,
+    "chinese_clip_vision_model": ChineseCLIPVisionQModel,
     "clap": ClapQModel,
+    "clap_audio_model": ClapAudioQModel,
     "layoutlm": LayoutLMQModel,
     "lxmert": LxmertQModel,
     "layoutlmv3": LayoutLMv3QModel,
@@ -661,9 +669,16 @@ MODEL_MAP = {
     "bridgetower": BridgeTowerQModel,
     "vilt": ViltQModel,
     "groupvit": GroupViTQModel,
+    "groupvit_text_model": GroupViTTextQModel,
+    "groupvit_vision_model": GroupViTVisionQModel,
     "clipseg": CLIPSegQModel,
+    "clipseg_vision_model": CLIPSegVisionQModel,
+    "clipseg_text_model": CLIPSegTextQModel,
     "siglip": SiglipQModel,
+    "siglip_text_model": SiglipTextQModel,
+    "siglip_vision_model": SiglipVisionQModel,
     "siglip2": Siglip2QModel,
+    "siglip2_vision_model": Siglip2VisionQModel,
     "vit": ViTQModel,
     "vit-hybrid": ViTHybridQModel,
     "ijepa": IJepaQModel,
@@ -715,7 +730,10 @@ MODEL_MAP = {
     "pp_doclayout_v4": PPDocLayoutV4QModel,
     "rt_detr_v2": RTDetrV2QModel,
     "owlvit": OwlViTQModel,
+    "owlvit_text_model": OwlViTTextQModel,
+    "owlvit_vision_model": OwlViTVisionQModel,
     "owlv2": Owlv2QModel,
+    "owlv2_vision_model": Owlv2VisionQModel,
     "yolos": YolosQModel,
     "d_fine": DFineQModel,
     "deimv2": Deimv2QModel,
@@ -1185,14 +1203,14 @@ def _is_supported_quantization_config(config: ConfigBase) -> bool:
     )
 
 
-def _uses_auto_module_decoder(quantize_config: Optional[QuantizeConfig]) -> bool:
+def _uses_auto_module_decoder(quantization: Optional[QuantizeConfig]) -> bool:
     """Return whether an explicit target config decodes a floatx source checkpoint."""
 
-    if quantize_config is None:
+    if quantization is None:
         return False
     return any(
         isinstance(preprocessor, AutoModuleDecoderConfig)
-        for preprocessor in (getattr(quantize_config, "preprocessors", None) or [])
+        for preprocessor in (getattr(quantization, "preprocessors", None) or [])
     )
 
 
@@ -1353,8 +1371,14 @@ def select_model_definition(model_type: str, config) -> type:
     # supplies an explicit model definition/module tree.
     definition = MODEL_MAP_CASEFOLD.get(model_type, BaseQModel)
 
-    if model_type == "clip_vision_model" and getattr(config, "architectures", None) != ["CLIPVisionModelWithProjection"]:
-        raise ValueError("Standalone CLIP vision checkpoints require CLIPVisionModelWithProjection")
+    if model_type == "clip_text_model" and getattr(config, "architectures", None) not in (None, [], ["CLIPTextModel"]):
+        raise ValueError("Standalone CLIP text checkpoints require CLIPTextModel")
+    if model_type == "clip_vision_model":
+        architectures = getattr(config, "architectures", None)
+        if architectures == ["CLIPVisionModel"]:
+            return CLIPVisionFeaturesQModel
+        if architectures != ["CLIPVisionModelWithProjection"]:
+            raise ValueError("Standalone CLIP vision checkpoints require CLIPVisionModel or CLIPVisionModelWithProjection")
     if model_type == "layoutlm" and getattr(config, "architectures", None) == ["LayoutLMForQuestionAnswering"]:
         return LayoutLMQuestionAnsweringQModel
     if model_type == "layoutlm" and getattr(config, "architectures", None) == ["LayoutLMForTokenClassification"]:
@@ -1553,11 +1577,11 @@ def _config_prewarm_dtype(model_cfg, target: torch.device) -> Optional[torch.dty
         return None
 
 
-def _quantize_warmup_devices(quantize_config, device) -> Optional[List[torch.device]]:
+def _quantize_warmup_devices(quantization, device) -> Optional[List[torch.device]]:
     """Concrete accelerators this load may warm, or ``None`` for the old pool.
 
     The loopers narrow the quantization/forward pool with
-    ``quantize_config.compute_device_filter``, but the eager linalg warmup and
+    ``quantize_config.placement.compute_device_filter``, but the eager linalg warmup and
     the quantize/linear prewarms were resolved from the ``device=``/``placement=``
     load kwargs alone. A caller who excluded a GPU through the documented filter
     therefore still warmed that GPU, which created a full context there and
@@ -1569,18 +1593,18 @@ def _quantize_warmup_devices(quantize_config, device) -> Optional[List[torch.dev
     the loopers keep the full pool in that case, so the warmup must match.
 
     ``placement`` is not consulted on purpose: a quantization load runs the
-    dense model on CPU and places layers through ``quant``, so a placement
+    dense model on CPU and places layers through ``quantization``, so a placement
     describes inference placement rather than the quantization pool.
     """
 
     # The quantization pool may span compute capabilities (#4875).
     explicit_devices = _explicit_requested_devices(device, validate_families=False)
-    compute_device_filter = getattr(quantize_config, "compute_device_filter", None)
+    compute_device_filter = getattr(getattr(quantization, "placement", None), "compute_device_filter", None)
     if explicit_devices is None and compute_device_filter is None:
         return None
 
     base_device = None
-    configured = getattr(quantize_config, "device", None)
+    configured = getattr(getattr(quantization, "placement", None), "device", None)
     if configured is not None:
         base_device = normalize_device_like(configured)
     elif explicit_devices:
@@ -1614,8 +1638,8 @@ def _quantize_warmup_devices(quantize_config, device) -> Optional[List[torch.dev
     return devices or None
 
 
-def _resolve_prewarm_device(device, placement, quantize_config=None) -> Optional[torch.device]:
-    warmup_pool = _quantize_warmup_devices(quantize_config, device)
+def _resolve_prewarm_device(device, placement, quantization=None) -> Optional[torch.device]:
+    warmup_pool = _quantize_warmup_devices(quantization, device)
     if warmup_pool:
         return warmup_pool[0]
 
@@ -1642,7 +1666,7 @@ def _resolve_prewarm_device(device, placement, quantize_config=None) -> Optional
     return None
 
 
-def _kick_quantize_prewarms(device, placement, kwargs, model_cfg=None, quantize_config=None) -> None:
+def _kick_quantize_prewarms(device, placement, kwargs, model_cfg=None, quantization=None) -> None:
     """
     Hide the one-time accelerator library and kernel inits behind the model load.
 
@@ -1657,7 +1681,7 @@ def _kick_quantize_prewarms(device, placement, kwargs, model_cfg=None, quantize_
     decides the default dtype has not been read yet, and guessing a dtype would
     spend the init on a warmup the first forward cannot use.
     """
-    target = _resolve_prewarm_device(device, placement, quantize_config)
+    target = _resolve_prewarm_device(device, placement, quantization)
     if target is None:
         return
     dtype = _explicit_prewarm_dtype(kwargs)
@@ -1669,7 +1693,7 @@ def _kick_quantize_prewarms(device, placement, kwargs, model_cfg=None, quantize_
     kick_torch_quantize_prewarm(target, dtype)
 
 
-def _prebuild_device_thread_pool(device=None, quantize_config=None) -> None:
+def _prebuild_device_thread_pool(device=None, quantization=None) -> None:
     """
     Build the device thread pool before the quantization loop starts.
 
@@ -1685,8 +1709,8 @@ def _prebuild_device_thread_pool(device=None, quantize_config=None) -> None:
     """
     from .. import resize_device_thread_pool
 
-    warmup_devices = _quantize_warmup_devices(quantize_config, device)
-    if not resolve_kernel_config(quantize_config).pool_prewarm:
+    warmup_devices = _quantize_warmup_devices(quantization, device)
+    if not resolve_kernel_config(quantization).pool_prewarm:
         # Do not build eagerly, but still retune a pool an earlier load created.
         resize_device_thread_pool(warmup_devices=warmup_devices, create=False)
         return
@@ -1709,6 +1733,14 @@ def _install_kernel_policy(kernel) -> None:
 
     configure_kernel(kernel)
     warn_retired_kernel_env_vars()
+
+
+def _load_recipe(quantization):
+    if isinstance(quantization, dict):
+        return QuantizeConfig(**copy.deepcopy(quantization))
+    if quantization is not None and not isinstance(quantization, QuantizeConfig):
+        raise TypeError("quantization must be a QuantizeConfig or dictionary")
+    return copy.deepcopy(quantization)
 
 
 class GPTQModel:
@@ -1773,22 +1805,96 @@ class GPTQModel:
                 result.append(kernel)
         return result
 
+    @staticmethod
+    def method_capabilities(method):
+        """Inspect the default recipe for a METHOD or pass a configured recipe."""
+        from ..quantization.capabilities import method_capabilities
+
+        return method_capabilities(method)
+
     @classmethod
-    def compatibility(cls, model_type: str, *, backend=BACKEND.AUTO, attn=None, device=None, dtype=None,
-                      bits=4, group_size=128, sym=True, desc_act=False, method=METHOD.GPTQ,
-                      format=FORMAT.GPTQ, config=None, local_only=False, **selection) -> Compatibility:
-        """Check architecture, attention runtime and kernel selection without loading weights."""
-        from ..utils.importer import select_quant_linear
+    def list_methods(cls, *, traits=(), supports=(), format=None, bits=None):
+        required, features = frozenset(traits), frozenset(supports)
+        result = []
+        for method in METHOD:
+            caps = cls.method_capabilities(method)
+            if not required <= caps.traits or not features <= caps.supports:
+                continue
+            if format is not None and FORMAT(format) not in caps.constraints.formats:
+                continue
+            if bits is None or bits in caps.constraints.bits:
+                result.append(method)
+        return result
+
+    @staticmethod
+    def attn_capabilities(backend):
+        from .attn_support import attn_capabilities
+
+        return attn_capabilities(backend)
+
+    @classmethod
+    def compatibility(cls, model_type: str, *, quantization=None, backend=BACKEND.AUTO, attn=None,
+                      device=None, dtype=None, kv=None, config=None, local_only=False, **selection) -> Compatibility:
+        """Validate a recipe's exported layout, attention and KV policy without loading weights."""
+        from ..quantization.config import GPTQConfig, resolve_quant_format
+        from ..utils.importer import _selector_devices, select_quant_linear
+        from ..utils.rocm import IS_ROCM
+        from ..utils.torch import HAS_NPU, HAS_XLA, xla_device_count
+        from ._const import DEVICE
         from .attn_support import attn_issue
 
         issues = []
+        if "multi_select" in selection:
+            raise TypeError("Use list_kernels for discovery")
+        for key in ("quant", "quantize_config", "quantize"):
+            if key in selection:
+                raise TypeError(f"Use quantization= instead of {key}=")
+
+        recipe = None
+        try:
+            if quantization is not None:
+                recipe = _load_recipe(quantization)
+                if isinstance(recipe, GPTQConfig) and recipe.method == METHOD.GPTQ:
+                    # Mirror refinement exports explicit zero points even with symmetric initialization.
+                    recipe = recipe.iterative_gptq_storage_config()
+                fields = {
+                    "bits": recipe.bits, "group_size": recipe.group_size, "desc_act": recipe.desc_act,
+                    "sym": recipe.sym, "format": resolve_quant_format(recipe.format, recipe.method),
+                    "method": recipe.export_quant_method(), "pack_dtype": recipe.pack_dtype,
+                    "dynamic": recipe.dynamic,
+                }
+                conflicts = fields.keys() & selection.keys()
+                if conflicts:
+                    raise ValueError(f"Already supplied by quantization: {', '.join(sorted(conflicts))}")
+                selection.update(fields)
+                if device is None:
+                    device = recipe.placement.device
+            explicit_method = "method" in selection
+            method = METHOD(selection.pop("method", METHOD.GPTQ))
+            domain = cls.method_capabilities(recipe if recipe is not None else method).constraints
+            fmt = FORMAT(selection.pop("format", domain.formats[0]))
+            if fmt not in domain.formats:
+                raise ValueError(f"{method.value} does not support {fmt.value}")
+            if recipe is None:
+                from ..quantization.config import _normalize_quant_bits, _resolve_export_quant_method
+
+                if explicit_method and "bits" in selection:
+                    selection["bits"] = _normalize_quant_bits(
+                        selection["bits"], format_value=fmt, valid_bit_widths=domain.bits, method=method,
+                    )
+                method = _resolve_export_quant_method(fmt, fallback_method=method)
+        except (TypeError, ValueError, KeyError, AttributeError) as exc:
+            issues.append(CompatibilityIssue("quantization", str(exc)))
+
         try:
             requested = ATTN.AUTO if attn is None else ATTN(getattr(attn, "backend", attn))
         except ValueError as exc:
             issues.append(CompatibilityIssue("attn", str(exc)))
             requested = ATTN.AUTO
+        caps = None
         try:
-            cls.capabilities(model_type, config=config).validate(model_type, requested)
+            caps = cls.capabilities(model_type, config=config)
+            caps.validate(model_type, requested)
         except (KeyError, ValueError) as exc:
             issues.append(CompatibilityIssue("model", str(exc)))
         else:
@@ -1798,16 +1904,58 @@ class GPTQModel:
                 reason = str(exc)
             if reason:
                 issues.append(CompatibilityIssue("attn", reason))
-        if "multi_select" in selection:
-            raise TypeError("compatibility checks one selection. Use list_kernels for discovery.")
-        kernel = None
+
+        if kv is not None:
+            try:
+                if not isinstance(kv, KVCacheConfig):
+                    raise TypeError("kv must be a KVCacheConfig")
+                if kv.quantization is not None or kv.backend == "paged":
+                    if getattr(config, "is_encoder_decoder", False) or (caps and caps.has_trait(TRAIT.ENCODER_DECODER)):
+                        raise ValueError("Paged or compressed KV requires a decoder-only model")
+                if kv.backend == "dynamic" and kv.quantization is not None and config is not None:
+                    from ..utils.turboquant import make_kv_quant_cache
+                    make_kv_quant_cache(config, kv.quantization)
+            except (KeyError, TypeError, ValueError, RuntimeError) as exc:
+                issues.append(CompatibilityIssue("kv", str(exc)))
+
         try:
-            kernel = select_quant_linear(
-                bits=bits, group_size=group_size, sym=sym, desc_act=desc_act, device=device,
-                dtype=dtype, backend=backend, quant_method=method, format=format, **selection,
-            )
-        except (ValueError, RuntimeError, ImportError, KeyError, OSError) as exc:
-            issues.append(CompatibilityIssue("kernel", str(exc)))
+            # Pass the same concrete ordinals to kernel selection. A bare
+            # integer there means the entire active accelerator family.
+            _explicit_requested_devices(device, validate_families=False)
+            targets = _selector_devices(device)
+            for target in targets or ():
+                if target.type == "cuda":
+                    # Explicit families distinguish AMD from NVIDIA. Torch
+                    # device strings use the CUDA namespace on both builds.
+                    if isinstance(target, DEVICE) and (target == DEVICE.ROCM) != IS_ROCM:
+                        count = 0
+                    else:
+                        count = torch.cuda.device_count() if torch.cuda.is_available() else 0
+                elif target.type == "xpu":
+                    count = torch.xpu.device_count() if hasattr(torch, "xpu") and torch.xpu.is_available() else 0
+                elif target.type == "mps":
+                    count = int(torch.backends.mps.is_available())
+                elif target.type == "npu":
+                    count = torch.npu.device_count() if HAS_NPU else 0
+                elif target.type == "xla":
+                    count = xla_device_count() if HAS_XLA else 0
+                else:
+                    continue
+                if count == 0 or (target.index is not None and target.index >= count):
+                    issues.append(CompatibilityIssue("device", f"{target} unavailable ({count} visible devices)"))
+        except (TypeError, ValueError, RuntimeError, ImportError, OSError) as exc:
+            issues.append(CompatibilityIssue("device", str(exc)))
+
+        kernel = None
+        if not any(issue.component in ("quantization", "device") for issue in issues):
+            try:
+                backend, _ = resolve_quantize_backend(backend, recipe)
+                kernel = select_quant_linear(
+                    device=targets, dtype=dtype, backend=backend, quant_method=method, format=fmt,
+                    **{"bits": 4, "group_size": 128, "sym": True, "desc_act": False, **selection},
+                )
+            except (TypeError, ValueError, RuntimeError, ImportError, KeyError, OSError) as exc:
+                issues.append(CompatibilityIssue("kernel", str(exc)))
         return Compatibility(kernel, tuple(issues))
 
     @staticmethod
@@ -1826,7 +1974,7 @@ class GPTQModel:
             cls,
             src: Optional[Union[str, os.PathLike[str]]],
             *,
-            quant: Optional[QuantizeConfig | Dict] = None,
+            quantization: Optional[QuantizeConfig | Dict] = None,
             dtypes: Optional[DtypeConfig] = None,
             auth: Optional[str] = None,
             placement: Optional[PlacementConfig] = None,
@@ -1834,7 +1982,7 @@ class GPTQModel:
             profile: Union[str, int, PROFILE] = PROFILE.AUTO,
             hub: Optional[HubConfig] = None,
             remote: Optional[RemoteCodeConfig] = None,
-            adapter: Optional[Adapter | Dict | RemoteAdapter] = None,
+            adapter: Optional[Adapter | RemoteAdapter] = None,
             fuse: bool = False,
             module_tree: Optional[Union[str, List[Any], tuple]] = None,
             runtime: Optional[RuntimeConfig] = None,
@@ -1845,6 +1993,8 @@ class GPTQModel:
             kv: Optional[KVCacheConfig] = None,
             **kwargs,
     ):
+        if adapter is not None and not isinstance(adapter, (Adapter, RemoteAdapter)):
+            raise TypeError("adapter must be an Adapter or RemoteAdapter")
         if "kernel" in kwargs:
             raise TypeError("Use a typed backend and runtime=RuntimeConfig(...) instead of kernel=")
         if "device" in kwargs or "p2p" in kwargs:
@@ -1860,8 +2010,8 @@ class GPTQModel:
             if not isinstance(dtypes, DtypeConfig):
                 raise TypeError("dtypes must be a DtypeConfig or None")
             dtype = dtypes.compute
-            if quant is not None and (dtypes.weights is not None or dtypes.dynamic):
-                raise ValueError("Quantization owns weight storage. Use DtypeConfig(compute=...) with quant=.")
+            if quantization is not None and (dtypes.weights is not None or dtypes.dynamic):
+                raise ValueError("Quantization owns weight storage. Use DtypeConfig(compute=...) with quantization=.")
         trust_remote_code = apply_load_controls(kwargs, hub, remote)
         if "attn_implementation" in kwargs:
             raise TypeError(
@@ -1873,8 +2023,11 @@ class GPTQModel:
                 raise TypeError("attn must be an AttnConfig or None")
         validate_checkpoint_auth(auth)
         ensure_nofile_limit()
+        for key in ("quant", "quantize", "quantize_config"):
+            if key in kwargs:
+                raise TypeError(f"GPTQModel.load: unexpected keyword argument `{key}`. Use quantization=.")
         for key in (
-            "_dense_dtypes", "token", "use_auth_token", "torch_dtype", "quantize_config", "state", "state_quant", "kv_quant", "kv_cache", "kv_config",
+            "_dense_dtypes", "token", "use_auth_token", "torch_dtype", "state", "state_quant", "kv_quant", "kv_cache", "kv_config",
             "auto_bin_to_safetensor", "allow_remote_adapter", "adapter_revision", "adapter_sha256",
         ):
             if key in kwargs:
@@ -1883,7 +2036,9 @@ class GPTQModel:
             kwargs["token"] = auth
         if dtype is not None:
             kwargs["dtype"] = dtype
-        quantize_config = quant
+        # Resolving policy, device pools and model-specific defaults mutates
+        # the working recipe. Never publish that state back to the caller.
+        quantize_config = _load_recipe(quantization)
         if kv is not None and not isinstance(kv, KVCacheConfig):
             raise TypeError("kv must be a KVCacheConfig")
         if type(fuse) is not bool:
@@ -1896,20 +2051,26 @@ class GPTQModel:
 
         _reject_accelerate_placement_kwargs("GPTQModel.load", kwargs)
         kwargs["fuse"] = fuse
-        if isinstance(quantize_config, Dict):
-            quantize_config = QuantizeConfig(**quantize_config)
         if quantize_config is not None:
-            if p2p is not None and quantize_config.p2p is not None and p2p != quantize_config.p2p:
-                raise ValueError("Conflicting P2P settings on placement and quant")
-            p2p = p2p or quantize_config.p2p
-            quantize_config.p2p = p2p
+            configured = getattr(quantize_config, "placement", PlacementConfig())
+            if p2p is not None and configured.p2p is not None and p2p != configured.p2p:
+                raise ValueError("Conflicting P2P settings on placement and quantization")
+            if request.compute_device_filter is not None and configured.compute_device_filter is not None:
+                raise ValueError("Specify compute_device_filter once")
+            p2p = p2p or configured.p2p
+            quantize_config.placement = _quantization_placement(PlacementConfig(
+                device=configured.device, p2p=p2p,
+                compute_device_filter=request.compute_device_filter or configured.compute_device_filter,
+            ), device)
+        elif request.compute_device_filter is not None:
+            raise ValueError("compute_device_filter requires quantization")
         # Source definitions resolve the original options against the quantization config.
         requested_backend = backend
         backend, kernel = resolve_quantize_backend(backend, quantize_config, runtime=runtime)
         _install_kernel_policy(kernel)
         if quantize_config is not None:
-            _kick_quantize_prewarms(device, placement, kwargs, quantize_config=quantize_config)
-            _prebuild_device_thread_pool(device, quantize_config=quantize_config)
+            _kick_quantize_prewarms(device, placement, kwargs, quantization=quantize_config)
+            _prebuild_device_thread_pool(device, quantization=quantize_config)
 
         if isinstance(src, os.PathLike):
             src = os.fspath(src)
@@ -2004,9 +2165,9 @@ class GPTQModel:
         if is_gptqmodel_quantized:
             if quantize_config is not None:
                 raise ValueError(
-                    "GPTQModel.load: `quant` cannot be applied to a "
+                    "GPTQModel.load: `quantization` cannot be applied to a "
                     "quantized checkpoint; its quantization settings are read "
-                    "from the checkpoint. Load without `quant` to use "
+                    "from the checkpoint. Load without `quantization` to use "
                     "them, or pass an unquantized model to quantize."
                 )
             if profile != PROFILE.AUTO:
@@ -2048,7 +2209,7 @@ class GPTQModel:
                 _kick_quantize_prewarms(device, placement, kwargs, model_cfg, quantize_config)
             m = definition._load_source(
                 src=src,
-                quantize_config=quantize_config,
+                quantization=quantize_config,
                 placement=placement,
                 device=device,
                 backend=requested_backend,
@@ -2135,7 +2296,7 @@ class GPTQModel:
             torch_empty_cache()
 
             log.info("Model: Loading reference checkpoint")
-            model = GPTQModel.load(src=src, quant=qcfg, **options)
+            model = GPTQModel.load(src=src, quantization=qcfg, **options)
 
             log.info("Model: Adapter generation started")
             model._eora_generate(

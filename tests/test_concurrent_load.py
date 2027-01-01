@@ -38,7 +38,7 @@ from collections import Counter
 
 import torch
 
-from gptqmodel import GPTQConfig, GPTQModel
+from gptqmodel import OffloadConfig, GPTQConfig, GPTQModel
 
 MODELS = {models!r}
 ROUNDS = {rounds}
@@ -47,7 +47,7 @@ ROUNDS = {rounds}
 def load(path):
     return GPTQModel.load(
         path,
-        GPTQConfig(bits=4, group_size=128, offload_to_disk=False),
+        GPTQConfig(bits=4, group_size=128, offload=OffloadConfig(enabled=False)),
         dtype=torch.float16,
         device="cpu",
     )

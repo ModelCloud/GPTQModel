@@ -62,14 +62,14 @@ class _FakeVLLM:
 @pytest.mark.parametrize("num_hidden_layers", [43, 46])
 def test_plain_transformers_gemma2_guard_raises_support_error(num_hidden_layers):
     with pytest.raises(ValueError) as excinfo:
-        Gemma2QModel(_meta_model(num_hidden_layers), quantized=True, quantize_config=_quantize_config())
+        Gemma2QModel(_meta_model(num_hidden_layers), quantized=True, quantization=_quantize_config())
 
     assert type(excinfo.value) is ValueError
     assert str(excinfo.value) == SUPPORT_ERR
 
 
 def test_unquantized_long_gemma2_still_only_warns():
-    wrapper = Gemma2QModel(_meta_model(43), quantized=False, quantize_config=_quantize_config())
+    wrapper = Gemma2QModel(_meta_model(43), quantized=False, quantization=_quantize_config())
 
     assert wrapper.quantized is False
     assert wrapper.model.config.num_hidden_layers == 43
@@ -81,7 +81,7 @@ def test_quantized_vllm_engine_still_admitted(monkeypatch):
     monkeypatch.setattr(vllm_utils, "LLM", fake.LLM)
 
     engine = fake.LLM(_gemma2_config(43))
-    wrapper = Gemma2QModel(engine, quantized=True, quantize_config=_quantize_config())
+    wrapper = Gemma2QModel(engine, quantized=True, quantization=_quantize_config())
 
     assert wrapper.model is engine
 
@@ -93,7 +93,7 @@ def test_quantized_sglang_engine_still_admitted(monkeypatch):
     engine = SimpleNamespace(config=_gemma2_config(43), modules=lambda: iter(()))
     # The loader marks engine-API runtimes with this attribute.
     setattr(engine, sglang_utils._ENGINE_MARKER, True)
-    wrapper = Gemma2QModel(engine, quantized=True, quantize_config=_quantize_config())
+    wrapper = Gemma2QModel(engine, quantized=True, quantization=_quantize_config())
 
     assert wrapper.model is engine
 
@@ -104,7 +104,7 @@ def test_vllm_available_but_transformers_model_is_rejected(monkeypatch):
     monkeypatch.setattr(vllm_utils, "LLM", fake.LLM)
 
     with pytest.raises(ValueError) as excinfo:
-        Gemma2QModel(_meta_model(43), quantized=True, quantize_config=_quantize_config())
+        Gemma2QModel(_meta_model(43), quantized=True, quantization=_quantize_config())
 
     assert str(excinfo.value) == SUPPORT_ERR
 

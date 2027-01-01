@@ -15,7 +15,7 @@ import torch
 from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
 from gptqmodel.nn_modules.qlinear.paro import ParoLinear
 from gptqmodel.quantization import FORMAT, METHOD
-from gptqmodel.quantization.config import QuantizeConfig
+from gptqmodel.quantization.config import OffloadConfig, QuantizeConfig
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.logger import render_table
 
@@ -211,8 +211,8 @@ def make_paro_config(
         desc_act=False,
         krot=krot,
         dynamic=dynamic,
-        offload_to_disk=offload_to_disk,
-        device="cuda:0" if torch.cuda.is_available() else "cpu",
+        offload=OffloadConfig(enabled=offload_to_disk),
+        placement=PlacementConfig(device="cuda:0" if torch.cuda.is_available() else "cpu"),
         opt_scope=opt_scope,
         opt_rotation_epochs=opt_rotation_epochs,
         opt_finetune_epochs=opt_finetune_epochs,
@@ -609,7 +609,7 @@ def _run_paro_case(
     )
     model = GPTQModel.load(
         model_path,
-        quant=qcfg,
+        quantization=qcfg,
         remote=RemoteCodeConfig(model=False, tokenizer=False),
         dtypes=DtypeConfig.from_compute(normalized_dtype),
     )
@@ -700,7 +700,7 @@ def run_paro_first_layer_case(
     normalized_dtype = _normalize_model_dtype(model_dtype)
     probe_model = GPTQModel.load(
         model_path,
-        quant=QuantizeConfig(method=METHOD.PARO, format=FORMAT.PARO),
+        quantization=QuantizeConfig(method=METHOD.PARO, format=FORMAT.PARO),
         remote=RemoteCodeConfig(model=False, tokenizer=False),
         dtypes=DtypeConfig.from_compute(normalized_dtype),
         placement=PlacementConfig(plan=_single_gpu_placement()),
@@ -807,7 +807,7 @@ def run_paro_selected_modules_case(
     normalized_dtype = _normalize_model_dtype(model_dtype)
     probe_model = GPTQModel.load(
         model_path,
-        quant=QuantizeConfig(method=METHOD.PARO, format=FORMAT.PARO),
+        quantization=QuantizeConfig(method=METHOD.PARO, format=FORMAT.PARO),
         remote=RemoteCodeConfig(model=False, tokenizer=False),
         dtypes=DtypeConfig.from_compute(normalized_dtype),
         placement=PlacementConfig(plan=_single_gpu_placement()),

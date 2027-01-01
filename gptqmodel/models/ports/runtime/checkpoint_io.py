@@ -1396,7 +1396,7 @@ def resize_token_embeddings(model, new_num_tokens=None, pad_to_multiple_of=None,
 
 if TYPE_CHECKING:
     from ....dtypes import DtypeConfig
-    from ....reshard import ShardConfig
+    from ....reshard import SaveConfig
 
 
 def save(
@@ -1406,8 +1406,7 @@ def save(
     is_main_process=True,
     state_dict=None,
     push_to_hub=False,
-    shard: ShardConfig | None = None,
-    meta: dict[str, str] | None = None,
+    config: SaveConfig | None = None,
     variant=None,
     save_peft_format=True,
     save_original_format=True,
@@ -1415,7 +1414,7 @@ def save(
 ):
     """Save the model's config, generation config and safetensors weights."""
 
-    from ....reshard import ShardConfig
+    from ....reshard import SaveConfig, ShardConfig
     from ...writer import (
         _normalize_metadata,
         _read_safetensors_weight_map,
@@ -1423,11 +1422,12 @@ def save(
         _write_checkpoint_shards,
     )
 
-    policy = ShardConfig.for_save(shard, "50GB")
+    options = SaveConfig.resolve(config, dense=True)
+    policy = ShardConfig.for_save(options.shard, "50GB")
     if variant and policy.per_layer:
         raise ValueError("variant is not supported with per-layer shards")
 
-    metadata = {**_normalize_metadata(meta), "format": "pt"}
+    metadata = {**_normalize_metadata(options.meta), "format": "pt"}
     if push_to_hub:
         raise NotImplementedError("GPT-QModel does not upload checkpoints from `save`.")
     if distributed_checkpoint:

@@ -251,8 +251,8 @@ class RicursiveQModel(BaseQModel):
         return x, module_kwargs
 
     @classmethod
-    def _resolve_effective_module_tree(cls, model, quantize_config, detector=None):
-        tree = super()._resolve_effective_module_tree(model, quantize_config, detector=detector)
+    def _resolve_effective_module_tree(cls, model, quantization, detector=None):
+        tree = super()._resolve_effective_module_tree(model, quantization, detector=detector)
         config = getattr(model, "config", None)
         gated = getattr(config, "use_gated_attention", True)
         valres = getattr(config, "use_valres", True)

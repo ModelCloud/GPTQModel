@@ -17,7 +17,7 @@ import unittest  # noqa: E402
 
 import torch  # noqa: E402
 
-from gptqmodel import BACKEND, GPTQModel, PlacementConfig  # noqa: E402
+from gptqmodel import BACKEND, GPTQModel, OffloadConfig, PlacementConfig  # noqa: E402
 from gptqmodel.quantization import (  # noqa: E402
     FORMAT,
     FORMAT_FIELD_CHECKPOINT,
@@ -103,13 +103,12 @@ class TestSerialization(unittest.TestCase):
         self.assertIsInstance(cfg, GGUFConfig)
         self.assertEqual(cfg.format, "q_0")
         self.assertEqual(cfg.method, METHOD.GGUF)
-        self.assertEqual(cfg.quant_method, METHOD.GGUF)
+        self.assertEqual(cfg.method, METHOD.GGUF)
 
     def test_quantize_config_meta_only_fields_serialization(self):
         cfg = QuantizeConfig(
             gptaq=GPTAQConfig(alpha=0.75, device="cpu"),
-            offload_to_disk=True,
-            offload_to_disk_path="./offload-test",
+            offload=OffloadConfig(enabled=True, path='./offload-test'),
             pack_impl="gpu",
             mse=0.125,
             mock_quantization=True,
@@ -148,7 +147,7 @@ class TestSerialization(unittest.TestCase):
 
         self.assertEqual(meta["gptaq"]["alpha"], cfg.gptaq.alpha)
         self.assertEqual(meta["gptaq"]["device"], cfg.gptaq.device)
-        self.assertEqual(meta["offload_to_disk"], cfg.offload_to_disk)
+        self.assertEqual(meta["offload_to_disk"], cfg.offload.enabled)
         # The scratch path is machine-local and deliberately not published
         # (#4327); a loader must choose its own directory.
         self.assertNotIn("offload_to_disk_path", meta)

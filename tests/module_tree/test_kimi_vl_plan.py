@@ -79,7 +79,7 @@ def test_kimi_vl_live_plan_owns_quantizable_linears_only():
     wrapper = KimiVLQModel(
         model=model,
         quantized=False,
-        quantize_config=None,
+        quantization=None,
         tokenizer=None,
         model_local_path=str(FIXTURE_DIR),
     )

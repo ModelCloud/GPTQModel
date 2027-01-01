@@ -161,7 +161,7 @@ CASES = {
 
 
 def _quantizable_specs(definition: type[BaseQModel], config) -> tuple[str, ...]:
-    blocks = definition.simple_layer_modules(model_config=config, quantize_config=QC)
+    blocks = definition.simple_layer_modules(model_config=config, quantization=QC)
     return tuple(sorted({name.split(":", 1)[0] for block in blocks for name in block}))
 
 

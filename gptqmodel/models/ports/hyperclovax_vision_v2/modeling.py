@@ -5,6 +5,8 @@
 import torch
 from torch import nn
 
+from gptqmodel_torch.visual_tokens import validate_media_groups
+
 from ..decoder_variants.modeling import HyperCLOVAXModel
 from ..model_entry import TypedModelBase
 from ..native.deepseek_vl.modeling_deepseek_vl import ImageTokenGeneration
@@ -68,8 +70,10 @@ class HyperCLOVAXVisionV2Model(HyperCLOVAXVisionV2ModelBase):
         else:
             slots = ids.eq(token_id)
         features = torch.cat(outputs.pooler_output).to(inputs)
-        if slots.sum() != features.shape[0]:
-            raise ValueError(f"HyperCLOVAX {modality} placeholder count must match its projected features")
+        validate_media_groups(
+            slots, (part.size(0) for part in outputs.pooler_output),
+            f"HyperCLOVAX {modality} placeholder count must match its projected features",
+        )
         return inputs.masked_scatter(slots.unsqueeze(-1), features)
 
     @can_return_tuple
@@ -122,7 +126,9 @@ class HyperCLOVAXVisionV2ForConditionalGeneration(ImageTokenGeneration, HyperCLO
             mm_encoder_outputs=mm_encoder_outputs, use_cache=use_cache, return_dict=True, **kwargs,
         )
         logits = self.lm_head(slice_logits_to_keep(result.last_hidden_state, logits_to_keep))
-        loss = None if labels is None else self.loss_function(logits=logits, labels=labels, vocab_size=logits.shape[-1])
+        loss = None if labels is None else self.loss_function(
+            logits=logits, labels=labels, vocab_size=logits.shape[-1], **kwargs,
+        )
         return self.output_type(
             loss=loss, logits=logits, cache=result.cache, hidden_states=result.hidden_states,
             attentions=result.attentions, image_outputs=result.image_outputs, video_outputs=result.video_outputs,

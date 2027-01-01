@@ -17,6 +17,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
 )
 from gptqmodel.models.definitions.vits import VitsQModel
@@ -134,8 +135,8 @@ def test_small_packed_waveform_reloads_with_tokenicer(tmp_path, nested_checkpoin
     tokens = tokenizer("a b", return_tensors="pt")
     torch.testing.assert_close(native.state_dict(), dense.state_dict(), rtol=0, atol=0)
     options = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH, 'attn': EagerAttn()}
-    quant = method(bits=4, group_size=16, device="cpu", fallback=None, offload_to_disk=method is GPTQConfig)
-    model = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder=subfolder, offline=True), **options)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=method is GPTQConfig))
+    model = GPTQModel.load(tmp_path, quantization=quant, hub=HubConfig(subfolder=subfolder, offline=True), **options)
     rows = [model.tokenizer(text, return_tensors="pt") for text in ("a b c d", "b a d c", "a c d b")]
     model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     saved = tmp_path / "packed"
@@ -155,3 +156,23 @@ def test_small_packed_waveform_reloads_with_tokenicer(tmp_path, nested_checkpoin
     assert torch.isfinite(after.waveform).all()
     for field in ("waveform", "sequence_lengths", "spectrogram"):
         torch.testing.assert_close(after[field], before[field], rtol=0, atol=0)
+
+
+def test_relative_positions_are_initialized_by_encoder(monkeypatch):
+    from gptqmodel.models.ports.vits.modeling import VitsRelativePositions
+
+    construct = VitsRelativePositions.__init__
+
+    def poison(self, window, head_width):
+        construct(self, window, head_width)
+        with torch.no_grad():
+            self.keys.fill_(torch.nan)
+            self.values.fill_(torch.nan)
+
+    monkeypatch.setattr(VitsRelativePositions, "__init__", poison)
+    model = VitsModel(VitsConfig(**_TINY))
+    for layer in model.text_encoder.encoder.layers:
+        relative = layer.self_attn.relative
+        for table in (relative.keys, relative.values):
+            assert torch.isfinite(table).all()
+            assert table.std() > 0

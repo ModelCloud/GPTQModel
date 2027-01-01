@@ -196,10 +196,23 @@ vectors instead of a cloned full `[out, in]` plane; the bias is cloned only
 when it is scaled.  No dense weight copy survives training or folding, and the
 exported GPTQ payload is unchanged.
 
+The processor bounds peak-statistic capture with a 512-row chunked
+`_column_abs_peak` reduction that applies keep masks per chunk and avoids full
+FP32/abs planes and CUDA dim-0 reduction workspaces.  Cross-device replay
+values copy once, the trainer's full float32 block copy is released after the
+1-D LET scales and LWC factors are extracted, and calibration inputs/targets
+are cleared before per-projection result planes are built.  Result tensors are
+converted once without trailing clones; on CPU FP32 the replay weight and the
+packer's exact reconstruction share the freshly quantized plane.  Peak
+statistics are bitwise equal to the full-plane reduction on CPU and CUDA for
+FP16, BF16, FP32 and FP64, including masked rows, dead columns, negative-only
+columns and empty batches.
+
 Measured peak and latency comparisons, the before/after tensor flows and the
 scratch contract are in
 [OmniQuant quantization and block-training scratch](kernel-scratch-lifecycle.md#omniquant-quantization-and-block-training-scratch)
-and [OmniQuant LET fold scratch](kernel-scratch-lifecycle.md#omniquant-let-fold-scratch).
+[OmniQuant LET fold scratch](kernel-scratch-lifecycle.md#omniquant-let-fold-scratch),
+and [OmniQuant processor capture and result scratch](kernel-scratch-lifecycle.md#omniquant-processor-capture-and-result-scratch).
 The regression lives in [tests/test_omniquant_memory.py](../tests/test_omniquant_memory.py).
 
 ## Limitations

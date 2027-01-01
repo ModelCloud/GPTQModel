@@ -17,7 +17,7 @@ The five examples below support GPTQ and plain AWQ on the indicated targets.
 
 ## Prepare calibration rows
 
-1. Load the dense checkpoint with `GPTQModel.load(src=source, quant=recipe)`.
+1. Load the dense checkpoint with `GPTQModel.load(src=source, quantization=recipe)`.
    Start with `GPTQConfig(bits=4)` or a plain `AWQConfig(bits=4)`. Use the
    processor from this model so the audio features and token positions agree.
 2. Resample recordings to the rate above before passing them to the processor.

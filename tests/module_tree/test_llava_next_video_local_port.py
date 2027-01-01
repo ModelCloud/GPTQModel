@@ -8,7 +8,16 @@ import pytest
 import torch
 from PIL import Image
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.llava_next_video import LlavaNextVideoQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.llava_next_video.modeling import (
@@ -106,8 +115,8 @@ def test_multimodal_quantization_reload(tmp_path, checkpoint, method):
     initial, processor = checkpoint
     picture = Image.new("RGB", (107, 49), "orange")
     data = processor("<image><video> describe this image", images=picture, videos=video())
-    config = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
-    wrapper = GPTQModel.load(str(tmp_path), quant=config, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    config = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
+    wrapper = GPTQModel.load(str(tmp_path), quantization=config, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     wrapper.quantize(CalibrationConfig(dataset=[data], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dest = tmp_path / "packed"
     wrapper.save(str(dest))
@@ -118,3 +127,13 @@ def test_multimodal_quantization_reload(tmp_path, checkpoint, method):
         assert sum(hasattr(part, "qweight") for part in layer.modules()) == 7
     torch.testing.assert_close(loaded.model.model.video_pool.weight, initial.model.video_pool.weight.bfloat16())
     assert loaded.generate(**prepared, max_new_tokens=2).shape[1] > prepared.input_ids.shape[1]
+
+
+@pytest.mark.parametrize("keep", [0, 2])
+def test_aligned_loss_and_accumulation_count(checkpoint, keep):
+    model, _ = checkpoint
+    ids = torch.tensor([[1, 4, 5, 2]])
+    targets = torch.tensor([[4, 5, 2, -100]])[:, -keep:]
+    output = model(ids, labels=ids, shift_labels=targets, logits_to_keep=keep, num_items_in_batch=6)
+    expected = torch.nn.functional.cross_entropy(output.logits.transpose(1, 2), targets, reduction="sum") / 6
+    torch.testing.assert_close(output.loss, expected)

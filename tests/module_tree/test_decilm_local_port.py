@@ -42,7 +42,7 @@ def _reference_forward(model, ids):
 
 def assert_weight_ownership(model):
     _convert_model_with_defuser(DeciLMQModel, model, cleanup_original=False)
-    wrapper = DeciLMQModel(model=model, quantized=False, quantize_config=None)
+    wrapper = DeciLMQModel(model=model, quantized=False, quantization=None)
     plan = wrapper.module_plan()
     declared = {entry for block in wrapper.simple_layer_modules(model.config, QC) for entry in block}
     owners = set()

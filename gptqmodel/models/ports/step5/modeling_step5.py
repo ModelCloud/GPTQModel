@@ -9,6 +9,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.llava import _ImageTokenDecoder
 from gptqmodel_torch.model_nodes import (
     describe_multimodal_model,
     describe_text_model,
@@ -1181,7 +1182,7 @@ class Step5ForCausalLM(NativeModelBase, GenerationMixin):
             logits = self.lm_head(selected).float()
         else:
             full_logits = self.lm_head(hidden_states).float()
-            loss = self.loss_function(logits=full_logits, labels=labels, vocab_size=config.vocab)
+            loss = self.loss_function(logits=full_logits, labels=labels, vocab_size=config.vocab, **kwargs)
             logits = _select_logits_positions(full_logits, logits_to_keep)
         return MoeCausalLMOutputWithPast(
             loss=loss,
@@ -1563,6 +1564,7 @@ class Step5ForConditionalGeneration(NativeModelBase, GenerationMixin):
         patch_pixel_values=None,
         num_patches=None,
         image_embeds=None,
+        slots=None,
     ):
         text_hidden = self.config.text_config.hidden_size
         pixel_inputs = (
@@ -1593,6 +1595,13 @@ class Step5ForConditionalGeneration(NativeModelBase, GenerationMixin):
         )
         overview_features = self._project_vision(overviews)
         crop_features = None if crops is None else self._project_vision(crops)
+        if slots is not None and slots.size(0) > 1:
+            overview = overview_features.size(1)
+            crop = crop_features.size(1) if crop_features is not None else 0
+            _ImageTokenDecoder.validate_media_groups(
+                slots, (overview + count * crop for count in counts),
+                "Each prompt must contain complete image groups including crops",
+            )
         groups = []
         crop_offset = 0
         for index, count in enumerate(counts):
@@ -1861,6 +1870,7 @@ class Step5ForConditionalGeneration(NativeModelBase, GenerationMixin):
                 patch_pixel_values=patch_pixel_values,
                 num_patches=num_patches,
                 image_embeds=image_embeds,
+                slots=slots,
             )
             if features is None:
                 raise ValueError("Image inputs did not produce multimodal features")
@@ -1892,7 +1902,7 @@ class Step5ForConditionalGeneration(NativeModelBase, GenerationMixin):
             logits = self.lm_head(selected).float()
         else:
             full_logits = self.lm_head(hidden_states).float()
-            loss = self.loss_function(logits=full_logits, labels=labels, vocab_size=text_config.vocab)
+            loss = self.loss_function(logits=full_logits, labels=labels, vocab_size=text_config.vocab, **kwargs)
             logits = _select_logits_positions(full_logits, logits_to_keep)
         return MultimodalMoeCausalLMOutputWithPast(
             loss=loss,

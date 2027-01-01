@@ -5,6 +5,7 @@
 import torch
 
 from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+from gptqmodel.quantization.config import OffloadConfig
 from gptqmodel_torch.conv1d import Conv1D
 
 from ...models._const import DEVICE, PLATFORM
@@ -13,7 +14,7 @@ from ...quantization.mdbf import encode_mdbf, mdbf_rank, mdbf_shapes
 from ...utils.backend import BACKEND
 from ...utils.p2p import safe_move_to
 from ...utils.torch import as_torch_device
-from . import WeightOnlyQuantLinear, empty_linear_output
+from . import WeightOnlyQuantLinear
 from ._checkpoint_layout import TensorRule
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_epilogue_context
@@ -54,6 +55,8 @@ def _decode_factor(signs, row_envelopes, rank_envelopes):
         sign = negative.float()
         sign.mul_(-2.0).add_(1.0)
         amplitude[start:stop].mul_(sign)
+        # Drop the sign tile and both views of its mask before unpacking the next chunk.
+        del sign, negative, bits
     return amplitude
 
 
@@ -106,7 +109,7 @@ class MDBFLinear(WeightOnlyQuantLinear):
         self._recipe = MDBFConfig(
             target_bits=target_bits, envelope_rank=envelope_rank, paths=paths, seed=seed,
             admm_steps=admm_steps, admm_inner_iters=admm_inner_iters, admm_reg=admm_reg,
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         )
         self._rank = mdbf_rank(out_features, in_features, target_bits, envelope_rank, paths)
         if register_buffers:
@@ -185,7 +188,7 @@ class MDBFLinear(WeightOnlyQuantLinear):
         if x.ndim == 0 or x.shape[-1] != self.in_features:
             raise ValueError(f"MDBF expected an input with {self.in_features} features.")
         if x.numel() == 0:
-            return empty_linear_output(x, self.out_features)
+            return self.empty_linear_output(x, operands=(self.bias,))
         with fp32_epilogue_context(x.device.type):
             rows = x.reshape(-1, self.in_features).float()
             output = rows.new_zeros((rows.shape[0], self.out_features))

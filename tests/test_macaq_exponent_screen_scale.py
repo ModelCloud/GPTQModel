@@ -25,6 +25,7 @@ import math
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization import macaq
 from gptqmodel.quantization.config import MacaqConfig
 
@@ -334,7 +335,7 @@ def test_macaq_exponent_search_keeps_finite_curvature_order_in_the_payload(devic
         layer.weight.copy_(row)
     task = macaq.Macaq(layer, MacaqConfig(
         pre_mode="none", rotation="none", do_flip=False, ridge=0.0,
-        exp_screen=True, offload_to_disk=False,
+        exp_screen=True, offload=OffloadConfig(enabled=False),
     ))
     task.add_batch(torch.eye(BLOCK, dtype=torch.bfloat16, device=device) * 2.0**(power // 2), None)
     captured = task.materialize_hessian(torch.device(device))
@@ -358,7 +359,7 @@ def test_macaq_ridge_mean_keeps_finite_damped_hessian_in_the_payload(device):
         layer.weight.copy_(weight)
     task = macaq.Macaq(layer, MacaqConfig(
         pre_mode="none", rotation="none", do_flip=False, exp_screen=True,
-        ridge=1.0, offload_to_disk=False,
+        ridge=1.0, offload=OffloadConfig(enabled=False),
     ))
     samples = torch.eye(BLOCK, dtype=torch.bfloat16, device=device) * 2.0**62
     task.add_batch(samples, None)

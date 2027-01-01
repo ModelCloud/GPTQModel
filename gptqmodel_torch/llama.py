@@ -648,10 +648,10 @@ class _StandaloneDecoder(nn.Module, metaclass=StandaloneConfigBoundary):
             x = layer(x, rotations, masks[window], cache)
         return x
 
-    def continuous_dispatch(self, *, max_batch_size=8, kv: KVCacheConfig | None = None):
-        return ContinuousDispatch(self, **self._dispatch_settings(max_batch_size=max_batch_size, kv=kv))
+    def continuous_dispatch(self, *, batching=None, kv: KVCacheConfig | None = None):
+        return ContinuousDispatch(self, **self._dispatch_settings(batching=batching, kv=kv))
 
-    def _dispatch_settings(self, *, max_batch_size=8, kv=None):
+    def _dispatch_settings(self, *, batching=None, kv=None):
         if self.training or self.device.type not in {"cuda", "cpu"}:
             raise ValueError("Continuous dispatch requires an evaluation-mode CPU or CUDA model")
         return {
@@ -660,7 +660,7 @@ class _StandaloneDecoder(nn.Module, metaclass=StandaloneConfigBoundary):
             "vocab_size": embedding_rows(self.config) + self.extra_input_tokens,
             "layer_count": len(self.layer_windows),
             "kv": kv,
-            "max_batch_size": max_batch_size,
+            "batching": batching,
             "full_prefill": self.dispatch_full_prefill,
             "model_masks": self.dispatch_model_masks,
             "sliding_window": self.window,

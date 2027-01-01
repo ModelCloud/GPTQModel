@@ -8,3 +8,7 @@ def checkpoint_key(name):
     if name.startswith("owlv2."):
         name = "owlvit." + name.removeprefix("owlv2.")
     return owlvit_key(name)
+
+
+def vision_checkpoint_key(name):
+    return owlvit_key(name.removeprefix("owlv2."))

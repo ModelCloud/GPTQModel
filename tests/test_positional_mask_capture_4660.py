@@ -39,6 +39,7 @@ from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
 from gptqmodel.models.definitions.gpt2 import GPT2QModel
 from gptqmodel.quantization.config import QuantizeConfig
 from gptqmodel.utils.attn_mask import normalize_seq_mask
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 SEQ = 9
@@ -98,7 +99,7 @@ def _qmodel(definition, model):
     qmodel = object.__new__(definition)
     nn.Module.__init__(qmodel)
     qmodel.model = model
-    qmodel.quantize_config = QuantizeConfig(device="cpu")
+    qmodel.quantize_config = QuantizeConfig(placement=PlacementConfig(device="cpu"))
     qmodel.checkpoint_source = None
     qmodel.quant_region_timer = None
     # `cache_inputs` materializes the first layer through this lock.

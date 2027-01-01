@@ -170,3 +170,18 @@ def test_qqq_native_higher_rank_strided_views_avoid_input_copy(dtype, layout):
     # Before the change the full input copy plus codes peaked at 24 MiB here;
     # reading the strides directly leaves only the 8 MiB INT8 codes.
     assert peak < 14 * MIB, f"peak {peak / MIB:.1f} MiB"
+
+
+@pytest.mark.parametrize("rows", [1, 1024])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+def test_qqq_native_reads_logical_negative_activations(rows, dtype):
+    values = torch.arange(128, device="cuda", dtype=dtype).expand(rows, -1).contiguous()
+    if dtype == torch.float32:
+        x = torch.complex(torch.zeros_like(values), values).conj().imag
+    else:
+        x = torch._neg_view(values)
+    assert x.is_neg()
+    codes, scales = qqq_cuda.dynamic_quant(x)
+    expected_codes, expected_scales = _full_plane_oracle(-values)
+    assert torch.equal(codes, expected_codes)
+    assert _bit_equal(scales, expected_scales)

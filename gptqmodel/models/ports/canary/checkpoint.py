@@ -16,7 +16,7 @@ def checkpoint_key(name):
             parts[component] = "final_layernorm"
         elif parts[component] == "layers" and len(parts) > component + 3:
             owner = component + 2
-            if parts[owner] == "post_attn_layernorm":
+            if parts[owner] in ("post_attention_layernorm", "post_attn_layernorm"):
                 parts[owner] = "cross_attn_layer_norm"
             elif parts[owner] == "final_layernorm":
                 parts[owner] = "pre_mlp_layernorm"

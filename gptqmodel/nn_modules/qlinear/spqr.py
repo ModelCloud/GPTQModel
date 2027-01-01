@@ -107,6 +107,9 @@ class SpQRLinear(WeightOnlyQuantLinear):
     MODEL_DTYPE_BUFFERS = ()
 
     DECODE_TILE_VALUES = 1 << 20
+    FORWARD_ROW_VALUES = 1 << 23
+    FORWARD_FP32_OUTPUT_VALUES = 1 << 20
+    FORWARD_OUTPUT_TILE_VALUES = 1 << 23
 
     @classmethod
     def checkpoint_tensor_rules(cls, module_config):
@@ -559,7 +562,9 @@ class SpQRLinear(WeightOnlyQuantLinear):
         return torch.nn.functional.linear(x, weight, out=out)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        empty = self.empty_linear_output(x)
+        empty = self.empty_linear_output(
+            x, operands=(self.bias, self.spqr_ss, self.spqr_zs, self.spqr_sz, self.spqr_zz, self.spqr_vals),
+        )
         if empty is not None:
             return empty
         rows = self.input_rows(x)
@@ -571,12 +576,13 @@ class SpQRLinear(WeightOnlyQuantLinear):
         if not self._packed_validated:
             self._validate_loaded_state()
         dtype = x.dtype
+        rows_per_chunk = max(1, self.FORWARD_ROW_VALUES // max(1, self.in_features))
         rows_per_tile = max(1, self.DECODE_TILE_VALUES // max(1, self.in_features))
         with fp32_epilogue_context(x.device.type):
-            flat = x.reshape(rows, self.in_features).to(torch.float32)
+            flat_x = x.reshape(rows, self.in_features)
             bias = self.bias
             tracks_grad = torch.is_grad_enabled() and (
-                flat.requires_grad
+                flat_x.requires_grad
                 or self.spqr_qweight.requires_grad
                 or self.spqr_group_codes.requires_grad
                 or self.spqr_ss.requires_grad
@@ -589,18 +595,75 @@ class SpQRLinear(WeightOnlyQuantLinear):
                 or (bias is not None and bias.requires_grad)
             )
             if not tracks_grad:
+                if rows * self.out_features <= self.FORWARD_FP32_OUTPUT_VALUES:
+                    flat = flat_x.to(torch.float32)
+                    out = torch.empty(
+                        (rows, self.out_features), dtype=torch.float32, device=x.device
+                    )
+                    for start in range(0, self.out_features, rows_per_tile):
+                        stop = min(start + rows_per_tile, self.out_features)
+                        weight = self._decoded_rows(start, stop)
+                        tile = torch.nn.functional.linear(flat, weight)
+                        out[:, start:stop].copy_(tile)
+                        del weight, tile
+                    if bias is not None:
+                        out.add_(bias)
+                    return out.reshape(*x.shape[:-1], self.out_features).to(dtype)
                 out = torch.empty(
-                    (rows, self.out_features), dtype=torch.float32, device=x.device
+                    (rows, self.out_features), dtype=dtype, device=x.device
                 )
-                for start in range(0, self.out_features, rows_per_tile):
-                    stop = min(start + rows_per_tile, self.out_features)
-                    weight = self._decoded_rows(start, stop)
-                    tile = torch.nn.functional.linear(flat, weight)
-                    out[:, start:stop].copy_(tile)
-                    del weight, tile
-                if bias is not None:
-                    out.add_(bias)
-                return out.reshape(*x.shape[:-1], self.out_features).to(dtype)
+                if rows <= rows_per_chunk:
+                    flat = flat_x.to(torch.float32)
+                    for start in range(0, self.out_features, rows_per_tile):
+                        stop = min(start + rows_per_tile, self.out_features)
+                        weight = self._decoded_rows(start, stop)
+                        bias_tile = None if bias is None else bias[start:stop]
+                        tile_rows = max(1, stop - start)
+                        linear_rows = max(
+                            1, self.FORWARD_OUTPUT_TILE_VALUES // tile_rows
+                        )
+                        for row_start in range(0, rows, linear_rows):
+                            row_stop = min(row_start + linear_rows, rows)
+                            tile = torch.nn.functional.linear(
+                                flat[row_start:row_stop], weight
+                            )
+                            if bias_tile is not None:
+                                tile.add_(bias_tile)
+                            out[row_start:row_stop, start:stop].copy_(tile)
+                            del tile
+                        del weight, bias_tile
+                    del flat
+                else:
+                    for start in range(0, self.out_features, rows_per_tile):
+                        stop = min(start + rows_per_tile, self.out_features)
+                        weight = self._decoded_rows(start, stop)
+                        bias_tile = None if bias is None else bias[start:stop]
+                        tile_rows = max(1, stop - start)
+                        linear_rows = max(
+                            1, self.FORWARD_OUTPUT_TILE_VALUES // tile_rows
+                        )
+                        for row_start in range(0, rows, rows_per_chunk):
+                            row_stop = min(row_start + rows_per_chunk, rows)
+                            flat = flat_x[row_start:row_stop].to(torch.float32)
+                            for sub_start in range(
+                                row_start, row_stop, linear_rows
+                            ):
+                                sub_stop = min(
+                                    sub_start + linear_rows, row_stop
+                                )
+                                local_start = sub_start - row_start
+                                local_stop = sub_stop - row_start
+                                tile = torch.nn.functional.linear(
+                                    flat[local_start:local_stop], weight
+                                )
+                                if bias_tile is not None:
+                                    tile.add_(bias_tile)
+                                out[sub_start:sub_stop, start:stop].copy_(tile)
+                                del tile
+                            del flat
+                        del weight
+                return out.reshape(*x.shape[:-1], self.out_features)
+            flat = flat_x.to(torch.float32)
             chunks = []
             for start in range(0, self.out_features, rows_per_tile):
                 stop = min(start + rows_per_tile, self.out_features)

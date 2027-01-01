@@ -24,6 +24,9 @@ class Kosmos25QModel(Kosmos2QModel):
     )
     checkpoint_key_for_load = staticmethod(checkpoint_key)
     checkpoint_key_for_lazy_load = staticmethod(checkpoint_key)
+    # The vision encoder reads integer coordinates from the first two patch
+    # columns before casting the pixel payload to its projection dtype.
+    calibration_vision_module = None
     calibration_device_modules = (*Kosmos2QModel.calibration_device_modules, "text_model.segment_embedding")
     module_tree = ["text_model", "layers", "#", {
         "input_layernorm:!": (),

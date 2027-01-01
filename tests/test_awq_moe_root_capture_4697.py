@@ -16,6 +16,7 @@ import torch
 
 from gptqmodel import DtypeConfig, GPTQModel
 from gptqmodel.quantization.config import FORMAT, AWQConfig, CalibrationConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 CALIBRATION_ROWS = 32
@@ -132,11 +133,11 @@ def test_declared_moe_root_capture_drives_gate_up_group(
         bits=4,
         group_size=32,
         format=FORMAT.GEMM,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     model = GPTQModel.load(
         str(model_dir),
-        quant=quantize_config,
+        quantization=quantize_config,
         dtypes=DtypeConfig(compute=torch.float16),
     )
     model.quantize(CalibrationConfig(dataset=_calibration(), batch_size=4, min_length=1))
@@ -184,11 +185,11 @@ def test_empty_declared_root_uses_a_captured_expert(tmp_path):
     _build_tiny_model("granitemoe", model_dir)
     model = GPTQModel.load(
         str(model_dir),
-        quant=AWQConfig(
+        quantization=AWQConfig(
             bits=4,
             group_size=32,
             format=FORMAT.GEMM,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
         ),
         dtypes=DtypeConfig(compute=torch.float16),
     )

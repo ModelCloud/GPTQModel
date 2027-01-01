@@ -56,13 +56,13 @@ class TestGroupSize(unittest.TestCase):
         quantize_config = QuantizeConfig(
             bits=4,
             group_size=group_size,
-            quant_method=METHOD.AWQ,
+            method=METHOD.AWQ,
             format=FORMAT.GEMM,
         )
 
         model = GPTQModel.load(
             self.pretrained_model_id,
-            quant=quantize_config,
+            quantization=quantize_config,
         )
         model.quantize(CalibrationConfig(dataset=self.calibration_dataset, batch_size=1, concat_size=2048))
         with tempfile.TemporaryDirectory() as tmp_dir_name:

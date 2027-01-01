@@ -527,14 +527,14 @@ def test_configure_kv_accepts_sealkv_on_mlx_runtime():
         kv_config=None,
     )
     config = SealKVConfig()
-    BaseQModel.configure_kv(holder, KVCacheConfig(quant=config))
-    assert holder.kv_config.quant is config
+    BaseQModel.configure_kv(holder, KVCacheConfig(quantization=config))
+    assert holder.kv_config.quantization is config
 
     from gptqmodel.utils.turboquant import TurboQuantConfig
 
     turbo = TurboQuantConfig()
-    BaseQModel.configure_kv(holder, KVCacheConfig(quant=turbo))
-    assert holder.kv_config.quant is turbo
+    BaseQModel.configure_kv(holder, KVCacheConfig(quantization=turbo))
+    assert holder.kv_config.quantization is turbo
 
     with pytest.raises(TypeError):
         BaseQModel.configure_kv(holder, object())

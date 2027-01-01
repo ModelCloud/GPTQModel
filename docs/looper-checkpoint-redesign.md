@@ -510,7 +510,7 @@ Multi-device scheduling must not call `__getitem__()` to decide placement.
 `ForwardExecutor.run_parallel()` asks a lazy sequence for
 `batch_placement(index)`, which `DiskBackedLayerOutputSequence` answers from
 its validated manifest: every declared batch is present and every payload is
-issued on CPU. The default split and `calibration_data_device="balanced"` both
+issued on CPU. The default split and `CalibrationConfig(device="balanced")` both
 place batches from that metadata, then each dispatched worker performs exactly
 one `__getitem__()`: one shard open and one integrity hash per pending batch.
 Ordinary list-backed replay still probes the in-memory slot, so empty slots are

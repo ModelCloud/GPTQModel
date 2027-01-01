@@ -25,7 +25,7 @@ def test_real_weight_owners_and_subset_order(model_type, layout, kv, device):
         model = tiny_model(model_type, layout=layout, kv=kv)
         _convert_model_with_defuser(definition, model, cleanup_original=False)
     plan = ModulePlan.from_tree(definition.module_tree)
-    blocks = definition.simple_layer_modules(model_config=model.config, quantize_config=SimpleNamespace(dynamic=None))
+    blocks = definition.simple_layer_modules(model_config=model.config, quantization=SimpleNamespace(dynamic=None))
     declared = {name for block in blocks for name in block}
     for layer in model.model.layers:
         for key in layer.state_dict():

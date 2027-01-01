@@ -9,7 +9,7 @@ import torch
 from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer, models
 
-from gptqmodel import DtypeConfig, GPTQModel, HubConfig, PlacementConfig
+from gptqmodel import DtypeConfig, GPTQModel, HubConfig, OffloadConfig, PlacementConfig
 from gptqmodel.models.definitions.llama import LlamaQModel
 from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
 from gptqmodel.models.ports.runtime import TokenizersBackend
@@ -37,7 +37,7 @@ def _build_awq_checkpoint(path: Path) -> None:
     )
     torch.manual_seed(1)
     model = LlamaQModel.loader.build(config, dtype=torch.float16)
-    qcfg = AWQConfig(bits=4, group_size=32, sym=False, offload_to_disk=False)
+    qcfg = AWQConfig(bits=4, group_size=32, sym=False, offload=OffloadConfig(enabled=False))
     qcfg.meta["quantizer"] = ["gptqmodel:7.11.6"]
     for name, linear in list(model.named_modules()):
         if not isinstance(linear, torch.nn.Linear) or name == "lm_head":

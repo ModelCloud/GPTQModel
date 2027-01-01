@@ -7,7 +7,7 @@ import json
 import pytest
 import torch
 
-from gptqmodel import ShardConfig
+from gptqmodel import SaveConfig, ShardConfig
 from tests.piece_model_fixture import write_test_piece_model
 from tests.test_standalone_llama import compare_decoding, convert_sharded
 
@@ -41,7 +41,7 @@ def packed(tmp_path_factory, request):
         # Check both original and below-threshold dynamic rotation against a
         # checkpoint-owned frequency buffer that can't be reconstructed from config.
         model.model.layers[0].self_attn.rotary_emb.inv_freq.mul_(1.125)
-        model.save(dense, shard=ShardConfig(layout="flat", max_shard_size="24KB"))
+        model.save(dense, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="24KB")))
 
     write_test_piece_model(dense / "tokenizer.model")
     (dense / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "InternLMTokenizer"}))

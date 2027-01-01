@@ -88,7 +88,7 @@ def test_native_kimi_linear_tree_resolves_every_declared_spec():
     assert layer_names == ["model.layers.0", "model.layers.1"]
 
     blocks = KimiLinearNativeQModel.simple_layer_modules(
-        model_config=model.config, quantize_config=SimpleNamespace(dynamic=None)
+        model_config=model.config, quantization=SimpleNamespace(dynamic=None)
     )
     resolved = set()
     for layer in layers:
