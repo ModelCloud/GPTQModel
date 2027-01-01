@@ -315,3 +315,68 @@ def test_qwen3_real_weight_adaptive_batch_and_scoring(monkeypatch, bits):
         # projected and direct objectives at each fixed shape independently.
         assert all(torch.equal(a, b) for a, b in zip(results[0][:4], results[1][:4], strict=True))
         assert results[0][4] == results[1][4]
+
+
+def _measured_fit_peak(codes, previous, gram, weight_gram):
+    torch.cuda.synchronize()
+    baseline = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+    fit = iterative_gptq._fit_scales(codes, previous, gram, weight_gram, 8)
+    torch.cuda.synchronize()
+    return torch.cuda.max_memory_allocated() - baseline, fit
+
+
+def test_fit_scales_projection_windows_match_direct_system(monkeypatch):
+    rows, groups, size = 37, 10, 128
+    d = groups * size
+    generator = torch.Generator(device="cuda").manual_seed(41)
+    gram = torch.randn(d, d, generator=generator, dtype=torch.float64, device="cuda")
+    gram = (gram + gram.T) / 2 + d * torch.eye(d, dtype=torch.float64, device="cuda")
+    codes = torch.randint(-8, 8, (rows, groups, size), generator=generator, dtype=torch.int8, device="cuda")
+    codes[3, 7] = 0  # Dead group exercises the diagonal guard.
+    previous = torch.ones(rows, groups, dtype=torch.float64, device="cuda")
+    weight_gram = torch.randn(rows, d, generator=generator, dtype=torch.float64, device="cuda")
+    basis = codes.double()
+    expected_system = torch.empty(rows, groups, groups, dtype=torch.float64, device="cuda")
+    for i in range(groups):
+        for j in range(i, groups):
+            block = gram[i * size:(i + 1) * size, j * size:(j + 1) * size]
+            values = ((basis[:, i] @ block) * basis[:, j]).sum(-1)
+            expected_system[:, i, j] = values
+            expected_system[:, j, i] = values
+    expected_rhs = (basis * weight_gram.view_as(basis)).sum(-1)
+    dead = expected_system.diagonal(dim1=1, dim2=2) == 0
+    expected_system.masked_fill_(dead.unsqueeze(1) | dead.unsqueeze(2), 0)
+    expected_system.diagonal(dim1=1, dim2=2).masked_fill_(dead, 1)
+    expected_rhs = torch.where(dead, previous, expected_rhs)
+
+    for native in (True, False):
+        with monkeypatch.context() as scope:
+            if not native:
+                scope.setattr(gptq_cuda, "iterative_group_dot_op", lambda: None)
+            fit, system, rhs, dead_groups = iterative_gptq._fit_scales(
+                codes, previous, gram, weight_gram, 8, return_system=True
+            )
+        assert torch.equal(system, expected_system)
+        assert torch.equal(rhs, expected_rhs)
+        assert torch.equal(dead_groups, dead.any(1))
+        assert fit.shape == (rows, groups) and torch.isfinite(fit).all()
+
+
+@pytest.mark.parametrize("native,limit", [(True, 38), (False, 56)])
+def test_fit_scales_column_windows_bound_scratch(monkeypatch, native, limit):
+    rows = d = 2048
+    generator = torch.Generator(device="cuda").manual_seed(3)
+    gram = torch.randn(d, d, generator=generator, dtype=torch.float64, device="cuda")
+    gram = (gram + gram.T) / 2 + d * 0.1 * torch.eye(d, dtype=torch.float64, device="cuda")
+    codes = torch.randint(-8, 8, (rows, d // 128, 128), generator=generator, dtype=torch.int8, device="cuda")
+    previous = torch.ones(rows, d // 128, dtype=torch.float64, device="cuda")
+    weight_gram = torch.randn(rows, d, generator=generator, dtype=torch.float64, device="cuda")
+    if not native:
+        monkeypatch.setattr(gptq_cuda, "iterative_group_dot_op", lambda: None)
+    # The full rows x width FP64 projection is 32 MiB at this shape. The native
+    # column window is 1024 columns, so the measured peak stays well below the
+    # old full-matrix allocation plus GEMM workspace.
+    peak, fit = _measured_fit_peak(codes, previous, gram, weight_gram)
+    assert peak < limit * 2**20, f"{'native' if native else 'eager'} fit scratch {peak / 2**20:.2f} MiB"
+    assert fit.shape == (rows, d // 128) and torch.isfinite(fit).all()
