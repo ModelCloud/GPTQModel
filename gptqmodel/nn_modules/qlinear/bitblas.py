@@ -450,9 +450,14 @@ def unpack_gptq_qzeros(qzeros: torch.Tensor, bits: int, is_gptq_v2: bool = False
 
 
 def unpack_gptq_qweight(qweight: torch.Tensor, bits: int) -> torch.Tensor:
-    qweight = qweight.view(torch.int8)
+    # A transposed GPTQ checkpoint is strided. Materialize only the rows
+    # about to be decoded so a full packed copy never overlaps the codes.
+    rows, words = qweight.shape
+    packed_cols = words * qweight.element_size()
     elems_per_int8 = 8 // bits
-    rows, packed_cols = qweight.shape
+    if elems_per_int8 == 1:
+        # A symmetric remap may mutate the result, even for singleton inputs.
+        return qweight.clone(memory_format=torch.contiguous_format).view(torch.int8)
     unpacked_weight = torch.empty(
         (rows, packed_cols * elems_per_int8),
         dtype=torch.int8,
@@ -461,24 +466,23 @@ def unpack_gptq_qweight(qweight: torch.Tensor, bits: int) -> torch.Tensor:
     )
     if rows == 0 or packed_cols == 0:
         return unpacked_weight
-    if elems_per_int8 == 1:
-        # Eight-bit codes are the stored bytes; no masking or widening is needed.
-        unpacked_weight.copy_(qweight)
-        return unpacked_weight
 
     # Unpack whole packed columns in bounded row chunks instead of issuing one
     # GPU op per output column.  The logical right shift matches the signed
     # ``int8`` shift because the field mask clears the sign-extension bits.
     mask = (1 << bits) - 1
-    raw = qweight.view(torch.uint8)
     chunk_rows = max(1, min(rows, BITBLAS_UNPACK_CHUNK_BYTES // max(1, packed_cols)))
     for start in range(0, rows, chunk_rows):
         stop = min(rows, start + chunk_rows)
-        source = raw[start:stop]
+        source = qweight[start:stop]
+        if source.stride(-1) != 1:
+            source = source.clone(memory_format=torch.contiguous_format)
+        source = source.view(torch.uint8)
         for lane in range(elems_per_int8):
             dest = unpacked_weight[start:stop, lane::elems_per_int8].view(torch.uint8)
             torch.bitwise_right_shift(source, bits * lane, out=dest)
             dest.bitwise_and_(mask)
+        del source
     return unpacked_weight
 
 
@@ -1062,9 +1066,7 @@ class BitblasLinear(BitblasBaseQuantLinear):
             # without materializing the full unpacked INT8 weight.
             qweight = _gptq_qweight_to_bitblas(gptq_module.qweight.detach(), bits, remap_symmetric)
         else:
-            packed_weight = gptq_module.qweight.detach().T.contiguous().view(self.quant_config.torch_storage_dtype)
-            intweight = unpack_gptq_qweight(packed_weight, bits)
-            del packed_weight
+            intweight = unpack_gptq_qweight(gptq_module.qweight.detach().T, bits)
             if remap_symmetric:
                 # ``intweight`` is a freshly allocated local plane, so flip its
                 # sign bits in place instead of cloning the whole weight.
