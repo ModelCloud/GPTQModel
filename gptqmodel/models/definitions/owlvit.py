@@ -50,3 +50,9 @@ class OwlViTVisionQModel(ViTQModel):
     calibration_device_modules = ("vision_model.embeddings", "vision_model.pre_layrnorm")
     lm_head = "vision_model.final_layernorm"
     module_tree = OwlViTQModel.module_tree[1:]
+
+    def run_input_capture(self, example, use_cache, data_device):
+        flags = example.get("interpolate_pos_encoding")
+        if flags is not None:
+            example = {**example, "interpolate_pos_encoding": bool(flags.all())}
+        return self.model(**example)

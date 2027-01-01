@@ -314,3 +314,19 @@ def test_owl_standalone_vision(tmp_path, method, detector_cls):
         after = packed(pixel_values=pixels.bfloat16())
         for key in ("last_hidden_state", "pooler_output"):
             torch.testing.assert_close(before[key], after[key], atol=0, rtol=0)
+
+
+def test_owlvit_vision_interpolates_calibration_batch(tmp_path):
+    from gptqmodel.models.ports.owlvit.modeling import OwlViTVisionModel
+    from gptqmodel.models.ports.owlvit.processing import OwlViTImageProcessor
+
+    native = OwlViTVisionModel(OwlViTVisionModel.config_class(**TINY["vision_config"]))
+    native.save(tmp_path)
+    OwlViTImageProcessor(size={"height": 64, "width": 64}).save(tmp_path)
+    recipe = GPTQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None,
+                        offload=OffloadConfig(enabled=False))
+    loaded = GPTQModel.load(tmp_path, quantization=recipe, backend=BACKEND.TORCH, hub=HubConfig(offline=True),
+                           attn=EagerAttn(), dtypes=DtypeConfig(compute=torch.bfloat16))
+    row = {"pixel_values": torch.randn(2, 3, 72, 80), "interpolate_pos_encoding": torch.tensor([True, True])}
+    loaded.quantize(CalibrationConfig(dataset=[row], batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    assert any(isinstance(layer, BaseQuantLinear) for layer in loaded.model.modules())
