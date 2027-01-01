@@ -764,6 +764,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [ViLT VQA](docs/supported-models.md#vilt-vqa), [ViLT NLVR2](docs/supported-models.md#vilt-nlvr2), [ViLT retrieval](docs/supported-models.md#vilt-retrieval) | `vilt` |
 | [GroupViT scoring and segmentation](docs/supported-models.md#groupvit-image-text-scoring) | `groupvit` |
 | [CLAP fused and unfused](docs/supported-models.md#clap) | `clap` |
+| [CLIPSeg vision encoder](docs/supported-models.md#clipseg-vision-encoder) | `clipseg_vision_model` |
 | [CLIPSeg RD64 refined](docs/supported-models.md#clipseg-rd64-refined) | `clipseg` |
 | [SigLIP2 Base NaFlex](docs/supported-models.md#siglip2-base-naflex) | `siglip2` |
 | [ViT Base](docs/supported-models.md#vit-image-classification), [ViT Base features](docs/supported-models.md#vit-base-features) | `vit` |
