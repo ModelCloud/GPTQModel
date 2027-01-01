@@ -462,6 +462,12 @@ class Inkling2LoopModel(Inkling2LoopModelBase):
             mask = self.get_placeholder_mask(
                 input_ids, inputs_embeds, image_embeds, self.config.image_token_id
             )
+            if mask.size(0) > 1:
+                # The packed batch may contain several complete images per prompt.
+                ends = mask[..., 0].sum(1).cumsum(0)[:-1]
+                image_ends = image_grid_thw.prod(-1).to(ends.device).cumsum(0)
+                if not ((ends == 0) | torch.isin(ends, image_ends)).all():
+                    raise ValueError("Inkling2 Loop cannot split an image across prompts")
             inputs_embeds = inputs_embeds.masked_scatter(mask, image_embeds)
 
         outputs = self.language_model(
