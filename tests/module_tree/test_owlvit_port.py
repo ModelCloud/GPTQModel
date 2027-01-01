@@ -261,6 +261,24 @@ def test_image_query_suppression_and_display_scores(square):
     assert decode(outputs, threshold=0.9)[0]["boxes"].shape == (0, 4)
 
 
+@pytest.mark.parametrize("variant", ["owlvit", "owlv2"])
+def test_owlvit_detector_calibration_interpolates_larger_images(tmp_path, variant):
+    from gptqmodel.models.ports.owlvit.processing import OwlViTImageProcessor
+
+    cls = OwlViTForObjectDetection if variant == "owlvit" else Owlv2ForObjectDetection
+    native = cls(cls.config_class(**TINY))
+    write_clip_tokenizer(tmp_path)
+    native.save(tmp_path)
+    OwlViTImageProcessor(size={"height": 64, "width": 64}).save(tmp_path)
+    recipe = GPTQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None,
+                        offload=OffloadConfig(enabled=False))
+    loaded = GPTQModel.load(tmp_path, quantization=recipe, backend=BACKEND.TORCH, hub=HubConfig(offline=True),
+                           attn=EagerAttn(), dtypes=DtypeConfig(compute=torch.bfloat16))
+    row = {"pixel_values": torch.randn(2, 3, 72, 80), "interpolate_pos_encoding": torch.tensor([True, True])}
+    loaded.quantize(CalibrationConfig(dataset=[row], batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    assert any(isinstance(layer, BaseQuantLinear) for layer in loaded.model.modules())
+
+
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_owlvit_standalone_vision(tmp_path, method):
     pytest.importorskip("torchvision")
