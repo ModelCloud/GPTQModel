@@ -72,22 +72,11 @@ def _as_int16(w: torch.Tensor) -> torch.Tensor:
     return w.contiguous().resolve_neg().view(torch.int16)
 
 
-def _bits(w: torch.Tensor) -> torch.Tensor:
-    return _as_int16(w).to(torch.int32) & 0xFFFF
-
-
 def _exp_range(gbits: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Per group: (min exponent, max exponent, all signs positive)."""
 
-    exponent = (gbits >> 7) & 0xFF
-    return exponent.amin(1), exponent.amax(1), (gbits < 0x8000).all(1)
-
-
-def _prepare_groups(w: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """Permute ``w`` into NF12 groups once: ``(int16 [G, 8], int32 bits)``."""
-
-    graw = to_groups(_as_int16(w))
-    return graw, graw.to(torch.int32) & 0xFFFF
+    exponent = (gbits >> 7).bitwise_and_(0xFF)
+    return exponent.amin(1).int(), exponent.amax(1).int(), (gbits >= 0).all(1)
 
 
 def _escape_counts_from_bits(gbits: torch.Tensor) -> torch.Tensor:
@@ -116,17 +105,17 @@ def _choose_base_from_bits(gbits: torch.Tensor) -> int:
 def escape_counts_all_bases(w: torch.Tensor) -> torch.Tensor:
     """Escaped-group count for every exponent base in ``[0, 120]``."""
 
-    return _escape_counts_from_bits(to_groups(_bits(w)))
+    return _escape_counts_from_bits(to_groups(_as_int16(w)))
 
 
 def choose_exp_base(w: torch.Tensor) -> int:
     """Return the base minimizing escaped groups, ties to the smallest base."""
 
-    return _choose_base_from_bits(to_groups(_bits(w)))
+    return _choose_base_from_bits(to_groups(_as_int16(w)))
 
 
 def _pack_group_bytes(
-    graw: torch.Tensor, gbits: torch.Tensor, exp_base: int
+    gbits: torch.Tensor, exp_base: int
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Encode prepared groups to ``(uint8 [G, 12], int16 [E, 8])``."""
 
@@ -136,7 +125,8 @@ def _pack_group_bytes(
     offset = (gbits >> 7).bitwise_and_(0xFF).sub_(2 * exp_base)
     in_window = ((offset >= 0) & (offset <= 15)).all(1)
     offset_hi = offset.bitwise_right_shift_(1).bitwise_and_(7)
-    sign = gbits >> 15
+    # Signed right shift extends the sign. Keep one bit per slot before pairing.
+    sign = (gbits >> 15).bitwise_and_(1)
     meta = (
         (sign[:, 0::2] << 7)
         | (sign[:, 1::2] << 6)
@@ -156,13 +146,13 @@ def _pack_group_bytes(
     shifts = torch.tensor([0, 8, 16, 24], device=gbits.device)
     escape_row[:, 4:8] = ((index.view(-1, 1) >> shifts) & 0xFF).to(out.dtype)
     out[escape_ids] = escape_row
-    return out, graw[escape_ids].contiguous()
+    return out, gbits[escape_ids].contiguous()
 
 
 def group_bytes(w: torch.Tensor, exp_base: int) -> tuple[torch.Tensor, torch.Tensor]:
     """Encode every group to ``(uint8 [G, 12], int16 [E, 8])``."""
 
-    return _pack_group_bytes(*_prepare_groups(w), exp_base)
+    return _pack_group_bytes(to_groups(_as_int16(w)), exp_base)
 
 
 def encode(
@@ -178,10 +168,10 @@ def encode(
         raise TypeError(f"NF12 encodes bfloat16 weights, got {w.dtype}")
     w = w.contiguous()
     # Exponent selection and byte packing share one permutation of the weight.
-    graw, gbits = _prepare_groups(w)
+    gbits = to_groups(_as_int16(w))
     if exp_base is None:
         exp_base = _choose_base_from_bits(gbits)
-    groups, escapes = _pack_group_bytes(graw, gbits, exp_base)
+    groups, escapes = _pack_group_bytes(gbits, exp_base)
     super_atom = groups.view(-1, 4, 32, 12)  # [super-atom, atom j, lane, 12]
     # Plane 0: lane l holds M of atoms 0..3 at 16l + 4j.
     plane0 = super_atom[..., :4].permute(0, 2, 1, 3).reshape(-1, 1, 512)
