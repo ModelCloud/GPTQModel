@@ -20878,9 +20878,8 @@ The regression is
 two scratch tests fail at their peak assertions (fake-quant 172.0 > 140 MiB;
 layer plain CPU 54.5 > 52 MiB and CUDA 426.0 > 400 MiB), while
 `test_fake_quant_ste_chunking_matches_reference_and_gradient` passes on both
-base and the change as the parity/control. The bitwise layer parity check and
-the optimizer-step parity checks also pass on both; all four added nodes pass
-after the change.
+base and the change as the parity/control. The bitwise layer and optimizer
+parity checks also pass on both; all six added nodes pass after the change.
 
 ## Vendored Mamba and causal-conv1d reference scratch
 
