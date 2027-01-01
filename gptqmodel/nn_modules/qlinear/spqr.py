@@ -413,28 +413,28 @@ class SpQRLinear(WeightOnlyQuantLinear):
         if not hasattr(self, "spqr_qweight"):
             self._allocate_buffers(bias=self._bias_enabled)
         device = self.spqr_qweight.device
-        self.spqr_qweight.data.copy_(result.qweight.to(device=device))
-        self.spqr_group_codes.data.copy_(result.group_codes.to(device=device))
+        # Validation already checked the storage dtypes. Let copy_ transfer
+        # directly into the registered buffers without staging a device copy.
+        self.spqr_qweight.data.copy_(result.qweight)
+        self.spqr_group_codes.data.copy_(result.group_codes)
         for name, value in (
             ("spqr_ss", result.ss),
             ("spqr_zs", result.zs),
             ("spqr_sz", result.sz),
             ("spqr_zz", result.zz),
         ):
-            getattr(self, name).data.copy_(value.to(device=device, dtype=torch.float16))
-        self.spqr_rows.data.copy_(result.rows.to(device=device, dtype=torch.int32))
-        cols = result.cols.to(device=device, dtype=torch.int32)
-        vals = result.vals.to(device=device, dtype=torch.float16)
-        if tuple(cols.shape) != tuple(self.spqr_cols.shape):
-            self.spqr_cols = cols.clone()
+            getattr(self, name).data.copy_(value)
+        self.spqr_rows.data.copy_(result.rows)
+        if result.cols.shape != self.spqr_cols.shape:
+            self.spqr_cols = result.cols.to(device=device, copy=True)
         else:
-            self.spqr_cols.data.copy_(cols)
-        if tuple(vals.shape) != tuple(self.spqr_vals.shape):
-            self.spqr_vals = vals.clone()
+            self.spqr_cols.data.copy_(result.cols)
+        if result.vals.shape != self.spqr_vals.shape:
+            self.spqr_vals = result.vals.to(device=device, copy=True)
         else:
-            self.spqr_vals.data.copy_(vals)
+            self.spqr_vals.data.copy_(result.vals)
         if stored_bias is not None:
-            self.bias.data.copy_(stored_bias.to(device=device))
+            self.bias.data.copy_(stored_bias)
         elif self._bias_enabled:
             self.bias.data.zero_()
         self._packed_validated = True

@@ -127,6 +127,8 @@ def test_variable_shape_sparse_state_reloads_and_decodes():
     )
     assert result.nnz == 1
     source = _module(result, linear)
+    assert source.spqr_cols.data_ptr() != result.cols.data_ptr()
+    assert source.spqr_vals.data_ptr() != result.vals.data_ptr()
     target = SpQRLinear(
         bits=3,
         in_features=32,
@@ -289,3 +291,18 @@ def test_empty_spqr_preserves_operand_gradients(device, input_grad):
         torch.testing.assert_close(operand.grad, torch.zeros_like(operand))
     if input_grad:
         torch.testing.assert_close(x.grad, torch.zeros_like(x))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA memory stats")
+def test_cpu_result_repack_uses_existing_cuda_buffers():
+    linear, result = _result(in_features=256, out_features=128)
+    module = _module(result, linear, device="cuda")
+    module.spqr_qweight.zero_()
+    torch.cuda.synchronize()
+    torch.cuda.reset_peak_memory_stats()
+    before = torch.cuda.memory_allocated()
+    module.pack(linear=linear, spqr_result=result)
+    torch.cuda.synchronize()
+    scratch = torch.cuda.max_memory_allocated() - before
+    assert torch.equal(module.spqr_qweight.cpu(), result.qweight)
+    assert scratch < result.qweight.nbytes
