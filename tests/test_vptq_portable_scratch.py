@@ -151,11 +151,11 @@ def test_vptq_pack_does_not_widen_narrow_indices_full_size():
     # Each word holds two independent 12+4 bit pairs, even across blocks.
     expected = indices | (residual << 12)
     assert torch.equal(packed, expected[:, ::2] | (expected[:, 1::2] << 16))
-    # Allow the 8 MiB accumulator, one widened 8 MiB input block, one
-    # 8 MiB shift result and metadata. A second shift buffer exceeds this.
+    # Two fields fit exactly per word. Allow the int32 output and one
+    # reusable int32 scratch block, plus a small margin for validation.
     assert packed.shape == (rows, columns * 16 // 32)
     assert packed.dtype == torch.int32
-    assert probe.peak < 26 * 1024 * 1024, (
+    assert probe.peak < 9 * 1024 * 1024, (
         f"pack_vptq_indices live peak {probe.peak / 2**20:.1f} MiB exceeded "
         "the bounded column-block budget"
     )
@@ -373,3 +373,15 @@ def test_vptq_codebook_bound_avoids_full_magnitude_copy(device, dtype):
     assert _codebook_absmax(weight).isposinf()
     weight[0, 0] = float("nan")
     assert _codebook_absmax(weight).isnan()
+
+
+def test_vptq_pack_strided_halfwords_preserves_inputs_and_zero_padding():
+    main = torch.tensor([[[1, 0], [1, 1], [0, 1]]], dtype=torch.int8).transpose(1, 2)
+    residual = torch.tensor([[0, 32767, 7], [1, 32767, 0]], dtype=torch.int64).unsqueeze(0)
+    before = main.clone(), residual.clone()
+    packed = pack_vptq_indices(main, 1, res_indices=residual, res_bits=15)
+    # The second entry sets every high bit. The last has no high partner.
+    expected = torch.tensor([[[-65535, 14], [-65534, 1]]], dtype=torch.int32)
+    assert torch.equal(packed, expected)
+    assert torch.equal(main, before[0])
+    assert torch.equal(residual, before[1])
