@@ -47,7 +47,7 @@ No per-layer cache or retained dense weight is created by this path.
 
 ## GPTQ activation order during Machete preparation
 
-With `desc_act`, Machete normalizes group indices, sorts stably and verifies the required contiguous group sizes. A valid identity permutation leaves both activations and packed weight rows in their original order. Validation can read contiguous checkpoint words directly. Noncontiguous weights still use the existing contiguous conversion.
+With `desc_act`, Machete normalizes group indices, sorts stably and verifies the required contiguous group sizes. A valid identity permutation leaves both activations and packed weight rows in their original order. Validation reads checkpoint words directly, including strided views.
 
 | Group order | Before | After |
 |---|---|---|
@@ -64,7 +64,7 @@ flowchart LR
 flowchart LR
     A[Verify groups] --> B{Activation shuffle required?}
     B -->|Yes| C[Rebuild packed rows] --> D[Validate products]
-    B -->|No| E[Use contiguous checkpoint words] --> D
+    B -->|No| E[Use checkpoint words] --> D
     D --> F[Prepare column major input]
 ```
 
@@ -81,3 +81,24 @@ weight. On a `4096 x 11008` 4-bit layer the mocked prepack peak fell from
 `43.67` to `31.60 MiB` (AWQ). The packed values and column-major prepack input
 stride are unchanged. Details and Mermaid diagrams are in
 [kernel scratch lifecycle](kernel-scratch-lifecycle.md#machete-post-init-prepack-staging).
+
+## Strided GPTQ checkpoint staging
+
+When GPTQ rows already match the activation order, Machete can validate strided checkpoint words directly. The validator reads them into private decode tiles. After validation, one explicit column-major copy gives native prepacking independent storage at offset zero, even if the original view starts partway through a word buffer.
+
+| Input | Before | After |
+|---|---|---|
+| Strided, no permutation | Row-major copy followed by column-major staging | Only column-major staging |
+| Contiguous, no permutation | One column-major copy | One column-major copy |
+| Reordered rows | Permute directly into the target layout | Unchanged |
+
+```mermaid
+flowchart LR
+    A[Strided checkpoint] --> B[Row-major copy] --> C[Validate tiles]
+    C --> D[Column-major copy] --> E[Native prepack]
+```
+
+```mermaid
+flowchart LR
+    A[Strided checkpoint] --> B[Validate tiles] --> C[Column-major copy] --> D[Native prepack]
+```

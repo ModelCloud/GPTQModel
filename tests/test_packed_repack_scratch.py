@@ -769,3 +769,39 @@ def test_machete_post_init_releases_checkpoint_plane_before_prepack(kind):
         f"{kind} post_init peak {peak / 1048576:.2f} MiB exceeds "
         f"{packed_bytes / 1048576 + 12:.2f} MiB"
     )
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+@pytest.mark.parametrize("layout", ["padded", "column_major_offset"])
+def test_machete_strided_checkpoint_stages_only_prepack_layout(bits, layout):
+    module = _new_machete_module(
+        MacheteLinear, bits=bits, group_size=64, desc_act=False, sym=False,
+        in_features=128, out_features=128, register_buffers=True,
+    )
+    rows, cols = module.qweight.shape
+    storage = torch.arange(rows * (cols + 1), dtype=torch.int32)
+    if layout == "padded":
+        words = storage.view(rows, cols + 1)[:, 1:]
+    else:
+        words = storage[1:1 + rows * cols].view(cols, rows).t()
+    module.qweight = torch.nn.Parameter(words, requires_grad=False)
+    module.scales.data.fill_(0.25)
+    module.qzeros.data.zero_()
+    validate = machete.validate_packed_narrow_products
+
+    def check_validation(packed, *args, **kwargs):
+        assert packed.data_ptr() == words.data_ptr()
+        return validate(packed, *args, **kwargs)
+
+    def check_prepack(packed, **kwargs):
+        assert torch.equal(packed, words)
+        assert packed.stride() == (1, rows)
+        assert packed.storage_offset() == 0
+        return packed.contiguous()
+
+    with patch.object(machete, "validate_packed_narrow_products", side_effect=check_validation) as checked, patch.object(
+        machete, "machete_prepack_B", side_effect=check_prepack
+    ) as prepack:
+        module.post_init()
+    checked.assert_called_once()
+    prepack.assert_called_once()
