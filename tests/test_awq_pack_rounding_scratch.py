@@ -686,22 +686,26 @@ def test_gemm_pack_bounds_affine_scratch_and_preserves_words(device):
 
 @pytest.mark.parametrize("field", ["scales", "zeros"])
 @pytest.mark.parametrize("bad_shape", [(1, 2), (128, 3)])
-def test_gemm_pack_rejects_malformed_affine_grid_before_replacing_buffers(field, bad_shape):
+@pytest.mark.parametrize("gemv", [False, True])
+def test_pack_rejects_malformed_affine_grid_before_replacing_buffers(field, bad_shape, gemv):
     from gptqmodel.nn_modules.qlinear.gemm_awq import AwqGEMMLinear
+    from gptqmodel.nn_modules.qlinear.gemv_awq import AwqGEMVLinear
 
+    pack = AwqGEMVLinear.pack if gemv else AwqGEMMLinear.pack
     linear = torch.nn.Linear(256, 128, bias=False, dtype=torch.float16)
     module = torch.nn.Module()
     module.bits = 4
+    module.in_features = linear.in_features
     module.group_size = 128
     grid = {
         "scales": torch.ones(128, 2, dtype=torch.float16),
         "zeros": torch.zeros(128, 2, dtype=torch.int32),
     }
-    AwqGEMMLinear.pack(module, linear, **grid)
+    pack(module, linear, **grid)
     original = dict(module.named_buffers())
     grid[field] = grid[field].new_ones(bad_shape)
     with pytest.raises(ValueError, match=rf"{field}.*shape"):
-        AwqGEMMLinear.pack(module, linear, **grid)
+        pack(module, linear, **grid)
     for name, tensor in original.items():
         assert getattr(module, name) is tensor
 
@@ -749,3 +753,31 @@ def test_portable_gemv_rejects_short_group_metadata(field):
     setattr(layer, field, getattr(layer, field)[:, :1])
     with pytest.raises(RuntimeError):
         layer(torch.ones(1, 1024, dtype=torch.float16))
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA unavailable",
+))])
+def test_gemv_pack_bounds_affine_scratch_and_preserves_words(device):
+    from gptqmodel.nn_modules.qlinear.gemv_awq import AwqGEMVTorchLinear
+
+    n, k, group = 2176, 1024, 128
+    module = AwqGEMVTorchLinear(
+        bits=4, group_size=group, sym=False, desc_act=False, in_features=k,
+        out_features=n, bias=False, register_buffers=False,
+    )
+    linear = torch.nn.Linear(k, n, bias=False, dtype=torch.float16, device=device)
+    scales = torch.full((n, k // group), 0.125, dtype=torch.float16, device=device)
+    zeros = torch.arange(n * 8, device=device, dtype=torch.int32).view(n, 8) % 16
+    with torch.no_grad():
+        linear.weight.uniform_(-2, 2)
+    with _AllocationProbe((linear.weight, scales, zeros)) as probe:
+        module.pack(linear, scales, zeros)
+
+    quotient = linear.weight.detach().double().reshape(n, -1, group) / scales.double().unsqueeze(-1)
+    codes = (quotient.round() + zeros.unsqueeze(-1)).clamp(0, 15).int().reshape(n, k)
+    for actual, source in ((module.qweight, codes), (module.qzeros, zeros)):
+        expected = (source.reshape(n, -1, 8) << (4 * torch.arange(8, device=device))).sum(-1).int()
+        assert torch.equal(actual, expected)
+    assert torch.equal(module.scales, scales)
+    assert probe.peak_bytes < 8 << 20, probe.peak_bytes
