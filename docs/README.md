@@ -300,6 +300,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Paged stream and compressed-cache merge scratch](kernel-scratch-lifecycle.md#paged-stream-and-compressed-cache-merge-scratch)
 - [Alternating LPCD scratch](kernel-scratch-lifecycle.md#alternating-lpcd-scratch)
 - [AffineQuant codec, forward and trainer scratch](kernel-scratch-lifecycle.md#affinequant-codec-forward-and-trainer-scratch)
+- [AffineQuant processor capture and EoRA diff scratch](kernel-scratch-lifecycle.md#affinequant-processor-capture-and-eora-diff-scratch)
 - [FlatQuant codec and forward scratch](kernel-scratch-lifecycle.md#flatquant-codec-and-forward-scratch)
 - [FlatQuant trainer and processor scratch](kernel-scratch-lifecycle.md#flatquant-trainer-and-processor-scratch)
 - [DuQuant fit and forward scratch](kernel-scratch-lifecycle.md#duquant-fit-and-forward-scratch)

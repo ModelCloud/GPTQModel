@@ -215,7 +215,7 @@ class AffineQuantGrid:
     zeros_packed: Optional[torch.Tensor]
     zeros_values: Optional[torch.Tensor]
     codes: torch.Tensor
-    decoded: torch.Tensor
+    decoded: Optional[torch.Tensor]
 
 
 def _validate_code_values(values: torch.Tensor, bits: int, name: str) -> torch.Tensor:
@@ -455,6 +455,7 @@ def encode_weight(
     group_size,
     sym: bool,
     clipping_bounds: Optional[tuple[torch.Tensor, torch.Tensor]] = None,
+    return_decoded: bool = True,
 ) -> AffineQuantGrid:
     """Encode ``weight`` ``[out_features, in_features]`` onto the FP16 grid.
 
@@ -476,6 +477,8 @@ def encode_weight(
         raise ValueError(f"AffineQuant weight must have positive dimensions, got {tuple(weight.shape)}.")
     if not weight.is_floating_point():
         raise ValueError(f"AffineQuant weight must be a floating-point tensor, got {weight.dtype}.")
+    if not isinstance(return_decoded, bool):
+        raise ValueError(f"AffineQuant return_decoded must be a bool, got {return_decoded!r}.")
 
     device = weight.device
     rows = int(weight.shape[0])
@@ -502,7 +505,7 @@ def encode_weight(
     zeros_packed = None
     if not sym:
         zeros_packed = torch.empty((rows, packed_zero_bytes(groups, bits)), dtype=torch.uint8, device=device)
-    decoded = torch.empty((rows, columns), dtype=torch.float32, device=device)
+    decoded = torch.empty((rows, columns), dtype=torch.float32, device=device) if return_decoded else None
 
     pack_layout = _pack_layout(columns, bits, device)
     zero_layout = None if sym else _pack_layout(groups, bits, device)
@@ -580,14 +583,19 @@ def encode_weight(
             group_codes = (torch.round(part / scale_view) + offset_view).clamp(0, max_code).to(torch.uint8)
             codes[:, :end] = group_codes.reshape(chunk_rows, end)
             if sym:
-                decoded_part = readback[:, :full_groups].unsqueeze(2) * (
-                    group_codes.to(torch.float32) - decoded_offset
-                )
+                if decoded is not None:
+                    decoded_part = readback[:, :full_groups].unsqueeze(2) * (
+                        group_codes.to(torch.float32) - decoded_offset
+                    )
+                    decoded[start_row:stop_row, :end] = decoded_part.reshape(chunk_rows, end)
+                    del decoded_part
             else:
-                decoded_part = readback[:, :full_groups].unsqueeze(2) * (
-                    group_codes.to(torch.float32) - zero_float[:, :full_groups].unsqueeze(2)
-                )
-            decoded[start_row:stop_row, :end] = decoded_part.reshape(chunk_rows, end)
+                if decoded is not None:
+                    decoded_part = readback[:, :full_groups].unsqueeze(2) * (
+                        group_codes.to(torch.float32) - zero_float[:, :full_groups].unsqueeze(2)
+                    )
+                    decoded[start_row:stop_row, :end] = decoded_part.reshape(chunk_rows, end)
+                    del decoded_part
         if remainder:
             end = full_groups * step
             part = work[:, end:]
@@ -598,13 +606,15 @@ def encode_weight(
                 offset_tail = zero_float[:, full_groups : full_groups + 1]
             group_codes_tail = (torch.round(part / scale_tail) + offset_tail).clamp(0, max_code).to(torch.uint8)
             codes[:, end:] = group_codes_tail
-            if sym:
-                decoded_tail = scale_tail * (group_codes_tail.to(torch.float32) - decoded_offset)
-            else:
-                decoded_tail = scale_tail * (
-                    group_codes_tail.to(torch.float32) - zero_float[:, full_groups : full_groups + 1]
-                )
-            decoded[start_row:stop_row, end:] = decoded_tail
+            if decoded is not None:
+                if sym:
+                    decoded_tail = scale_tail * (group_codes_tail.to(torch.float32) - decoded_offset)
+                else:
+                    decoded_tail = scale_tail * (
+                        group_codes_tail.to(torch.float32) - zero_float[:, full_groups : full_groups + 1]
+                    )
+                decoded[start_row:stop_row, end:] = decoded_tail
+                del decoded_tail
         _pack_into(codes, packed_codes[start_row:stop_row], columns, bits, pack_layout)
         if not sym:
             _pack_into(chunk_zeros, zeros_packed[start_row:stop_row], groups, bits, zero_layout)

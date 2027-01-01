@@ -32,7 +32,6 @@ from ..quantization.affinequant import (
     AffineQuantBlockTrainer,
     AffineQuantTargetResult,
     AffineQuantTargetSpec,
-    fold_bias,
 )
 from ..quantization.affinequant_codec import (
     AFFINEQUANT_LAYOUT_VERSION,
@@ -57,6 +56,8 @@ log = setup_logger()
 
 _REPLAY_KWARG_BLOCKLIST = frozenset({"cache"})
 _REPLAY_MANAGED_KWARGS = frozenset({"attention_mask", "position_ids", "use_cache"})
+_CHUNK_ELEMENTS = 1 << 23
+_DIFF_CHUNK_ELEMENTS = 1 << 21
 
 
 def _first_tensor(value: Any) -> Optional[torch.Tensor]:
@@ -78,7 +79,10 @@ def _first_tensor(value: Any) -> Optional[torch.Tensor]:
 
 def _move_value(value: Any, device: torch.device) -> Any:
     if torch.is_tensor(value):
-        return value if value.device == device else value.to(device=device)
+        moved = value if value.device == device else value.to(device=device)
+        if moved.is_inference():
+            moved = moved.clone()
+        return moved
     if isinstance(value, dict):
         return {key: _move_value(item, device) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
@@ -89,13 +93,48 @@ def _move_value(value: Any, device: torch.device) -> Any:
 
 def _clone_to(value: Any, device: torch.device) -> Any:
     if torch.is_tensor(value):
-        return value.detach().clone().to(device=device)
+        return value.detach().to(device=device, copy=True)
     if isinstance(value, dict):
         return {key: _clone_to(item, device) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
         moved = [_clone_to(item, device) for item in value]
         return type(value)(moved) if isinstance(value, tuple) else moved
     return value
+
+
+def _activation_tiles(rows: torch.Tensor, limit: int):
+    """Flatten bounded tiles in logical row order without a full copy."""
+
+    columns = int(rows.shape[-1])
+    if columns <= 0:
+        return
+    if rows.ndim == 2:
+        rows_per_chunk = max(1, limit // columns)
+        for start in range(0, rows.shape[0], rows_per_chunk):
+            yield rows[start : start + rows_per_chunk]
+        return
+    if rows.is_contiguous():
+        flat = rows.view(-1, columns)
+        rows_per_chunk = max(1, limit // columns)
+        for start in range(0, flat.shape[0], rows_per_chunk):
+            yield flat[start : start + rows_per_chunk]
+        return
+    if rows.numel() <= limit:
+        yield rows.reshape(-1, columns)
+        return
+    for item in rows:
+        yield from _activation_tiles(item, limit)
+
+
+def _abs_peak(values: torch.Tensor) -> torch.Tensor:
+    """Per-column maximum of ``abs(values)`` without an absolute-value plane."""
+
+    work = values.float()
+    high = work.amax(dim=0)
+    low = work.amin(dim=0)
+    peak = torch.maximum(high, low.neg())
+    peak.abs_()
+    return peak
 
 
 def _accepts_keyword(module: nn.Module, keyword: str) -> bool:
@@ -114,6 +153,39 @@ def _module_device(module: nn.Module) -> torch.device:
     for buffer in module.buffers():
         return buffer.device
     return torch.device("cpu")
+
+
+def _affinequant_w_wq_diff(weight: torch.Tensor, replay) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Stream ``w_wq_diff`` and ``wq`` into CPU planes from bounded row chunks."""
+
+    rows, columns = int(weight.shape[0]), int(weight.shape[1])
+    rows_per_chunk = max(1, _DIFF_CHUNK_ELEMENTS // max(1, columns))
+    with torch.no_grad():
+        if not replay.inverse_is_diagonal:
+            effective = replay.effective_weight()
+            effective_cpu = effective.to(device=CPU)
+            del effective
+            diff = weight.detach().to(dtype=torch.float32, device=CPU) - effective_cpu
+            wq = effective_cpu.to(dtype=weight.dtype, copy=True)
+            return diff, wq
+        replay.validate_decode_range()
+        inverse = replay.aq_inverse.to(torch.float32)
+        diff = torch.empty((rows, columns), dtype=torch.float32, device=CPU)
+        wq = torch.empty((rows, columns), dtype=weight.dtype, device=CPU)
+        rows_per_chunk = max(1, min(rows // 4 or 1, rows_per_chunk, rows))
+        for start_row in range(0, rows, rows_per_chunk):
+            stop_row = min(start_row + rows_per_chunk, rows)
+            decoded = replay._decoded_rows(start_row, stop_row, dtype=torch.float32)
+            decoded.mul_(inverse)
+            weight_chunk = weight[start_row:stop_row].detach().to(dtype=torch.float32)
+            diff_chunk = weight_chunk - decoded
+            diff[start_row:stop_row].copy_(diff_chunk)
+            del diff_chunk, weight_chunk
+            wq_chunk = decoded.to(dtype=weight.dtype)
+            wq[start_row:stop_row].copy_(wq_chunk)
+            del decoded, wq_chunk
+        del inverse
+    return diff, wq
 
 
 @dataclass
@@ -332,10 +404,16 @@ class AffineQuantProcessor(GPTQProcessor):
                 rows = inp[0].detach()
                 if rows.ndim < 2:
                     return
-                rows = rows.reshape(-1, rows.shape[-1]).float()
-                if rows.numel() == 0:
+                if rows.numel() == 0 or int(rows.shape[-1]) <= 0:
                     return
-                peak = rows.abs().amax(dim=0)
+                peak = None
+                for tile in _activation_tiles(rows, _CHUNK_ELEMENTS):
+                    if tile.numel() == 0:
+                        continue
+                    tile_peak = _abs_peak(tile)
+                    peak = tile_peak if peak is None else torch.maximum(peak, tile_peak)
+                if peak is None:
+                    return
                 previous = peaks.get(path)
                 peaks[path] = peak if previous is None else torch.maximum(previous, peak)
 
@@ -347,7 +425,7 @@ class AffineQuantProcessor(GPTQProcessor):
         try:
             with torch.no_grad():
                 for index, batch in enumerate(clean_inputs):
-                    values = [_clone_to(tensor, device) for tensor in batch]
+                    values = [_move_value(tensor, device) for tensor in batch]
                     kwargs = self._replay_kwargs(
                         block=pristine,
                         layer_input=values,
@@ -361,6 +439,7 @@ class AffineQuantProcessor(GPTQProcessor):
                             position_ids[index] if position_ids is not None and index < len(position_ids) else None
                         ),
                         device=device,
+                        clone=False,
                     )
                     pristine(*values, **kwargs)
         finally:
@@ -380,7 +459,18 @@ class AffineQuantProcessor(GPTQProcessor):
             weight = getattr(linear, "weight", None)
             if weight is None:
                 raise RuntimeError(f"AffineQuantProcessor: anchor projection `{path}` has no weight.")
-            peaks[path] = weight.detach().float().abs().amax(dim=0)
+            detached = weight.detach()
+            rows, columns = int(detached.shape[0]), int(detached.shape[1])
+            if rows == 0:
+                peaks[path] = detached.float().abs().amax(dim=0)
+                continue
+            rows_per_chunk = max(1, _CHUNK_ELEMENTS // max(1, columns))
+            peak = None
+            for start_row in range(0, rows, rows_per_chunk):
+                stop_row = min(start_row + rows_per_chunk, rows)
+                chunk_peak = _abs_peak(detached[start_row:stop_row])
+                peak = chunk_peak if peak is None else torch.maximum(peak, chunk_peak)
+            peaks[path] = peak
         return peaks
 
     def _mask_block_size(self, block: nn.Module, relative_name: str, in_features: int, qcfg) -> Optional[int]:
@@ -465,7 +555,7 @@ class AffineQuantProcessor(GPTQProcessor):
 
         batch_kwargs = []
         for index, batch in enumerate(inputs):
-            values = [_clone_to(tensor, device) for tensor in batch]
+            values = [_move_value(tensor, device) for tensor in batch]
             batch_kwargs.append(
                 self._replay_kwargs(
                     block=pristine,
@@ -519,51 +609,53 @@ class AffineQuantProcessor(GPTQProcessor):
         for spec in target_specs:
             relative_name = spec.name
             result: AffineQuantTargetResult = trained.pop(relative_name)
-            grid = encode_weight(
-                result.transformed_weight,
-                bits=spec.bits,
-                group_size=spec.group_size,
-                sym=spec.sym,
-                clipping_bounds=result.clipping_bounds,
-            )
+            transformed_weight = result.transformed_weight
             inverse = result.inverse
             shift = result.shift.to(torch.float16)
-            source = pristine.get_submodule(relative_name)
-            source_weight = source.weight.detach().to(torch.float32)
-            source_bias = getattr(source, "bias", None)
-            if source_bias is not None:
-                source_bias = source_bias.detach().to(torch.float32)
-            if source_bias is not None or bool(torch.count_nonzero(shift).item()):
-                folded_bias = fold_bias(source_bias, source_weight, shift)
-            else:
-                folded_bias = None
+            folded_bias = result.folded_bias
+            clipping_bounds = result.clipping_bounds
             stats = dict(result.stats)
             stats["nsamples"] = int(len(inputs))
             stats["duration"] = train_seconds
+            out_features, in_features = int(transformed_weight.shape[0]), int(transformed_weight.shape[1])
+            del result
+            grid = encode_weight(
+                transformed_weight,
+                bits=spec.bits,
+                group_size=spec.group_size,
+                sym=spec.sym,
+                clipping_bounds=clipping_bounds,
+                return_decoded=False,
+            )
+            del transformed_weight
+            codes = grid.codes
+            scales = grid.scales
+            zeros_packed = grid.zeros_packed
             stats["payload_bytes"] = int(
-                grid.codes.numel()
-                + grid.scales.numel() * 2
-                + (0 if grid.zeros_packed is None else grid.zeros_packed.numel())
+                codes.numel()
+                + scales.numel() * 2
+                + (0 if zeros_packed is None else zeros_packed.numel())
                 + inverse.numel() * 2
                 + shift.numel() * 2
-                + grid.codes.shape[0] * 4
+                + codes.shape[0] * 4
             )
+            del grid
             prepared[relative_name] = AffineQuantQuantResult(
-                codes=grid.codes,
-                scales=grid.scales,
-                zeros=grid.zeros_packed,
+                codes=codes,
+                scales=scales,
+                zeros=zeros_packed,
                 inverse=inverse,
                 shift=shift,
                 bias=folded_bias,
-                in_features=source.in_features,
-                out_features=source.out_features,
+                in_features=in_features,
+                out_features=out_features,
                 bits=int(spec.bits),
                 group_size=int(spec.group_size),
                 sym=bool(spec.sym),
                 use_matrix=bool(spec.use_matrix),
                 stats=stats,
             )
-            del grid, result
+            del codes, scales, zeros_packed
 
         for relative_name, result in prepared.items():
             named, task, _ = by_name[relative_name]
@@ -696,10 +788,10 @@ class AffineQuantProcessor(GPTQProcessor):
         if weight is None:
             raise RuntimeError(f"AffineQuantProcessor: module `{module.full_name}` has no weight.")
         if self.calculate_w_wq_diff:
-            effective_weight = module.module._aq_replay.effective_weight().to(device=CPU)
+            w_wq_diff, wq = _affinequant_w_wq_diff(weight, module.module._aq_replay)
             with self.lock:
-                module.state["w_wq_diff"] = weight.detach().to(dtype=torch.float32, device=CPU) - effective_weight
-                module.state["wq"] = effective_weight.to(dtype=weight.dtype, copy=True)
+                module.state["w_wq_diff"] = w_wq_diff
+                module.state["wq"] = wq
         with self.lock:
             module.state["affinequant_result"] = result
         self.record_stat_row(

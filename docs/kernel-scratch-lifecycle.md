@@ -21238,6 +21238,95 @@ example 187.4 MiB encode, 116.2 MiB `M=1` forward, 129.3 MiB fake quant and
 141.6 MiB trainer against 70, 60, 90 and 130 MiB bounds); the parity nodes
 exercise the chunked path against the full formula and an FP64 oracle.
 
+## AffineQuant processor capture and EoRA diff scratch
+
+The AffineQuant processor still built whole-layer planes while capturing peaks,
+assembling packed results and computing the optional EoRA weight difference.
+Peak capture cast and took `abs` of the whole activation or weight matrix;
+result assembly cast the pristine source weight back to FP32 for the bias fold
+and requested the full decoded plane from `encode_weight`; replay preparation
+cloned every clean input and captured kwarg before the trainer cloned them
+again; and the EoRA path moved a full FP32 effective weight to CPU and then
+built full CPU weight, difference and quantized planes.
+
+The current processor streams activation and weight rows through bounded
+`amax`/`amin` peak reductions without an absolute-value plane, moves clean
+inputs and replay kwargs without an extra clone, reuses the trainer's folded
+bias computed from the stored FP16 shift, asks `encode_weight` to skip the
+unused decoded plane and drops each result's transform and weight as soon as
+its payload is encoded. Diagonal EoRA differences decode bounded row chunks on
+the replay device, compute the difference and quantized weight per chunk, and
+copy into preallocated CPU planes; the matrix path keeps the full GEMM so its
+effective weight remains bitwise identical.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: full-layer processor planes"]
+        W0["weight [out, in]"] --> P0["full FP32 abs plane"]
+        X0["clean input"] --> C0["clone then move"]
+        C0 --> H0["full FP32 abs plane"]
+        R0["trainer result"] --> S0["full FP32 source weight"]
+        R0 --> E0["full decoded encode plane"]
+        S0 --> F0["full fold_bias matmul"]
+        R0 --> M0["full effective weight"]
+        M0 --> D0["full CPU effective, weight, diff and wq planes"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: bounded capture, result reuse and diff chunks"]
+        W1["weight rows"] --> P1["chunked amax/amin peak"]
+        X1["clean input"] --> H1["move without clone"]
+        H1 --> T1["bounded activation tiles"]
+        R1["trainer result"] --> B1["reuse FP16-shift folded bias"]
+        R1 --> E1["encode without decoded plane"]
+        M1["diagonal decoded rows"] --> D1["bounded GPU diff and wq chunks"]
+        D1 --> O1["preallocated CPU diff and wq"]
+    end
+```
+
+| Area | Previous lifetime | Current lifetime |
+| --- | --- | --- |
+| Activation peak capture | Full input clone, FP32 cast and absolute-value plane per anchor | Input moved without cloning and scanned in bounded row tiles with `amax`/`amin` |
+| Weight peak capture | Full weight FP32 cast and absolute-value plane | Bounded row chunks with no absolute-value plane |
+| Replay preparation | Cloned clean inputs and kwargs per batch | Moved once and shared with the trainer's prepared copies |
+| Processor result assembly | Full FP32 source weight, full `encode_weight` decoded plane and full transform result retained per target | Folded bias reused from the trainer, decoded plane skipped, transform and transformed weight released before the next target |
+| EoRA `w_wq_diff` | Full GPU effective weight, full CPU effective and weight planes, then full diff and `wq` planes | Diagonal replay decodes and reduces bounded chunks directly into preallocated CPU diff and `wq`; matrix replay preserves the full GEMM |
+
+Measured with
+[`scripts/bench_affinequant_processor_scratch.py`](../scripts/bench_affinequant_processor_scratch.py)
+on an NVIDIA GeForce RTX 4090 (48 GiB), torch 2.15.0+cu132, CUDA 13.2, GPU 3,
+six alternating A/B rounds of two calls after warmup. `Peak` is the live
+storage probe in MiB; latency is the alternating median in milliseconds. The
+host was shared (load average about 33-60 during the run), and each case's
+noise floor is listed separately. `processor_result_2048` injects a
+precomputed trainer result to isolate processor result assembly and replay
+packing from the training step measured above.
+
+| Case | Peak before (MiB) | Peak after (MiB) | Latency before (ms) | Latency after (ms) | Noise floor |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `weight_peaks_4096_float32` | 64.02 | 0.08 | 0.179 | 0.077 | 3.0% |
+| `weight_peaks_4096_bfloat16` | 128.00 | 32.08 | 0.291 | 0.109 | 3.2% |
+| `activation_peaks_4096` | 80.02 | 32.06 | 0.134 | 0.090 | 3.4% |
+| `processor_result_2048` | 57.06 | 25.03 | 44.833 | 44.815 | 5.3% |
+| `w_wq_diff_4096_diagonal` | 192.00 | 136.23 | 75.085 | 38.623 | 10.3% |
+| `w_wq_diff_2048_matrix` | 48.00 | 48.00 | 24.327 | 23.678 | 11.6% |
+
+The `w_wq_diff_4096_diagonal` CUDA `max_memory_allocated` delta dropped from
+128.02 to 40.23 MiB; the `w_wq_diff_2048_matrix` case stayed at 56.12 MiB and
+within the shared-host noise floor because its full GEMM is unchanged.
+`processor_result_2048` stayed within noise while its live peak fell by 32 MiB.
+
+The peak bounds and parity checks are in
+[`tests/test_affinequant_scratch_memory.py`](../tests/test_affinequant_scratch_memory.py).
+On the base commit the processor peak-scan nodes fail at 16.0 MiB FP32 and
+32.0 MiB BF16 weight peaks against 10 and 20 MiB bounds, the folded-bias node
+fails at its FP16-shift equality assertion, the result-assembly node fails at
+65.1 MiB against a 40 MiB bound, and the diagonal diff nodes fail at 48.0 MiB
+against a 46 MiB bound; the parity and matrix-diff control nodes pass on both
+commits.
+
 ## QUIK codec, forward and quantization scratch
 
 QUIK's packed `quik-v1` layout stores low-bit codes, row scales, the kept

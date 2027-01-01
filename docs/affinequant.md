@@ -159,14 +159,27 @@ diagonal inverse once as a vector, applies the shift in place to a row chunk of
 the FP32 activation copy, and writes each decoded output-row tile into one
 preallocated output tensor in the activation dtype. The processor passes clean
 inputs and replay kwargs without an extra clone before the trainer prepares
-them.
+them. Activation and weight peak scans stream bounded row tiles and compute
+`amax`/`amin` per column without an absolute-value plane. The trainer's folded
+bias is computed from the stored FP16 shift, so result assembly reuses it
+instead of casting the pristine source weight to FP32 again. `encode_weight`
+accepts `return_decoded=False` so result assembly skips the unused decoded
+plane, and each target's transform and transformed weight are released once
+their packed payload is built. For the optional EoRA difference, diagonal
+replays decode bounded row chunks and fill preallocated CPU `w_wq_diff` and
+`wq` planes; matrix replays keep the full GEMM so the effective weight remains
+bitwise identical to the previous path.
 
 The codec and fake-quantization results and gradients are bitwise identical to
 the previous full-plane implementation. The bounded forward transform can
 select a different GEMM shape for large projections, so its output is checked
 against an independent FP64 oracle within the inference tolerance rather than
 bitwise against the previous GEMM. The mechanism, diagrams and measured
-before/after table are in [kernel scratch lifecycle](kernel-scratch-lifecycle.md#affinequant-codec-forward-and-trainer-scratch).
+before/after table are in [kernel scratch lifecycle](kernel-scratch-lifecycle.md#affinequant-codec-forward-and-trainer-scratch)
+and [processor capture and EoRA diff scratch](kernel-scratch-lifecycle.md#affinequant-processor-capture-and-eora-diff-scratch).
+The processor peak scans, folded-bias reuse, result assembly and EoRA diff are
+measured by
+[`scripts/bench_affinequant_processor_scratch.py`](../scripts/bench_affinequant_processor_scratch.py).
 The regressions are in
 [tests/test_affinequant_scratch_memory.py](../tests/test_affinequant_scratch_memory.py).
 
