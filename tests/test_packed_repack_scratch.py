@@ -579,3 +579,24 @@ def test_affine_validation_reuses_int32_tile(bits):
     packed[-1, -1] = 0
     with pytest.raises(ValueError, match="Scaled zero-point product is not finite"):
         validate_packed_narrow_products(packed, qtype, scales, 512, zeros=zeros)
+
+
+@pytest.mark.parametrize("bits,expected", [(4, [0, 4, 1, 5, 2, 6, 3, 15]), (8, [16, 50, 84, 246])])
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=_CUDA_SKIP)])
+def test_awq_machete_zero_order_and_scratch(bits, expected, device):
+    words = torch.full((2048, 128), 0xF6543210 - 2**32, dtype=torch.int32, device=device).t()
+    columns = words.size(1) * len(expected)
+
+    def decode():
+        return machete_awq._unpack_awq_zeros(words, bits, words.size(0), columns, words.device)
+
+    if device == "cuda":
+        actual, peak = _peak_delta(words.device, decode)
+        assert peak <= actual.nbytes + 65536
+    else:
+        actual = decode()
+    assert actual.shape == (128, columns)
+    assert actual.dtype == torch.int32
+    assert actual.is_contiguous()
+    assert (actual.view(-1, len(expected)) == torch.tensor(expected, device=device)).all()
+    assert (words == 0xF6543210 - 2**32).all()
