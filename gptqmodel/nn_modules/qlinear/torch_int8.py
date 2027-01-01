@@ -204,12 +204,16 @@ def _dequantize_group_layout(
     scale = group_scale.to(torch.float32)
     offset = None if group_offset is None else group_offset.to(torch.float32)
 
-    if int8_weight.dim() == 3:
-        num_groups, dense_out_features, group_width = (int(value) for value in int8_weight.shape)
+    # Uniform panel widths can still hide padding in any group. Stream
+    # those panels like a flat layout so padding never enters FP32 storage.
+    dense = int8_weight.dim() == 3
+    if dense:
+        num_groups, out_features, group_width = (int(value) for value in int8_weight.shape)
         lengths = tuple(group_lengths or (group_width,) * num_groups)
         if len(lengths) != num_groups:
             raise ValueError(f"Group length metadata has {len(lengths)} entries for {num_groups} groups")
 
+    if dense and all(length == group_width for length in lengths):
         # Cast directly into checkpoint row order. The new FP32 plane can
         # carry both affine operations without another dense copy.
         weight = int8_weight.permute(0, 2, 1).to(
@@ -219,21 +223,10 @@ def _dequantize_group_layout(
         if offset is not None:
             weight.add_(offset.unsqueeze(1))
 
-        rows = weight.view(num_groups * group_width, dense_out_features)
+        keep = num_groups * group_width
+        rows = weight.view(keep, out_features)
         del weight
-        if any(length != group_width for length in lengths[:-1]):
-            # A short/empty non-trailing group leaves padding rows inside the
-            # dense layout. Gathering each group's exact rows is required;
-            # truncating the tail would keep padding rows from earlier groups
-            # and drop valid rows from later ones. A ragged final group is
-            # already handled by the trailing truncation below.
-            index = torch.cat([
-                torch.arange(group * group_width, group * group_width + length, device=rows.device)
-                for group, length in enumerate(lengths)
-            ])
-            rows = rows.index_select(0, index)
-        keep = sum(lengths)
-    elif int8_weight.dim() == 1:
+    elif dense or int8_weight.dim() == 1:
         if out_features is None:
             raise ValueError("A flat INT8 layout requires out_features")
         panels = _group_panels(
