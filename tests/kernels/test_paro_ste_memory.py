@@ -615,3 +615,24 @@ def test_paro_ste_config_uses_native_cuda_names():
         ParoCUDAConfig(sym_ste_triton=False)
     with pytest.raises(TypeError, match="paro_affine_ste_triton"):
         KernelConfig(paro_affine_ste_triton=False)
+
+
+@requires_nvidia_cuda
+@pytest.mark.parametrize("operand", ["weight", "scale", "zero", "upstream"])
+def test_affine_ste_negative_views(operand):
+    pytest.importorskip("cuda.bindings")
+    w = torch.arange(-8, 8, dtype=torch.float32, device="cuda")[None, :]
+    s = torch.ones((1, 1), device="cuda")
+    z = torch.full_like(s, -5.)
+    grad = torch.ones_like(w)
+    values = [w, s, z, grad]
+    index = ["weight", "scale", "zero", "upstream"].index(operand)
+    values[index] = torch._neg_view(-values[index])
+    actual = ste._AffineQuantDequantCudaSTE.apply(
+        *(t.requires_grad_() for t in values[:3]), 0, 15, 16,
+    )
+    expected = _affine_composed(*(t.clone().requires_grad_() for t in (w, s, z)), 16, 0, 15)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    with torch.autograd.set_multithreading_enabled(False):
+        gw, = torch.autograd.grad(actual, values[0], grad_outputs=values[3])
+    torch.testing.assert_close(gw, grad, rtol=0, atol=0)

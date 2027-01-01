@@ -54,10 +54,10 @@ def _launch(phase, weight, scale, zero, out, size, qmin, qmax, saved_scale=None,
 def _forward(ctx, weight, scale, zero, qmin, qmax, group_size):
     if scale.device != weight.device or (zero is not None and zero.device != weight.device):
         raise ValueError("Paro STE inputs must share a device")
-    view = weight.reshape(-1, group_size).contiguous()
-    scale = scale.contiguous()
+    view = weight.reshape(-1, group_size).contiguous().resolve_neg()
+    scale = scale.contiguous().resolve_neg()
     if zero is not None:
-        zero = zero.contiguous()
+        zero = zero.contiguous().resolve_neg()
     out = torch.empty_like(view)
     if ctx is None:
         _launch(0, view, scale, zero, out, group_size, qmin, qmax)
@@ -125,7 +125,7 @@ class _AffineQuantDequantCudaSTE(torch.autograd.Function):
     @staticmethod
     def backward(ctx, grad_output):
         weight, scale, zero = ctx.saved_tensors
-        grad = grad_output.reshape_as(weight).contiguous()
+        grad = grad_output.reshape_as(weight).contiguous().resolve_neg()
         gw = torch.empty_like(weight)
         partial = torch.empty_like(weight)
         args = weight, scale, zero, gw, ctx.group_size, ctx.qmin, ctx.qmax
