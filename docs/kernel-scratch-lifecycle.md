@@ -2598,6 +2598,165 @@ pre-scale/re-scale parity and peak bounds are pinned by
 `tests/test_exl3_bf16_fused_prescale_5148.py`; the Torch window bounds and
 bit-exact parity are pinned by `tests/test_exllamav3_cpu.py`.
 
+## EXL3 reconstruct output tiles and Torch forward scratch
+
+Two residual full-plane allocations remained on the EXL3 inference paths that
+the row-tile, Python codebook and fallback row-chunk changes did not cover.
+`LinearEXL3.forward`'s reconstruct path (`torch_mode`) materialized the whole
+`[K, N]` FP16 weight and a full `[rows, N]` FP32 output before casting.  The
+portable `ExllamaV3TorchLinear` fallback also materialized the full `[rows, K]`
+FP32 activation copy, the full `[rows, N]` FP32 result, a second FP32 plane for
+bias and a full cast plane.  Both scale with the projection width or batch
+size, not with the packed trellis.
+
+`LinearEXL3.forward` now reconstructs and computes one 1024-column output tile
+at a time (`_RECONSTRUCT_OUTPUT_TILES = 64` 16-column tiles).  `_inner_weight_tile`
+reconstructs only that packed trellis slice, `hgemm` writes into a tile-sized
+FP32 buffer, the reconstructed weight is released before the output Hadamard
+and bias, and the finished tile is copied into one result-dtype output plane.
+`get_inner_weight_tensor()` still returns the full weight through the same
+helper when a caller asks for it.  The reconstruct path requires the trellis
+width to match `out_features` and raises `ValueError` otherwise.
+
+`ExllamaV3TorchLinear._forward_eager` now selects a bounded inference path
+(`_forward_into`) whenever no autograd is needed.  It fills the rotated
+activation plane in row chunks of at most 2,097,152 FP32 elements
+(`_EXL3_FORWARD_CHUNK_ELEMENTS = 1 << 21`), copies before the in-place scale so
+an FP32 caller input is never mutated, and loops over 512-column output tiles.
+Each tile decodes its weight chunk, releases the chunk before the output
+Hadamard, reuses one FP32 product/Hadamard buffer pair, copies the tile into
+one FP32 result plane, then applies bias once across the full width and casts
+once to the requested output dtype.  A per-tile bias/cast prototype saved the
+FP32 result plane but regressed `rows=512` latency by about 4%; the single wide
+bias add and cast keep latency within noise while still removing the full
+activation copy and the weight/result overlap.  The differentiable full-plane
+`_forward_chunked` path remains for inputs, biases or scales that require grad,
+and for external callers that request a full FP32 result.  The CPU `bf16x3`
+scope is preserved around the bounded path, and no dense weight or output cache
+is retained.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full reconstruct planes"]
+        X0["x: M x K"] --> XH0["xh: M x K fp16"]
+        T0["packed trellis"] --> W0["get_inner_weight_tensor<br/>K x N fp16"]
+        XH0 --> G0["hgemm"]
+        W0 --> G0
+        G0 --> Y0["y: M x N fp32"]
+        Y0 --> H0["had_r_128 + bias"]
+        H0 --> C0["cast to result dtype"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: 1024-column reconstruct tiles"]
+        X1["x: M x K"] --> XH1["xh: M x K fp16"]
+        XH1 --> LOOP{"for each 64-tile slice"}
+        LOOP --> W1["reconstruct trellis slice<br/>K x 1024 fp16"]
+        LOOP --> T1["tile: M x 1024 fp32"]
+        W1 --> G1["hgemm"]
+        T1 --> G1
+        G1 --> R1["release weight tile"]
+        G1 --> H1["had_r_128 + bias slice"]
+        H1 --> C1["copy cast into y: M x N"]
+        C1 -.-> LOOP
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph OLD2["Before: full Torch fallback planes"]
+        X2["x: M x K"] --> A2["x_2d: M x K fp32"]
+        A2 --> S2["x * suh: M x K fp32"]
+        S2 --> H2["Hadamard: M x K fp32"]
+        H2 --> G2["per-chunk matmul"]
+        T2["trellis"] --> W2["decode chunk -> fp32"]
+        W2 --> G2
+        G2 --> Y2["y: M x N fp32"]
+        Y2 --> B2["bias add -> second M x N fp32"]
+        B2 --> C2["cast to input dtype"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW2["After: bounded Torch forward"]
+        X3["x: M x K"] --> R3["row chunks <= 2M FP32 elements"]
+        R3 --> A3["x_work: M x K fp32"]
+        A3 --> G3["512-column output tiles"]
+        T3["trellis"] --> W3["decode chunk -> fp32"]
+        W3 --> G3
+        G3 --> H3["reuse product/Hadamard buffers"]
+        H3 --> Y3["copy tile into y: M x N fp32"]
+        Y3 --> B3["one wide bias add"]
+        B3 --> C3["one cast to output dtype"]
+        W3 -.->|"released before Hadamard"| H3
+    end
+```
+
+| Scratch | Before | After |
+| --- | --- | --- |
+| Reconstruct weight | Full `K x N` FP16 weight | One `K x 1024` FP16 tile, released before Hadamard |
+| Reconstruct result | Full `M x N` FP32 result plus full cast plane | One result-dtype `M x N` output plus one `M x 1024` FP32 tile |
+| Torch activation | Full `M x K` FP32 copy and full product plane | One `M x K` FP32 plane filled in <=2M-element row chunks |
+| Torch result | Full `M x N` FP32 result, bias plane and cast plane | One `M x N` FP32 result, reused `M x 512` product/Hadamard buffers, one cast |
+| Persistent storage | Packed trellis and scales only | Unchanged |
+
+Measured on an RTX 4090 (SM89, 24 GiB, torch 2.15.0+cu132) with
+`CUDA_VISIBLE_DEVICES=0` on a shared host (GPU idle; load average 5.8 when the
+clean GPU run started).  The same-commit alternating harness is
+`scripts/bench_exl3_reconstruct_forward_scratch.py` with
+`--device cuda:0 --rounds 12 --iters 20`; the baseline arm reproduces the old
+full-plane code inside the same process.  Peak is
+`torch.cuda.max_memory_allocated` above caller-held inputs and module; the
+`bench_ab` A/A floor is 3.0%.  Latency is the median of alternating rounds in
+milliseconds.
+
+| Path | Codebook | Rows | Peak before -> after (MiB) | Latency before -> after (ms) | Verdict |
+| --- | --- | ---: | ---: | ---: | --- |
+| Reconstruct | r4nx | 1 | 192.0 -> 66.0 | 1.154 -> 0.962 | 1.20x faster |
+| Reconstruct | r4nx | 512 | 204.0 -> 74.0 | 1.227 -> 1.051 | 1.17x faster |
+| Reconstruct | r4nx | 2048 | 240.0 -> 98.0 | 1.629 -> 1.398 | 1.17x faster |
+| Reconstruct | q4nx | 1 | 192.0 -> 89.8 | 1.455 -> 1.272 | 1.14x faster |
+| Reconstruct | q4nx | 512 | 204.0 -> 97.8 | 1.546 -> 1.374 | 1.13x faster |
+| Reconstruct | q4nx | 2048 | 240.0 -> 121.8 | 1.952 -> 1.737 | 1.12x faster |
+| Torch forward | r4nx | 1 | 40.1 -> 32.1 | 1.813 -> 1.824 | within noise |
+| Torch forward | r4nx | 512 | 65.0 -> 50.0 | 1.833 -> 1.847 | within noise |
+| Torch forward | r4nx | 2048 | 140.0 -> 104.0 | 2.938 -> 2.969 | within noise |
+| Torch forward | q4nx | 1 | 52.1 -> 44.1 | 1.827 -> 1.829 | within noise |
+| Torch forward | q4nx | 512 | 77.0 -> 62.0 | 2.083 -> 2.053 | within noise |
+| Torch forward | q4nx | 2048 | 152.0 -> 116.0 | 3.249 -> 3.290 | within noise |
+
+The Torch forward peaks include the required output plane.  In this harness the
+tiled reconstruct arm was also 12-20% faster than the full-plane arm; the old
+arm reconstructs the whole projection before any output work, while the new
+arm streams one 1024-column tile through reconstruction, GEMM and epilogue.
+
+CPU peak was also measured with the same script at `dim=2048`, rows 1 and 512,
+`--threads 8`, using the profiler memory timeline: r4nx 20.0 -> 16.0 MiB at
+rows 1 and 33.0 -> 26.0 MiB at rows 512; q4nx 26.0 -> 22.0 MiB and 39.0 -> 32.0
+MiB.  CPU latency on the shared host had 5-18% IQR and is not quoted; the
+bounded CPU path is still pinned by a peak test.
+
+The oracle and parity tests are in
+[`tests/kernels/test_exl3_row_tile_memory.py`](../tests/kernels/test_exl3_row_tile_memory.py)
+and [`tests/test_exllamav3_cpu.py`](../tests/test_exllamav3_cpu.py).  They cover
+r4nx/q4nx, FP64 oracle and bitwise full-plane parity, partial final output
+tiles (640/1280 columns), 128-channel padded logical output (600 from a 640
+trellis), rows 0/1/17/129, non-contiguous leading layouts, `include_bias=False`,
+the autograd fallback and the peak bounds.  On base commit `91232c987` the new
+peak assertions fail at 192/204/240 MiB for reconstruct (bounds 80/88/112 and
+104/112/140 MiB), 65/140 and 77/152 MiB for the CUDA Torch forward (bounds
+58/112 and 68/128 MiB), and 39.1 MiB for the CPU prefill (bound 33 MiB); the
+oracle, parity and autograd controls pass.
+
+Limitations: only RTX 4090 (SM89) was measured; RTX 5090, Ampere and ROCm
+coverage is not claimed.  The reconstruct tile constant was selected from a
+256/512/1024/2048-column sweep on the same GPU (512 columns regressed decode
+latency; 1024 columns beat the full-plane arm).  Autograd keeps the full-plane
+path because gradients require the differentiable intermediates.
+
 ## EXL3 router candidate and capture frontier scratch
 
 Three transient sites in the EXL3 routed-expert calibration path used to keep

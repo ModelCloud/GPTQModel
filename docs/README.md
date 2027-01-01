@@ -392,6 +392,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [EXL3 held-out scoring scratch](kernel-scratch-lifecycle.md#exl3-held-out-scoring-scratch)
 - [EXL3 Python codebook scratch](kernel-scratch-lifecycle.md#exl3-python-codebook-scratch)
 - [EXL3 Python fallback scratch](kernel-scratch-lifecycle.md#exl3-python-fallback-scratch)
+- [EXL3 reconstruct output tiles and Torch forward scratch](kernel-scratch-lifecycle.md#exl3-reconstruct-output-tiles-and-torch-forward-scratch)
 - [OSTQuant training, fusion, WOMI and retraction scratch](kernel-scratch-lifecycle.md#ostquant-training-and-fusion-scratch)
 - [Row-tiled projection fusion and verification logits](kernel-scratch-lifecycle.md#row-tiled-projection-fusion-and-verification-logits)
 - [Residual trainer projection and straight-through scratch](kernel-scratch-lifecycle.md#residual-trainer-projection-and-straight-through-scratch)
