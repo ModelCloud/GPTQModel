@@ -195,7 +195,7 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | groupvit_vision_model | vision | Y | - | - | - | - | - | - | - | - |
 | helium | causal, dense, rope | Y | Y | Y | Y | Y | Y | - | - | - |
 | hiera | vision | Y | - | - | - | - | - | - | - | - |
-| hrm_text | causal | Y | Y | Y | Y | Y | Y | - | - | - |
+| hrm_text | causal | Y | Y | - | - | - | Y | - | - | - |
 | hubert | audio | Y | Y | - | - | - | - | - | - | - |
 | hunyuan_v1_dense | causal | Y | Y | Y | Y | Y | Y | - | - | - |
 | hunyuan_v1_moe | causal, moe | Y | Y | Y | Y | Y | Y | - | - | - |

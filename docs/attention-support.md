@@ -22,6 +22,11 @@ a task-specific definition. The default matrix covers registry keys. A loaded wr
 uses its actual definition and checkpoint spelling. A model without selectable attention can explicitly declare an
 empty feature set.
 
+HRM Text enables PrefixLM by default. Its four-dimensional mask supports
+eager, SDPA and FlexAttention. For a checkpoint with `prefix_lm=False`,
+`GPTQModel.capabilities("hrm_text", config=config)` also reports the three
+FlashAttention routes.
+
 ## Switching native attention
 
 Use `attn=SDPAttn()` at load time. To switch an existing native model between

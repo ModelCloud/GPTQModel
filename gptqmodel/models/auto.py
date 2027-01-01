@@ -165,7 +165,7 @@ from .definitions.granite_speech import GraniteSpeechQModel
 from .definitions.granite_speech_plus import GraniteSpeechPlusQModel
 from .definitions.granite_swa import GraniteSWAQModel
 from .definitions.grinmoe import GrinMoeQModel  # noqa: E402
-from .definitions.hrm_text import HrmTextQModel  # noqa: E402
+from .definitions.hrm_text import HrmTextCausalQModel, HrmTextQModel  # noqa: E402
 from .definitions.hunyuan_v1_dense import HunYuanDenseV1QModel  # noqa: E402
 from .definitions.hunyuan_v1_moe import HunYuanMoEV1QModel  # noqa: E402
 from .definitions.hunyuan_vl import HunYuanVLQModel  # noqa: E402
@@ -1387,6 +1387,8 @@ def select_model_definition(model_type: str, config) -> type:
     # Unsupported model types use BaseQModel and fail closed unless the caller
     # supplies an explicit model definition/module tree.
     definition = MODEL_MAP_CASEFOLD.get(model_type, BaseQModel)
+    if model_type == "hrm_text" and getattr(config, "prefix_lm", True) is False:
+        return HrmTextCausalQModel
 
     if model_type == "pp_doclayout_v2" and getattr(config, "architectures", None) == ["PPDocLayoutV2Model"]:
         return PPDocLayoutV2FeaturesQModel
