@@ -811,3 +811,24 @@ def test_flatquant_processor_matches_direct_trainer(device):
     for field in ("codes", "scales", "left", "right", "diag", "act_clip"):
         assert torch.equal(getattr(expected, field), getattr(direct, field)), field
     assert live._fq_replay is not None
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_flatquant_strided_activation_peak_memory(device):
+    processor = object.__new__(FlatQuantProcessor)
+    block = nn.Sequential(nn.Identity())
+    x = torch.randn(4096, 4, 1024, dtype=torch.bfloat16, device=device).transpose(0, 1)
+    keep = torch.arange(x.shape[0] * x.shape[1], device=device).reshape(x.shape[:2]) % 3 != 0
+    x[~keep] = 100
+    masks = CapturedAttnMasks()
+    masks.capture(None, keep)
+
+    def run():
+        return processor._collect_activation_peaks(
+            pristine=block, anchor_paths=["0"], clean_inputs=[[x]], batch_kwargs=[{}],
+            attention_masks=masks, device=x.device,
+        )
+
+    peak, peaks = _measure_peak_mib(run, ignore=[x, keep])
+    assert peak < 24, f"strided activation peak {peak:.1f} MiB"
+    assert torch.equal(peaks["0"], x[keep].abs().amax(0).float())
