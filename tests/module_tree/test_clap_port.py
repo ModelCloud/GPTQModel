@@ -259,19 +259,24 @@ def test_clap_waveform_padding(padding):
 
 
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-def test_clap_text_encoder_without_tokenizer(tmp_path, recipe):
+@pytest.mark.parametrize("projected", [False, True])
+def test_clap_text_encoder_without_tokenizer(tmp_path, recipe, projected):
     from gptqmodel.models.ports.clap.configuration import ClapTextConfig
-    from gptqmodel.models.ports.clap.modeling import ClapTextModel
+    from gptqmodel.models.ports.clap.modeling import ClapTextModel, ClapTextModelWithProjection
 
     config = ClapTextConfig(
         vocab_size=32, hidden_size=32, intermediate_size=64, max_position_embeddings=16,
         num_attention_heads=4, num_hidden_layers=2, attn_implementation="eager",
     )
     source = tmp_path / "text"
-    dense = ClapTextModel(config).eval().bfloat16()
+    config.projection_dim = 16
+    cls = ClapTextModelWithProjection if projected else ClapTextModel
+    prefix = "text_model." if projected else ""
+    feature = "text_embeds" if projected else "pooler_output"
+    dense = cls(config).eval().bfloat16()
     state = dense.state_dict()
-    state["embeddings.word_embeddings.weight"] = state.pop("embeddings.token_embedding.weight")
-    state["encoder.layer.0.attention.self.query.weight"] = state.pop("encoder.layer.0.attention.self.q.weight")
+    state[prefix + "embeddings.word_embeddings.weight"] = state.pop(prefix + "embeddings.token_embedding.weight")
+    state[prefix + "encoder.layer.0.attention.self.query.weight"] = state.pop(prefix + "encoder.layer.0.attention.self.q.weight")
     dense.save(source, state_dict=state)
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16),
                "hub": HubConfig(offline=True)}
@@ -284,7 +289,7 @@ def test_clap_text_encoder_without_tokenizer(tmp_path, recipe):
     with torch.inference_mode():
         expected = dense(**args, position_ids=torch.tensor([[2, 3, 4, 1], [2, 3, 4, 5]]))
         actual = loaded.model(**args)
-        for key in ("last_hidden_state", "pooler_output"):
+        for key in ("last_hidden_state", feature):
             torch.testing.assert_close(actual[key], expected[key], atol=0, rtol=0)
     quant = recipe(bits=4, group_size=16, placement=cpu, fallback=None)
     working = GPTQModel.load(source, quantization=quant, **options)
@@ -296,11 +301,13 @@ def test_clap_text_encoder_without_tokenizer(tmp_path, recipe):
     assert packed.tokenizer is None
     with safe_open(target / "model.safetensors", framework="pt") as tensors:
         assert len([key for key in tensors.keys() if key.endswith(".qweight")]) == 12
-        torch.testing.assert_close(tensors.get_tensor("pooler.dense.weight"), dense.pooler.dense.weight, atol=0, rtol=0)
+        for key, value in state.items():
+            if key.startswith((prefix + "pooler.", "text_projection.")):
+                torch.testing.assert_close(tensors.get_tensor(key), value, atol=0, rtol=0)
     with torch.inference_mode():
         result = packed.model(**args)
         expected = working.model(**args)
         assert result.last_hidden_state.shape == (2, 4, 32)
-        assert result.pooler_output.shape == (2, 32)
-        for key in ("last_hidden_state", "pooler_output"):
+        assert result[feature].shape == (2, 16 if projected else 32)
+        for key in ("last_hidden_state", feature):
             torch.testing.assert_close(result[key], expected[key], atol=0, rtol=0)

@@ -187,3 +187,28 @@ class ClapModel(ClapBase):
         text = self.get_text_features(input_ids, attention_mask)
         return ClapOutput(audio @ text.T * self.logit_scale_a.exp(), text @ audio.T * self.logit_scale_t.exp(),
                           audio, text)
+
+
+@dataclass
+class ClapProjectedTextOutput(ModelOutput):
+    text_embeds: torch.Tensor | None = None
+    last_hidden_state: torch.Tensor | None = None
+
+
+class ClapTextModelWithProjection(TypedModelBase):
+    config_class = ClapTextConfig
+    attn_features = EAGER
+    base_model_prefix = "text_model"
+
+    def __init__(self, config):
+        super().__init__(config)
+        if config.projection_hidden_act != "relu":
+            raise ValueError("CLAP text projection requires ReLU")
+        self.text_model = ClapTextModel(config)
+        self.text_projection = Projection(config.hidden_size, config.projection_dim)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, **kwargs):
+        output = self.text_model(input_ids=input_ids, attention_mask=attention_mask, **kwargs)
+        return ClapProjectedTextOutput(self.text_projection(output.pooler_output), output.last_hidden_state)

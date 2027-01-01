@@ -2060,6 +2060,11 @@ The encoder returns bidirectional token states in `last_hidden_state` and
 a pooled vector in `pooler_output`. Use eager attention. GPTQ and plain
 AWQ pack six projections per encoder block and keep the pooler dense.
 
+For projected features, set `architectures` to `["ClapTextModelWithProjection"]`
+and retain both `text_model.` and `text_projection.` prefixes. The two dense
+projection layers return unnormalized `text_embeds` alongside `last_hidden_state`.
+Use the release’s ReLU projection and eager attention.
+
 ### CLAP Audio
 
 To extract standalone features, use a local copy of either CLAP release

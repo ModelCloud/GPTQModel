@@ -74,3 +74,22 @@ class ClapTextQModel(ChineseCLIPTextQModel):
         tokenizer_class=ClapQModel.loader.tokenizer_class,
         checkpoint_key_for_load=text_checkpoint_key,
     )
+
+
+class ClapTextProjectionQModel(ClapTextQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.EAGER
+
+    loader = replace(
+        ClapTextQModel.loader,
+        model_class="gptqmodel.models.ports.clap.modeling.ClapTextModelWithProjection",
+        checkpoint_key_for_load=checkpoint_key,
+    )
+    checkpoint_key_for_load = staticmethod(checkpoint_key)
+    checkpoint_key_for_lazy_load = checkpoint_key_for_load
+    calibration_device_modules = ("text_model.embeddings",)
+    lm_head = "text_projection.linear2"
+    module_tree = ["text_model", *ClapTextQModel.module_tree]
+
+    def get_input_embeddings(self):
+        return self.model.text_model.embeddings.token_embedding
