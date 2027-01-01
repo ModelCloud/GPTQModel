@@ -317,6 +317,8 @@ def _cached_reencode(weight, steps, config, factors, gram=None):
         if gram is None:
             return None
         working = _ordered_hessian(gram, perm)
+        # Replay the neutralized diagonal so silent channels do not dilute damping.
+        working.diagonal().copy_(factors["ordering"][1].index_select(0, perm))
         try:
             with quant_blas_backend(working.device):
                 factors[key] = recover_damped_hessian_factor(

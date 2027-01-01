@@ -380,3 +380,26 @@ def test_fit_scales_column_windows_bound_scratch(monkeypatch, native, limit):
     peak, fit = _measured_fit_peak(codes, previous, gram, weight_gram)
     assert peak < limit * 2**20, f"{'native' if native else 'eager'} fit scratch {peak / 2**20:.2f} MiB"
     assert fit.shape == (rows, d // 128) and torch.isfinite(fit).all()
+
+
+@torch.no_grad()
+def test_cached_reencode_preserves_silent_channel_damping(monkeypatch):
+    torch.manual_seed(121)
+    layer = torch.nn.Linear(256, 64, bias=False, device="cuda")
+    x = torch.randn(300, 256, device="cuda") * 0.1
+    x[:, ::2] = 0
+
+    def solve():
+        cfg = GPTQConfig(bits=4, iterative=IterativeGPTQConfig(max_rounds=3), offload=OffloadConfig(enabled=False))
+        task = IterativeGPTQ(layer, cfg)
+        task.quantizer.configure(perchannel=True)
+        task.add_batch(x, layer(x))
+        result = task.quantize()
+        task.release_replay_pack()
+        return result[:4], task.iterative_gptq_diagnostics["accepted"]
+
+    actual, accepted = solve()
+    monkeypatch.setattr(iterative_gptq, "_cached_reencode", lambda *args: None)
+    expected, reference = solve()
+    assert accepted == reference
+    assert all(torch.equal(a, b) for a, b in zip(actual, expected))
