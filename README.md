@@ -672,7 +672,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [Wav2Vec2-Conformer encoder](docs/supported-models.md#wav2vec2-conformer-encoder), [Wav2Vec2-Conformer CTC](docs/supported-models.md#wav2vec2-conformer-ctc) | `wav2vec2-conformer` |
 | [Data2Vec Audio CTC](docs/supported-models.md#data2vec-audio-ctc) | `data2vec-audio` |
 | [UniSpeech CTC](docs/supported-models.md#unispeech-ctc) | `unispeech` |
-| [UniSpeech-SAT CTC](docs/supported-models.md#unispeech-sat-ctc), [XVector](docs/supported-models.md#unispeech-sat-xvector), [diarization](docs/supported-models.md#unispeech-sat-diarization) | `unispeech-sat` |
+| [UniSpeech-SAT CTC](docs/supported-models.md#unispeech-sat-ctc), [XVector](docs/supported-models.md#unispeech-sat-xvector), [diarization](docs/supported-models.md#unispeech-sat-diarization), [classification](docs/supported-models.md#unispeech-sat-classification) | `unispeech-sat` |
 | [Kyutai Speech-to-Text](docs/supported-models.md#kyutai-speech-to-text) | `kyutai_speech_to_text` |
 | NVIDIA Nemotron ASR Streaming | `nemotron_asr_streaming` |
 | Parakeet CTC, RNN-T, and TDT | `parakeet_ctc`, `parakeet_rnnt`, `parakeet_tdt` |

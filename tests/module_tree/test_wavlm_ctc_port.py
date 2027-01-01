@@ -31,6 +31,7 @@ from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.unispeech_sat.configuration import UniSpeechSatConfig
 from gptqmodel.models.ports.unispeech_sat.modeling import (
     UniSpeechSatForAudioFrameClassification,
+    UniSpeechSatForSequenceClassification,
     UniSpeechSatForXVector,
     UniSpeechSatModel,
 )
@@ -257,6 +258,21 @@ def test_unispeech_sat_base_plus_sv_inventory():
     _check_sat_plan(model.unispeech_sat, UniSpeechSatXVectorQModel)
 
 
+def test_unispeech_sat_sequence_inventory():
+    # Aniemore/unispeech-sat-emotion-russian-resd at 2d35506.
+    config = UniSpeechSatConfig(
+        hidden_size=1024, intermediate_size=4096, num_hidden_layers=24, num_attention_heads=16,
+        feat_extract_norm="layer", do_stable_layer_norm=True, classifier_proj_size=768, num_labels=7,
+    )
+    with torch.device("meta"):
+        model = UniSpeechSatForSequenceClassification(config)
+    shapes = {name: list(weight.shape) for name, weight in model.state_dict().items()}
+    assert len(shapes) == 419
+    digest = hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest()
+    assert digest == "d9707ff9ce83434d82d61460da13ba5df45554f16ebb381830533f4e26e21c95"
+    _check_sat_plan(model.unispeech_sat, unispeech_sat.UniSpeechSatSequenceClassificationQModel)
+
+
 def test_unispeech_sat_base_plus_sv_encoder_inventory():
     # Only the 211 tensors under unispeech_sat in the same a492b4b release.
     with torch.device("meta"):
@@ -384,6 +400,7 @@ def test_frame_logits(weighted, frame_model):
     (WavLMForAudioFrameClassification, WavLMFrameClassificationQModel),
     (WavLMForSequenceClassification, WavLMSequenceClassificationQModel),
     (UniSpeechSatForAudioFrameClassification, UniSpeechSatFrameClassificationQModel),
+    (UniSpeechSatForSequenceClassification, unispeech_sat.UniSpeechSatSequenceClassificationQModel),
 ])
 def test_speaker_round_trip(tmp_path, method, speaker_model, definition):
     config = speaker_config(speaker_model, use_weighted_layer_sum=True)
@@ -427,8 +444,8 @@ def test_speaker_round_trip(tmp_path, method, speaker_model, definition):
     expected = model(**batch)
     torch.testing.assert_close(output.logits, expected.logits, atol=0, rtol=0)
     if not xvector:
-        expected_shape = (2, 5) if speaker_model is WavLMForSequenceClassification else (2, 39, 5)
-        assert output.logits.shape == expected_shape
+        sequence = speaker_model in (WavLMForSequenceClassification, UniSpeechSatForSequenceClassification)
+        assert output.logits.shape == ((2, 5) if sequence else (2, 39, 5))
         assert torch.isfinite(output.logits).all()
         return
     torch.testing.assert_close(output.embeddings, expected.embeddings, atol=0, rtol=0)
@@ -446,8 +463,9 @@ def test_unispeech_sat_encoder_round_trip(tmp_path, method):
 
 
 @torch.no_grad()
-def test_wavlm_sequence_classifier_pools_only_valid_frames():
-    model = WavLMForSequenceClassification(speaker_config(WavLMForSequenceClassification)).eval()
+@pytest.mark.parametrize("classifier", [WavLMForSequenceClassification, UniSpeechSatForSequenceClassification])
+def test_sequence_classifier_pools_only_valid_frames(classifier):
+    model = classifier(speaker_config(classifier)).eval()
     inputs = Wav2Vec2FeatureExtractor(return_attention_mask=True)(waveforms(), sampling_rate=16000)
     output = model(**inputs, output_hidden_states=True)
     frames = model.projector(output.hidden_states[-1])
