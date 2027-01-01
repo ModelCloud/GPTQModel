@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from torch.nn.modules.utils import _pair
+
 from ..native.clip.configuration_clip import CLIPConfig, CLIPTextConfig, CLIPVisionConfig
 
 
@@ -38,5 +40,5 @@ class CLIPSegConfig(CLIPConfig):
             raise ValueError("CLIPSeg extract_layers must index vision encoder blocks")
         if self.decoder_attn_heads <= 0 or self.reduce_dim <= 0 or self.reduce_dim % self.decoder_attn_heads:
             raise ValueError("CLIPSeg decoder heads must divide reduce_dim")
-        if self.use_complex_transposed_convolution and self.vision_config.patch_size != 16:
+        if self.use_complex_transposed_convolution and _pair(self.vision_config.patch_size) != (16, 16):
             raise ValueError("The refined CLIPSeg decoder requires 16-pixel patches")

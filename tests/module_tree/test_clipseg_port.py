@@ -181,3 +181,15 @@ def test_clipseg_vision_norm_mapping():
     for root in ("", "vision_model.", "clip.vision_model."):
         assert vision_checkpoint_key(root + "post_layernorm.weight") == "final_layernorm.weight"
         assert vision_checkpoint_key(root + "encoder.layers.1.layer_norm1.bias") == "encoder.layers.1.input_layernorm.bias"
+
+
+@pytest.mark.parametrize("refined,patch", [(False, [8, 16]), (True, (16, 16))])
+@torch.inference_mode()
+def test_clipseg_two_axis_patch_grid(refined, patch):
+    options = _options(refined=refined)
+    options["vision_config"]["patch_size"] = patch
+    model = CLIPSegForImageSegmentation(CLIPSegConfig(**options)).eval()
+    pixels = torch.randn(1, 3, 48, 48)
+    result = model(pixel_values=pixels, conditional_embeddings=torch.randn(1, 16))
+    assert result.logits.shape == (1, 48, 48)
+    assert result.logits.isfinite().all()
