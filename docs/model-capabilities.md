@@ -51,6 +51,7 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | clap | audio | Y | - | - | - | - | - | - | - | - |
 | clap_audio_model | audio | Y | - | - | - | - | - | - | - | - |
 | clip | vision | Y | Y | Y | Y | Y | Y | - | - | - |
+| clip_text_model | text | Y | Y | Y | Y | Y | Y | - | - | - |
 | clip_vision_model | vision | Y | Y | Y | Y | Y | Y | - | - | - |
 | clipseg | vision | Y | Y | - | - | - | - | - | - | - |
 | clipseg_vision_model | vision | Y | Y | - | - | - | - | - | - | - |

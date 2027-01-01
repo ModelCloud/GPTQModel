@@ -817,6 +817,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.native.clip.configuration_clip.CLIPConfig": [
         "clip"
     ],
+    "gptqmodel.models.ports.native.clip.configuration_clip.CLIPTextConfig": [
+        "clip_text_model"
+    ],
     "gptqmodel.models.ports.native.clip.configuration_clip.CLIPVisionConfig": [
         "clip_vision_model"
     ],
