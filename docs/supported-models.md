@@ -208,7 +208,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [TimeSformer Base](#timesformer-video-classification), [video features](#timesformer-video-features) | `timesformer` |
 | [ViT-MAE Base](#vit-mae-base) | `vit_mae` |
 | [CLIP ViT-B/32](#clip-vit-b32) | `clip` |
-| [CLIP ViT-H/14 image projection](#clip-vit-h14-image-projection) | `clip_vision_model` |
+| [CLIP image features](#clip-image-features), [CLIP ViT-H/14 image projection](#clip-vit-h14-image-projection) | `clip_vision_model` |
 | [X-CLIP Base](#x-clip-base) | `xclip` |
 | [SigLIP Base](#siglip-base) | `siglip` |
 | [FLAVA](#flava) | `flava` |
@@ -1847,6 +1847,21 @@ Load [Microsoft X-CLIP Base](https://huggingface.co/microsoft/xclip-base-patch32
 Pass eight decoded RGB frames per video to `model.processor(videos=frames, return_tensors="pt")` and prompts to `model.tokenizer(prompts, padding=True, return_tensors="pt")`.
 Call `model.model(**video_inputs, **text_inputs).logits_per_video` with pixels cast to the model dtype.
 Use video inputs alone for calibration. GPTQ and plain AWQ pack 72 spatial projections. Temporal messages, video pooling, prompt adaptation and the text encoder stay dense.
+
+### CLIP image features
+
+Load a standalone `CLIPVisionModel` with `model_type="clip_vision_model"`.
+For [OpenAI ViT-B/32](https://huggingface.co/openai/clip-vit-base-patch32),
+copy the nested `vision_config` to a local `config.json`, set
+`"architectures": ["CLIPVisionModel"]`, and keep the `vision_model.*`
+weights and image processor in that directory. Encoder-only weights
+without the prefix also work.
+
+Load with `model = GPTQModel.load(path, placement=PlacementConfig(device="cpu"))`.
+Pass `pixel_values` to `model.model` for patch and class tokens in
+`last_hidden_state` and the normalized class token in `pooler_output`.
+GPTQ and plain AWQ target six projections per block. The embedding and
+normalization layers stay dense. No text tokenizer or image projection is required.
 
 ### CLIP ViT-H/14 image projection
 
