@@ -48,6 +48,11 @@ from ..utils.torch import CPU
 
 log = setup_logger()
 
+#: Row chunks for the processor's replay and ``w - wq`` staging.  One million
+#: elements keeps the restored FP32 chunk and its comparison planes under a few
+#: 4 MiB allocations for wide projections.
+_MACAQ_PROCESS_TILE_ELEMENTS = 1 << 20
+
 
 class MacaqProcessor(SharedInputCaptureProcessor):
     """Captures Hessians and quantizes Linear modules with the MACaQ recipe."""
@@ -116,10 +121,12 @@ class MacaqProcessor(SharedInputCaptureProcessor):
 
     def pre_process_fwd_hook(self, name: str) -> Callable[[Module, Tuple[torch.Tensor, ...], torch.Tensor], None]:
         if self.shared_input_leader(name) is not None:
+
             def skip(_, inp: Tuple[torch.Tensor, ...], out: torch.Tensor):
                 """Follower of a shared-input group: the leader collects this Hessian."""
 
                 del inp, out
+
             return skip
 
         def hook(_, inp: Tuple[torch.Tensor, ...], out: torch.Tensor):
@@ -139,6 +146,53 @@ class MacaqProcessor(SharedInputCaptureProcessor):
         if dequant is None:
             raise ValueError("MacaqProcessor requires the quantizer's dequantized reference weight.")
         return macaq_core.restore_weight_frame(dequant, result.BH, result.pre_scale)
+
+    @staticmethod
+    def _stage_replay_and_diff(result, weight: torch.Tensor, *, transposed: bool, with_diff: bool):
+        """Stream the effective weight and optional ``w - wq`` from row chunks.
+
+        The full FP32 effective plane, its rotation plane, the replay cast and
+        the two FP32 diff casts are avoided.  Each chunk restores the exact
+        elementwise transform, casts to the live weight dtype, and writes into
+        the preallocated replay/diff planes.  On CPU and for whole-row tile
+        boundaries that match the full-plane batched matmul, values are
+        bitwise identical to the full-plane expression.  A partial CUDA row
+        tile can change cuBLAS's batched-matmul reduction order and differ in
+        the last FP32 bit (bounded by one BF16 ulp after the replay cast).
+        """
+
+        dequant = result.dequantized_weight
+        if dequant is None:
+            raise ValueError("MacaqProcessor requires the quantizer's dequantized reference weight.")
+        rows, columns = int(dequant.shape[0]), int(dequant.shape[1])
+        dtype = weight.dtype
+        device = weight.device
+        if transposed:
+            replay = torch.empty((columns, rows), dtype=dtype, device=device)
+            diff = torch.empty((columns, rows), dtype=torch.float32, device=device) if with_diff else None
+        else:
+            replay = torch.empty((rows, columns), dtype=dtype, device=device)
+            diff = torch.empty((rows, columns), dtype=torch.float32, device=device) if with_diff else None
+        tile_rows = max(1, _MACAQ_PROCESS_TILE_ELEMENTS // max(1, columns))
+        for start in range(0, rows, tile_rows):
+            stop = min(start + tile_rows, rows)
+            restored = macaq_core.restore_weight_frame(dequant[start:stop], result.BH, result.pre_scale)
+            replay_chunk = restored.to(dtype=dtype)
+            del restored
+            if transposed:
+                replay[:, start:stop].copy_(replay_chunk.T)
+                if with_diff:
+                    original = weight[:, start:stop].to(torch.float32)
+                    diff[:, start:stop].copy_(original - replay[:, start:stop].to(torch.float32))
+                    del original
+            else:
+                replay[start:stop].copy_(replay_chunk)
+                if with_diff:
+                    original = weight[start:stop].to(torch.float32)
+                    diff[start:stop].copy_(original - replay_chunk.to(torch.float32))
+                    del original
+            del replay_chunk
+        return replay, diff
 
     @staticmethod
     def _result_to_cpu(result):
@@ -219,8 +273,13 @@ class MacaqProcessor(SharedInputCaptureProcessor):
         del linear._macaq_replay
 
     def prepare_layer_post_quantize(
-        self, *, model: BaseQModel, layer_module: Module, layer_index: int,
-        processed_modules: Dict[str, NamedModule], is_lm_head_module: bool,
+        self,
+        *,
+        model: BaseQModel,
+        layer_module: Module,
+        layer_index: int,
+        processed_modules: Dict[str, NamedModule],
+        is_lm_head_module: bool,
     ) -> None:
         del model, layer_module, layer_index, is_lm_head_module
         for module in processed_modules.values():
@@ -248,14 +307,12 @@ class MacaqProcessor(SharedInputCaptureProcessor):
         finally:
             task.free()
 
-        effective_weight = self._effective_weight(result)
-        replay_weight = effective_weight.to(dtype=module.weight.dtype, device=module.weight.device)
-        if is_conv1d(module.module):
-            replay_weight = replay_weight.T.contiguous()
-        if self.calculate_w_wq_diff:
-            w_wq_diff = module.weight.data.to(torch.float32) - replay_weight.to(torch.float32)
-        else:
-            w_wq_diff = None
+        replay_weight, w_wq_diff = self._stage_replay_and_diff(
+            result,
+            module.weight.data,
+            transposed=is_conv1d(module.module),
+            with_diff=self.calculate_w_wq_diff,
+        )
 
         self._install_packed_replay(module, task, result)
         result = self._result_to_cpu(result)
@@ -265,7 +322,9 @@ class MacaqProcessor(SharedInputCaptureProcessor):
                 module.state["w_wq_diff"] = w_wq_diff
                 module.state["wq"] = replay_weight.detach().to(device=CPU, copy=True)
 
-        self.record_stat_row(module, loss=avg_loss, nsamples=nsamples, damp=f"{task.qcfg.ridge:.5f}", duration=duration)
+        self.record_stat_row(
+            module, loss=avg_loss, nsamples=nsamples, damp=f"{task.qcfg.ridge:.5f}", duration=duration
+        )
         module.weight.data = replay_weight
 
     def _linear_cls(self):

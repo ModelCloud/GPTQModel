@@ -313,6 +313,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [MACaQ Torch fallback scratch](kernel-scratch-lifecycle.md#macaq-torch-fallback-scratch)
 - [MACaQ Triton activation scratch](kernel-scratch-lifecycle.md#macaq-triton-activation-scratch)
 - [MACaQ W4A16 prefill and fallback scratch](kernel-scratch-lifecycle.md#macaq-w4a16-prefill-and-fallback-scratch)
+- [MACaQ quantizer and processor staging scratch](kernel-scratch-lifecycle.md#macaq-quantizer-and-processor-staging-scratch)
 - [BitsAndBytes Triton 4-bit GEMM scratch](kernel-scratch-lifecycle.md#bitsandbytes-triton-4-bit-gemm-scratch)
 - [MDBF Triton max-abs scan](kernel-scratch-lifecycle.md#mdbf-triton-max-abs-scan)
 - [BitsAndBytes 4-bit wide-bias fallback scratch](kernel-scratch-lifecycle.md#bitsandbytes-4-bit-wide-bias-fallback-scratch)

@@ -19223,6 +19223,139 @@ the previous encoder.  On `512x1024` and `1024x2048` FP32 fixtures the
 reconstructed relative error changed by at most `5.3e-6` (two seeds each),
 and the existing MDBF quality tests pass.
 
+## MACaQ quantizer and processor staging scratch
+
+The MACaQ quantization path and `MacaqProcessor` still held full-weight
+working planes outside the already-tiled exponent screen, greedy flip sweep
+and reconstruction metric.  The D1 balance pre-scale cast the whole weight to
+FP32 and called one `torch.std(dim=0)` whose CUDA reduction workspace scales
+with `numel`; the Hessian rotation held both full transposed planes and the
+pre-scaled weight at once; the exponent screen and single-offset RTN
+materialized a full `[out, in]` FP32 scale plane; the flip sweep cloned the
+rotated Hessian and expanded a full scale plane for its metric; packing and
+the optional dequantized reference plane materialized full-plane temporaries;
+and the processor materialized the full restored effective weight, its replay
+cast and two FP32 comparison casts before subtracting them into `w_wq_diff`.
+
+```mermaid
+flowchart TD
+    subgraph OLD_MACAQ["Before: full planes in MACaQ staging"]
+        W0["weight"] --> S0["balance: full FP32 weight cast and full-column std workspace"]
+        W0 --> R0["rotation: pre-scaled weight and two full Hessian planes live together"]
+        R0 --> F0["flip: cloned rotated Hessian beside the metric"]
+        R0 --> E0["screen / RTN: full index, log2 and expanded scale planes"]
+        E0 --> P0["pack / dequant: full nibble lookup and dequant plane"]
+        P0 --> D0["dequantized reference plane"]
+        D0 --> M0["processor: full effective weight, replay cast, two FP32 casts and diff"]
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW_MACAQ["After: column and row bounded MACaQ staging"]
+        W1["weight"] --> S1["balance: 512-column std chunks"]
+        W1 --> R1["rotation: 512-column Hessian pass, weight widened afterwards"]
+        R1 --> F1["flip: rotated Hessian reused in place, row tiles expand own exponents"]
+        R1 --> E1["screen / RTN: row tiles, full scale element skipped for internal callers"]
+        E1 --> P1["pack / dequant: row tiles write one result"]
+        P1 --> D1["dequantized reference plane built row by row"]
+        D1 --> M1["processor: 1M-element row chunks restore replay and diff"]
+    end
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| D1 balance standard deviation | Full FP32 weight cast and one `torch.std(dim=0)` with an O(numel) CUDA reduction workspace | 512-column chunks (`_MACAQ_STD_CHUNK_COLUMNS`) above a 1M-element floor; non-finite columns recompute in FP64 (`gptqmodel/quantization/macaq.py:210`) |
+| Hessian rotation | Full transposed plane and full output beside the pre-scaled weight | Column-tiled second rotation (`_rotate_hessian_columns`, `macaq.py:164`); weight widens only after the Hessian passes |
+| Flip metric | Cloned rotated Hessian plus a full expanded `[out, in]` scale plane | Rotated Hessian reused as the metric; `flip_refine_levels` accepts `scale_log2` and expands only its own row tile (`macaq.py:924`) |
+| Screen / RTN scale plane | Full `[out, in]` FP32 scale materialized even when only the exponent is consumed | `return_scale_element=False` skips the full plane; callers expand per row tile (`macaq.py:396`, `macaq.py:478`) |
+| Pack / dequant | Full nibble lookup and full dequant plane | Row-tiled nibble pack (`macaq.py:604`) and row-tiled dequant reference plane (`macaq.py:1048`) |
+| Processor replay and diff | Full restored effective weight, replay cast and two FP32 casts live beside the result | `_stage_replay_and_diff` restores 1M-element row chunks and writes the replay and diff slices directly (`gptqmodel/looper/macaq_processor.py:151`); conv1d transpose is applied per chunk |
+
+Scratch contract:
+
+- `balance_pre_scale_from_diag` keeps at most a 512-column chunk of the
+  weight in FP32, plus one recovered FP64 column chunk for non-finite
+  variances.  `mxfp4_rtn_signed_index` and `screen_block_exponents` retain
+  their optional full scale plane for external callers, while internal
+  quantizer callers pass `return_scale_element=False` and expand the winning
+  exponent inside a row tile.
+- `_rotate_hessian_columns` bounds the second Hadamard pass to 512 columns.
+  The tiled result is bitwise identical to the full-width expression on CPU
+  and on the validated CUDA GPUs; a partial CUDA row tile in the processor can
+  change cuBLAS's batched-matmul reduction by the last FP32 bit, bounded by one
+  BF16 ulp after the replay cast.
+- `flip_refine_levels` keeps its row-tile budget (`_MACAQ_SWEEP_TILE_ELEMENTS`)
+  and expands the per-tile scale from `scale_log2` instead of requiring a full
+  `scale_element` plane.  Packing and the optional dequantized reference plane
+  use the existing 4M-element row-tile budget.
+- `MacaqProcessor._stage_replay_and_diff` processes at most 1M elements
+  (`_MACAQ_PROCESS_TILE_ELEMENTS`) per row chunk, writing the required replay
+  and optional FP32 `w - wq` outputs directly.  No full intermediate cast
+  plane survives a chunk.
+- Per-row arithmetic, candidate tie order, packed bytes and stored BF16
+  pre-scales are unchanged on the tested fixtures.  The chunked FP32 `std`
+  can differ in its last bits for large row counts; the recovered BF16
+  pre-scale is unchanged on the fixtures in the regression suite.
+
+### Measured impact
+
+Measured with
+[`scripts/bench_macaq_quant_processor_scratch.py`](../scripts/bench_macaq_quant_processor_scratch.py)
+on a shared host with an idle RTX 4090 (`CUDA_VISIBLE_DEVICES=1`, visible
+`cuda:0`, torch 2.15.0+cu132), five alternating baseline/candidate rounds with
+eight timed iterations per case.  The baseline arm loaded an isolated checkout
+at the same commit with only this change absent.  `live` is the Torch dispatch
+live-storage peak above the resident inputs; `CUDA` is the synchronized
+`torch.cuda.max_memory_allocated` delta above resident inputs.  Latency is the
+median of per-round medians and the verdict uses the wider arm IQR/median,
+floored at 3%.
+
+| Case | Live before | Live after | CUDA before | CUDA after | Latency before | Latency after | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Balance pre-scale `4096x4096` BF16 | 64.08 MiB | **8.02 MiB** | 448.02 MiB | **72.02 MiB** | 0.296 ms | 0.315 ms | +6.6%, above 3.0% noise |
+| Processor staging `1024x4096` BF16 | 72.00 MiB | **38.00 MiB** | 72.00 MiB | **38.00 MiB** | 0.854 ms | 1.048 ms | +22.7%, above 11.3% noise |
+| Processor staging `4096x4096` BF16 | 288.00 MiB | **136.51 MiB** | 288.00 MiB | **110.00 MiB** | 14.73 ms | 14.85 ms | within 5.6% noise |
+| Quantize weight `512x2048` BF16 | 83.18 MiB | **66.15 MiB** | 83.18 MiB | **74.15 MiB** | 3.95 ms | 4.36 ms | within 12.4% noise |
+| Quantize weight `1024x4096` BF16 | 222.57 MiB | **180.53 MiB** | 222.57 MiB | **196.54 MiB** | 8.96 ms | 9.74 ms | +8.7%, above 5.9% noise |
+| Quantize weight `4096x4096` BF16 | 394.53 MiB | **278.03 MiB** | 458.53 MiB | **294.03 MiB** | 26.18 ms | 26.16 ms | within 3.0% noise |
+
+The smaller staging cases and the D1 balance trade a few hundredths to under
+one millisecond of extra launch overhead for 12-376 MiB of peak reduction;
+the larger `4096x4096` cases stay within the measured noise floor.  The
+balance workspace drop is specific to CUDA's reduction workspace allocation
+in this torch build.
+
+Commands:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=. /root/venv/bin/python -m pytest -q \
+  tests/kernels/test_macaq_quant_processor_scratch.py tests/test_macaq.py -rs
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=. /root/venv/bin/python -m pytest -q \
+  tests/test_macaq*.py tests/kernels/test_macaq*.py -rs
+CUDA_VISIBLE_DEVICES=1 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_macaq_quant_processor_scratch.py \
+  --baseline-root /tmp/macaq_base_r21 --device cuda:0 --rounds 5 --iters 8
+```
+
+The targeted run passed 142 tests with 1 skip; the full MACaQ family passed
+403 tests with 7 skips (MPS, two-GPU visibility, and Blackwell-only
+unrotated cases).  The regression suite is
+[`tests/kernels/test_macaq_quant_processor_scratch.py`](../tests/kernels/test_macaq_quant_processor_scratch.py).
+On the unmodified base commit the 30 new tests report 12 failures and 18
+passes: the existing-path peak assertions fail at `balance pre-scale CPU peak
+64.1 MiB > 32 MiB`, `CUDA peak 448.0 MiB > 100 MiB`, `macaq_quantize_weight
+peak 83.2 MiB > 75 MiB`, and `MacaqProcessor.process staging peak 288.0 MiB >
+180 MiB`; the remaining six failures are the new optional `return_scale_element`
+and `scale_log2` arguments being absent on base.  All 30 tests pass after the
+change, including bitwise replay/diff parity and the partial row-tile control.
+
+Limitations: measured on one RTX 4090 and the shared host CPU only; RTX 5090,
+ROCm, MPS, XPU and Tenstorrent were not run.  The FP32 `std` can differ in its
+last bits on large row counts, and a partial CUDA row tile can differ in the
+last FP32 bit of the restored replay weight (within one BF16 ulp after the
+replay cast); the tests pin these tolerances explicitly.
+
 ## Quantization helper scratch
 
 The shared quantization helpers materialized full-size FP32 planes for the
