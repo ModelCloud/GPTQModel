@@ -2151,3 +2151,33 @@ def test_cptc_legacy_dynamic_rules_survive_canonical_reload_and_resave(tmp_path,
             for name, tensor in canonical.items():
                 assert torch.equal(state[name], tensor), name
             assert torch.equal(loaded.model(ids, use_cache=False).logits, expected_logits)
+
+
+@pytest.mark.parametrize("masked", [False, True])
+def test_yaqa_flat_sequence_preserves_context(masked):
+    class Teacher(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embedding = torch.nn.Embedding(8, 4)
+            self.proj = torch.nn.Linear(4, 8)
+
+        def get_input_embeddings(self):
+            return self.embedding
+
+        def forward(self, input_ids, use_cache=False):
+            return SimpleNamespace(logits=self.proj(self.embedding(input_ids).cumsum(1)))
+
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(42)
+        model = Teacher()
+
+    def collect(batch):
+        return collect_hessian_sketches(model, {"proj": model.proj}, [batch], device="cpu", seed=1)["proj"]
+
+    expected = collect({"input_ids": torch.tensor([[1, 2, 3]])})
+    batch = {"input_ids": torch.tensor([1, 2, 3])}
+    if masked:
+        batch = {"input_ids": torch.tensor([0, 1, 2, 3]), "attention_mask": torch.tensor([0, 1, 1, 1])}
+    actual = collect(batch)
+    torch.testing.assert_close(actual.input, expected.input, rtol=0, atol=0)
+    torch.testing.assert_close(actual.output, expected.output, rtol=0, atol=0)
