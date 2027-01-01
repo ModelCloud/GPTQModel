@@ -406,3 +406,22 @@ def test_nvfp4_code_rounding_bounds_scratch():
     peak = _peak_cuda_bytes(lambda: w4a_nvfp4_module._fp4_codes(values))
     # One FP32 magnitude, one byte per code, and one comparison mask.
     assert peak < 7 * values.numel()
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=_CUDA)])
+@pytest.mark.parametrize("active, expected", [(0.0, True), (-1.0, True), (64.03125, False)])
+def test_fp4_scale_exact_handles_strided_sparse_grid(device, active, expected):
+    scales = torch.zeros((32, 64), dtype=torch.float32, device=device).T
+    scales[-1, -1] = active
+    original = scales.clone()
+    assert TorchFP4Linear._scale_grid_exact(None, scales, torch.float16) is expected
+    assert torch.equal(scales, original)
+
+
+@_CUDA
+def test_fp4_scale_exact_bounds_nonzero_coordinates():
+    scales = torch.ones(1024, 1024, device="cuda")
+    scales[:, 0] = 0
+    peak = _peak_cuda_bytes(lambda: TorchFP4Linear._scale_grid_exact(None, scales, torch.float16))
+    # One index per active element plus source, mask and gathered FP32 scales.
+    assert peak < 19 * _MIB
