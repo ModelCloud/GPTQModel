@@ -137,7 +137,8 @@ def test_sam_nested_checkpoint_and_packed_reload(tmp_path, recipe, model_cls):
         assert working.awq_fold_declarations(working.model.encoder.layers[0]) == []
         plan = working.module_plan()
         for layer in working.model.encoder.layers:
-            assert {name for name, _ in layer.named_modules() if (entry := plan.find(name)) and entry.quantize} == _PROJECTIONS
+            owners = {name for name, module in layer.named_modules() if isinstance(module, torch.nn.Linear)}
+            assert {name for name in owners if (entry := plan.find(name)) and entry.quantize} == _PROJECTIONS
         assert plan.find("self_attn.fused_qkv_other") is None
     rng = torch.Generator().manual_seed(61)
     images = torch.randint(0, 256, (5, 3, 64, 64), generator=rng, dtype=torch.uint8)

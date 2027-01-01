@@ -256,6 +256,7 @@ class _SamImageBase(TypedModelBase):
         x = self.neck.layer_norm1(self.neck.conv1(x.movedim(-1, 1)))
         return self.neck.layer_norm2(self.neck.conv2(x)), intermediate
 
+
 class SamVisionModel(_SamImageBase):
     config_class = SamVisionConfig
     _can_record_outputs = {"hidden_states": MatteLayer}
