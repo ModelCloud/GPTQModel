@@ -6,6 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import FLASH, SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import repeat_kv
 
@@ -24,6 +25,7 @@ from ...runtime import (
     merge_with_config_defaults,
 )
 from ...runtime import initialization as init
+from ...runtime.parallel_plan import ParallelPlan
 from ..auto import NativeModelBase
 from ..gpt2.modeling_gpt2 import GPT2Block, GPT2LMHeadModel
 from .configuration_gpt_bigcode import GPTBigCodeConfig
@@ -130,12 +132,10 @@ class GPTBigCodeModelBase(NativeModelBase):
     config_class = GPTBigCodeConfig
     base_model_prefix = "transformer"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["GPTBigCodeBlock"]
-    _supports_flash_attn = True
-    _can_compile_fullgraph = True
+    no_split_modules = ["GPTBigCodeBlock"]
+    attn_features = SDPA | FLASH
+    supports_fullgraph = True
 
-    _supports_sdpa = True
-    _supports_attention_backend = True
     _can_record_outputs = {
         "hidden_states": GPTBigCodeBlock,
         "attentions": OutputRecorder(GPTBigCodeAttn, index=1, layer_name=".self_attn"),
@@ -215,8 +215,7 @@ class GPTBigCodeModel(GPTBigCodeModelBase):
 
 class GPTBigCodeForCausalLM(GPTBigCodeModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
-    _tp_plan = {"lm_head": "colwise_gather_output"}
-    _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
+    parallel_defaults = ParallelPlan.lm_head(fsdp=False)
 
     def __init__(self, config):
         super().__init__(config)

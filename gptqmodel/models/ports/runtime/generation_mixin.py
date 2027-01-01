@@ -34,6 +34,7 @@ import warnings
 from collections import deque
 from collections.abc import Callable
 from contextlib import contextmanager
+from dataclasses import dataclass
 from itertools import accumulate
 from typing import TYPE_CHECKING, Any, Optional, cast
 
@@ -207,6 +208,16 @@ def _undo_generation_steps(num_steps: int, input_ids: torch.LongTensor, *recorde
     if num_steps == 0:
         return (input_ids, *recorded)
     return (input_ids[..., :-num_steps], *(record[:-num_steps] if record else record for record in recorded))
+
+
+@dataclass(frozen=True, slots=True)
+class GenerationState:
+    """Special tokens on this request's input device, independent of the serializable config."""
+
+    bos: torch.Tensor | None
+    eos: torch.Tensor | None
+    pad: torch.Tensor | None
+    decoder_start: torch.Tensor | None
 
 
 class StopCheck:
@@ -412,7 +423,7 @@ class GenerationMixin(ContinuousMixin):
                 self.generation_config = GenerationConfig.load(
                     src,
                     config_file_name="config.json",
-                    _from_model_config=True,
+                    model_defaults=True,
                     **download_kwargs,
                 )
 
@@ -760,11 +771,11 @@ class GenerationMixin(ContinuousMixin):
     def _prepare_attention_mask_for_generation(
         self,
         inputs_tensor: torch.Tensor,
-        generation_config: GenerationConfig,
+        generation_state: GenerationState,
         model_kwargs: dict[str, Any],
     ) -> torch.LongTensor:
-        pad_token_id = generation_config._pad_token_tensor
-        eos_token_id = generation_config._eos_token_tensor
+        pad_token_id = generation_state.pad
+        eos_token_id = generation_state.eos
 
         # `input_ids` may be present in the model kwargs, instead of being the main input (e.g. multimodal model)
         if "input_ids" in model_kwargs and model_kwargs["input_ids"].shape[1] > 0:
@@ -1115,6 +1126,7 @@ class GenerationMixin(ContinuousMixin):
     def _get_candidate_generator(
         self: "ModelBase",
         generation_config: GenerationConfig,
+        generation_state: GenerationState,
         input_ids: torch.LongTensor,
         inputs_tensor: torch.Tensor,
         logits_processor: LogitsProcessorList,
@@ -1144,7 +1156,7 @@ class GenerationMixin(ContinuousMixin):
                     "It is not supported with prompt lookup decoding."
                 )
             candidate_generator = PromptLookupCandidateGenerator(
-                eos_token_id=generation_config._eos_token_tensor,
+                eos_token_id=generation_state.eos,
                 num_output_tokens=generation_config.prompt_lookup_num_tokens,
                 max_matching_ngram_size=generation_config.max_matching_ngram_size or 2,
                 max_length=generation_config.max_length,
@@ -1246,11 +1258,14 @@ class GenerationMixin(ContinuousMixin):
         model_kwargs: dict[str, Any] | None = None,
         negative_prompt_ids: torch.Tensor | None = None,
         negative_prompt_attention_mask: torch.Tensor | None = None,
+        generation_state: GenerationState | None = None,
     ) -> LogitsProcessorList:
         """
         This class returns a [`LogitsProcessorList`] list object that contains all relevant [`LogitsProcessor`]
         instances used to modify the scores of the language model head.
         """
+        if generation_state is None:
+            generation_state = self._prepare_special_tokens(generation_config, device=device)
         # instantiate processors list
         processors = LogitsProcessorList()
         if logits_processor is None:
@@ -1337,31 +1352,31 @@ class GenerationMixin(ContinuousMixin):
             processors.append(
                 NoBadWordsLogitsProcessor(
                     generation_config.bad_words_ids,
-                    generation_config._eos_token_tensor,
+                    generation_state.eos,
                 )
             )
         if (
             generation_config.min_length is not None
-            and getattr(generation_config, "_eos_token_tensor", None) is not None
+            and generation_state.eos is not None
             and generation_config.min_length > 0
         ):
             processors.append(
                 MinLengthLogitsProcessor(
                     generation_config.min_length,
-                    generation_config._eos_token_tensor,
+                    generation_state.eos,
                     device=device,
                 )
             )
         if (
             generation_config.min_new_tokens is not None
-            and getattr(generation_config, "_eos_token_tensor", None) is not None
+            and generation_state.eos is not None
             and generation_config.min_new_tokens > 0
         ):
             processors.append(
                 MinNewTokensLengthLogitsProcessor(
                     input_ids_seq_length,
                     generation_config.min_new_tokens,
-                    generation_config._eos_token_tensor,
+                    generation_state.eos,
                     device=device,
                 )
             )
@@ -1392,7 +1407,7 @@ class GenerationMixin(ContinuousMixin):
             processors.append(
                 ExponentialDecayLengthPenalty(
                     generation_config.exponential_decay_length_penalty,
-                    generation_config._eos_token_tensor,
+                    generation_state.eos,
                     input_ids_seq_length,
                 )
             )
@@ -1424,14 +1439,9 @@ class GenerationMixin(ContinuousMixin):
         # Processors previously known as `LogitsWarpers`, only applied with sampling strategies
         if generation_config.do_sample:
             # In beam methods, we need to keep at least one non-eos token to explore continuations that might have a
-            # better score (i.e. keep len(list(generation_config._eos_token_tensor)) + 1)
+            # better score (i.e. keep len(list(generation_state.eos)) + 1)
             if generation_config.num_beams is not None and generation_config.num_beams > 1:
-                if isinstance(generation_config._eos_token_tensor, list):
-                    min_tokens_to_keep = len(generation_config._eos_token_tensor) + 1
-                elif isinstance(generation_config._eos_token_tensor, torch.Tensor):
-                    min_tokens_to_keep = generation_config._eos_token_tensor.shape[0] + 1
-                else:
-                    min_tokens_to_keep = 2
+                min_tokens_to_keep = generation_state.eos.shape[0] + 1 if generation_state.eos is not None else 2
             else:
                 min_tokens_to_keep = 1
 
@@ -1489,7 +1499,10 @@ class GenerationMixin(ContinuousMixin):
         generation_config: GenerationConfig,
         stopping_criteria: StoppingCriteriaList | None,
         tokenizer: Optional["TokenizerBase"] = None,
+        generation_state: GenerationState | None = None,
     ) -> StoppingCriteriaList:
+        if generation_state is None:
+            generation_state = self._prepare_special_tokens(generation_config)
         criteria = StoppingCriteriaList()
         if generation_config.max_length is not None:
             max_position_embeddings = getattr(self.config, "max_position_embeddings", None)
@@ -1509,8 +1522,8 @@ class GenerationMixin(ContinuousMixin):
                     "stop strings, you must pass the model's tokenizer to the `tokenizer` argument of `generate`."
                 )
             criteria.append(StopStringCriteria(stop_strings=generation_config.stop_strings, tokenizer=tokenizer))
-        if generation_config._eos_token_tensor is not None:
-            criteria.append(EosTokenCriteria(eos_token_id=generation_config._eos_token_tensor))
+        if generation_state.eos is not None:
+            criteria.append(EosTokenCriteria(eos_token_id=generation_state.eos))
         if (
             generation_config.is_assistant
             and generation_config.assistant_confidence_threshold is not None
@@ -2177,16 +2190,8 @@ class GenerationMixin(ContinuousMixin):
         kwargs_has_attention_mask: bool | None = None,
         device: torch.device | str | None = None,
         batch_size: int | None = None,
-    ):
-        """
-        Prepares the special tokens for generation, overwriting the generation config with their processed versions
-        converted to tensor.
-
-        Note that `generation_config` is changed in place and stops being serializable after this method is called.
-        That is no problem if called within `generate` (`generation_config` is a local copy that doesn't leave the
-        function). However, if called outside `generate`, consider creating a copy of `generation_config` first.
-        """
-
+    ) -> GenerationState:
+        """Resolve special tokens without modifying the caller's configuration."""
         # Convert special tokens to tensors
         def _tensor_or_none(token, device=None):
             if token is None:
@@ -2244,14 +2249,7 @@ class GenerationMixin(ContinuousMixin):
                 "will not stop until the maximum length is reached. Depending on other flags, it may even crash."
             )
 
-        # Update generation config with the updated special tokens tensors
-        # NOTE: this must be written into a different attribute name than the one holding the original special tokens
-        # (in their non-tensor form), in order to enable end-to-end compilation. See
-        # https://pytorch.org/docs/stable/torch.compiler_cudagraph_trees.html#limitations
-        generation_config._bos_token_tensor = bos_token_tensor
-        generation_config._eos_token_tensor = eos_token_tensor
-        generation_config._pad_token_tensor = pad_token_tensor
-        generation_config._decoder_start_token_tensor = decoder_start_token_tensor
+        return GenerationState(bos_token_tensor, eos_token_tensor, pad_token_tensor, decoder_start_token_tensor)
 
     def _valid_auto_compile_criteria(
         self: "ModelBase", model_kwargs: dict[str, Any], generation_config: GenerationConfig
@@ -2316,28 +2314,14 @@ class GenerationMixin(ContinuousMixin):
         # On non-CPU devices, 'batched_mm' can trade off a bit of memory (by duplicating selected experts weights)
         # for much better speed during decoding, especially for smaller inputs. On CPU, grouped_mm is usually better,
         # and so is it on MPS with torch>=2.15 (native grouped_mm kernel).
-        # The MoE may live in a submodel (e.g. a VLM's `text_config`), not the top-level config, so we look at the
-        # implementation of every (sub)config and let `set_experts_implementation` recurse the switch back and forth.
-        original_experts_implementation = self.get_experts_implementation()
-        device_type = self.device.type
-        keep_grouped_mm = device_type == "cpu" or (device_type == "mps" and is_torch_greater_or_equal("2.15"))
-        switch = not keep_grouped_mm and "grouped_mm" in original_experts_implementation.values()
-        if switch:
-            logger.info_once(
-                "We will be switching to 'batched_mm' for the decoding stage as it is much more performant than 'grouped_mm' on smaller inputs. "
-                "If you experience any issues with this, please open an issue on the Hugging Face Transformers GitHub repository.",
-            )
-            # We replace every "grouped_mm" with "batched_mm" in the experts implementation, but leave other values unchanged.
-            # This is meant to be safe if for whatever reason a model has multiple submodules with different experts implementations.
-            self.set_experts_implementation(
-                {k: "batched_mm" if v == "grouped_mm" else v for k, v in original_experts_implementation.items()}
-            )
+        from .moe import decode_experts
 
-        try:
+        device_type = self.device.type
+        if device_type == "cpu" or (device_type == "mps" and is_torch_greater_or_equal("2.15")):
             yield
-        finally:
-            if switch:
-                self.set_experts_implementation(original_experts_implementation)
+        else:
+            with decode_experts(self.config):
+                yield
 
     def _get_deprecated_gen_repo(
         self,
@@ -2655,12 +2639,13 @@ class GenerationMixin(ContinuousMixin):
             inputs, generation_config.bos_token_id, model_kwargs
         )
         # Some generation modes (e.g. assisted) need `inputs_tensor` to rerun encoder.forward()
-        if "inputs_tensor" in inspect.signature(decoding_method).parameters.keys():
+        decode_parameters = inspect.signature(decoding_method).parameters
+        if "inputs_tensor" in decode_parameters:
             generation_mode_kwargs["inputs_tensor"] = inputs_tensor
         batch_size = inputs_tensor.shape[0]
 
         device = inputs_tensor.device
-        self._prepare_special_tokens(
+        generation_state = self._prepare_special_tokens(
             generation_config, kwargs_has_attention_mask, device=device, batch_size=batch_size
         )
 
@@ -2668,7 +2653,7 @@ class GenerationMixin(ContinuousMixin):
         if not self.config.is_encoder_decoder:
             # If `input_ids` was given, check if the last id in any sequence is `pad_token_id`
             # Note: If using, `inputs_embeds` this check does not work, because we want to be more hands-off.
-            if generation_config._pad_token_tensor is not None and batch_size > 1 and len(inputs_tensor.shape) == 2:
+            if generation_state.pad is not None and batch_size > 1 and len(inputs_tensor.shape) == 2:
                 # When an attention mask is provided, use it to detect right-padding (more reliable than
                 # checking token ids, which can produce false positives when pad_token_id == eos_token_id
                 # or pad_token_id == bos_token_id, as is the case for Qwen3 and other models).
@@ -2678,7 +2663,7 @@ class GenerationMixin(ContinuousMixin):
                     has_right_padding = torch.any(attention_mask[:, -1] == 0).item()
                 else:
                     # Fallback: check if the last token is a pad token (original heuristic)
-                    has_right_padding = torch.sum(inputs_tensor[:, -1] == generation_config._pad_token_tensor) > 0
+                    has_right_padding = torch.sum(inputs_tensor[:, -1] == generation_state.pad) > 0
                 if has_right_padding:
                     logger.warning(
                         "A decoder-only architecture is being used, but right-padding was detected! For correct "
@@ -2693,7 +2678,7 @@ class GenerationMixin(ContinuousMixin):
 
         if not kwargs_has_attention_mask and not self.config.is_encoder_decoder and accepts_attention_mask:
             model_kwargs["attention_mask"] = self._prepare_attention_mask_for_generation(
-                inputs_tensor, generation_config, model_kwargs
+                inputs_tensor, generation_state, model_kwargs
             )
         elif kwargs_has_attention_mask:
             # TODO (joao): generalize this check with other types of inputs
@@ -2734,7 +2719,7 @@ class GenerationMixin(ContinuousMixin):
                 batch_size=batch_size,
                 model_input_name=model_input_name,
                 model_kwargs=model_kwargs,
-                decoder_start_token_id=generation_config._decoder_start_token_tensor,
+                decoder_start_token_id=generation_state.decoder_start,
                 device=inputs_tensor.device,
             )
         else:
@@ -2801,6 +2786,7 @@ class GenerationMixin(ContinuousMixin):
 
         # 8. Prepare logits processors and stopping criteria
         prepared_logits_processor = self._get_logits_processor(
+            generation_state=generation_state,
             generation_config=generation_config,
             input_ids_seq_length=input_ids_length,
             encoder_input_ids=inputs_tensor,
@@ -2812,6 +2798,7 @@ class GenerationMixin(ContinuousMixin):
             negative_prompt_attention_mask=negative_prompt_attention_mask,
         )
         prepared_stopping_criteria = self._get_stopping_criteria(
+            generation_state=generation_state,
             generation_config=generation_config,
             stopping_criteria=stopping_criteria,
             tokenizer=generation_mode_kwargs.get("tokenizer"),
@@ -2821,6 +2808,8 @@ class GenerationMixin(ContinuousMixin):
         model_kwargs["use_cache"] = generation_config.use_cache
 
         # 9. Call generation mode
+        if "generation_state" in decode_parameters:
+            generation_mode_kwargs["generation_state"] = generation_state
         result = decoding_method(
             self,
             input_ids,
@@ -2942,6 +2931,7 @@ class GenerationMixin(ContinuousMixin):
         logits_processor: LogitsProcessorList,
         stopping_criteria: StoppingCriteriaList,
         generation_config: GenerationConfig,
+        generation_state: GenerationState,
         synced_gpus: bool = False,
         streamer: Optional["BaseStreamer"] = None,
         **model_kwargs,
@@ -2979,7 +2969,7 @@ class GenerationMixin(ContinuousMixin):
             `model.config.is_encoder_decoder=True`.
         """
         # init values
-        pad_token_id = generation_config._pad_token_tensor
+        pad_token_id = generation_state.pad
         output_attentions = generation_config.output_attentions
         output_hidden_states = generation_config.output_hidden_states
         output_scores = generation_config.output_scores
@@ -3398,6 +3388,7 @@ class GenerationMixin(ContinuousMixin):
         logits_processor: LogitsProcessorList,
         stopping_criteria: StoppingCriteriaList,
         generation_config: GenerationConfig,
+        generation_state: GenerationState,
         synced_gpus: bool = False,
         **model_kwargs,
     ) -> GenerateBeamOutput | torch.LongTensor:
@@ -3437,8 +3428,8 @@ class GenerationMixin(ContinuousMixin):
             `model.config.is_encoder_decoder=True`.
         """
         # 1. init beam_search values
-        pad_token_id = generation_config._pad_token_tensor
-        eos_token_id = generation_config._eos_token_tensor
+        pad_token_id = generation_state.pad
+        eos_token_id = generation_state.eos
         output_attentions = generation_config.output_attentions
         output_hidden_states = generation_config.output_hidden_states
         output_scores = generation_config.output_scores
@@ -3742,6 +3733,7 @@ class GenerationMixin(ContinuousMixin):
         logits_processor: LogitsProcessorList,
         stopping_criteria: StoppingCriteriaList,
         generation_config: GenerationConfig,
+        generation_state: GenerationState,
         synced_gpus: bool = False,
         streamer: Optional["BaseStreamer"] = None,
         inputs_tensor: torch.Tensor | None = None,
@@ -3798,10 +3790,11 @@ class GenerationMixin(ContinuousMixin):
             raise RuntimeError("Assisted decoding requires a cache")
 
         # Same tensor the stopping criteria are built from
-        eos_token_id = getattr(generation_config, "_eos_token_tensor", None)
+        eos_token_id = generation_state.eos
 
         # Get the candidate generator, given the parameterization
         candidate_generator = self._get_candidate_generator(
+            generation_state=generation_state,
             generation_config=generation_config,
             input_ids=input_ids,
             inputs_tensor=inputs_tensor,

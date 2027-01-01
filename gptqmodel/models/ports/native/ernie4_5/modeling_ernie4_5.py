@@ -4,12 +4,14 @@
 
 from torch import nn
 
+from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.attention import eager_masked_grouped_attn as eager_attn_forward
 from gptqmodel_torch.ernie45_layers import ernie_rotary_qk
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 
 from ...rotary import RotaryEmbedding
 from ...runtime import GenerationMixin, GradientCheckpointingLayer
+from ...runtime.parallel_plan import ParallelPlan
 from ..auto import NativeModelBase
 from ..causal_lm_forward import SlicedCausalLMForward
 from ..decoder_forward import CausalMaskDecoderForward528, PreNormDecoderForward
@@ -84,9 +86,9 @@ class Ernie4_5ModelBase(NativeModelBase):
     config_class = Ernie4_5Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["Ernie4_5DecoderLayer"]
-    _supports_flash_attn = _supports_sdpa = _supports_flex_attn = True
-    _can_compile_fullgraph = _supports_attention_backend = True
+    no_split_modules = ["Ernie4_5DecoderLayer"]
+    attn_features = SDPA_FLEX | FLASH
+    supports_fullgraph = True
     _can_record_outputs = {"hidden_states": Ernie4_5DecoderLayer, "attentions": Ernie4_5Attn}
 
 
@@ -105,9 +107,7 @@ class Ernie4_5Model(CausalMaskDecoderForward528, Ernie4_5ModelBase):
 
 class Ernie4_5ForCausalLM(SlicedCausalLMForward, Ernie4_5ModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
-    _tp_plan = {"lm_head": "colwise_gather_output"}
-    _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
-    _fsdp_plan = {"lm_head": "keep_full_weight"}
+    parallel_defaults = ParallelPlan.lm_head()
 
     def __init__(self, config):
         super().__init__(config)

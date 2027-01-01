@@ -52,7 +52,7 @@ class DiffusionGemmaBlockDiffusionOutputWithPast(CausalLMOutputWithPast):
 class DiffusionGemmaModelBase(Gemma4ModelBase):
     config_class = DiffusionGemmaConfig
 
-    _no_split_modules = ["DiffusionGemmaEncoderTextLayer", "DiffusionGemmaDecoderTextLayer"]
+    no_split_modules = ["DiffusionGemmaEncoderTextLayer", "DiffusionGemmaDecoderTextLayer"]
 
 
 class DiffusionGemmaAttn(nn.Module):

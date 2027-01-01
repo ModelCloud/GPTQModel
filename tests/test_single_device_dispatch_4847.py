@@ -6,7 +6,7 @@
 """A placement that names one device must not install execution hooks.
 
 ``add_hook_to_module`` makes ``module.forward = partial(new_forward, module)`` and
-stores the old bound method on ``module._old_forward``, which turns the model into a
+stores the old bound method on ``module._placement_forward``, which turns the model into a
 reference cycle.  For a GPU load that means the VRAM is only released by a full
 cyclic GC, not when the last user reference goes away (#4847).
 """
@@ -33,7 +33,7 @@ def _model(device: str = "cuda:0") -> torch.nn.Module:
 
 
 def _hooked_modules(model: torch.nn.Module):
-    return [name for name, module in model.named_modules() if hasattr(module, "_hf_hook")]
+    return [name for name, module in model.named_modules() if hasattr(module, "_placement_hook")]
 
 
 def test_single_device_map_installs_no_hooks_and_keeps_forward():

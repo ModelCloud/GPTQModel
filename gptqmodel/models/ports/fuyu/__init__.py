@@ -33,7 +33,7 @@ class FuyuConfig(ModelingConfig):
 
 class FuyuModel(LlamaModelBase):
     config_class = FuyuConfig
-    _no_split_modules = PersimmonModel._no_split_modules
+    no_split_modules = PersimmonModel.no_split_modules
     _can_record_outputs = PersimmonModel._can_record_outputs
 
     def __init__(self, config):
@@ -77,7 +77,7 @@ class FuyuModel(LlamaModelBase):
 
 class FuyuForCausalLM(LlamaModelBase, GenerationMixin):
     config_class = FuyuConfig
-    _no_split_modules = PersimmonModel._no_split_modules
+    no_split_modules = PersimmonModel.no_split_modules
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
 
     def __init__(self, config):

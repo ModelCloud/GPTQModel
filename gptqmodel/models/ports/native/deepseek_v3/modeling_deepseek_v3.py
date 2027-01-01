@@ -247,11 +247,11 @@ class DeepseekV3DecoderLayer(mistral.MistralDecoderLayer):
 
 
 class DeepseekV3ModelBase(mistral.MistralModelBase):
-    _keep_in_fp32_modules_strict = ["e_score_correction_bias", "router.weight"]
+    strict_fp32_patterns = ["e_score_correction_bias", "router.weight"]
 
     config_class = DeepseekV3Config
-    _no_split_modules = ["DeepseekV3DecoderLayer"]
-    _can_set_experts_implementation_cached_value = True
+    no_split_modules = ["DeepseekV3DecoderLayer"]
+    supports_experts = True
     _can_record_outputs = {
         "hidden_states": DeepseekV3DecoderLayer,
         "attentions": DeepseekV3Attn,

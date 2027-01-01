@@ -10,6 +10,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel.weight_loader import safe_open
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.mla import deepseek_v3_topk
@@ -472,7 +473,7 @@ class KimiVLForConditionalGeneration(TypedModelBase, GenerationMixin):
     """Kimi-VL A3B-Instruct multimodal causal language model."""
 
     config_class = KimiVLConfig
-    _supports_sdpa = True
+    attn_features = SDPA
     _keys_to_ignore_on_load_unexpected = [r"rotary_emb\.inv_freq"]
 
     def __init__(self, config):

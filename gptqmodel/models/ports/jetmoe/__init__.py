@@ -156,9 +156,9 @@ class JetMoeDecoderLayer(GradientCheckpointingLayer):
 
 
 class JetMoeModel(Qwen3MoeModelBase):
-    _can_set_experts_implementation_cached_value = False
+    supports_experts = False
     config_class = JetMoeConfig
-    _no_split_modules = ["JetMoeDecoderLayer"]
+    no_split_modules = ["JetMoeDecoderLayer"]
     _can_record_outputs = {
         "router_logits": OutputRecorder(JetMoeRouter, index=0),
         "attentions": JetMoeAttn,
@@ -182,9 +182,9 @@ class JetMoeModel(Qwen3MoeModelBase):
 
 
 class JetMoeForCausalLM(Qwen3MoeForCausalLM):
-    _can_set_experts_implementation_cached_value = False
+    supports_experts = False
     config_class = JetMoeConfig
-    _no_split_modules = JetMoeModel._no_split_modules
+    no_split_modules = JetMoeModel.no_split_modules
     _can_record_outputs = JetMoeModel._can_record_outputs
 
     def __init__(self, config):

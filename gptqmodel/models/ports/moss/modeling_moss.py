@@ -12,6 +12,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import EAGER
 from gptqmodel_torch.activations import ACT2FN
 
 from ...dispatch import is_dispatch_cache
@@ -148,8 +149,8 @@ class MossBlock(nn.Module):
 class MossModelBase(TypedModelBase):
     config_class = MossConfig
     base_model_prefix = "transformer"
-    _no_split_modules = ["MossBlock"]
-    _supports_sdpa = False
+    no_split_modules = ["MossBlock"]
+    attn_features = EAGER
 
     def _init_weights(self, module):
         super()._init_weights(module)  # TF5 default: normal(initializer_range) Linear/Embedding, unit LayerNorm

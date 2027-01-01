@@ -177,7 +177,7 @@ def _is_pinned_fp32(name: str, model) -> bool:
 
     if name.endswith(_FP32_PINNED_BUFFERS):
         return True
-    keep = getattr(model, "_keep_in_fp32_modules", None) or ()
+    keep = getattr(model, "fp32_patterns", None) or ()
     return any(fragment in name for fragment in keep)
 
 
@@ -190,7 +190,7 @@ def _cast_model_dtype(model, dtype: torch.dtype) -> None:
     logits. Casting per tensor lets those be handled explicitly.
 
     Pinned tensors are converted *to* float32 rather than skipped: some models
-    declare ``_keep_in_fp32_modules`` (GPT-OSS lists its norms), and
+    declare ``fp32_patterns`` (GPT-OSS lists its norms), and
     ``_from_config`` initializes them in the checkpoint's dtype. Skipping them
     would leave bf16 norms in an explicitly-fp32 load, and copying a float32
     norm payload into a bf16 parameter rounds it (1.001 -> 1.0).

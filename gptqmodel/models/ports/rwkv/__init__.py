@@ -58,7 +58,7 @@ class RwkvCausalLMOutput(ModelOutput):
 class RwkvModel(NativeModelBase):
     config_class = RwkvConfig
     base_model_prefix = "rwkv"
-    _no_split_modules = ["RwkvBlock"]
+    no_split_modules = ["RwkvBlock"]
 
     def __init__(self, config):
         super().__init__(config)
@@ -97,7 +97,7 @@ class RwkvModel(NativeModelBase):
 class RwkvForCausalLM(NativeModelBase, GenerationMixin):
     config_class = RwkvConfig
     base_model_prefix = "rwkv"
-    _no_split_modules = ["RwkvBlock"]
+    no_split_modules = ["RwkvBlock"]
     _tied_weights_keys = {"head.weight": "rwkv.embeddings.weight"}
 
     def __init__(self, config):

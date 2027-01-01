@@ -461,7 +461,7 @@ def test_native_qwen3_5_moe_modules_and_device_map_split_names():
     assert type(model.model.language_model) is Qwen3_5MoeTextModel
     assert type(model.model.visual) is Qwen3_5MoeVisionModel
     present = {type(module).__name__ for module in model.modules()}
-    no_split = set(model._no_split_modules)  # aggregated over children by post_init
+    no_split = set(model.no_split_modules)  # aggregated over children by post_init
     # Every declared block must exist, or accelerate would split decoder/vision/TS layers.
     assert no_split <= present
     assert {"Qwen3_5MoeDecoderLayer", "Qwen3_5MoeVisionBlock", "InternS2PreviewTimeSeriesEncoderLayer"} <= no_split

@@ -6,6 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.beam import (
     BeamRMSNorm,
@@ -195,9 +196,9 @@ class BeamModelBase(TypedModelBase):
     config_class = BeamConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _supports_sdpa = True
-    _no_split_modules = ["BeamLayer"]
-    _keep_in_fp32_modules_strict = ["mlp.router.weight", "e_score_correction_bias"]
+    attn_features = SDPA
+    no_split_modules = ["BeamLayer"]
+    strict_fp32_patterns = ["mlp.router.weight", "e_score_correction_bias"]
     _can_record_outputs = {"hidden_states": BeamLayer, "attentions": BeamAttn,
                            "router_logits": OutputRecorder(Router, index=0)}
 

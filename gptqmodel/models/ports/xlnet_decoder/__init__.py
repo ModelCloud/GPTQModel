@@ -146,7 +146,7 @@ class XLNetLMHeadModel(NativeModelBase, GenerationMixin):
     config_class = XLNetConfig
     base_model_prefix = "transformer"
     _tied_weights_keys = {"lm_loss.weight": "transformer.word_embedding.weight"}
-    _is_stateful = True
+    stateful = True
 
     def __init__(self, config):
         if config.attn_type != "uni":

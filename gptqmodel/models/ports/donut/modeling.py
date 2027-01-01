@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import EAGER
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import softcapped_eager_attn
 
@@ -223,7 +224,7 @@ class DonutVisionEncoder(TypedModelBase):
     stage_class = DonutVisionStage
     main_input_name = "pixel_values"
     input_modalities = ("image",)
-    _supports_sdpa = False
+    attn_features = EAGER
     supports_gradient_checkpointing = True
     _can_record_outputs = {
         "hidden_states": OutputRecorder(DonutVisionStage, index=0),
@@ -269,7 +270,7 @@ class DonutVisionEncoder(TypedModelBase):
 
 class DonutForConditionalGeneration(VisionEncoderDecoderBase):
     config_class = DonutConfig
-    _no_split_modules = ["DonutVisionLayer", "Speech2TextLayer"]
+    no_split_modules = ["DonutVisionLayer", "Speech2TextLayer"]
     _tied_weights_keys = {"lm_head.weight": "decoder.token_embedding.weight"}
 
     def __init__(self, config):

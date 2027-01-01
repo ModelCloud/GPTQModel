@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.trocr_positions import TokenPositions
 
@@ -100,7 +101,7 @@ class Speech2TextLayer(GradientCheckpointingLayer):
 class Speech2TextStack(TypedModelBase):
     config_class = Speech2TextStackConfig
     layer_type = Speech2TextLayer
-    _supports_sdpa = True
+    attn_features = SDPA
     _can_record_outputs = {
         "hidden_states": Speech2TextLayer,
         "attentions": OutputRecorder(BartAttn, index=1, layer_name="self_attn"),
@@ -208,8 +209,8 @@ class Speech2TextForConditionalGeneration(TypedModelBase, GenerationMixin):
     config_class = Speech2TextConfig
     base_model_prefix = "model"
     main_input_name = "input_features"
-    _supports_sdpa = True
-    _no_split_modules = ["Speech2TextLayer"]
+    attn_features = SDPA
+    no_split_modules = ["Speech2TextLayer"]
     _tied_weights_keys = {"lm_head.weight": "model.decoder.token_embedding.weight"}
 
     def __init__(self, config):

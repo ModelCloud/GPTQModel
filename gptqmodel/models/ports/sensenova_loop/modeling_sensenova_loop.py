@@ -13,7 +13,7 @@ are the exact Transformers 5 Qwen3.5 classes. This file adds only:
 
 Upstream rewrote native instances with ``__class__`` assignment; here the
 layers are constructed directly so Transformers 5 initialization, meta loading
-and ``_keep_in_fp32_modules`` see the real module types. State-dict names are
+and ``fp32_patterns`` see the real module types. State-dict names are
 unchanged.
 """
 
@@ -171,9 +171,9 @@ def _init_sensenova_weights(model, module):
 class SenseNovaLoopTextModel(Qwen3_5TextModel):
     """Qwen3.5 text decoder that executes ``loop_plan`` with one cache slot per visit."""
 
-    _keep_in_fp32_modules = _KEEP_FP32
-    _keep_in_fp32_modules_strict = _KEEP_FP32
-    _no_split_modules = _NO_SPLIT
+    fp32_patterns = _KEEP_FP32
+    strict_fp32_patterns = _KEEP_FP32
+    no_split_modules = _NO_SPLIT
 
     def __init__(self, config, loop_plan, mhc=None):
         Qwen3_5ModelBase.__init__(self, config)
@@ -273,9 +273,9 @@ class SenseNovaLoopTextModel(Qwen3_5TextModel):
 
 class SenseNovaLoopModel(Qwen3_5Model):
     config_class = SenseNovaLoopConfig
-    _keep_in_fp32_modules = _KEEP_FP32
-    _keep_in_fp32_modules_strict = _KEEP_FP32
-    _no_split_modules = _NO_SPLIT
+    fp32_patterns = _KEEP_FP32
+    strict_fp32_patterns = _KEEP_FP32
+    no_split_modules = _NO_SPLIT
     _keys_to_ignore_on_load_unexpected = _IGNORE_UNEXPECTED
 
     def __init__(self, config):
@@ -291,9 +291,9 @@ class SenseNovaLoopModel(Qwen3_5Model):
 
 class SenseNovaLoopForConditionalGeneration(Qwen3_5ForConditionalGeneration):
     config_class = SenseNovaLoopConfig
-    _keep_in_fp32_modules = _KEEP_FP32
-    _keep_in_fp32_modules_strict = _KEEP_FP32
-    _no_split_modules = _NO_SPLIT
+    fp32_patterns = _KEEP_FP32
+    strict_fp32_patterns = _KEEP_FP32
+    no_split_modules = _NO_SPLIT
     _keys_to_ignore_on_load_unexpected = _IGNORE_UNEXPECTED
 
     def __init__(self, config):

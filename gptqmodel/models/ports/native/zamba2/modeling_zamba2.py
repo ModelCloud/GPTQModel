@@ -208,7 +208,7 @@ class Zamba2HybridLayer(GradientCheckpointingLayer):
 
 class Zamba2ModelBase(zamba.ZambaModelBase):
     config_class = Zamba2Config
-    _no_split_modules = ["Zamba2MambaDecoderLayer", "Zamba2HybridLayer"]
+    no_split_modules = ["Zamba2MambaDecoderLayer", "Zamba2HybridLayer"]
     _can_record_outputs = {"hidden_states": Zamba2MambaDecoderLayer, "attentions": Zamba2Attn}
 
 

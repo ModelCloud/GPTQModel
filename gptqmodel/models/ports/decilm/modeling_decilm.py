@@ -19,6 +19,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_gqa_forward as eager_attn_forward
 from gptqmodel_torch.deci_sink import nas_attn_mask, rerotate
@@ -338,11 +339,9 @@ class DeciLMModelBase(TypedModelBase):
     config_class = DeciLMConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["DeciLMDecoderLayer"]
-    _skip_keys_device_placement = ["cache"]
-    _supports_sdpa = True
-    _supports_flash_attn = False
-    _supports_attention_backend = False
+    no_split_modules = ["DeciLMDecoderLayer"]
+    placement_skip_keys = ["cache"]
+    attn_features = SDPA
     _can_record_outputs = {"hidden_states": DeciLMDecoderLayer, "attentions": DeciLMAttn}
     # TF5's default _init_weights covers Linear, padded Embedding and DeciLMRMSNorm.
 

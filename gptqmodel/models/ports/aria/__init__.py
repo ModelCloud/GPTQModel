@@ -99,9 +99,9 @@ class _AriaProjector(nn.Module):
 class AriaModel(LlavaModelBase):
     config_class = AriaConfig
     get_placeholder_mask = LlavaModel.get_placeholder_mask
-    _no_split_modules = ["AriaTextDecoderLayer", "SmolVLMEncoderLayer"]
+    no_split_modules = ["AriaTextDecoderLayer", "SmolVLMEncoderLayer"]
     # Routed experts live in aria_text; match Transformers' module-level heuristic.
-    _can_set_experts_implementation_cached_value = True
+    supports_experts = True
 
     def __init__(self, config):
         super().__init__(config)
@@ -167,8 +167,8 @@ class AriaModel(LlavaModelBase):
 
 class AriaForConditionalGeneration(LlavaForConditionalGeneration):
     config_class = AriaConfig
-    _no_split_modules = AriaModel._no_split_modules
-    _can_set_experts_implementation_cached_value = True
+    no_split_modules = AriaModel.no_split_modules
+    supports_experts = True
 
     def __init__(self, config):
         LlavaModelBase.__init__(self, config)

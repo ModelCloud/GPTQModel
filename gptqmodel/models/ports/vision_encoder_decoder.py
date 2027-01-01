@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Shared checkpoint and decoder behavior for vision-encoder-decoder OCR models."""
 
+from gptqmodel.capabilities import SDPA
+
 from .configuration import ModelingConfig
 from .model_entry import TypedModelBase
 from .native.bart.modeling_bart import shift_tokens_right
@@ -48,7 +50,7 @@ class VisionEncoderDecoderBase(TypedModelBase, GenerationMixin):
     main_input_name = "pixel_values"
     input_modalities = ("image", "text")
     supports_gradient_checkpointing = True
-    _supports_sdpa = True
+    attn_features = SDPA
 
     def get_encoder(self, modality=None):
         return self.encoder

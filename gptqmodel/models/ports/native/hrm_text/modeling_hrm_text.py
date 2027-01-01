@@ -115,7 +115,7 @@ class HrmTextRotaryEmbedding(LlamaRotaryEmbedding):
 
 class HrmTextModelBase(LlamaModelBase):
     config_class = HrmTextConfig
-    _no_split_modules = ["HrmTextDecoderLayer"]
+    no_split_modules = ["HrmTextDecoderLayer"]
     _can_record_outputs = {"hidden_states": HrmTextDecoderLayer, "attentions": HrmTextAttn}
 
     def _check_and_adjust_attn_implementation(

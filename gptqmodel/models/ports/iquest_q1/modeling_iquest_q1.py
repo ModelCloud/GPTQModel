@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import EAGER
 from gptqmodel_torch.attention import repeat_kv
 from gptqmodel_torch.iquest_q1_attention import (
     attn_context,
@@ -734,10 +735,8 @@ class IQuestQ1Model(NativeModelBase):
     config_class = IQuestQ1Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _supports_sdpa = False
-    _supports_flash_attn = False
-    _supports_flex_attn = False
-    _no_split_modules = ["IQuestQ1DecoderLayer"]
+    attn_features = EAGER
+    no_split_modules = ["IQuestQ1DecoderLayer"]
     _can_record_outputs = {
         "hidden_states": IQuestQ1DecoderLayer,
         "attentions": OutputRecorder(IQuestQ1Attn, index=1),
@@ -979,10 +978,8 @@ class IQuestQ1ForCausalLM(NativeModelBase, GenerationMixin):
     config_class = IQuestQ1Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _supports_sdpa = False
-    _supports_flash_attn = False
-    _supports_flex_attn = False
-    _no_split_modules = ["IQuestQ1DecoderLayer"]
+    attn_features = EAGER
+    no_split_modules = ["IQuestQ1DecoderLayer"]
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     generation_config_class = IQuestQ1GenerationConfig
 

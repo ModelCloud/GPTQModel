@@ -7,6 +7,8 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import FEATURE, SDPA
+
 from ..blip.modeling import BlipMultimodalLayer, BlipVisionModel
 from ..model_entry import TypedModelBase
 from ..native.opt.modeling_opt import OPTForCausalLM
@@ -28,7 +30,7 @@ from .configuration import Blip2Config, Blip2QFormerConfig, Blip2VisionConfig
 
 class Blip2VisionModel(BlipVisionModel):
     config_class = Blip2VisionConfig
-    _supports_sdpa = True
+    attn_features = BlipVisionModel.attn_features | {FEATURE.ATTN_SDPA}
 
 
 class Blip2QFormerLayer(BlipMultimodalLayer):
@@ -43,7 +45,7 @@ class Blip2QFormerLayer(BlipMultimodalLayer):
 class Blip2QFormerModel(TypedModelBase):
     config_class = Blip2QFormerConfig
     layer_class = Blip2QFormerLayer
-    _supports_sdpa = True
+    attn_features = SDPA
     _can_record_outputs = {
         "hidden_states": Blip2QFormerLayer,
         "attentions": RobertaSelfAttn,
@@ -106,9 +108,9 @@ class Blip2ForConditionalGeneration(TypedModelBase, GenerationMixin):
     qformer_class = Blip2QFormerModel
     main_input_name = "pixel_values"
     input_modalities = ("image", "text")
-    _supports_sdpa = True
-    _keep_in_fp32_modules_strict = ["qformer"]
-    _no_split_modules = ["BlipVisionLayer", "Blip2QFormerLayer", "OPTDecoderLayer", "T5Layer"]
+    attn_features = SDPA
+    strict_fp32_patterns = ["qformer"]
+    no_split_modules = ["BlipVisionLayer", "Blip2QFormerLayer", "OPTDecoderLayer", "T5Layer"]
 
     def __init__(self, config):
         super().__init__(config)

@@ -5,6 +5,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
+
 from ..depth_anything.modeling import DepthAnythingOutput
 from ..model_entry import TypedModelBase
 from ..runtime import can_return_tuple
@@ -60,8 +62,8 @@ class GLPNForDepthEstimation(TypedModelBase):
     config_class = GLPNConfig
     main_input_name = "pixel_values"
     input_modalities = ("image",)
-    _supports_sdpa = True
-    _no_split_modules = ["SegformerLayer"]
+    attn_features = SDPA
+    no_split_modules = ["SegformerLayer"]
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
 
     def __init__(self, config):

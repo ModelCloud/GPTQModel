@@ -7,6 +7,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import EAGER
+
 from ..depth_anything.modeling import DinoV2Embeddings
 from ..model_entry import TypedModelBase
 from ..native.clip.modeling_clip import CLIPOutput
@@ -76,10 +78,7 @@ class FlavaMultimodalEncoder(nn.Module):
 class FlavaModel(TypedModelBase):
     config_class = FlavaConfig
     input_modalities = ("image", "text")
-    _supports_sdpa = False
-    _supports_flash_attn = False
-    _supports_flex_attn = False
-    _supports_attention_backend = False
+    attn_features = EAGER
     _keys_to_ignore_on_load_unexpected = [
         r"^(?:flava\.)?(image_codebook|mim_head|mmm_text_head|itm_head|mlm_head|mmm_image_head)\.",
         r"^(?:flava\.)?(image_model|text_model)\.pooler\.",

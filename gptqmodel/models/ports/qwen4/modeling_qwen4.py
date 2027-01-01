@@ -214,8 +214,8 @@ class Qwen4DecoderLayer(GradientCheckpointingLayer):
 class Qwen4TextModel(Qwen4ExpModelBase):
     config_class = Qwen4TextConfig
     layer_class = Qwen4DecoderLayer
-    _no_split_modules = ["Qwen4DecoderLayer"]
-    _can_compile_fullgraph = False
+    no_split_modules = ["Qwen4DecoderLayer"]
+    supports_fullgraph = False
 
     @classmethod
     def _can_set_experts_implementation(cls):
@@ -301,7 +301,7 @@ class Qwen4Model(Qwen3_5Model):
     multimodal_output_class = Qwen4MultimodalOutput
     text_model_class = Qwen4TextModel
     vision_model_class = Qwen4VisionModel
-    _no_split_modules = ["Qwen4DecoderLayer", "Qwen4ExpVisionBlock"]
+    no_split_modules = ["Qwen4DecoderLayer", "Qwen4ExpVisionBlock"]
 
     def __init__(self, config):
         Qwen4ExpModelBase.__init__(self, config)
@@ -353,9 +353,9 @@ class Qwen4GenerationOutput(MoeCausalLMOutputWithPast):
 
 class Qwen4Head(Qwen4ExpModelBase):
     generation_output_class = Qwen4GenerationOutput
-    _can_compile_fullgraph = False
+    supports_fullgraph = False
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
-    _no_split_modules = ["Qwen4DecoderLayer", "Qwen4ExpVisionBlock"]
+    no_split_modules = ["Qwen4DecoderLayer", "Qwen4ExpVisionBlock"]
     accepts_loss_kwargs = True
 
     def __init__(self, config):

@@ -85,4 +85,4 @@ class Deimv2Detector(DFineDetector):
 class Deimv2ForObjectDetection(DFineForObjectDetection):
     config_class = Deimv2Config
     detector_class = Deimv2Detector
-    _no_split_modules = ["DFineEncoderLayer", "Deimv2DecoderLayer"]
+    no_split_modules = ["DFineEncoderLayer", "Deimv2DecoderLayer"]

@@ -106,7 +106,7 @@ class HardwareForward:
             self._install_producer_capture(runtime)
             for index, layer in enumerate(student.model.layers):
                 prefix = f"model.layers.{index}"
-                original = getattr(layer, "_old_forward", layer.forward)
+                original = getattr(layer, "_placement_forward", layer.forward)
                 self.originals.append((layer, original))
                 def forward(layer, hidden_states, attention_mask=None, position_ids=None,
                             cache=None, use_cache=False, position_embeddings=None,

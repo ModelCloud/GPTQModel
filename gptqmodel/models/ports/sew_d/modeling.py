@@ -7,6 +7,7 @@ import math
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import FEATURE
 from gptqmodel_torch.attention import encoder_eager_attn
 
 from ..runtime import OutputRecorder, create_bidirectional_padding_mask
@@ -115,7 +116,7 @@ class SEWDEncoder(SEWEncoder):
     position_embedding_class = SEWDPositionEmbedding
     layer_class = SEWDEncoderLayer
     has_input_transform = False
-    _supports_sdpa = False
+    attn_features = SEWEncoder.attn_features - {FEATURE.ATTN_SDPA}
     _can_record_outputs = {
         "hidden_states": SEWDEncoderLayer,
         "attentions": OutputRecorder(SEWDAttn, index=1, layer_name="self_attn"),
@@ -141,13 +142,13 @@ class SEWDEncoder(SEWEncoder):
 class SEWDModel(SEWModel):
     config_class = SEWDConfig
     encoder_class = SEWDEncoder
-    _supports_sdpa = False
+    attn_features = SEWModel.attn_features - {FEATURE.ATTN_SDPA}
 
 
 class SEWDForCTC(SEWForCTC):
     config_class = SEWDConfig
     base_model_prefix = "sew_d"
     acoustic_model_class = SEWDModel
-    _supports_sdpa = False
-    _no_split_modules = ["SEWDEncoderLayer"]
+    attn_features = SEWForCTC.attn_features - {FEATURE.ATTN_SDPA}
+    no_split_modules = ["SEWDEncoderLayer"]
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state_dict)

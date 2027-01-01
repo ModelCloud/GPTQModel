@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.pixtral_layers import Mistral3MultiModalProjector, Mistral3PatchMerger  # noqa: F401
 
 from ...runtime import (
@@ -17,6 +18,7 @@ from ...runtime import (
     slice_logits_to_keep,
     torch_compilable_check,
 )
+from ...runtime.parallel_plan import ParallelPlan
 from ..auto import NativeModel, NativeModelBase
 from ..mistral.modeling_mistral import MistralRMSNorm
 from .configuration_mistral3 import Mistral3Config
@@ -47,11 +49,8 @@ class Mistral3ModelBase(NativeModelBase):
     base_model_prefix = "model"
     input_modalities = ("image", "text")
     supports_gradient_checkpointing = True
-    _supports_flash_attn = True
-    _supports_sdpa = True
-    _supports_flex_attn = True
-    _can_compile_fullgraph = True
-    _supports_attention_backend = True
+    attn_features = SDPA_FLEX | FLASH
+    supports_fullgraph = True
 
 
 class Mistral3Model(Mistral3ModelBase):
@@ -118,7 +117,7 @@ class Mistral3Model(Mistral3ModelBase):
 
 class Mistral3ForConditionalGeneration(Mistral3ModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
-    _tp_plan = {"lm_head": "colwise_gather_output"}
+    parallel_defaults = ParallelPlan.lm_head(pipeline=False, fsdp=False)
     backbone_class = Mistral3Model
 
     def __init__(self, config):

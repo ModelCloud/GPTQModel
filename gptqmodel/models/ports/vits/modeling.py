@@ -9,6 +9,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import EAGER
 from gptqmodel_torch.activations import ACT2FN
 
 from ..model_entry import TypedModelBase
@@ -170,10 +171,8 @@ class VitsModel(TypedModelBase):
     config_class = VitsConfig
     base_model_prefix = ""
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
-    _supports_sdpa = False
-    _supports_flash_attn = False
-    _supports_flex_attn = False
-    _no_split_modules = ["VitsEncoderLayer"]
+    attn_features = EAGER
+    no_split_modules = ["VitsEncoderLayer"]
 
     def __init__(self, config):
         super().__init__(config)

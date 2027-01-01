@@ -63,7 +63,7 @@ class CpmAntDecoderLayer(CpmAntLayer, GradientCheckpointingLayer):
 class CpmAntModel(NativeModelBase):
     config_class = CpmAntConfig
     base_model_prefix = "cpmant"
-    _no_split_modules = ["CpmAntDecoderLayer"]
+    no_split_modules = ["CpmAntDecoderLayer"]
     _can_record_outputs = {"hidden_states": CpmAntDecoderLayer, "attentions": CpmAntAttn}
 
     def __init__(self, config):
@@ -88,7 +88,7 @@ class CpmAntModel(NativeModelBase):
 class CpmAntForCausalLM(NativeModelBase, GenerationMixin):
     config_class = CpmAntConfig
     base_model_prefix = "cpmant"
-    _no_split_modules = CpmAntModel._no_split_modules
+    no_split_modules = CpmAntModel.no_split_modules
     _can_record_outputs = CpmAntModel._can_record_outputs
     forward = LlamaForCausalLM.forward
 

@@ -152,7 +152,7 @@ concrete execution device), and `accel:N` beyond the visible device count.
 ## Placement policies
 
 `gptqmodel.weight_loader.planner` builds a `Placement` for a concrete model.
-A unit is a decoder block (a class in `model._no_split_modules`, or a child of
+A unit is a decoder block (a class in `model.no_split_modules`, or a child of
 the largest `ModuleList` when the model declares none) or the smallest subtree
 that holds no block. Every policy keeps each tied-weight group on one device:
 the device of the member registered first, so a tied LM head follows the input
@@ -382,9 +382,10 @@ flowchart TD
   entry module sends the chain's last unit back to CPU when its forward
   returns. Before, a whole-model rule was a chain of one and stayed resident
   after the first forward (#6592).
-- Hooks are installed as `module._hf_hook` / `module._old_forward`, because
-  transformers reads those attribute names (for example, `generate` sets
-  `encoder._hf_hook.io_same_device`).
+- Native placement hooks live on `module._placement_hook`. The wrapper calls
+  `module._placement_forward`, which can be rebound during a kernel switch.
+  Removing the hook restores that bound method. Use `module_hook(module)`
+  to inspect the active hook.
 
 #### Offloaded subtree alignment
 

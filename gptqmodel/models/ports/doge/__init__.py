@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import FLASH
 from gptqmodel_torch.attention import doge_attn_bias
 
 from ..native.llama.configuration_llama import LlamaConfig
@@ -115,15 +116,15 @@ class DogeDecoderLayer(GradientCheckpointingLayer):
 
 
 class DogeModel(Qwen3MoeModelBase):
-    _can_set_experts_implementation_cached_value = False
+    supports_experts = False
     config_class = DogeConfig
-    _no_split_modules = ["DogeDecoderLayer"]
+    no_split_modules = ["DogeDecoderLayer"]
     _can_record_outputs = {
         "router_logits": OutputRecorder(DogeCDMoE, index=1),
         "hidden_states": DogeDecoderLayer,
         "attentions": DogeAttn,
     }
-    _supports_flash_attn = False
+    attn_features = Qwen3MoeModelBase.attn_features - FLASH
     forward = Qwen3MoeModel.forward
 
     def __init__(self, config):
@@ -137,11 +138,11 @@ class DogeModel(Qwen3MoeModelBase):
 
 
 class DogeForCausalLM(Qwen3MoeForCausalLM):
-    _can_set_experts_implementation_cached_value = False
+    supports_experts = False
     config_class = DogeConfig
-    _no_split_modules = DogeModel._no_split_modules
+    no_split_modules = DogeModel.no_split_modules
     _can_record_outputs = DogeModel._can_record_outputs
-    _supports_flash_attn = False
+    attn_features = Qwen3MoeForCausalLM.attn_features - FLASH
 
     def __init__(self, config):
         Qwen3MoeModelBase.__init__(self, config)

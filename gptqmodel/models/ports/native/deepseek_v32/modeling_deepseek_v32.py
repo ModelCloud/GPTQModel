@@ -128,10 +128,10 @@ class DeepseekV32DecoderLayer(mla.DeepseekV3DecoderLayer):
 
 
 class DeepseekV32ModelBase(mla.DeepseekV3ModelBase):
-    _keep_in_fp32_modules_strict = ["e_score_correction_bias", "router.weight"]
+    strict_fp32_patterns = ["e_score_correction_bias", "router.weight"]
 
     config_class = DeepseekV32Config
-    _no_split_modules = ["DeepseekV32DecoderLayer"]
+    no_split_modules = ["DeepseekV32DecoderLayer"]
     _can_record_outputs = {
         "hidden_states": DeepseekV32DecoderLayer,
         "attentions": DeepseekV32Attn,

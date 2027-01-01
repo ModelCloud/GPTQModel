@@ -4,7 +4,7 @@
 
 Each initializer is a drop-in replacement for its ``torch.nn.init`` counterpart
 that skips tensors already filled by a checkpoint. The loader marks a loaded
-parameter with ``_is_hf_initialized``, so ``_init_weights`` can run the usual
+parameter with ``mark_initialized()``, so ``_init_weights`` can run the usual
 ``init.normal_``/``init.zeros_`` sequence on a freshly built module without
 destroying loaded values.
 
@@ -25,9 +25,7 @@ import math
 
 import torch
 
-
-def _is_initialized(tensor: torch.Tensor) -> bool:
-    return bool(getattr(tensor, "_is_hf_initialized", False))
+from gptqmodel_torch.init_state import is_initialized
 
 
 TORCH_INIT_FUNCTIONS = {
@@ -51,7 +49,7 @@ TORCH_INIT_FUNCTIONS = {
 def uniform_(
     tensor: torch.Tensor, a: float = 0.0, b: float = 1.0, generator: torch.Generator | None = None
 ) -> torch.Tensor:
-    if not _is_initialized(tensor):
+    if not is_initialized(tensor):
         return TORCH_INIT_FUNCTIONS["uniform_"](tensor, a=a, b=b, generator=generator)
     return tensor
 
@@ -59,49 +57,49 @@ def uniform_(
 def normal_(
     tensor: torch.Tensor, mean: float = 0.0, std: float = 1.0, generator: torch.Generator | None = None
 ) -> torch.Tensor:
-    if not _is_initialized(tensor):
+    if not is_initialized(tensor):
         return TORCH_INIT_FUNCTIONS["normal_"](tensor, mean=mean, std=std, generator=generator)
     return tensor
 
 
 def constant_(tensor: torch.Tensor, val: float) -> torch.Tensor:
-    if not _is_initialized(tensor):
+    if not is_initialized(tensor):
         return TORCH_INIT_FUNCTIONS["constant_"](tensor, val=val)
     return tensor
 
 
 def ones_(tensor: torch.Tensor) -> torch.Tensor:
-    if not _is_initialized(tensor):
+    if not is_initialized(tensor):
         return TORCH_INIT_FUNCTIONS["ones_"](tensor)
     return tensor
 
 
 def zeros_(tensor: torch.Tensor) -> torch.Tensor:
-    if not _is_initialized(tensor):
+    if not is_initialized(tensor):
         return TORCH_INIT_FUNCTIONS["zeros_"](tensor)
     return tensor
 
 
 def eye_(tensor: torch.Tensor) -> torch.Tensor:
-    if not _is_initialized(tensor):
+    if not is_initialized(tensor):
         return TORCH_INIT_FUNCTIONS["eye_"](tensor)
     return tensor
 
 
 def dirac_(tensor: torch.Tensor, groups: int = 1) -> torch.Tensor:
-    if not _is_initialized(tensor):
+    if not is_initialized(tensor):
         return TORCH_INIT_FUNCTIONS["dirac_"](tensor, groups=groups)
     return tensor
 
 
 def xavier_uniform_(tensor: torch.Tensor, gain: float = 1.0, generator: torch.Generator | None = None) -> torch.Tensor:
-    if not _is_initialized(tensor):
+    if not is_initialized(tensor):
         return TORCH_INIT_FUNCTIONS["xavier_uniform_"](tensor, gain=gain, generator=generator)
     return tensor
 
 
 def xavier_normal_(tensor: torch.Tensor, gain: float = 1.0, generator: torch.Generator | None = None) -> torch.Tensor:
-    if not _is_initialized(tensor):
+    if not is_initialized(tensor):
         return TORCH_INIT_FUNCTIONS["xavier_normal_"](tensor, gain=gain, generator=generator)
     return tensor
 
@@ -113,7 +111,7 @@ def kaiming_uniform_(
     nonlinearity: str = "leaky_relu",
     generator: torch.Generator | None = None,
 ) -> torch.Tensor:
-    if not _is_initialized(tensor):
+    if not is_initialized(tensor):
         return TORCH_INIT_FUNCTIONS["kaiming_uniform_"](
             tensor, a=a, mode=mode, nonlinearity=nonlinearity, generator=generator
         )
@@ -127,7 +125,7 @@ def kaiming_normal_(
     nonlinearity: str = "leaky_relu",
     generator: torch.Generator | None = None,
 ) -> torch.Tensor:
-    if not _is_initialized(tensor):
+    if not is_initialized(tensor):
         return TORCH_INIT_FUNCTIONS["kaiming_normal_"](
             tensor, a=a, mode=mode, nonlinearity=nonlinearity, generator=generator
         )
@@ -142,7 +140,7 @@ def trunc_normal_(
     b: float = 2.0,
     generator: torch.Generator | None = None,
 ) -> torch.Tensor:
-    if not _is_initialized(tensor):
+    if not is_initialized(tensor):
         return TORCH_INIT_FUNCTIONS["trunc_normal_"](tensor, mean=mean, std=std, a=a, b=b, generator=generator)
     return tensor
 
@@ -152,7 +150,7 @@ def orthogonal_(
     gain: float = 1,
     generator: torch.Generator | None = None,
 ) -> torch.Tensor:
-    if not _is_initialized(tensor):
+    if not is_initialized(tensor):
         # The QR decomposition (`geqrf`) used by `torch.nn.init.orthogonal_` is only implemented for
         # float32/float64, so for lower-precision dtypes we run the init in float32 and copy back
         if tensor.is_floating_point() and torch.finfo(tensor.dtype).bits < 32:
@@ -167,13 +165,13 @@ def orthogonal_(
 def sparse_(
     tensor: torch.Tensor, sparsity: float, std: float = 0.01, generator: torch.Generator | None = None
 ) -> torch.Tensor:
-    if not _is_initialized(tensor):
+    if not is_initialized(tensor):
         return TORCH_INIT_FUNCTIONS["sparse_"](tensor, sparsity=sparsity, std=std, generator=generator)
     return tensor
 
 
 def copy_(tensor: torch.Tensor, other: torch.Tensor) -> torch.Tensor:
-    if not _is_initialized(tensor):
+    if not is_initialized(tensor):
         with torch.no_grad():
             return tensor.copy_(other)
     return tensor
@@ -202,13 +200,13 @@ def _variance_scaling(tensor, mode="fan_in", distribution="normal"):
 
 
 def lecun_normal_(tensor):
-    if not _is_initialized(tensor):
+    if not is_initialized(tensor):
         _variance_scaling(tensor, mode="fan_in", distribution="truncated_normal")
     return tensor
 
 
 def default_flax_embed_init_(tensor):
-    if not _is_initialized(tensor):
+    if not is_initialized(tensor):
         _variance_scaling(tensor, mode="fan_in", distribution="normal")
     return tensor
 

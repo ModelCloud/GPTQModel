@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import FLASH, SDPA
 from gptqmodel_torch.activations import ACT2FN
 
 from ...runtime import (
@@ -67,8 +68,7 @@ class VoxtralModelOutputWithPast(BaseModelOutputWithPast):
 class VoxtralModelBase(NativeModelBase):
     config_class = VoxtralConfig
     base_model_prefix = "model"
-    _supports_sdpa = True
-    _supports_flash_attn = True
+    attn_features = SDPA | FLASH
     supports_gradient_checkpointing = True
 
 

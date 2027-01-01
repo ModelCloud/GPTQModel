@@ -28,6 +28,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from gptqmodel.capabilities import FLASH, SDPA
 from gptqmodel_torch.llava import _ImageTokenDecoder
 
 from ...dispatch import is_dispatch_cache
@@ -69,6 +70,7 @@ from ..runtime import (
     torch_compilable_check,
 )
 from ..runtime import initialization as init
+from ..runtime.parallel_plan import ParallelPlan
 from .configuration_agnes import LAYER_DELTA, LAYER_GLOBAL, AgnesConfig, AgnesTextConfig, AgnesVisionConfig
 
 
@@ -437,16 +439,15 @@ class AgnesModelBase(TypedModelBase):
     config: AgnesConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["AgnesDecoderLayer", "AgnesVisionBlock"]
-    _skip_keys_device_placement = ["cache"]
-    _supports_flash_attn = True
-    _supports_sdpa = True
+    no_split_modules = ["AgnesDecoderLayer", "AgnesVisionBlock"]
+    placement_skip_keys = ["cache"]
+    attn_features = SDPA | FLASH
     _keys_to_ignore_on_load_unexpected = [r"^mtp.*"]
     _can_record_outputs = {
         "hidden_states": AgnesDecoderLayer,
         "attentions": AgnesGlobalAttention,
     }
-    _is_stateful = True
+    stateful = True
 
     def _prepare_cache_for_generation(
         self, generation_config, model_kwargs, generation_mode, batch_size, max_cache_length,
@@ -495,7 +496,7 @@ class AgnesVisionModel(AgnesModelBase):
         "hidden_states": AgnesVisionBlock,
         "attentions": Qwen3_5VisionAttn,
     }
-    _no_split_modules = ["AgnesVisionBlock"]
+    no_split_modules = ["AgnesVisionBlock"]
 
     def __init__(self, config, *inputs, **kwargs) -> None:
         super().__init__(config, *inputs, **kwargs)
@@ -698,7 +699,7 @@ class AgnesModel(AgnesModelBase):
     config_class = AgnesConfig
     base_model_prefix = "model"
     accepts_loss_kwargs = False
-    _no_split_modules = ["AgnesDecoderLayer", "AgnesVisionBlock"]
+    no_split_modules = ["AgnesDecoderLayer", "AgnesVisionBlock"]
 
     def __init__(self, config):
         super().__init__(config)
@@ -982,8 +983,7 @@ class AgnesForCausalLM(AgnesModelBase, GenerationMixin):
     """Text-only head over `AgnesTextModel`."""
 
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
-    _tp_plan = {"lm_head": "colwise_gather_output"}
-    _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
+    parallel_defaults = ParallelPlan.lm_head(fsdp=False)
     config: AgnesTextConfig
     config_class = AgnesTextConfig
     _keys_to_ignore_on_load_unexpected = [r"^mtp.*", r"^model.visual.*"]

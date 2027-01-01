@@ -8,6 +8,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import FEATURE, SDPA
+
 from ..model_entry import TypedModelBase
 from ..native.auto.checkpoint import canonical_checkpoint_load_config
 from ..native.deepseek_v3.modeling_deepseek_v3 import apply_rotary_pos_emb_interleave, yarn_apply_mscale
@@ -286,7 +288,7 @@ class _DecoderLayer(nn.Module):
 
 class HYV4VLTextModel(DeepseekV32ModelBase):
     rotary_embedding_class = _RotaryEmbedding
-    _keep_in_fp32_modules_strict = [
+    strict_fp32_patterns = [
         "e_score_correction_bias",
         "router.weight",
         "k_norm",
@@ -299,9 +301,9 @@ class HYV4VLTextModel(DeepseekV32ModelBase):
         "hc_scale",
         "hc_base",
     ]
-    _supports_sdpa = False
+    attn_features = DeepseekV32ModelBase.attn_features - {FEATURE.ATTN_SDPA}
     _can_record_outputs = {}
-    _no_split_modules = ["_DecoderLayer"]
+    no_split_modules = ["_DecoderLayer"]
     _keys_to_ignore_on_load_unexpected = []
     config_class = HYV4VLTextConfig
 
@@ -393,8 +395,7 @@ class _PatchMerger(nn.Module):
 
 class HYV4VLVisionModel(TypedModelBase):
     config_class = HYV4VLVisionConfig
-    _supports_sdpa = True
-    _supports_attention_backend = True
+    attn_features = SDPA
 
     def __init__(self, config):
         super().__init__(config)
@@ -557,7 +558,7 @@ def language_head_output(model, outputs, labels, logits_to_keep, kwargs):
 
 
 class HYV4VLForConditionalGeneration(TypedModelBase, GenerationMixin):
-    _keep_in_fp32_modules_strict = [*HYV4VLTextModel._keep_in_fp32_modules_strict, "lm_head"]
+    strict_fp32_patterns = [*HYV4VLTextModel.strict_fp32_patterns, "lm_head"]
     config_class = HYV4VLConfig
     input_modalities = ("text", "image", "video")
 

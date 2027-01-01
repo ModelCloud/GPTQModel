@@ -7,6 +7,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.attention import eager_attn
 
 from ..hiera.modeling import HieraMLP
@@ -166,7 +167,7 @@ class ImageDecoder(MaskDecoder):
 
 class Sam2Model(TypedModelBase):
     config_class = Sam2Config
-    _supports_sdpa = True
+    attn_features = SDPA
     main_input_name = "pixel_values"
     input_modalities = ("image",)
     _keys_to_ignore_on_load_unexpected = [

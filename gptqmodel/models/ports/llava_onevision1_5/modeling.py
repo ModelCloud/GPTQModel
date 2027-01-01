@@ -3,6 +3,7 @@
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.visual_tokens import validate_media_groups
 
 from ..native.auto import NativeModelBase
@@ -39,7 +40,7 @@ class VisionBlock(nn.Module):
 
 class LlavaOnevision15VisionModel(NativeModelBase):
     config_class = LlavaOnevision15VisionConfig
-    _supports_sdpa = True
+    attn_features = SDPA
 
     def __init__(self, config):
         super().__init__(config)
@@ -83,7 +84,7 @@ class LlavaOnevision15VisionModel(NativeModelBase):
 
 class LlavaOnevision15Model(NativeModelBase):
     config_class = LlavaOnevision15Config
-    _supports_sdpa = True
+    attn_features = SDPA
 
     def __init__(self, config):
         super().__init__(config)
@@ -145,7 +146,7 @@ class LlavaOnevision15Model(NativeModelBase):
 
 class LlavaOnevision15ForConditionalGeneration(NativeModelBase, GenerationMixin):
     config_class = LlavaOnevision15Config
-    _supports_sdpa = True
+    attn_features = SDPA
     input_modalities = ("image", "video", "text")
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
 

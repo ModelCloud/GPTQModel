@@ -3,8 +3,8 @@
 """Native ports keep their fp32 dtype policy after the #6840 rewrite.
 
 The checkpoint loader restores the tensors a model declares in
-``_keep_in_fp32_modules_strict`` (issue #5151) and resolves the fp16-only
-``_keep_in_fp32_modules`` list through the same matcher. #6840 replaced the
+``strict_fp32_patterns`` (issue #5151) and resolves the fp16-only
+``fp32_patterns`` list through the same matcher. #6840 replaced the
 per-family port classes with shared components and dropped those declarations
 from the rewritten classes, so half-precision loads narrowed router weights,
 score-correction biases and state-space parameters (issue #6973).
@@ -117,8 +117,8 @@ def test_native_port_declares_its_fp32_tensors(package, module_name, class_name,
     module = importlib.import_module(f"gptqmodel.models.ports.native.{package}.{module_name}")
     model_class = getattr(module, class_name)
 
-    resolved_strict = set(getattr(model_class, "_keep_in_fp32_modules_strict", None) or ())
-    resolved_non_strict = set(getattr(model_class, "_keep_in_fp32_modules", None) or ())
+    resolved_strict = set(getattr(model_class, "strict_fp32_patterns", None) or ())
+    resolved_non_strict = set(getattr(model_class, "fp32_patterns", None) or ())
 
     assert set(strict) <= resolved_strict, (class_name, strict, resolved_strict)
     assert set(non_strict) <= resolved_non_strict, (class_name, non_strict, resolved_non_strict)

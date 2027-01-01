@@ -7,10 +7,8 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 from torch.nn import functional as F
-from ...runtime import DynamicCache
-from ...runtime import GenerationMixin
-from ...runtime import create_causal_mask, create_chunked_causal_mask
 
+from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.llama4_layers import Llama4Router, Llama4TextMLP, apply_rotary_emb
 from gptqmodel_torch.llama4_vision import (
@@ -46,6 +44,8 @@ from ...rope_parameters import dynamic_rope_update
 from ...runtime import (
     BaseModelOutput,
     BaseModelOutputWithPooling,
+    DynamicCache,
+    GenerationMixin,
     GradientCheckpointingLayer,
     MoeCausalLMOutputWithPast,
     MoeModelOutputWithPast,
@@ -53,12 +53,14 @@ from ...runtime import (
     OutputRecorder,
     can_return_tuple,
     capture_outputs,
+    create_causal_mask,
+    create_chunked_causal_mask,
     merge_with_config_defaults,
 )
+from ...runtime import initialization as init
 from ..auto import NativeModelBase
 from ..llama.modeling_llama import LlamaRMSNorm, LlamaRotaryEmbedding, eager_attn_forward
 from .configuration_llama4 import Llama4Config, Llama4TextConfig, Llama4VisionConfig
-from ...runtime import initialization as init
 
 
 class Llama4TextExperts(nn.Module):
@@ -193,11 +195,8 @@ class Llama4TextDecoderLayer(GradientCheckpointingLayer):
 class Llama4ModelBase(NativeModelBase):
     config_class = Llama4Config
     supports_gradient_checkpointing = True
-    _supports_flash_attn = True
-    _supports_sdpa = True
-    _supports_flex_attn = True
-    _supports_attention_backend = True
-    _can_compile_fullgraph = True
+    attn_features = SDPA_FLEX | FLASH
+    supports_fullgraph = True
 
     def _init_weights(self, module):
         super()._init_weights(module)
@@ -214,7 +213,7 @@ class Llama4ModelBase(NativeModelBase):
 class Llama4TextModel(Llama4ModelBase):
     config_class = Llama4TextConfig
     base_model_prefix = "model"
-    _no_split_modules = ["Llama4TextDecoderLayer"]
+    no_split_modules = ["Llama4TextDecoderLayer"]
     _can_record_outputs = {"attentions": Llama4TextAttn, "hidden_states": Llama4TextDecoderLayer,
                            "router_logits": OutputRecorder(Llama4Router, index=1)}
 
@@ -255,7 +254,7 @@ class Llama4ForCausalLM(Llama4ModelBase, GenerationMixin):
     config_class = Llama4TextConfig
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     base_model_prefix = "language_model"
-    _no_split_modules = ["Llama4TextDecoderLayer"]
+    no_split_modules = ["Llama4TextDecoderLayer"]
 
     def __init__(self, config):
         super().__init__(config)
@@ -323,7 +322,7 @@ class Llama4VisionEncoder(nn.Module):
 class Llama4VisionModel(Llama4ModelBase):
     config_class = Llama4VisionConfig
     base_model_prefix = "vision_model"
-    _no_split_modules = ["Llama4VisionEncoderLayer"]
+    no_split_modules = ["Llama4VisionEncoderLayer"]
     main_input_name = "pixel_values"
 
     def __init__(self, config):
@@ -360,7 +359,7 @@ class Llama4VisionModel(Llama4ModelBase):
 
 class Llama4ForConditionalGeneration(Llama4ModelBase, GenerationMixin):
     base_model_prefix = "model"
-    _no_split_modules = ["Llama4TextDecoderLayer", "Llama4VisionEncoderLayer"]
+    no_split_modules = ["Llama4TextDecoderLayer", "Llama4VisionEncoderLayer"]
 
     def __init__(self, config):
         super().__init__(config)

@@ -5,6 +5,7 @@
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import EAGER, FLASH
 from gptqmodel_torch.activations import ACT2FN
 
 from ...runtime import (
@@ -21,6 +22,7 @@ from ...runtime import (
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
+from ...runtime.parallel_plan import ParallelPlan
 from ..auto import NativeModelBase
 from .configuration_gpt_neo import GPTNeoConfig
 
@@ -140,9 +142,9 @@ class GPTNeoModelBase(NativeModelBase):
     config_class = GPTNeoConfig
     base_model_prefix = "transformer"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["GPTNeoBlock"]
-    _supports_flash_attn = True
-    _can_compile_fullgraph = True
+    no_split_modules = ["GPTNeoBlock"]
+    attn_features = EAGER | FLASH
+    supports_fullgraph = True
 
 
 class GPTNeoModel(GPTNeoModelBase):
@@ -212,8 +214,7 @@ class GPTNeoModel(GPTNeoModelBase):
 
 class GPTNeoForCausalLM(GPTNeoModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
-    _tp_plan = {"lm_head": "colwise_gather_output"}
-    _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
+    parallel_defaults = ParallelPlan.lm_head(fsdp=False)
 
     def __init__(self, config):
         super().__init__(config)

@@ -69,7 +69,7 @@ class CTRLDecoderLayer(GradientCheckpointingLayer):
 
 class CTRLModel(AbsoluteDecoder, GPT2ModelBase):
     config_class = CTRLConfig
-    _no_split_modules = ["CTRLDecoderLayer"]
+    no_split_modules = ["CTRLDecoderLayer"]
     _can_record_outputs = {"hidden_states": CTRLDecoderLayer, "attentions": CTRLAttn}
 
     def __init__(self, config):
@@ -94,7 +94,7 @@ class CTRLModel(AbsoluteDecoder, GPT2ModelBase):
 
 class CTRLLMHeadModel(GPT2ModelBase, GenerationMixin):
     config_class = CTRLConfig
-    _no_split_modules = CTRLModel._no_split_modules
+    no_split_modules = CTRLModel.no_split_modules
     _can_record_outputs = CTRLModel._can_record_outputs
     _tied_weights_keys = {"lm_head.weight": "transformer.w.weight"}
     forward = GPT2LMHeadModel.forward

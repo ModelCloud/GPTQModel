@@ -81,7 +81,7 @@ class CodeGen2Block(NativeCodeGenBlock):
 
 
 class CodeGen2Model(NativeCodeGenModel):
-    _no_split_modules = ["CodeGen2Block"]
+    no_split_modules = ["CodeGen2Block"]
 
     def __init__(self, config):
         NativeCodeGenModelBase.__init__(self, config)
@@ -98,7 +98,7 @@ class CodeGen2Model(NativeCodeGenModel):
 
 class CodeGenForCausalLM(NativeCodeGenForCausalLM):
     config_class = CodeGenConfig
-    _no_split_modules = ["CodeGenBlock", "CodeGen2Block"]
+    no_split_modules = ["CodeGenBlock", "CodeGen2Block"]
     # Original checkpoints persist this deterministic triangular buffer. Current
     # Transformers regenerates the causal mask from positions and cache state.
     _keys_to_ignore_on_load_unexpected = [r"transformer\.h\.\d+\.attn\.causal_mask"]

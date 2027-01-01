@@ -4,6 +4,8 @@
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import FLASH, SDPA
+
 from ...runtime import (
     GenerationMixin,
     MultimodalBaseModelOutputWithPast,
@@ -11,6 +13,7 @@ from ...runtime import (
     can_return_tuple,
     slice_logits_to_keep,
 )
+from ...runtime.parallel_plan import ParallelPlan
 from ..auto import NativeModel, NativeModelBase
 from .configuration_deepseek_vl import DeepseekVLConfig
 
@@ -40,9 +43,8 @@ class DeepseekVLModelBase(NativeModelBase):
     base_model_prefix = "model"
     input_modalities = ("image", "text")
     supports_gradient_checkpointing = True
-    _supports_sdpa = True
-    _supports_flash_attn = True
-    _can_compile_fullgraph = True
+    attn_features = SDPA | FLASH
+    supports_fullgraph = True
 
 
 class ImageTokenDecoder:
@@ -105,7 +107,7 @@ class DeepseekVLModel(ImageTokenDecoder, DeepseekVLModelBase):
 
 class ImageTokenGeneration:
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
-    _tp_plan = {"lm_head": "colwise_gather_output"}
+    parallel_defaults = ParallelPlan.lm_head(pipeline=False, fsdp=False)
     output_modalities = ("text",)
 
     def __init__(self, config):

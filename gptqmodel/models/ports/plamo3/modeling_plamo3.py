@@ -11,6 +11,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.attention import repeat_kv
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import apply_rotary, rms_norm
@@ -340,12 +341,9 @@ class Plamo3ModelBase(TypedModelBase):
     config_class = Plamo3Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["Plamo3DecoderLayer"]
-    _skip_keys_device_placement = ["cache"]
-    _supports_sdpa = True
-    _supports_flash_attn = True
-    _supports_flex_attn = True
-    _supports_attention_backend = True
+    no_split_modules = ["Plamo3DecoderLayer"]
+    placement_skip_keys = ["cache"]
+    attn_features = SDPA_FLEX | FLASH
     _can_record_outputs = {
         "hidden_states": Plamo3DecoderLayer,
         "attentions": Plamo3Attn,

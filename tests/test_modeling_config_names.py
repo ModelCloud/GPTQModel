@@ -222,17 +222,17 @@ def test_direct_native_constructor_preserves_nested_package_config_implementatio
         },
     )
     supplied.resolved_attn = attn_implementation
-    supplied._experts_implementation = experts_implementation
+    supplied.resolved_experts = experts_implementation
     original = supplied.to_dict()
 
     model = Qwen3_5MoeForConditionalGeneration(supplied).eval()
     assert type(model.config) is Qwen3_5MoeConfig
     assert model.get_attn_implementation() == attn_implementation
-    assert model.model.language_model.config._experts_implementation == "eager"
-    assert model.config._experts_implementation == "grouped_mm"
+    assert model.model.language_model.config.resolved_experts == "eager"
+    assert model.config.resolved_experts == "grouped_mm"
     assert supplied.to_dict() == original
     assert supplied.text_config.resolved_attn == "eager"
-    assert supplied.text_config._experts_implementation == "eager"
+    assert supplied.text_config.resolved_experts == "eager"
 
     owned = Qwen3_5MoeConfig.from_dict(
         payload, attn_implementation=attn_implementation, experts_implementation=experts_implementation,

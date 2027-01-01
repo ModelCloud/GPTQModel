@@ -7,6 +7,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import FEATURE, SDPA
 from gptqmodel_torch.nn import sinusoidal_2d_positions
 from gptqmodel_torch.visual_tokens import validate_media_groups
 
@@ -108,7 +109,7 @@ class Connector(nn.Module):
 
 class GraniteDoclingVisionModel(SiglipModelBase):
     config_class = GraniteDoclingVisionConfig
-    _supports_sdpa = True
+    attn_features = SiglipModelBase.attn_features | {FEATURE.ATTN_SDPA}
 
     def __init__(self, config):
         super().__init__(config)
@@ -207,7 +208,7 @@ class GraniteDoclingTextModel(GraniteModel):
 
 class GraniteDoclingModel(NativeModelBase):
     config_class = GraniteDoclingConfig
-    _supports_sdpa = True
+    attn_features = SDPA
 
     def __init__(self, config):
         super().__init__(config)
@@ -284,7 +285,7 @@ class GraniteDoclingModel(NativeModelBase):
 
 class GraniteDoclingForConditionalGeneration(NativeModelBase, GenerationMixin):
     config_class = GraniteDoclingConfig
-    _supports_sdpa = True
+    attn_features = SDPA
     _keys_to_ignore_on_load_unexpected = [r"^mtp\."]
     input_modalities = ("image", "text")
     _tied_weights_keys = {"lm_head.weight": "model.text_model.token_embedding.weight"}

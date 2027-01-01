@@ -153,7 +153,7 @@ class Cohere2MoeModelBase(Cohere2ModelBase):
         return True
 
     config_class = Cohere2MoeConfig
-    _no_split_modules = ["Cohere2MoeDecoderLayer"]
+    no_split_modules = ["Cohere2MoeDecoderLayer"]
     _can_record_outputs = {
         "hidden_states": Cohere2MoeDecoderLayer,
         "attentions": Cohere2MoeAttn,

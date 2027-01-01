@@ -46,7 +46,7 @@ def _tiny_model():
             "num_kv_heads": None,
         },
     )
-    config._experts_implementation = "eager"
+    config.resolved_experts = "eager"
     return SolarOpen2ForCausalLM(config).eval()
 
 

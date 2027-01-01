@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 
 from ..d_fine.decoder import DFineCrossAttn, RegressionHead
@@ -263,8 +264,8 @@ class RTDetrV2Detector(nn.Module):
 class RTDetrV2ForObjectDetection(TypedModelBase):
     config_class = RTDetrV2Config
     main_input_name = "pixel_values"
-    _supports_sdpa = True
-    _no_split_modules = ["DFineEncoderLayer", "RTDetrV2DecoderLayer"]
+    attn_features = SDPA
+    no_split_modules = ["DFineEncoderLayer", "RTDetrV2DecoderLayer"]
 
     def __init__(self, config):
         super().__init__(config)

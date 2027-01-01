@@ -96,9 +96,9 @@ class MixtralDecoderLayer(mistral.MistralDecoderLayer):
 
 
 class MixtralModelBase(mistral.MistralModelBase):
-    _can_set_experts_implementation_cached_value = True
+    supports_experts = True
     config_class = MixtralConfig
-    _no_split_modules = ["MixtralDecoderLayer"]
+    no_split_modules = ["MixtralDecoderLayer"]
     _can_record_outputs = {
         "hidden_states": MixtralDecoderLayer,
         "attentions": MixtralAttn,

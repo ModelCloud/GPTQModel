@@ -6,6 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 
 from ..configuration import ModelingConfig
@@ -142,8 +143,8 @@ class XGLMDecoderLayer(GradientCheckpointingLayer):
 class XGLMModelBase(NativeModelBase):
     config_class = XGLMConfig
     base_model_prefix = "model"
-    _no_split_modules = ["XGLMDecoderLayer"]
-    _supports_sdpa = True
+    no_split_modules = ["XGLMDecoderLayer"]
+    attn_features = SDPA
     supports_gradient_checkpointing = True
     _can_record_outputs = {
         "hidden_states": XGLMDecoderLayer,

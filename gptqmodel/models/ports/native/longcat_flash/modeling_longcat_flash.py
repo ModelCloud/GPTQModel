@@ -130,7 +130,7 @@ class LongcatFlashDecoderLayer(mistral.MistralDecoderLayer):
 
 class LongcatFlashModelBase(mla.DeepseekV3ModelBase):
     config_class = LongcatFlashConfig
-    _no_split_modules = ["LongcatFlashDecoderLayer"]
+    no_split_modules = ["LongcatFlashDecoderLayer"]
     _can_record_outputs = {
         "hidden_states": OutputRecorder(LongcatFlashDecoderLayer, index=0, num_hidden_layers_key="layers_paired"),
         "attentions": LongcatFlashMLA,

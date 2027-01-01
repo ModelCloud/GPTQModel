@@ -10,6 +10,7 @@ from torch import nn
 from torch.nn import functional as F
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import apply_rotary_pos_emb
 
@@ -279,10 +280,9 @@ class SDARModelBase(TypedModelBase):
     config_class = SDARConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["SDARDecoderLayer"]
-    _skip_keys_device_placement = ["cache"]
-    _supports_sdpa = True
-    _supports_attention_backend = True
+    no_split_modules = ["SDARDecoderLayer"]
+    placement_skip_keys = ["cache"]
+    attn_features = SDPA
     _can_record_outputs = {"hidden_states": SDARDecoderLayer}
 
     def _init_weights(self, module):

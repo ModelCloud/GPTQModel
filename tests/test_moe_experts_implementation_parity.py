@@ -7,10 +7,11 @@ from __future__ import annotations
 import importlib
 import importlib.util
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 import torch
+
+from gptqmodel.models.ports.runtime.configuration import ConfigBase
 
 
 _TRANSFORMERS_SPEC = importlib.util.find_spec("transformers")
@@ -98,14 +99,14 @@ def test_model_class_experts_capability_matches_transformers(family):
     assert compared, f"{family}: no shared model classes compared"
 
 
-def _experts_config(limit: float, implementation: str) -> SimpleNamespace:
-    return SimpleNamespace(
+def _experts_config(limit: float, implementation: str) -> ConfigBase:
+    return ConfigBase(
         n_routed_experts=4,
         hidden_size=32,
         moe_intermediate_size=16,
         hidden_act="silu",
         swiglu_limit=limit,
-        _experts_implementation=implementation,
+        experts_implementation=implementation,
     )
 
 
@@ -188,9 +189,8 @@ def test_vendored_moe_default_and_requested_implementation_dispatch(family):
         actual = model(input_ids=input_ids, use_cache=False).logits
         torch.testing.assert_close(actual, eager_logits, atol=1e-5, rtol=1e-5)
 
-    model.set_experts_implementation("not_an_implementation")
     with pytest.raises(KeyError, match="not a valid experts implementation"):
-        model(input_ids=input_ids, use_cache=False)
+        model.set_experts_implementation("not_an_implementation")
 
 
 @pytest.mark.parametrize("implementation", ["batched_mm", "grouped_mm", "sonicmoe"])
@@ -199,11 +199,11 @@ def test_step3p7_experts_dispatch_preserves_swiglu_limit(implementation):
     from gptqmodel.models.ports.step3p7.modeling_step3p7 import Step3p7Experts
 
     def config_for(mode):
-        return SimpleNamespace(
+        return ConfigBase(
             experts=4,
             hidden_size=32,
             moe_intermediate_size=16,
-            _experts_implementation=mode,
+            experts_implementation=mode,
         )
 
     torch.manual_seed(1)

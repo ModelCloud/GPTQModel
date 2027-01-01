@@ -6,6 +6,8 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
+
 from ..depth_anything.modeling import DinoV2Embeddings
 from ..model_entry import TypedModelBase
 from ..runtime import ModelOutput, can_return_tuple, capture_outputs
@@ -63,9 +65,8 @@ class ViTMAEBase(TypedModelBase):
     base_model_prefix = "vit"
     main_input_name = "pixel_values"
     input_modalities = ("image",)
-    _supports_sdpa = True
-    _supports_attention_backend = True
-    _no_split_modules = ["ViTLayer"]
+    attn_features = SDPA
+    no_split_modules = ["ViTLayer"]
 
     def _init_weights(self, module):
         super()._init_weights(module)

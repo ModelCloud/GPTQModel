@@ -6,6 +6,8 @@ from math import prod
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
+
 from ..d_fine.encoder import DFineFeedForward, DFineSelfAttn
 from ..model_entry import TypedModelBase
 from ..runtime import BaseModelOutput, GradientCheckpointingLayer, ImageClassifierOutput, can_return_tuple
@@ -94,8 +96,8 @@ class PvtBase(TypedModelBase):
     config_class = PvtConfig
     main_input_name = "pixel_values"
     input_modalities = ("image",)
-    _supports_sdpa = True
-    _no_split_modules = ["PvtLayer"]
+    attn_features = SDPA
+    no_split_modules = ["PvtLayer"]
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
 
     def __init__(self, config):

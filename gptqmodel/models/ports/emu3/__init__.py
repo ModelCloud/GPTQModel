@@ -48,7 +48,7 @@ class Emu3DecoderLayer(LlamaDecoderLayer):
 
 class Emu3TextModel(LlamaModel):
     config_class = Emu3TextConfig
-    _no_split_modules = ["Emu3DecoderLayer"]
+    no_split_modules = ["Emu3DecoderLayer"]
 
     def __init__(self, config):
         LlamaModelBase.__init__(self, config)
@@ -64,7 +64,7 @@ class Emu3TextModel(LlamaModel):
 
 class Emu3ForCausalLM(LlamaForCausalLM):
     config_class = Emu3TextConfig
-    _no_split_modules = Emu3TextModel._no_split_modules
+    no_split_modules = Emu3TextModel.no_split_modules
 
     def __init__(self, config):
         LlamaModelBase.__init__(self, config)

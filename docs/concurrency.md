@@ -376,8 +376,8 @@ because it is intentionally meta until `CheckpointSource` fills each layer.
 
 #### Declared float32 pins are exempt
 
-transformers keeps the modules named by a model's `_keep_in_fp32_modules`
-(applied for fp16 loads) and `_keep_in_fp32_modules_strict` (applied for fp16
+The native loader keeps the modules named by a model's `fp32_patterns`
+(applied for fp16 loads) and `strict_fp32_patterns` (applied for fp16
 and bf16 loads) in float32 on purpose: `_get_dtype_plan` maps each declared name
 to `torch.float32` and `core_model_loading` applies it while copying each
 checkpoint tensor. A uniform-dtype assertion therefore rejected valid
@@ -419,7 +419,7 @@ declared parameter stranded on the meta device.
 
 GPT-QModel does not patch `torch.nn.init` or Transformers'
 `PreTrainedModel.init_weights` during model construction. Package-owned
-construction uses meta devices or per-parameter `_is_hf_initialized` guards,
+construction uses meta devices or per-parameter `is_initialized()` guards,
 and framework loaders apply their own construction context. Model-global-state
 changes remain governed by `model_global_state_lock`.
 
@@ -452,7 +452,7 @@ and defaults to 1.
 | A load ends while another thread's dtype window is open | the invariant compares the settled default dtype; no false "corrupted state" (#5421) |
 
 | A load leaves a mixed dtype, a meta tied weight, or a changed default dtype | `RuntimeError`; the corrupted model is never returned |
-| A float32 parameter is declared by `_keep_in_fp32_modules` / `_keep_in_fp32_modules_strict` | exempt from the dtype checks; still must be materialized |
+| A float32 parameter is declared by `fp32_patterns` / `strict_fp32_patterns` | exempt from the dtype checks; still must be materialized |
 | A float32 parameter is *not* declared, or a declared module is left in a half dtype | `RuntimeError`; the corrupted model is never returned |
 
 ## Validation

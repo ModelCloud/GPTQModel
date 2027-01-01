@@ -71,6 +71,6 @@ class SwitchDecoder(T5Decoder):
 
 class SwitchTransformersForConditionalGeneration(T5ForConditionalGeneration):
     config_class = SwitchTransformersConfig
-    _no_split_modules = ["SwitchLayer"]
+    no_split_modules = ["SwitchLayer"]
     _encoder_class = SwitchEncoder
     _decoder_class = SwitchDecoder

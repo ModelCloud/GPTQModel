@@ -77,6 +77,11 @@ supplies the string required by local ports.
 1. Inspect the package loader and follow its selected forward through inherited
    methods and any per-layer, text, audio or vision implementations. Identify
    intrinsic traits independently of selectable execution features.
+   Declare the native port's available kernels in its immutable `attn_features`
+   set using the same feature constants as definitions, e.g. `caps.SDPA | caps.FLASH2`.
+   A derived port can narrow this set. Continuous batching checks each Flash
+   version against the port before probing device availability. A checkpoint
+   definition may further restrict which routes the public loader exposes.
 2. Import `from gptqmodel import capabilities as caps`. On **every** definition
    write a nonempty `TRAITS` frozenset and an explicit `SUPPORTS` frozenset.
    A model without selectable attention may declare `SUPPORTS = frozenset()`.

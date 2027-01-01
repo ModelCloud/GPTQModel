@@ -36,7 +36,7 @@ class _Parent(nn.Module):
 def test_force_module_hooks_wraps_the_child_hook():
     child = nn.Linear(2, 2)
     events = []
-    child._hf_hook = _Hook(events)
+    child._placement_hook = _Hook(events)
     parent = _Parent(child, events)
 
     assert parent(3) == 6

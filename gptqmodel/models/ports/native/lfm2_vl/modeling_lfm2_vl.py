@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.lfm2_vl import Lfm2VlMultiModalProjector
 
 from ...runtime import (
@@ -27,10 +28,7 @@ class Lfm2VlModelBase(NativeModelBase):
     base_model_prefix = "model"
     input_modalities = ("image", "text")
     supports_gradient_checkpointing = True
-    _supports_flex_attn = True
-    _supports_attention_backend = True
-    _supports_sdpa = True
-    _supports_flash_attn = True
+    attn_features = SDPA_FLEX | FLASH
 
 
 class Lfm2VlModel(ImageTokenDecoder, Lfm2VlModelBase):

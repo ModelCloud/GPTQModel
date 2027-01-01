@@ -93,7 +93,7 @@ flowchart TD
 
 Jamba now declares `mamba.x_proj:1`, so it is quantized like Falcon Mamba's
 `x_proj`. AXK2 keeps its gated-norm MLPs and DSA indexer linears in their
-checkpoint dtype (the indexer is listed in `_keep_in_fp32_modules`) but declares
+checkpoint dtype (the indexer is listed in `fp32_patterns`) but declares
 them with `:!` so the exclusion is reviewable rather than implicit.
 
 `tests/module_tree/test_definition_subset_ordering.py` walks a tiny real AXK2

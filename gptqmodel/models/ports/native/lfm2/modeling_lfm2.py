@@ -7,6 +7,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.nn import rms_norm
 
 from ...rope_parameters import ROPE_INIT_FUNCTIONS
@@ -243,7 +244,7 @@ class Lfm2ModelBase(NativeModelBase):
     config_class = Lfm2Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _supports_sdpa = _supports_flash_attn = _supports_flex_attn = True
+    attn_features = SDPA_FLEX | FLASH
 
     def _init_weights(self, module):
         if isinstance(module, Lfm2RotaryEmbedding):
@@ -256,7 +257,7 @@ class Lfm2ModelBase(NativeModelBase):
         else:
             super()._init_weights(module)
 
-    _no_split_modules = ["Lfm2DecoderLayer"]
+    no_split_modules = ["Lfm2DecoderLayer"]
     _can_record_outputs = {"hidden_states": Lfm2DecoderLayer, "attentions": Lfm2Attn}
 
 

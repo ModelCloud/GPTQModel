@@ -156,7 +156,7 @@ class StepRoboticsVisionBlock(GradientCheckpointingLayer):
 
 class StepRoboticsVisionModel(NativeModelBase):
     config_class = StepRoboticsVisionConfig
-    _no_split_modules = ["StepRoboticsVisionBlock"]
+    no_split_modules = ["StepRoboticsVisionBlock"]
 
     def __init__(self, config: StepRoboticsVisionConfig):
         super().__init__(config)
@@ -306,7 +306,7 @@ class Step3VL10BForCausalLM(
 ):
     config_class = StepRoboticsConfig
     _tied_weights_keys = {}
-    _no_split_modules = ["Qwen3DecoderLayer", "StepRoboticsVisionBlock"]
+    no_split_modules = ["Qwen3DecoderLayer", "StepRoboticsVisionBlock"]
 
     def __init__(self, config: StepRoboticsConfig):
         super().__init__(config)

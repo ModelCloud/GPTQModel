@@ -22,6 +22,7 @@ from ..runtime import (
     GenerationMixin,
     create_sliding_window_causal_mask,
 )
+from ..runtime.parallel_plan import ParallelPlan
 
 
 class RecurrentGemmaConfig(LlamaConfig):
@@ -160,7 +161,7 @@ class GriffinLayer(nn.Module):
 
 class RecurrentGemmaModel(LlamaModelBase):
     config_class = RecurrentGemmaConfig
-    _no_split_modules = ["GriffinLayer"]
+    no_split_modules = ["GriffinLayer"]
 
     def __init__(self, config):
         super().__init__(config)
@@ -195,10 +196,9 @@ class RecurrentGemmaModel(LlamaModelBase):
 
 class RecurrentGemmaForCausalLM(LlamaModelBase, GenerationMixin):
     _tied_weights_keys = LlamaForCausalLM._tied_weights_keys
-    _tp_plan = LlamaForCausalLM._tp_plan
-    _pp_plan = LlamaForCausalLM._pp_plan
+    parallel_defaults = ParallelPlan.lm_head(fsdp=False)
     config_class = RecurrentGemmaConfig
-    _no_split_modules = ["GriffinLayer"]
+    no_split_modules = ["GriffinLayer"]
 
     def __init__(self, config):
         super().__init__(config)

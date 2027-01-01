@@ -142,7 +142,7 @@ class AfmoeDecoderLayer(mistral.GradientCheckpointingLayer):
 
 
 class AfmoeModelBase(mla.DeepseekV3ModelBase):
-    _keep_in_fp32_modules_strict = ["expert_bias"]
+    strict_fp32_patterns = ["expert_bias"]
 
     def _init_weights(self, module):
         super()._init_weights(module)
@@ -152,7 +152,7 @@ class AfmoeModelBase(mla.DeepseekV3ModelBase):
             init.zeros_(module.expert_bias)
 
     config_class = AfmoeConfig
-    _no_split_modules = ["AfmoeDecoderLayer"]
+    no_split_modules = ["AfmoeDecoderLayer"]
     _can_record_outputs = {
         "hidden_states": AfmoeDecoderLayer,
         "attentions": AfmoeAttn,

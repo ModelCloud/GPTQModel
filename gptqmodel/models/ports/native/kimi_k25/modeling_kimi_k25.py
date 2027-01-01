@@ -9,6 +9,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 
 from ...runtime import (
@@ -161,7 +162,7 @@ class Kimi_K25VisionEncoderLayer(GradientCheckpointingLayer):
 class Kimi_K25ModelBase(NativeModelBase):
     config_class = Kimi_K25Config
     base_model_prefix = "model"
-    _supports_sdpa = True
+    attn_features = SDPA
     supports_gradient_checkpointing = True
 
     def _init_weights(self, module):

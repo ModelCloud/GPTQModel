@@ -56,7 +56,7 @@ class SeamlessM4Tv2ForSpeechToText(SeamlessM4TForSpeechToText):
     config_class = SeamlessM4Tv2Config
     generation_config_class = SeamlessM4Tv2GenerationConfig
     model_class = SeamlessM4Tv2Model
-    _no_split_modules = ["Wav2Vec2BertEncoderLayer", "SeamlessM4TAdapterLayer", "Speech2TextLayer"]
+    no_split_modules = ["Wav2Vec2BertEncoderLayer", "SeamlessM4TAdapterLayer", "Speech2TextLayer"]
 
     def configure_generation(self, generation_config, src, *, download_kwargs, trust_remote_code=False):
         config_class = self.generation_config_class
@@ -67,5 +67,5 @@ class SeamlessM4Tv2ForSpeechToText(SeamlessM4TForSpeechToText):
                 self.generation_config = config_class.load(src, **download_kwargs)
             except OSError:
                 self.generation_config = config_class.load(
-                    src, config_file_name="config.json", _from_model_config=True, **download_kwargs,
+                    src, config_file_name="config.json", model_defaults=True, **download_kwargs,
                 )

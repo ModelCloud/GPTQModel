@@ -4,6 +4,8 @@
 
 from torch import nn
 
+from gptqmodel.capabilities import FEATURE
+
 from ..depth_anything.modeling import DinoV2Embeddings, DinoV2ModelBase
 from ..runtime import BaseModelOutput, can_return_tuple, capture_outputs
 from ..vit.modeling import ViTAttn, ViTEncoder, ViTLayer
@@ -17,9 +19,8 @@ class ViTMSNModel(DinoV2ModelBase):
     base_model_prefix = "vit"
     main_input_name = "pixel_values"
     input_modalities = ("image",)
-    _supports_sdpa = True
-    _supports_attention_backend = True
-    _no_split_modules = ["ViTLayer"]
+    attn_features = DinoV2ModelBase.attn_features | {FEATURE.ATTN_SDPA}
+    no_split_modules = ["ViTLayer"]
     _can_record_outputs = {"attentions": ViTAttn, "hidden_states": ViTLayer}
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
 

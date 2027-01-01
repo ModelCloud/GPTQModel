@@ -74,10 +74,10 @@ class HYV3DecoderLayer(mistral.MistralDecoderLayer):
 
 
 class HYV3ModelBase(mla.DeepseekV3ModelBase):
-    _keep_in_fp32_modules_strict = ["e_score_correction_bias", "router.weight"]
+    strict_fp32_patterns = ["e_score_correction_bias", "router.weight"]
 
     config_class = HYV3Config
-    _no_split_modules = ["HYV3DecoderLayer"]
+    no_split_modules = ["HYV3DecoderLayer"]
     _can_record_outputs = {
         "hidden_states": HYV3DecoderLayer,
         "attentions": HYV3Attn,

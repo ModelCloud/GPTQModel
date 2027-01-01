@@ -10,6 +10,7 @@ import torch
 import torch.nn as nn
 from torch.nn import LayerNorm
 
+from gptqmodel.capabilities import FLASH, SDPA
 from gptqmodel_torch.attention import eager_attn as eager_attn_forward
 from gptqmodel_torch.nn import rotate_adjacent_pairs as rotate_half
 
@@ -561,11 +562,9 @@ class MageVLModelBase(TypedModelBase):
     base_model_prefix = "model"
     input_modalities = ["image", "video", "text"]
     supports_gradient_checkpointing = True
-    _no_split_modules = ["MageVLVisionEncoderLayer", "Qwen3DecoderLayer"]
-    _skip_keys_device_placement = ["cache"]
-    _supports_flash_attn = True
-    _supports_sdpa = True
-    _supports_attention_backend = True
+    no_split_modules = ["MageVLVisionEncoderLayer", "Qwen3DecoderLayer"]
+    placement_skip_keys = ["cache"]
+    attn_features = SDPA | FLASH
 
     def _init_weights(self, module):
         super()._init_weights(module)
@@ -872,7 +871,7 @@ class MageVLModel(MageVLModelBase):
     # Reference: fix gemma3 grad acc #37208
     accepts_loss_kwargs = False
     config: MageVLConfig
-    _no_split_modules = ["MageVLVisionEncoderLayer", "Qwen3DecoderLayer"]
+    no_split_modules = ["MageVLVisionEncoderLayer", "Qwen3DecoderLayer"]
 
     def __init__(self, config: MageVLConfig):
         super().__init__(config)

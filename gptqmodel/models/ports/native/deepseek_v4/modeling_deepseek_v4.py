@@ -175,14 +175,14 @@ class DeepseekV4DecoderLayer(ops.V4LayerForward, GradientCheckpointingLayer):
         self.ffn_hc = DeepseekV4HyperConnection(config)
 
 class DeepseekV4ModelBase(NativeModelBase):
-    _keep_in_fp32_modules = [
+    fp32_patterns = [
         "self_attn.compressor.kv_proj",
         "self_attn.compressor.gate",
         "self_attn.compressor.indexer.kv_proj",
         "self_attn.compressor.indexer.gate",
         "self_attn.compressor.indexer.scorer.weights_proj",
     ]
-    _keep_in_fp32_modules_strict = [
+    strict_fp32_patterns = [
         "attn_hc",
         "ffn_hc",
         "hc_head",
@@ -198,13 +198,13 @@ class DeepseekV4ModelBase(NativeModelBase):
     config_class = DeepseekV4Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["DeepseekV4DecoderLayer"]
+    no_split_modules = ["DeepseekV4DecoderLayer"]
     _can_record_outputs = {
         "hidden_states": DeepseekV4DecoderLayer,
         "attentions": DeepseekV4Attn,
         "router_logits": OutputRecorder(DeepseekV4TopKRouter, index=0),
     }
-    _can_set_experts_implementation_cached_value = True
+    supports_experts = True
 
     def _init_weights(self, module):
         super()._init_weights(module)

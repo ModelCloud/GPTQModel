@@ -9,6 +9,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention_keys import canonicalize_attn_key
 from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
@@ -159,7 +160,7 @@ class VoxtralRealtimeForConditionalGeneration(TypedModelBase, GenerationMixin):
     config_class = VoxtralRealtimeConfig
     base_model_prefix = "model"
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
-    _supports_sdpa = True
+    attn_features = SDPA
 
     def __init__(self, config):
         super().__init__(config)

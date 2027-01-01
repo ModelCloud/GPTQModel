@@ -5,6 +5,7 @@
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.vision_windows import (
     grid_attn,
     partition_vision_windows,
@@ -147,7 +148,7 @@ class PPFormulaNetVisionEncoder(TypedModelBase):
 
 class PPFormulaNetModel(TypedModelBase):
     config_class = PPFormulaNetConfig
-    _supports_sdpa = True
+    attn_features = SDPA
 
     def __init__(self, config):
         super().__init__(config)
@@ -162,8 +163,8 @@ class PPFormulaNetForConditionalGeneration(TypedModelBase, GenerationMixin):
     main_input_name = "pixel_values"
     input_modalities = ("image", "text")
     supports_gradient_checkpointing = True
-    _supports_sdpa = True
-    _no_split_modules = ["PPFormulaNetVisionLayer", "Speech2TextLayer"]
+    attn_features = SDPA
+    no_split_modules = ["PPFormulaNetVisionLayer", "Speech2TextLayer"]
     _tied_weights_keys = {}
 
     def __init__(self, config):

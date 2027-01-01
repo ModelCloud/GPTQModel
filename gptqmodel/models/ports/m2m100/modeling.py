@@ -4,6 +4,8 @@
 
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
+
 from ..model_entry import TypedModelBase
 from ..native.bart.modeling_bart import BartScaledWordEmbedding, shift_tokens_right
 from ..runtime import (
@@ -69,9 +71,9 @@ class M2M100Model(nn.Module):
 class M2M100ForConditionalGeneration(TypedModelBase, GenerationMixin):
     config_class = M2M100Config
     base_model_prefix = "model"
-    _supports_sdpa = True
+    attn_features = SDPA
     supports_gradient_checkpointing = True
-    _no_split_modules = ["Speech2TextLayer"]
+    no_split_modules = ["Speech2TextLayer"]
     _tied_weights_keys = {
         "model.decoder.token_embedding.weight": "model.encoder.token_embedding.weight",
         "lm_head.weight": "model.encoder.token_embedding.weight",

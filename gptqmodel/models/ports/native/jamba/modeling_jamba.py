@@ -221,8 +221,8 @@ class JambaMambaDecoderLayer(GradientCheckpointingLayer):
 
 class JambaModelBase(mistral.MistralModelBase):
     config_class = JambaConfig
-    _can_set_experts_implementation_cached_value = True
-    _no_split_modules = ["JambaAttnDecoderLayer", "JambaMambaDecoderLayer"]
+    supports_experts = True
+    no_split_modules = ["JambaAttnDecoderLayer", "JambaMambaDecoderLayer"]
     _can_record_outputs = {
         "hidden_states": [JambaAttnDecoderLayer, JambaMambaDecoderLayer],
         "attentions": JambaAttn,

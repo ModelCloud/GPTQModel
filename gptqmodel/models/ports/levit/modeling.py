@@ -119,7 +119,7 @@ class LevitBase(TypedModelBase):
     main_input_name = "pixel_values"
     input_modalities = ("image",)
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
-    _no_split_modules = ["LevitLayer"]
+    no_split_modules = ["LevitLayer"]
 
     def __init__(self, config):
         super().__init__(config)

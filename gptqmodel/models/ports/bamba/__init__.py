@@ -16,6 +16,7 @@ from ..native.llama.configuration_llama import LlamaConfig
 from ..native.llama.modeling_llama import LlamaForCausalLM, LlamaMLP, LlamaModelBase, LlamaRMSNorm
 from ..native.stablelm.modeling_stablelm import StableLmAttn, StableLmRotaryEmbedding
 from ..runtime import BaseModelOutputWithPast, GenerationMixin, GradientCheckpointingLayer
+from ..runtime.parallel_plan import ParallelPlan
 
 
 class BambaConfig(GroupedConfigMixin, LlamaConfig):
@@ -86,10 +87,10 @@ class BambaBlock(GradientCheckpointingLayer):
 class BambaModel(GraniteMoeHybridModelBase):
     output_class = BaseModelOutputWithPast
     config_class = BambaConfig
-    _no_split_modules = ["BambaBlock"]
+    no_split_modules = ["BambaBlock"]
     # Transformers' Bamba modeling module has no experts interface; do not
     # inherit the cached MoE capability from GraniteMoeHybridModelBase.
-    _can_set_experts_implementation_cached_value = False
+    supports_experts = False
     # Every Bamba layer is full attention or a mamba recurrent layer; both
     # track cached tokens. `GraniteMoeHybridModel.forward`, reused below, reads
     # this flag from `self`.
@@ -123,11 +124,10 @@ class BambaModel(GraniteMoeHybridModelBase):
 class BambaForCausalLM(LlamaModelBase, GenerationMixin):
     forward = LlamaForCausalLM.forward
     _tied_weights_keys = LlamaForCausalLM._tied_weights_keys
-    _tp_plan = LlamaForCausalLM._tp_plan
-    _pp_plan = LlamaForCausalLM._pp_plan
+    parallel_defaults = ParallelPlan.lm_head(fsdp=False)
     config_class = BambaConfig
-    _no_split_modules = ["BambaBlock"]
-    _is_stateful = True
+    no_split_modules = ["BambaBlock"]
+    stateful = True
 
     def __init__(self, config):
         super().__init__(config)

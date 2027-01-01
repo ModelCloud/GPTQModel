@@ -218,7 +218,7 @@ def _glm_model_config():
         pad_token_id=0,
     )
     config.resolved_attn = "sdpa"
-    config._experts_implementation = "eager"
+    config.resolved_experts = "eager"
     return config
 
 

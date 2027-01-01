@@ -8,6 +8,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
+
 from ..d_fine.encoder import DFineFeedForward, DFineSelfAttn
 from ..model_entry import TypedModelBase
 from ..runtime import (
@@ -137,8 +139,8 @@ class SegformerOutput(ModelOutput):
 class SegformerBase(TypedModelBase):
     config_class = SegformerConfig
     main_input_name = "pixel_values"
-    _supports_sdpa = True
-    _no_split_modules = ["SegformerLayer"]
+    attn_features = SDPA
+    no_split_modules = ["SegformerLayer"]
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
 
     def __init__(self, config):

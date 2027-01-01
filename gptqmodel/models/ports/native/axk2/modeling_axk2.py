@@ -147,11 +147,11 @@ class AXK2DecoderLayer(mla.DeepseekV3DecoderLayer):
 
 
 class AXK2ModelBase(mla.DeepseekV3ModelBase):
-    _keep_in_fp32_modules_strict = ["e_score_correction_bias", "router.weight"]
-    _keep_in_fp32_modules = ["indexer.weights_proj"]
+    strict_fp32_patterns = ["e_score_correction_bias", "router.weight"]
+    fp32_patterns = ["indexer.weights_proj"]
 
     config_class = AXK2Config
-    _no_split_modules = ["AXK2DecoderLayer"]
+    no_split_modules = ["AXK2DecoderLayer"]
     _can_record_outputs = {
         "hidden_states": AXK2DecoderLayer,
         "attentions": AXK2Attn,

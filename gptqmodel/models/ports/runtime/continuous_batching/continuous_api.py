@@ -29,6 +29,7 @@ import torch.distributed as dist
 from logbar import tqdm
 from torch import nn
 
+from gptqmodel.capabilities import FEATURE, FLASH
 from gptqmodel_torch.kv_policy import BatchConfig
 
 from ..configuration import ConfigBase
@@ -75,6 +76,7 @@ All defaults are stored in ContinuousBatchingConfig.resolve_sentinel_values().
 
 # We cannot use `ModelBase` for circular import reasons, so this helps keep track of the basic types
 class ProtoModel(nn.Module):
+    attn_features: frozenset[FEATURE]
     config: ConfigBase
     dtype: torch.dtype
     device: torch.device
@@ -764,11 +766,11 @@ class ContinuousBatchingManager:
         is_paged = target_implem == "paged|eager"
         # Flash attention only runs in half precision: a model in another dtype (e.g. float32) is not switched
         is_half_precision = model.dtype in (torch.float16, torch.bfloat16)
-        if not is_flash and not is_paged and is_half_precision and model._supports_flash_attn and auto_switch_to_flash:
+        if not is_flash and not is_paged and is_half_precision and auto_switch_to_flash and FLASH & model.attn_features:
             # Try to use FA3, then FA2, then give up. Both regular package or kernels is fine.
-            if is_flash_attn_3_available(kernels_fallback_ok=True):
+            if FEATURE.ATTN_FLASH3 in model.attn_features and is_flash_attn_3_available(kernels_fallback_ok=True):
                 version = 3
-            elif is_flash_attn_2_available(kernels_fallback_ok=True):
+            elif FEATURE.ATTN_FLASH2 in model.attn_features and is_flash_attn_2_available(kernels_fallback_ok=True):
                 version = 2
             # TODO: add FA4 to this list
             else:

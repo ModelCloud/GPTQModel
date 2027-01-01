@@ -532,7 +532,8 @@ class ConfigBase(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfig
             kwargs.pop(parameter_name, None)
 
         # Name or path to the pretrained checkpoint
-        self._name_or_path = str(kwargs.pop("name_or_path", ""))
+        self.name_or_path = kwargs.pop("name_or_path", "")
+        kwargs.pop("_name_or_path", None)
         # BC: configs saved by older versions may still carry this key, it is not used anymore. The revision of a
         # repository is now resolved once per load and passed around as `revision` (see `utils.hub.resolve_revision`).
         kwargs.pop("_commit_hash", None)
@@ -540,7 +541,7 @@ class ConfigBase(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfig
         # Attention/Experts implementation to use, if relevant (it sets it recursively on sub-configs)
         self._output_attentions: bool | None = kwargs.pop("output_attentions", False)
         self.resolved_attn: str | None = kwargs.pop("attn_implementation", None)
-        self._experts_implementation: str | None = kwargs.pop("experts_implementation", None)
+        self.resolved_experts = kwargs.pop("experts_implementation", None)
 
         # HeterogeneousConfigMixin: `per_layer_config` should be applied last, as heterogeneity needs to have all of the other kwargs set
         per_layer_config = kwargs.pop("per_layer_config", None)
@@ -551,6 +552,8 @@ class ConfigBase(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfig
             "_attn_implementation_internal",
             "resolved_attn",
             "attention_plan",
+            "experts_plan",
+            "resolved_experts",
             "_experts_implementation",
             "_experts_implementation_internal",
         }
@@ -604,14 +607,6 @@ class ConfigBase(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfig
         if cls.sub_configs_defaults:
             return {key: specs.config_class for key, specs in cls.sub_configs_defaults.items()}
         return {}
-
-    @property
-    def name_or_path(self) -> str | None:
-        return getattr(self, "_name_or_path", None)
-
-    @name_or_path.setter
-    def name_or_path(self, value):
-        self._name_or_path = str(value)  # Make sure that name_or_path is a string (for JSON encoding)
 
     @property
     def num_labels(self) -> int | None:
@@ -761,27 +756,50 @@ class ConfigBase(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfig
                         continue
                 subconfig.resolved_attn = sub_implementation
 
+    def iter_experts_configs(self, path="", ancestors=()):
+        if id(self) in ancestors:
+            raise ValueError(f"Cyclic experts config at {path}")
+        yield path, self
+        for key in self.sub_configs:
+            child = getattr(self, key, None)
+            if isinstance(child, ConfigBase):
+                yield from child.iter_experts_configs(f"{path}.{key}" if path else key, (*ancestors, id(self)))
+
     @property
-    def _experts_implementation(self):
-        return self._experts_implementation_internal
+    def resolved_experts(self):
+        backend = self.experts_plan.backend
+        return getattr(backend, "value", backend)
 
-    @_experts_implementation.setter
-    def _experts_implementation(self, value: str | dict | None):
-        """We set it recursively on the sub-configs as well"""
-        # Set if for current config
-        current_moe = getattr(self, "_experts_implementation", None)
-        experts_implementation = value if not isinstance(value, dict) else value.get("", current_moe)
-        self._experts_implementation_internal = experts_implementation
+    @resolved_experts.setter
+    def resolved_experts(self, value: str | dict | None):
+        from .moe import ALL_EXPERTS_FUNCTIONS, resolve_experts
 
-        # Set it recursively on the subconfigs
-        for subconfig_key in self.sub_configs:
-            subconfig = getattr(self, subconfig_key, None)
-            if subconfig is not None:
-                current_subconfig_moe = getattr(subconfig, "_experts_implementation", None)
-                sub_implementation = (
-                    value if not isinstance(value, dict) else value.get(subconfig_key, current_subconfig_moe)
-                )
-                subconfig._experts_implementation = sub_implementation
+        # Scalar writes cascade. Component maps only update named paths so
+        # restoring a parent cannot overwrite a nested component's choice.
+        configs = dict(self.iter_experts_configs())
+        def flatten(mapping, prefix=""):
+            for key, item in mapping.items():
+                path = f"{prefix}.{key}" if prefix and key else prefix or key
+                if isinstance(item, dict):
+                    yield from flatten(item, path)
+                else:
+                    yield path, item
+
+        choices = flatten(value) if isinstance(value, dict) else dict.fromkeys(configs, value).items()
+        pending = {}
+        for path, name in choices:
+            if path not in configs:
+                raise ValueError(f"Unknown experts component {path!r}")
+            cfg = configs[path]
+            interface = getattr(getattr(cfg, "experts_plan", None), "interface", ALL_EXPERTS_FUNCTIONS)
+            plan = resolve_experts(name, interface)
+            if id(cfg) in pending and pending[id(cfg)][1].backend != plan.backend:
+                raise ValueError(f"Conflicting experts choices for shared component {path!r}")
+            pending[id(cfg)] = cfg, plan
+        if not hasattr(self, "experts_plan") and id(self) not in pending:
+            self.experts_plan = resolve_experts(None)
+        for cfg, plan in pending.values():
+            cfg.experts_plan = plan
 
     @property
     def torch_dtype(self):
@@ -796,6 +814,8 @@ class ConfigBase(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfig
     def __setattr__(self, key, value):
         if key in super().__getattribute__("attribute_map"):
             key = super().__getattribute__("attribute_map")[key]
+        if key == "name_or_path":
+            value = str(value)
         super().__setattr__(key, value)
 
     def __getattribute__(self, key):
@@ -1357,10 +1377,6 @@ class ConfigBase(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfig
 
         self._remove_keys_not_serialized(serializable_config_dict)
 
-        # Key removed only in diff dict
-        if "_name_or_path" in serializable_config_dict:
-            del serializable_config_dict["_name_or_path"]
-
         if hasattr(self, "quantization_config"):
             serializable_config_dict["quantization_config"] = (
                 self.quantization_config.to_dict()
@@ -1532,10 +1548,13 @@ class ConfigBase(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfig
         """
 
         for key_to_remove in [
+            "name_or_path",
             "_is_quantized",
             "_auto_class",
             "_commit_hash",
             "attention_plan",
+            "experts_plan",
+            "resolved_experts",
             "_experts_implementation_internal",
             "_post_init_done",
             "ignore_keys_at_rope_validation",

@@ -26,7 +26,7 @@ def force_module_hooks(child_module_names: str | list[str]) -> Callable:
             hooked_modules = []
             for child_module_name in child_module_names:
                 hooked_module = getattr(self, child_module_name)
-                hook = getattr(hooked_module, "_hf_hook", None)
+                hook = getattr(hooked_module, "_placement_hook", None)
                 hooked_modules.append((hooked_module, hook))
                 if hook is not None:
                     hook.pre_forward(hooked_module)

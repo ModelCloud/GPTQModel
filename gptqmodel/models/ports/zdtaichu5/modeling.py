@@ -10,6 +10,7 @@ from typing import List, Optional, Tuple
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 
 from ..model_entry import TypedModelBase
@@ -36,9 +37,9 @@ class RMSNorm(Float32GainRMSNorm):
 class ZDTaichu5_0_ForConditionalGeneration(TypedModelBase, GenerationMixin):
     config_class = ZDTaichu5_0_Config
     main_input_name = "input_ids"
-    _supports_sdpa = True
-    _is_stateful = True
-    _no_split_modules = ["Qwen3_5DecoderLayer"]
+    attn_features = SDPA
+    stateful = True
+    no_split_modules = ["Qwen3_5DecoderLayer"]
     _keys_to_ignore_on_load_unexpected = [r"^mtp\.", r"vision_model\.radio_model\.input_conditioner\."]
 
     def __init__(self, config):

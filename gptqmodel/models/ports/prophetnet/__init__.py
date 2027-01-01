@@ -74,7 +74,7 @@ class ProphetNetDecoderLayer(ProphetNetLayer, GradientCheckpointingLayer):
 class ProphetNetForCausalLM(NativeModelBase, GenerationMixin):
     config_class = ProphetNetConfig
     base_model_prefix = "prophetnet"
-    _no_split_modules = ["ProphetNetDecoderLayer"]
+    no_split_modules = ["ProphetNetDecoderLayer"]
     _tied_weights_keys = {"lm_head.weight": "prophetnet.token_embedding.weight",
                           "prophetnet.decoder.token_embedding.weight": "prophetnet.token_embedding.weight"}
 

@@ -98,3 +98,23 @@ def test_get_compiled_call_keeps_llama4_eager(monkeypatch):
     monkeypatch.setattr(torch, "compile", fail_compile)
 
     assert model.get_compiled_call(None) == model.__call__
+
+
+def test_fullgraph_capability_is_local_to_each_model(monkeypatch):
+    calls = []
+
+    def compile_model(fn, **options):
+        calls.append(options["fullgraph"])
+        return fn
+
+    monkeypatch.setattr(torch, "compile", compile_model)
+    request = CompileConfig(fullgraph=True)
+    model = _model()
+    model.supports_fullgraph = False
+    compiled = model.get_compiled_call(request)
+    assert model.get_compiled_call(CompileConfig(fullgraph=False)) is compiled
+    assert request.fullgraph
+    other = _model()
+    other.supports_fullgraph = True
+    other.get_compiled_call(request)
+    assert calls == [False, True]

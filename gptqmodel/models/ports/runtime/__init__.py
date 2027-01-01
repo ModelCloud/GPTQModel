@@ -323,7 +323,7 @@ from .masking import (
     find_first_full_attn_index,
     sliding_window_bidirectional_overlay,
 )
-from .moe import ALL_EXPERTS_FUNCTIONS, ExpertsInterface, use_experts_implementation
+from .moe import ALL_EXPERTS_FUNCTIONS, EXPERTS, ExpertsInterface, ExpertsPlan, use_experts_implementation
 from .mtp_layers import MtpLayer, MtpLayerHC, MtpModel
 from .output_capturing import (
     OutputRecorder,
@@ -755,6 +755,8 @@ __all__ = [
     "validate_stopping_criteria",
     "ALL_MASK_ATTN_FUNCTIONS",
     "ALL_EXPERTS_FUNCTIONS",
+    "EXPERTS",
+    "ExpertsPlan",
     "ExpertsInterface",
     "use_experts_implementation",
     "LAYER_PATTERN_TO_MASK_FUNCTION_MAPPING",

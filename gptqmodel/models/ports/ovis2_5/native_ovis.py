@@ -6,6 +6,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
+
 from ..configuration import ModelingConfig
 from ..native.auto import NativeModelBase
 from ..native.qwen3.configuration_qwen3 import Qwen3Config
@@ -110,8 +112,8 @@ class Ovis2_5Config(ModelingConfig):
 class Ovis2_5ModelBase(NativeModelBase):
     config_class = Ovis2_5Config
     base_model_prefix = "model"
-    _supports_sdpa = True
-    _no_split_modules = ["Siglip2EncoderLayer", "Qwen3DecoderLayer"]
+    attn_features = SDPA
+    no_split_modules = ["Siglip2EncoderLayer", "Qwen3DecoderLayer"]
     input_modalities = ("text", "image", "video")
 
 

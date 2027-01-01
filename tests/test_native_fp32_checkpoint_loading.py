@@ -27,10 +27,10 @@ class _PolicyStatics(nn.Module):
 
 
 class PolicyModel(nn.Module):
-    _keep_in_fp32_modules_strict = [
+    strict_fp32_patterns = [
         r"(^|\.)gate\.weight$", r"(^|\.)moe_statics(\.|$)", r"^packed.*", r"^exl3.*",
     ]
-    _keep_in_fp32_modules = [r"(^|\.)legacy(\.|$)"]
+    fp32_patterns = [r"(^|\.)legacy(\.|$)"]
 
     def __init__(self):
         super().__init__()
@@ -149,10 +149,10 @@ def test_native_policy_disk_offload_keeps_payload_and_index_consistent(tmp_path,
 def test_native_policy_rejects_invalid_regex_then_retries_same_model(tmp_path, dtype):
     checkpoint, values = write_checkpoint(tmp_path)
     model = PolicyModel().to(dtype=dtype)
-    model._keep_in_fp32_modules_strict = ["["]
+    model.strict_fp32_patterns = ["["]
     with pytest.raises(ValueError, match="native FP32"):
         load_weights(model, src=checkpoint, dtype=dtype, placement=Placement.single("cpu"))
-    model._keep_in_fp32_modules_strict = PolicyModel._keep_in_fp32_modules_strict
+    model.strict_fp32_patterns = PolicyModel.strict_fp32_patterns
     load_weights(model, src=checkpoint, dtype=dtype, placement=Placement.single("cpu"))
     torch.testing.assert_close(model.block.gate.weight, values["block.gate.weight"], rtol=0, atol=0)
 
@@ -163,8 +163,8 @@ def test_native_policy_matches_transformers_unanchored_regex_semantics(tmp_path,
     model = PolicyModel().to(dtype=dtype)
     # Native globs are regex search (dot is a wildcard), NOT segment or suffix
     # equality. Here an unanchored rule deliberately includes not_gate.weight.
-    model._keep_in_fp32_modules_strict = ["gate.weight"]
-    model._keep_in_fp32_modules = None
+    model.strict_fp32_patterns = ["gate.weight"]
+    model.fp32_patterns = None
     load_weights(model, src=checkpoint, dtype=dtype, placement=Placement.single("cpu"))
     for name in ("block.gate.weight", "block.not_gate.weight"):
         module_name, _, leaf = name.rpartition(".")

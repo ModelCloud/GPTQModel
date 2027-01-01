@@ -6,6 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import FEATURE, FLASH
 from gptqmodel.utils.leapquant import LeapQuantGenerationMixin, make_leapquant_cache, validate_leapquant_inputs
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.router_loss import load_balancing_loss_func
@@ -57,7 +58,7 @@ class Glm5NextTextTopkRouter(core.DeepseekV3TopkRouter):
 
 
 class Glm5NextModelBase(core.DeepseekV3ModelBase):
-    _keep_in_fp32_modules_strict = [
+    strict_fp32_patterns = [
         "e_score_correction_bias",
         "router.weight",
         "conv1d",
@@ -68,8 +69,7 @@ class Glm5NextModelBase(core.DeepseekV3ModelBase):
         "ffn_hc.base",
         "ffn_hc.scale",
     ]
-    _supports_flash_attn = False
-    _supports_flex_attn = False
+    attn_features = core.DeepseekV3ModelBase.attn_features - FLASH - {FEATURE.ATTN_FLEX}
     _keys_to_ignore_on_load_unexpected = [r"layers\.45\.", r"layers\.\d+\.shared_head\."]
     config_class = Glm5NextConfig
     base_model_prefix = "model"

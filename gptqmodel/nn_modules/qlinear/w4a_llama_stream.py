@@ -339,11 +339,11 @@ def _bind_forward(module, function) -> None:
             return function(self, *args, **kwargs)
 
         bound = MethodType(forward_with_checkpointing, module)
-    # The placement hook wraps `forward` and invokes `_old_forward`.
+    # The placement hook wraps `forward` and invokes `_placement_forward`.
     # Replacing only `forward` would be bypassed by that wrapper.
-    if hasattr(module, "_hf_hook") and hasattr(module, "_old_forward"):
-        module._old_forward = bound
-        _track_bound_forward(module, "_old_forward")
+    if hasattr(module, "_placement_hook") and hasattr(module, "_placement_forward"):
+        module._placement_forward = bound
+        _track_bound_forward(module, "_placement_forward")
     else:
         module.forward = bound
         _track_bound_forward(module, "forward")

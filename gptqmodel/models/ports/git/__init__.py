@@ -60,7 +60,7 @@ class _TextEmbeddings(nn.Module):
 class GitModel(RobertaModelBase):
     config_class = GitConfig
     base_model_prefix = "git"
-    _no_split_modules = ["RobertaLayer", "CLIPEncoderLayer"]
+    no_split_modules = ["RobertaLayer", "CLIPEncoderLayer"]
 
     def __init__(self, config):
         super().__init__(config)
@@ -138,7 +138,7 @@ class GitForCausalLM(RobertaModelBase, GenerationMixin):
     config_class = GitConfig
     base_model_prefix = "git"
     _tied_weights_keys = {"output.weight": "git.embeddings.token_embedding.weight"}
-    _no_split_modules = GitModel._no_split_modules
+    no_split_modules = GitModel.no_split_modules
 
     def __init__(self, config):
         super().__init__(config)

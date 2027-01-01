@@ -4,10 +4,9 @@
 
 A hook wraps ``module.forward`` with ``pre_forward`` / ``post_forward``
 callbacks that also see the call's kwargs. Hooks are installed on the module
-as ``module._hf_hook`` and the original bound forward is kept as
-``module._old_forward``. Those two attribute names are an interop protocol,
-not an Accelerate dependency: transformers reads them by name (``generate``
-sets ``encoder._hf_hook.io_same_device``; embedding resize copies the hook).
+as ``module._placement_hook`` and the original bound forward is kept as
+``module._placement_forward``. Replacing that bound method keeps the same
+placement wrapper active across kernel switches.
 
 Rules every hook here follows:
 
@@ -59,8 +58,8 @@ __all__ = [
     "validate_hook_move",
 ]
 
-HOOK_ATTR = "_hf_hook"
-OLD_FORWARD_ATTR = "_old_forward"
+HOOK_ATTR = "_placement_hook"
+OLD_FORWARD_ATTR = "_placement_forward"
 # Mirrors the payload-buffer marker in nn_modules.qlinear._fused_train_state;
 # duplicated here so this package never imports GPT-QModel kernels.
 _LAYOUT_MARKER_BUFFER = "qzeros_format"
@@ -173,27 +172,27 @@ def add_hook_to_module(module: nn.Module, hook: ModuleHook, append: bool = False
     """Install ``hook`` on ``module``; ``append=True`` chains after an existing hook."""
 
     if append and getattr(module, HOOK_ATTR, None) is not None:
-        previous = module._hf_hook
+        previous = module._placement_hook
         remove_hook_from_module(module)
         hook = SequentialHook(previous, hook)
 
     if hasattr(module, HOOK_ATTR) and hasattr(module, OLD_FORWARD_ATTR):
-        old_forward = module._old_forward
+        old_forward = module._placement_forward
     else:
         old_forward = module.forward
-        module._old_forward = old_forward
+        module._placement_forward = old_forward
 
     module = hook.init_hook(module)
-    module._hf_hook = hook
+    module._placement_hook = hook
 
     def new_forward(module, *args, **kwargs):
-        args, kwargs = module._hf_hook.pre_forward(module, *args, **kwargs)
-        if module._hf_hook.no_grad:
+        args, kwargs = module._placement_hook.pre_forward(module, *args, **kwargs)
+        if module._placement_hook.no_grad:
             with torch.no_grad():
-                output = module._old_forward(*args, **kwargs)
+                output = module._placement_forward(*args, **kwargs)
         else:
-            output = module._old_forward(*args, **kwargs)
-        return module._hf_hook.post_forward(module, output)
+            output = module._placement_forward(*args, **kwargs)
+        return module._placement_hook.post_forward(module, output)
 
     wrapped = functools.update_wrapper(functools.partial(new_forward, module), old_forward)
     if _is_graph_module_impl(module):
@@ -207,13 +206,13 @@ def remove_hook_from_module(module: nn.Module, recurse: bool = False) -> nn.Modu
     """Detach the hook and restore the original forward."""
 
     if hasattr(module, HOOK_ATTR):
-        module._hf_hook.detach_hook(module)
+        module._placement_hook.detach_hook(module)
         delattr(module, HOOK_ATTR)
     if hasattr(module, OLD_FORWARD_ATTR):
         if _is_graph_module_impl(module):
-            module.__class__.forward = module._old_forward
+            module.__class__.forward = module._placement_forward
         else:
-            module.forward = module._old_forward
+            module.forward = module._placement_forward
         delattr(module, OLD_FORWARD_ATTR)
     if recurse:
         for child in module.children():

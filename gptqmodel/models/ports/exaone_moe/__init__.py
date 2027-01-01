@@ -65,7 +65,7 @@ class ExaoneMoeModel(DeepseekV3ModelBase):
     config_class = ExaoneMoeConfig
     output_class = Cohere2MoeModel.output_class
     forward = Cohere2MoeModel.forward
-    _no_split_modules = ["ExaoneMoeDecoderLayer"]
+    no_split_modules = ["ExaoneMoeDecoderLayer"]
     _can_record_outputs = {
         "router_logits": OutputRecorder(DeepseekV3TopkRouter, index=0),
         "hidden_states": ExaoneMoeDecoderLayer,
@@ -84,10 +84,10 @@ class ExaoneMoeModel(DeepseekV3ModelBase):
 
 class ExaoneMoeForCausalLM(Qwen3MoeForCausalLM):
     config_class = ExaoneMoeConfig
-    _no_split_modules = ExaoneMoeModel._no_split_modules
+    no_split_modules = ExaoneMoeModel.no_split_modules
     _can_record_outputs = ExaoneMoeModel._can_record_outputs
     # Experts come from DeepseekV3Experts, decorated in modeling_deepseek_v3.
-    _can_set_experts_implementation_cached_value = True
+    supports_experts = True
 
     def __init__(self, config):
         Qwen3MoeModelBase.__init__(self, config)

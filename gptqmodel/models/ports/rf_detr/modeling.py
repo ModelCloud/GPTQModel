@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import FEATURE
 from gptqmodel_torch.attention import encoder_eager_attn
 
 from ..d_fine.decoder import RegressionHead
@@ -179,8 +180,7 @@ class RfDetrModel(DinoV2ModelBase):
     _return_features = True
     config_class = RfDetrConfig
     main_input_name = "pixel_values"
-    _supports_sdpa = True
-    _supports_attention_backend = True
+    attn_features = DinoV2ModelBase.attn_features | {FEATURE.ATTN_SDPA}
     _normalize_checkpoint_state_dict = staticmethod(normalize)
 
     def __init__(self, config):

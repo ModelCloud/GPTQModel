@@ -127,9 +127,9 @@ class GraniteMoeDecoderLayer(GradientCheckpointingLayer):
 
 
 class GraniteMoeModelBase(GraniteModelBase):
-    _can_set_experts_implementation_cached_value = True
+    supports_experts = True
     config_class = GraniteMoeConfig
-    _no_split_modules = ["GraniteMoeDecoderLayer"]
+    no_split_modules = ["GraniteMoeDecoderLayer"]
     _can_record_outputs = {
         "router_logits": OutputRecorder(GraniteMoeTopKRouter, index=0),
         "hidden_states": GraniteMoeDecoderLayer,
@@ -147,7 +147,7 @@ class GraniteMoeModelBase(GraniteModelBase):
 
 
 class GraniteMoeModel(GraniteModel, GraniteMoeModelBase):
-    _can_set_experts_implementation_cached_value = True
+    supports_experts = True
     config_class = GraniteMoeConfig
     decoder_class = GraniteMoeDecoderLayer
     norm_class = GraniteMoeRMSNorm
@@ -156,7 +156,7 @@ class GraniteMoeModel(GraniteModel, GraniteMoeModelBase):
 
 
 class GraniteMoeForCausalLM(GraniteForCausalLM, GraniteMoeModelBase):
-    _can_set_experts_implementation_cached_value = True
+    supports_experts = True
     config_class = GraniteMoeConfig
     model_class = GraniteMoeModel
 

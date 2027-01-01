@@ -29,6 +29,7 @@ from typing import Any, Optional
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import EAGER
 from gptqmodel_torch.inkling2_layers import (
     Inkling2DecoderLayer,
     Inkling2LoopBlockAttnResidual,
@@ -124,8 +125,8 @@ class Inkling2LoopModelBase(TypedModelBase):
     supports_gradient_checkpointing = True
     # The routed-expert container is decorated in experts.py; match the
     # Transformers module-level experts-interface heuristic.
-    _can_set_experts_implementation_cached_value = True
-    _no_split_modules = [
+    supports_experts = True
+    no_split_modules = [
         "Inkling2LoopSlidingDecoderLayer",
         "Inkling2LoopFullDecoderLayer",
         "Inkling2LoopSlidingLoopDecoderLayer",
@@ -133,13 +134,10 @@ class Inkling2LoopModelBase(TypedModelBase):
     ]
     # per-token attention sinks and per-layer cache offsets are not supported by
     # the fused attention backends
-    _supports_flash_attn = False
-    _supports_sdpa = False
-    _supports_flex_attn = False
-    _supports_attention_backend = False
-    _can_compile_fullgraph = False
+    attn_features = EAGER
+    supports_fullgraph = False
     _checkpoint_conversion_mapping = build_checkpoint_mapping()
-    _keep_in_fp32_modules_strict = [
+    strict_fp32_patterns = [
         "e_score_correction_bias",
         "mlp.router.weight",
         "post_attn_convolution",

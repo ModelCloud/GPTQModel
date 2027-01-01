@@ -8,6 +8,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
+
 from ..conditional_detr.modeling import ConditionalDetrForObjectDetection
 from ..d_fine.encoder import DFineFeedForward, DFineSelfAttn
 from ..detr.modeling import DetrBackbone, spatial_positions
@@ -72,7 +74,7 @@ class DeformableDetrFeatures(ModelOutput):
 class DeformableDetrModel(TypedModelBase):
     config_class = DeformableDetrConfig
     main_input_name = "pixel_values"
-    _supports_sdpa = True
+    attn_features = SDPA
 
     def __init__(self, config, *, detection=False):
         super().__init__(config)

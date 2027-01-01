@@ -169,7 +169,7 @@ def test_restore_offloaded_modules_preserves_loader_dispatch_hooks(tmp_path):
         module = model.get_submodule(name)
         # Identity proves the loader hook survived and no offload hook was
         # appended (it would be a SequentialHook).
-        assert module.__dict__.get("_hf_hook") is hook
+        assert module.__dict__.get("_placement_hook") is hook
     _assert_runnable(model, tied=False)
 
 

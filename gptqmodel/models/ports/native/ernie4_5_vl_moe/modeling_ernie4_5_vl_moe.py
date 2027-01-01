@@ -166,7 +166,7 @@ class Ernie4_5_VLMoeMoeBlock(nn.Module):
                     "moe_num_shared_experts": 0,
                 }
             )
-            settings._experts_implementation = config._experts_implementation
+            settings.resolved_experts = config.resolved_experts
             branch = Ernie4_5_VLMoeSparseMoeBlock(settings)
             branch.experts.config = config
             setattr(self, name, branch)

@@ -8,6 +8,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
+
 from ..model_entry import TypedModelBase
 from ..native.bart.configuration_bart import BartConfig
 from ..native.bart.modeling_bart import BartAttn, BartScaledWordEmbedding
@@ -169,7 +171,7 @@ class NemotronParseForConditionalGeneration(TypedModelBase, GenerationMixin):
     config_class = NemotronParseConfig
     main_input_name = "pixel_values"
     _tied_weights_keys = {"lm_head.weight": "decoder.token_embedding.weight"}
-    _supports_sdpa = True
+    attn_features = SDPA
 
     def __init__(self, config):
         super().__init__(config)

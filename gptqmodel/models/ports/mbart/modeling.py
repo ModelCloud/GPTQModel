@@ -5,6 +5,8 @@
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
+
 from ..model_entry import TypedModelBase
 from ..native.bart.modeling_bart import BartLearnedPositionalEmbedding, BartVocabularyMixin
 from ..runtime import (
@@ -78,7 +80,7 @@ class MBartDecoder(_MBartStack, Speech2TextDecoder):
 
 class MBartModel(TypedModelBase):
     config_class = MBartConfig
-    _supports_sdpa = True
+    attn_features = SDPA
     _tied_weights_keys = {
         "encoder.token_embedding.weight": "shared.weight",
         "decoder.token_embedding.weight": "shared.weight",
@@ -101,9 +103,9 @@ class MBartModel(TypedModelBase):
 class MBartForConditionalGeneration(BartVocabularyMixin, TypedModelBase, GenerationMixin):
     config_class = MBartConfig
     base_model_prefix = "model"
-    _supports_sdpa = True
+    attn_features = SDPA
     supports_gradient_checkpointing = True
-    _no_split_modules = ["Speech2TextLayer"]
+    no_split_modules = ["Speech2TextLayer"]
     _tied_weights_keys = {"lm_head.weight": "model.shared.weight"}
 
     def __init__(self, config):

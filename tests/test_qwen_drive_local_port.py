@@ -25,6 +25,7 @@ from gptqmodel import (
     PlacementConfig,
     RemoteCodeConfig,
 )
+from gptqmodel.capabilities import FEATURE
 from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
 from gptqmodel.models.definitions.qwen_drive import QwenDriveQModel
 from gptqmodel.models.local import LocalModelLoader
@@ -135,8 +136,11 @@ def test_definition_owns_model_without_official_registration():
     assert QwenDriveQModel.loader.model_class == "gptqmodel.models.ports.qwen_drive.QwenDriveForConditionalGeneration"
     assert QwenDriveQModel.require_trust_remote_code is False
     assert QwenDriveQModel.fusable is None
-    for flag in ("_supports_sdpa", "_supports_flash_attn", "_no_split_modules", "input_modalities"):
-        assert getattr(QwenDriveForConditionalGeneration, flag) == getattr(Qwen3_5ForConditionalGeneration, flag)
+    features = QwenDriveForConditionalGeneration.attn_features
+    assert (FEATURE.ATTN_SDPA in features) == Qwen3_5ForConditionalGeneration._supports_sdpa
+    assert (FEATURE.ATTN_FLASH2 in features) == Qwen3_5ForConditionalGeneration._supports_flash_attn
+    assert QwenDriveForConditionalGeneration.no_split_modules == Qwen3_5ForConditionalGeneration._no_split_modules
+    assert QwenDriveForConditionalGeneration.input_modalities == Qwen3_5ForConditionalGeneration.input_modalities
 
 
 def test_entire_released_header_matches_meta_and_only_tied_head_is_omitted():

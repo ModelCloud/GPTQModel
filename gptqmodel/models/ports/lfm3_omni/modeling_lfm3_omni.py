@@ -24,6 +24,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 
@@ -275,14 +276,11 @@ class Lfm3OmniModelBase(TypedModelBase):
     config: Lfm3OmniConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["Lfm3OmniDepthDecoder"]
-    _skip_keys_device_placement = ["cache"]
-    _supports_flash_attn = True
-    _supports_sdpa = True
-    _supports_flex_attn = True
+    no_split_modules = ["Lfm3OmniDepthDecoder"]
+    placement_skip_keys = ["cache"]
+    attn_features = SDPA_FLEX | FLASH
 
-    _can_compile_fullgraph = True
-    _supports_attention_backend = True
+    supports_fullgraph = True
     input_modalities = ("image", "video", "audio", "text")
 
     @torch.no_grad()

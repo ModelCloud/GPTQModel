@@ -209,7 +209,7 @@ class InklingNormedEmbedding(nn.Embedding):
 
 
 class InklingModelBase(LlamaModelBase):
-    _keep_in_fp32_modules_strict = [
+    strict_fp32_patterns = [
         "attn_sconv",
         "mlp_sconv",
         "k_sconv",
@@ -219,13 +219,13 @@ class InklingModelBase(LlamaModelBase):
     ]
 
     config_class = InklingConfig
-    _can_set_experts_implementation_cached_value = True
+    supports_experts = True
     _can_record_outputs = {
         "hidden_states": InklingDecoderLayer,
         "attentions": InklingAttn,
         "router_logits": OutputRecorder(InklingTopkRouter, index=0),
     }
-    _no_split_modules = ["InklingDecoderLayer"]
+    no_split_modules = ["InklingDecoderLayer"]
 
     def _init_weights(self, module):
         super()._init_weights(module)

@@ -1041,7 +1041,7 @@ def _estimate_for_stack(
                                   _safe_get(source, "index_head_dim"))) or head_dim
                 pooled = head_dim + indexer_dims
                 tail_elements = 2 * rate * pooled * (4 if csa else 1)
-                # Port loaders honor `_keep_in_fp32_modules` (FP16-only via
+                # Port loaders honor `fp32_patterns` (FP16-only via
                 # `_get_dtype_plan` / `_native_fp32_checkpoint_names`) and skip
                 # compressor projections from FP8 conversion; bfloat16 and other
                 # dtypes retain the tail in `resolved_dtype`. StandaloneDeepseekV4

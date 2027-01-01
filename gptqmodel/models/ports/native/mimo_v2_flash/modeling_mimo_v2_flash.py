@@ -4,16 +4,21 @@
 
 import torch
 from torch import nn
-from ...runtime import DynamicCache
-from ...runtime import create_causal_mask, create_sliding_window_causal_mask
+
+from gptqmodel.capabilities import FEATURE
 
 from ...rotary import PatternRotaryEmbedding
 from ...runtime import (
+    DynamicCache,
     MoeModelOutputWithPast,
     OutputRecorder,
     capture_outputs,
-    initialization as init,
+    create_causal_mask,
+    create_sliding_window_causal_mask,
     merge_with_config_defaults,
+)
+from ...runtime import (
+    initialization as init,
 )
 from ..deepseek_v3.modeling_deepseek_v3 import (
     DeepseekV3DecoderLayer,
@@ -144,10 +149,10 @@ class MiMoV2FlashDecoderLayer(DeepseekV3DecoderLayer):
 
 class MiMoV2FlashModelBase(DeepseekV3ModelBase):
     # The checkpoint stores the router weight in float32, like the correction bias.
-    _keep_in_fp32_modules_strict = ["e_score_correction_bias", "router.weight"]
+    strict_fp32_patterns = ["e_score_correction_bias", "router.weight"]
 
     config_class = MiMoV2FlashConfig
-    _supports_sdpa = False
+    attn_features = DeepseekV3ModelBase.attn_features - {FEATURE.ATTN_SDPA}
     _can_record_outputs = {
         "hidden_states": MiMoV2FlashDecoderLayer,
         "attentions": MiMoV2FlashAttn,

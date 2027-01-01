@@ -306,7 +306,7 @@ def test_offloaded_weights_loader_map_is_repacked_in_place(monkeypatch, disk_bac
     # `dispatch_model`; swap its plain-dict map for the
     # `PrefixedDataset(OffloadedWeightsLoader)` a dispatched load attaches.
     cpu_offload(model, execution_device=torch.device("cpu"))
-    hook = layer._hf_hook
+    hook = layer._placement_hook
     assert layer.qweight.is_meta
     state_dict = {name: tensor.clone() for name, tensor in hook.weights_map.dataset.items()}
     index = {}
@@ -471,7 +471,7 @@ def test_post_init_offloaded_materializes_a_disk_layer_and_restores_meta():
     assert layer.calls == 1
     # The offload map stays authoritative: the hook re-materializes on forward.
     assert layer.qweight.is_meta
-    hook = layer._hf_hook
+    hook = layer._placement_hook
     hook.pre_forward(layer)
     try:
         assert not layer.qweight.is_meta
@@ -807,7 +807,7 @@ def test_hf_post_init_disk_offload_converts_v1_qzeros(monkeypatch, tmp_path):
     hf_gptqmodel_post_init(model, use_act_order=False)
 
     assert type(layer).__name__ == "TorchLinear"
-    hook = layer._hf_hook
+    hook = layer._placement_hook
     hook.pre_forward(layer)
     try:
         # `qzeros` is signed int32: 0x88888888 is -0x77777778.
@@ -852,7 +852,7 @@ def test_hf_post_init_cpu_snapshot_converts_v1_qzeros_before_repack(monkeypatch)
     hf_gptqmodel_post_init(model, use_act_order=False)
 
     assert type(layer).__name__ == "MarlinLinear"
-    hook = layer._hf_hook
+    hook = layer._placement_hook
     for name, want in expected_tensors.items():
         key = f"{hook.weights_map.prefix}{name}"
         torch.testing.assert_close(hook.weights_map.dataset[key], want, rtol=0, atol=0)
@@ -889,7 +889,7 @@ def test_post_init_refreshes_a_materialized_cpu_snapshot(monkeypatch):
 
     model = nn.Sequential(layer)
     cpu_offload(model, execution_device=torch.device("cpu"))
-    hook = layer._hf_hook
+    hook = layer._placement_hook
     # Materialize the payload on the execution device and leave it resident:
     # the stale snapshot the bridge can observe after the loader touched it.
     hook.pre_forward(layer)
@@ -925,7 +925,7 @@ def test_post_init_refreshes_a_materialized_cpu_snapshot_on_cuda():
 
     model = nn.Sequential(layer)
     cpu_offload(model, execution_device=torch.device("cuda:0"))
-    hook = layer._hf_hook
+    hook = layer._placement_hook
     hook.pre_forward(layer)
     layer.to("cpu")
     assert layer.qweight.device.type == "cpu"

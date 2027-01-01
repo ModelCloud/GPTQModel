@@ -21,6 +21,7 @@ from gptqmodel import (
     OffloadConfig,
     PlacementConfig,
 )
+from gptqmodel.capabilities import FEATURE
 from gptqmodel.models.definitions.pp_ocrv5_mobile_rec import PPOCRV5MobileRecQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.native.auto import NativeForTextRecognition, NativeProcessor
@@ -84,8 +85,7 @@ def test_svtr_attention_dispatches_sdpa_without_dense_weights():
     default = PPOCRV5MobileRecForTextRecognition(
         PPOCRV5MobileRecConfig(**options, backbone_config=_released_backbone_config())
     )
-    assert default._supports_sdpa
-    assert default._supports_attention_backend
+    assert FEATURE.ATTN_SDPA in default.attn_features
     assert default.config.resolved_attn == "sdpa"
 
     eager_config = PPOCRV5MobileRecConfig(attn_implementation="eager", **options)

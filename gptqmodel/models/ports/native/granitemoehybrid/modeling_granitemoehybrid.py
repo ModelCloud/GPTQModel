@@ -106,7 +106,7 @@ class GraniteMoeHybridDecoderLayer(GradientCheckpointingLayer):
 
 class GraniteMoeHybridModelBase(granite.GraniteMoeModelBase):
     config_class = GraniteMoeHybridConfig
-    _no_split_modules = ["GraniteMoeHybridDecoderLayer"]
+    no_split_modules = ["GraniteMoeHybridDecoderLayer"]
     _can_record_outputs = {
         "hidden_states": GraniteMoeHybridDecoderLayer,
         "attentions": GraniteMoeHybridAttn,

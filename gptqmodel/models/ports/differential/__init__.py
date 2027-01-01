@@ -6,6 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import FEATURE, FLASH
 from gptqmodel_torch.bitnet_ops import bitnet_input, normalize_online_source, ternary_weights
 from gptqmodel_torch.diffllama_attention import DifferentialMaps
 
@@ -23,6 +24,7 @@ from ..native.llama.modeling_llama import (
     eager_attn_forward,
 )
 from ..runtime import GenerationMixin, GradientCheckpointingLayer
+from ..runtime.parallel_plan import ParallelPlan
 
 
 class DiffLlamaConfig(LlamaConfig):
@@ -138,11 +140,10 @@ class DecoderBlock(GradientCheckpointingLayer):
 class DiffLlamaModel(LlamaModelBase):
     forward = LlamaModel.forward
     config_class = DiffLlamaConfig
-    _supports_flash_attn = False
-    _supports_flex_attn = False
+    attn_features = LlamaModelBase.attn_features - FLASH - {FEATURE.ATTN_FLEX}
     attn_class = DifferentialAttn
     mlp = LlamaMLP
-    _no_split_modules = ["DecoderBlock"]
+    no_split_modules = ["DecoderBlock"]
 
     def __init__(self, config):
         super().__init__(config)
@@ -163,13 +164,11 @@ class BitNetModel(DiffLlamaModel):
 class DiffLlamaForCausalLM(LlamaModelBase, GenerationMixin):
     forward = LlamaForCausalLM.forward
     _tied_weights_keys = LlamaForCausalLM._tied_weights_keys
-    _tp_plan = LlamaForCausalLM._tp_plan
-    _pp_plan = LlamaForCausalLM._pp_plan
+    parallel_defaults = ParallelPlan.lm_head(fsdp=False)
     config_class = DiffLlamaConfig
-    _supports_flash_attn = False
-    _supports_flex_attn = False
+    attn_features = LlamaModelBase.attn_features - FLASH - {FEATURE.ATTN_FLEX}
     backbone = DiffLlamaModel
-    _no_split_modules = ["DecoderBlock"]
+    no_split_modules = ["DecoderBlock"]
 
     def __init__(self, config):
         super().__init__(config)

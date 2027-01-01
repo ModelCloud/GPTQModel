@@ -567,7 +567,7 @@ class MiniCPMO26(MiniCPMO):
         if processor is None:
             if self.processor is None:
                 self.processor = MiniCPMOProcessor.load(
-                    self.config._name_or_path, config=self.config, tokenizer=tokenizer
+                    self.config.name_or_path, config=self.config, tokenizer=tokenizer
                 )
             processor = self.processor
 

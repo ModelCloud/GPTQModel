@@ -140,6 +140,7 @@ from transformers.generation.logits_process import (
 )
 from transformers.utils import get_available_devices as framework_get_available_devices
 
+from gptqmodel.capabilities import EAGER, FEATURE, FLASH2
 from gptqmodel.models.ports.runtime import (
     generation_config,
     generation_primitives,
@@ -1123,7 +1124,8 @@ class _FakeCausalLM(torch.nn.Module):
     def __init__(self, config, logits_processor_factory):
         super().__init__()
         self.config = config
-        self._supports_flash_attn = False
+        self.attn_features = EAGER
+        self._supports_flash_attn = False  # Transformers reference only
         self._device_mesh = None
         self.tp_plan = {}
         self._logits_processor_factory = logits_processor_factory
@@ -1727,3 +1729,24 @@ def test_generate_batch_matches_framework(monkeypatch, progress_bar, level):
         package_harness.generate_batch([], **{"max_requests_per_batch": 4})
     assert package_harness.generate_batch([], progress_bar=False) == {}
     assert framework_harness.generate_batch([], progress_bar=False) == {}
+
+
+@pytest.mark.parametrize("features, expected", [
+    (EAGER, "paged|eager"),
+    (EAGER | FLASH2, "flash_attention_2"),
+    (EAGER | FLASH2 | {FEATURE.ATTN_FLASH3}, "flash_attention_3"),
+])
+def test_auto_flash_switch_respects_port_versions(monkeypatch, features, expected):
+    monkeypatch.setattr(continuous_api, "is_flash_attn_3_available", lambda **kwargs: True)
+    monkeypatch.setattr(continuous_api, "is_flash_attn_2_available", lambda **kwargs: True)
+    changes = []
+    model = SimpleNamespace(
+        config=SimpleNamespace(resolved_attn="eager"),
+        dtype=torch.float16,
+        attn_features=features,
+        set_attn_implementation=changes.append,
+    )
+    manager = SimpleNamespace()
+    continuous_api.ContinuousBatchingManager.switch_to_cb_friendly_attn(manager, model)
+    assert changes == [expected]
+    assert manager._original_attn_impl == "eager"

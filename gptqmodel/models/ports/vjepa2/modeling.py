@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.attention import eager_attn
 
 from ..model_entry import TypedModelBase
@@ -129,8 +130,8 @@ class VJEPA2Model(TypedModelBase):
     main_input_name = "pixel_values_videos"
     base_model_prefix = "vjepa2"
     input_modalities = ("video",)
-    _supports_sdpa = True
-    _no_split_modules = ["VJEPA2Layer"]
+    attn_features = SDPA
+    no_split_modules = ["VJEPA2Layer"]
     _owns_checkpoint_key_normalization = True
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
 

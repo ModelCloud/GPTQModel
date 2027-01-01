@@ -7,6 +7,7 @@ import math
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_masked_grouped_attn, split_heads
 from gptqmodel_torch.llama_layers import TwoProjectionMLP
@@ -113,9 +114,9 @@ class CanaryModelBase(TypedModelBase):
     base_model_prefix = "model"
     main_input_name = "input_features"
     supports_gradient_checkpointing = True
-    _supports_sdpa = True
-    _no_split_modules = ["ParakeetEncoderBlock", "CanaryDecoderLayer"]
-    _skip_keys_device_placement = ["cache"]
+    attn_features = SDPA
+    no_split_modules = ["ParakeetEncoderBlock", "CanaryDecoderLayer"]
+    placement_skip_keys = ["cache"]
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state_dict)
 
 

@@ -7,6 +7,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA_FLEX
 from gptqmodel_torch.attention import repeat_kv
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import apply_rotary_prefix, rms_norm_with_float32_gain
@@ -512,10 +513,9 @@ class Step3p5Model(NativeModelBase):
     config_class = Step3p5Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _supports_sdpa = True
-    _supports_flex_attn = True
-    _keep_in_fp32_modules_strict = ["router_bias"]
-    _no_split_modules = ["Step3p5DecoderLayer"]
+    attn_features = SDPA_FLEX
+    strict_fp32_patterns = ["router_bias"]
+    no_split_modules = ["Step3p5DecoderLayer"]
     _can_record_outputs = {
         "hidden_states": OutputRecorder(
             target_class=Step3p5DecoderLayer,
@@ -766,11 +766,10 @@ class Step3p5ForCausalLM(NativeModelBase, GenerationMixin):
     config_class = Step3p5Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _supports_sdpa = True
-    _supports_flex_attn = True
+    attn_features = SDPA_FLEX
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
-    _keep_in_fp32_modules_strict = ["router_bias"]
-    _no_split_modules = ["Step3p5DecoderLayer"]
+    strict_fp32_patterns = ["router_bias"]
+    no_split_modules = ["Step3p5DecoderLayer"]
 
     def __init__(self, config):
         super().__init__(config)

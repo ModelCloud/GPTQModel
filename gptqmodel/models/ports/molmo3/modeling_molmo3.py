@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.molmo3_vision import PatchPositions, vision_blocks
 
@@ -48,8 +49,8 @@ class Molmo3ModelBase(TypedModelBase):
     # Native Transformers rules would rename the same weights a second time.
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _supports_sdpa = True
-    _no_split_modules = ["Qwen3DecoderLayer", "MolmoVisionBlock"]
+    attn_features = SDPA
+    no_split_modules = ["Qwen3DecoderLayer", "MolmoVisionBlock"]
     input_modalities = ("image", "video", "text")
     accepts_loss_kwargs = False
 

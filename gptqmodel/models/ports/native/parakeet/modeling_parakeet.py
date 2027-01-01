@@ -9,6 +9,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 
 from ...runtime import (
@@ -227,7 +228,7 @@ class ParakeetModelBase(NativeModelBase):
     config_class = ParakeetEncoderConfig
     main_input_name = "input_features"
     supports_gradient_checkpointing = True
-    _supports_sdpa = True
+    attn_features = SDPA
 
     def _init_weights(self, module):
         super()._init_weights(module)

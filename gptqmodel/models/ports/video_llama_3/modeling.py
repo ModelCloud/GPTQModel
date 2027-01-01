@@ -5,6 +5,8 @@
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
+
 from ..model_entry import TypedModelBase
 from ..native.deepseek_vl.modeling_deepseek_vl import ImageTokenGeneration
 from ..native.qwen2.modeling_qwen2 import Qwen2Model
@@ -25,7 +27,7 @@ class VideoLlama3ModelBase(TypedModelBase):
     base_model_prefix = "model"
     input_modalities = ("image", "video", "text")
     supports_gradient_checkpointing = True
-    _supports_sdpa = True
+    attn_features = SDPA
     _normalize_checkpoint_state_dict = staticmethod(normalized_state)
 
 

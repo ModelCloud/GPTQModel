@@ -23,8 +23,10 @@ import pcre
 import torch
 from torch import nn
 
+from gptqmodel.placement_policy import checkpoint_fp32_patterns
 from gptqmodel_torch.checkpoint_keys import expert_projection_bias_candidates
 from gptqmodel_torch.checkpoint_paths import validate_checkpoint_load_options
+from gptqmodel_torch.init_state import is_initialized, mark_initialized
 
 from ...._model_global_state import model_global_state_lock
 from .checkpoint import (
@@ -138,7 +140,7 @@ def build(cls, config, **kwargs):
     if "attn_implementation" in kwargs:
         config.resolved_attn = kwargs.pop("attn_implementation")
     if "experts_implementation" in kwargs:
-        config._experts_implementation = kwargs.pop("experts_implementation")
+        config.resolved_experts = kwargs.pop("experts_implementation")
 
     kwargs.pop("allow_all_kernels", None)
     kwargs.pop("trust_remote_code", None)
@@ -340,14 +342,7 @@ def _resolve_dtype(dtype, checkpoint_files, config, sharded_metadata, state_dict
 
 
 def _get_dtype_plan(model, dtype: torch.dtype) -> dict:
-    dtype_plan = {}
-    keep = getattr(model, "_keep_in_fp32_modules", None)
-    if keep is not None and dtype == torch.float16:
-        dtype_plan.update(dict.fromkeys(keep, torch.float32))
-    keep_strict = getattr(model, "_keep_in_fp32_modules_strict", None)
-    if keep_strict is not None and dtype in (torch.float16, torch.bfloat16):
-        dtype_plan.update(dict.fromkeys(keep_strict, torch.float32))
-    return dtype_plan
+    return dict.fromkeys(checkpoint_fp32_patterns(model, dtype), torch.float32)
 
 
 def _get_tied_weight_keys(model) -> list[str]:
@@ -825,12 +820,12 @@ def _mark_tied_weights_as_initialized(model, loading_info) -> None:
     tied = getattr(model, "all_tied_weights_keys", {}) or {}
     for tied_param in tied:
         param = model.get_parameter(tied_param)
-        setattr(param, "_is_hf_initialized", True)
+        mark_initialized(param)
     if model.is_custom_code():
         loading_info.missing_keys = {
             key
             for key in loading_info.missing_keys
-            if key in tied or not getattr(model.get_parameter_or_buffer(key), "_is_hf_initialized", False)
+            if key in tied or not is_initialized(model.get_parameter_or_buffer(key))
         }
 
 
@@ -1104,7 +1099,7 @@ def load(
     if "attn_implementation" in kwargs:
         config.resolved_attn = kwargs.pop("attn_implementation")
     if "experts_implementation" in kwargs:
-        config._experts_implementation = kwargs.pop("experts_implementation")
+        config.resolved_experts = kwargs.pop("experts_implementation")
 
     checkpoint_files, sharded_metadata = _resolve_checkpoint_files(
         src,
@@ -1332,7 +1327,7 @@ def _get_resized_lm_head(
     _copy_lm_head_original_to_resized(
         new_lm_head, old_lm_head, num_tokens_to_copy, transposed, has_new_lm_head_bias
     )
-    setattr(new_lm_head, "_is_hf_initialized", True)
+    mark_initialized(new_lm_head)
     return new_lm_head
 
 
@@ -1348,8 +1343,8 @@ def _resize_token_embeddings(model, new_num_tokens=None, pad_to_multiple_of=None
     new_embeddings = _get_resized_embeddings(
         model, old_embeddings, new_num_tokens, pad_to_multiple_of, mean_resizing
     )
-    if hasattr(old_embeddings, "_hf_hook"):
-        _reattach_hook(new_embeddings, old_embeddings._hf_hook)
+    if hasattr(old_embeddings, "_placement_hook"):
+        _reattach_hook(new_embeddings, old_embeddings._placement_hook)
     old_embeddings_requires_grad = old_embeddings.weight.requires_grad
     new_embeddings.requires_grad_(old_embeddings_requires_grad)
     model.set_input_embeddings(new_embeddings)
@@ -1371,8 +1366,8 @@ def resize_output_embeddings(model, new_num_tokens, mean_resizing=True):
             new_lm_head = _get_resized_lm_head(
                 model, old_lm_head, new_num_tokens, mean_resizing=mean_resizing
             )
-        if hasattr(old_lm_head, "_hf_hook"):
-            _reattach_hook(new_lm_head, old_lm_head._hf_hook)
+        if hasattr(old_lm_head, "_placement_hook"):
+            _reattach_hook(new_lm_head, old_lm_head._placement_hook)
         old_lm_head_requires_grad = old_lm_head.weight.requires_grad
         new_lm_head.requires_grad_(old_lm_head_requires_grad)
         model.set_output_embeddings(new_lm_head)

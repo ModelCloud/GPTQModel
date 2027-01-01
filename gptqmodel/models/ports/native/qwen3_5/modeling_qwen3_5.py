@@ -72,7 +72,7 @@ class Qwen3_5ModelBase(HybridModelBase):
         return False
 
     config_class = Qwen3_5Config
-    _no_split_modules = ["Qwen3_5DecoderLayer", "Qwen3_5VisionBlock"]
+    no_split_modules = ["Qwen3_5DecoderLayer", "Qwen3_5VisionBlock"]
 
 
 class Qwen3_5TextModel(HybridTextModel, Qwen3_5ModelBase):
@@ -86,7 +86,7 @@ class Qwen3_5TextModel(HybridTextModel, Qwen3_5ModelBase):
 
 class Qwen3_5ForCausalLM(LeapQuantGenerationMixin, Qwen2ForCausalLM, Qwen3_5ModelBase):
     config_class = Qwen3_5TextConfig
-    _no_split_modules = Qwen3_5ModelBase._no_split_modules
+    no_split_modules = Qwen3_5ModelBase.no_split_modules
 
     def __init__(self, config):
         Qwen3_5ModelBase.__init__(self, config)
@@ -128,21 +128,21 @@ class Qwen3_5VisionModel(Qwen3VLVisionModel, Qwen3_5ModelBase):
     rotary_class = Qwen3_5VisionRotaryEmbedding
     patch_class = Qwen3_5VisionPatchEmbed
     block_class = Qwen3_5VisionBlock
-    _no_split_modules = ["Qwen3_5VisionBlock"]
+    no_split_modules = ["Qwen3_5VisionBlock"]
 
     vision_output_class = BaseModelOutputWithPooling
 
 
 class Qwen3_5Model(Qwen3VLModel, Qwen3_5ModelBase):
     config_class = Qwen3_5Config
-    _no_split_modules = Qwen3_5ModelBase._no_split_modules
+    no_split_modules = Qwen3_5ModelBase.no_split_modules
     vision_class = Qwen3_5VisionModel
     text_class = Qwen3_5TextModel
 
 
 class Qwen3_5ForConditionalGeneration(LeapQuantGenerationMixin, Qwen3VLForConditionalGeneration, Qwen3_5ModelBase):
     config_class = Qwen3_5Config
-    _no_split_modules = Qwen3_5ModelBase._no_split_modules
+    no_split_modules = Qwen3_5ModelBase.no_split_modules
     composite_class = Qwen3_5Model
 
 

@@ -15,6 +15,7 @@ from ..native.llama.modeling_llama import (
     LlamaRotaryEmbedding,
 )
 from ..runtime import GenerationMixin, GradientCheckpointingLayer
+from ..runtime.parallel_plan import ParallelPlan
 
 
 class Jais2Config(LlamaConfig):
@@ -58,7 +59,7 @@ class Jais2DecoderLayer(GradientCheckpointingLayer):
 
 class Jais2Model(LlamaModelBase):
     config_class = Jais2Config
-    _no_split_modules = ["Jais2DecoderLayer"]
+    no_split_modules = ["Jais2DecoderLayer"]
     _can_record_outputs = {"hidden_states": Jais2DecoderLayer, "attentions": LlamaAttn}
     forward = LlamaModel.forward
 
@@ -75,11 +76,9 @@ class Jais2Model(LlamaModelBase):
 class Jais2ForCausalLM(LlamaModelBase, GenerationMixin):
     forward = LlamaForCausalLM.forward
     _tied_weights_keys = LlamaForCausalLM._tied_weights_keys
-    _tp_plan = LlamaForCausalLM._tp_plan
-    _pp_plan = LlamaForCausalLM._pp_plan
-    _fsdp_plan = LlamaForCausalLM._fsdp_plan
+    parallel_defaults = ParallelPlan.lm_head()
     config_class = Jais2Config
-    _no_split_modules = Jais2Model._no_split_modules
+    no_split_modules = Jais2Model.no_split_modules
     _can_record_outputs = Jais2Model._can_record_outputs
 
     def __init__(self, config):

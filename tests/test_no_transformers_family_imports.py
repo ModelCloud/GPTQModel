@@ -21,6 +21,7 @@ import pytest
 import torch
 
 from gptqmodel import OffloadConfig
+from gptqmodel.capabilities import FEATURE
 from gptqmodel.utils.load_policy import PlacementConfig
 
 
@@ -97,7 +98,7 @@ def test_definition_model_class_ignores_checkpoint_architecture_names():
     config.architectures = ["BertModel"]
     resolved = _definition_model_class(MODEL_MAP["llama"], config)
     assert resolved.__module__ == "gptqmodel.models.ports.native.llama.modeling_llama"
-    assert resolved._supports_flash_attn
+    assert FEATURE.ATTN_FLASH2 in resolved.attn_features
 
 
 @pytest.mark.cpu

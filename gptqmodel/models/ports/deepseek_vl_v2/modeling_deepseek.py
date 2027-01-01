@@ -30,6 +30,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from gptqmodel.capabilities import SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
 
 from ..model_entry import TypedModelBase
@@ -441,12 +442,10 @@ class DeepseekV2ModelBase(TypedModelBase):
     config_class = DeepseekV2Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["DeepseekV2DecoderLayer"]
-    _skip_keys_device_placement = ["cache"]
-    _supports_sdpa = True
-    _supports_flex_attn = True
-    _supports_attention_backend = True
-    _can_compile_fullgraph = False  # data-dependent expert dispatch
+    no_split_modules = ["DeepseekV2DecoderLayer"]
+    placement_skip_keys = ["cache"]
+    attn_features = SDPA_FLEX
+    supports_fullgraph = False  # data-dependent expert dispatch
     _can_record_outputs = {
         "hidden_states": DeepseekV2DecoderLayer,
         "attentions": [DeepseekV2Attn, DenseAttn],

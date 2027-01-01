@@ -12,6 +12,8 @@ layers read and write a ``DynamicCache`` with batch, head and sequence axes.
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
+
 from ..model_entry import TypedModelBase
 from ..runtime import (
     BaseModelOutputWithPast,
@@ -31,10 +33,10 @@ from .configuration_chatglm import ChatGLMConfig
 class ChatGLMModelBase(TypedModelBase):
     config_class = ChatGLMConfig
     base_model_prefix = "transformer"
-    _no_split_modules = ["GLMBlock"]
-    _supports_sdpa = True
+    no_split_modules = ["GLMBlock"]
+    attn_features = SDPA
     supports_gradient_checkpointing = True
-    _skip_keys_device_placement = ["cache"]
+    placement_skip_keys = ["cache"]
     _can_record_outputs = {"hidden_states": [core.GLMBlock, core_glm4.GLMBlock]}
 
     def _init_weights(self, module):

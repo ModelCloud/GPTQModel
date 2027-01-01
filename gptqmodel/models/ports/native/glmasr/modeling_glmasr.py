@@ -7,6 +7,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import FLASH, SDPA
 from gptqmodel_torch.activations import ACT2FN
 
 from ...runtime import (
@@ -85,8 +86,7 @@ class GlmAsrModelBase(NativeModelBase):
     config_class = GlmAsrConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _supports_sdpa = True
-    _supports_flash_attn = True
+    attn_features = SDPA | FLASH
 
 
 class GlmAsrEncoder(GlmAsrModelBase):

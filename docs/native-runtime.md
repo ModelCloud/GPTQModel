@@ -1,0 +1,55 @@
+# Native inference state
+
+Native ports keep model capabilities, runtime plans and per-request tensors separate. This prevents a decode request from changing the expert backend used by another request on the same model.
+
+| Operation | Previous behavior | Native behavior |
+| --- | --- | --- |
+| Expert selection | Inspect module source and consult the registry on every forward | Record decorator support at import and bind an `ExpertsPlan` when selecting a backend |
+| Decode | Save immediate children, recursively change shared configs, then restore | Use `decode_experts` to select the decode kernel in the current context and reset it on exit |
+| Token preparation | Store device tensors on a generation config | Pass a request-local `GenerationState` through sampling, beam search and assisted generation |
+| Attention | Read several independent backend flags | Check `attn_features` for the specific requested version |
+| Load and placement | Collect independent lists and private parallel maps | Bind a `PlacementPolicy` and copy the model's `ParallelPlan` |
+| Save | Track origin and changes in private config fields | Keep `GenerationOrigin` and runtime plans out of checkpoint payloads |
+
+## Expert dispatch
+
+```mermaid
+flowchart TD
+  A[set_experts_implementation] --> B[Resolve every requested component]
+  B -->|invalid path or backend| C[Raise before updating configs]
+  B -->|valid| D[Bind ExpertsPlan per config]
+  D --> E{Expert forward}
+  E -->|grouped_mm in accelerated decode scope| F[decode_kernel]
+  E -->|otherwise| G[kernel or model eager implementation]
+  F --> H[Exit decode scope and reset context]
+```
+
+Use the underlying native model between requests. A scalar changes the entire tree. A mapping targets named paths, with an empty string for the root. The snapshot includes nested paths, including components with different backend choices.
+
+```python
+from gptqmodel import EXPERTS
+
+def configure_experts(model):
+    previous = model.get_experts_implementation()
+    model.set_experts_implementation(EXPERTS.GROUPED_MM)
+    return previous
+```
+
+Restore explicitly with `model.set_experts_implementation(previous)`. For normal generation the runtime handles decode selection automatically. CPU and supported MPS versions keep grouped execution. Other accelerated decode paths can use batched multiplication, which may consume more memory for selected weights. Finish active requests before explicitly reconfiguring the model and recapture any CUDA graphs after changing kernels.
+
+## Loading and execution
+
+```mermaid
+flowchart LR
+  A[Model defaults] --> B[ParallelPlan.copy]
+  B --> C[Include child rules by path]
+  A --> D[bind_placement_policy]
+  D --> E[Partition modules and select checkpoint precision]
+  E --> F[Place weights and preserve initialization guards]
+  F --> G[Prepare GenerationState on the input device]
+  G --> H[Generate tokens]
+```
+
+Use `no_split_modules` and `placement_skip_keys` for placement boundaries. Regular `fp32_patterns` apply to FP16 loads. Strict patterns also apply to BF16. Use `module_hook` to inspect placement hooks and `is_initialized` to check whether a tensor is already populated.
+
+Ports declare `stateful` and `supports_fullgraph` independently. A port declaring `supports_fullgraph = False` uses a local compile configuration that allows graph breaks. The caller can reuse the original request with a different model.

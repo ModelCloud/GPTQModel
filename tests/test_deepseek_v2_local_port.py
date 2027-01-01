@@ -126,7 +126,7 @@ def test_tiny_cpu_experts_after_native_model_construction(dtype):
         native(ids, use_cache=False).logits,
         rtol=0, atol=0,
     )
-    assert actual.config._experts_implementation == "eager"
+    assert actual.config.resolved_experts == "eager"
 
 
 @pytest.mark.parametrize("q_rank", [None, 8], ids=["lite", "full"])
@@ -604,8 +604,8 @@ def test_cache_class_is_rejected_as_a_forward_argument(family):
 
 def test_static_cache_compilation_is_not_advertised():
     hf_model = model()
-    assert hf_model._can_compile_fullgraph is False
-    assert hf_model.model._can_compile_fullgraph is False
+    assert hf_model.supports_fullgraph is False
+    assert hf_model.model.supports_fullgraph is False
 
 
 @pytest.mark.parametrize("kind", ["partial", "unequal", "extra"])

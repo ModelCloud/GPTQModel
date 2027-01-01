@@ -11,8 +11,7 @@ introspection and the loss dispatch. Checkpoint load/save live in
 
 from __future__ import annotations
 
-import inspect
-import sys
+from dataclasses import replace
 from itertools import cycle
 from typing import Callable
 
@@ -20,39 +19,34 @@ import pcre
 import torch
 from torch import nn
 
-from gptqmodel.capabilities import ATTN
+from gptqmodel.capabilities import ATTN, EAGER, FEATURE
+from gptqmodel.placement_policy import PlacementPolicy
+from gptqmodel_torch.init_state import is_initialized, mark_initialized
 
 from ..rope_parameters import ROPE_INIT_FUNCTIONS
 from .attention import ALL_ATTN_FUNCTIONS, attn_backend_name, resolve_attn
 from .generation import CompileConfig, GenerationConfig
 from .loss import LOSS_MAPPING
 from .output_capturing import _CAN_RECORD_REGISTRY
+from .parallel_plan import ParallelPlan
 
 
 def _initialize(tensor: torch.Tensor, op, *args, **kwargs) -> None:
     """Apply ``op`` to ``tensor`` unless the checkpoint already filled it."""
-    if getattr(tensor, "_is_hf_initialized", False):
+    if is_initialized(tensor):
         return
     with torch.no_grad():
         op(tensor, *args, **kwargs)
 
 
 class _ParallelPlanMixin:
-    """Package-owned parallel-plan storage for the model base.
+    """Build per-instance loader plans from port defaults, config and child models."""
 
-    Ports declare ``_tp_plan`` / ``_ep_plan`` / ``_pp_plan`` / ``_fsdp_plan``
-    (or config ``base_model_*_plan`` fields); ``post_init`` collects them onto
-    the instance so a distributed loader can consume them. Applying the plans
-    stays with the loader boundary.
-    """
-
+    parallel_defaults = ParallelPlan()
+    parallel_plan: ParallelPlan
     _device_mesh = None
     _is_distributed_loading_by_transformers = False
     _mesh_manager = None
-    _tp_plan = None
-    _ep_plan = None
-    _pp_plan = None
-    _fsdp_plan = None
     _tp_size = None
     _fsdp_size = None
 
@@ -61,64 +55,55 @@ class _ParallelPlanMixin:
         return self._is_distributed_loading_by_transformers
 
     def init_parallel_plans(self) -> None:
-        model_cls = type(self)
-        self._tp_plan = dict(getattr(model_cls, "_tp_plan", None) or {})
-        self._ep_plan = dict(getattr(model_cls, "_ep_plan", None) or {})
-        self._pp_plan = dict(getattr(model_cls, "_pp_plan", None) or {})
-        self._fsdp_plan = dict(getattr(model_cls, "_fsdp_plan", None) or {})
-
+        plan = self.parallel_defaults.copy()
         if self.base_model is self:
-            self._pp_plan.update(self.config.base_model_pp_plan or {})
-            self._tp_plan.update(self.config.base_model_tp_plan or {})
-            self._ep_plan.update(self.config.base_model_ep_plan or {})
-            self._fsdp_plan.update(self.config.base_model_fsdp_plan or {})
-            if self._tp_plan and isinstance(getattr(self, "embed_tokens", None), nn.Embedding):
-                self._tp_plan = {"embed_tokens": "embedding_rowwise", **self._tp_plan}
+            plan.pp.update(self.config.base_model_pp_plan or {})
+            plan.tp.update(self.config.base_model_tp_plan or {})
+            plan.ep.update(self.config.base_model_ep_plan or {})
+            plan.fsdp.update(self.config.base_model_fsdp_plan or {})
+            if plan.tp and isinstance(getattr(self, "embed_tokens", None), nn.Embedding):
+                plan.tp = {"embed_tokens": "embedding_rowwise", **plan.tp}
 
         for name, module in self.named_children():
-            if plan := getattr(module, "_ep_plan", None):
-                self._ep_plan.update({f"{name}.{k}": v for k, v in plan.copy().items()})
-            if plan := getattr(module, "_tp_plan", None):
-                self._tp_plan.update({f"{name}.{k}": v for k, v in plan.copy().items()})
-            if plan := getattr(module, "_pp_plan", None):
-                self._pp_plan.update({f"{name}.{k}": v for k, v in plan.copy().items()})
-            if plan := getattr(module, "_fsdp_plan", None):
-                self._fsdp_plan.update({f"{name}.{k}": v for k, v in plan.copy().items()})
+            child = getattr(module, "parallel_plan", None)
+            if isinstance(child, ParallelPlan):
+                plan.include(name, child)
+        self.parallel_plan = plan
 
     @property
     def tp_plan(self) -> dict[str, str]:
-        return self._tp_plan
+        return self.parallel_plan.tp
 
     @tp_plan.setter
     def tp_plan(self, plan: dict[str, str] | None):
-        self._tp_plan = {} if plan is None else plan
+        self.parallel_plan.tp = {} if plan is None else plan
 
     @property
     def ep_plan(self) -> dict[str, str]:
-        return self._ep_plan
+        return self.parallel_plan.ep
 
     @ep_plan.setter
     def ep_plan(self, plan: dict[str, str] | None):
-        self._ep_plan = {} if plan is None else plan
+        self.parallel_plan.ep = {} if plan is None else plan
 
     @property
     def fsdp_plan(self) -> dict[str, str]:
-        return self._fsdp_plan
+        return self.parallel_plan.fsdp
 
     @fsdp_plan.setter
     def fsdp_plan(self, plan: dict[str, str] | None):
-        self._fsdp_plan = {} if plan is None else plan
+        self.parallel_plan.fsdp = {} if plan is None else plan
 
     @property
-    def pp_plan(self) -> dict[str, tuple[str, str]]:
-        return self._pp_plan
+    def pp_plan(self) -> dict[str, tuple[list[str], list[str]]]:
+        return self.parallel_plan.pp
 
     @pp_plan.setter
-    def pp_plan(self, plan: dict[str, tuple[str, str]] | None):
-        self._pp_plan = {} if plan is None else plan
+    def pp_plan(self, plan: dict[str, tuple[list[str], list[str]]] | None):
+        self.parallel_plan.pp = {} if plan is None else plan
 
 
-class ModelBase(_ParallelPlanMixin, nn.Module):
+class ModelBase(_ParallelPlanMixin, PlacementPolicy, nn.Module):
     """Minimal package-owned model base used by all ports."""
 
     config_class = None
@@ -128,17 +113,11 @@ class ModelBase(_ParallelPlanMixin, nn.Module):
     _input_embed_layer = "token_embedding"
     _INPUT_EMBEDDING_LEGACY_NAMES = ("embeddings",)
     generation_config_class = GenerationConfig
-    _supports_sdpa = False
-    _supports_flash_attn = False
-    _supports_flex_attn = False
-    _supports_attention_backend = False
-    _is_stateful = False
+    attn_features: frozenset[FEATURE] = EAGER
+    stateful: bool = False
+    supports_fullgraph: bool | None = None
     supports_gradient_checkpointing = False
     _can_record_outputs = {}
-    _no_split_modules = None
-    _skip_keys_device_placement = None
-    _keep_in_fp32_modules = None
-    _keep_in_fp32_modules_strict = None
     _tied_weights_keys = None
     _keys_to_ignore_on_load_missing = None
     _keys_to_ignore_on_load_unexpected = None
@@ -146,6 +125,7 @@ class ModelBase(_ParallelPlanMixin, nn.Module):
 
     def __init__(self, config, *inputs, **kwargs):
         nn.Module.__init__(self)
+        self.parallel_plan = self.parallel_defaults.copy()
         self.config = config
         self.name_or_path = getattr(config, "name_or_path", "")
         self.kernel_config = None
@@ -159,11 +139,10 @@ class ModelBase(_ParallelPlanMixin, nn.Module):
                 config.bind_attn(attn)
             else:
                 config.resolved_attn = attn
-        if config._experts_implementation is None:
-            config._experts_implementation_internal = (
-                "grouped_mm" if self._can_set_experts_implementation() else "eager"
-            )
+        if config.resolved_experts is None:
+            from .moe import resolve_experts
 
+            config.experts_plan = resolve_experts("grouped_mm" if self._can_set_experts_implementation() else "eager")
         candidates = [name for name in LOSS_MAPPING if name in type(self).__name__]
         self.loss_type = max(candidates, key=len) if candidates else None
         if self.can_generate():
@@ -186,38 +165,23 @@ class ModelBase(_ParallelPlanMixin, nn.Module):
     def is_custom_code(cls) -> bool:
         return True
 
+    supports_experts: bool | None = None
+
     @classmethod
     def _can_set_experts_implementation(cls) -> bool:
-        """Mirror the framework 5.26 source heuristic for dynamic expert dispatch."""
-        cached = getattr(cls, "_can_set_experts_implementation_cached_value", None)
-        if isinstance(cached, bool):
-            return cached
-        class_module = sys.modules.get(cls.__module__)
-        if class_module is None:
-            return False
-        try:
-            code = inspect.getsource(class_module)
-        except (OSError, TypeError):
-            return False
-        can_set = "@use_experts_implementation" in code
-        cls._can_set_experts_implementation_cached_value = can_set
-        return can_set
+        from .moe import EXPERTS_MODULES
+
+        return cls.supports_experts if cls.supports_experts is not None else cls.__module__ in EXPERTS_MODULES
 
     @classmethod
     def _can_set_attn_implementation(cls) -> bool:
-        cached = getattr(cls, "_can_set_attn_implementation_cached_value", None)
-        return cached if isinstance(cached, bool) else True
+        return True
 
     def get_experts_implementation(self) -> dict[str, str | None]:
-        implementations = {"": self.config._experts_implementation}
-        for key in self.config.sub_configs:
-            subconfig = getattr(self.config, key, None)
-            if subconfig is not None:
-                implementations[key] = subconfig._experts_implementation
-        return implementations
+        return {path: cfg.resolved_experts for path, cfg in self.config.iter_experts_configs()}
 
     def set_experts_implementation(self, experts_implementation: str | dict) -> None:
-        self.config._experts_implementation = experts_implementation
+        self.config.resolved_experts = experts_implementation
 
     def get_attn_implementation(self) -> dict[str, str | None]:
         implementations = {"": self.config.resolved_attn}
@@ -509,7 +473,7 @@ class ModelBase(_ParallelPlanMixin, nn.Module):
         self, attn_implementation, is_init_check: bool = False, allow_all_kernels: bool = False
     ) -> str:
         if attn_implementation is None:
-            return "sdpa" if self._supports_sdpa else "eager"
+            return "sdpa" if FEATURE.ATTN_SDPA in self.attn_features else "eager"
         if not isinstance(attn_implementation, str):
             raise ValueError(f"Unknown attention implementation {attn_implementation!r}.")
 
@@ -517,18 +481,18 @@ class ModelBase(_ParallelPlanMixin, nn.Module):
         if backend != "eager" and (backend not in ALL_ATTN_FUNCTIONS or backend.startswith("paged|")):
             raise ValueError(f"Unknown attention implementation {attn_implementation!r}.")
 
-        if backend.startswith("flash_attention_") and not self._supports_flash_attn:
+        if backend.startswith("flash_attention_") and FEATURE(backend) not in self.attn_features:
             version = backend.removeprefix("flash_attention_")
             raise ValueError(
                 f"{self.__class__.__name__} does not support Flash Attention {version}. "
                 'Use `attn=EagerAttn()` or `attn=SDPAttn()`.'
             )
-        if backend == "flex_attention" and not self._supports_flex_attn:
+        if backend == "flex_attention" and FEATURE.ATTN_FLEX not in self.attn_features:
             raise ValueError(
                 f"{self.__class__.__name__} does not support flex_attention. "
                 'Use `attn=EagerAttn()` or `attn=SDPAttn()`.'
             )
-        if backend == "sdpa" and not self._supports_sdpa:
+        if backend == "sdpa" and FEATURE.ATTN_SDPA not in self.attn_features:
             raise ValueError(
                 f"{self.__class__.__name__} does not support scaled_dot_product_attention (sdpa). "
                 'Use `attn=EagerAttn()`.'
@@ -558,6 +522,10 @@ class ModelBase(_ParallelPlanMixin, nn.Module):
         if "llama4" in self.config.model_type:
             return self.__call__
         compile_config = compile_config or self._default_compile_config()
+        # A port may use data-dependent control flow. Keep the caller's request
+        # intact when sharing it with another model that can compile full graphs.
+        if compile_config.fullgraph and self.supports_fullgraph is False:
+            compile_config = replace(compile_config, fullgraph=False)
         generation_config = getattr(self, "generation_config", None)
         default_config = getattr(generation_config, "compile_config", None) or self._default_compile_config()
         if (
@@ -622,10 +590,7 @@ class ModelBase(_ParallelPlanMixin, nn.Module):
         self.init_parallel_plans()
         self._sync_derived_subconfig_attn()
         self.all_tied_weights_keys = self.get_expanded_tied_weights_keys(all_submodels=False)
-        self._keep_in_fp32_modules = set(self._keep_in_fp32_modules or ())
-        self._keep_in_fp32_modules_strict = set(self._keep_in_fp32_modules_strict or ())
-        self._no_split_modules = set(self._no_split_modules or ())
-        self._skip_keys_device_placement = set(self._skip_keys_device_placement or ())
+        self.bind_placement_policy(self.children())
         self._keys_to_ignore_on_load_unexpected = set(self._keys_to_ignore_on_load_unexpected or ())
         self._keys_to_ignore_on_load_missing = set(self._keys_to_ignore_on_load_missing or ())
         self._keys_to_ignore_on_save = set(self._keys_to_ignore_on_save or ())
@@ -633,14 +598,6 @@ class ModelBase(_ParallelPlanMixin, nn.Module):
         for name, module in self.named_children():
             if tied := getattr(module, "all_tied_weights_keys", None):
                 self.all_tied_weights_keys.update({f"{name}.{k}": f"{name}.{v}" for k, v in tied.items()})
-            if keep_fp32 := getattr(module, "_keep_in_fp32_modules", None):
-                self._keep_in_fp32_modules.update(keep_fp32)
-            if keep_fp32_strict := getattr(module, "_keep_in_fp32_modules_strict", None):
-                self._keep_in_fp32_modules_strict.update(keep_fp32_strict)
-            if no_split := getattr(module, "_no_split_modules", None):
-                self._no_split_modules.update(no_split)
-            if skip_keys := getattr(module, "_skip_keys_device_placement", None):
-                self._skip_keys_device_placement.update(skip_keys)
             if ignore_unexpected := getattr(module, "_keys_to_ignore_on_load_unexpected", None):
                 self._keys_to_ignore_on_load_unexpected.update(ignore_unexpected)
             if ignore_missing := getattr(module, "_keys_to_ignore_on_load_missing", None):
@@ -690,16 +647,16 @@ class ModelBase(_ParallelPlanMixin, nn.Module):
         return targets
 
     def _initialize_weights(self, module: nn.Module, is_custom_code: bool = True) -> None:
-        if getattr(module, "_is_hf_initialized", False):
+        if is_initialized(module):
             return
         targets = self._init_target_tensors(module)
         if is_custom_code and targets and all(
-            getattr(tensor, "_is_hf_initialized", False) for tensor in targets
+            is_initialized(tensor) for tensor in targets
         ):
-            module._is_hf_initialized = True
+            mark_initialized(module)
             return
         self._init_weights(module)
-        module._is_hf_initialized = True
+        mark_initialized(module)
 
     def _init_weights(self, module: nn.Module) -> None:
         """Generic initializer for the standard module types."""
@@ -727,7 +684,7 @@ class ModelBase(_ParallelPlanMixin, nn.Module):
                     _initialize(param, nn.init.constant_, 0.0)
         elif isinstance(module, nn.Embedding):
             _initialize(module.weight, nn.init.normal_, mean=0.0, std=std)
-            if module.padding_idx is not None and not getattr(module.weight, "_is_hf_initialized", False):
+            if module.padding_idx is not None and not is_initialized(module.weight):
                 with torch.no_grad():
                     module.weight[module.padding_idx].zero_()
         elif isinstance(module, nn.MultiheadAttention):

@@ -81,7 +81,7 @@ class GPTNeoXJapaneseLayer(GradientCheckpointingLayer):
 class GPTNeoXJapaneseModel(GPTNeoXModelBase):
     config_class = GPTNeoXJapaneseConfig
     base_model_prefix = "gpt_neox_japanese"
-    _no_split_modules = ["GPTNeoXJapaneseLayer"]
+    no_split_modules = ["GPTNeoXJapaneseLayer"]
     _can_record_outputs = {"hidden_states": GPTNeoXJapaneseLayer, "attentions": JapaneseAttn}
     forward = GPTNeoXModel.forward
     get_input_embeddings = GPTNeoXModel.get_input_embeddings
@@ -101,7 +101,7 @@ class GPTNeoXJapaneseModel(GPTNeoXModelBase):
 class GPTNeoXJapaneseForCausalLM(GPTNeoXModelBase, GenerationMixin):
     config_class = GPTNeoXJapaneseConfig
     base_model_prefix = "gpt_neox_japanese"
-    _no_split_modules = GPTNeoXJapaneseModel._no_split_modules
+    no_split_modules = GPTNeoXJapaneseModel.no_split_modules
     _can_record_outputs = GPTNeoXJapaneseModel._can_record_outputs
     _tied_weights_keys = {"embed_out.weight": "gpt_neox_japanese.token_embedding.weight"}
     forward = LlamaForCausalLM.forward

@@ -393,7 +393,7 @@ def test_has_offloaded_params_flattens_sequential_hook(tmp_path):
     linear = nn.Linear(4, 4)
     disk_offload(linear, str(tmp_path), execution_device="cpu")
 
-    assert isinstance(linear._hf_hook, SequentialHook)
+    assert isinstance(linear._placement_hook, SequentialHook)
     assert has_offloaded_params(linear)
 
 
@@ -416,19 +416,19 @@ def test_undo_offload_to_disk_restores_offload_hook_inside_sequential_hook(tmp_p
         weights_map=OffloadedWeightsLoader(save_folder=offload_dir),
     )
 
-    assert isinstance(model._hf_hook, SequentialHook)
+    assert isinstance(model._placement_hook, SequentialHook)
     assert has_offloaded_params(model)
     undo_offload_to_disk(model, device=torch.device("cpu"))
 
     torch.testing.assert_close(model.weight, reference.weight, rtol=0, atol=0)
     torch.testing.assert_close(model.bias, reference.bias, rtol=0, atol=0)
-    assert not hasattr(model, "_hf_hook")
+    assert not hasattr(model, "_placement_hook")
 
 
 def test_align_module_device_unwinds_other_hooks_after_cleanup_failure(tmp_path, monkeypatch):
     block = nn.Sequential(nn.Linear(4, 4), nn.Linear(4, 4))
     disk_offload(block, str(tmp_path), execution_device="cpu")
-    first, last = (layer._hf_hook for layer in block)
+    first, last = (layer._placement_hook for layer in block)
     original_cleanup = last._offload_weights
 
     def fail_after_offload(module):
@@ -1071,10 +1071,33 @@ def test_hook_install_remove_restores_forward():
     layer = nn.Linear(4, 4)
     original = layer.forward
     add_hook_to_module(layer, AlignDevicesHook(execution_device="cpu", io_same_device=True))
-    assert layer._hf_hook.io_same_device
-    layer(torch.randn(1, 4))
+    assert layer._placement_hook.io_same_device
+    assert not hasattr(layer, "_hf_hook") and not hasattr(layer, "_old_forward")
+    assert layer._placement_forward == original
+    inputs = torch.randn(1, 4)
+    torch.testing.assert_close(layer(inputs), original(inputs))
     remove_hook_from_submodules(layer)
-    assert not hasattr(layer, "_hf_hook") and layer.forward == original
+    assert not hasattr(layer, "_placement_hook")
+    assert not hasattr(layer, "_placement_forward")
+    assert layer.forward == original
+
+
+def test_placement_hook_preserves_rebound_forward_on_removal():
+    layer = nn.Linear(4, 4)
+    inputs = torch.randn(1, 4)
+    original = layer.forward
+    add_hook_to_module(layer, AlignDevicesHook(execution_device="cpu"))
+    wrapper = layer.forward
+
+    def replacement(x):
+        return original(x) + 1
+
+    layer._placement_forward = replacement
+    assert layer.forward is wrapper
+    torch.testing.assert_close(layer(inputs), original(inputs) + 1)
+    remove_hook_from_submodules(layer)
+    assert layer.forward is replacement
+    torch.testing.assert_close(layer(inputs), original(inputs) + 1)
 
 
 def test_send_to_device_preserves_containers():

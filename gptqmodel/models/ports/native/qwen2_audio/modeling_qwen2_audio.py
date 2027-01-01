@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.log_mel_encoder import log_mel_embeddings
 
 from ...runtime import (
@@ -62,7 +63,7 @@ class Qwen2AudioCausalLMOutputWithPast(CausalLMOutputWithPast):
 class Qwen2AudioModelBase(NativeModelBase):
     config_class = Qwen2AudioConfig
     base_model_prefix = "model"
-    _supports_sdpa = True
+    attn_features = SDPA
     supports_gradient_checkpointing = True
 
 

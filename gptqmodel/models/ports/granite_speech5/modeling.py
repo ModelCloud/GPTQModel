@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.attention import eager_grouped_attn
 
 from ..ctc import greedy_ctc_output
@@ -156,9 +157,9 @@ class GraniteSpeech5Encoder(TypedModelBase):
     base_model_prefix = "encoder"
     input_modalities = ("audio",)
     supports_gradient_checkpointing = True
-    _supports_sdpa = True
-    _keep_in_fp32_modules_strict = ["conv.batchnorm"]
-    _no_split_modules = ["GraniteSpeech5Layer"]
+    attn_features = SDPA
+    strict_fp32_patterns = ["conv.batchnorm"]
+    no_split_modules = ["GraniteSpeech5Layer"]
     _can_record_outputs = {"hidden_states": GraniteSpeech5Layer}
 
     def __init__(self, config):
@@ -207,9 +208,9 @@ class GraniteSpeech5ForCTC(TypedModelBase, GenerationMixin):
     base_model_prefix = "encoder"
     input_modalities = ("audio",)
     supports_gradient_checkpointing = True
-    _supports_sdpa = True
-    _keep_in_fp32_modules_strict = ["conv.batchnorm"]
-    _no_split_modules = ["GraniteSpeech5Layer"]
+    attn_features = SDPA
+    strict_fp32_patterns = ["conv.batchnorm"]
+    no_split_modules = ["GraniteSpeech5Layer"]
 
     def __init__(self, config):
         super().__init__(config)

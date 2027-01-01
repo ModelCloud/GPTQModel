@@ -7,6 +7,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import EAGER
 from gptqmodel_torch.activations import ACT2FN
 
 from ..model_entry import TypedModelBase
@@ -41,10 +42,7 @@ class GroupViTEncoder(CLIPEncoder):
 class GroupViTTextModel(CLIPTextModel):
     config_class = GroupViTTextConfig
     encoder_class = GroupViTEncoder
-    _supports_sdpa = False
-    _supports_flash_attn = False
-    _supports_flex_attn = False
-    _supports_attention_backend = False
+    attn_features = EAGER
 
 
 class Mixer(nn.Module):
@@ -199,10 +197,7 @@ class GroupViTOutput(ModelOutput):
 class GroupViTModel(TypedModelBase):
     config_class = GroupViTConfig
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
-    _supports_sdpa = False
-    _supports_flash_attn = False
-    _supports_flex_attn = False
-    _supports_attention_backend = False
+    attn_features = EAGER
 
     def __init__(self, config):
         super().__init__(config)
@@ -258,10 +253,7 @@ class GroupViTVisionModel(TypedModelBase):
     config_class = GroupViTVisionConfig
     main_input_name = "pixel_values"
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
-    _supports_sdpa = False
-    _supports_flash_attn = False
-    _supports_flex_attn = False
-    _supports_attention_backend = False
+    attn_features = EAGER
 
     def __init__(self, config):
         super().__init__(config)

@@ -123,8 +123,8 @@ def test_offload_quantize_keeps_strict_fp32_router_bias(tmp_path):
 
 
 class _PinnedShell(torch.nn.Module):
-    _keep_in_fp32_modules_strict = ["keep_buf", "keep_param"]
-    _keep_in_fp32_modules = ["nonstrict_buf"]
+    strict_fp32_patterns = ["keep_buf", "keep_param"]
+    fp32_patterns = ["nonstrict_buf"]
 
     def __init__(self):
         super().__init__()
@@ -148,7 +148,7 @@ def _bf16_meta_shell():
 
 
 def test_shell_pin_honors_the_strict_declaration_for_half_builds():
-    # Both half dtypes pin `_keep_in_fp32_modules_strict`; the fp16-only
+    # Both half dtypes pin `strict_fp32_patterns`; the fp16-only
     # non-strict list is not a shell dtype contract (see the helper docstring).
     for dtype in (torch.bfloat16, torch.float16):
         shell = _bf16_meta_shell()

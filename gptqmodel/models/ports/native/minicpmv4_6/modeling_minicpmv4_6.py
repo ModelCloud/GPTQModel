@@ -7,6 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 from torch.nn.modules.utils import _pair
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 
 from ...runtime import (
@@ -118,8 +119,7 @@ class MiniCPMV4_6VisionModelBase(NativeModelBase):
     config_class = MiniCPMV4_6VisionConfig
     main_input_name = "pixel_values"
     supports_gradient_checkpointing = True
-    _supports_sdpa = True
-    _supports_attention_backend = True
+    attn_features = SDPA
 
     @classmethod
     def _can_set_attn_implementation(cls):
@@ -203,8 +203,7 @@ class MiniCPMV4_6ModelBase(NativeModelBase):
     base_model_prefix = "model"
     input_modalities = ("image", "text", "video")
     supports_gradient_checkpointing = True
-    _supports_sdpa = True
-    _supports_attention_backend = True
+    attn_features = SDPA
 
     @classmethod
     def _can_set_attn_implementation(cls):

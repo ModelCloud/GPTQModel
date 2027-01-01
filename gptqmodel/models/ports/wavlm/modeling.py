@@ -6,6 +6,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import FEATURE
+
 from ..runtime import OutputRecorder
 from ..runtime import initialization as init
 from ..runtime.attention import create_position_bias_mask
@@ -102,7 +104,7 @@ class WavLMEncoder(Wav2Vec2Encoder):
     config_class = WavLMConfig
     position_embedding_class = WavLMPositionEmbedding
     layer_class = WavLMEncoderLayer
-    _supports_sdpa = False
+    attn_features = Wav2Vec2Encoder.attn_features - {FEATURE.ATTN_SDPA}
     _can_record_outputs = {
         "hidden_states": WavLMEncoderLayer,
         "attentions": OutputRecorder(WavLMAttn, index=1, layer_name="self_attn"),
@@ -123,28 +125,28 @@ class WavLMEncoder(Wav2Vec2Encoder):
 class WavLMModel(Wav2Vec2Model):
     config_class = WavLMConfig
     encoder_class = WavLMEncoder
-    _supports_sdpa = False
+    attn_features = Wav2Vec2Model.attn_features - {FEATURE.ATTN_SDPA}
 
 
 class WavLMForCTC(Wav2Vec2ForCTC):
     config_class = WavLMConfig
     base_model_prefix = "wavlm"
     acoustic_model_class = WavLMModel
-    _supports_sdpa = False
-    _no_split_modules = ["WavLMEncoderLayer"]
+    attn_features = Wav2Vec2ForCTC.attn_features - {FEATURE.ATTN_SDPA}
+    no_split_modules = ["WavLMEncoderLayer"]
 
 
 class WavLMForXVector(XVectorModel):
     config_class = WavLMConfig
     base_model_prefix = "wavlm"
     acoustic_model_class = WavLMModel
-    _supports_sdpa = False
-    _no_split_modules = ["WavLMEncoderLayer"]
+    attn_features = XVectorModel.attn_features - {FEATURE.ATTN_SDPA}
+    no_split_modules = ["WavLMEncoderLayer"]
 
 
 class WavLMForAudioFrameClassification(Wav2Vec2ForAudioFrameClassification):
     config_class = WavLMConfig
     base_model_prefix = "wavlm"
     acoustic_model_class = WavLMModel
-    _supports_sdpa = False
-    _no_split_modules = ["WavLMEncoderLayer"]
+    attn_features = Wav2Vec2ForAudioFrameClassification.attn_features - {FEATURE.ATTN_SDPA}
+    no_split_modules = ["WavLMEncoderLayer"]

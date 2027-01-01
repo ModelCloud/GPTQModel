@@ -21,6 +21,8 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from gptqmodel.capabilities import FEATURE, FLASH
+
 from ..runtime import (
     AudioTokenizerBase,
     DynamicCache,
@@ -250,9 +252,8 @@ class LiquidCodecModel(AudioTokenizerBase):
     base_model_prefix = "codec"
     main_input_name = "input_values"
     # the analysis window is a non-persistent buffer cast in the forward; only the synthesis window is a weight
-    _keep_in_fp32_modules_strict = ["istft"]
-    _supports_flash_attn = False
-    _supports_sdpa = True
+    strict_fp32_patterns = ["istft"]
+    attn_features = (AudioTokenizerBase.attn_features | {FEATURE.ATTN_SDPA}) - FLASH
 
     def __init__(self, config: LiquidCodecConfig):
         super().__init__(config)

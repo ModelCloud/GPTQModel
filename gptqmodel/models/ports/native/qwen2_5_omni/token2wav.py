@@ -6,11 +6,13 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import FEATURE
+
+from ...runtime import initialization as init
 from ..gemma3.modeling_gemma3 import apply_rotary_pos_emb
 from ..lfm2.modeling_lfm2 import Lfm2RotaryEmbedding
 from .base import Qwen2_5OmniModelBase
 from .configuration_qwen2_5_omni import Qwen2_5OmniBigVGANConfig, Qwen2_5OmniDiTConfig, Qwen2_5OmniToken2WavConfig
-from ...runtime import initialization as init
 
 
 def lowpass_filter(size, ratio, device=None):
@@ -406,7 +408,7 @@ class DiTDecoderLayer(nn.Module):
 
 class Qwen2_5OmniToken2WavDiTModel(Qwen2_5OmniModelBase):
     config_class = Qwen2_5OmniDiTConfig
-    _supports_sdpa = True
+    attn_features = Qwen2_5OmniModelBase.attn_features | {FEATURE.ATTN_SDPA}
 
     def __init__(self, config):
         super().__init__(config)

@@ -8,6 +8,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
+
 from ..d_fine.decoder import RegressionHead
 from ..model_entry import TypedModelBase
 from ..native.clip.modeling_clip import CLIPModel, CLIPTextModel, CLIPVisionModel
@@ -78,7 +80,7 @@ class OwlViTForObjectDetection(TypedModelBase):
     base_model_prefix = "owlvit"
     main_input_name = "pixel_values"
     input_modalities = ("image", "text")
-    _supports_sdpa = True
+    attn_features = SDPA
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
 
     def __init__(self, config):
@@ -164,7 +166,7 @@ class OwlViTVisionModel(TypedModelBase):
     config_class = OwlViTVisionConfig
     main_input_name = "pixel_values"
     input_modalities = ("image",)
-    _supports_sdpa = True
+    attn_features = SDPA
 
     def __init__(self, config):
         super().__init__(config)
@@ -185,7 +187,7 @@ class OwlViTVisionModel(TypedModelBase):
 class OwlViTTextModel(TypedModelBase):
     config_class = OwlViTTextConfig
     input_modalities = ("text",)
-    _supports_sdpa = True
+    attn_features = SDPA
 
     def __init__(self, config):
         super().__init__(config)

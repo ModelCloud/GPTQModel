@@ -273,7 +273,7 @@ checks silently changes results, so it is not a package option.
 
 Initialization inside a port uses `runtime.initialization` (imported as `init`)
 rather than `torch.nn.init` directly. Each initializer skips a tensor the
-loader already filled (`_is_hf_initialized`), so `_init_weights` stays safe to
+loader already filled (`is_initialized()`), so `_init_weights` stays safe to
 run after a checkpoint load.
 
 ### Shared runtime contracts

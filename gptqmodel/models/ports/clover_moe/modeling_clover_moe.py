@@ -10,6 +10,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import apply_rotary_prefix
 from gptqmodel_torch.norm import offset_rms, scaled_rms
@@ -770,9 +771,8 @@ class CloverDecoderLayer(GradientCheckpointingLayer):
 class CloverMoeModelBase(TypedModelBase):
     config_class = CloverMoeConfig
     base_model_prefix = "model"
-    _supports_sdpa = True
-    _supports_attention_backend = True
-    _no_split_modules = ["CloverDecoderLayer"]
+    attn_features = SDPA
+    no_split_modules = ["CloverDecoderLayer"]
 
     @classmethod
     def _can_set_experts_implementation(cls) -> bool:
@@ -1393,7 +1393,7 @@ class CloverMoeModelLM(CloverMoeModelBase, GenerationMixin):
             self.generation_config = self.generation_config_class.load(
                 src,
                 config_file_name="config.json",
-                _from_model_config=True,
+                model_defaults=True,
                 **download_kwargs,
             )
 

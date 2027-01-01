@@ -14,6 +14,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import EAGER
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.baichuan_layers import (
     Attn,
@@ -73,9 +74,8 @@ class DecoderLayer(nn.Module):
 class BaichuanModelBase(TypedModelBase):
     config_class = BaichuanConfig
     base_model_prefix = "model"
-    _no_split_modules = ["DecoderLayer"]
-    _supports_sdpa = False
-    _supports_flash_attn = False
+    no_split_modules = ["DecoderLayer"]
+    attn_features = EAGER
 
     def _init_weights(self, module):
         super()._init_weights(module)

@@ -18,6 +18,7 @@ from typing import Any
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.apertus_image import ApertusImageTokenizer, image_codes
 from gptqmodel_torch.llava import _ImageTokenDecoder
 
@@ -38,6 +39,7 @@ from ..runtime import (
     torch_compilable_check,
 )
 from ..runtime import initialization as init
+from ..runtime.parallel_plan import ParallelPlan
 from .configuration_apertus1p5 import Apertus1p5Config, Apertus1p5TextConfig, Apertus1p5VisionTokenizerConfig
 from .modeling_wavtokenizer import WavTokenizerEncoderModel
 
@@ -101,7 +103,7 @@ class Apertus1p5VisionTokenizerModelBase(TypedModelBase):
     config_class = Apertus1p5VisionTokenizerConfig
     base_model_prefix = "vision_tokenizer"
     input_modalities = ("image",)
-    _no_split_modules = ["_SpatialResidual", "_SpatialAttn"]
+    no_split_modules = ["_SpatialResidual", "_SpatialAttn"]
 
     @torch.no_grad()
     def _init_weights(self, module):
@@ -150,14 +152,11 @@ class Apertus1p5ModelBase(TypedModelBase):
     base_model_prefix = "model"
     input_modalities = ("image", "audio", "text")
     supports_gradient_checkpointing = True
-    _skip_keys_device_placement = ["cache"]
-    _supports_flash_attn = True
-    _supports_sdpa = True
+    placement_skip_keys = ["cache"]
+    attn_features = SDPA_FLEX | FLASH
     # per-image / per-audio-clip tokenizer loops are data-dependent control flow
-    _can_compile_fullgraph = False
-    _supports_flex_attn = True
-    _supports_attention_backend = True
-    _no_split_modules = [
+    supports_fullgraph = False
+    no_split_modules = [
         "ApertusDecoderLayer",
         "_SpatialResidual",
         "_SpatialAttn",
@@ -179,12 +178,10 @@ class Apertus1p5TextModel(ApertusModel):
 @auto_docstring
 class Apertus1p5TextForCausalLM(Apertus1p5TextModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
-    _tp_plan = {"lm_head": "colwise_gather_output"}
-    _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
-    _fsdp_plan = {"lm_head": "keep_full_weight"}
+    parallel_defaults = ParallelPlan.lm_head()
     config: Apertus1p5TextConfig
     input_modalities = ("text",)
-    _can_compile_fullgraph = True
+    supports_fullgraph = True
     _keys_to_ignore_on_load_unexpected = [r"^model\.vision_tokenizer\.", r"^model\.audio_tokenizer\."]
 
     def __init__(self, config: Apertus1p5TextConfig):
@@ -254,7 +251,7 @@ class Apertus1p5TextForCausalLM(Apertus1p5TextModelBase, GenerationMixin):
 class Apertus1p5Model(Apertus1p5ModelBase):
     # code assignment is an argmax over codebook logits: half precision flips ~10% of image codes (bf16, 131k
     # codebook), so both tokenizers are kept in fp32 even when the model is loaded in fp16/bf16
-    _keep_in_fp32_modules_strict = ["vision_tokenizer", "audio_tokenizer"]
+    strict_fp32_patterns = ["vision_tokenizer", "audio_tokenizer"]
 
     def __init__(self, config: Apertus1p5Config):
         super().__init__(config)
@@ -519,7 +516,7 @@ class Apertus1p5Model(Apertus1p5ModelBase):
 class Apertus1p5ForConditionalGeneration(Apertus1p5ModelBase, GenerationMixin):
     output_modalities = ("text",)
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
-    _tp_plan = {"lm_head": "colwise_gather_output"}
+    parallel_defaults = ParallelPlan.lm_head(pipeline=False, fsdp=False)
 
     def __init__(self, config: Apertus1p5Config):
         config.validate_architecture()

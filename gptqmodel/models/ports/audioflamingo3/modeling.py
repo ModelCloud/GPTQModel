@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import FLASH
 from gptqmodel_torch.activations import ACT2FN
 
 from ..native.qwen2_audio.modeling_qwen2_audio import Qwen2AudioEncoder
@@ -55,7 +56,7 @@ class AudioFlamingo3Model(VoxtralModel):
     config_class = AudioFlamingo3Config
     encoder_class = AudioFlamingo3Encoder
     projector_class = AudioFlamingo3Projector
-    _supports_flash_attn = False
+    attn_features = VoxtralModel.attn_features - FLASH
 
     def _get_audio_features_for_prompt(self, input_features, input_ids, inputs_embeds, **kwargs):
         features = self.get_audio_features(input_features, **kwargs)
@@ -97,7 +98,7 @@ class AudioFlamingo3ForConditionalGeneration(VoxtralForConditionalGeneration):
     config_class = AudioFlamingo3Config
     model_class = AudioFlamingo3Model
     output_class = AudioFlamingo3Output
-    _supports_flash_attn = False
+    attn_features = VoxtralForConditionalGeneration.attn_features - FLASH
 
     @can_return_tuple
     def forward(self, input_ids=None, input_features=None, attention_mask=None, position_ids=None, cache=None,

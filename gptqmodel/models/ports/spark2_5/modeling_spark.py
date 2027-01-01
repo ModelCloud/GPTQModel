@@ -20,9 +20,11 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
 from gptqmodel_torch.attention_keys import FUSED_PROJECTION_ALIASES
+from gptqmodel_torch.init_state import is_initialized
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
@@ -293,10 +295,9 @@ class Spark2_5ModelBase(TypedModelBase):
     config_class = Spark2_5Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = False
-    _supports_sdpa = True
-    _no_split_modules = ["Spark2_5DecoderLayer"]  # noqa: RUF012
-    _skip_keys_device_placement = ["cache"]  # noqa: RUF012
-    _supports_attention_backend = True
+    attn_features = SDPA
+    no_split_modules = ["Spark2_5DecoderLayer"]  # noqa: RUF012
+    placement_skip_keys = ["cache"]  # noqa: RUF012
     _can_record_outputs = {"hidden_states": Spark2_5DecoderLayer, "attentions": Spark2_5Attn}  # noqa: RUF012
 
     @classmethod
@@ -320,7 +321,7 @@ class Spark2_5ModelBase(TypedModelBase):
                 init.zeros_(module.bias)
         elif isinstance(module, nn.Embedding):
             init.normal_(module.weight, mean=0.0, std=std)
-            if module.padding_idx is not None and not getattr(module.weight, "_is_hf_initialized", False):
+            if module.padding_idx is not None and not is_initialized(module.weight):
                 with torch.no_grad():
                     module.weight[module.padding_idx].zero_()
 

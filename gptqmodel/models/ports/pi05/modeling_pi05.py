@@ -6,6 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.nn import rms_norm
 
 from ..native.auto import NativeModelBase
@@ -73,9 +74,8 @@ class PI05VisionLanguage(nn.Module):
 class PI05ModelBase(NativeModelBase):
     config_class = PI05Config
     base_model_prefix = "model"
-    _supports_sdpa = True
-    _supports_attention_backend = True
-    _no_split_modules = ["PI05ActionBlock", "GemmaDecoderLayer", "SiglipEncoderLayer"]
+    attn_features = SDPA
+    no_split_modules = ["PI05ActionBlock", "GemmaDecoderLayer", "SiglipEncoderLayer"]
 
     @torch.no_grad()
     def _init_weights(self, module):

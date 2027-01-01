@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.gemma3n_layers import (
     Gemma3nRMSNorm,
@@ -20,13 +21,11 @@ from gptqmodel_torch.gemma3n_layers import (
 from gptqmodel_torch.gemma3n_media import (
     AudioTower,
     Gemma3nAudioAttn,
+    Gemma3nAudioConformerAttn,
     Gemma3nAudioRelativePositionEmbedding,
     Gemma3nMultimodalEmbedder,
     MediaInputs,
     _ClippedAudioModule,
-)
-from gptqmodel_torch.gemma3n_media import (
-    Gemma3nAudioConformerAttn,
 )
 from gptqmodel_torch.gemma3n_media import (
     Gemma3nAudioConformerBlock as Gemma3nAudioConformerBlock,
@@ -84,9 +83,9 @@ class Gemma3nModelBase(NativeModelBase):
     config_class = Gemma3nConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _supports_sdpa = _supports_flash_attn = _supports_flex_attn = True
-    _supports_attention_backend = _can_compile_fullgraph = True
-    _no_split_modules = ["Gemma3nTextDecoderLayer"]
+    attn_features = SDPA_FLEX | FLASH
+    supports_fullgraph = True
+    no_split_modules = ["Gemma3nTextDecoderLayer"]
     input_modalities = ("image", "text", "audio")
 
     @torch.no_grad()

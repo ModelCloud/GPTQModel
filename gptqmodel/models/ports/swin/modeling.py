@@ -6,6 +6,8 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import FEATURE, SDPA
+
 from ..donut.modeling import DonutVisionEncoder
 from ..model_entry import TypedModelBase
 from ..runtime import BaseModelOutputWithPooling, ModelOutput, SequenceClassifierOutput, can_return_tuple
@@ -15,7 +17,7 @@ from .configuration import SwinConfig
 
 class SwinEncoder(DonutVisionEncoder):
     config_class = SwinConfig
-    _supports_sdpa = True
+    attn_features = DonutVisionEncoder.attn_features | {FEATURE.ATTN_SDPA}
 
     def _stage_kwargs(self, config, index):
         return {"divide_scaling": False, "model_dtype_softmax": False}
@@ -27,7 +29,7 @@ class SwinBackboneModel(TypedModelBase):
     main_input_name = "pixel_values"
     input_modalities = ("image",)
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
-    _supports_sdpa = True
+    attn_features = SDPA
 
     def __init__(self, config):
         super().__init__(config)

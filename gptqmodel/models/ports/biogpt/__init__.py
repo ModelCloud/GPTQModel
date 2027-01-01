@@ -70,7 +70,7 @@ class BioGptDecoderLayer(GradientCheckpointingLayer):
 class BioGptModel(OPTModelBase):
     config_class = BioGptConfig
     base_model_prefix = "biogpt"
-    _no_split_modules = ["BioGptDecoderLayer"]
+    no_split_modules = ["BioGptDecoderLayer"]
     _can_record_outputs = {"hidden_states": BioGptDecoderLayer, "attentions": OPTAttn}
 
     def __init__(self, config):
@@ -108,7 +108,7 @@ class BioGptModel(OPTModelBase):
 class BioGptForCausalLM(OPTModelBase, GenerationMixin):
     config_class = BioGptConfig
     base_model_prefix = "biogpt"
-    _no_split_modules = BioGptModel._no_split_modules
+    no_split_modules = BioGptModel.no_split_modules
     _can_record_outputs = BioGptModel._can_record_outputs
     _tied_weights_keys = {"output_projection.weight": "biogpt.token_embedding.weight"}
     forward = LlamaForCausalLM.forward

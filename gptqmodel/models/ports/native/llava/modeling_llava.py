@@ -4,6 +4,7 @@
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import FLASH, SDPA
 from gptqmodel_torch.activations import ACT2FN
 
 from ...runtime import (
@@ -44,9 +45,8 @@ class LlavaModelBase(NativeModelBase):
     base_model_prefix = "model"
     input_modalities = ("image", "text")
     supports_gradient_checkpointing = True
-    _supports_sdpa = True
-    _supports_flash_attn = True
-    _can_compile_fullgraph = True
+    attn_features = SDPA | FLASH
+    supports_fullgraph = True
 
 
 class LlavaModel(ImageTokenDecoder, LlavaModelBase):

@@ -78,7 +78,7 @@ class DeepseekV2DecoderLayer(mla.DeepseekV3DecoderLayer):
 
 
 class DeepseekV2ModelBase(mla.DeepseekV3ModelBase):
-    _keep_in_fp32_modules_strict = ["router.weight"]
+    strict_fp32_patterns = ["router.weight"]
 
     config_class = DeepseekV2Config
 
@@ -86,7 +86,7 @@ class DeepseekV2ModelBase(mla.DeepseekV3ModelBase):
     def _can_set_experts_implementation(cls):
         return cls.config_class is DeepseekV2Config
 
-    _no_split_modules = ["DeepseekV2DecoderLayer"]
+    no_split_modules = ["DeepseekV2DecoderLayer"]
     _can_record_outputs = {
         "hidden_states": DeepseekV2DecoderLayer,
         "attentions": DeepseekV2Attn,

@@ -14,6 +14,7 @@ from gptqmodel.models.ports.native.minimax.modeling_minimax import MiniMaxForCau
 from gptqmodel.models.ports.native.radio.modeling_radio import RadioConfig, RadioModel
 from gptqmodel.models.ports.runtime import initialization as init
 from gptqmodel.models.ports.runtime.model_base import ModelBase
+from gptqmodel_torch.init_state import mark_initialized
 
 
 CASES = {
@@ -57,7 +58,7 @@ def test_copy_matches_the_framework():
 def test_a_loaded_parameter_is_never_overwritten(name):
     shape, kwargs = CASES[name]
     tensor = torch.full(shape.shape, 7.0)
-    tensor._is_hf_initialized = True
+    mark_initialized(tensor)
     getattr(init, name)(tensor, **kwargs)
     assert torch.equal(tensor, torch.full(shape.shape, 7.0)), name
 
@@ -82,7 +83,7 @@ def test_multihead_attention_partial_load_keeps_loaded_tensors():
     with torch.no_grad():
         attn.in_proj_weight.fill_(loaded_weight)
         attn.in_proj_bias.fill_(0.456)
-    attn.in_proj_weight._is_hf_initialized = True
+    mark_initialized(attn.in_proj_weight)
 
     model._init_weights(attn)
 
@@ -306,14 +307,14 @@ def test_cross_module_initializer_destination_tracking():
     model = ToyModel()
     with torch.no_grad():
         model.no_direct.proj.bias.fill_(9.0)
-    model.no_direct.proj.bias._is_hf_initialized = True
+    mark_initialized(model.no_direct.proj.bias)
     # 2. Fully loaded parent with a missing child declared in _init_target_attrs:
     # parent must not skip, missing child weight gets custom init (not generic normal), loaded tensors preserved.
     with torch.no_grad():
         model.declared.scale.fill_(5.0)
         model.declared.proj.bias.fill_(8.0)
-    model.declared.scale._is_hf_initialized = True
-    model.declared.proj.bias._is_hf_initialized = True
+    mark_initialized(model.declared.scale)
+    mark_initialized(model.declared.proj.bias)
 
     model.initialize_weights()
 
@@ -330,8 +331,8 @@ def test_cross_module_initializer_destination_tracking():
     with torch.no_grad():
         model_incomplete.declared.proj.weight.fill_(6.0)
         model_incomplete.declared.proj.bias.fill_(7.0)
-    model_incomplete.declared.proj.weight._is_hf_initialized = True
-    model_incomplete.declared.proj.bias._is_hf_initialized = True
+    mark_initialized(model_incomplete.declared.proj.weight)
+    mark_initialized(model_incomplete.declared.proj.bias)
 
     model_incomplete.initialize_weights()
 
@@ -346,9 +347,9 @@ def test_cross_module_initializer_destination_tracking():
     # 4. Fully loaded parent AND fully loaded declared child: parent is skipped without consuming RNG.
     model_complete = ToyModel()
     for param in model_complete.declared.parameters():
-        param._is_hf_initialized = True
+        mark_initialized(param)
     for param in model_complete.no_direct.parameters():
-        param._is_hf_initialized = True
+        mark_initialized(param)
     rng_before = torch.get_rng_state()
     model_complete.initialize_weights()
     assert model_complete.declared not in model_complete.calls
@@ -396,8 +397,8 @@ def test_nested_owner_with_declared_child_targets():
     with torch.no_grad():
         outer.nested.block.scale.fill_(11.0)
         outer.nested.block.proj.bias.fill_(12.0)
-    outer.nested.block.scale._is_hf_initialized = True
-    outer.nested.block.proj.bias._is_hf_initialized = True
+    mark_initialized(outer.nested.block.scale)
+    mark_initialized(outer.nested.block.proj.bias)
 
     outer.initialize_weights()
 
@@ -438,3 +439,24 @@ def test_mamba_ssm_partial_load_missing_dt_proj_bias_only():
     assert torch.isfinite(bias).all()
     assert (steps >= config.time_step_floor - 1e-7).all()
     assert (steps <= config.time_step_max + 1e-6).all()
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_loaded_parameter_guard_survives_rewrapping(device):
+    from gptqmodel.weight_loader.tensors import init_on_device, set_module_tensor_to_device
+    from gptqmodel_torch.init_state import is_initialized
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+    module = nn.Module()
+    source = nn.Parameter(torch.full((2, 3), 7.0))
+    mark_initialized(source)
+    with init_on_device("cpu"):
+        module.register_parameter("weight", source)
+    assert is_initialized(module.weight)
+    set_module_tensor_to_device(module, "weight", device, value=source.detach())
+    assert module.weight is not source
+    assert is_initialized(module.weight)
+    init.zeros_(module.weight)
+    torch.testing.assert_close(module.weight.cpu(), torch.full((2, 3), 7.0))
+    assert not is_initialized(module.state_dict()["weight"])

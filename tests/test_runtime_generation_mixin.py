@@ -225,6 +225,7 @@ def test_cache_handling_matches_framework(paired_models):
 def test_logits_processor_pipeline_matches_framework(paired_models):
     model, _, _ = paired_models
     config = GenerationConfig(
+        eos_token_id=2,
         min_length=6,
         min_new_tokens=2,
         sequence_bias={(2,): -1.0, (1, 2): 2.0},
@@ -248,7 +249,6 @@ def test_logits_processor_pipeline_matches_framework(paired_models):
         renormalize_logits=True,
         num_beams=2,
     )
-    config._eos_token_tensor = torch.tensor([2])
     encoder_input_ids = torch.tensor([[1, 2, 3]])
 
     ours = model._get_logits_processor(
@@ -257,6 +257,7 @@ def test_logits_processor_pipeline_matches_framework(paired_models):
         encoder_input_ids=encoder_input_ids,
         device="cpu",
     )
+    config._eos_token_tensor = torch.tensor([2])  # Transformers oracle only
     theirs = framework_utils.GenerationMixin._get_logits_processor(
         model,
         config,
@@ -285,9 +286,9 @@ def test_logits_processor_pipeline_matches_framework(paired_models):
 def test_stopping_criteria_pipeline_matches_framework(paired_models):
     model, _, _ = paired_models
     config = GenerationConfig(max_new_tokens=3, eos_token_id=2)
-    config._eos_token_tensor = torch.tensor([2])
 
     ours = model._get_stopping_criteria(config, stopping_criteria=StoppingCriteriaList())
+    config._eos_token_tensor = torch.tensor([2])  # Transformers oracle only
     theirs = framework_utils.GenerationMixin._get_stopping_criteria(
         model, config, stopping_criteria=StoppingCriteriaList()
     )
@@ -542,3 +543,17 @@ def test_generation_mixin_is_available_on_ports():
     )
     assert isinstance(model, generation_mixin.GenerationMixin)
     assert not isinstance(model, transformers.generation.GenerationMixin)
+
+
+def test_generation_state_is_request_local(paired_models):
+    model, _, _ = paired_models
+    config = GenerationConfig(eos_token_id=[2, 3], bos_token_id=1)
+    before = config.to_dict()
+    first = model._prepare_special_tokens(config, device="cpu")
+    second = model._prepare_special_tokens(config, device="cpu")
+    assert first.eos.tolist() == [2, 3]
+    assert first.pad.item() == 2
+    assert first.bos.item() == 1
+    assert second.eos.data_ptr() != first.eos.data_ptr()
+    assert config.to_dict() == before
+    assert not any(isinstance(value, torch.Tensor) for value in vars(config).values())

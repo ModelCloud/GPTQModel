@@ -11,6 +11,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_attn
 from gptqmodel_torch.llama_layers import TwoProjectionMLP
@@ -409,14 +410,11 @@ class Siglip2ModelBase(TypedModelBase):
     base_model_prefix = "siglip2_navit"
     supports_gradient_checkpointing = True
 
-    _no_split_modules = [
+    no_split_modules = [
         "Siglip2VisionEmbeddings",
         "Siglip2EncoderLayer",
     ]
-    _supports_flash_attn = False
-    _supports_sdpa = True
-    _supports_flex_attn = False
-    _supports_attention_backend = False
+    attn_features = SDPA
 
     def _init_weights(self, module):
         super()._init_weights(module)

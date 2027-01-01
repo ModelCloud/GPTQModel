@@ -8,6 +8,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
+
 from ..model_entry import TypedModelBase
 from ..moonshine.modeling import (
     EncoderMLP,
@@ -109,7 +111,7 @@ def local_window(left, right):
 class MoonshineStreamingEncoder(TypedModelBase):
     config_class = MoonshineStreamingEncoderConfig
     main_input_name = "input_values"
-    _supports_sdpa = True
+    attn_features = SDPA
     _can_record_outputs = {"attentions": MoonshineAttn, "hidden_states": MoonshineStreamingEncoderLayer}
 
     def __init__(self, config):
@@ -182,7 +184,7 @@ class MoonshineStreamingModel(nn.Module):
 class MoonshineStreamingForConditionalGeneration(MoonshineForConditionalGeneration):
     config_class = MoonshineStreamingConfig
     backbone_class = MoonshineStreamingModel
-    _no_split_modules = [MoonshineStreamingEncoderLayer.__name__, MoonshineDecoderLayer.__name__]
+    no_split_modules = [MoonshineStreamingEncoderLayer.__name__, MoonshineDecoderLayer.__name__]
 
     def frame_attn_mask(self, mask, frames):
         if mask is None:

@@ -159,8 +159,8 @@ def test_definition_owns_loader_and_needs_no_trust():
     assert issubclass(SenseNovaLoopForConditionalGeneration, Qwen3_5ForConditionalGeneration)
     assert issubclass(SenseNovaLoopMHCDecoderLayer, Qwen3_5DecoderLayer)
     model = SenseNovaLoopForConditionalGeneration(SenseNovaLoopConfig(**raw_config()))
-    assert model._keep_in_fp32_modules == model._keep_in_fp32_modules_strict == {"mhc_attn", "mhc_ffn"}
-    assert "SenseNovaLoopMHCDecoderLayer" in model._no_split_modules
+    assert model.fp32_patterns == model.strict_fp32_patterns == {"mhc_attn", "mhc_ffn"}
+    assert "SenseNovaLoopMHCDecoderLayer" in model.no_split_modules
 
 
 @pytest.mark.parametrize("bad", [

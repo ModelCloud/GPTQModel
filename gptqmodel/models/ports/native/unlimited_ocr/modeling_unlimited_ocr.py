@@ -8,6 +8,8 @@ from math import isqrt
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
+
 from ...runtime import (
     BaseModelOutput,
     DynamicCache,
@@ -98,7 +100,7 @@ class UnlimitedOcrVisionEncoder(NativeModelBase):
         return True
 
     config_class = UnlimitedOcrVisionEncoderConfig
-    _supports_sdpa = True
+    attn_features = SDPA
     _can_record_outputs = {"hidden_states": CLIPEncoderLayer, "attentions": CLIPAttn}
 
     def __init__(self, config):
@@ -130,7 +132,7 @@ class UnlimitedOcrVisionModel(NativeModelBase):
         return True
 
     config_class = UnlimitedOcrVisionConfig
-    _supports_sdpa = True
+    attn_features = SDPA
 
     def __init__(self, config):
         super().__init__(config)

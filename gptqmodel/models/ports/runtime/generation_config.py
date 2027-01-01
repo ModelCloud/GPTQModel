@@ -44,13 +44,11 @@ from .logging import get_logger
 
 
 if TYPE_CHECKING:
-    import torch
-
     from .generation_watermark import WatermarkLogitsProcessor
 
 
 logger = get_logger(__name__)
-METADATA_FIELDS = ("_from_model_config", "_commit_hash", "_original_object_hash", "transformers_version")
+METADATA_FIELDS = ("transformers_version",)
 GENERATION_CONFIG_NAME = "generation_config.json"
 
 
@@ -79,6 +77,14 @@ def _should_warn(outer_attr: str, inner_attr: str, user_set_attributes: set | No
         or (not outer_sample_set and not inner_attr_set)
         or (inner_attr_set and not outer_sample_set)
     )
+
+
+@dataclass(slots=True)
+class GenerationOrigin:
+    """Local provenance used to select model defaults and validate changed settings on save."""
+
+    model_defaults: bool = False
+    loaded_hash: int | None = None
 
 
 class GenerationConfig(PushToHubMixin):
@@ -358,14 +364,8 @@ class GenerationConfig(PushToHubMixin):
 
     extra_output_flags = ("output_attentions", "output_hidden_states", "output_scores", "output_logits")
 
-    # Tensor versions of token IDs, set by _prepare_special_tokens() at generation time
-    _bos_token_tensor: "torch.Tensor | None"
-    _eos_token_tensor: "torch.Tensor | None"
-    _pad_token_tensor: "torch.Tensor | None"
-    _decoder_start_token_tensor: "torch.Tensor | None"
 
-    # Hash to detect whether the instance was modified after loading
-    _original_object_hash: int | None
+    origin: GenerationOrigin
 
     # Set at runtime to correctly slice inputs in `_prefill` in case we restart from an existing non-empty Cache, and the mask would
     # otherwise be dropped due to containing only 1s. This allows to differentiate between restarting with full or sliced input_ids
@@ -478,14 +478,10 @@ class GenerationConfig(PushToHubMixin):
 
         self.prefill_chunk_size = kwargs.pop("prefill_chunk_size", None)
 
-        # Common attributes
-        # BC: generation configs saved by older versions may still carry `_commit_hash`, it is not used anymore.
-        kwargs.pop("_commit_hash", None)
-        self._from_model_config = kwargs.pop("_from_model_config", None)
-        self.transformers_version = kwargs.pop("transformers_version", None)
+        self._init_origin(kwargs)
 
         # Additional attributes without default values
-        if not self._from_model_config:
+        if not self.origin.model_defaults:
             # we don't want to copy values from the model config if we're initializing
             # a `GenerationConfig` from a model's default configuration file
             for key, value in kwargs.items():
@@ -504,6 +500,12 @@ class GenerationConfig(PushToHubMixin):
 
         # Validate the values of the attributes
         self.validate(user_set_attributes=user_set_attributes)
+
+    def _init_origin(self, kwargs):
+        # Checkpoint metadata cannot override local provenance or save-time validation.
+        for key in ("origin", "_commit_hash", "_from_model_config", "_original_object_hash", "transformers_version"):
+            kwargs.pop(key, None)
+        self.origin = GenerationOrigin(model_defaults=kwargs.pop("model_defaults", False))
 
     def __hash__(self):
         return hash(self.to_json_string(ignore_metadata=True))
@@ -903,7 +905,7 @@ class GenerationConfig(PushToHubMixin):
         # refuse to save the instance.
         # This strictness is enforced to prevent bad configurations from being saved and re-used. A config that is
         # unchanged since it was loaded is only warned about, so that published configs can always be saved back.
-        was_modified = getattr(self, "_original_object_hash", None) != hash(self)
+        was_modified = self.origin.loaded_hash != hash(self)
         try:
             self.validate(strict=was_modified)
         except ValueError as exc:
@@ -1095,15 +1097,15 @@ class GenerationConfig(PushToHubMixin):
         else:
             logger.info(f"loading configuration file {configuration_file} from cache at {resolved_config_file}")
 
-        if kwargs.get("_from_model_config", False):
+        if kwargs.get("model_defaults", False):
             return cls.from_model_config(config_dict)
         elif kwargs.get("return_unused_kwargs") is True:
             config, unused_kwargs = cls.from_dict(config_dict, **kwargs)
-            config._original_object_hash = hash(config)  # Hash to detect whether the instance was modified
+            config.origin.loaded_hash = hash(config)  # Hash to detect whether the instance was modified
             return config, unused_kwargs
         else:
             config = cls.from_dict(config_dict, **kwargs)
-            config._original_object_hash = hash(config)  # Hash to detect whether the instance was modified
+            config.origin.loaded_hash = hash(config)  # Hash to detect whether the instance was modified
             return config
 
     @classmethod
@@ -1130,7 +1132,9 @@ class GenerationConfig(PushToHubMixin):
 
         # The line below allows model-specific config to be loaded as well through kwargs, with safety checks.
         # See https://github.com/huggingface/transformers/pull/21269
-        config = cls(**{**config_dict, **kwargs})
+        settings = {**config_dict, **kwargs}
+        settings["model_defaults"] = kwargs.get("model_defaults", False)
+        config = cls(**settings)
         unused_kwargs = config.update(**kwargs)
 
         logger.info(f"Generate config {config}")
@@ -1184,10 +1188,7 @@ class GenerationConfig(PushToHubMixin):
         output = copy.deepcopy(self.__dict__)
 
         # Fields to ignore at serialization time
-        if "_commit_hash" in output:
-            del output["_commit_hash"]
-        if "_original_object_hash" in output:
-            del output["_original_object_hash"]
+        output.pop("origin", None)
         if "_mask_length" in output:
             del output["_mask_length"]
 
@@ -1283,11 +1284,10 @@ class GenerationConfig(PushToHubMixin):
             [`GenerationConfig`]: The configuration object instantiated from those parameters.
         """
         config_dict = model_config.to_dict() if not isinstance(model_config, dict) else model_config
-        config_dict.pop("_from_model_config", None)
 
         # Removes all `None` from the model config dict -- this lets the generation config defaults to take hold
         config_dict = {key: value for key, value in config_dict.items() if value is not None}
-        generation_config = cls.from_dict(config_dict, return_unused_kwargs=False, _from_model_config=True)
+        generation_config = cls.from_dict(config_dict, return_unused_kwargs=False, model_defaults=True)
 
         # Special case: some models have generation attributes set in the decoder. Use them if still unset in the
         # generation config (which in turn is defined from the outer attributes of model config).
@@ -1303,6 +1303,8 @@ class GenerationConfig(PushToHubMixin):
 
         default_generation_config = GenerationConfig()
         for attr in generation_config.to_dict():
+            if attr in METADATA_FIELDS:
+                continue
             is_unset = getattr(generation_config, attr) == getattr(default_generation_config, attr)
             if attr in model_config and is_unset:
                 setattr(generation_config, attr, model_config[attr])
@@ -1316,7 +1318,7 @@ class GenerationConfig(PushToHubMixin):
                 generation_config.return_dict_in_generate = True
 
         # Hash to detect whether the instance was modified
-        generation_config._original_object_hash = hash(generation_config)
+        generation_config.origin.loaded_hash = hash(generation_config)
         return generation_config
 
     def update(self, defaults_only=False, allow_custom_entries=False, **kwargs):
@@ -1337,6 +1339,8 @@ class GenerationConfig(PushToHubMixin):
         """
         to_remove = []
         for key, value in kwargs.items():
+            if key == "origin":
+                continue
             if allow_custom_entries and not hasattr(self, key):
                 setattr(self, key, value)
                 to_remove.append(key)

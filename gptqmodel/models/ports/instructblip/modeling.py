@@ -82,7 +82,7 @@ class InstructBlipForConditionalGeneration(Blip2ForConditionalGeneration):
     vision_class = InstructBlipVisionModel
     qformer_class = InstructBlipQFormerModel
     input_modalities = ("image", "video", "text")
-    _no_split_modules = ["BlipVisionLayer", "InstructBlipQFormerLayer", "T5Layer"]
+    no_split_modules = ["BlipVisionLayer", "InstructBlipQFormerLayer", "T5Layer"]
 
     def _query_options(self, kwargs):
         return {

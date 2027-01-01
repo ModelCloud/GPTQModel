@@ -6,6 +6,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import FEATURE, SDPA
+
 from ..model_entry import TypedModelBase
 from ..runtime import (
     BaseModelOutput,
@@ -94,8 +96,7 @@ class Wav2Vec2BertEncoderLayer(Wav2Vec2ConformerEncoderLayer):
 
 class Wav2Vec2BertEncoder(TypedModelBase):
     config_class = Wav2Vec2BertConfig
-    _supports_sdpa = True
-    _supports_attention_backend = True
+    attn_features = SDPA
     _can_record_outputs = {
         "hidden_states": Wav2Vec2BertEncoderLayer,
         "attentions": OutputRecorder(Wav2Vec2BertAttn, index=1, layer_name="self_attn"),
@@ -142,8 +143,7 @@ class Wav2Vec2BertSubsampler(SeamlessM4TSubsampler):
 
 class Wav2Vec2BertModel(TypedModelBase):
     config_class = Wav2Vec2BertConfig
-    _supports_sdpa = True
-    _supports_attention_backend = True
+    attn_features = SDPA
     main_input_name = "input_features"
 
     def __init__(self, config):
@@ -200,9 +200,8 @@ class Wav2Vec2BertForCTC(Wav2Vec2ForCTC):
     config_class = Wav2Vec2BertConfig
     base_model_prefix = "wav2vec2_bert"
     main_input_name = "input_features"
-    _no_split_modules = ["Wav2Vec2BertEncoderLayer", "SeamlessM4TAdapterLayer"]
-    _supports_sdpa = True
-    _supports_attention_backend = True
+    no_split_modules = ["Wav2Vec2BertEncoderLayer", "SeamlessM4TAdapterLayer"]
+    attn_features = Wav2Vec2ForCTC.attn_features | {FEATURE.ATTN_SDPA}
 
     def __init__(self, config):
         TypedModelBase.__init__(self, config)

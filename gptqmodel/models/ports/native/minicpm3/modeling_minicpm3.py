@@ -66,7 +66,7 @@ class MiniCPM3ModelBase(granite.GraniteModelBase):
             init.constant_(module.embed_scale, module.scalar_embed_scale)
 
     config_class = MiniCPM3Config
-    _no_split_modules = ["MiniCPM3DecoderLayer"]
+    no_split_modules = ["MiniCPM3DecoderLayer"]
     _can_record_outputs = {"hidden_states": MiniCPM3DecoderLayer, "attentions": MiniCPM3Attn}
 
 

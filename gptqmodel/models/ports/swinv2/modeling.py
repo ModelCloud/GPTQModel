@@ -7,6 +7,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import FEATURE
+
 from ..donut.modeling import (
     DonutPatchMerge,
     DonutVisionStage,
@@ -111,7 +113,7 @@ class Swinv2Stage(DonutVisionStage):
 class Swinv2Encoder(SwinEncoder):
     config_class = Swinv2Config
     stage_class = Swinv2Stage
-    _supports_sdpa = False
+    attn_features = SwinEncoder.attn_features - {FEATURE.ATTN_SDPA}
 
     def _stage_kwargs(self, config, index):
         grid = _configured_grid(config)
@@ -135,12 +137,12 @@ def _normalize_checkpoint_state(state_dict):
 class Swinv2Model(SwinModel):
     config_class = Swinv2Config
     encoder_class = Swinv2Encoder
-    _supports_sdpa = False
+    attn_features = SwinModel.attn_features - {FEATURE.ATTN_SDPA}
     _normalize_checkpoint_state_dict = staticmethod(_normalize_checkpoint_state)
 
 
 class Swinv2ForImageClassification(SwinForImageClassification):
     config_class = Swinv2Config
     encoder_class = Swinv2Encoder
-    _supports_sdpa = False
+    attn_features = SwinForImageClassification.attn_features - {FEATURE.ATTN_SDPA}
     _normalize_checkpoint_state_dict = staticmethod(_normalize_checkpoint_state)

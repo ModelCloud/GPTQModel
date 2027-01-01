@@ -93,7 +93,7 @@ class OlmoeDecoderLayer(mixtral.MixtralDecoderLayer):
 
 class OlmoeModelBase(mixtral.MixtralModelBase):
     config_class = OlmoeConfig
-    _no_split_modules = ["OlmoeDecoderLayer"]
+    no_split_modules = ["OlmoeDecoderLayer"]
     _can_record_outputs = {"hidden_states": OlmoeDecoderLayer, "attentions": OlmoeAttn,
                            "router_logits": OutputRecorder(OlmoeTopKRouter, index=0)}
 

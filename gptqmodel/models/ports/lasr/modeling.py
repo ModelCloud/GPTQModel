@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import FEATURE, SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import softcapped_eager_attn
 from gptqmodel_torch.nn import apply_rotary_pos_emb
@@ -128,8 +129,8 @@ class LasrEncoder(TypedModelBase):
     main_input_name = "input_features"
     input_modalities = ("audio",)
     supports_gradient_checkpointing = True
-    _supports_sdpa = True
-    _no_split_modules = ["LasrEncoderLayer"]
+    attn_features = SDPA
+    no_split_modules = ["LasrEncoderLayer"]
     _can_record_outputs = {
         "hidden_states": LasrEncoderLayer,
         "attentions": OutputRecorder(LasrAttn, index=1, layer_name="self_attn"),
@@ -184,8 +185,8 @@ class LasrForCTC(Wav2Vec2BertForCTC):
     base_model_prefix = "encoder"
     main_input_name = "input_features"
     input_modalities = ("audio",)
-    _no_split_modules = ["LasrEncoderLayer"]
-    _supports_sdpa = True
+    no_split_modules = ["LasrEncoderLayer"]
+    attn_features = Wav2Vec2BertForCTC.attn_features | {FEATURE.ATTN_SDPA}
 
     def __init__(self, config):
         TypedModelBase.__init__(self, config)

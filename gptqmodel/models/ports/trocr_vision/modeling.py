@@ -8,6 +8,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
+
 from ..model_entry import TypedModelBase
 from ..native.clip.modeling_clip import CLIPAttn, CLIPEncoder, CLIPEncoderLayer
 from ..runtime import (
@@ -78,7 +80,7 @@ class TrOCRVisionEncoder(TypedModelBase):
     config_class = TrOCRVisionConfig
     main_input_name = "pixel_values"
     input_modalities = ("image",)
-    _supports_sdpa = True
+    attn_features = SDPA
     _can_record_outputs = {"hidden_states": TrOCRVisionLayer, "attentions": TrOCRVisionAttn}
 
     def __init__(self, config):
@@ -110,7 +112,7 @@ class TrOCRVisionEncoder(TypedModelBase):
 
 class TrOCRForConditionalGeneration(VisionEncoderDecoderBase):
     config_class = TrOCRImageTextConfig
-    _no_split_modules = ["TrOCRVisionLayer", "BartDecoderLayer"]
+    no_split_modules = ["TrOCRVisionLayer", "BartDecoderLayer"]
 
     def __init__(self, config):
         super().__init__(config)

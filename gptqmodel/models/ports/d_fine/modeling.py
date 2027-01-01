@@ -7,6 +7,8 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
+
 from ..model_entry import TypedModelBase
 from ..runtime import ModelOutput, can_return_tuple, merge_with_config_defaults
 from .configuration import DFineConfig
@@ -107,8 +109,8 @@ class DFineForObjectDetection(TypedModelBase):
     config_class = DFineConfig
     detector_class = DFineDetector
     main_input_name = "pixel_values"
-    _supports_sdpa = True
-    _no_split_modules = ["DFineEncoderLayer", "DFineDecoderLayer"]
+    attn_features = SDPA
+    no_split_modules = ["DFineEncoderLayer", "DFineDecoderLayer"]
 
     def __init__(self, config):
         super().__init__(config)

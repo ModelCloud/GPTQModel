@@ -95,7 +95,7 @@ def _temporary_wav(audio, sample_rate=16000):
 class MiniCPMOModelBase(Qwen3ModelBase):
     config_class = MiniCPMOConfig
     base_model_prefix = ""
-    _no_split_modules = ["Qwen3DecoderLayer", "SiglipEncoderLayer", "MiniCPMWhisperEncoderLayer"]
+    no_split_modules = ["Qwen3DecoderLayer", "SiglipEncoderLayer", "MiniCPMWhisperEncoderLayer"]
 
     def _init_weights(self, module):
         super()._init_weights(module)
@@ -1063,7 +1063,7 @@ class MiniCPMO(MiniCPMOModelBase):
             from .processing_minicpmo import MiniCPMOProcessor
 
             self.processor = MiniCPMOProcessor.load(
-                self.config._name_or_path,
+                self.config.name_or_path,
                 config=self.config,
                 tokenizer=tokenizer,
             )
@@ -2390,7 +2390,7 @@ class MiniCPMODuplex:
         # Create instance without calling __init__
         instance = cls.__new__(cls)
 
-        instance.name_or_path = model.config._name_or_path
+        instance.name_or_path = model.config.name_or_path
 
         # Get default params helper
         def get_param(name):

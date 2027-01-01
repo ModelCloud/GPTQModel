@@ -123,7 +123,7 @@ def test_non_torch_model_only_checks_the_process_default_dtype():
 class _DeclaredKeepInFp32(nn.Module):
     """Two linears; ``keep`` stays fp32 and ``other`` is cast to fp16."""
 
-    def __init__(self, attr="_keep_in_fp32_modules_strict", declared=("keep",)):
+    def __init__(self, attr="strict_fp32_patterns", declared=("keep",)):
         super().__init__()
         self.keep = nn.Linear(2, 2)
         self.other = nn.Linear(2, 2)
@@ -131,7 +131,7 @@ class _DeclaredKeepInFp32(nn.Module):
             setattr(self, attr, list(declared))
 
 
-def _declared_mixed_model(attr="_keep_in_fp32_modules_strict", declared=("keep",)):
+def _declared_mixed_model(attr="strict_fp32_patterns", declared=("keep",)):
     model = _DeclaredKeepInFp32(attr=attr, declared=declared)
     model.other.to(torch.float16)
     return model
@@ -159,7 +159,7 @@ def test_keep_in_fp32_declaration_on_a_submodule_is_honored():
     """Transformers can register the declaration on a child, not the root."""
 
     model = _declared_mixed_model(attr=None)
-    model.keep._keep_in_fp32_modules_strict = ["keep"]
+    model.keep.strict_fp32_patterns = ["keep"]
 
     assert_loaded_model_state(
         model,
@@ -232,8 +232,8 @@ def test_clearing_keep_in_fp32_declaration_restores_the_guard():
     """Negative control: removing the declaration exposes the same fp32 pin."""
 
     model = _declared_mixed_model()
-    model._keep_in_fp32_modules = None
-    model._keep_in_fp32_modules_strict = None
+    model.fp32_patterns = None
+    model.strict_fp32_patterns = None
 
     with pytest.raises(RuntimeError, match="not all torch.float16"):
         assert_loaded_model_state(
@@ -343,7 +343,7 @@ def _clear_keep_in_fp32_declarations(model):
     """Shadow every declaration with ``None`` (including inherited class ones)."""
 
     for module in model.modules():
-        for attr in ("_keep_in_fp32_modules", "_keep_in_fp32_modules_strict"):
+        for attr in ("fp32_patterns", "strict_fp32_patterns"):
             if getattr(module, attr, None) is not None:
                 setattr(module, attr, None)
 

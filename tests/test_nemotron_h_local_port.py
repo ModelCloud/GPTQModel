@@ -485,7 +485,7 @@ def test_half_load_restores_the_declared_fp32_router_tensors(tmp_path):
 
     The checkpoint stores ``gate.weight`` and ``e_score_correction_bias`` in
     FP32. A FP16 load must restore exactly those tensors to FP32 through
-    ``_keep_in_fp32_modules_strict``; every other checkpoint tensor narrows.
+    ``strict_fp32_patterns``; every other checkpoint tensor narrows.
     """
 
     from gptqmodel import DtypeConfig, EagerAttn, GPTQModel, PlacementConfig

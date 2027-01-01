@@ -210,7 +210,7 @@ class SpeechT5ForSpeechToText(SpeechT5ModelBase, GenerationMixin):
     base_model_prefix = "model"
     main_input_name = "input_values"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["SpeechT5Layer"]
+    no_split_modules = ["SpeechT5Layer"]
     _tied_weights_keys = {"lm_head.weight": "model.decoder.token_embedding.weight"}
     _keys_to_ignore_on_load_unexpected = [r"^(?:speecht5\.decoder\.prenet|model\.decoder)\.embed_positions\.weights$"]
 

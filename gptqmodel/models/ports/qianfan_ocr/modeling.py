@@ -86,7 +86,7 @@ class QianfanOCRVisionModel(InternVLVisionModel):
     config_class = QianfanOCRVisionConfig
     encoder_class = QianfanOCRVisionEncoder
     _can_record_outputs = {"hidden_states": QianfanOCRVisionLayer, "attentions": QianfanOCRVisionAttn}
-    _no_split_modules = ["QianfanOCRVisionLayer"]
+    no_split_modules = ["QianfanOCRVisionLayer"]
 
     @staticmethod
     def _normalize_checkpoint_state_dict(state_dict):

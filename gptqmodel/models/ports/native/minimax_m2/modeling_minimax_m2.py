@@ -109,7 +109,7 @@ class MiniMaxM2DecoderLayer(MixtralDecoderLayer):
 
 class MiniMaxM2ModelBase(MixtralModelBase):
     config_class = MiniMaxM2Config
-    _no_split_modules = ["MiniMaxM2DecoderLayer"]
+    no_split_modules = ["MiniMaxM2DecoderLayer"]
     _can_record_outputs = {
         "hidden_states": MiniMaxM2DecoderLayer,
         "attentions": MiniMaxM2Attn,

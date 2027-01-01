@@ -5,6 +5,8 @@
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
+
 from ..configuration import ModelingConfig
 from ..model_entry import TypedModelBase
 from ..native.auto import NativeConfig
@@ -59,7 +61,7 @@ class PaliGemmaModelBase(TypedModelBase):
     config_class = PaliGemmaConfig
     base_model_prefix = "model"
     input_modalities = ("image", "text")
-    _supports_sdpa = True
+    attn_features = SDPA
 
 
 class PaliGemmaModel(ImageTokenDecoder, PaliGemmaModelBase):

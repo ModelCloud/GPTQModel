@@ -117,7 +117,7 @@ def test_stepaudio_codec_requires_explicit_permission_and_asset_path(tmp_path, m
     if bypass is not None:
         monkeypatch.setenv(BYPASS_ENV, bypass)
     model = tiny_model(tts=True)
-    model.config._name_or_path = str(tmp_path)
+    model.config.name_or_path = str(tmp_path)
     checkpoint_assets = tmp_path / "assets" / "token2wav"
     checkpoint_assets.mkdir(parents=True)
     explicit_assets = tmp_path / "installed-codec"

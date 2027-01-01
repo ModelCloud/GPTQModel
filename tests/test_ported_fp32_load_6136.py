@@ -5,7 +5,7 @@
 Those ports allocate one parameter in fp32 exactly as upstream Transformers
 does: Hunyuan-MoE's router ``mlp.router.wg`` and Zamba's ``mamba.A_log``. A bf16
 checkpoint therefore loads with those parameters still fp32. Since #4620 the
-post-load guard only exempts ``_keep_in_fp32_modules(_strict)`` declarations, so
+post-load guard only exempts ``fp32_patterns(_strict)`` declarations, so
 both dense loads (and Hunyuan's quantize load with ``offload_to_disk=False``)
 raised "floating parameters have mixed dtypes" even though the values were not
 corrupted.
@@ -16,7 +16,7 @@ The same failure recurred for Qwen2.5-Omni (#6199): upstream's
 holds that whole module in fp32. Its dense load and its quantize load with
 ``offload_to_disk=False`` hit the guard.
 
-The ports now declare those modules in ``_keep_in_fp32_modules_strict``. The
+The ports now declare those modules in ``strict_fp32_patterns``. The
 guard must still reject a genuinely mixed load: each negative control casts an
 undeclared bf16 parameter to fp32 and expects the same error.
 """

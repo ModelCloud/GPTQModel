@@ -6,7 +6,9 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import FEATURE
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.init_state import is_initialized
 from gptqmodel_torch.llama_layers import TwoProjectionMLP
 
 from ..kolibri1_1.modeling import Kolibri1_1ForCausalLM, Kolibri1_1Model
@@ -175,7 +177,7 @@ class _Decoder(LlamaModelBase):
 
 
 class ArceeModel(_Decoder):
-    _no_split_modules = ["_ArceeLayer"]
+    no_split_modules = ["_ArceeLayer"]
     _can_record_outputs = {"hidden_states": _ArceeLayer, "attentions": LlamaAttn}
     config_class = ArceeConfig
     layer = _ArceeLayer
@@ -183,7 +185,7 @@ class ArceeModel(_Decoder):
 
 class HyperCLOVAXModel(_Decoder):
     config_class = HyperCLOVAXConfig
-    _no_split_modules = ["_HyperLayer"]
+    no_split_modules = ["_HyperLayer"]
     layer = _HyperLayer
 
     def forward(
@@ -210,7 +212,7 @@ class HyperCLOVAXModel(_Decoder):
 
 
 class NemotronModel(_Decoder):
-    _no_split_modules = ["_NemotronLayer"]
+    no_split_modules = ["_NemotronLayer"]
     _can_record_outputs = {"hidden_states": _NemotronLayer, "attentions": _NemotronAttn}
     config_class = NemotronConfig
     layer = _NemotronLayer
@@ -226,7 +228,7 @@ class NemotronModel(_Decoder):
 
 
 class MinistralModel(_Decoder):
-    _no_split_modules = ["_MinistralLayer"]
+    no_split_modules = ["_MinistralLayer"]
     _can_record_outputs = {"hidden_states": _MinistralLayer, "attentions": _MinistralAttn}
     layer = _MinistralLayer
     config_class = MinistralConfig
@@ -322,7 +324,7 @@ class _VaultLayer(GradientCheckpointingLayer):
 
 
 class VaultGemmaModel(Gemma2ModelBase):
-    _no_split_modules = ["_VaultLayer"]
+    no_split_modules = ["_VaultLayer"]
     _can_record_outputs = {"hidden_states": _VaultLayer, "attentions": Gemma2Attn}
     config_class = VaultGemmaConfig
     forward = Gemma2Model.forward
@@ -340,7 +342,7 @@ class VaultGemmaModel(Gemma2ModelBase):
 
 
 class VaultGemmaForCausalLM(_Head):
-    _supports_sdpa = False  # attention logit softcapping
+    attn_features = _Head.attn_features - {FEATURE.ATTN_SDPA}
     config_class = VaultGemmaConfig
     decoder = VaultGemmaModel
     forward = Gemma2ForCausalLM.forward
@@ -379,7 +381,7 @@ class _AXK1Layer(GradientCheckpointingLayer):
 
 
 class AXK1Model(DeepseekV3Model):
-    _no_split_modules = ["_AXK1Layer"]
+    no_split_modules = ["_AXK1Layer"]
     _can_record_outputs = {
         "hidden_states": _AXK1Layer,
         "attentions": DeepseekV3Attn,
@@ -395,20 +397,20 @@ class AXK1ForCausalLM(_Head):
     decoder = AXK1Model
     forward = DeepseekV3ForCausalLM.forward
     # The routed experts are decorated in the native DeepSeek V3 module.
-    _can_set_experts_implementation_cached_value = True
+    supports_experts = True
 
 
 class YoutuModel(DeepseekV3Model):
     config_class = YoutuConfig
     forward = LlamaModel.forward
     # Dense family: do not inherit DeepseekV3Model's experts capability.
-    _can_set_experts_implementation_cached_value = False
+    supports_experts = False
 
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, nn.Embedding):
             init.normal_(module.weight, std=self.config.embedding_initializer_range)
-            if module.padding_idx is not None and not getattr(module.weight, "_is_hf_initialized", False):
+            if module.padding_idx is not None and not is_initialized(module.weight):
                 with torch.no_grad():
                     module.weight[module.padding_idx].zero_()
 
@@ -426,4 +428,4 @@ class Kolibri1ForCausalLM(_Head):
     config_class = Kolibri1Config
     decoder = Kolibri1Model
     forward = Kolibri1_1ForCausalLM.forward
-    _can_set_experts_implementation_cached_value = True
+    supports_experts = True

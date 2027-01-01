@@ -567,7 +567,7 @@ class ConditionalChatTTS(TypedModelBase):
     """
 
     config_class = ConditionalChatTTSConfig
-    _no_split_modules = []
+    no_split_modules = []
 
     def __init__(self, config: ConditionalChatTTSConfig):
         super().__init__(config)

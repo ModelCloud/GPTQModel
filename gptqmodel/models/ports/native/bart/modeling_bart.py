@@ -8,10 +8,8 @@ import math
 import torch
 from torch import nn
 from torch.nn import functional as F
-from ...runtime import DynamicCache, EncoderDecoderCache
-from ...runtime import GenerationMixin
-from ...runtime import create_bidirectional_padding_mask, create_causal_mask
 
+from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import encoder_eager_attn as _eager_attn
 
@@ -19,6 +17,9 @@ from ...runtime import (
     BaseModelOutput,
     BaseModelOutputWithPastAndCrossAttentions,
     CausalLMOutputWithCrossAttentions,
+    DynamicCache,
+    EncoderDecoderCache,
+    GenerationMixin,
     GradientCheckpointingLayer,
     OutputRecorder,
     Seq2SeqLMOutput,
@@ -27,6 +28,8 @@ from ...runtime import (
     Seq2SeqSequenceClassifierOutput,
     can_return_tuple,
     capture_outputs,
+    create_bidirectional_padding_mask,
+    create_causal_mask,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
@@ -187,10 +190,8 @@ class BartModelBase(NativeModelBase):
     config_class = BartConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _supports_sdpa = True
-    _supports_flash_attn = True
-    _supports_flex_attn = True
-    _no_split_modules = ["BartEncoderLayer", "BartDecoderLayer"]
+    attn_features = SDPA_FLEX | FLASH
+    no_split_modules = ["BartEncoderLayer", "BartDecoderLayer"]
 
 
 

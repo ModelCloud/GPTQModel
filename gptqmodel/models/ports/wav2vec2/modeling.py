@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 
 from ..ctc import Wav2Vec2CTCOutput as Wav2Vec2CTCOutput
@@ -148,7 +149,7 @@ class Wav2Vec2Encoder(TypedModelBase):
     position_embedding_class = Wav2Vec2PositionEmbedding
     layer_class = Wav2Vec2EncoderLayer
     has_input_transform = True
-    _supports_sdpa = True
+    attn_features = SDPA
     _can_record_outputs = {
         "hidden_states": Wav2Vec2EncoderLayer,
         "attentions": OutputRecorder(BartAttn, index=1, layer_name="self_attn"),
@@ -223,7 +224,7 @@ class Wav2Vec2Model(TypedModelBase):
     config_class = Wav2Vec2Config
     encoder_class = Wav2Vec2Encoder
     feature_projection_class = Wav2Vec2FeatureProjection
-    _supports_sdpa = True
+    attn_features = SDPA
     main_input_name = "input_values"
 
     def __init__(self, config):
@@ -277,8 +278,8 @@ class Wav2Vec2ForCTC(TypedModelBase, GenerationMixin):
     base_model_prefix = "wav2vec2"
     acoustic_model_class = Wav2Vec2Model
     main_input_name = "input_values"
-    _supports_sdpa = True
-    _no_split_modules = ["Wav2Vec2EncoderLayer"]
+    attn_features = SDPA
+    no_split_modules = ["Wav2Vec2EncoderLayer"]
     supports_gradient_checkpointing = True
 
     def __init__(self, config):
@@ -332,8 +333,8 @@ class Wav2Vec2UtteranceModel(TypedModelBase):
     base_model_prefix = "wav2vec2"
     acoustic_model_class = Wav2Vec2Model
     main_input_name = "input_values"
-    _supports_sdpa = True
-    _no_split_modules = ["Wav2Vec2EncoderLayer"]
+    attn_features = SDPA
+    no_split_modules = ["Wav2Vec2EncoderLayer"]
     supports_gradient_checkpointing = True
 
     def __init__(self, config):

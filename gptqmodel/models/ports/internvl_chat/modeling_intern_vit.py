@@ -219,7 +219,7 @@ class InternVisionModel(TypedModelBase):
     main_input_name = 'pixel_values'
     supports_gradient_checkpointing = True
     config_class = InternVisionConfig
-    _no_split_modules = ['InternVisionEncoderLayer']
+    no_split_modules = ['InternVisionEncoderLayer']
     _can_record_outputs = {'hidden_states': InternVisionEncoderLayer}
 
     def __init__(self, config: InternVisionConfig):

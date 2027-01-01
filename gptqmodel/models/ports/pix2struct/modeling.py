@@ -5,6 +5,7 @@
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.baichuan_layers import RMSNorm
 
 from ..model_entry import TypedModelBase
@@ -64,7 +65,7 @@ class Pix2StructVisionEncoder(TypedModelBase):
     config_class = Pix2StructVisionConfig
     main_input_name = "flattened_patches"
     input_modalities = ("image",)
-    _supports_sdpa = True
+    attn_features = SDPA
     layer_class = Pix2StructVisionLayer
     _can_record_outputs = {
         "hidden_states": Pix2StructVisionLayer,
@@ -132,7 +133,7 @@ class Pix2StructForConditionalGeneration(T5ModelBase, GenerationMixin):
     main_input_name = "flattened_patches"
     input_modalities = ("image", "text")
     supports_gradient_checkpointing = True
-    _no_split_modules = ["Pix2StructVisionLayer", "Pix2StructDecoderLayer"]
+    no_split_modules = ["Pix2StructVisionLayer", "Pix2StructDecoderLayer"]
     _tied_weights_keys = {"lm_head.weight": "decoder.token_embedding.weight"}
 
     def __init__(self, config):

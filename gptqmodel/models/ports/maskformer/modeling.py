@@ -7,6 +7,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import FEATURE, SDPA
+
 from ..detr.modeling import DetrStack, spatial_positions
 from ..model_entry import TypedModelBase
 from ..runtime import ModelOutput, can_return_tuple
@@ -54,7 +56,7 @@ class FeaturePyramid(nn.Module):
 class SwinMaskBackbone(TypedModelBase):
     main_input_name = "pixel_values"
     input_modalities = ("image",)
-    _supports_sdpa = True
+    attn_features = SDPA
     encoder_class = SwinEncoder
     with_classifier = True
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
@@ -95,7 +97,7 @@ class SwinMaskBackbone(TypedModelBase):
 
 
 class MaskFormerSwinEncoder(SwinEncoder):
-    _supports_sdpa = False
+    attn_features = SwinEncoder.attn_features - {FEATURE.ATTN_SDPA}
 
     def _stage_kwargs(self, config, index):
         return {"divide_scaling": True, "model_dtype_softmax": True}
@@ -105,7 +107,7 @@ class MaskFormerModel(SwinMaskBackbone):
     with_head = False
     config_class = MaskFormerConfig
     encoder_class = MaskFormerSwinEncoder
-    _supports_sdpa = False
+    attn_features = SwinMaskBackbone.attn_features - {FEATURE.ATTN_SDPA}
 
     def __init__(self, config):
         super().__init__(config, config.decoder_config.hidden_size, with_head=self.with_head)

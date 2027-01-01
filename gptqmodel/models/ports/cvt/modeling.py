@@ -7,6 +7,8 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
+
 from ..d_fine.encoder import DFineFeedForward, DFineSelfAttn
 from ..model_entry import TypedModelBase
 from ..pp_ocrv5_mobile_rec.modeling import ConvNorm
@@ -101,8 +103,8 @@ class CvtBase(TypedModelBase):
     main_input_name = "pixel_values"
     input_modalities = ("image",)
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
-    _supports_sdpa = True
-    _no_split_modules = ["CvtLayer"]
+    attn_features = SDPA
+    no_split_modules = ["CvtLayer"]
 
     def __init__(self, config):
         super().__init__(config)

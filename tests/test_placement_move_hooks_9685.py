@@ -61,7 +61,7 @@ def test_move_after_split_placement_retargets_every_hook(checkpoint):
     for name, buffer in model.model.named_buffers():
         assert buffer.device == target, name
     for name, module in model.model.named_modules():
-        hook = getattr(module, "_hf_hook", None)
+        hook = getattr(module, "_placement_hook", None)
         if isinstance(hook, AlignDevicesHook) and not hook.offload:
             assert hook.execution_device == target, name
 

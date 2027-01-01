@@ -6,6 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_grouped_attn
 from gptqmodel_torch.nn import rotate_adjacent_pairs
@@ -154,7 +155,7 @@ def frame_attn_mask(mask, frames):
 class MoonshineEncoder(TypedModelBase):
     config_class = MoonshineTowerConfig
     main_input_name = "input_values"
-    _supports_sdpa = True
+    attn_features = SDPA
     _can_record_outputs = {"hidden_states": MoonshineEncoderLayer, "attentions": MoonshineAttn}
 
     def __init__(self, config):
@@ -188,7 +189,7 @@ class MoonshineEncoder(TypedModelBase):
 
 class MoonshineDecoder(TypedModelBase):
     config_class = MoonshineTowerConfig
-    _supports_sdpa = True
+    attn_features = SDPA
     _can_record_outputs = {
         "hidden_states": MoonshineDecoderLayer,
         "attentions": OutputRecorder(MoonshineAttn, index=1, layer_name="self_attn"),
@@ -237,8 +238,8 @@ class MoonshineForConditionalGeneration(TypedModelBase, GenerationMixin):
     config_class = MoonshineConfig
     base_model_prefix = "model"
     main_input_name = "input_values"
-    _supports_sdpa = True
-    _no_split_modules = ["MoonshineEncoderLayer", "MoonshineDecoderLayer"]
+    attn_features = SDPA
+    no_split_modules = ["MoonshineEncoderLayer", "MoonshineDecoderLayer"]
     _tied_weights_keys = {"lm_head.weight": "model.decoder.token_embedding.weight"}
     backbone_class = MoonshineModel
     frame_attn_mask = staticmethod(frame_attn_mask)

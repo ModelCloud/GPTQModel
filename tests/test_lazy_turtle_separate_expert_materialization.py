@@ -17,7 +17,7 @@ def shell_and_checkpoint(path, layout, dtype):
     shell = nn.Module()
     shell.block = nn.Module()
     shell.block.experts = nn.ModuleList()
-    shell._keep_in_fp32_modules_strict = ["expert_bias"]
+    shell.strict_fp32_patterns = ["expert_bias"]
     shell.block.register_buffer("expert_bias", torch.empty(3, dtype=dtype, device="meta"))
     state = {"block.expert_bias": torch.tensor([0.123456789, -1.000123, 17.00321])}
     expected = {"block.expert_bias": state["block.expert_bias"].clone()}

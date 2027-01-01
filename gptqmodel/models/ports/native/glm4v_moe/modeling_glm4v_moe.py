@@ -14,7 +14,7 @@ from .configuration_glm4v_moe import Glm4vMoeConfig, Glm4vMoeTextConfig, Glm4vMo
 
 
 class Glm4vMoeModelBase(Glm4MoeModelBase):
-    _can_set_experts_implementation_cached_value = True
+    supports_experts = True
     config_class = Glm4vMoeConfig
 
 
@@ -68,7 +68,7 @@ class Glm4vMoeTextRotaryEmbedding(MultimodalRotaryEmbedding):
 
 
 class Glm4vMoeTextModel(MultimodalTextModel, Glm4vMoeModelBase):
-    _can_set_experts_implementation_cached_value = True
+    supports_experts = True
     config_class = Glm4vMoeTextConfig
     layer_class = Glm4vMoeTextDecoderLayer
     rotary_class = Glm4vMoeTextRotaryEmbedding
@@ -77,7 +77,7 @@ class Glm4vMoeTextModel(MultimodalTextModel, Glm4vMoeModelBase):
 
 
 class Glm4vMoeModel(Glm4vModel, Glm4vMoeModelBase):
-    _can_set_experts_implementation_cached_value = True
+    supports_experts = True
     config_class = Glm4vMoeConfig
     vision_class = Glm4vMoeVisionModel
     text_class = Glm4vMoeTextModel
@@ -85,7 +85,7 @@ class Glm4vMoeModel(Glm4vModel, Glm4vMoeModelBase):
 
 
 class Glm4vMoeForConditionalGeneration(ConditionalGeneration, Glm4vMoeModelBase):
-    _can_set_experts_implementation_cached_value = True
+    supports_experts = True
     config_class = Glm4vMoeConfig
     composite_class = Glm4vMoeModel
     output_class = MultimodalMoeCausalLMOutputWithPast

@@ -4,6 +4,7 @@
 
 from torch import nn
 
+from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.apertus_layers import ApertusMLP
 from gptqmodel_torch.attention import eager_masked_grouped_attn as eager_attn_forward
 from gptqmodel_torch.attention import split_heads
@@ -16,6 +17,7 @@ from ...runtime import (
     GenericForTokenClassification,
     GradientCheckpointingLayer,
 )
+from ...runtime.parallel_plan import ParallelPlan
 from ..auto import NativeModelBase
 from ..causal_lm_forward import SlicedCausalLMForward
 from ..decoder_forward import CausalMaskDecoderForward
@@ -75,9 +77,9 @@ class ApertusModelBase(NativeModelBase):
     config_class = ApertusConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["ApertusDecoderLayer"]
-    _supports_flash_attn = _supports_sdpa = _supports_flex_attn = True
-    _supports_attention_backend = _can_compile_fullgraph = True
+    no_split_modules = ["ApertusDecoderLayer"]
+    attn_features = SDPA_FLEX | FLASH
+    supports_fullgraph = True
     _can_record_outputs = {"hidden_states": ApertusDecoderLayer, "attentions": ApertusAttn}
 
 
@@ -96,9 +98,7 @@ class ApertusModel(CausalMaskDecoderForward, ApertusModelBase):
 
 class ApertusForCausalLM(SlicedCausalLMForward, ApertusModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
-    _tp_plan = {"lm_head": "colwise_gather_output"}
-    _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
-    _fsdp_plan = {"lm_head": "keep_full_weight"}
+    parallel_defaults = ParallelPlan.lm_head()
 
     def __init__(self, config):
         super().__init__(config)

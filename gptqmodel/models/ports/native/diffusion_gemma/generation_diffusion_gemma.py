@@ -143,9 +143,7 @@ class DiffusionGemmaGenerationConfig(GenerationConfig):
         self.eos_token_id: list[int] | int | None = kwargs.pop("eos_token_id", None)
 
         # Metadata
-        self._commit_hash: str | None = kwargs.pop("_commit_hash", None)
-        self._from_model_config: bool | None = kwargs.pop("_from_model_config", None)
-        self.transformers_version: str | None = kwargs.pop("transformers_version", None)
+        self._init_origin(kwargs)
 
         # kwargs must be empty at this point. If it is not, then it received unexpected kwargs.
         if len(kwargs) > 0:

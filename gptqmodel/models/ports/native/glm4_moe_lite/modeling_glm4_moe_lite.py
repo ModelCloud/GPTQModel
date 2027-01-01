@@ -45,10 +45,10 @@ class Glm4MoeLiteDecoderLayer(core.DeepseekV3DecoderLayer):
 
 
 class Glm4MoeLiteModelBase(core.DeepseekV3ModelBase):
-    _keep_in_fp32_modules_strict = ["e_score_correction_bias", "router.weight"]
+    strict_fp32_patterns = ["e_score_correction_bias", "router.weight"]
     _keys_to_ignore_on_load_unexpected = [r"model\.layers\.47.*"]
     config_class = Glm4MoeLiteConfig
-    _no_split_modules = ["Glm4MoeLiteDecoderLayer"]
+    no_split_modules = ["Glm4MoeLiteDecoderLayer"]
     _can_record_outputs = {
         "hidden_states": Glm4MoeLiteDecoderLayer,
         "attentions": Glm4MoeLiteAttn,

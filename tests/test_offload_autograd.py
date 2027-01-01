@@ -77,7 +77,7 @@ def test_disk_restore_produces_autograd_safe_tensors(
         assert not actual.is_inference()
         assert actual._version >= 0
     assert model.embedding.weight is model.output.weight
-    assert not any(hasattr(sub, "_hf_hook") for sub in model.modules())
+    assert not any(hasattr(sub, "_placement_hook") for sub in model.modules())
     inputs = torch.ones(2, 4, dtype=torch.float64, requires_grad=True)
     model(inputs).sum().backward()
     assert inputs.grad is not None
@@ -124,7 +124,7 @@ def test_disk_restore_preserves_requested_dtype_after_hook_detach(
 
     assert all(param.dtype == torch.float64 for param in model.parameters())
     assert model.scale.dtype == (torch.float64 if offload_buffers else torch.float32)
-    assert not any(hasattr(sub, "_hf_hook") for sub in model.modules())
+    assert not any(hasattr(sub, "_placement_hook") for sub in model.modules())
     inputs = torch.ones(2, 2, dtype=torch.float64, requires_grad=True)
     model(inputs).sum().backward()
     assert inputs.grad is not None
@@ -163,7 +163,7 @@ def test_disk_restore_preserves_requested_gpu_after_hook_detach(tmp_path: Path) 
     assert all(param.device == torch.device("cuda:0") and param.dtype == torch.float64 for param in model.parameters())
     assert model.scale.device == torch.device("cuda:0")
     assert model.scale.dtype == torch.float64
-    assert not any(hasattr(sub, "_hf_hook") for sub in model.modules())
+    assert not any(hasattr(sub, "_placement_hook") for sub in model.modules())
     inputs = torch.ones(2, 2, device="cuda:0", dtype=torch.float64, requires_grad=True)
     model(inputs).sum().backward()
     assert inputs.grad is not None

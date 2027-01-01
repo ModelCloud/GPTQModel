@@ -7,6 +7,8 @@ import torch
 from torch import nn
 from torch.nn.modules.utils import _pair
 
+from gptqmodel.capabilities import SDPA
+
 from ..model_entry import TypedModelBase
 from ..native.clip.modeling_clip import CLIPMLP, CLIPAttn, CLIPModel, CLIPTextModel, CLIPVisionModel
 from ..runtime import (
@@ -51,7 +53,7 @@ class CLIPSegDecoderLayer(GradientCheckpointingLayer):
 
 class CLIPSegDecoder(TypedModelBase):
     config_class = CLIPSegConfig
-    _supports_sdpa = True
+    attn_features = SDPA
     _can_record_outputs = {"hidden_states": CLIPSegDecoderLayer, "attentions": CLIPAttn}
 
     def __init__(self, config):
@@ -96,9 +98,8 @@ class CLIPSegForImageSegmentation(TypedModelBase):
     config_class = CLIPSegConfig
     main_input_name = "pixel_values"
     input_modalities = ("image", "text")
-    _supports_sdpa = True
-    _supports_attention_backend = True
-    _no_split_modules = ["CLIPEncoderLayer", "CLIPSegDecoderLayer"]
+    attn_features = SDPA
+    no_split_modules = ["CLIPEncoderLayer", "CLIPSegDecoderLayer"]
     _keys_to_ignore_on_load_unexpected = [r"^clip\.(text|vision)_model\.embeddings\.position_ids$"]
 
     def __init__(self, config):

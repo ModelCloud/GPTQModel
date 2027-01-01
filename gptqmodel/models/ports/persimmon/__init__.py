@@ -7,6 +7,7 @@ from ..native.gpt_neox.modeling_gpt_neox import GPTNeoXMLP, GPTNeoXRotaryEmbeddi
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.llama.modeling_llama import LlamaForCausalLM, LlamaModel, LlamaModelBase, eager_attn_forward
 from ..runtime import GenerationMixin, GradientCheckpointingLayer
+from ..runtime.parallel_plan import ParallelPlan
 
 
 class PersimmonConfig(LlamaConfig):
@@ -76,7 +77,7 @@ class PersimmonDecoderLayer(GradientCheckpointingLayer):
 
 class PersimmonModel(LlamaModelBase):
     config_class = PersimmonConfig
-    _no_split_modules = ["PersimmonDecoderLayer"]
+    no_split_modules = ["PersimmonDecoderLayer"]
     _can_record_outputs = {"hidden_states": PersimmonDecoderLayer, "attentions": PersimmonAttn}
     forward = LlamaModel.forward
 
@@ -97,11 +98,9 @@ class PersimmonModel(LlamaModelBase):
 class PersimmonForCausalLM(LlamaModelBase, GenerationMixin):
     forward = LlamaForCausalLM.forward
     _tied_weights_keys = LlamaForCausalLM._tied_weights_keys
-    _tp_plan = LlamaForCausalLM._tp_plan
-    _pp_plan = LlamaForCausalLM._pp_plan
-    _fsdp_plan = LlamaForCausalLM._fsdp_plan
+    parallel_defaults = ParallelPlan.lm_head()
     config_class = PersimmonConfig
-    _no_split_modules = PersimmonModel._no_split_modules
+    no_split_modules = PersimmonModel.no_split_modules
     _can_record_outputs = PersimmonModel._can_record_outputs
 
     def __init__(self, config):

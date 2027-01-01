@@ -34,7 +34,7 @@ class KyutaiSpeechToTextModel(MistralModel):
     config_class = KyutaiSpeechToTextConfig
     layer_class = KyutaiSpeechToTextLayer
     norm_class = Float32GainRMSNorm
-    _no_split_modules = ["KyutaiSpeechToTextLayer"]
+    no_split_modules = ["KyutaiSpeechToTextLayer"]
     _can_record_outputs = {"hidden_states": KyutaiSpeechToTextLayer, "attentions": MistralAttn}
 
     def __init__(self, config):
@@ -67,8 +67,8 @@ class KyutaiSpeechToTextModel(MistralModel):
 class KyutaiSpeechToTextForConditionalGeneration(MistralForCausalLM):
     config_class = KyutaiSpeechToTextConfig
     _tied_weights_keys = {}
-    _no_split_modules = ["KyutaiSpeechToTextLayer"]
-    _keep_in_fp32_modules_strict = ["audio_codec"]
+    no_split_modules = ["KyutaiSpeechToTextLayer"]
+    strict_fp32_patterns = ["audio_codec"]
     _can_record_outputs = KyutaiSpeechToTextModel._can_record_outputs
 
     def __init__(self, config):

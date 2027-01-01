@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import encoder_eager_attn
 
@@ -163,8 +164,7 @@ class FunAsrNanoBackbone(nn.Module):
 class FunAsrNanoForConditionalGeneration(TypedModelBase, GenerationMixin):
     config_class = FunAsrNanoConfig
     base_model_prefix = "model"
-    _supports_sdpa = True
-    _supports_attention_backend = True
+    attn_features = SDPA
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
     input_modalities = ("text", "audio")
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint)

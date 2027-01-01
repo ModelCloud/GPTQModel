@@ -201,7 +201,7 @@ class Gemma4ModelBase(Gemma4UnifiedModelBase):
         return True
 
     config_class = Gemma4Config
-    _no_split_modules = ["Gemma4TextDecoderLayer", "Gemma4VisionEncoderLayer", "Gemma4AudioLayer"]
+    no_split_modules = ["Gemma4TextDecoderLayer", "Gemma4VisionEncoderLayer", "Gemma4AudioLayer"]
 
     @torch.no_grad()
     def _init_weights(self, module):

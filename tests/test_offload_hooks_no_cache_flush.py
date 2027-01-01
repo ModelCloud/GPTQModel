@@ -83,7 +83,7 @@ def test_disk_offload_uses_the_weight_loader_hook(tmp_path, monkeypatch):
     reference = model(x)
 
     weight_loader.disk_offload(model, str(tmp_path), execution_device=torch.device("cpu"), offload_buffers=True)
-    hooks = [m._hf_hook for m in model.modules() if hasattr(m, "_hf_hook")]
+    hooks = [m._placement_hook for m in model.modules() if hasattr(m, "_placement_hook")]
     flat = [inner for hook in hooks for inner in (hook.hooks if isinstance(hook, weight_loader.SequentialHook) else (hook,))]
     assert flat and all(type(hook) is weight_loader.AlignDevicesHook for hook in flat)
     assert torch.equal(model(x), reference)

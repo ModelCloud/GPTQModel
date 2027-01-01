@@ -7,6 +7,7 @@ import math
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
 
 from ...runtime import (
@@ -133,7 +134,7 @@ class Lfm3VlVisionLayer(nn.Module):
 class Lfm3VlModelBase(NativeModelBase):
     config_class = Lfm3VlConfig
     base_model_prefix = "model"
-    _supports_sdpa = _supports_flash_attn = _supports_flex_attn = True
+    attn_features = SDPA_FLEX | FLASH
     input_modalities = ("text", "image", "video")
 
     def _init_weights(self, module):

@@ -176,7 +176,7 @@ class SeamlessM4TModel(nn.Module):
 class SeamlessM4TForSpeechToText(Speech2TextForConditionalGeneration):
     config_class = SeamlessM4TConfig
     model_class = SeamlessM4TModel
-    _no_split_modules = ["Wav2Vec2ConformerEncoderLayer", "SeamlessM4TAdapterLayer", "Speech2TextLayer"]
+    no_split_modules = ["Wav2Vec2ConformerEncoderLayer", "SeamlessM4TAdapterLayer", "Speech2TextLayer"]
     _keys_to_ignore_on_load_unexpected = [r"^(?:text_encoder|t2u_model|vocoder)\."]
 
     def __init__(self, config):

@@ -78,7 +78,7 @@ class PhimoeDecoderLayer(mixtral.MixtralDecoderLayer):
 
 class PhimoeModelBase(mixtral.MixtralModelBase):
     config_class = PhimoeConfig
-    _no_split_modules = ["PhimoeDecoderLayer"]
+    no_split_modules = ["PhimoeDecoderLayer"]
     _can_record_outputs = {
         "hidden_states": PhimoeDecoderLayer,
         "attentions": PhimoeAttn,

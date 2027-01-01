@@ -244,7 +244,7 @@ _SCRIPT = textwrap.dedent(
     offload_to_disk(module=layer, model=loaded.model, disk_path=tempfile.mkdtemp())
     offload_hook_types = set()
     for _module in loaded.model.modules():
-        _hook = _module.__dict__.get("_hf_hook")
+        _hook = _module.__dict__.get("_placement_hook")
         for _inner in (_hook.hooks if isinstance(_hook, SequentialHook) else (_hook,)):
             if _inner is not None:
                 offload_hook_types.add(type(_inner).__name__)

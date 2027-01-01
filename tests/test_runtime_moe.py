@@ -139,11 +139,11 @@ def test_decorator_dispatches_like_the_framework(implementation, force_fallback)
     config = SimpleNamespace(_experts_implementation=implementation)
 
     torch.manual_seed(5)
-    ours_cls = package.use_experts_implementation(_Decorated)
-    ours = ours_cls(config)
+    ours_cls = package.use_experts_implementation(type("NativeExperts", (_Decorated,), {}))
+    ours = ours_cls(SimpleNamespace(experts_plan=package.resolve_experts(implementation)))
 
     torch.manual_seed(5)
-    theirs_cls = framework.use_experts_implementation(_Decorated)
+    theirs_cls = framework.use_experts_implementation(type("ReferenceExperts", (_Decorated,), {}))
     theirs = theirs_cls(config)
 
     hidden, index, weights = _inputs()
@@ -159,11 +159,8 @@ def test_decorator_dispatches_like_the_framework(implementation, force_fallback)
 
 
 def test_unknown_implementation_raises():
-    config = SimpleNamespace(_experts_implementation="not_an_implementation")
-    ours = package.use_experts_implementation(_Decorated)(config)
-    hidden, index, weights = _inputs()
     with pytest.raises(KeyError, match="not a valid experts implementation"):
-        ours(hidden, index, weights)
+        package.resolve_experts("not_an_implementation")
 
 
 def test_registry_matches_the_framework_keys():
@@ -175,3 +172,82 @@ def test_can_use_grouped_mm_agrees_with_the_framework():
     w = torch.randn(2, 8, 6, dtype=torch.bfloat16)
     offs = torch.tensor([2, 4], dtype=torch.int32)
     assert package._can_use_grouped_mm(x, w, offs) == framework._can_use_grouped_mm(x, w, offs)
+
+
+def test_expert_plan_nested_restore_and_decode_scope(monkeypatch):
+    from contextvars import Context
+    from copy import deepcopy
+
+    from gptqmodel.models.ports.runtime.configuration import ConfigBase
+    from gptqmodel.models.ports.runtime.model_base import ModelBase
+
+    class Branch(ConfigBase):
+        sub_configs = {"child": ConfigBase}
+
+    root = Branch()
+    root.child = Branch()
+    root.child.child = ConfigBase()
+    root.resolved_experts = package.EXPERTS.GROUPED_MM
+    root.child.child.resolved_experts = "eager"
+    model = SimpleNamespace(config=root)
+    snapshot = ModelBase.get_experts_implementation(model)
+    assert snapshot == {"": "grouped_mm", "child": "grouped_mm", "child.child": "eager"}
+    ModelBase.set_experts_implementation(model, "batched_mm")
+    ModelBase.set_experts_implementation(model, snapshot)
+    assert ModelBase.get_experts_implementation(model) == snapshot
+    with pytest.raises(KeyError):
+        ModelBase.set_experts_implementation(model, {"": "eager", "child": "unknown"})
+    assert ModelBase.get_experts_implementation(model) == snapshot
+    assert "experts_plan" not in root.to_dict()
+
+    class Probe(package.ExpertsInterface):
+        _global_mapping = {"grouped_mm": lambda layer, x: x + 1, "batched_mm": lambda layer, x: x + 2}
+
+    @package.use_experts_implementation(experts_interface=Probe())
+    class Experts(nn.Module):
+        def __init__(self, config):
+            super().__init__()
+
+        def forward(self, x):
+            return x
+
+    module = Experts(root.child)
+    other = deepcopy(module)
+    assert other.config is not module.config
+    assert other.config.experts_plan.interface is module.config.experts_plan.interface
+    monkeypatch.setattr(Probe, "get_interface", lambda *a: pytest.fail("registry consulted in forward"))
+    x = torch.tensor(0)
+    compiled = torch.compile(module, backend="eager", fullgraph=True)
+    assert compiled(x) == 1
+    with pytest.raises(RuntimeError, match="abort"):
+        with package.decode_experts(root):
+            assert module(x) == compiled(x) == 2
+            assert Context().run(module, x) == other(x) == 1
+            assert ModelBase.get_experts_implementation(model) == snapshot
+            raise RuntimeError("abort")
+    assert compiled(x) == 1
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA graph capture")
+@torch.inference_mode()
+def test_experts_decode_graph_replay():
+    from gptqmodel import EXPERTS
+    from gptqmodel.models.ports.runtime.configuration import ConfigBase
+
+    config = ConfigBase(experts_implementation=EXPERTS.GROUPED_MM)
+    cls = package.use_experts_implementation(type("CaptureExperts", (_Decorated,), {}))
+    experts = cls(config).cuda().eval()
+    inputs = tuple(t.cuda() for t in _inputs())
+    expected = package.batched_mm_experts_forward(experts, *inputs)
+    with package.decode_experts(config):
+        stream = torch.cuda.Stream()
+        stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(stream):
+            experts(*inputs)
+        torch.cuda.current_stream().wait_stream(stream)
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            captured = experts(*inputs)
+        graph.replay()
+        torch.testing.assert_close(captured, expected)
+    assert config.experts_plan.backend is EXPERTS.GROUPED_MM

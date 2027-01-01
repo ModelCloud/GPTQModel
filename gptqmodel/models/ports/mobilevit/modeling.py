@@ -8,6 +8,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
+
 from ..model_entry import TypedModelBase
 from ..runtime import BaseModelOutputWithPooling, ImageClassifierOutput, can_return_tuple
 from ..segformer.modeling import SegformerOutput
@@ -84,8 +86,7 @@ class MobileViTBase(TypedModelBase):
     main_input_name = "pixel_values"
     input_modalities = ("image",)
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
-    _supports_sdpa = True
-    _supports_attention_backend = True
+    attn_features = SDPA
 
     def __init__(self, config):
         super().__init__(config)

@@ -897,8 +897,8 @@ class Step5Model(NativeModelBase):
     config_class = Step5TextConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["Step5DecoderLayer"]
-    _keep_in_fp32_modules_strict = _FP32_MODULE_PATTERNS
+    no_split_modules = ["Step5DecoderLayer"]
+    strict_fp32_patterns = _FP32_MODULE_PATTERNS
     _can_record_outputs = {
         "hidden_states": OutputRecorder(
             target_class=Step5DecoderLayer,
@@ -1095,8 +1095,8 @@ class Step5ForCausalLM(NativeModelBase, GenerationMixin):
     config_class = Step5TextConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["Step5DecoderLayer"]
-    _keep_in_fp32_modules_strict = _FP32_MODULE_PATTERNS
+    no_split_modules = ["Step5DecoderLayer"]
+    strict_fp32_patterns = _FP32_MODULE_PATTERNS
 
     def __init__(self, config: Step5TextConfig):
         super().__init__(config)
@@ -1451,8 +1451,8 @@ class Step5ForConditionalGeneration(NativeModelBase, GenerationMixin):
     config_class = Step5Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["Step5DecoderLayer"]
-    _keep_in_fp32_modules_strict = _FP32_MODULE_PATTERNS
+    no_split_modules = ["Step5DecoderLayer"]
+    strict_fp32_patterns = _FP32_MODULE_PATTERNS
 
     def __init__(self, config: Step5Config):
         super().__init__(config)

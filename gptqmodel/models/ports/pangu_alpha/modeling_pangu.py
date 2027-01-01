@@ -135,7 +135,7 @@ class GPTPanguBlock(nn.Module):
 class GPTPanguModelBase(TypedModelBase):
     config_class = GPTPanguConfig
     base_model_prefix = "transformer"
-    _no_split_modules = ["GPTPanguBlock"]
+    no_split_modules = ["GPTPanguBlock"]
 
     @torch.no_grad()
     def _init_weights(self, module):

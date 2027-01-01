@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """GLM mixture-of-experts decoder built on the shared grouped router and expert kernels."""
 
+from gptqmodel.capabilities import FEATURE, FLASH
 from gptqmodel_torch.mla import scaled_index_scores
 
 from ...runtime import OutputRecorder
@@ -78,13 +79,12 @@ class GlmMoeDsaDecoderLayer(core.DeepseekV3DecoderLayer):
 
 
 class GlmMoeDsaModelBase(core.DeepseekV3ModelBase):
-    _keep_in_fp32_modules_strict = ["e_score_correction_bias", "router.weight"]
-    _supports_flash_attn = False
-    _supports_flex_attn = False
-    _keep_in_fp32_modules = ["indexer.weights_proj"]
+    strict_fp32_patterns = ["e_score_correction_bias", "router.weight"]
+    attn_features = core.DeepseekV3ModelBase.attn_features - FLASH - {FEATURE.ATTN_FLEX}
+    fp32_patterns = ["indexer.weights_proj"]
     _keys_to_ignore_on_load_unexpected = [r"model\.layers\.78.*"]
     config_class = GlmMoeDsaConfig
-    _no_split_modules = ["GlmMoeDsaDecoderLayer"]
+    no_split_modules = ["GlmMoeDsaDecoderLayer"]
     _can_record_outputs = {
         "hidden_states": GlmMoeDsaDecoderLayer,
         "attentions": GlmMoeDsaAttn,
