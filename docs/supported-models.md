@@ -224,6 +224,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [ViLT VQA](#vilt-vqa), [ViLT NLVR2](#vilt-nlvr2), [ViLT retrieval](#vilt-retrieval) | `vilt` |
 | [GroupViT scoring and segmentation](#groupvit-image-text-scoring) | `groupvit` |
 | [CLAP fused and unfused](#clap) | `clap` |
+| [CLIPSeg vision encoder](#clipseg-vision-encoder) | `clipseg_vision_model` |
 | [CLIPSeg RD64 refined](#clipseg-rd64-refined) | `clipseg` |
 | [SigLIP2 Base NaFlex](#siglip2-base-naflex) | `siglip2` |
 | [ViT Base](#vit-image-classification), [ViT Base features](#vit-base-features) | `vit` |
@@ -2281,6 +2282,19 @@ Calibrate with image-only rows from `dict(model.processor(images=image))`.
 GPTQ and plain AWQ pack 36 attention and MLP projections across the first six
 vision blocks. The two grouping operations, later vision stages, text encoder
 and projection heads stay dense. AWQ applies no scale folds.
+
+### CLIPSeg vision encoder
+
+Load a standalone `CLIPSegVisionModel` directory with `GPTQModel.load(path)`.
+For the RD64 refined release, use a local copy containing the nested
+`vision_config` as `config.json` with `model_type` set to `clipseg_vision_model`
+and `architectures` set to `["CLIPSegVisionModel"]`. Keep the image processor.
+The loader accepts the original `clip.vision_model.` prefix or bare vision keys.
+Pass `pixel_values` to obtain class and patch tokens in `last_hidden_state`
+and the normalized class token in `pooler_output`. At 352 pixels per side
+the encoder interpolates the position grid and returns 485 tokens.
+GPTQ and plain AWQ pack six projections per block. The text tower and
+segmentation decoder are absent from the standalone export.
 
 ### CLIPSeg RD64 refined
 

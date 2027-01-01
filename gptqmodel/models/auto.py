@@ -446,7 +446,7 @@ from .definitions.layoutlmv3 import LayoutLMv3QAModel, LayoutLMv3QModel, LayoutL
 from .definitions.bridgetower import BridgeTowerMaskedQModel, BridgeTowerQModel  # noqa: E402
 from .definitions.vilt import ViltPairQModel, ViltQModel, ViltRetrievalQModel  # noqa: E402
 from .definitions.groupvit import GroupViTQModel  # noqa: E402
-from .definitions.clipseg import CLIPSegQModel  # noqa: E402
+from .definitions.clipseg import CLIPSegQModel, CLIPSegVisionQModel  # noqa: E402
 from .definitions.siglip import SiglipQModel  # noqa: E402
 from .definitions.siglip2 import Siglip2QModel  # noqa: E402
 from .definitions.vit import ViTQModel  # noqa: E402
@@ -665,6 +665,7 @@ MODEL_MAP = {
     "vilt": ViltQModel,
     "groupvit": GroupViTQModel,
     "clipseg": CLIPSegQModel,
+    "clipseg_vision_model": CLIPSegVisionQModel,
     "siglip": SiglipQModel,
     "siglip2": Siglip2QModel,
     "vit": ViTQModel,

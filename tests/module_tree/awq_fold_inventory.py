@@ -172,6 +172,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "vilt": {"default": _released("vilt/config.json")},
     "groupvit": {"default": _released("groupvit/config.json")},
     "clipseg": {"default": _released("clipseg/config.json")},
+    "clipseg_vision_model": {"default": _released("clipseg_vision_model/config.json")},
     "siglip2": {"default": _released("siglip2/config.json")},
     "vit": {"default": _released("vit/config.json")},
     "vit-hybrid": {"default": _released("vit_hybrid/config.json")},
