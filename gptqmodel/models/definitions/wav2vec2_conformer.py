@@ -79,7 +79,19 @@ class Wav2Vec2ConformerClassificationQModel(_ConformerRotaryLoader, Wav2Vec2Clas
     module_tree = Wav2Vec2ConformerCTCQModel.module_tree
 
 
+class Wav2Vec2ConformerFrameQModel(Wav2Vec2ConformerClassificationQModel):
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        Wav2Vec2ConformerClassificationQModel.loader,
+        model_class="gptqmodel.models.ports.wav2vec2_conformer.modeling.Wav2Vec2ConformerForAudioFrameClassification",
+    )
+
+
 def wav2vec2_conformer_definition(architectures):
+    if "Wav2Vec2ConformerForAudioFrameClassification" in (architectures or ()):
+        return Wav2Vec2ConformerFrameQModel
     if "Wav2Vec2ConformerForSequenceClassification" in (architectures or ()):
         return Wav2Vec2ConformerClassificationQModel
     if "Wav2Vec2ConformerModel" in (architectures or ()):
