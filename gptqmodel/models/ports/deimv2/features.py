@@ -1,0 +1,59 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""DEIMv2 query features without decoder prediction heads."""
+
+from dataclasses import dataclass
+
+import torch
+
+from ..model_entry import TypedModelBase
+from ..runtime import ModelOutput, can_return_tuple
+from .configuration import Deimv2Config
+from .modeling import Deimv2Detector
+
+
+@dataclass
+class Deimv2Features(ModelOutput):
+    last_hidden_state: torch.Tensor | None = None
+    intermediate_hidden_states: torch.Tensor | None = None
+    intermediate_logits: tuple | None = None
+    intermediate_reference_points: tuple | None = None
+    intermediate_predicted_corners: tuple | None = None
+    initial_reference_points: tuple | None = None
+    encoder_last_hidden_state: list | None = None
+    init_reference_points: torch.Tensor | None = None
+    enc_topk_logits: torch.Tensor | None = None
+    enc_topk_bboxes: torch.Tensor | None = None
+    enc_outputs_class: torch.Tensor | None = None
+    enc_outputs_coord_logits: torch.Tensor | None = None
+
+
+class Deimv2Model(TypedModelBase):
+    config_class = Deimv2Config
+    main_input_name = "pixel_values"
+    _supports_sdpa = True
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.model = Deimv2Detector(config)
+        del self.model.decoder.bbox_embed, self.model.decoder.class_embed
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, pixel_values, pixel_mask=None, **kwargs):
+        if pixel_values.ndim != 4 or not pixel_values.numel() or pixel_values.shape[1] != 3:
+            raise ValueError("DEIMv2 requires nonempty RGB batches")
+        state, boxes, memory, shapes, scores, encoded, rankings, proposals, initial = self.model.prepare_queries(pixel_values)
+        decoder = self.model.decoder
+        positions = decoder.query_pos_head(boxes).clamp(-10, 10)
+        states = []
+        for layer in decoder.layers:
+            state = layer(state, positions, boxes, memory, shapes)
+            states.append(state)
+        return Deimv2Features(
+            last_hidden_state=state, intermediate_hidden_states=torch.stack(states),
+            intermediate_logits=(), intermediate_reference_points=(), intermediate_predicted_corners=(),
+            initial_reference_points=(), encoder_last_hidden_state=encoded, init_reference_points=initial,
+            enc_topk_logits=scores, enc_topk_bboxes=boxes, enc_outputs_class=rankings,
+            enc_outputs_coord_logits=proposals,
+        )

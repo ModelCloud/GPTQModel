@@ -3198,6 +3198,15 @@ feature pyramid, gated refinement decoder and detection heads remain dense.
 This port covers Nano inference. Lite encoders and DINOv3 backbones require
 different layouts.
 
+For standalone features, set `architectures` to `["Deimv2Model"]` in a local
+copy of the Nano config. Load the detector weights or the `model.` tensors
+with that prefix removed. The same six encoder projections are quantized.
+Use `encoder_last_hidden_state` for the two spatial maps and
+`intermediate_hidden_states` for the stack of decoder queries. The standalone
+decoder keeps the initial proposals fixed and omits the class and box heads.
+Quantization can reorder the top proposals, so compare spatial features
+separately from query positions.
+
 ### D-FINE Nano
 
 Load the published D-FINE Nano COCO safetensors for object detection. The

@@ -71,7 +71,7 @@ class DFineDetector(nn.Module):
                                       if config.num_denoising else None)
         self.weight_embedding = nn.Embedding(config.num_queries, width) if config.learn_initial_query else None
 
-    def forward(self, pixel_values):
+    def prepare_queries(self, pixel_values):
         feature_maps = [project(state) for project, state in zip(
             self.encoder_input_proj, self.backbone(pixel_values), strict=True,
         )]
@@ -86,12 +86,16 @@ class DFineDetector(nn.Module):
         rankings = self.enc_score_head(proposal_states)
         proposal_boxes = self.enc_bbox_head(proposal_states) + anchors
         query_indices = rankings.amax(-1).topk(self.config.num_queries, dim=1).indices.unsqueeze(-1)
-        boxes = proposal_boxes.gather(1, query_indices.expand(-1, -1, 4)).sigmoid()
+        initial = proposal_boxes.gather(1, query_indices.expand(-1, -1, 4))
         scores = rankings.gather(1, query_indices.expand(-1, -1, rankings.shape[-1]))
         if self.weight_embedding is None:
             queries = proposal_states.gather(1, query_indices.expand(-1, -1, proposal_states.shape[-1]))
         else:
             queries = self.weight_embedding.weight.unsqueeze(0).expand(memory.shape[0], -1, -1)
+        return queries, initial.sigmoid(), memory, spatial_shapes, scores, encoded, rankings, proposal_boxes, initial
+
+    def forward(self, pixel_values):
+        queries, boxes, memory, spatial_shapes, scores, *_ = self.prepare_queries(pixel_values)
         state, logits, predicted = self.decoder(queries, boxes, memory, spatial_shapes)
         return DFineDetectionOutput(
             logits=logits, pred_boxes=predicted, last_hidden_state=state,

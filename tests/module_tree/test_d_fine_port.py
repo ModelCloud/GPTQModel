@@ -21,7 +21,7 @@ from gptqmodel import (
     PlacementConfig,
 )
 from gptqmodel.models.definitions.d_fine import DFineQModel
-from gptqmodel.models.definitions.deimv2 import Deimv2QModel
+from gptqmodel.models.definitions.deimv2 import Deimv2FeaturesQModel, Deimv2QModel
 from gptqmodel.models.definitions.pp_doclayout_v2 import PPDocLayoutV2QModel
 from gptqmodel.models.definitions.pp_doclayout_v3 import PPDocLayoutV3QModel
 from gptqmodel.models.definitions.pp_doclayout_v4 import PPDocLayoutV4QModel
@@ -29,6 +29,7 @@ from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.d_fine.checkpoint import checkpoint_key
 from gptqmodel.models.ports.d_fine.modeling import DFineForObjectDetection
 from gptqmodel.models.ports.deimv2.checkpoint import checkpoint_key as deim_key
+from gptqmodel.models.ports.deimv2.features import Deimv2Model
 from gptqmodel.models.ports.deimv2.modeling import Deimv2ForObjectDetection
 from gptqmodel.models.ports.pp_doclayout_v2.checkpoint import checkpoint_key as layout_key
 from gptqmodel.models.ports.pp_doclayout_v2.modeling import PPDocLayoutV2ForObjectDetection
@@ -137,9 +138,18 @@ def test_d_fine_rectangular_logits_and_boxes_match_reference(definition, detecto
     torch.testing.assert_close(actual.pred_boxes, expected.pred_boxes, atol=1e-5, rtol=1e-5)
 
 
+@pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
+def test_deimv2_features(tmp_path, method):
+    _round_trip(tmp_path, method, Deimv2FeaturesQModel, Deimv2Model, deim_key)
+
+
 @DETECTORS
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_d_fine_nested_assets_and_encoder_quantization(tmp_path, method, definition, detector, translate):
+    _round_trip(tmp_path, method, definition, detector, translate)
+
+
+def _round_trip(tmp_path, method, definition, detector, translate):
     pytest.importorskip("torchvision")
     from PIL import Image
 
@@ -161,7 +171,7 @@ def test_d_fine_nested_assets_and_encoder_quantization(tmp_path, method, definit
         "model.decoder.layers.0.encoder_attn.attention_weights.weight":
             "model.decoder.layers.0.cross_attn.sampling_weights.weight",
     }
-    if definition is Deimv2QModel:
+    if definition in (Deimv2QModel, Deimv2FeaturesQModel):
         released_aliases = {
             "model.conv_encoder.model.embedder.stem1.convolution.weight": "model.backbone.stem.layers.0.conv.weight",
             "model.conv_encoder.encoder_input_proj.0.conv.weight": "model.encoder_input_proj.0.0.weight",
@@ -181,6 +191,8 @@ def test_d_fine_nested_assets_and_encoder_quantization(tmp_path, method, definit
     for released, owner in released_aliases.items():
         assert translate(released) == owner
         state[released] = state.pop(owner)
+    if definition is Deimv2FeaturesQModel:
+        state = {key.removeprefix("model."): value for key, value in state.items()}
     native.save(source, state_dict=state)
     DFineProcessor(DFineImageProcessor(size={"height": 192, "width": 224})).save(source)
     quant = method(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=method is GPTQConfig))
@@ -215,6 +227,14 @@ def test_d_fine_nested_assets_and_encoder_quantization(tmp_path, method, definit
             torch.testing.assert_close(before[key], after[key], atol=0, rtol=0)
         assert after.pred_boxes.shape == (1, 12, 10)
         assert after.warp_params.shape == (1, 5)
+    if definition is Deimv2FeaturesQModel:
+        assert isinstance(packed, Deimv2FeaturesQModel)
+        assert not hasattr(packed.model.model.decoder, "class_embed")
+        assert after.last_hidden_state.shape == (1, 12, 128)
+        torch.testing.assert_close(after.intermediate_hidden_states[-1], after.last_hidden_state)
+        torch.testing.assert_close(after.init_reference_points.sigmoid(), after.enc_topk_bboxes)
+        torch.testing.assert_close(dict(before), dict(after), atol=0, rtol=0)
+        return
     assert torch.isfinite(after.logits).all()
     torch.testing.assert_close(before.logits, after.logits, atol=0, rtol=0)
     torch.testing.assert_close(before.pred_boxes, after.pred_boxes, atol=0, rtol=0)

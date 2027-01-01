@@ -348,6 +348,11 @@ def local_model_loader_for_config(payload):
 
         return sewd_definition(payload.get("architectures")).loader
 
+    if payload.get("model_type") == "deimv2" and payload.get("architectures") == ["Deimv2Model"]:
+        from .definitions.deimv2 import Deimv2FeaturesQModel
+
+        return Deimv2FeaturesQModel.loader
+
     if payload.get("model_type") == "conditional_detr" and payload.get("architectures") == ["ConditionalDetrModel"]:
         from .definitions.conditional_detr import ConditionalDetrFeaturesQModel
 
