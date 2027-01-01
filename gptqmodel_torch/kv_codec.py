@@ -153,15 +153,20 @@ def _encode(rows, bits, book):
         errors = batch.new_zeros(len(batch), states)
         # Only the last ceil(10/bits) coordinates are needed to suggest a
         # boundary. The second pass enforces that boundary at both ends.
+        # Reuse the private distance tensor for costs and free it after each reduction.
         for x in batch[:, -(10 // bits + 1) :].unbind(-1):
-            costs = errors.repeat_interleave(branches, dim=1) + (book - x[:, None]).square()
+            costs = (book - x[:, None]).square_()
+            costs.add_(errors.repeat_interleave(branches, dim=1))
             errors = costs.reshape(-1, branches, states).amin(1)
+            del costs
         boundary = errors.argmin(1, keepdim=True)
         errors.fill_(float("inf")).scatter_(1, boundary, 0)
         back = []
         for x in batch.unbind(-1):
-            costs = errors.repeat_interleave(branches, dim=1) + (book - x[:, None]).square()
+            costs = (book - x[:, None]).square_()
+            costs.add_(errors.repeat_interleave(branches, dim=1))
             errors, choice = costs.reshape(-1, branches, states).min(1)
+            del costs
             back.append(choice.byte())
         state = boundary
         symbols = []
