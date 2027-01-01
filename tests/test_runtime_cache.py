@@ -15,6 +15,7 @@ from gptqmodel.models.ports.runtime import (
     cache_layers_restorable,
     is_exact_cache_class,
 )
+from gptqmodel.models.ports.runtime.attention import resolve_attn
 from gptqmodel.models.ports.runtime.masking import create_sliding_window_causal_mask
 
 
@@ -238,7 +239,7 @@ def test_sliding_window_record_past_crop_matches_mask_length(window, device):
 @torch.inference_mode()
 def test_sliding_window_decode_mask_matches_update(window, device):
     config = SimpleNamespace(
-        resolved_attn="eager",
+        attention_plan=resolve_attn("eager"),
         sliding_window=window,
         layer_types=["sliding_attention"],
         per_layer_config=[SimpleNamespace(sliding_window=window)],

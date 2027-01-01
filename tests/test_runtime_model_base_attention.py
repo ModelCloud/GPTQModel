@@ -737,3 +737,17 @@ def test_bound_attention_fullgraph(backend):
     expected = layer(inputs)[0]
     compiled = torch.compile(layer, backend="eager", fullgraph=True)
     torch.testing.assert_close(compiled(inputs)[0], expected)
+
+
+@torch.inference_mode()
+def test_ovis_packed_vision_eager_matches_independent_sdpa_windows():
+    from gptqmodel.models.ports.ovis2_6_moe.configuration_ovis2_6 import Siglip2NavitConfig
+    from gptqmodel.models.ports.ovis2_6_moe.vision import Siglip2Attn
+
+    config = Siglip2NavitConfig(hidden_size=16, num_attention_heads=2, use_rope=False, attn_implementation="eager")
+    layer = Siglip2Attn(config).eval()
+    inputs = torch.randn(5, 16)
+    packed = layer(inputs, torch.tensor([0, 2, 5]))
+    config.resolved_attn = "sdpa"
+    separate = [layer(part, torch.tensor([0, len(part)])) for part in inputs.split([2, 3])]
+    torch.testing.assert_close(packed, torch.cat(separate))
