@@ -277,6 +277,10 @@
       "definition": "SiglipVisionQModel",
       "reason": "Standalone SigLIP vision blocks have no qualified fusion profile."
     },
+    "siglip2_vision_model": {
+      "definition": "Siglip2VisionQModel",
+      "reason": "Standalone SigLIP2 vision blocks have no qualified fusion profile."
+    },
     "siglip": {
       "definition": "SiglipQModel",
       "reason": "Siglip has no qualified fusion profile for the bidirectional vision encoder."

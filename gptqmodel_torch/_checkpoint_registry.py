@@ -844,6 +844,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.native.siglip2.configuration_siglip2.Siglip2Config": [
         "siglip2"
     ],
+    "gptqmodel.models.ports.native.siglip2.configuration_siglip2.Siglip2VisionConfig": [
+        "siglip2_vision_model"
+    ],
     "gptqmodel.models.ports.native.whisper.configuration_whisper.WhisperConfig": [
         "whisper"
     ],

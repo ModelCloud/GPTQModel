@@ -110,6 +110,7 @@ def test_siglip_vision_reload(tmp_path, recipe):
             if not key.startswith("encoder."):
                 torch.testing.assert_close(tensors.get_tensor(key), value, atol=0, rtol=0)
     packed = GPTQModel.load(target, placement=PlacementConfig(device="cpu"), **options)
+    assert packed.processor.size == working.processor.size
     with torch.inference_mode():
         inputs = rows[-1]["pixel_values"].bfloat16()
         before = working.model(pixel_values=inputs)

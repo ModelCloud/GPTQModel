@@ -1157,6 +1157,16 @@
       }
     }
   },
+  "siglip2_vision_model": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/siglip2_vision_model/config.json"},
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "siglip": {
     "default": {
       "spec": {"fixture": "fixtures/ports/siglip/config.json"},

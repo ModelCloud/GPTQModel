@@ -214,6 +214,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [X-CLIP Base](#x-clip-base) | `xclip` |
 | [SigLIP Base](#siglip-base) | `siglip` |
 | [SigLIP vision encoder](#siglip-vision-encoder) | `siglip_vision_model` |
+| [SigLIP2 vision encoder](#siglip2-vision-encoder) | `siglip2_vision_model` |
 | [FLAVA](#flava) | `flava` |
 | [AltCLIP](#altclip) | `altclip` |
 | [AltCLIP Vision](#altclip-vision) | `altclip_vision_model` |
@@ -5462,6 +5463,16 @@ flowchart LR
     C --> D["VitsLatentFlow"]
     D --> E["VitsVocoder waveform"]
 ```
+
+### SigLIP2 vision encoder
+
+For standalone NaFlex features, copy the [SigLIP2 Base NaFlex](#siglip2-base-naflex)
+checkpoint locally and replace `config.json` with its `vision_config` object.
+Set `architectures` to `["Siglip2VisionModel"]` and keep the image processor
+configuration and vision weights. Pass the processor’s `pixel_values`,
+`pixel_attention_mask` and `spatial_shapes` together during calibration and
+inference. GPTQ and plain AWQ pack the encoder projections and leave the
+attention pooling head dense.
 
 ### SigLIP2 Base NaFlex
 
