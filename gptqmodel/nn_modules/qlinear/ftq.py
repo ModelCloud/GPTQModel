@@ -412,7 +412,16 @@ class _FTQExecution:
     @torch.no_grad()
     def dequantize_weight(self) -> torch.Tensor:
         """Return the logical FP32 weight matrix for inspection or export."""
-        weight = torch.cat(tuple(self._stored_rows()))
+        # Rotations need complete padded blocks. Stream each decoded chunk
+        # into its destination before asking the decoder for the next one.
+        weight = self.payload.new_empty((self._padded_rows, self._padded_cols), dtype=torch.float32)
+        offset = 0
+        for rows in self._stored_rows():
+            weight.narrow(0, offset, rows.shape[0]).copy_(rows)
+            offset += rows.shape[0]
+            del rows
+        if offset != self._padded_rows:
+            raise RuntimeError("FTQ packed rows did not cover the padded weight")
         if self.signs_in is not None:
             weight = hadamard_blocks(weight, 128) * _signs(self.signs_in)
         if self.signs_out is not None:
