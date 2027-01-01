@@ -19,6 +19,11 @@ class FuyuImageProcessor(TorchvisionBackend):
     padding_value = 1.0
     resample = PILImageResampling.BILINEAR
     do_convert_rgb = True
+    do_rescale = True
+    do_normalize = True
+    rescale_factor = 1 / 255
+    image_mean = 0.5
+    image_std = 0.5
     model_input_names = ["pixel_values"]
 
     def __init__(self, patch_size=None, padding_value=1.0, target_height=1080, target_width=1920, **kwargs):
@@ -27,7 +32,7 @@ class FuyuImageProcessor(TorchvisionBackend):
         self.padding_value = padding_value
         self.patch_size = patch_size or type(self).patch_size
 
-    def patch_grid(self, image):
+    def patch_grid(self, image, **kwargs):
         pixels = self.process_image(image, do_convert_rgb=True)
         channels, height, width = pixels.shape
         ratio = min(self.size["height"] / height, self.size["width"] / width)
@@ -37,11 +42,16 @@ class FuyuImageProcessor(TorchvisionBackend):
         ph, pw = self.patch_size["height"], self.patch_size["width"]
         pixels = F.pad(pixels, (0, -width % pw, 0, -height % ph), value=self.padding_value)
         rows, cols = pixels.shape[-2] // ph, pixels.shape[-1] // pw
-        patches = pixels.float().div(255).sub(0.5).div(0.5).reshape(channels, rows, ph, cols, pw)
+        options = self._merge_and_standardize_kwargs(**kwargs)
+        pixels = self.rescale_and_normalize(
+            pixels, options["do_rescale"], options["rescale_factor"], options["do_normalize"],
+            options["image_mean"], options["image_std"],
+        )
+        patches = pixels.reshape(channels, rows, ph, cols, pw)
         return patches.permute(1, 3, 2, 4, 0).reshape(rows * cols, -1), rows, cols
 
     def preprocess(self, images, **kwargs):
-        patches = [self.patch_grid(image)[0] for image in make_flat_list_of_images(images)]
+        patches = [self.patch_grid(image, **kwargs)[0] for image in make_flat_list_of_images(images)]
         return BatchFeature({"pixel_values": torch.cat(patches)}, tensor_type=kwargs.get("return_tensors"))
 
 
@@ -74,8 +84,9 @@ class FuyuProcessor(ProcessorMixin):
         symbol = self.tokenizer.convert_tokens_to_ids
         patch, newline, start, end = map(symbol, ("|SPEAKER|", "|NEWLINE|", "<s>", "<0x04>"))
         input_ids, patches = [], []
+        options = {**kwargs, **kwargs.get("images_kwargs", {})}
         for entry, prompt in zip(entries, prompts):
-            pixels, rows, cols = self.image_processor.patch_grid(entry)
+            pixels, rows, cols = self.image_processor.patch_grid(entry, **options)
             patches.append(pixels)
             tokens = self.tokenizer.encode(prompt, add_special_tokens=False)
             input_ids.append(([patch] * cols + [newline]) * rows + [start] + tokens + [end])

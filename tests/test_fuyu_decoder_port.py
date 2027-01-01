@@ -38,12 +38,12 @@ def test_release_decoder_parameters_in_outer_config():
 def test_patch_order_padding_and_batch_tokens_match_reference():
     import numpy as np
     from tokenizers import Tokenizer, models
-    from transformers import PreTrainedTokenizerFast
 
     from gptqmodel.models.ports.fuyu.processing import FuyuImageProcessor, FuyuProcessor
+    from gptqmodel.models.ports.runtime import TokenizersBackend
 
     vocab = {"<unk>": 0, "<s>": 1, "dog": 2, "|SPEAKER|": 3, "|NEWLINE|": 4, "<0x04>": 5}
-    tokenizer = PreTrainedTokenizerFast(tokenizer_object=Tokenizer(models.WordLevel(vocab, unk_token="<unk>")),
+    tokenizer = TokenizersBackend(tokenizer_object=Tokenizer(models.WordLevel(vocab, unk_token="<unk>")),
                                         pad_token="<unk>", unk_token="<unk>")
     tokenizer.add_special_tokens({"additional_special_tokens": ["|SPEAKER|", "|NEWLINE|", "<s>", "<0x04>"]})
 
@@ -64,3 +64,16 @@ def test_patch_order_padding_and_batch_tokens_match_reference():
             for x in range(0, w, 30):
                 expected.append(padded[y:y+30, x:x+30].reshape(-1))
     torch.testing.assert_close(local.pixel_values, torch.tensor(np.stack(expected)).float() / 127.5 - 1)
+
+
+def test_patch_values_follow_image_options():
+    from gptqmodel.models.ports.fuyu.processing import FuyuImageProcessor
+
+    processor = FuyuImageProcessor(do_rescale=False, do_normalize=False)
+    pixels = torch.full((3, 30, 30), 0.25)
+    raw = processor(pixels, return_tensors="pt").pixel_values
+    torch.testing.assert_close(raw, pixels.reshape(1, -1))
+    adjusted = processor(pixels, do_rescale=True, rescale_factor=2., do_normalize=True,
+                         image_mean=[0., .25, .5], image_std=[.25] * 3, return_tensors="pt")
+    torch.testing.assert_close(adjusted.pixel_values.view(-1, 3), torch.tensor([2., 1., 0.]).expand(900, -1))
+    torch.testing.assert_close(pixels, torch.full_like(pixels, .25))
