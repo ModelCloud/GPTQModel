@@ -171,3 +171,20 @@ def test_unequal_width_attention_sinks_against_dense_reference(device):
     expected = (scores.softmax(-1)[..., :5] @ v.double().repeat_interleave(2, 1)).bfloat16()
     actual = bounded_math_attn(q, k, v, mask, scale, sinks=sinks)
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param(
+    "cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required"),
+)])
+@pytest.mark.parametrize("batch,keys", [(0, 3), (1, 0)])
+def test_bounded_attention_empty_spans_match_sdpa(device, batch, keys):
+    from gptqmodel_torch.attention import bounded_math_attn
+
+    q = torch.ones(batch, 4, 1, 8, device=device, dtype=torch.bfloat16)
+    k = q.new_ones(batch, 2, keys, 8)
+    v = q.new_ones(batch, 2, keys, 16)
+    expected = torch.nn.functional.scaled_dot_product_attention(
+        q, k.repeat_interleave(2, 1), v.repeat_interleave(2, 1), scale=0.25,
+    )
+    actual = bounded_math_attn(q, k, v, None, 0.25)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
