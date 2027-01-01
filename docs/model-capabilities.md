@@ -47,6 +47,7 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | canary | audio | Y | Y | - | - | - | - | - | - | - |
 | chatglm | causal | Y | Y | - | - | - | - | - | - | - |
 | chinese_clip | vision | Y | Y | Y | Y | Y | Y | - | - | - |
+| chinese_clip_text_model | text | Y | Y | - | - | - | - | - | - | - |
 | chinese_clip_vision_model | vision | Y | Y | Y | Y | Y | Y | - | - | - |
 | clap | audio | Y | - | - | - | - | - | - | - | - |
 | clap_audio_model | audio | Y | - | - | - | - | - | - | - | - |

@@ -13,6 +13,12 @@ class ChineseCLIPTextConfig(BertConfig):
     layer_norm_eps: float = 1e-12
     use_cache: bool = False
     is_decoder: bool = False
+    add_pooling_layer: bool = True
+
+    def __post_init__(self, **kwargs):
+        super().__post_init__(**kwargs)
+        if self.is_decoder or self.add_cross_attention:
+            raise ValueError("Chinese CLIP requires bidirectional text encoding")
 
 
 class ChineseCLIPVisionConfig(CLIPVisionConfig):

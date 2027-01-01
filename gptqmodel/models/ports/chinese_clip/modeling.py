@@ -7,7 +7,7 @@ from torch import nn
 from ..native.clip.modeling_clip import CLIPModel, CLIPModelBase, CLIPVisionModel
 from ..native.roberta.modeling_roberta import RobertaModel
 from ..runtime import can_return_tuple
-from .configuration import ChineseCLIPConfig, ChineseCLIPVisionConfig
+from .configuration import ChineseCLIPConfig, ChineseCLIPTextConfig, ChineseCLIPVisionConfig
 
 
 class ChineseCLIPModel(CLIPModel):
@@ -42,3 +42,20 @@ class ChineseCLIPVisionModel(CLIPVisionModel):
 
     def get_input_embeddings(self):
         return self.embeddings.patch_embedding
+
+
+class ChineseCLIPTextModel(RobertaModel):
+    config_class = ChineseCLIPTextConfig
+    base_model_prefix = ""
+
+    def __init__(self, config):
+        super().__init__(config, add_pooling_layer=config.add_pooling_layer)
+        self.embeddings.position_embeddings.padding_idx = None
+
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, **kwargs):
+        source = input_ids if input_ids is not None else inputs_embeds
+        if position_ids is None and source is not None:
+            position_ids = torch.arange(source.shape[1], device=source.device)[None]
+        return super().forward(input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+                               position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs)

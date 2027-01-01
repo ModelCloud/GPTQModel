@@ -313,6 +313,7 @@ CONFIG = vendored.CONFIG | _entries({
     "altclip": "altclip.configuration.AltCLIPConfig",
     "altclip_vision_model": "altclip.configuration.AltCLIPVisionConfig",
     "chinese_clip": "chinese_clip.configuration.ChineseCLIPConfig",
+    "chinese_clip_text_model": "chinese_clip.configuration.ChineseCLIPTextConfig",
     "chinese_clip_vision_model": "chinese_clip.configuration.ChineseCLIPVisionConfig",
     "clap": "clap.configuration.ClapConfig",
     "clap_audio_model": "clap.configuration.ClapAudioConfig",
