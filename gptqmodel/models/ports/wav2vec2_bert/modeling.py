@@ -20,7 +20,12 @@ from ..runtime import (
 from ..runtime import initialization as init
 from ..seamless_m4t.modeling import SeamlessM4TFeatureProjection, SeamlessM4TSubsampler
 from ..speech_to_text.modeling import Speech2TextMLP
-from ..wav2vec2.modeling import Wav2Vec2BaseModelOutput, Wav2Vec2ForCTC, Wav2Vec2ForSequenceClassification, Wav2Vec2MaskEmbedding
+from ..wav2vec2.modeling import (
+    Wav2Vec2BaseModelOutput,
+    Wav2Vec2ForCTC,
+    Wav2Vec2ForSequenceClassification,
+    Wav2Vec2MaskEmbedding,
+)
 from ..wav2vec2_conformer.modeling import (
     Wav2Vec2ConformerAttn,
     Wav2Vec2ConformerConvolution,

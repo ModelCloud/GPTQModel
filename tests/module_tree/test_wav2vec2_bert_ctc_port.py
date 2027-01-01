@@ -297,7 +297,7 @@ def test_bert_sequence_classifier(tmp_path, method):
     batch = dense.processor(waveforms(), sampling_rate=16000)
     torch.testing.assert_close(dense(**batch).logits, reference(**batch).logits, atol=1e-5, rtol=1e-4)
     quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None)
-    runtime = dict(backend=BACKEND.TORCH, attn=SDPAttn(), dtypes=DtypeConfig(compute=torch.bfloat16))
+    runtime = {"backend": BACKEND.TORCH, "attn": SDPAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
     wrapped = GPTQModel.load(tmp_path, quantization=quant, **runtime)
     rows = [wrapped.processor(signal, sampling_rate=16000) for signal in waveforms()]
     wrapped.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
