@@ -892,7 +892,7 @@ def gptq_nvfp4_quantize(
     work.masked_fill_((hessian.diagonal() == 0).to(work.device).unsqueeze(0), 0)
     # Tile the block reduction so the per-block maxima plane never covers the
     # whole projection; the returned grid and scales are identical.
-    global_scale, grid, initial_scales, peak = _tiled_scale_grid(work)
+    global_scale, grid, scales, peak = _tiled_scale_grid(work)
     large_peak = torch.isfinite(peak) & (peak > 2.0**16)
     _, replay_exponent = torch.frexp(torch.where(large_peak, peak, 1.0))
     # The inverse-factor diagonal division can amplify column errors by up
@@ -907,7 +907,7 @@ def gptq_nvfp4_quantize(
     )
     work.div_(replay_divisor)
     grid.div_(replay_divisor)
-    initial_scales.div_(replay_divisor)
+    scales.div_(replay_divisor)
     replay_global_scale = global_scale / replay_divisor
     hessian = hessian.to(work.device)
     try:
@@ -926,7 +926,6 @@ def gptq_nvfp4_quantize(
         _validate_peak(float(peak))
         raise
 
-    scales = torch.empty((rows, groups), dtype=torch.float32, device=work.device)
     # ``work`` is overwritten in place: a committed column's FP32 feedback
     # state is dead once its rounded unit has been computed, so the same
     # plane holds the unit values and becomes the returned reconstruction.
@@ -944,7 +943,7 @@ def gptq_nvfp4_quantize(
         start = group * NVFP4_BLOCK
         stop = start + NVFP4_BLOCK
         group_state = work[:, start:stop]
-        old_scale = initial_scales[:, group]
+        old_scale = scales[:, group]
         if selector == "schur_replay":
             selected, old_scores, new_scores = schur_replay_group(
                 group_state,
@@ -959,9 +958,11 @@ def gptq_nvfp4_quantize(
             changed += (selected != old_scale).sum()
             old_score_total += old_scores.sum()
             new_score_total += new_scores.sum()
+            # The comparison above is the final read of the incoming scales.
+            # Commit into this group alone, leaving future groups untouched.
+            old_scale.copy_(selected)
         else:
             selected = old_scale
-        scales[:, group] = selected
 
         for offset in range(NVFP4_BLOCK):
             column = start + offset

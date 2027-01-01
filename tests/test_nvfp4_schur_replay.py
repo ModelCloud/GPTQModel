@@ -953,3 +953,36 @@ def test_nvfp4_calibrated_loss_preserves_fp64_source():
     for actual, rows in ((error, replay - original), (energy, original)):
         expected = torch.einsum("ri,ij,rj->", rows, metric.double(), rows)
         assert actual == pytest.approx(expected.item(), rel=1e-12)
+
+
+@pytest.mark.parametrize("selector", ["max", "schur_replay"])
+def test_nvfp4_reuses_scale_grid_after_each_group(monkeypatch, selector):
+    import gptqmodel.quantization.nvfp4 as nvfp4
+
+    initialize = nvfp4._tiled_scale_grid
+    encode = nvfp4._scale_codes_on_grid_tiled
+    initial = None
+    original = None
+
+    def capture_scales(work):
+        nonlocal initial, original
+        result = initialize(work)
+        initial = result[2]
+        original = initial.clone()
+        return result
+
+    def encode_scales(scales, grid):
+        assert scales is initial
+        return encode(scales, grid)
+
+    monkeypatch.setattr(nvfp4, "_tiled_scale_grid", capture_scales)
+    monkeypatch.setattr(nvfp4, "_scale_codes_on_grid_tiled", encode_scales)
+    weight = torch.randn(37, 64, generator=torch.Generator().manual_seed(2103))
+    result = gptq_nvfp4_quantize(weight, _spd_hessian(64, seed=2103), selector=selector)
+    assert torch.equal(result.scales, initial)
+    changes = (initial != original).sum().item()
+    if selector == "max":
+        assert changes == 0
+    else:
+        assert changes > 0
+        assert result.stats.changed_groups == changes
