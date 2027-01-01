@@ -104,3 +104,34 @@ def decode(q, pages, length, scale, tables=None, layer=None):
         stream = torch.cuda.current_stream(q.device).cuda_stream
         _check(driver.cuLaunchKernel(kernel, q.size(0), 1, 1, 256, 1, 1, 0, stream, (args, _TYPES), 0))
         return out
+
+
+def decode_single(q, k, v, scale):
+    """Use the normalized BF16 decoder with only its tail and no page table."""
+    if not q.is_cuda or q.dtype != torch.bfloat16 or q.ndim != 3 or k.ndim != 3:
+        return None
+    width = q.size(-1)
+    heads = k.size(0)
+    if (width not in (64, 128) or not heads or not q.size(0) or q.size(0) % heads
+            or q.size(1) != 1 or q.stride(-1) != 1 or q.is_neg()
+            or not 1 <= k.size(1) <= 16 or k.size(2) != width
+            or v.shape != k.shape or heads * 16 * width >= 2**31
+            or (scale is not None and not isinstance(scale, (int, float)))
+            or torch.is_grad_enabled() and (q.requires_grad or k.requires_grad or v.requires_grad)):
+        return None
+    device = q.device
+    for x in (k, v):
+        if (x.dtype != torch.bfloat16 or x.device != device or x.is_neg()
+                or x.stride(-1) != 1 or x.stride(1) != width or x.stride(0) != 16 * width):
+            return None
+    with torch.cuda.device(device):
+        if torch.cuda.get_device_capability(device)[0] < 8 or torch.cuda.is_current_stream_capturing():
+            return None
+        with _COMPILE_LOCK:
+            _, kernel = _kernel(device, width, True, False)
+        out = torch.empty_like(q, memory_format=torch.contiguous_format)
+        args = (q.data_ptr(), 0, k.data_ptr(), v.data_ptr(), 0, 0, out.data_ptr(),
+                0, k.size(1), q.stride(0), width ** -0.5 if scale is None else float(scale), q.size(0) // heads)
+        stream = torch.cuda.current_stream(device).cuda_stream
+        _check(driver.cuLaunchKernel(kernel, q.size(0), 1, 1, 256, 1, 1, 0, stream, (args, _TYPES), 0))
+        return out

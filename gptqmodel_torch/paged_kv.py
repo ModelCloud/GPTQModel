@@ -145,6 +145,16 @@ def paged_attn(query, spans, scale, *, single_page=False):
 def _merge_pages(query, spans, scale, single_page):
     result = peak = mass = None
     for key, value, mask in spans:
+        if (single_page and mask is None and query.is_cuda and query.dtype == torch.bfloat16
+                and torch.version.hip is None and not torch.compiler.is_compiling()):
+            try:
+                from .paged_kv_cuda import decode_single
+            except ImportError:
+                pass
+            else:
+                output = decode_single(query, key, value, scale)
+                if output is not None:
+                    return output
         q = query.reshape(1, key.size(0), -1, query.size(-1))
         if single_page and mask is None and q.dtype not in (torch.bfloat16, torch.float32):
             return torch.nn.functional.scaled_dot_product_attention(

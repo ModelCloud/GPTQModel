@@ -415,3 +415,29 @@ def test_single_page_finite_constant_values(device, dtype):
     value = values[:, :1].unsqueeze(0)
     actual = cache.attend(query, query, value, 0, None, None)
     torch.testing.assert_close(actual, value, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason="NVIDIA CUDA required")
+@pytest.mark.parametrize("width", [64, 128])
+def test_single_page_cuda_bf16_normalized_tail(width):
+    pytest.importorskip("cuda.bindings.nvrtc")
+    if torch.cuda.get_device_capability()[0] < 8:
+        pytest.skip("SM80 required")
+    from gptqmodel_torch.paged_kv_cuda import decode_single
+
+    torch.manual_seed(42)
+    q = torch.randn(8, 2, width, device="cuda", dtype=torch.bfloat16)[:, :1]
+    key = torch.randn(2, 16, width, device="cuda", dtype=q.dtype)
+    value = torch.randn_like(key)
+    for length in range(1, 17):
+        k, v = key[:, :length], value[:, :length]
+        actual = decode_single(q, k, v, 0.17)
+        scores = q.double().reshape(2, 4, width) @ k.double().transpose(-1, -2)
+        expected = ((scores * 0.17).softmax(-1) @ v.double()).reshape_as(q)
+        torch.testing.assert_close(actual.double(), expected, atol=1e-5, rtol=0.005)
+        huge = torch.full_like(value, 2.0 ** 125)[:, :length]
+        assert torch.equal(decode_single(q, k, huge, None), torch.full_like(q, 2.0 ** 125))
+
+    assert decode_single(q, key[:, :3].contiguous(), value[:, :3], None) is None
+    assert decode_single(q, key, torch._neg_view(value), None) is None
+    assert decode_single(q.requires_grad_(), key, value, None) is None
