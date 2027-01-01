@@ -24,6 +24,7 @@ from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.clap.configuration import ClapConfig
 from gptqmodel.models.ports.clap.modeling import ClapAudioModel, ClapModel
 from gptqmodel.models.ports.clap.processing import ClapFeatureExtractor
+from gptqmodel.models.ports.native.auto import NativeProcessor
 from gptqmodel.weight_loader import safe_open
 
 
@@ -82,6 +83,12 @@ def test_clap_reload(tmp_path, recipe, fused, standalone):
         (tmp_path / "merges.txt").write_text("#version: 0.2\n")
         (tmp_path / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "RobertaTokenizer"}))
     ClapFeatureExtractor(truncation="fusion" if fused else "rand_trunc").save(tmp_path)
+    if standalone:
+        path = tmp_path / "preprocessor_config.json"
+        metadata = json.loads(path.read_text())
+        metadata["processor_class"] = "ClapProcessor"
+        path.write_text(json.dumps(metadata))
+        assert isinstance(NativeProcessor.load(tmp_path, local_files_only=True), ClapFeatureExtractor)
     opts = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "hub": HubConfig(offline=True),
                 "dtypes": DtypeConfig(compute=torch.bfloat16)}
     q = recipe(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None)
