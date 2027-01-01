@@ -8,7 +8,7 @@ from torch import nn
 from torch.nn.modules.utils import _pair
 
 from ..model_entry import TypedModelBase
-from ..native.clip.modeling_clip import CLIPMLP, CLIPAttn, CLIPModel, CLIPVisionModel
+from ..native.clip.modeling_clip import CLIPMLP, CLIPAttn, CLIPModel, CLIPTextModel, CLIPVisionModel
 from ..runtime import (
     BaseModelOutputWithPooling,
     GradientCheckpointingLayer,
@@ -16,7 +16,7 @@ from ..runtime import (
     can_return_tuple,
     capture_outputs,
 )
-from .configuration import CLIPSegConfig, CLIPSegVisionConfig
+from .configuration import CLIPSegConfig, CLIPSegTextConfig, CLIPSegVisionConfig
 
 
 @dataclass
@@ -159,3 +159,10 @@ class CLIPSegVisionModel(CLIPVisionModel):
 
     def forward(self, pixel_values=None, interpolate_pos_encoding=True, **kwargs):
         return super().forward(pixel_values, interpolate_pos_encoding=interpolate_pos_encoding, **kwargs)
+
+
+class CLIPSegTextModel(CLIPTextModel):
+    config_class = CLIPSegTextConfig
+
+    def get_input_embeddings(self):
+        return self.embeddings.token_embedding

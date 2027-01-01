@@ -65,6 +65,7 @@
     "groupvit_vision_model": "GroupViTVisionQModel",
     "clipseg": "CLIPSegQModel",
     "clipseg_vision_model": "CLIPSegVisionQModel",
+    "clipseg_text_model": "CLIPSegTextQModel",
     "siglip2": "Siglip2QModel",
     "vit": "ViTQModel",
     "vit-hybrid": "ViTHybridQModel",
@@ -2307,6 +2308,17 @@
       ]
     },
     "CLIPSegVisionQModel/gptq": {
+      "layers": ["encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "CLIPSegTextQModel/gptq": {
       "layers": ["encoder.layers"],
       "blocks": [
         ["input_layernorm:!"],

@@ -319,6 +319,7 @@ CONFIG = vendored.CONFIG | _entries({
     "clap_audio_model": "clap.configuration.ClapAudioConfig",
     "clipseg": "clipseg.configuration.CLIPSegConfig",
     "clipseg_vision_model": "clipseg.configuration.CLIPSegVisionConfig",
+    "clipseg_text_model": "clipseg.configuration.CLIPSegTextConfig",
     "vit": "vit.configuration.ViTConfig",
     "vit-hybrid": "vit_hybrid.configuration.ViTHybridConfig",
     "pvt": "pvt.configuration.PvtConfig",

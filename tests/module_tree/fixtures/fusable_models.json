@@ -365,6 +365,10 @@
       "definition": "CLIPSegVisionQModel",
       "reason": "CLIPSeg has no qualified fusion profile for the bidirectional vision encoder."
     },
+    "clipseg_text_model": {
+      "definition": "CLIPSegTextQModel",
+      "reason": "CLIPSeg has no qualified fusion profile for the causal text encoder."
+    },
     "siglip2": {
       "definition": "Siglip2QModel",
       "reason": "SigLIP2 has no qualified fusion profile for the bidirectional vision encoder."

@@ -21,9 +21,9 @@ from gptqmodel import (
 )
 from gptqmodel.models.definitions.clipseg import CLIPSegQModel
 from gptqmodel.models.module_plan import ModulePlan
-from gptqmodel.models.ports.clipseg.checkpoint import checkpoint_key, vision_checkpoint_key
-from gptqmodel.models.ports.clipseg.configuration import CLIPSegConfig, CLIPSegVisionConfig
-from gptqmodel.models.ports.clipseg.modeling import CLIPSegForImageSegmentation, CLIPSegVisionModel
+from gptqmodel.models.ports.clipseg.checkpoint import checkpoint_key, text_checkpoint_key, vision_checkpoint_key
+from gptqmodel.models.ports.clipseg.configuration import CLIPSegConfig, CLIPSegTextConfig, CLIPSegVisionConfig
+from gptqmodel.models.ports.clipseg.modeling import CLIPSegForImageSegmentation, CLIPSegTextModel, CLIPSegVisionModel
 from gptqmodel.models.ports.native.auto import NativeConfig, NativeProcessor
 from gptqmodel.weight_loader import safe_open
 
@@ -193,3 +193,51 @@ def test_clipseg_two_axis_patch_grid(refined, patch):
     result = model(pixel_values=pixels, conditional_embeddings=torch.randn(1, 16))
     assert result.logits.shape == (1, 48, 48)
     assert result.logits.isfinite().all()
+
+
+@pytest.mark.parametrize("attention", ["eager", "sdpa"])
+@torch.inference_mode()
+def test_clipseg_text_reference(attention):
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    options = _options()["text_config"]
+    reference = oracle.CLIPSegTextModel(oracle.CLIPSegTextConfig(**options)).eval()
+    native = CLIPSegTextModel(CLIPSegTextConfig(**options, attn_implementation=attention)).eval()
+    native.load_state_dict({text_checkpoint_key("clip.text_model." + k): v for k, v in reference.state_dict().items()})
+    ids = torch.tensor([[1, 8, 63, 63], [1, 7, 8, 63]])
+    mask = torch.tensor([[1, 1, 1, 0], [1, 1, 1, 1]])
+    expected = reference(input_ids=ids, attention_mask=mask)
+    actual = native(input_ids=ids, attention_mask=mask)
+    torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state)
+    torch.testing.assert_close(actual.pooler_output, expected.pooler_output)
+
+
+@pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
+def test_clipseg_text_pretokenized_reload(tmp_path, recipe):
+    dense = CLIPSegTextModel(CLIPSegTextConfig(**_options()["text_config"])).eval().bfloat16()
+    state = dense.state_dict()
+    state["final_layer_norm.weight"] = state.pop("final_layernorm.weight")
+    dense.save(tmp_path / "source", state_dict=state)
+    placement = PlacementConfig(device="cpu")
+    options = {
+        "backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16), "hub": HubConfig(offline=True),
+    }
+    quant = recipe(bits=4, group_size=16, placement=placement, fallback=None)
+    working = GPTQModel.load(tmp_path / "source", quantization=quant, **options)
+    generator = torch.Generator().manual_seed(918)
+    rows = [{"input_ids": torch.randint(0, 64, (1, 8), generator=generator)} for _ in range(8)]
+    working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    target = tmp_path / "packed"
+    working.save(target)
+    with safe_open(target / "model.safetensors", framework="pt") as tensors:
+        assert {k.removesuffix(".qweight") for k in tensors.keys() if k.endswith(".qweight")} == {
+            f"encoder.layers.{i}.{name}" for i in range(2) for name in _PROJECTIONS
+        }
+        for key in ("embeddings.token_embedding.weight", "embeddings.position_embedding.weight", "final_layernorm.weight"):
+            torch.testing.assert_close(tensors.get_tensor(key), dense.state_dict()[key], atol=0, rtol=0)
+    packed = GPTQModel.load(target, placement=placement, **options)
+    assert packed.tokenizer is None
+    with torch.inference_mode():
+        ids = torch.tensor([[1, 14, 63, 63]])
+        actual = packed.model(input_ids=ids)
+        torch.testing.assert_close(actual, working.model(input_ids=ids), atol=0, rtol=0)
+        torch.testing.assert_close(actual.pooler_output, actual.last_hidden_state[:, 2])
