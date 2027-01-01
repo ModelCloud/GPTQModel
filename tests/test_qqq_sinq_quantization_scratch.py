@@ -461,3 +461,28 @@ def test_sinq_replay_codes_bound_distance_scratch(device, codebook, bits, dtype,
     assert torch.equal(run(), expected)
     peak = _measure_peak(device, run, ignore=(layer.weight, scales, zeros, groups))
     assert peak < 25, f"{device} {codebook} replay peak {peak:.2f} MiB"
+
+
+@pytest.mark.parametrize("codebook,bits", [("nf3", 3), ("nf4", 4)])
+def test_sinq_codebook_pack_uses_byte_source(codebook, bits):
+    from gptqmodel.nn_modules.qlinear.sinq import SinqLinear
+
+    rows, cols = 512, 2048
+    module = SinqLinear(
+        bits=bits, group_size=128, desc_act=False, sym=False, in_features=cols,
+        out_features=rows, bias=False, register_buffers=False, dtype=torch.bfloat16,
+        compile=False, codebook=codebook,
+    )
+    layer = _make_linear(rows, cols, torch.bfloat16, "cpu")
+    scales = torch.ones(rows, cols // 128)
+    zeros = torch.zeros_like(scales)
+    groups = torch.arange(cols, dtype=torch.int32) // 128
+    codes = torch.randint(1 << bits, (rows, cols), dtype=torch.uint8, generator=torch.Generator().manual_seed(35))
+    original = codes.clone()
+    extra = torch.ones(cols)
+    with _LiveBytesProbe(ignore=(codes, scales, zeros, groups, extra, layer.weight)) as probe:
+        module.pack(layer, scales, zeros, groups, s_extra=extra, codes=codes, block_in=128)
+    module.post_init()
+    assert torch.equal(codes, original)
+    assert torch.equal(module._unpack_weight_codes().T, original)
+    assert probe.peak < 3 * MIB, probe.peak
