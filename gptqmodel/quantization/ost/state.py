@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 import torch
 import torch.nn as nn
@@ -38,6 +38,7 @@ from .fake_quant import fake_quantize_weight
 
 
 _OUTER_CHUNK_ELEMENTS = 4 * 1024 * 1024
+_LAYER_CHUNK_ELEMENTS = 4 * 1024 * 1024
 
 
 def _expand_kv_vector(vector: torch.Tensor, kv_heads: int, groups: int, head_dim: int) -> torch.Tensor:
@@ -561,6 +562,22 @@ def _expand_rotary_pair_scales(layer: OstLayer, scale: torch.Tensor) -> torch.Te
     return torch.cat((half, half), dim=-1).reshape(-1)
 
 
+def _chunk_bounds(length: int, stride: int, *, multiple: int = 1) -> List[Tuple[int, int]]:
+    """Split one projection axis into bounded slices.
+
+    ``stride`` is the number of elements per slice step along the other axis,
+    so each slice holds at most ``_LAYER_CHUNK_ELEMENTS`` work-dtype elements.
+    ``multiple`` aligns the slice length to a head or group boundary when the
+    transform mixes entries within that boundary.
+    """
+
+    budget = max(1, _LAYER_CHUNK_ELEMENTS)
+    step = max(1, budget // max(1, stride))
+    if multiple > 1:
+        step = max(multiple, (step // multiple) * multiple)
+    return [(start, min(length, start + step)) for start in range(0, length, step)]
+
+
 def _iter_layer_weight_tensors(
     layer: OstLayer,
     r_res: torch.Tensor,
@@ -578,6 +595,7 @@ def _iter_layer_weight_tensors(
     mse: float = 0.0,
     grid_budget: Optional[int] = None,
     cast_to_storage: bool = True,
+    destinations: Optional[Sequence[torch.Tensor]] = None,
 ) -> Iterable[torch.Tensor]:
     """Yield the fused (optionally fake-quantized) layer projections.
 
@@ -588,10 +606,25 @@ def _iter_layer_weight_tensors(
 
     Fusion consumes one projection at a time so it never retains a complete
     effective layer beside the storage parameters.
+
+    Each projection is transformed in bounded row or column tiles. A caller
+    that supplies ``destinations`` (fusion) writes each tile straight into the
+    live parameter and never materializes a full work-dtype plane; training
+    concatenates the storage-dtype tiles into the effective projection.
     """
 
     storage_dtype = layer.q_proj.weight.dtype
     dtype = _work_dtype(storage_dtype)
+    if destinations is not None:
+        destinations = tuple(destinations)
+        if len(destinations) != 7:
+            raise ValueError(
+                f"OSTQuant: expected 7 projection destinations, got {len(destinations)}."
+            )
+        if fake_quant:
+            raise ValueError(
+                "OSTQuant: fake quantization cannot write directly to a destination."
+            )
     r = r_res.to(dtype)
     w_in = layer.w_in.to(dtype)
     w_post = layer.w_post.to(dtype)
@@ -608,6 +641,9 @@ def _iter_layer_weight_tensors(
     s_ov_expanded = _expand_kv_vector(
         s_ov, layer.kv_heads, layer.kv_groups, layer.head_dim
     )
+    r_ov_groups = r_ov.repeat_interleave(layer.kv_groups, dim=0)
+
+    cast_projection = fake_quant or cast_to_storage or destinations is not None
 
     def finish(weight: torch.Tensor) -> torch.Tensor:
         if fake_quant:
@@ -621,89 +657,155 @@ def _iter_layer_weight_tensors(
             )
         return weight
 
-    cast_projection = fake_quant or cast_to_storage
+    def run_projection(
+        source: torch.Tensor,
+        axis: int,
+        bounds: List[Tuple[int, int]],
+        compute,
+        destination: Optional[torch.Tensor],
+    ) -> torch.Tensor:
+        parts: List[torch.Tensor] = []
+        for start, end in bounds:
+            chunk = compute(source, start, end)
+            if cast_projection:
+                chunk = chunk.to(storage_dtype)
+            if destination is not None:
+                if axis == 0:
+                    destination[start:end].copy_(chunk)
+                else:
+                    destination[:, start:end].copy_(chunk)
+                del chunk
+                continue
+            parts.append(chunk)
+            del chunk
+        if destination is not None:
+            return destination
+        if not parts:
+            out_dtype = storage_dtype if cast_projection else dtype
+            return source.new_empty(source.shape, dtype=out_dtype)
+        if len(parts) == 1:
+            return parts[0]
+        return torch.cat(parts, dim=axis)
 
-    weight = layer.q_proj.weight.to(dtype=dtype, copy=True)
-    weight.mul_(w_in)
-    weight.div_(s_qk_expanded.view(-1, 1))
-    weight = weight @ r
-    weight.mul_(s_norm_qkv)
-    if cast_projection:
-        weight = weight.to(storage_dtype)
+    def row_bounds(source: torch.Tensor, *, multiple: int = 1) -> List[Tuple[int, int]]:
+        return _chunk_bounds(source.shape[0], source.shape[1], multiple=multiple)
+
+    def column_bounds(source: torch.Tensor, *, multiple: int = 1) -> List[Tuple[int, int]]:
+        return _chunk_bounds(source.shape[1], source.shape[0], multiple=multiple)
+
+    dest = destinations if destinations is not None else (None,) * 7
+
+    q_bounds = row_bounds(layer.q_proj.weight)
+
+    def q_chunk(source: torch.Tensor, start: int, end: int) -> torch.Tensor:
+        chunk = source[start:end].to(dtype=dtype, copy=True)
+        chunk.mul_(w_in)
+        chunk.div_(s_qk_expanded[start:end].view(-1, 1))
+        chunk = chunk @ r
+        chunk.mul_(s_norm_qkv)
+        return chunk
+
+    weight = run_projection(layer.q_proj.weight, 0, q_bounds, q_chunk, dest[0])
     weight = finish(weight)
     yield weight
-    del weight
+    del weight, q_bounds
 
-    weight = layer.k_proj.weight.to(dtype=dtype, copy=True)
-    weight.mul_(w_in)
-    weight.mul_(s_qk.view(-1, 1))
-    weight = weight @ r
-    weight.mul_(s_norm_qkv)
-    if cast_projection:
-        weight = weight.to(storage_dtype)
+    k_bounds = row_bounds(layer.k_proj.weight)
+
+    def k_chunk(source: torch.Tensor, start: int, end: int) -> torch.Tensor:
+        chunk = source[start:end].to(dtype=dtype, copy=True)
+        chunk.mul_(w_in)
+        chunk.mul_(s_qk[start:end].view(-1, 1))
+        chunk = chunk @ r
+        chunk.mul_(s_norm_qkv)
+        return chunk
+
+    weight = run_projection(layer.k_proj.weight, 0, k_bounds, k_chunk, dest[1])
     weight = finish(weight)
     yield weight
-    del weight
+    del weight, k_bounds
 
-    weight = layer.v_proj.weight.to(dtype=dtype, copy=True)
-    weight.mul_(w_in)
-    weight.div_(s_ov.view(-1, 1))
-    weight = weight @ r
-    weight.mul_(s_norm_qkv)
-    weight = weight.reshape(layer.kv_heads, layer.head_dim, layer.hidden_size)
-    weight = torch.matmul(r_ov.transpose(-1, -2), weight).reshape(-1, layer.hidden_size)
-    if cast_projection:
-        weight = weight.to(storage_dtype)
+    v_bounds = row_bounds(layer.v_proj.weight, multiple=layer.head_dim)
+
+    def v_chunk(source: torch.Tensor, start: int, end: int) -> torch.Tensor:
+        chunk = source[start:end].to(dtype=dtype, copy=True)
+        chunk.mul_(w_in)
+        chunk.div_(s_ov[start:end].view(-1, 1))
+        chunk = chunk @ r
+        chunk.mul_(s_norm_qkv)
+        heads = (end - start) // layer.head_dim
+        first = start // layer.head_dim
+        chunk = chunk.reshape(heads, layer.head_dim, layer.hidden_size)
+        chunk = torch.matmul(
+            r_ov[first:first + heads].transpose(-1, -2), chunk
+        ).reshape(end - start, layer.hidden_size)
+        return chunk
+
+    weight = run_projection(layer.v_proj.weight, 0, v_bounds, v_chunk, dest[2])
     weight = finish(weight)
     yield weight
-    del weight
+    del weight, v_bounds
 
-    weight = layer.o_proj.weight.to(dtype=dtype, copy=True)
-    weight.mul_(s_ov_expanded.view(1, -1))
-    weight = weight.reshape(
-        layer.hidden_size, layer.kv_heads, layer.kv_groups, layer.head_dim
-    )
-    # Contract the head dimension in a batch over KV heads. Broadcasting a
-    # separate matmul over output rows copies the rotations once per row.
-    weight = torch.einsum("hkgi,kij->hkgj", weight, r_ov)
-    weight = weight.reshape(layer.hidden_size, -1)
-    weight = r.transpose(0, 1) @ weight
-    if cast_projection:
-        weight = weight.to(storage_dtype)
+    o_bounds = column_bounds(layer.o_proj.weight, multiple=layer.head_dim)
+
+    def o_chunk(source: torch.Tensor, start: int, end: int) -> torch.Tensor:
+        width = end - start
+        chunk = source[:, start:end].to(dtype=dtype, copy=True).contiguous()
+        chunk.mul_(s_ov_expanded[start:end].view(1, -1))
+        groups = width // layer.head_dim
+        first = start // layer.head_dim
+        chunk = chunk.reshape(layer.hidden_size, groups, layer.head_dim)
+        chunk = torch.einsum(
+            "hgi,gij->hgj", chunk, r_ov_groups[first:first + groups]
+        )
+        chunk = chunk.reshape(layer.hidden_size, width)
+        return r.transpose(0, 1) @ chunk
+
+    weight = run_projection(layer.o_proj.weight, 1, o_bounds, o_chunk, dest[3])
     weight = finish(weight)
     yield weight
-    del weight
+    del weight, o_bounds
 
-    weight = layer.gate_proj.weight.to(dtype=dtype, copy=True)
-    weight.mul_(w_post)
-    weight = weight @ r
-    weight.mul_(s_norm_upgate)
-    if cast_projection:
-        weight = weight.to(storage_dtype)
+    gate_bounds = row_bounds(layer.gate_proj.weight)
+
+    def gate_chunk(source: torch.Tensor, start: int, end: int) -> torch.Tensor:
+        chunk = source[start:end].to(dtype=dtype, copy=True)
+        chunk.mul_(w_post)
+        chunk = chunk @ r
+        chunk.mul_(s_norm_upgate)
+        return chunk
+
+    weight = run_projection(layer.gate_proj.weight, 0, gate_bounds, gate_chunk, dest[4])
     weight = finish(weight)
     yield weight
-    del weight
+    del weight, gate_bounds
 
-    weight = layer.up_proj.weight.to(dtype=dtype, copy=True)
-    weight.mul_(w_post)
-    weight.div_(s_up_down.view(-1, 1))
-    weight = weight @ r
-    weight.mul_(s_norm_upgate)
-    if cast_projection:
-        weight = weight.to(storage_dtype)
+    up_bounds = row_bounds(layer.up_proj.weight)
+
+    def up_chunk(source: torch.Tensor, start: int, end: int) -> torch.Tensor:
+        chunk = source[start:end].to(dtype=dtype, copy=True)
+        chunk.mul_(w_post)
+        chunk.div_(s_up_down[start:end].view(-1, 1))
+        chunk = chunk @ r
+        chunk.mul_(s_norm_upgate)
+        return chunk
+
+    weight = run_projection(layer.up_proj.weight, 0, up_bounds, up_chunk, dest[5])
     weight = finish(weight)
     yield weight
-    del weight
+    del weight, up_bounds
 
-    weight = layer.down_proj.weight.to(dtype=dtype, copy=True)
-    weight.mul_(s_up_down.view(1, -1))
-    weight = r.transpose(0, 1) @ weight
-    if cast_projection:
-        weight = weight.to(storage_dtype)
+    down_bounds = column_bounds(layer.down_proj.weight)
+
+    def down_chunk(source: torch.Tensor, start: int, end: int) -> torch.Tensor:
+        chunk = source[:, start:end].to(dtype=dtype, copy=True).contiguous()
+        chunk.mul_(s_up_down[start:end].view(1, -1))
+        return r.transpose(0, 1) @ chunk
+
+    weight = run_projection(layer.down_proj.weight, 1, down_bounds, down_chunk, dest[6])
     weight = finish(weight)
     yield weight
-    del weight
-
+    del weight, down_bounds
 
 
 def _layer_weight_tensors(
@@ -1213,6 +1315,8 @@ def fuse_state(state: OstState, model: nn.Module) -> callable:
                     ("up", layer.up_proj),
                     ("down", layer.down_proj),
                 )
+                # Each tile is written straight into the live parameter, so
+                # fusion never materializes a full work-dtype projection.
                 weights = _iter_layer_weight_tensors(
                     layer,
                     state.r_res,
@@ -1228,10 +1332,11 @@ def fuse_state(state: OstState, model: nn.Module) -> callable:
                     sym=state.sym,
                     mse=state.mse,
                     grid_budget=state.grid_budget,
-                    cast_to_storage=False,
+                    destinations=tuple(module.weight for _, module in projections),
                 )
                 for (_, module), weight in zip(projections, weights, strict=True):
-                    module.weight.copy_(weight)
+                    if weight is not module.weight:
+                        module.weight.copy_(weight)
                     del weight
                 biases = _layer_bias_tensors(layer, state.r_res)
                 for projection, key in (
