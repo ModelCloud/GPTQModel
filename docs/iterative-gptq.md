@@ -176,6 +176,26 @@ The eager path only expands weights for the current operation. Marlin
 uses its existing packed kernel. Other specialized kernels, graph capture,
 compiled Torch inference and accelerator offload are unverified.
 
+### Signed Marlin checkpoint validation
+
+Signed W4 G128 checkpoints store a fixed midpoint of 8. Marlin expands the zero points to INT32 to validate the original signed grid before modifying checkpoint tensors. After validation the symmetric kernel uses the implicit midpoint. Releasing the decoded table at that boundary avoids overlapping it with the native weight repack allocation.
+
+| Stage | Before | After |
+|---|---|---|
+| Validate signed grid | Check original scales, zero points and group indices | Unchanged |
+| Invalid grid | Raise before repacking | Unchanged |
+| Repack valid weights | Retain decoded zero points until post-init returns | Release decoded zero points before repacking |
+
+```mermaid
+flowchart LR
+    A[Expand zero points] --> B[Validate signed grid] --> C[Repack weights] --> D[Release decoded zeros]
+```
+
+```mermaid
+flowchart LR
+    A[Expand zero points] --> B[Validate signed grid] --> C[Release decoded zeros] --> D[Repack weights]
+```
+
 ## Quantization flow
 
 Ordinary GPTQ hands its solution directly to replay and packing. With the
