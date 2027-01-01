@@ -445,7 +445,7 @@ from .definitions.visual_bert import VisualBertMultipleChoiceQModel, VisualBertQ
 from .definitions.layoutlmv3 import LayoutLMv3QAModel, LayoutLMv3QModel, LayoutLMv3TokenQModel  # noqa: E402
 from .definitions.bridgetower import BridgeTowerMaskedQModel, BridgeTowerQModel  # noqa: E402
 from .definitions.vilt import ViltPairQModel, ViltQModel, ViltRetrievalQModel  # noqa: E402
-from .definitions.groupvit import GroupViTQModel, GroupViTVisionQModel  # noqa: E402
+from .definitions.groupvit import GroupViTQModel, GroupViTTextQModel, GroupViTVisionQModel  # noqa: E402
 from .definitions.clipseg import CLIPSegQModel, CLIPSegTextQModel, CLIPSegVisionQModel  # noqa: E402
 from .definitions.siglip import SiglipQModel, SiglipTextQModel, SiglipVisionQModel  # noqa: E402
 from .definitions.siglip2 import Siglip2QModel, Siglip2VisionQModel  # noqa: E402
@@ -669,6 +669,7 @@ MODEL_MAP = {
     "bridgetower": BridgeTowerQModel,
     "vilt": ViltQModel,
     "groupvit": GroupViTQModel,
+    "groupvit_text_model": GroupViTTextQModel,
     "groupvit_vision_model": GroupViTVisionQModel,
     "clipseg": CLIPSegQModel,
     "clipseg_vision_model": CLIPSegVisionQModel,

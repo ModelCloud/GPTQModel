@@ -210,6 +210,7 @@ CONFIG = vendored.CONFIG | _entries({
     "bridgetower": "bridgetower.configuration.BridgeTowerConfig",
     "vilt": "vilt.configuration.ViltConfig",
     "groupvit": "groupvit.configuration.GroupViTConfig",
+    "groupvit_text_model": "groupvit.configuration.GroupViTTextConfig",
     "groupvit_vision_model": "groupvit.configuration.GroupViTVisionConfig",
     "owlvit": "owlvit.configuration.OwlViTConfig",
     "owlv2": "owlv2.configuration.Owlv2Config",

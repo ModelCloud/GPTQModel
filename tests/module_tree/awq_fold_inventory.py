@@ -180,6 +180,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "bridgetower": {"default": _released("bridgetower/config.json")},
     "vilt": {"default": _released("vilt/config.json")},
     "groupvit": {"default": _released("groupvit/config.json")},
+    "groupvit_text_model": {"default": _released("groupvit/config.json", "text_config")},
     "groupvit_vision_model": {"default": _released("groupvit/config.json", "vision_config")},
     "clipseg": {"default": _released("clipseg/config.json")},
     "clipseg_vision_model": {"default": _released("clipseg_vision_model/config.json")},

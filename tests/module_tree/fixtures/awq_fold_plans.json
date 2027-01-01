@@ -1337,6 +1337,16 @@
       }
     }
   },
+  "groupvit_text_model": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/groupvit/config.json", "key": ["text_config"]},
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "groupvit_vision_model": {
     "default": {
       "spec": {"fixture": "fixtures/ports/groupvit/config.json", "key": ["vision_config"]},
