@@ -236,24 +236,23 @@ def _dequantize_group_layout(
     elif int8_weight.dim() == 1:
         if out_features is None:
             raise ValueError("A flat INT8 layout requires out_features")
-        pieces = []
-        for group, _, length, _, panel in _group_panels(
+        panels = _group_panels(
             int8_weight,
             group_offsets=group_offsets,
             group_widths=group_widths,
             group_lengths=group_lengths,
             out_features=int(out_features),
-        ):
-            decoded = panel.to(torch.float32) * scale[group].unsqueeze(-1)
-            if offset is not None:
-                decoded = decoded + offset[group].unsqueeze(-1)
-            pieces.append(decoded.t()[:length])
-        rows = (
-            torch.cat(pieces, dim=0)
-            if pieces
-            else torch.zeros((0, int(out_features)), dtype=torch.float32, device=int8_weight.device)
         )
-        keep = rows.shape[0]
+        # Stream the real rows of each panel into checkpoint order. Keeping
+        # decoded panels until concatenation doubles the live FP32 storage.
+        keep = sum(length for _, _, length, _, _ in panels)
+        rows = scale.new_empty((keep, int(out_features)))
+        for group, start, length, _, panel in panels:
+            decoded = panel[:, :length].float() * scale[group].unsqueeze(-1)
+            if offset is not None:
+                decoded.add_(offset[group].unsqueeze(-1))
+            rows[start:start + length].copy_(decoded.t())
+            del decoded
     else:
         raise ValueError(f"Expected flat or 3D group codes, got shape={tuple(int8_weight.shape)}")
 

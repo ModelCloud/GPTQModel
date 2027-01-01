@@ -410,3 +410,36 @@ def test_int8_dense_export_uses_one_fp32_plane(sym):
     assert torch.equal(actual, expected)
     assert actual.is_contiguous()
     assert peak <= expected.nbytes, peak
+
+
+@pytest.mark.parametrize("sym", [True, False])
+def test_int8_flat_export_streams_ragged_panels(sym):
+    from gptqmodel.nn_modules.qlinear.torch_int8 import _dequantize_group_layout
+
+    generator = torch.Generator().manual_seed(23)
+    lengths = (121, 0, 57, 91) * 8
+    widths = (128, 0, 64, 96) * 8
+    outputs = 512
+    ends = torch.tensor((0, *widths)).cumsum(0) * outputs
+    codes = torch.randint(-128, 128, (sum(widths) * outputs,), dtype=torch.int8, generator=generator)
+    scales = torch.rand(len(widths), outputs, generator=generator)
+    offsets = None if sym else torch.rand(len(widths), outputs, generator=generator)
+    pieces = []
+    for group, length in enumerate(lengths):
+        panel = codes[ends[group]:ends[group + 1]].view(outputs, widths[group])
+        values = panel.T[:length].float() * scales[group]
+        pieces.append(values if sym else values + offsets[group])
+    expected = torch.cat(pieces)
+
+    def decode():
+        return _dequantize_group_layout(
+            int8_weight=codes, group_scale=scales, group_offset=offsets,
+            input_perm=None, group_lengths=lengths, in_features=sum(lengths),
+            group_offsets=ends, group_widths=widths, out_features=outputs,
+        )
+
+    inputs = [codes, scales, ends] if sym else [codes, scales, ends, offsets]
+    peak, actual = _peak_bytes(decode, ignore=inputs)
+    assert torch.equal(actual, expected)
+    assert actual.is_contiguous()
+    assert peak <= expected.nbytes + 2 * max(lengths) * outputs * 4, peak
