@@ -1532,3 +1532,18 @@ def test_nf12_decode_bounds_word_scratch_and_preserves_bits():
         result = nf12_codec.decode(packed, escapes, base)
     assert torch.equal(result.view(torch.int16), raw)
     assert probe.peak <= 8 * raw.numel(), probe.peak
+
+
+def test_nf12_dense_escape_scratch_preserves_multibyte_ids():
+    # Force every group to escape, crossing both the 8- and 16-bit ID boundaries.
+    weight = torch.zeros((528, 1024), dtype=torch.bfloat16)
+    with _PeakLiveBytes(ignore=(weight,)) as probe:
+        groups, escapes = nf12_codec.group_bytes(weight, exp_base=60)
+    count = weight.numel() // 8
+    assert escapes.shape == (count, 8)
+    assert not escapes.count_nonzero()
+    expected = torch.zeros_like(groups)
+    for byte in range(4):
+        expected[:, 4 + byte] = (torch.arange(count) >> (8 * byte)) & 255
+    assert torch.equal(groups, expected)
+    assert probe.peak <= 12 * weight.numel(), probe.peak
