@@ -72,6 +72,20 @@ _VARIANTS = pytest.mark.parametrize(
 _TARGETS = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.up", "mlp.down"}
 
 
+def test_mask2former_feature_loader_and_checkpoint_roots():
+    from gptqmodel.models.definitions.mask2former import Mask2FormerFeaturesQModel
+    from gptqmodel.models.local import local_model_loader_for_config
+    from gptqmodel.models.ports.mask2former.checkpoint import normalize_checkpoint_state
+
+    payload = {"model_type": "mask2former", "architectures": ["Mask2FormerModel"]}
+    assert local_model_loader_for_config(payload) is Mask2FormerFeaturesQModel.loader
+    name = "pixel_level_module.decoder.mask_projection.weight"
+    for prefix in ("", "model."):
+        assert normalize_checkpoint_state({prefix + name: 1}) == {"pyramid.mask_projection.weight": 1}
+    with pytest.raises(ValueError, match="Duplicate"):
+        normalize_checkpoint_state({name: 1, "model." + name: 2})
+
+
 def test_mask2former_released_layout():
     cfg = Mask2FormerConfig.load(_RELEASE.with_name("mask2former"))
     with torch.device("meta"):
