@@ -450,6 +450,19 @@ def test_astro_lanczos_path_matches_fp64_oracle(
     assert torch.equal(source_hessian, hessian_before)
 
 
+def test_astro_lanczos_orthogonal_spike_uses_safe_step(four_threads):
+    start = torch.randn(512, generator=torch.Generator().manual_seed(astro._LANCZOS_SEED), dtype=torch.float64)
+    spike = torch.zeros_like(start)
+    spike[:2] = torch.stack((start[1], -start[0]))
+    spike /= spike.norm()
+    hessian = torch.eye(512, dtype=torch.float64) + 8 * spike.outer(spike)
+    weight = torch.zeros(1, 512, dtype=torch.float64)
+    weight[0, 0] = 1
+    # The leading eigenvalue is 9 even though the starting vector has eigenvalue 1.
+    actual = astro_preprocess(weight, hessian, beta=0.45, iterations=1, work_dtype=torch.float64)
+    torch.testing.assert_close(actual, weight * 0.95, rtol=1e-12, atol=1e-12)
+
+
 def test_astro_lanczos_spectral_radius_controls(four_threads):
     columns = 512
     torch.manual_seed(37)
