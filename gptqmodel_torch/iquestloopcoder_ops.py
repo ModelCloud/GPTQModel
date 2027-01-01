@@ -776,7 +776,7 @@ __all__ = [
     "IQuestLoopState",
     "LoopCache",
     "apply_rotary",
-    "attention_context",
+    "attn_context",
     "is_additive_attn_mask",
     "local_attn_masks",
     "mix_loop_attn",

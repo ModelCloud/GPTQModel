@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Checkpoint normalization for grouped-query expert decoders."""
 
-from .dimensions import model_dimensions
 from .deepseek_config import _validate_groups, expert_layer_config
+from .dimensions import model_dimensions
 from .model_config import _partial_rotary_width, _positive_float, _positive_int, attn_head_dim, rotary_parameters
 
 

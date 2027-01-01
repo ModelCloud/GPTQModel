@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import numpy as np
 
+
 BLOCK = 16
 BFP_MAX_ALIGNMENT_SHIFT = 8
 

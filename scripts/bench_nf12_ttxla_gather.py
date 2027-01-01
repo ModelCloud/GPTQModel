@@ -15,9 +15,9 @@ from pathlib import Path
 
 import torch
 from bench_nf12_tenstorrent import _gather_oracle, _runtime, _same
-from gptqmodel.weight_loader import safe_open
 
 from gptqmodel.utils.nf12_tenstorrent import prepare_nf12
+from gptqmodel.weight_loader import safe_open
 
 
 def _verify_compact(layer, weight):

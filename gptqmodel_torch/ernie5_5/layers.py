@@ -12,20 +12,15 @@ from torch import nn
 from torch.nn import functional as F
 
 from .. import norm as norm_ops
-from .cache import HCARowState, MLARowState
 from ..forward_dtype_lock import ForwardDtypeLockMixin, _check_forward_dtype
 from .ops import (
-    collapse_streams,
     decode_fp8,
     decode_mxfp4,
-    expand_streams,
     final_collapse,
     fp8_roundtrip,
     hyper_mix,
-    multimax,
     rms_norm,
     rotate_adjacent,
-    rotate_split_leading,
     situ,
     vha_mix,
 )

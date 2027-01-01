@@ -46,8 +46,8 @@ from huggingface_hub.utils import (
     httpx,
 )
 
-from .version import __version__
 from .logger import setup_logger
+from .version import __version__
 
 
 log = setup_logger()

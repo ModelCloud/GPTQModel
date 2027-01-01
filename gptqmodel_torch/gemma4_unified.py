@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Gemma 4 Unified generation from processor patches and waveform frames."""
 
-import torch
 from torch import nn
 
 from .checkpoint import rename_checkpoint_prefixes

@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 from unittest.mock import patch
 
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
@@ -29,8 +30,8 @@ SHAPES = (("square", 4096, 4096), ("narrow", 4096, 1024),
 
 
 def matrix(dtypes, methods, m_values):
-    return [dict(shape=name, k=k, n=n, m=m, dtype=dtype, method=method,
-                 act_order=act, fp32=True)
+    return [{"shape": name, "k": k, "n": n, "m": m, "dtype": dtype, "method": method,
+             "act_order": act, "fp32": True}
             for dtype in dtypes for method in methods
             for name, k, n in SHAPES
             for act in ((False, True) if method == "gptq" and name != "padded" else (False,))
@@ -53,9 +54,9 @@ def measure(fn, torch, device, iters):
         fn()
         b.record()
     torch.cuda.synchronize(device)
-    return dict(cpu_submit_us=(submitted - start) / iters / 1000,
-                forward_us=(completed - start) / iters / 1000,
-                gpu_span_us=statistics.median(a.elapsed_time(b) * 1000 for a, b in pairs))
+    return {"cpu_submit_us": (submitted - start) / iters / 1000,
+            "forward_us": (completed - start) / iters / 1000,
+            "gpu_span_us": statistics.median(a.elapsed_time(b) * 1000 for a, b in pairs)}
 
 
 def allocation_audit(fn, torch, device, path, iters=5):
@@ -85,12 +86,12 @@ def allocation_audit(fn, torch, device, path, iters=5):
         kernels = [e for e in events if e.get("cat") == "kernel" and e.get("ph") == "X"]
         driver_allocs = [e for e in events if e.get("ph") == "X" and
                         any(s in e.get("name", "") for s in ("cudaMalloc", "cuMemCreate", "cuMemAlloc"))]
-        result = dict(kernel_us_per_call=sum(e.get("dur", 0) for e in kernels) / iters,
-                      kernel_count_per_call=len(kernels) / iters,
-                      profiled_calls=iters,
-                      driver_alloc_events=len(driver_allocs), profiler_trace=str(path),
-                      driver_alloc_events_per_call=len(driver_allocs) / iters,
-                      aten_empty_calls=sum(e.count for e in prof.key_averages() if e.key == "aten::empty"))
+        result = {"kernel_us_per_call": sum(e.get("dur", 0) for e in kernels) / iters,
+                  "kernel_count_per_call": len(kernels) / iters,
+                  "profiled_calls": iters,
+                  "driver_alloc_events": len(driver_allocs), "profiler_trace": str(path),
+                  "driver_alloc_events_per_call": len(driver_allocs) / iters,
+                  "aten_empty_calls": sum(e.count for e in prof.key_averages() if e.key == "aten::empty")}
         if history_error is None:
             allocs = [e for e in allocation_events if e["action"] == "alloc"]
             result.update(allocator_requests_per_call=len(allocs) / iters,
@@ -142,9 +143,9 @@ def graph_trial(layer, x, buffers, torch, utils, args, trace_path):
 
 
 def run_case(case, torch, utils, args, artifact):
-    from scripts.marlin_scratch_fixture import gemm_arguments, make_layer
     # Keep this import local so --list-cases does not import torch or Marlin.
     from gptqmodel.utils.marlin_scratch import MarlinScratchContext
+    from scripts.marlin_scratch_fixture import gemm_arguments, make_layer
 
     dtype = torch.float16 if case["dtype"] == "fp16" else torch.bfloat16
     device = torch.device(args.device)
@@ -209,10 +210,10 @@ def run_case(case, torch, utils, args, artifact):
     gemm = gemm_arguments(layer, x)
     c_count, a_count = utils.marlin_scratch_sizes(
         gemm["a"], gemm["size_m"], gemm["size_k"], True, case["act_order"])
-    requirements = dict(executed_m=gemm["size_m"], executed_k=gemm["size_k"],
-                        executed_n=gemm["size_n"], c_tmp_elements=c_count,
-                        a_tmp_elements=a_count, c_tmp_bytes=c_count * 4,
-                        a_tmp_bytes=a_count * x.element_size())
+    requirements = {"executed_m": gemm["size_m"], "executed_k": gemm["size_k"],
+                    "executed_n": gemm["size_n"], "c_tmp_elements": c_count,
+                    "a_tmp_elements": a_count, "c_tmp_bytes": c_count * 4,
+                    "a_tmp_bytes": a_count * x.element_size()}
     del gemm
     graph = {}
     if args.graph:
@@ -259,12 +260,12 @@ def main():
         return 0
     import torch
     args.output.mkdir(parents=True, exist_ok=True)
-    manifest = dict(command=sys.argv, python=platform.python_version(), torch=torch.__version__,
-                    torch_cuda=torch.version.cuda, cache_bytes=args.cache_bytes,
-                    seed=args.seed, protocol="same layer/input/dtype/dispatch/FP32; randomized paired eager trials",
-                    graph_scope="sequential exclusive explicit scratch; eager manager disallows capture",
-                    source_commit=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
-                    rows=[])
+    manifest = {"command": sys.argv, "python": platform.python_version(), "torch": torch.__version__,
+                "torch_cuda": torch.version.cuda, "cache_bytes": args.cache_bytes,
+                "seed": args.seed, "protocol": "same layer/input/dtype/dispatch/FP32; randomized paired eager trials",
+                "graph_scope": "sequential exclusive explicit scratch; eager manager disallows capture",
+                "source_commit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
+                "rows": []}
     sources = [Path(__file__), ROOT / "scripts/marlin_scratch_fixture.py",
                ROOT / "gptqmodel/utils/marlin.py", ROOT / "gptqmodel/utils/marlin_scratch.py",
                *sorted((ROOT / "gptqmodel_ext/marlin").glob("*scratch*")),
@@ -281,8 +282,8 @@ def main():
         torch.cuda.set_device(device)
         torch.manual_seed(args.seed)
         props = torch.cuda.get_device_properties(device)
-        manifest["gpu"] = dict(name=props.name, uuid=str(getattr(props, "uuid", None)), sms=props.multi_processor_count,
-                               memory=props.total_memory, capability=torch.cuda.get_device_capability(device))
+        manifest["gpu"] = {"name": props.name, "uuid": str(getattr(props, "uuid", None)), "sms": props.multi_processor_count,
+                           "memory": props.total_memory, "capability": torch.cuda.get_device_capability(device)}
         manifest["nvidia_smi"] = subprocess.run(["nvidia-smi"], capture_output=True, text=True).stdout
         with torch.inference_mode():
             for index, case in enumerate(cases):

@@ -20,6 +20,7 @@ import sys
 import types
 from pathlib import Path
 
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import torch
@@ -81,12 +82,12 @@ def verify(device, base_twla, base_tetra, base_codec) -> None:
     hinv = torch.linalg.cholesky(
         torch.cholesky_inverse(torch.linalg.cholesky(hessian)), upper=True
     )
-    kwargs = dict(
-        group_size=group,
-        blocksize=group,
-        e2m_iters=4,
-        metadata_dtype=torch.float16,
-    )
+    kwargs = {
+        "group_size": group,
+        "blocksize": group,
+        "e2m_iters": 4,
+        "metadata_dtype": torch.float16,
+    }
     assert _equal(
         cand_twla.twla_block_quantize(weight, hessian, hinv, **kwargs),
         base_twla.twla_block_quantize(weight, hessian, hinv, **kwargs),
@@ -155,12 +156,12 @@ def benchmark(device, base_twla, base_tetra, args) -> None:
     hinv = torch.linalg.cholesky(
         torch.cholesky_inverse(torch.linalg.cholesky(hessian)), upper=True
     )
-    twla_kwargs = dict(
-        group_size=args.group_size,
-        blocksize=args.group_size,
-        e2m_iters=args.e2m_iters,
-        metadata_dtype=torch.float16,
-    )
+    twla_kwargs = {
+        "group_size": args.group_size,
+        "blocksize": args.group_size,
+        "e2m_iters": args.e2m_iters,
+        "metadata_dtype": torch.float16,
+    }
     cand_twla.twla_block_quantize(weight, hessian, hinv, **twla_kwargs)
     compare(
         "TWLA final (hessian+feedback)",

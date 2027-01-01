@@ -21,9 +21,9 @@ from pathlib import Path
 
 import torch
 import torch.nn.functional as F
-from gptqmodel.weight_loader import safe_open
 
 import gptqmodel_nfx.nf12 as nf12
+from gptqmodel.weight_loader import safe_open
 from scripts.bench_nf12_lite_observed_shapes import graph_us
 
 

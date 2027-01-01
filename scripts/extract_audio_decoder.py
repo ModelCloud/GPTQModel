@@ -9,8 +9,8 @@ from tempfile import TemporaryDirectory
 
 import torch
 
-from gptqmodel.models.ports.moshi import MoshiConfig, MoshiForCausalLM
 from gptqmodel.models.definitions.moshi import MoshiQModel
+from gptqmodel.models.ports.moshi import MoshiConfig, MoshiForCausalLM
 from gptqmodel.models.ports.musicgen import (
     MusicgenDecoderConfig,
     MusicgenForCausalLM,

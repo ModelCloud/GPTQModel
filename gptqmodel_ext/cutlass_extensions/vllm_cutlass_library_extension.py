@@ -5,6 +5,7 @@ import enum
 
 from cutlass_library import *
 
+
 if "enum_auto" not in globals():
     from enum import auto as enum_auto
 

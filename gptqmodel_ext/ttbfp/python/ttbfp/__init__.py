@@ -14,6 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
+
 __all__ = [
     "BF8_B", "BF4_B", "BF2_B", "TTBF8", "TTBF4", "TTBF2",
     "BFP8", "BFP4", "BFP2", "pack", "unpack", "matmul", "matmul_bf16",

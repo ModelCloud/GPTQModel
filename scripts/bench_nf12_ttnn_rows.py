@@ -10,11 +10,11 @@ from pathlib import Path
 
 import torch
 from bench_nf12_tenstorrent import _gather_oracle, _measure, _same
-from gptqmodel.weight_loader import safe_open
 
 from gptqmodel.utils.nf12_tenstorrent import prepare_nf12
 from gptqmodel.utils.nf12_ttnn_rows import TTNNNF12RowEmbedding
 from gptqmodel.utils.ttnn_runtime import import_ttnn
+from gptqmodel.weight_loader import safe_open
 
 
 def _check_raw(device):

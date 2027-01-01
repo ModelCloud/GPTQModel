@@ -21,11 +21,13 @@ from pathlib import Path
 
 import torch
 
+
 # Running as a script puts scripts/gsq_paper first on sys.path, so an installed
 # gptqmodel would silently shadow this checkout and benchmark other code.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from gptqmodel.quantization import gsq_training as stage
+
 
 # Llama-3.1-8B geometry at the paper's batch/microbatch shape.
 DEFAULT_HIDDEN = 4096
@@ -48,13 +50,19 @@ def _build(bits, device, *, group, hidden, intermediate, microbatches, tokens):
         betas=(.9, .95),
     )
     activations = torch.randn(tokens, hidden, device=device, dtype=torch.bfloat16)
-    objective = lambda batch, weights: (activations@weights['weight'].T).float().pow(2).mean()
+
+    def objective(batch, weights):
+        return (activations@weights['weight'].T).float().pow(2).mean()
+
     microbatches = [(None, tokens)]*microbatches
     generator = torch.Generator(device=device).manual_seed(1)
-    update = lambda: stage.train_stage_update(
-        {'weight': module}, optimizer, microbatches, objective,
-        generator=generator, temperature=1., multiplier=100.,
-    )
+
+    def update():
+        return stage.train_stage_update(
+            {'weight': module}, optimizer, microbatches, objective,
+            generator=generator, temperature=1., multiplier=100.,
+        )
+
     return module, update
 
 

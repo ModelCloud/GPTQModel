@@ -4,8 +4,8 @@
 
 import math
 
-from .dimensions import model_dimensions
 from .activations import ACT2FN
+from .dimensions import model_dimensions
 from .model_config import _positive_float, _positive_int, _rope_config
 
 

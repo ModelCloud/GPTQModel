@@ -11,6 +11,7 @@ import os
 import sys
 from pathlib import Path
 
+
 _ROOT = Path(__file__).resolve().parents[1]
 _LIB = Path(os.environ.get("TTBFP_LIB") or (_ROOT / "libttbfp.so"))
 if _LIB.is_file():

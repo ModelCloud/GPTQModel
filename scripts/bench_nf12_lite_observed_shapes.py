@@ -18,9 +18,9 @@ from pathlib import Path
 
 import torch
 import torch.nn.functional as F
-from gptqmodel.weight_loader import safe_open
 
 import gptqmodel_nfx.nf12 as nf12
+from gptqmodel.weight_loader import safe_open
 from gptqmodel_nfx.nf12._jit import library_directory
 
 

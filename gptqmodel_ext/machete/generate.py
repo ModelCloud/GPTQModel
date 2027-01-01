@@ -574,11 +574,11 @@ def _default_output_dir() -> Path:
 def generate(output_dir: str | os.PathLike[str] | None = None):
     # See csrc/quantization/machete/Readme.md, the Codegeneration for more info
     # about how this works
-    sch_common_params = dict(
-        kernel_schedule=TmaMI,
-        epilogue_schedule=TmaCoop,
-        tile_scheduler=TileSchedulerType.StreamK,
-    )
+    sch_common_params = {
+        "kernel_schedule": TmaMI,
+        "epilogue_schedule": TmaCoop,
+        "tile_scheduler": TileSchedulerType.StreamK,
+    }
 
     # Stored as "condition": ((tile_shape_mn), (cluster_shape_mnk))
     default_tile_heuristic_config = {
@@ -632,7 +632,7 @@ def generate(output_dir: str | os.PathLike[str] | None = None):
     # A biased layer therefore asks for the fp32 image and finishes with
     # ``(out + bias.float()).to(activation_dtype)``: one rounding, after the
     # complete reduction. Bias-free layers keep the 16-bit image.
-    GPTQ_kernel_type_configs = list(
+    GPTQ_kernel_type_configs = [
         TypeConfig(
             a=a,
             b=b,
@@ -646,7 +646,7 @@ def generate(output_dir: str | os.PathLike[str] | None = None):
         for b in (VLLMDataType.u4b8, VLLMDataType.u8b128)
         for a in (DataType.f16, DataType.bf16)
         for out in (a, DataType.f32)
-    )
+    ]
 
     impl_configs += [
         ImplConfig(x[0], x[1], x[2])
@@ -657,7 +657,7 @@ def generate(output_dir: str | os.PathLike[str] | None = None):
         )
     ]
 
-    AWQ_kernel_type_configs = list(
+    AWQ_kernel_type_configs = [
         TypeConfig(
             a=a,
             b=b,
@@ -671,7 +671,7 @@ def generate(output_dir: str | os.PathLike[str] | None = None):
         for b in (DataType.u4, DataType.u8)
         for a in (DataType.f16, DataType.bf16)
         for out in (a, DataType.f32)
-    )
+    ]
 
     impl_configs += [
         ImplConfig(x[0], x[1], x[2])
