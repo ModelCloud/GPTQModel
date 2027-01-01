@@ -23703,3 +23703,122 @@ diff below 40 MiB on CPU and CUDA (base 48.00 MiB) while checking bitwise diff,
 `wq` snapshot and weight parity across BF16, FP16 and FP32.  On the base tree
 the bound assertions fail at the quoted peaks; the dead-column/empty control
 and FP32 diff parity pass unchanged.
+
+## AQLM processor and inference scratch
+
+The AQLM processor and portable inference path still held whole-layer
+temporary planes around calibration capture, replay staging, greedy code
+search and output assembly.  The change bounds each transient without
+changing solver results, packed payloads or `AQLMLinear` forward dtype and
+rounding.
+
+```mermaid
+flowchart TD
+    subgraph OLD_AQLM_R19["Before: full-plane processor and inference scratch"]
+        W0["FP32 weight"] --> D0["weight.to(float32) - replay.to(float32)"]
+        D0 --> D1["two temporary FP32 planes"]
+        R0["replay weight on device"] --> C0["CPU copy staged beside device tensor"]
+        A0["activation batch"] --> W64["full FP64 activation widen"]
+        W64 --> G0["full FP64 Gram addmm"]
+        H0["FP32 Hessian"] --> IS0["torch.isinf allocates full input plane"]
+        G0 --> GR0["full error plane and full error-Hessian plane"]
+        GR0 --> SC0["candidate score and int64 masked argmin planes"]
+        F0["output tiles"] --> T0["pending two-tile concatenation buffer"]
+        F0 --> FC0["full-output torch.cat copy"]
+    end
+    style D1 fill:#ffccc7,stroke:#cf1322
+    style C0 fill:#ffccc7,stroke:#cf1322
+    style W64 fill:#ffccc7,stroke:#cf1322
+    style IS0 fill:#ffccc7,stroke:#cf1322
+    style T0 fill:#ffccc7,stroke:#cf1322
+    style FC0 fill:#ffccc7,stroke:#cf1322
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW_AQLM_R19["After: bounded AQLM processor and inference scratch"]
+        W1["FP32 weight"] --> D1["to(float32) then in-place sub(replay)"]
+        R1["replay weight on device"] --> S1["shared storage staged for EoRA"]
+        A1["activation batch"] --> C1["8 MiB row chunks widened to FP64"]
+        C1 --> G1["chunked FP64 Gram addmm"]
+        H1["FP32 Hessian"] --> CH1["16 MiB chunked finiteness check"]
+        G1 --> E1["bounded error rows"]
+        E1 --> EH1["preallocated error-Hessian plane"]
+        EH1 --> SC1["in-place FP32 candidate scores and chunked int32 argmin"]
+        F1["output tiles"] --> T1["direct write into preallocated output slice"]
+        C2["codebooks"] --> DEC1["first gathered work plane reused as accumulator"]
+        C2 --> IDX1["int32 tile indices, no full int64 plane"]
+    end
+    style D1 fill:#d9f7be,stroke:#237804
+    style S1 fill:#d9f7be,stroke:#237804
+    style C1 fill:#d9f7be,stroke:#237804
+    style CH1 fill:#d9f7be,stroke:#237804
+    style T1 fill:#d9f7be,stroke:#237804
+    style DEC1 fill:#d9f7be,stroke:#237804
+    style IDX1 fill:#d9f7be,stroke:#237804
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Processor difference | `weight.to(float32) - replay.to(float32)` held two widened planes | `to(float32, copy=True)` then in-place `sub_(replay)` in one owned FP32 plane; the source is never mutated |
+| Replay staging | Full CPU copy of the replay weight beside the device copy | EoRA consumes the device storage and moves its final copy to CPU; without EoRA, `submodule_finalize` pops the entry and moves it to CPU before packing |
+| Capture widening | Whole activation batch widened to FP64 beside the Gram | 8 MiB activation row chunks; FP64 inputs and small batches keep the original single GEMM |
+| Finiteness checks | `torch.isinf` allocated an input-width plane on CUDA | 16 MiB row chunks budget one input element plus one result byte per column |
+| Search Hessian lifetime | FP32 search Hessian built before k-means initialization and overlapped with it | Built after initialization, then released before the FP64 objective |
+| Greedy search | Full error and error-Hessian planes; candidate expression allocated extra planes; full int64 argmin mask | Error rows bounded to 24 MiB; preallocated error-Hessian filled in chunks; in-place candidate score accumulation; int32 argmin mask bounded to 1M elements |
+| Codec decode | Full int64 indices and separate zero accumulator beside the gathered plane | int32 indices; first gathered work-dtype codebook plane reused as the accumulator |
+| Forward output assembly | Retained two-tile concatenation buffer beside the preallocated output | Each tile written directly into its preallocated output slice |
+
+Measured with an alternating process harness (four interleaved rounds per
+device) against base `53c300b74` on the same commit tree.  GPU runs used an
+idle NVIDIA GeForce RTX 4090 (`CUDA_VISIBLE_DEVICES=0`, 0% utilization, 1 MiB
+used); the host was shared (`320` CPUs, load average 2.5-11 during the runs,
+other round-19 agents on other GPUs).  CPU runs used four Torch threads and a
+`TorchDispatchMode` live-storage peak; CUDA peak is the allocator delta.  Each
+round recorded a median of repeated synchronized calls; the per-case noise
+floor below is the wider of the two arms' IQR/median, floored at 3%.
+
+| Case | Device | Peak before | Peak after | Peak change | Median before | Median after | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `add_batch` 2048x1024 FP16 | CPU | 24.00 MiB | **16.00 MiB** | -33.3% | 27.11 ms | 26.39 ms | within 12.2% noise |
+| `add_batch` 2048x1024 FP16 | RTX 4090 | 32.12 MiB | **24.12 MiB** | -25.0% | 3.84 ms | 3.88 ms | within 3.0% noise |
+| `_all_finite` 4096x4096 FP32 | CPU | 16.00 MiB | **3.20 MiB** | -80.0% | - | - | test bound |
+| `_all_finite` 4096x4096 FP32 | RTX 4090 | 80.00 MiB | **22.39 MiB** | -72.0% | - | - | test bound |
+| Solver epoch 1024x1024, 1 epoch | CPU | 36.02 MiB | **32.02 MiB** | -11.1% | 400.10 ms | 283.33 ms | 1.41x, effect |
+| Solver epoch 4096x4096, 1 epoch | RTX 4090 | 344.21 MiB | **304.64 MiB** | -11.5% | 513.69 ms | 514.08 ms | within 3.0% noise |
+| Processor diff/replay 2048x2048 FP16 | CPU | 48.00 MiB | **16.00 MiB** | -66.7% | 5.08 ms | 4.03 ms | 1.26x, effect |
+| Processor diff/replay 2048x2048 FP16 | RTX 4090 | 48.00 MiB | **16.00 MiB** | -66.7% | 0.57 ms | 0.03 ms | 17x, effect |
+| AQLM decode 2048x2048 FP16 | RTX 4090 | 16.01 MiB | 16.01 MiB | 0% | 0.221 ms | 0.222 ms | within 3.0% noise |
+| AQLM forward 2x12 4096x4096 M=1 | CPU | 12.26 MiB | 12.26 MiB | 0% | 17.82 ms | 15.03 ms | within 24.9% noise |
+| AQLM forward 2x12 4096x4096 M=2048 | CPU | 29.25 MiB | **28.25 MiB** | -3.4% | 786.21 ms | 758.53 ms | within 7.3% noise |
+| AQLM forward 2x12 4096x4096 M=1 | RTX 4090 | 10.13 MiB | 10.13 MiB | 0% | 1.48 ms | 1.74 ms | within 17.9% noise |
+| AQLM forward 2x12 4096x4096 M=2048 | RTX 4090 | 29.12 MiB | **28.12 MiB** | -3.4% | 2.05 ms | 1.74 ms | within 23.6% noise |
+| AQLM forward 1x16 4096x4096 M=1 | CPU | 13.01 MiB | **9.01 MiB** | -30.7% | 31.48 ms | 29.53 ms | 1.07x, effect |
+| AQLM forward 1x16 4096x4096 M=1 | RTX 4090 | ~9.01 MiB | ~9.01 MiB | 0% | - | - | test bound |
+
+CUDA forward peaks are dominated by the caching allocator's existing
+cuBLAS workspace floor; the live dispatch scratch drop is visible on CPU and
+in the 1x16 CPU bound.  CPU `add_batch` and `forward` timings stayed inside
+the shared-host variance.
+
+The regression tests are in
+[`tests/test_aqlm_quant_memory.py`](../tests/test_aqlm_quant_memory.py) and
+[`tests/test_aqlm_gptvq_forward_memory.py`](../tests/test_aqlm_gptvq_forward_memory.py).
+On unmodified base `53c300b74` the new/changed assertions fail as: CPU/CUDA
+`add_batch` peaks 24.00/32.12 MiB over 20/28 MiB; `_all_finite` peaks
+16.00/80.00 MiB over 8/24 MiB; solver epoch peaks 36.02/344.21 MiB over
+34/310 MiB; processor diff peaks 48.00 MiB over 40 MiB on both devices; and
+forward peaks 29.25 CPU, 27.00 CUDA at M=2048 (over 28.5/26.5 MiB) and 13.01
+CPU on the 1x16 recipe (over 10 MiB).  All 69 nodes in the two files pass on
+the change.  Independent FP64/Torch oracles cover capture Hessians, solver
+loss, decode and legacy forward parity; CPU capture and solver payloads are
+bitwise equal, CUDA solver payloads are bitwise equal while the chunked FP64
+capture differs by at most 2.22e-16 absolute (3e-21 normalized) in the last
+bits of the Hessian.
+
+Limitations: measured on one RTX 4090 and CPU only; ROCm, XPU and other GPU
+architectures were not re-run.  The CUDA solver peak reduction is bounded by
+the caching allocator and the 64 MiB finiteness budget; solver accuracy was
+verified on the 1024x4096 fixture and not re-swept over every recipe.  The
+draft PR keeps the prior EoRA lifecycle tests passing, but no full-model
+end-to-end AQLM quantization run was executed here.

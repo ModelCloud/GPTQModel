@@ -133,6 +133,15 @@ class AQLMProcessor(SharedInputCaptureProcessor):
             return weight.t()
         return weight
 
+    @staticmethod
+    def _w_wq_diff(weight: torch.Tensor, replay_wq: torch.Tensor) -> torch.Tensor:
+        """Build the FP32 ``w - wq`` difference in one owned plane."""
+        # ``to`` is a no-op for an FP32 input, so ask for an owned copy before
+        # the in-place subtraction; otherwise the module weight is mutated.
+        diff = weight.to(dtype=torch.float32, copy=True)
+        diff.sub_(replay_wq)
+        return diff
+
     def process(
         self,
         module: NamedModule,
@@ -156,7 +165,7 @@ class AQLMProcessor(SharedInputCaptureProcessor):
 
         replay_wq = self._replay_weight(module, result.quantized_weight)
         if self.calculate_w_wq_diff:
-            w_wq_diff = module.weight.data.to(dtype=torch.float32) - replay_wq.to(dtype=torch.float32)
+            w_wq_diff = self._w_wq_diff(module.weight.data, replay_wq)
         else:
             w_wq_diff = None
 
@@ -166,7 +175,14 @@ class AQLMProcessor(SharedInputCaptureProcessor):
             module.state["aqlm_result"] = result
             if self.calculate_w_wq_diff:
                 module.state["w_wq_diff"] = w_wq_diff
-                module.state["wq"] = replay_wq.detach().to(device=CPU, copy=True)
+                # EoRA consumes this tensor before the layer leaves the device
+                # and moves its final copy to CPU itself.  Keep the replay
+                # tensor's storage instead of materializing a second full CPU
+                # weight while the GPU replay copy is still live.  When EoRA is
+                # not requested, submodule_finalize pops this entry and moves
+                # the replay tensor to CPU before packing, so no other consumer
+                # requires a CPU copy at this point.
+                module.state["wq"] = replay_wq.detach()
 
         self.record_stat_row(
             module,

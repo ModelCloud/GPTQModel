@@ -373,15 +373,27 @@ def decode_aqlm_weight(
             decoded = output[start:stop].view(rows, num_groups, in_group_size)
             decoded.zero_()
         else:
-            decoded = torch.zeros(
-                (rows, num_groups, in_group_size),
-                dtype=work_dtype,
-                device=target_device,
-            )
+            decoded = None
         for codebook_index in range(num_codebooks):
             selected = cb[codebook_index].reshape(codebook_size, in_group_size)[indices[:, :, codebook_index]]
-            decoded.add_(selected)
-            del selected
+            if direct:
+                decoded.add_(selected)
+                del selected
+            elif decoded is None and selected.dtype == work_dtype:
+                # The first gathered codebook already owns a work-dtype plane;
+                # reuse it as the accumulator instead of allocating zeros.
+                decoded = selected
+            elif decoded is None:
+                decoded = torch.zeros(
+                    (rows, num_groups, in_group_size),
+                    dtype=work_dtype,
+                    device=target_device,
+                )
+                decoded.add_(selected)
+                del selected
+            else:
+                decoded.add_(selected)
+                del selected
         decoded.mul_(sc[start:stop].reshape(-1, 1, 1))
         if not direct:
             # ``copy_`` casts into the destination without a separate

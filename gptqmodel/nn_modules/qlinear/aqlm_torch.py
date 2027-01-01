@@ -71,8 +71,6 @@ class AQLMLinear(WeightOnlyQuantLinear):
     # Small activations keep the one-kernel concatenation path; larger ones
     # stage each tile directly into one preallocated output.
     DIRECT_CAT_BYTES = 1 << 20
-    # Concatenate this many tile results at a time into the preallocated output.
-    STAGE_BATCH_TILES = 2
 
     def __init__(
         self,
@@ -521,27 +519,16 @@ class AQLMLinear(WeightOnlyQuantLinear):
             out = torch.cat(tiles, dim=-1)
             del tiles
         else:
-            # Fill one preallocated output instead of retaining every tile and
-            # then materializing a second full-size concatenation copy.
+            # Fill one preallocated output directly instead of retaining every
+            # tile or a multi-tile concatenation buffer.
             out = torch.empty(
                 (rows, self.out_features), dtype=stage_dtype, device=x.device
             )
-            pending = []
-            batch_start = 0
             for start in range(0, self.out_features, tile_rows):
                 end = min(self.out_features, start + tile_rows)
                 tile = compute_tile(start, end)
-                pending.append(tile.reshape(rows, end - start))
+                out[:, start:end].copy_(tile.reshape(rows, end - start))
                 del tile
-                if len(pending) == self.STAGE_BATCH_TILES or end == self.out_features:
-                    torch.cat(
-                        pending,
-                        dim=-1,
-                        out=out[:, batch_start:end],
-                    )
-                    pending.clear()
-                    batch_start = end
-            del pending
         out = out.reshape(*x.shape[:-1], self.out_features)
 
         return finish_adapter(x, out, self.adapter, output_dtype=x.dtype)

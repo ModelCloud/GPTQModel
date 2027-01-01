@@ -196,7 +196,7 @@ The first version provides only the portable Torch decoder `AQLMLinear`
 | Dispatch | `METHOD.AQLM` and `FORMAT.AQLM` select `BACKEND.AQLM_TORCH`; supported on CPU, CUDA, and ROCm. |
 | Persistent state | Only `codebooks`, `codes`, `scales`, and optional `bias`. No persistent dense weight cache is retained. |
 | Shapes | `in_features` must be divisible by `in_group_size`; no padding is applied. Output width and batch size are unrestricted. |
-| Forward | Decodes bounded output-row tiles in wide precision, multiplies each tile, and releases the transient weight before the next tile. Tiles target at most 1,048,576 decoded values, with a minimum of one output row. Small outputs concatenate once; larger outputs stage two tiles at a time into one preallocated output. |
+| Forward | Decodes bounded output-row tiles in wide precision, multiplies each tile, and releases the transient weight before the next tile. Tiles target at most 1,048,576 decoded values, with a minimum of one output row. Small outputs concatenate once; larger outputs write each tile directly into its slice of one preallocated output. |
 | Reduction and bias | Accumulates at FP32 or wider and adds the stored bias once after the reduction. If a LoRA adapter is present, its delta is added before casting to the input dtype. |
 | Dtype | Supports FP16, BF16, and FP32. The [forward dtype contract](forward-dtype-lock.md) applies: the first forward fixes the activation dtype, outputs use the input dtype, and stored buffer dtypes are frozen after the first forward. |
 | Runtime | Eager Torch only. Graph capture, `torch.compile`, and training are not supported. Empty batches bypass decoding. |
@@ -205,24 +205,39 @@ The first version provides only the portable Torch decoder `AQLMLinear`
 
 The solver reuses captured FP64 Hessian partials, symmetrizes an owned Hessian
 in bounded tiles, converts FP64 weight, normalization and objective operands in
-row chunks, and keeps one FP32 residual plane for k-means initialization.  Its
-default greedy search scales only one weight row chunk at a time and releases
-the initial error plane before the group loop.  `torch.isfinite` checks run on
-row chunks so they do not allocate a full `abs` plane, code packing signs one
-private int64 copy, and `decode_aqlm_weight` unpacks and writes bounded 1M-value
-row tiles directly into a preallocated output.  Inference decode keeps the
-stored codebook dtype on accelerators when addition into the work dtype is
-exact, converts scales once per call, and releases each selected codebook
-plane before the next one; CPU keeps the FP32 codebook work copy for speed.
-`AQLMLinear` decodes bounded output-row tiles, stages larger outputs into one
-preallocated plane in two-tile concatenation batches, and retains only packed
+row chunks, and keeps one FP32 residual plane for k-means initialization.
+Calibration activation batches widen in 8 MiB row chunks, keeping the original
+single GEMM for FP64 input and small batches.  The FP32 search Hessian is built
+after k-means initialization and released before the FP64 objective; its
+finiteness check and the other solver checks run in bounded row chunks so
+`torch.isinf`/`torch.isfinite` never allocate a full extra plane.  Greedy search
+builds the error-Hessian plane in bounded row chunks, keeps candidate scores
+in-place, and masks ties with a bounded int32 argmin plane.  Code packing signs
+one private int64 copy, and `decode_aqlm_weight` unpacks and writes bounded
+1M-value row tiles directly into a preallocated output using int32 indices; the
+first gathered work-dtype codebook plane is reused as the accumulator.
+Inference decode keeps the stored codebook dtype on accelerators when addition
+into the work dtype is exact, converts scales once per call, and releases each
+selected codebook plane before the next one; CPU keeps the FP32 codebook work
+copy for speed.  `AQLMLinear` decodes bounded output-row tiles, writes larger
+outputs directly into one preallocated plane, and retains only packed
 codebooks, codes, scales and optional bias.
+
+`AQLMProcessor` builds `w - wq` in one owned FP32 plane (cast the source weight
+with an owned copy, then subtract the replay weight in place) and stages the
+replay tensor's device storage for EoRA instead of materializing a second full
+CPU copy beside the device weight.  EoRA consumes the device tensor and moves
+its final copy to CPU before packing; when EoRA is not requested,
+`submodule_finalize` pops the staged entry and moves the replay tensor to CPU
+before packing.
 
 Peak memory and latency measurements, the before/after lifecycle, and the
 scratch contracts are documented in
 [AQLM quantization scratch](kernel-scratch-lifecycle.md#aqlm-quantization-scratch)
 and
 [AQLM and GPTVQ inference scratch](kernel-scratch-lifecycle.md#aqlm-and-gptvq-inference-scratch).
+The processor and greedy-search bounds added in round 19 are documented under
+[AQLM processor and inference scratch](kernel-scratch-lifecycle.md#aqlm-processor-and-inference-scratch).
 
 ## Quantization and inference flow
 
