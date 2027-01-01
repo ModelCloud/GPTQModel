@@ -13,19 +13,30 @@ pre-change forward path and an independent FP64 oracle.
 from __future__ import annotations
 
 import gc
+import math
+import threading
+import types
 import weakref
 
 import pytest
 import torch
+import torch.nn as nn
 from torch.utils._python_dispatch import TorchDispatchMode
 
+from gptqmodel.looper.flatquant_processor import FlatQuantProcessor
+from gptqmodel.looper.input_cache import CapturedAttnMasks
+from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.nn_modules.qlinear.flatquant import FlatQuantLinear
 from gptqmodel.quantization import flatquant_codec as codec
 from gptqmodel.quantization.config import FORMAT
 from gptqmodel.quantization.flatquant import (
+    FlatQuantBlockTrainer,
     FlatQuantQuantResult,
+    FlatQuantTargetSpec,
     _quantize_activation_rows,
     factor_dims,
+    fake_quant_activation,
+    fake_quant_weight,
     kron_right,
 )
 from gptqmodel.utils.backend import BACKEND
@@ -360,3 +371,443 @@ def test_flatquant_codec_decode_dtypes(device, dtype):
     ).to(device=device, dtype=dtype)
     assert decoded.dtype == dtype
     assert torch.equal(decoded, expected)
+
+
+def _legacy_row_logit(logit, rows, reference):
+    if logit is None:
+        return None
+    if logit.device != reference.device or logit.dtype != reference.dtype:
+        logit = logit.to(device=reference.device, dtype=reference.dtype)
+    if logit.numel() == 1:
+        return logit.reshape(1, 1).expand(rows, 1)
+    if tuple(logit.shape) == (rows, 1):
+        return logit
+    if tuple(logit.shape) == (rows,):
+        return logit.reshape(rows, 1)
+    raise ValueError("legacy row logit shape mismatch")
+
+
+def _legacy_clip_weight_rows(weight, low_logit, up_logit):
+    row_max = weight.amax(dim=1, keepdim=True).clamp_min(0) if up_logit is not None else None
+    if low_logit is not None:
+        row_min = weight.amin(dim=1, keepdim=True).clamp_max(0)
+        weight = torch.maximum(weight, row_min * torch.sigmoid(low_logit))
+    if row_max is not None:
+        weight = torch.minimum(weight, row_max * torch.sigmoid(up_logit))
+    return weight
+
+
+def _legacy_fake_quant_weight(weight, *, bits, group_size, low_logit=None, up_logit=None):
+    rows, columns = int(weight.shape[0]), int(weight.shape[1])
+    low = _legacy_row_logit(low_logit, rows, weight)
+    up = _legacy_row_logit(up_logit, rows, weight)
+    work = weight.to(torch.float32) if weight.dtype not in (torch.float32, torch.float64) else weight
+    work = _legacy_clip_weight_rows(work, low, up)
+    qmax = float((1 << (bits - 1)) - 1)
+    lower = -(qmax + 1.0)
+    if group_size <= 0 or group_size >= columns:
+        peak = work.abs().amax(dim=1, keepdim=True)
+        scale = torch.clamp(peak, min=1e-5) / qmax
+        quotient = work / scale
+        codes = ((torch.round(quotient) - quotient).detach() + quotient).clamp(lower, qmax)
+        return (codes * scale).to(dtype=weight.dtype)
+    parts = []
+    start = 0
+    while start < columns:
+        stop = min(start + group_size, columns)
+        part = work[:, start:stop]
+        peak = part.abs().amax(dim=1, keepdim=True)
+        scale = torch.clamp(peak, min=1e-5) / qmax
+        quotient = part / scale
+        codes = ((torch.round(quotient) - quotient).detach() + quotient).clamp(lower, qmax)
+        parts.append(codes * scale)
+        start = stop
+    return torch.cat(parts, dim=1).to(dtype=weight.dtype)
+
+
+def _legacy_fake_quant_activation(x, *, a_bits, low_logit=None, up_logit=None):
+    if a_bits == 16:
+        return x
+    lead = x.shape[:-1]
+    columns = int(x.shape[-1])
+    rows = int(math.prod(lead)) if len(lead) else 1
+    work = x.to(torch.float32) if x.dtype not in (torch.float32, torch.float64) else x
+    flat = work.reshape(rows, columns)
+    low = _legacy_row_logit(low_logit, rows, flat)
+    up = _legacy_row_logit(up_logit, rows, flat)
+    quantized = _quantize_activation_rows(
+        flat,
+        a_bits,
+        torch.sigmoid(low) if low is not None else None,
+        torch.sigmoid(up) if up is not None else None,
+        ste=True,
+    )
+    return quantized.reshape(x.shape).to(dtype=x.dtype)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_flatquant_fake_quant_parity_legacy(device):
+    device = torch.device(device)
+    generator = torch.Generator(device="cpu").manual_seed(23)
+    for dtype in (torch.float32, torch.float16, torch.bfloat16, torch.float64):
+        weight = torch.randn((7, 11), generator=generator).to(device=device, dtype=dtype)
+        low = torch.randn((7, 1), generator=generator).to(device=device, dtype=dtype)
+        up = torch.randn((7, 1), generator=generator).to(device=device, dtype=dtype)
+        for bits in (2, 4, 8):
+            for group_size in (-1, 2, 5, 11, 16):
+                for low_logit, up_logit in ((None, None), (low, up)):
+                    expected = _legacy_fake_quant_weight(
+                        weight,
+                        bits=bits,
+                        group_size=group_size,
+                        low_logit=low_logit,
+                        up_logit=up_logit,
+                    )
+                    actual = fake_quant_weight(
+                        weight,
+                        bits=bits,
+                        group_size=group_size,
+                        low_logit=low_logit,
+                        up_logit=up_logit,
+                    )
+                    assert actual.dtype == expected.dtype
+                    assert torch.equal(actual, expected), (dtype, bits, group_size)
+        for shape in ((3, 13), (2, 3, 7), (0, 5), (2, 0, 5)):
+            x = torch.randn(shape, generator=generator).to(device=device, dtype=dtype)
+            rows = int(math.prod(shape[:-1])) if len(shape) > 1 else 1
+            for a_bits in (2, 4, 8, 16):
+                for logit_kind in ("none", "scalar", "row"):
+                    if logit_kind == "none":
+                        low, up = None, None
+                    elif logit_kind == "scalar":
+                        low = torch.randn((1,), generator=generator).to(device=device, dtype=torch.float32)
+                        up = torch.randn((1,), generator=generator).to(device=device, dtype=torch.float32)
+                    else:
+                        low = torch.randn((rows, 1), generator=generator).to(
+                            device=device, dtype=torch.float32
+                        )
+                        up = torch.randn((rows, 1), generator=generator).to(
+                            device=device, dtype=torch.float32
+                        )
+                    expected = _legacy_fake_quant_activation(x, a_bits=a_bits, low_logit=low, up_logit=up)
+                    actual = fake_quant_activation(x, a_bits=a_bits, low_logit=low, up_logit=up)
+                    assert actual.dtype == expected.dtype and actual.shape == expected.shape
+                    assert torch.equal(actual, expected), (dtype, shape, a_bits, logit_kind)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_flatquant_fake_quant_chunk_boundaries(device):
+    device = torch.device(device)
+    generator = torch.Generator(device="cpu").manual_seed(31)
+    weight = torch.randn((3, 700_000), generator=generator).to(device=device, dtype=torch.float16)
+    low = torch.randn((3, 1), generator=generator).to(device=device, dtype=torch.float32)
+    up = torch.randn((3, 1), generator=generator).to(device=device, dtype=torch.float32)
+    expected = _legacy_fake_quant_weight(
+        weight, bits=4, group_size=128, low_logit=low, up_logit=up
+    )
+    actual = fake_quant_weight(weight, bits=4, group_size=128, low_logit=low, up_logit=up)
+    assert torch.equal(actual, expected)
+
+    x = torch.randn((4, 1_100_000), generator=generator).to(dtype=torch.float16, device=device)
+    expected = _legacy_fake_quant_activation(x, a_bits=4)
+    actual = fake_quant_activation(x, a_bits=4)
+    assert torch.equal(actual, expected)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_flatquant_fake_quant_gradient_parity(device):
+    device = torch.device(device)
+    generator = torch.Generator(device="cpu").manual_seed(29)
+    for dtype in (torch.float32, torch.float16):
+        weight = torch.randn((5, 9), generator=generator).to(dtype=dtype)
+        low = torch.randn((5, 1), generator=generator)
+        up = torch.randn((5, 1), generator=generation_generator())
+        for bits, group_size in ((4, 3), (4, -1)):
+            expected_weight = weight.clone().to(device=device).detach().requires_grad_(True)
+            actual_weight = weight.clone().to(device=device).detach().requires_grad_(True)
+            expected_low = low.clone().to(device=device).detach().requires_grad_(True)
+            actual_low = low.clone().to(device=device).detach().requires_grad_(True)
+            expected_up = up.clone().to(device=device).detach().requires_grad_(True)
+            actual_up = up.clone().to(device=device).detach().requires_grad_(True)
+            expected = _legacy_fake_quant_weight(
+                expected_weight,
+                bits=bits,
+                group_size=group_size,
+                low_logit=expected_low,
+                up_logit=expected_up,
+            )
+            actual = fake_quant_weight(
+                actual_weight,
+                bits=bits,
+                group_size=group_size,
+                low_logit=actual_low,
+                up_logit=actual_up,
+            )
+            assert torch.equal(actual, expected)
+            probe = torch.arange(expected.numel(), dtype=expected.dtype, device=device).reshape(expected.shape)
+            (expected * probe).sum().backward()
+            (actual * probe).sum().backward()
+            assert torch.equal(actual_weight.grad, expected_weight.grad)
+            assert torch.equal(actual_low.grad, expected_low.grad)
+            assert torch.equal(actual_up.grad, expected_up.grad)
+
+        x = torch.randn((4, 6), generator=generator).to(dtype=dtype)
+        low = torch.randn((4, 1), generator=generation_generator())
+        up = torch.randn((4, 1), generator=generation_generator())
+        expected_x = x.clone().to(device=device).detach().requires_grad_(True)
+        actual_x = x.clone().to(device=device).requires_grad_(True)
+        expected_low = low.clone().to(device=device).requires_grad_(True)
+        actual_low = low.clone().to(device=device).requires_grad_(True)
+        expected_up = up.clone().to(device=device).requires_grad_(True)
+        actual_up = up.clone().to(device=device).requires_grad_(True)
+        expected = _legacy_fake_quant_activation(
+            expected_x, a_bits=4, low_logit=expected_low, up_logit=expected_up
+        )
+        actual = fake_quant_activation(actual_x, a_bits=4, low_logit=actual_low, up_logit=actual_up)
+        assert torch.equal(actual, expected)
+        probe = torch.arange(expected.numel(), dtype=expected.dtype, device=device).reshape(expected.shape)
+        (expected * probe).sum().backward()
+        (actual * probe).sum().backward()
+        assert torch.equal(actual_x.grad, expected_x.grad)
+        assert torch.equal(actual_low.grad, expected_low.grad)
+        assert torch.equal(actual_up.grad, expected_up.grad)
+
+
+def generation_generator():
+    return torch.Generator(device="cpu").manual_seed(29)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
+@pytest.mark.parametrize("kind", ["activation", "weight"])
+def test_flatquant_fake_quant_grad_peak_memory(device, dtype, kind):
+    device = torch.device(device)
+    if kind == "activation":
+        rows, columns = (2048, 4096) if device.type == "cpu" else (4096, 4096)
+        x = torch.randn((rows, columns), device=device, dtype=dtype, requires_grad=True)
+
+        def run():
+            x.grad = None
+            output = fake_quant_activation(x, a_bits=4)
+            output.sum().backward()
+            return output.detach()
+
+        limit = 160.0 if device.type == "cpu" else 300.0
+        ignore = (x,)
+    else:
+        rows, columns = (2048, 2048) if device.type == "cpu" else (4096, 4096)
+        weight = torch.randn((rows, columns), device=device, dtype=dtype, requires_grad=True)
+
+        def run():
+            weight.grad = None
+            output = fake_quant_weight(weight, bits=4, group_size=128)
+            output.sum().backward()
+            return output.detach()
+
+        limit = 90.0 if device.type == "cpu" else 300.0
+        ignore = (weight,)
+    peak, _ = _measure_peak_mib(run, ignore=ignore)
+    assert peak <= limit, f"{kind} {dtype} grad peak {peak:.1f} MiB > {limit:.1f} MiB"
+
+
+def _make_block(hidden):
+    class Block(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj = nn.Linear(hidden, hidden, bias=True)
+
+        def forward(self, x, attention_mask=None, position_ids=None):
+            del attention_mask, position_ids
+            return self.proj(x)
+
+    return Block()
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_flatquant_trainer_working_block_peak(device):
+    device = torch.device(device)
+    torch.manual_seed(3)
+    block = _make_block(1024).to(device=device)
+    spec = FlatQuantTargetSpec("proj", bits=4, a_bits=4, group_size=128)
+    peak, _ = _measure_peak_mib(
+        lambda: FlatQuantBlockTrainer(block, [spec], device=device, seed=0),
+        ignore=tuple(block.parameters()),
+    )
+    assert peak <= 6.0, f"trainer construction peak {peak:.1f} MiB"
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_flatquant_trainer_peak_memory(device):
+    device = torch.device(device)
+    torch.manual_seed(4)
+    hidden, rows, batches = 512, 512, 2
+    block = _make_block(hidden).to(device=device)
+    spec = FlatQuantTargetSpec("proj", bits=4, a_bits=4, group_size=128)
+    generator = torch.Generator(device="cpu").manual_seed(5)
+    inputs = [
+        [torch.randn((1, rows, hidden), generator=generator).to(device=device, dtype=torch.float32)]
+        for _ in range(batches)
+    ]
+    with torch.no_grad():
+        targets = [block(batch[0]) for batch in inputs]
+    input_copies = [tensor.clone() for batch in inputs for tensor in batch]
+    target_copies = [target.clone() for target in targets]
+
+    def run():
+        trainer = FlatQuantBlockTrainer(block, [spec], device=device, seed=0, diag_init="ones")
+        return trainer.train(
+            inputs=inputs,
+            targets=targets,
+            epochs=1,
+            lr=1e-2,
+            clip_lr=1e-2,
+            micro_batch=2,
+        )
+
+    ignore = tuple(block.parameters()) + tuple(tensor for batch in inputs for tensor in batch) + tuple(targets)
+    peak, results = _measure_peak_mib(run, ignore=ignore)
+    assert peak <= 32.0, f"trainer peak {peak:.1f} MiB"
+    assert torch.isfinite(results["proj"].codes.float()).all()
+    for actual, expected in zip((t for b in inputs for t in b), input_copies):
+        assert torch.equal(actual, expected)
+    for actual, expected in zip(targets, target_copies):
+        assert torch.equal(actual, expected)
+
+
+def _make_processor_case(*, device, hidden, rows, batches, diag_init, use_masks=False):
+    torch.manual_seed(6)
+    pristine = _make_block(hidden).to(device=device)
+    live = nn.Linear(hidden, hidden, bias=True).to(device=device)
+    named = NamedModule(live, "proj", "proj", 0)
+    named.state["projection_roles"] = ("o",)
+    qcfg = types.SimpleNamespace(
+        bits=4,
+        a_bits=4,
+        group_size=128,
+        share_qkv=True,
+        share_gate_up=True,
+        diag_init=diag_init,
+        alpha=0.3,
+        seed=0,
+        transform_init="identity",
+        clip_init_logit=4.0,
+        lwc=True,
+        lac=True,
+        epochs=1,
+        lr=5e-3,
+        clip_lr=5e-2,
+        weight_decay=0.0,
+        micro_batch=2,
+        warmup_steps=0,
+        pack_dtype=torch.int32,
+    )
+    generator = torch.Generator(device="cpu").manual_seed(7)
+    inputs = [
+        [torch.randn((1, rows, hidden), generator=generator).to(device=device, dtype=torch.float32)]
+        for _ in range(batches)
+    ]
+    with torch.no_grad():
+        targets = [pristine(batch[0]) for batch in inputs]
+    masks = None
+    resident = []
+    if use_masks:
+        masks = CapturedAttnMasks()
+        for _ in range(batches):
+            attention_mask = torch.ones((1, rows), dtype=torch.long)
+            keep = torch.ones(rows, dtype=torch.bool)
+            keep[: rows // 2] = False
+            masks.capture(attention_mask, keep)
+            resident.extend((attention_mask, keep))
+    processor = object.__new__(FlatQuantProcessor)
+    processor.gptq_model = None
+    processor.tasks = {"proj": {"module": named, "qcfg": qcfg, "fwd_counter": 1}}
+    processor._fq_pristine = {0: pristine}
+    processor._fq_layer_state = {
+        0: {
+            "inputs": inputs,
+            "kwargs": [{} for _ in inputs],
+            "targets": targets,
+            "layer": live,
+            "position_ids": None,
+            "attention_masks": masks,
+        }
+    }
+    processor._fq_clean_layer_inputs = {0: inputs}
+    processor._fq_results = {}
+    processor._fq_lock = threading.Lock()
+    processor._fq_clean_inputs = None
+    processor.lock = threading.Lock()
+    processor.qcfg_dynamic = qcfg
+    return processor, pristine, live, inputs, targets, resident
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_flatquant_processor_peak_memory(device):
+    device = torch.device(device)
+    processor, pristine, live, inputs, targets, resident = _make_processor_case(
+        device=device,
+        hidden=512,
+        rows=512,
+        batches=2,
+        diag_init="smoothquant",
+        use_masks=True,
+    )
+    ignore = (
+        tuple(pristine.parameters())
+        + tuple(live.parameters())
+        + tuple(tensor for batch in inputs for tensor in batch)
+        + tuple(targets)
+        + tuple(resident)
+    )
+    peak, _ = _measure_peak_mib(lambda: processor._optimize_and_prepare_layer(0), ignore=ignore)
+    result = processor._fq_results["proj"]
+    assert result.codes.dtype == torch.uint8 and result.scales.dtype == torch.float16
+    assert torch.isfinite(result.left).all() and torch.isfinite(result.right).all()
+    assert peak <= 35.0, f"processor layer peak {peak:.1f} MiB"
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_flatquant_processor_matches_direct_trainer(device):
+    device = torch.device(device)
+    processor, pristine, live, inputs, targets, _ = _make_processor_case(
+        device=device,
+        hidden=128,
+        rows=64,
+        batches=2,
+        diag_init="ones",
+        use_masks=False,
+    )
+    processor._optimize_and_prepare_layer(0)
+    expected = processor._fq_results["proj"]
+    trainer = FlatQuantBlockTrainer(
+        pristine,
+        [
+            FlatQuantTargetSpec(
+                "proj", bits=4, a_bits=4, group_size=128, transform_group="proj"
+            )
+        ],
+        device=device,
+        seed=0,
+        transform_init="identity",
+        clip_init_logit=4.0,
+        diag_init="ones",
+        diag_alpha=0.3,
+        activation_peaks={},
+        weight_peaks={},
+        lwc=True,
+        lac=True,
+    )
+    direct = trainer.train(
+        inputs=inputs,
+        targets=targets,
+        batch_kwargs=[{} for _ in inputs],
+        epochs=1,
+        lr=5e-3,
+        clip_lr=5e-2,
+        weight_decay=0.0,
+        micro_batch=2,
+        warmup_steps=0,
+    )["proj"]
+    for field in ("codes", "scales", "left", "right", "diag", "act_clip"):
+        assert torch.equal(getattr(expected, field), getattr(direct, field)), field
+    assert live._fq_replay is not None

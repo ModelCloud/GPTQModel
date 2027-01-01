@@ -21325,6 +21325,132 @@ latency improved here, but the required outcome is the bounded peak; the
 quantized GEMM shapes are unchanged.  The benchmark script requires a base
 checkout path because it loads the pre-change modules in the same process.
 
+## FlatQuant trainer and processor scratch
+
+The FlatQuant processor and block trainer previously kept several full copies
+of each calibration batch alive at once.  `FlatQuantProcessor` cloned every
+clean input (`gptqmodel/looper/flatquant_processor.py`), cloned the replay
+kwargs, and then cloned both again inside the activation-peak scan; the
+trainer cloned all inputs and teacher outputs in `_prepare_inputs` /
+`_prepare_targets`, and each `_FlatQuantLinear` wrapper cloned its weight and
+bias from the already float32 working block.  The quantizer's fake-quant
+helpers materialized whole-plane FP32 work, clipping, code and result planes,
+and `_collect_results` cloned the folded FP32 weight into the result.  The
+activation and weight peak scans also widened full projections to FP32.
+
+The processor now moves already-normal tensors without cloning, builds the
+replay kwargs once for both the peak scan and training, and materializes only
+inference-mode capture tensors so autograd can save them.  `_weight_peaks` and
+the activation-peak hook accumulate column maxima over bounded row chunks.
+The trainer reuses float32 device inputs and targets, the wrapper buffers share
+the deep-copied working block storage, and the folded weight is stored without
+an extra copy.  Fake quantization runs in row chunks (4M elements for
+activations, 2M for weights), vectorizes complete groups without a per-group
+Python loop, and checkpoints chunks only when gradients are enabled.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: repeated full-batch clones and full-plane fake quant"]
+        A0["clean inputs"] --> C0["clone in processor"]
+        C0 --> K0["clone replay kwargs"]
+        C0 --> P0["clone again for peak scan"]
+        K0 --> T0["clone inputs and targets in trainer"]
+        W0["pristine block"] --> D0["deepcopy working block"]
+        D0 --> W1["clone wrapper weight and bias"]
+        Q0["fake quant activation and weight"] --> F0["full FP32 work, clip, code and result planes"]
+        R0["folded weight"] --> R1["clone into result"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: shared prepared batches and bounded row chunks"]
+        A1["clean inputs"] --> M1["move normal tensors once"]
+        A1 --> K1["replay kwargs moved once"]
+        K1 --> P1["peak scan reuses kwargs"]
+        M1 --> T1["trainer reuses float32 inputs and targets"]
+        T1 --> Q1["fake quant row chunks"]
+        Q1 --> G1["checkpointed when grad enabled"]
+        W2["pristine block"] --> D1["deepcopy working block"]
+        D1 --> W3["wrapper shares weight and bias storage"]
+        F1["folded weight"] --> R2["stored without clone"]
+    end
+```
+
+| Scratch | Before | After |
+| --- | --- | --- |
+| Processor clean inputs and replay kwargs | Cloned into `clean_inputs`, cloned again into `batch_kwargs`, cloned again for the peak scan | Moved once; peak scan reuses the prepared kwargs |
+| Capture tensors in autograd | Base clones masked the inference-mode origin | `_move_value`, `_training_tensor` and `_device_tensor` clone only inference tensors |
+| Activation and weight peaks | Full FP32 `float().abs().amax` planes | Bounded row chunks accumulate column maxima |
+| Trainer inputs and targets | Cast then cloned again | Cast or moved; cloned only for inference-mode tensors |
+| Working block wrappers | Deepcopy plus cloned weight and bias | Deepcopy storage reused by the wrapper buffers |
+| Fake quant activation | Full-plane cast, normalization, code and result planes | 4M-element row chunks, checkpointed for gradient runs |
+| Fake quant weight | Full-plane cast, clipping, per-group parts and concatenation | 2M-element row chunks with vectorized groups and checkpointed gradients |
+| Result folded weight | Cloned full FP32 plane | Stored directly from the fresh folded tensor |
+
+The fake-quant values and gradients are bitwise identical to the pre-change
+full-plane path across float32, float16, bfloat16 and float64 weights and
+activations, including clipped rows, partial group tails, scalar/row logits
+and zero-row activation inputs.  The trainer and processor results are bitwise
+identical to the direct trainer path.  No dense weight or transformed
+activation survives the call; the forward dtype contract and packed inference
+storage are unchanged.
+
+Measured with
+[`scripts/bench_flatquant_trainer_scratch.py`](../scripts/bench_flatquant_trainer_scratch.py)
+on an NVIDIA GeForce RTX 4090 (48 GiB, GPU 4), torch 2.15.0+cu132, CUDA 13.2,
+Python 3.14.4, six alternating A/B rounds of two calls after warmup, on a shared
+host (load average about 130).  The `bench_ab.py --self-check` noise floor was
+3.0%; per-case noise is shown.  Peak is the live storage probe in MiB;
+latency is the alternating median.  Cases use a `4096 x 4096` weight or
+`2048 x 4096` activation, or a `1024`-wide block with two `1024`-row batches.
+
+| Case | Peak before | Peak after | CUDA peak before | CUDA peak after | Latency before | Latency after | Noise | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `fake_quant_activation_fp32` | 192.05 MiB | 144.02 MiB | 160.05 MiB | 112.03 MiB | 0.888 ms | 2.041 ms | 10.9% | slower |
+| `fake_quant_weight_fp32` | 436.94 MiB | 256.00 MiB | 310.94 MiB | 136.00 MiB | 8.577 ms | 5.472 ms | 11.7% | 1.57x faster |
+| `fake_quant_activation_fp16` | 208.06 MiB | 128.03 MiB | 192.06 MiB | 112.03 MiB | 0.930 ms | 2.152 ms | 12.0% | slower |
+| `fake_quant_weight_fp16` | 532.94 MiB | 128.00 MiB | 438.94 MiB | 88.19 MiB | 8.445 ms | 6.066 ms | 13.5% | 1.39x faster |
+| `trainer_epochs_0` | 60.13 MiB | 44.13 MiB | 68.07 MiB | 52.07 MiB | 39.81 ms | 39.42 ms | 9.7% | within noise |
+| `trainer_epochs_1` | 160.85 MiB | 104.72 MiB | 192.86 MiB | 120.61 MiB | 50.56 ms | 50.79 ms | 8.4% | within noise |
+| `processor_layer` | 172.87 MiB | 104.73 MiB | 203.83 MiB | 119.57 MiB | 47.42 ms | 46.78 ms | 12.5% | within noise |
+
+The activation fake-quant helper trades latency for bounded scratch when
+called alone; complete trainer and processor layer timings remain within the
+measured noise because weight fake quantization became faster.  CUDA
+`max_memory_allocated` deltas track the live peaks.  No inference path or
+decode/prefill kernel changed.
+
+The regression suite is
+[`tests/test_flatquant_scratch_memory.py`](../tests/test_flatquant_scratch_memory.py).
+On base `53c300b74` the 14 new peak nodes fail at their intended assertions:
+`activation` peaks are 192.0/384.1 MiB (fp32 CPU/CUDA) against 160/300 MiB,
+weight peaks are 106.2/436.9 MiB against 90/300 MiB, fp16 activation is
+208.1/416.1 MiB, fp16 weight is 130.2/532.9 MiB, trainer construction is
+8.0 MiB against 6 MiB, trainer epochs=1 is 40.5 MiB against 32 MiB, and the
+processor layer is 43.5 MiB against 35 MiB.  All 34 remaining nodes pass on
+both base and branch, including the legacy bitwise parity and gradient parity
+controls.  The branch passes all 48 nodes in the file.
+
+```bash
+# Peak and A/B measurements (run in this tree with the base worktree available):
+CUDA_VISIBLE_DEVICES=4 PYTHONPATH=$PWD /root/venv/bin/python \
+  scripts/bench_flatquant_trainer_scratch.py --baseline-root /path/to/base-worktree \
+  --device cuda:0 --rounds 6 --iters 2 --hidden 1024 --rows 1024 --batches 2
+
+# Targeted tests:
+PYTHONPATH=$PWD CUDA_VISIBLE_DEVICES=0 /root/venv/bin/python -m pytest -q \
+  tests/test_flatquant_scratch_memory.py tests/test_flatquant_codec.py \
+  tests/test_flatquant_kernel.py tests/test_flatquant_solver.py \
+  tests/test_flatquant.py tests/test_flatquant_e2e.py
+```
+
+Limitations: ROCm, MPS, CPU-only CI and other GPU architectures were not run.
+The host was heavily shared (load average about 130), so latency is not a
+single-tenant benchmark and the activation helper's regression is recorded
+with that noise floor.  The benchmark script loads the pre-change modules from
+the baseline checkout in the same process.
+
 ## Tenstorrent block-float prefill and dense fallback scratch
 
 `TTBlockfloatLinear` keeps packed `codes` and `exponents` as its persistent
@@ -22420,6 +22546,12 @@ passes, and the benchmark harness measures `38.03 MiB` on the same shape.
   preallocated input dtype.  No decoded weight or activation scratch is
   retained by the module; codec planes are returned outputs only, and forward
   and codec outputs remain bitwise identical to the previous full-plane path.
+- FlatQuant trainer and processor scratch reuses prepared inputs and replay
+  kwargs, materializes only inference-mode capture tensors, bounds activation
+  and weight peak scans and fake-quant planes by row chunks, vectorizes group
+  quantization and checkpoints chunks when gradients are enabled.  Values,
+  gradients and processor results remain bitwise identical to the previous
+  full-plane path.
 - The dense compressed-cache update writes candidates into one result
   allocation plus a single sentinel row; it does not allocate a padded history
   and a second contiguous copy, and its output is bitwise identical to the
