@@ -616,3 +616,38 @@ def test_machete_zero_point_conversion_peak_and_overflow(dtype):
     zeros[-1, -1] = torch.iinfo(torch.int32).max
     with pytest.raises(ValueError, match="Zero points cannot be stored exactly"):
         zero_points_in_scale_dtype(scales, zeros)
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+@pytest.mark.parametrize("sym", [False, True])
+def test_machete_identity_act_order_validates_checkpoint_storage(bits, sym):
+    module = _new_machete_module(
+        MacheteLinear, bits=bits, group_size=64, desc_act=True, sym=sym,
+        in_features=128, out_features=128, register_buffers=True,
+    )
+    module.qweight.data.random_(-(2**31), 2**31 - 1)
+    module.scales.data.fill_(0.25)
+    module.qzeros.data.zero_()
+    # Negative indices normalize to the same contiguous groups.
+    module.g_idx.data.copy_(torch.arange(128, dtype=torch.int32) // 64 - 2)
+    original = module.qweight.detach()
+    expected = original.clone()
+    validate = machete.validate_packed_narrow_products
+
+    def check_storage(packed, *args, **kwargs):
+        assert packed.data_ptr() == original.data_ptr()
+        return validate(packed, *args, **kwargs)
+
+    def check_layout(packed, **kwargs):
+        assert torch.equal(original, expected)
+        assert torch.equal(packed, expected)
+        assert packed.t().is_contiguous()
+        return packed.t().clone()
+
+    with patch.object(machete, "validate_packed_narrow_products", side_effect=check_storage) as checked, patch.object(
+        machete, "machete_prepack_B", side_effect=check_layout
+    ) as prepack:
+        module.post_init()
+    checked.assert_called_once()
+    prepack.assert_called_once()
+    assert module.input_perm.numel() == 0

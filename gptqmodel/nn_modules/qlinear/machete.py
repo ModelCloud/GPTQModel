@@ -260,7 +260,6 @@ class MacheteLinear(GPTQQuantLinear):
             # the checkpoint's weight layout.
             qzeros_runtime = zero_points_in_scale_dtype(self.scales, qzeros_unpacked)
 
-        perm = None
         input_perm = None
         if self.desc_act:
             # Resolve negative checkpoint indices before sorting. Machete
@@ -278,9 +277,10 @@ class MacheteLinear(GPTQQuantLinear):
             if not torch.equal(perm, identity_perm):
                 input_perm = perm
 
-        if perm is not None:
+        # Only reorder packed rows when the activations will also be reordered.
+        if input_perm is not None:
             qweight_packed = permute_gptq_packed_rows(
-                self.qweight.data, self.weight_type, perm
+                self.qweight.data, self.weight_type, input_perm
             )
         else:
             qweight_packed = self.qweight.data.contiguous()
