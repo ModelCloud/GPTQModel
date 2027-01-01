@@ -540,13 +540,27 @@ def test_tesseraq_diagnostics_report_full_block_losses(monkeypatch):
             masks.capture(None, torch.tensor(keep))
 
     previous_tensors = []
+    previous_dequantized = []
 
     def track_finalize(*args, **kwargs):
         # Finalization scratch for one projection must be reclaimable before
         # the next projection is finalized.
-        assert all(ref() is None for ref in previous_tensors)
+        alive = [name for name, ref in previous_tensors if ref() is not None]
+        assert not alive, f"previous finalization tensors still alive: {alive}"
+        if previous_dequantized:
+            # The finalized FP32 reconstruction is adopted as the replay
+            # weight instead of being copied into the old source buffer.
+            assert previous_dequantized[0]() is not None
         result = finalize(*args, **kwargs)
-        previous_tensors[:] = [weakref.ref(result.codes), weakref.ref(result.dequantized)]
+        # ``dequantized`` is adopted as the replay weight for the block's
+        # final evaluation; the remaining export payload is offloaded and
+        # released before the next projection.
+        previous_dequantized[:] = [weakref.ref(result.dequantized)]
+        previous_tensors[:] = [
+            ("codes", weakref.ref(result.codes)),
+            ("scales", weakref.ref(result.scales)),
+            ("zeros", weakref.ref(result.zeros)),
+        ]
         return result
 
     monkeypatch.setattr(tesseraq_processor, "finalize", track_finalize)

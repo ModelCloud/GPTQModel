@@ -127,6 +127,12 @@ CPU before processing the next projection. Quantization-time scale/zero and
 soft-dequant intermediates use bounded group-chunk scratch instead of full
 expanded FP32 planes, and training releases each sampled batch graph before
 the next; see [TesseraQ quantization scratch](kernel-scratch-lifecycle.md#tesseraq-quantization-scratch).
+The processor also adopts the freshly materialized soft and finalized FP32
+planes as its replay weight instead of copying them beside the previous source
+plane, converts a fresh input once instead of cloning and casting it, squares
+the token residual in place, and reuses the standalone source weight when it
+is already FP32; see
+[TesseraQ and G2PTQ processor replay scratch](kernel-scratch-lifecycle.md#tesseraq-and-g2ptq-processor-replay-scratch).
 
 ## Defaults and differences from the reference
 

@@ -97,7 +97,12 @@ def _move_value(value: Any, device: torch.device) -> Any:
 def _fresh_value(value: Any, device: torch.device, dtype: torch.dtype) -> Any:
     if torch.is_tensor(value):
         target_dtype = dtype if value.is_floating_point() else value.dtype
-        return value.detach().clone().to(device=device, dtype=target_dtype)
+        if value.device == device and value.dtype == target_dtype and not value.is_inference():
+            # Ordinary calibration tensors can be saved for backward as
+            # detached constants; only inference tensors and dtype/device
+            # conversions need a fresh allocation.
+            return value.detach()
+        return value.detach().to(device=device, dtype=target_dtype, copy=True)
     if isinstance(value, dict):
         return {key: _fresh_value(item, device, dtype) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
@@ -138,11 +143,13 @@ class _TesseraQLinear(nn.Module):
     ):
         super().__init__()
         if source_weight is None:
-            self.source_weight = source.weight.detach().to(dtype=torch.float32).clone()
+            # Standalone wrapper use only reads the source weight; the
+            # processor always supplies its owned FP32 training buffer.
+            self.source_weight = source.weight.detach().to(dtype=torch.float32)
         else:
             self.source_weight = source_weight
         bias = getattr(source, "bias", None)
-        self.bias = None if bias is None else bias.detach().to(dtype=torch.float32).clone()
+        self.bias = None if bias is None else bias.detach().to(dtype=torch.float32, copy=True)
         self.in_features = int(source.in_features)
         self.out_features = int(source.out_features)
         self.grid = grid
@@ -514,7 +521,7 @@ class TesseraQProcessor(GPTQProcessor):
             keep_mask = keep_mask.to(device=residual.device, copy=keep_mask.is_inference())
             # Select before squaring so backward never multiplies a masked NaN by zero.
             residual = residual[keep_mask]
-        return residual.square().sum(dim=-1)
+        return residual.square_().sum(dim=-1)
 
     @staticmethod
     def _batch_has_valid_tokens(targets, masks, batch_index: int) -> bool:
@@ -671,7 +678,10 @@ class TesseraQProcessor(GPTQProcessor):
             with torch.no_grad():
                 for spec in specs:
                     wrapper = spec["wrapper"]
-                    wrapper.source_weight.copy_(wrapper.soft_weight())
+                    # Adopt the freshly materialized FP32 plane instead of
+                    # copying it into the previous source buffer and holding
+                    # both planes at once.
+                    wrapper.source_weight = wrapper.soft_weight()
                     wrapper.use_fixed_weight = True
             loss_before = self._evaluate_block_loss(
                 block=block,
@@ -787,7 +797,10 @@ class TesseraQProcessor(GPTQProcessor):
                         use_scale_factor=optimize_scale,
                         scale_dtype=torch.float16,
                     )
-                    wrapper.source_weight.copy_(result.dequantized)
+                    # The finalized reconstruction is already an owned FP32
+                    # plane; reuse it as the replay weight instead of copying
+                    # it beside the previous source plane.
+                    wrapper.source_weight = result.dequantized
                     wrapper.use_fixed_weight = True
                     # Offload each result before finalizing the next projection.
                     results[spec["task"].named_module.full_name] = TesseraQResult(

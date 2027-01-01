@@ -21,7 +21,11 @@ import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel.looper.named_module import NamedModule
-from gptqmodel.looper.tesseraq_processor import TesseraQProcessor
+from gptqmodel.looper.tesseraq_processor import (
+    TesseraQProcessor,
+    _fresh_value,
+    _TesseraQLinear,
+)
 from gptqmodel.quantization.config import TesseraQConfig
 from gptqmodel.quantization.tesseraq import (
     TesseraQGrid,
@@ -655,3 +659,125 @@ def test_processor_peak_is_bounded(device, size, budget):
         run()
         peak = _measure_peak(device, run, ignore=[])
         assert peak < budget, f"{device} processor {size} peak {peak:.2f} MiB >= {budget:.1f}"
+
+
+# ---------------------------------------------------------------------------
+# Processor transient planes.  These pin the single-allocation source weight,
+# the no-copy fresh-value path and the in-place squared residual.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize(
+    "source_dtype,budget",
+    [(torch.float16, 24.0), (torch.float32, 4.0)],
+)
+def test_tesseraq_linear_fallback_source_weight_plane(device, source_dtype, budget):
+    torch.manual_seed(3)
+    size = 2048
+    linear = torch.nn.Linear(size, size, bias=False, device=device, dtype=source_dtype)
+    grid = build_grid(linear.weight.detach(), bits=4, group_size=128)
+    state = initialize_state(linear.weight.detach(), grid)
+    ignored = [
+        linear.weight,
+        grid.scale,
+        grid.zero,
+        grid.g_idx,
+        state.nu,
+        state.v,
+        state.hard_mask,
+        state.hard_code,
+    ]
+    wrapper_holder = {}
+
+    def build():
+        wrapper = _TesseraQLinear(
+            linear, grid, state, activation="rectified", use_scale_factor=True
+        )
+        wrapper_holder["wrapper"] = wrapper
+        return wrapper
+
+    peak = _measure_peak(device, build, ignore=ignored)
+    assert peak < budget, f"{device} {source_dtype} wrapper peak {peak:.2f} MiB >= {budget:.1f}"
+    wrapper = wrapper_holder.pop("wrapper")
+    assert wrapper.source_weight.dtype == torch.float32
+    if source_dtype == torch.float32:
+        assert (
+            wrapper.source_weight.untyped_storage().data_ptr()
+            == linear.weight.untyped_storage().data_ptr()
+        )
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_tesseraq_fresh_value_single_alloc_and_reuse(device):
+    target_device = (
+        torch.device("cuda", torch.cuda.current_device())
+        if device == "cuda"
+        else torch.device(device)
+    )
+    torch.manual_seed(4)
+    half = torch.randn((1, 1024, 4096), device=device, dtype=torch.float16)
+    converted = {}
+
+    def convert():
+        value = _fresh_value(half, target_device, torch.float32)
+        converted["value"] = value
+        return value
+
+    peak = _measure_peak(device, convert, ignore=[half])
+    assert peak < 20.0, f"{device} fresh cast peak {peak:.2f} MiB"
+    value = converted.pop("value")
+    assert value.dtype == torch.float32
+    assert value.shape == half.shape
+
+    plain = torch.randn((64, 64), device=device, dtype=torch.float32)
+    reused = _fresh_value(plain, target_device, torch.float32)
+    assert (
+        reused.untyped_storage().data_ptr()
+        == plain.untyped_storage().data_ptr()
+    )
+    assert not reused.is_inference()
+
+    with torch.inference_mode():
+        inference = torch.randn((64, 64), device=device, dtype=torch.float32)
+    copied = _fresh_value(inference, target_device, torch.float32)
+    assert (
+        copied.untyped_storage().data_ptr()
+        != inference.untyped_storage().data_ptr()
+    )
+    assert not copied.is_inference()
+    torch.testing.assert_close(copied, inference, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_tesseraq_token_squared_errors_plane_and_parity(device):
+    torch.manual_seed(5)
+    produced = torch.randn((2048, 2048), device=device, dtype=torch.float32)
+    target = torch.randn((2048, 2048), device=device, dtype=torch.float32)
+    output = {}
+
+    def run():
+        errors = TesseraQProcessor._token_squared_errors(produced, target, None)
+        output["errors"] = errors
+        return errors
+
+    peak = _measure_peak(device, run, ignore=[produced, target])
+    assert peak < 24.0, f"{device} token error peak {peak:.2f} MiB"
+    errors = output.pop("errors")
+    expected = (produced.double() - target.double()).square().sum(dim=-1)
+    torch.testing.assert_close(errors.double(), expected, rtol=1e-5, atol=1e-3)
+
+    # Masked rows select before squaring; empty outputs stay empty.
+    produced_small = torch.randn((4, 3, 8), device=device, dtype=torch.float16)
+    target_small = torch.randn((4, 3, 8), device=device, dtype=torch.float16)
+    keep = torch.tensor(
+        [[True, False, True], [False, False, False], [True, True, False], [False, True, True]],
+        device=device,
+    )
+    actual = TesseraQProcessor._token_squared_errors(produced_small, target_small, keep)
+    selected = (produced_small.float() - target_small.float())[keep]
+    torch.testing.assert_close(actual, selected.square().sum(dim=-1), rtol=0, atol=0)
+    empty = TesseraQProcessor._token_squared_errors(
+        torch.empty((0, 8), device=device), torch.empty((0, 8), device=device), None
+    )
+    assert empty.shape == (0,)
