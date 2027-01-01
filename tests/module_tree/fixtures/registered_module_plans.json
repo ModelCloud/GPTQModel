@@ -44,6 +44,7 @@
     "xclip_vision_model": "XCLIPVisionQModel",
     "siglip": "SiglipQModel",
     "siglip_vision_model": "SiglipVisionQModel",
+    "siglip2_vision_model": "Siglip2VisionQModel",
     "flava": "FlavaQModel",
     "altclip": "AltCLIPQModel",
     "altclip_vision_model": "AltCLIPVisionQModel",
@@ -2093,6 +2094,17 @@
       ]
     },
     "SiglipVisionQModel/gptq": {
+      "layers": ["encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "Siglip2VisionQModel/gptq": {
       "layers": ["encoder.layers"],
       "blocks": [
         ["input_layernorm:!"],

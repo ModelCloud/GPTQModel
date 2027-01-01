@@ -125,7 +125,13 @@ from ..weight_loader import Placement, safe_open  # targeted mmaps, never a whol
 from ..weight_loader.source import materialize_all_meta_from_source, materialize_submodule_from_source
 from ._const import DEVICE
 from .ports.native.auto import get_tokenizer_config
-from .ports.runtime import DecisionConfig, FeatureExtractionMixin, TokenizersBackend, is_processor
+from .ports.runtime import (
+    DecisionConfig,
+    FeatureExtractionMixin,
+    ImageProcessingMixin,
+    TokenizersBackend,
+    is_processor,
+)
 
 
 log = setup_logger()
@@ -1125,7 +1131,7 @@ def _save_tokenizer_and_processor(owner, save_dir: str) -> None:
     # reverse order lets a text-only tokenizer template clobber the audio/vision-aware
     # processor template (e.g. Qwen2-Audio), breaking multimodal chat rendering on reload.
     processor = getattr(owner, "processor", None)
-    if is_processor(processor) or isinstance(processor, FeatureExtractionMixin):
+    if is_processor(processor) or isinstance(processor, (FeatureExtractionMixin, ImageProcessingMixin)):
         processor.save(save_dir)
 
 
