@@ -138,7 +138,7 @@ def test_dense_mla_flex_attention_matches_eager():
         expected = model(ids, use_cache=False).logits
         model.set_attn_implementation("flex_attention")
         actual = model(ids, use_cache=False).logits
-        assert model.config._attn_implementation == "flex_attention"
+        assert model.config.resolved_attn == "flex_attention"
     torch.testing.assert_close(actual, expected, atol=2e-5, rtol=2e-5)
 
 
@@ -220,7 +220,7 @@ def test_gpu_quantization_pack_save_reload_forward_generate(
         for name, module in reloaded.model.named_modules()
         if isinstance(module, BaseQuantLinear)
     }
-    assert reloaded.model.config._attn_implementation != "flash_attention_2"
+    assert reloaded.model.config.resolved_attn != "flash_attention_2"
     assert set(reloaded_packed) == expected
     assert all(
         type(module) is expected_type

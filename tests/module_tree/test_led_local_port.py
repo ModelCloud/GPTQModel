@@ -56,7 +56,7 @@ def test_led_sdpa_prefill_and_cached_decode_attend_to_the_full_source():
     tokens = torch.tensor([[2, 5, 7, 6]])
     memory = model.get_encoder()(source)
     expected = model(encoder_outputs=memory, decoder_input_ids=tokens, use_cache=False).logits
-    model.get_decoder().config._attn_implementation = "sdpa"
+    model.get_decoder().config.resolved_attn = "sdpa"
     actual = model(encoder_outputs=memory, decoder_input_ids=tokens, use_cache=False).logits
     cache = None
     steps = []

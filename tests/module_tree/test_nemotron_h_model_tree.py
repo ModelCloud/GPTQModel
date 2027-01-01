@@ -143,7 +143,7 @@ def _omni_language_backbone():
     language_config.n_groups = 2
     language_config.vocab_size = 128
     language_config.moe_latent_size = None
-    language_config._attn_implementation = "eager"
+    language_config.resolved_attn = "eager"
 
     model_cls = get_class_from_dynamic_module(
         "modeling_nemotron_h.NemotronHForCausalLM", str(checkpoint)

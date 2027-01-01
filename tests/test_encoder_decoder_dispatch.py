@@ -45,7 +45,7 @@ def _case(family):
         config = WhisperConfig(max_source_positions=6, max_target_positions=16, num_mel_bins=4, **shared)
         sources = [{"input_features": torch.randn(1, 4, 12)} for _ in range(2)]
 
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     return model_class(config).eval(), sources
 
 

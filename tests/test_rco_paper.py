@@ -130,7 +130,7 @@ def tiny_model(dtype=torch.float64, hidden=16, layers=1):
     torch.manual_seed(13)
     config = LlamaConfig(vocab_size=32, hidden_size=hidden, intermediate_size=2*hidden,
                          num_attention_heads=4, num_key_value_heads=2, num_hidden_layers=layers)
-    config._attn_implementation = 'eager'
+    config.resolved_attn = 'eager'
     return LlamaForCausalLM(config).to(dtype=dtype).eval().requires_grad_(False)
 
 

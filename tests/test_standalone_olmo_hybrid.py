@@ -81,7 +81,7 @@ def test_olmo_hybrid_split_convolution_and_padding(dense_release, rope_parameter
     assert model.rope is None
     ids = torch.tensor([[0, 0, 1, 7, 11, 16], [0, 1, 7, 11, 16, 29]])
     mask = ids != 0
-    reference.config._attn_implementation = "sdpa"
+    reference.config.resolved_attn = "sdpa"
     expected = reference(ids, attention_mask=mask, use_cache=False).logits
     actual = model(ids, attention_mask=mask, use_cache=False).logits
     torch.testing.assert_close(actual[mask], expected[mask], rtol=2e-3, atol=1e-3)

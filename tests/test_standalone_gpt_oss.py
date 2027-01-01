@@ -56,7 +56,7 @@ def _fixture(directory):
 
     generator = torch.Generator().manual_seed(4192)
     oracle = GptOssForCausalLM(GptOssConfig(**_CONFIG)).eval()
-    oracle.config._attn_implementation = "eager"
+    oracle.config.resolved_attn = "eager"
     state = oracle.state_dict()
     fused, published = {}, {}
     for key, tensor in state.items():

@@ -180,8 +180,8 @@ class Kosmos2ForConditionalGeneration(TypedModelBase, GenerationMixin):
 
     def __init__(self, config):
         super().__init__(config)
-        config.vision_config._attn_implementation = config._attn_implementation
-        config.text_config._attn_implementation = config._attn_implementation
+        config.vision_config.resolved_attn = config.resolved_attn
+        config.text_config.resolved_attn = config.resolved_attn
         self.vision_model = CLIPVisionModel(config.vision_config)
         self.image_to_text_projection = Kosmos2ImageProjection(config)
         self.text_model = Kosmos2TextModel(config.text_config)

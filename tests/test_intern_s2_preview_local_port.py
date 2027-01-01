@@ -63,7 +63,7 @@ def tiny_config(layer_types=None, **text_overrides):
         image_token_id=80, video_token_id=81, vision_start_token_id=82, vision_end_token_id=83,
         ts_token_id=84, ts_start_id=85, ts_end_id=86,
     )
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     return config
 
 

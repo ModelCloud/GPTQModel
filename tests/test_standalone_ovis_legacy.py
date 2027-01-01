@@ -158,7 +158,7 @@ def _reference(variant):
         vision_config={"hidden_size": 16, "intermediate_size": 32, "image_size": 6, "patch_size": 2,
                        "num_hidden_layers": 2, "num_attention_heads": 2, "vocab_size": 32, "hidden_stride": 2},
     )
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     return Ovis2ForConditionalGeneration(config).eval()
 
 

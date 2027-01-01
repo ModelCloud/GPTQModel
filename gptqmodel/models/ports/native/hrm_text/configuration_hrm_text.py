@@ -122,11 +122,11 @@ class HrmTextConfig(ModelingConfig):
             )
 
     @property
-    def _attn_implementation(self):
-        return self._attn_implementation_internal
+    def resolved_attn(self):
+        return self.attention_plan.name
 
-    @_attn_implementation.setter
-    def _attn_implementation(self, value: str | dict | None):
+    @resolved_attn.setter
+    def resolved_attn(self, value: str | dict | None):
         if value is not None and self.prefix_lm:
             if is_flash_attn_requested(requested_attention_implementation=value):
                 raise ValueError(
@@ -134,7 +134,7 @@ class HrmTextConfig(ModelingConfig):
                     "`config.prefix_lm=True`: FlashAttention cannot represent the PrefixLM 4-D mask "
                     "overlay. Use `'sdpa'` (default) or `'flex_attention'`, or set `config.prefix_lm=False`."
                 )
-        ConfigBase._attn_implementation.__set__(self, value)
+        ConfigBase.resolved_attn.__set__(self, value)
 
 
 __all__ = ["HrmTextConfig"]

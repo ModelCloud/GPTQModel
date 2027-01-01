@@ -76,7 +76,7 @@ def test_pixels_interpolated_tokens_and_depth_match_reference(implementation):
         oracle.DepthAnythingConfig(**_TINY), attn_implementation="eager",
     ).eval()
     model = DepthAnythingForDepthEstimation(DepthAnythingConfig(**_TINY, attn_implementation=implementation)).eval()
-    assert model.config.backbone_config._attn_implementation == implementation
+    assert model.config.backbone_config.resolved_attn == implementation
     model.load_state_dict(normalize_checkpoint_state(reference.state_dict()), strict=True)
 
     pixels = torch.randn(2, 3, 42, 70, generator=torch.Generator().manual_seed(21))

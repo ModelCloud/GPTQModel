@@ -300,7 +300,7 @@ class UnlimitedOcrTextAttn(LlamaAttn):
     def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
         if isinstance(attention_mask, dict):
             attention_mask = attention_mask[self.config.layer_types[self.layer_idx]]
-        if self.config._attn_implementation != "eager":
+        if self.config.resolved_attn != "eager":
             return super().forward(hidden_states, position_embeddings, attention_mask, cache, **kwargs)
         shape = (*hidden_states.shape[:2], -1, self.head_dim)
         query, key, value = [

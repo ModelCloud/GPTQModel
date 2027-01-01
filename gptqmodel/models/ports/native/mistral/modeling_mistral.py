@@ -14,7 +14,6 @@ from gptqmodel_torch.nn import rotate_half as rotate_half
 from ...residual_paths import lpcd_gqa, lpcd_residual_paths, sequential_residual_paths
 from ...rotary import RotaryEmbedding
 from ...runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
     DynamicCache,
@@ -79,7 +78,7 @@ class MistralAttn(nn.Module):
         q = self.scale_queries(q, kwargs.get("position_ids"))
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attend = self.config.attention_plan.kernel or eager_attn_forward
         result, weights = attend(
             self, q, k, v, attention_mask, scaling=self.scaling,
             dropout=self.attention_dropout if self.training else 0.0,

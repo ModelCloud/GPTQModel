@@ -10,7 +10,6 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import repeat_kv
 
 from ...runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPastAndCrossAttentions,
     DynamicCache,
     EncoderDecoderCache,
@@ -93,7 +92,7 @@ class GPTBigCodeAttn(nn.Module):
             store = cache.self_attention_cache if hasattr(cache, "cross_attention_cache") else cache
             if store is not None:
                 key, value = store.update(key, value, self.layer_idx)
-        backend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        backend = self.config.attention_plan.kernel or eager_attn_forward
         context, weights = backend(self, query, key, value, attention_mask, scaling=self.scaling,
                                    dropout=self.config.attn_pdrop if self.training else 0.0,
                                    is_causal=self.is_causal and not cross, **kwargs)

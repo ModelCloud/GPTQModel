@@ -250,7 +250,7 @@ def oracle(model, ids, mask=None, positions=None, past=None):
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
 def test_bidirectional_forward_matches_independent_oracle(implementation, kv_heads, dtype):
     config = tiny_config(num_key_value_heads=kv_heads)
-    config._attn_implementation = implementation
+    config.resolved_attn = implementation
     model = DreamModel(config).to(dtype).eval()
     ids = torch.tensor([[1, 2, 3, 4], [0, 5, 6, 7]])
     keep = torch.tensor([[1, 1, 1, 1], [0, 1, 1, 1]], dtype=torch.bool)
@@ -270,7 +270,7 @@ def test_bidirectional_forward_matches_independent_oracle(implementation, kv_hea
 @pytest.mark.parametrize("implementation", ["eager", "sdpa"])
 def test_padding_mask_forms_and_failed_call_retry(implementation):
     config = tiny_config()
-    config._attn_implementation = implementation
+    config.resolved_attn = implementation
     model = DreamModel(config).eval()
     ids = torch.tensor([[1, 2, 3], [4, 0, 5]])
     keep = ids.ne(0)
@@ -288,7 +288,7 @@ def test_padding_mask_forms_and_failed_call_retry(implementation):
 @pytest.mark.parametrize("implementation", ["eager", "sdpa"])
 def test_explicit_cache_continuation_matches_pinned_incremental_semantics(implementation):
     config = tiny_config()
-    config._attn_implementation = implementation
+    config.resolved_attn = implementation
     model = DreamModel(config).eval()
     cache = DynamicCache()
     prefix, continuation = torch.tensor([[1, 2, 3]]), torch.tensor([[4, 5]])
@@ -472,7 +472,7 @@ def test_native_init_rebuilds_rope_buffers_after_load_and_checkpointing_matches(
 
 def test_recorded_outputs_and_tuple_return():
     config = tiny_config()
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     model = DreamModel(config).eval()
     ids = torch.tensor([[1, 2, 3, 4]])
     with torch.no_grad():

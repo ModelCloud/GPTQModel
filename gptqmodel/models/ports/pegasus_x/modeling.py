@@ -170,7 +170,7 @@ class PegasusXModel(BartModel):
         TypedModelBase.__init__(self, config)
         self.shared = _token_table(config)
         self.encoder = PegasusXEncoder(config)
-        config.decoder._attn_implementation = config._attn_implementation
+        config.decoder.resolved_attn = config.resolved_attn
         self.decoder = PegasusXDecoder(config.decoder)
         self.post_init()
 

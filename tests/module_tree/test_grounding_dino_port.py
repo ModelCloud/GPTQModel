@@ -210,9 +210,9 @@ def test_grounding_dino_backend_matches_reference():
     reference = lib.GroundingDinoForObjectDetection(lib.GroundingDinoConfig(**options))
     native = GroundingDinoForObjectDetection(GroundingDinoConfig(**options))
     assert reference.config._attn_implementation == "eager"
-    assert native.config._attn_implementation == "eager"
+    assert native.config.resolved_attn == "eager"
     assert reference.model.backbone.conv_encoder.model.config._attn_implementation == "sdpa"
-    assert native.model.vision_backbone.config._attn_implementation == "sdpa"
+    assert native.model.vision_backbone.config.resolved_attn == "sdpa"
     with pytest.raises(ValueError):
         lib.GroundingDinoForObjectDetection(
             lib.GroundingDinoConfig(**options, attn_implementation="sdpa")

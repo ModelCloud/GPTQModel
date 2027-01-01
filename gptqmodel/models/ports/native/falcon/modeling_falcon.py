@@ -10,7 +10,6 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import alibi_key_padding, eager_gqa
 
 from ...runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPastAndCrossAttentions,
     DynamicCache,
     GenerationMixin,
@@ -93,7 +92,7 @@ class FalconAttn(nn.Module):
             query, key = apply_rotary_pos_emb(query, key, *position_embeddings)
         if layer_past is not None:
             key, value = layer_past.update(key, value, self.layer_idx)
-        backend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        backend = self.config.attention_plan.kernel or eager_attn_forward
         if output_attentions:
             backend = eager_attn_forward
         context, weights = backend(

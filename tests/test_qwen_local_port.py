@@ -132,7 +132,7 @@ def oracle(model, ids, alpha=None, mask=None, attention_bias=None):
 @pytest.mark.parametrize("implementation", ["eager", "sdpa"])
 def test_additive_attention_bias_preserved(implementation):
     model = tiny_model(attn_implementation=implementation)
-    assert model.config._attn_implementation == implementation
+    assert model.config.resolved_attn == implementation
     ids = torch.tensor([[2, 3, 4, 5]])
     bias = torch.zeros(1, 1, 4, 4)
     bias[:, :, :, 0] = 0.25
@@ -176,7 +176,7 @@ def test_source_equations_partial_rotary_ntk_logn_and_exact_cache(no_bias, rotar
 @pytest.mark.parametrize("rotary_pct", [0.5, 1.0])
 def test_dtype_causal_multitoken_cache_continuation_greedy_beam(dtype, implementation, rotary_pct):
     model = tiny_model(rotary_pct=rotary_pct, no_bias=False, attn_implementation=implementation).to(dtype)
-    assert model.config._attn_implementation == implementation
+    assert model.config.resolved_attn == implementation
     ids = torch.tensor([[2, 3, 4, 5, 6, 7, 8]])
     tol = {torch.float32: 2e-6, torch.float16: 2e-3, torch.bfloat16: 2e-2}[dtype]
     with torch.inference_mode():

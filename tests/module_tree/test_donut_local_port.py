@@ -135,7 +135,7 @@ def test_encoder_defaults_to_eager_and_rejects_sdpa():
         image_size=16, patch_size=2, embed_dim=16, depths=[1], num_heads=[2], window_size=4,
     )
     encoder = DonutVisionEncoder(config)
-    assert encoder.config._attn_implementation == "eager"
+    assert encoder.config.resolved_attn == "eager"
     with pytest.raises(ValueError):
         DonutVisionEncoder(DonutVisionConfig(
             image_size=16, patch_size=2, embed_dim=16, depths=[1], num_heads=[2], window_size=4,
@@ -144,8 +144,8 @@ def test_encoder_defaults_to_eager_and_rejects_sdpa():
     options = _options()
     options.pop("attn_implementation")
     model = DonutForConditionalGeneration(DonutConfig.from_dict(options))
-    assert model.config._attn_implementation == "sdpa"
-    assert model.encoder.config._attn_implementation == "eager"
+    assert model.config.resolved_attn == "sdpa"
+    assert model.encoder.config.resolved_attn == "eager"
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])

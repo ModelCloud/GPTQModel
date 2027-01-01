@@ -38,7 +38,7 @@ class GlmMoeDsaAttn(core.DeepseekV3Attn):
         indices = prev_topk_indices if self.skip_topk else self.indexer(
             hidden_states, latent, position_embeddings, attention_mask, cache=cache,
         )
-        mask = indexed.indexed_attn_mask(query, indices, key.shape[-2], self.config._attn_implementation)
+        mask = indexed.indexed_attn_mask(query, indices, key.shape[-2], self.config.resolved_attn)
         output, weights = self._attend(hidden_states, query, key, value, mask, **kwargs)
         return output, weights, indices
 

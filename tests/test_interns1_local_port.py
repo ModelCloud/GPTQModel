@@ -98,7 +98,7 @@ def test_partially_missing_modules_keep_loaded_tensors_and_attention_is_settable
     # Vision attention dispatches through AttnInterface, so it can be switched after loading.
     assert InternS1ForConditionalGeneration._can_set_attn_implementation()
     loaded.set_attn_implementation("eager")
-    assert loaded.model.vision_tower.config._attn_implementation == "eager"
+    assert loaded.model.vision_tower.config.resolved_attn == "eager"
 
 
 def test_unknown_nested_architecture_fails_then_same_path_retries(tmp_path):

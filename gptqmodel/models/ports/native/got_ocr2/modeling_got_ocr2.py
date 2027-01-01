@@ -78,7 +78,7 @@ class GotOcr2VisionAttn(nn.Module):
             self.fused_qkv(hidden_states), self.attn_heads, self.rel_pos_h, self.rel_pos_w,
             dropout=self.config.attention_dropout if self.training else 0.0,
             output_attentions=output_attentions,
-            sdpa=self.dispatch_sdpa and self.config._attn_implementation == "sdpa",
+            sdpa=self.dispatch_sdpa and self.config.resolved_attn == "sdpa",
         )
         return self.proj(context), weights
 

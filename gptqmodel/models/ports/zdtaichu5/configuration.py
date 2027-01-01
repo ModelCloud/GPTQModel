@@ -70,7 +70,7 @@ class ZDTaichu5_0_Config(ModelingConfig):
         if self.force_image_size % (self.vision_config.patch_size * factor):
             raise ValueError("image size must be divisible by patch_size / downsample_ratio")
         if attn_implementation is not None:
-            self._attn_implementation = attn_implementation
+            self.resolved_attn = attn_implementation
 
     def get_text_config(self, decoder=False, **kwargs):
         return self.llm_config

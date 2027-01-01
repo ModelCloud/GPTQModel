@@ -490,7 +490,7 @@ def test_independent_qk_norm_rotary_decoder_oracle(kv_heads, bias, llama3_rope, 
 )
 def test_native_cache_continuation_assignment_and_safetensors_cycles(tmp_path, dtype, implementation, sliding):
     config = tiny_config(use_sliding_window=sliding, sliding_window=3, max_window_layers=1)
-    config._attn_implementation = implementation
+    config.resolved_attn = implementation
     model = Qwen3QModel.loader.build(config, dtype=dtype).eval()
     ids = torch.tensor([[5, 9, 4, 21, 7, 6], [19, 4, 10, 8, 17, 20]])
     tolerance = {torch.float32: 2e-6, torch.float16: 4e-4, torch.bfloat16: 4e-3}[dtype]

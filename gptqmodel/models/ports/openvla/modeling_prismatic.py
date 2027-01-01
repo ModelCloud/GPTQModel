@@ -104,7 +104,7 @@ class PrismaticForConditionalGeneration(TypedModelBase, GenerationMixin):
                                             self.vision_backbone.embed_dim, config.text_config.hidden_size)
         classes = {"llama": LlamaForCausalLM, "mistral": MistralForCausalLM, "phi": PhiForCausalLM}
         self.language_model = classes[config.text_config.model_type].build(
-            config.text_config, attn_implementation=config._attn_implementation,
+            config.text_config, attn_implementation=config.resolved_attn,
         )
         if config.text_config.model_type == "phi":
             # Phi runs attention and the MLP in parallel from one norm, so the

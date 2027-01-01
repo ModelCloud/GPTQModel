@@ -111,7 +111,7 @@ def _tiny_config():
     config.linear_key_head_dim = 32
     config.linear_value_head_dim = 64
     config.linear_conv_kernel_dim = 4
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     return config
 
 

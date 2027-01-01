@@ -35,5 +35,5 @@ class VJEPA2Config(ViTConfig):
             hidden_size=self.pred_hidden_size, intermediate_size=int(self.pred_hidden_size * self.pred_mlp_ratio),
             num_hidden_layers=self.pred_num_hidden_layers, num_attention_heads=self.pred_num_attention_heads,
             hidden_act=self.hidden_act, qkv_bias=self.qkv_bias, layer_norm_eps=self.layer_norm_eps,
-            attention_dropout=self.attention_dropout, attn_implementation=self._attn_implementation,
+            attention_dropout=self.attention_dropout, attn_implementation=self.resolved_attn,
         )

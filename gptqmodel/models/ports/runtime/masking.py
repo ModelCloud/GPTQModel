@@ -21,8 +21,9 @@ import torch
 import torch.nn.functional as F
 from torch._dynamo._trace_wrapped_higher_order_op import TransformGetItemToIndex
 
+from gptqmodel.capabilities import ATTN
+
 from . import logging
-from .attention import attn_backend_name
 from .cache import ALL_COMPRESSED_CACHES, Cache
 from .compiler import is_tracing
 from .configuration import ConfigBase
@@ -832,11 +833,7 @@ def _preprocess_mask_arguments(
         return True, None, None, None, None, None, None
 
     # For TGI/vLLM backends, or other custom attention without equivalent mask creation: we don't need a mask!
-    # Note: it's not ideal to check the `_global_mapping` attribute instead of the object itself, however otherwise
-    # full graph dynamo tracing (i.e. torch.export or compile with `fullgraph=True`) will fail on Python<3.11
-    # with `torch._dynamo.exc.Unsupported: 'inline in skipfiles:Mapping.__contains__ | __contains__, skipped
-    # according trace_rules.lookup SKIP_DIRS'` -- can be removed when we require Python>=3.11
-    if attn_backend_name(config._attn_implementation) not in ALL_MASK_ATTN_FUNCTIONS._global_mapping:
+    if config.attention_plan.mask is None:
         return True, None, None, None, None, None, None
 
     # Move the mask to correct device, and potentially switch dtype for efficiency
@@ -972,7 +969,7 @@ def create_causal_mask(
 
     batch_size, dtype, device = inputs_embeds.shape[0], inputs_embeds.dtype, inputs_embeds.device
     mask_factory_function = causal_mask_function
-    mask_interface = ALL_MASK_ATTN_FUNCTIONS[attn_backend_name(config._attn_implementation)]
+    mask_interface = config.attention_plan.mask
 
     # Defaulting to using non-vmap based mask creations except when detecting
     # users passing custom mask functions (as we cannot guarantee that they
@@ -1089,7 +1086,7 @@ def create_bidirectional_mask(
     # device than `inputs_embeds` (e.g. cross-attention from a decoder to encoder states).
     device = inputs_embeds.device
     mask_factory_function = bidirectional_mask_function
-    mask_interface = ALL_MASK_ATTN_FUNCTIONS[attn_backend_name(config._attn_implementation)]
+    mask_interface = config.attention_plan.mask
 
     # Defaulting to using non-vmap based mask creations except when detecting
     # users passing custom mask functions (as we cannot guarantee that they
@@ -1144,7 +1141,7 @@ def create_bidirectional_padding_mask(config, inputs_embeds, attention_mask, enc
     when that layout can broadcast, and retain the full query geometry for
     other backends that can use it to construct their masks.
     """
-    if attn_backend_name(config._attn_implementation) in ("eager", "sdpa"):
+    if config.attention_plan.backend in (ATTN.EAGER, ATTN.SDPA):
         if encoder_hidden_states is None:
             encoder_hidden_states = inputs_embeds
         inputs_embeds = inputs_embeds[:, :1]
@@ -1233,7 +1230,7 @@ def create_sliding_window_causal_mask(
 
     batch_size, dtype, device = inputs_embeds.shape[0], inputs_embeds.dtype, inputs_embeds.device
     mask_factory_function = sliding_window_causal_mask_function(sliding_window)
-    mask_interface = ALL_MASK_ATTN_FUNCTIONS[attn_backend_name(config._attn_implementation)]
+    mask_interface = config.attention_plan.mask
 
     # Defaulting to using non-vmap based mask creations except when detecting
     # users passing custom mask functions (as we cannot guarantee that they
@@ -1357,7 +1354,7 @@ def create_bidirectional_sliding_window_mask(
     # device than `inputs_embeds` (e.g. cross-attention from a decoder to encoder states).
     device = inputs_embeds.device
     mask_factory_function = sliding_window_bidirectional_mask_function(sliding_window)
-    mask_interface = ALL_MASK_ATTN_FUNCTIONS[attn_backend_name(config._attn_implementation)]
+    mask_interface = config.attention_plan.mask
 
     use_vmap = False
 
@@ -1481,7 +1478,7 @@ def create_chunked_causal_mask(
     else:
         left_padding_tokens = torch.zeros(batch_size, device=device, dtype=int)
     mask_factory_function = chunked_causal_mask_function(chunk_size, left_padding_tokens)
-    mask_interface = ALL_MASK_ATTN_FUNCTIONS[attn_backend_name(config._attn_implementation)]
+    mask_interface = config.attention_plan.mask
 
     # Defaulting to using non-vmap based mask creations except when detecting
     # users passing custom mask functions (as we cannot guarantee that they
@@ -1613,7 +1610,7 @@ def build_attn_mask_from_topk(
         mask = mask.unsqueeze(1)
 
     # SDPA
-    if attn_backend_name(config._attn_implementation) == "sdpa":
+    if config.attention_plan.backend is ATTN.SDPA:
         return mask
 
     # Eager

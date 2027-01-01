@@ -83,8 +83,8 @@ class Kosmos25ForConditionalGeneration(Kosmos2ForConditionalGeneration):
 
     def __init__(self, config):
         TypedModelBase.__init__(self, config)
-        config.vision_config._attn_implementation = config._attn_implementation
-        config.text_config._attn_implementation = config._attn_implementation
+        config.vision_config.resolved_attn = config.resolved_attn
+        config.text_config.resolved_attn = config.resolved_attn
         self.vision_model = Kosmos25VisionEncoder(config.vision_config)
         self.image_to_text_projection = Kosmos25ImageProjection(config)
         self.text_model = Kosmos25TextModel(config.text_config)

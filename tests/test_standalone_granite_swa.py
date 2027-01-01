@@ -128,7 +128,7 @@ def test_granite_swa_attention_matches_reference(device, dtype):
     }
     local_config = GraniteSWAConfig(**options)
     reference_config = transformers.GraniteSWAConfig(**options)
-    local_config._attn_implementation = "eager"
+    local_config.resolved_attn = "eager"
     reference_config._attn_implementation = "eager"
 
     torch.manual_seed(1234)

@@ -76,8 +76,8 @@ def test_config_types_and_validation():
 
 def test_model_attention_policy():
     model = LocateAnythingQModel.loader.load(FIXTURES / "qwen2_gqa", attn_implementation="magi")
-    assert model.config._attn_implementation == "sdpa"
-    assert model.config.text_config._attn_implementation == "sdpa"
+    assert model.config.resolved_attn == "sdpa"
+    assert model.config.text_config.resolved_attn == "sdpa"
     with pytest.raises(ValueError, match="supports eager or sdpa"):
         LocateAnythingQModel.loader.load(FIXTURES / "qwen2_gqa", attn_implementation="flash_attention_2")
 

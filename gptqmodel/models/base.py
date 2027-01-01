@@ -2001,7 +2001,7 @@ class BaseQModel(nn.Module):
     @property
     def attn(self) -> ATTN | None:
         """Selected top-level backend, if the port exposes a single choice."""
-        value = getattr(self.model.config, "_attn_implementation", None)
+        value = getattr(self.model.config, "resolved_attn", None)
         if isinstance(value, str):
             try:
                 return ATTN(value.removeprefix("paged|"))

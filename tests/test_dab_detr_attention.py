@@ -164,7 +164,7 @@ def test_dab_rejects_sdpa_and_defaults_to_eager():
     config = _local_config(attention_dropout=0.0)
     with torch.device("meta"):
         model = DabDetrForObjectDetection(config)
-    assert model.config._attn_implementation == "eager"
+    assert model.config.resolved_attn == "eager"
 
     sdpa_config = _local_config(attention_dropout=0.0, attn_implementation="sdpa")
     with torch.device("meta"), pytest.raises(ValueError, match="scaled_dot_product_attention"):

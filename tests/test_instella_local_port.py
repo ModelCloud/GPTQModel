@@ -60,8 +60,8 @@ def test_public_surface_and_layer_layout():
     model = tiny_model()
     assert isinstance(model.model, InstellaModel)
     assert InstellaForCausalLM._no_split_modules == ["InstellaDecoderLayer"]
-    assert model.config._attn_implementation == "eager"
-    assert InstellaForCausalLM(tiny_config()).config._attn_implementation == "sdpa"
+    assert model.config.resolved_attn == "eager"
+    assert InstellaForCausalLM(tiny_config()).config.resolved_attn == "sdpa"
     layer = model.model.layers[0]
     assert type(layer).__name__ == "InstellaDecoderLayer"
     assert not hasattr(layer, "input_layernorm") and not hasattr(layer, "post_attn_layernorm")

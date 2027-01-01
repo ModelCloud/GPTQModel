@@ -13,7 +13,6 @@ from ..native.qwen3.modeling_qwen3 import (
     eager_attn_forward,
 )
 from ..runtime import (
-    ALL_ATTN_FUNCTIONS,
     DynamicCache,
     GenerationMixin,
     GradientCheckpointingLayer,
@@ -168,13 +167,13 @@ class Attn(nn.Module):
                 pools["latest"] = pool
             mask = (
                 keep
-                if c._attn_implementation == "sdpa"
+                if c.resolved_attn == "sdpa"
                 else torch.zeros_like(keep, dtype=q.dtype).masked_fill_(~keep, torch.finfo(q.dtype).min)
             )
             k, v = _round_nvfp4(k), _round_nvfp4(v)
-        elif mask.dtype == torch.bool and c._attn_implementation == "eager":
+        elif mask.dtype == torch.bool and c.resolved_attn == "eager":
             mask = torch.zeros_like(mask, dtype=q.dtype).masked_fill_(~mask, torch.finfo(q.dtype).min)
-        backend = ALL_ATTN_FUNCTIONS.get_interface(c._attn_implementation, eager_attn_forward)
+        backend = c.attention_plan.kernel or eager_attn_forward
         out, weights = backend(
             self, q, k, v, mask, scaling=self.scaling, dropout=c.attention_dropout if self.training else 0.0, **kwargs
         )

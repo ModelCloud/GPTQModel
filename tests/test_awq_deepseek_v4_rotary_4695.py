@@ -197,7 +197,7 @@ def _tiny_v4_config() -> DeepseekV4Config:
 @pytest.mark.cpu
 def test_awq_quantizes_tiny_deepseek_v4_with_decoupled_rope_types(tmp_path):
     config = _tiny_v4_config()
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     torch.manual_seed(0)
     source = tmp_path / "source"
     DeepseekV4ForCausalLM(config).save_pretrained(source)

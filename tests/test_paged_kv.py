@@ -60,7 +60,7 @@ def _model():
     torch.manual_seed(4)
     config = LlamaConfig(vocab_size=50, hidden_size=32, num_hidden_layers=2, intermediate_size=64,
                          num_attention_heads=4, num_key_value_heads=2, head_dim=8)
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     model = LlamaForCausalLM(config).eval()
     return SimpleNamespace(model=model, forward=model, kv_config=None)
 

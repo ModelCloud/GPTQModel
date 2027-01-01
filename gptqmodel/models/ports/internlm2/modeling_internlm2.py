@@ -32,7 +32,6 @@ from gptqmodel_torch.nn import rotate_half as rotate_half
 from ..inkling2_loop.conversion import CheckpointRename
 from ..model_entry import TypedModelBase
 from ..runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
     DynamicCache,
@@ -134,7 +133,7 @@ class InternLM2Attn(nn.Module):
         batch, length, _ = hidden_states.shape
         tp = self.config.pretraining_tp
         # Upstream eager tensor-parallel simulation omits QKV/output biases.
-        tp_eager = tp > 1 and self.config._attn_implementation == "eager"
+        tp_eager = tp > 1 and self.config.resolved_attn == "eager"
         if tp_eager:
             width = self.kv_heads * self.head_dim // tp
             qkv = torch.cat([F.linear(hidden_states, w) for w in self.fused_qkv.weight.split(width, dim=0)], dim=-1)
@@ -148,9 +147,7 @@ class InternLM2Attn(nn.Module):
         query, key = apply_rotary_pos_emb(query, key, cos, sin)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attn_interface: Callable = ALL_ATTN_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attn_forward
-        )
+        attn_interface: Callable = self.config.attention_plan.kernel or eager_attn_forward
         output, weights = attn_interface(
             self, query, key, value, attention_mask, dropout=0.0, scaling=self.scaling, **kwargs,
         )

@@ -48,7 +48,6 @@ from gptqmodel_torch.gemma3n_media import (
 )
 
 from ...runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     BaseModelOutputWithPooling,
     DynamicCache,
@@ -167,7 +166,7 @@ class Gemma3nTextAttn(nn.Module):
                 key, value = cache.update(key, value, self.layer_idx)
             if self.store_full_length_kv and shared_kv_states is not None:
                 shared_kv_states[self.layer_type] = key, value
-        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attn = self.config.attention_plan.kernel or eager_attn_forward
         context, weights = attn(
             self,
             query,

@@ -67,7 +67,7 @@ class _IQuestAttn(nn.Module):
         self.v = linear(width, kv_width, bias=False)
         self.out = linear(width, width, bias=False)
         self.query_gate = _QueryGate(heads, head_dim)
-        self.backend = config.get("_attn_implementation", "eager")
+        self.backend = config.get("resolved_attn", "eager")
         if self.backend is None:
             self.backend = "eager"
         self.window = config["loop_window_size"]

@@ -238,7 +238,7 @@ def test_sliding_window_record_past_crop_matches_mask_length(window, device):
 @torch.inference_mode()
 def test_sliding_window_decode_mask_matches_update(window, device):
     config = SimpleNamespace(
-        _attn_implementation="eager",
+        resolved_attn="eager",
         sliding_window=window,
         layer_types=["sliding_attention"],
         per_layer_config=[SimpleNamespace(sliding_window=window)],

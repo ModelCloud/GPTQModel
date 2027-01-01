@@ -115,7 +115,7 @@ def _get_submodule(layer, path):
 def _scaled_tiny_model(parallel, kv_heads=1):
     config = tiny_config(parallel)
     config.text_config.num_key_value_heads = kv_heads
-    config.text_config._attn_implementation = "eager"
+    config.text_config.resolved_attn = "eager"
     torch.manual_seed(23)
     model = AgnesForConditionalGeneration(config).eval()
     # Agnes norms scale by `1 + weight` and initialise to zero; perturb every

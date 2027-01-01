@@ -871,7 +871,7 @@ def test_glm4_eager_core_uses_registered_attn_dropout():
     from gptqmodel.models.ports.chatglm.core_glm4 import CoreAttn, SelfAttn
 
     config = _config(attention_dropout=0.25)
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     module = SelfAttn(config, layer_number=2).eval()
     assert isinstance(module.core_attn, CoreAttn)
     assert "core_attention" not in dict(module.named_children())

@@ -195,4 +195,4 @@ def test_attention_matches_reference(backend, dtype):
 def test_model_accepts_sdpa_backend():
     config = LightGlueConfig(num_hidden_layers=1, attn_implementation="sdpa")
     model = LightGlueForKeypointMatching(config)
-    assert model.config._attn_implementation == "sdpa"
+    assert model.config.resolved_attn == "sdpa"

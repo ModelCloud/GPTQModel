@@ -42,10 +42,10 @@ def reference_model(options):
 
     if options["model_type"] == "inkling_text":
         config = InklingTextConfig.from_dict(options)
-        config._attn_implementation = "eager"
+        config.resolved_attn = "eager"
         return InklingForCausalLM(config).eval()
     config = InklingConfig.from_dict(options)
-    config._attn_implementation = config.text_config._attn_implementation = "eager"
+    config.resolved_attn = config.text_config.resolved_attn = "eager"
     return InklingForConditionalGeneration(config).eval()
 
 

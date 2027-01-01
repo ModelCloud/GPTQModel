@@ -53,7 +53,7 @@ def tiny_config(**kwargs):
     }
     values.update(kwargs)
     config = MiMoConfig(**values)
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     return config
 
 
@@ -232,7 +232,7 @@ def test_native_qwen_parity_generation_cache_and_mtp_isolation(implementation, k
     model = tiny_model(num_key_value_heads=kv, num_nextn_predict_layers=mtp).to(dtype)
     model.set_attn_implementation(implementation)
     config = Qwen2Config.from_dict(model.config.to_dict())
-    config._attn_implementation = implementation
+    config.resolved_attn = implementation
     reference = Qwen2ForCausalLM(config).to(dtype).eval()
     native_state = {
         _released_qwen2_key(k): v for k, v in model.state_dict().items()
@@ -416,7 +416,7 @@ def test_optional_native_sliding_window_layout_cache_continuation(implementation
     assert model.config.layer_types == ["full_attention", "sliding_attention"]
     assert model.model.layers[1].self_attn.sliding_window == 3
     config = Qwen2Config.from_dict(model.config.to_dict())
-    config._attn_implementation = implementation
+    config.resolved_attn = implementation
     reference = Qwen2ForCausalLM(config).eval()
     reference.load_state_dict({
         _released_qwen2_key(k): v for k, v in model.state_dict().items()

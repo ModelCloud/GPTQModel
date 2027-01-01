@@ -17,7 +17,6 @@ from ..model_entry import TypedModelBase
 from ..native.auto import NativeModel
 from ..native.siglip.modeling_siglip import SiglipMLP
 from ..runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutput,
     BaseModelOutputWithPooling,
     Cache,
@@ -374,7 +373,7 @@ class MageVLVisionAttn(nn.Module):
     """
     Multi-headed attention with RoPE support, dispatched through
     :data:`ALL_ATTN_FUNCTIONS` (``eager`` / ``sdpa`` / ``flash_attention_2``)
-    based on ``config._attn_implementation``.
+    based on ``config.resolved_attn``.
     """
 
     def __init__(self, config: MageVLVisionConfig):
@@ -420,9 +419,7 @@ class MageVLVisionAttn(nn.Module):
         if rotary_pos_emb is not None:
             query_states, key_states = apply_rotary_pos_emb(query_states, key_states, rotary_pos_emb)
 
-        attn_interface: Callable = ALL_ATTN_FUNCTIONS.get_interface(
-            self.config._attn_implementation or "eager", eager_attn_forward
-        )
+        attn_interface: Callable = self.config.attention_plan.kernel or eager_attn_forward
         dropout = 0.0 if not self.training else self.attention_dropout
         attn_weights = None
 

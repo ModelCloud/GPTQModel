@@ -10,7 +10,7 @@ from torch.nn import functional as F
 from gptqmodel_torch.attention import softcapped_eager_attn
 from gptqmodel_torch.baichuan_layers import RMSNorm
 
-from ..runtime import ALL_ATTN_FUNCTIONS, OutputRecorder
+from ..runtime import OutputRecorder
 from ..t5.modeling import T5Attn, T5Encoder, T5ForConditionalGeneration, T5Layer, T5RelativeAttnBias
 from .configuration import LongT5Config, LongT5EncoderConfig
 
@@ -117,12 +117,12 @@ class LongT5EncoderAttn(T5Attn):
             key = torch.cat((key, global_key), dim=-2)
             value = torch.cat((value, global_value), dim=-2)
 
-        implementation = "eager" if kwargs.get("output_attentions") else self.config._attn_implementation
+        implementation = "eager" if kwargs.get("output_attentions") else self.config.resolved_attn
         bias = encoder_layout.bias.flatten(0, 1).to(query.device)
         if implementation == "sdpa":
             query = query.masked_fill(encoder_layout.fully_masked[:, :, None, :, None].to(query.device), 0)
             bias = bias.to(query.dtype)
-        attend = ALL_ATTN_FUNCTIONS.get_interface(implementation, softcapped_eager_attn)
+        attend = softcapped_eager_attn if implementation == "eager" else self.config.attention_plan.kernel or softcapped_eager_attn
         context, weights = attend(
             self, query.flatten(0, 1), key.flatten(0, 1), value.flatten(0, 1), bias, scaling=1.0,
             dropout=self.config.dropout if self.training else 0.0, **kwargs,
@@ -157,7 +157,7 @@ class LongT5Encoder(T5Encoder):
         return token_mask
 
     def run_layers(self, hidden, attention_mask, **kwargs):
-        use_sdpa = self.config._attn_implementation == "sdpa" and not kwargs.get("output_attentions")
+        use_sdpa = self.config.resolved_attn == "sdpa" and not kwargs.get("output_attentions")
         dtype = hidden.dtype if use_sdpa else None
         layout = self.layers[0].self_attn.prepare_layout(attention_mask, sdpa_dtype=dtype)
         hidden = self.dropout(hidden)

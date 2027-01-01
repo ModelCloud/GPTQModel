@@ -26,8 +26,8 @@ class MoonViTModelBase(MoonViT, TypedModelBase):
     _no_split_modules = ["MoonViTBlock"]
 
     def __init__(self, config: MoonViTConfig):
-        if config._attn_implementation == "flash_attention_2":
-            config._attn_implementation = "sdpa"
+        if config.resolved_attn == "flash_attention_2":
+            config.resolved_attn = "sdpa"
         super().__init__(config)
         self.build_vision(config)
         self.post_init()

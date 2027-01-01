@@ -19,7 +19,6 @@ from gptqmodel_torch.nn import apply_rotary_pos_emb, rms_norm_with_float32_gain
 from ..model_entry import TypedModelBase
 from ..rotary import RotaryEmbedding
 from ..runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
     GenerationMixin,
@@ -29,6 +28,7 @@ from ..runtime import (
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
+from ..runtime.attention import sdpa_attn_forward
 from .cache import (
     MiniCPMSALACache,
     _build_windows,
@@ -169,11 +169,11 @@ class MiniCPMSALAAttn(nn.Module):
         has_keys = possible.any(dim=-1, keepdim=True)
         dropout = self.config.attention_dropout if self.training else 0.0
         if (
-            self.config._attn_implementation == "sdpa"
+            self.config.resolved_attn == "sdpa"
             and not output_attentions
             and mask.dtype in (torch.bool, q.dtype)
         ):
-            attend = ALL_ATTN_FUNCTIONS["sdpa"]
+            attend = sdpa_attn_forward
             context, weights = attend(self, q, k, v, mask, dropout=dropout, scaling=self.scaling)
             context = context.transpose(1, 2)
         else:

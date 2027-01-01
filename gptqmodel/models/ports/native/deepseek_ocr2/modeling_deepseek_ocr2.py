@@ -110,7 +110,7 @@ class DeepseekOcr2VisionEncoder(NativeModelBase):
         sequence = torch.arange(length, device=inputs_embeds.device)
         visible = (sequence[None, :] < num_patches) | (sequence[None, :] <= sequence[:, None])
         mask = visible[None, None].expand(inputs_embeds.size(0), -1, -1, -1)
-        if self.config._attn_implementation == "eager":
+        if self.config.resolved_attn == "eager":
             mask = (~mask).to(inputs_embeds.dtype) * torch.finfo(inputs_embeds.dtype).min
         if position_ids is None:
             position_ids = sequence[None]

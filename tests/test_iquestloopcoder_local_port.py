@@ -49,7 +49,7 @@ def _write_tokenizer(path: Path):
 def _tiny_model():
     raw = json.loads((FIXTURES / "dual.json").read_text())
     config = IQuestLoopCoderConfig(**raw)
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     model = IQuestLoopCoderForCausalLM(config).eval()
     from gptqmodel_torch.checkpoint_keys import iquestloopcoder_checkpoint_key_for_load
 

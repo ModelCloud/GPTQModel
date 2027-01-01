@@ -152,7 +152,7 @@ class Ministral3Attn(nn.Module):
             mask = mask + additive
         dropout = self.config.attention_dropout if self.training else 0.0
         weights = None
-        if self.config._attn_implementation == "eager" or kwargs.get("output_attentions", False):
+        if self.config.resolved_attn == "eager" or kwargs.get("output_attentions", False):
             scores = (q @ k.transpose(-1, -2)) * self.scaling + mask
             weights = scores.softmax(-1, dtype=torch.float32).to(q.dtype).nan_to_num()
             out = F.dropout(weights, p=dropout, training=self.training) @ v

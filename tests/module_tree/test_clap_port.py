@@ -190,9 +190,9 @@ def test_clap_defaults_to_eager_and_rejects_sdpa():
             "num_attention_heads": 4, "projection_hidden_size": 32, "projection_dim": 16,
             "type_vocab_size": 1, "layer_norm_eps": 1e-12}
     model = ClapModel(ClapConfig(audio_config=audio, text_config=text, projection_dim=16))
-    assert model.config._attn_implementation == "eager"
-    assert model.encoder.config._attn_implementation == "eager"
-    assert model.text_model.config._attn_implementation == "eager"
+    assert model.config.resolved_attn == "eager"
+    assert model.encoder.config.resolved_attn == "eager"
+    assert model.text_model.config.resolved_attn == "eager"
     with pytest.raises(ValueError, match="does not support"):
         ClapModel(ClapConfig(audio_config=audio, text_config=text, projection_dim=16,
                              attn_implementation="sdpa"))

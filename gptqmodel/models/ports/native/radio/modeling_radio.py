@@ -11,7 +11,6 @@ from ...runtime import ModelOutput
 from gptqmodel_torch.activations import ACT2FN
 
 from ...runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutput,
     GradientCheckpointingLayer,
     can_return_tuple,
@@ -140,8 +139,8 @@ class RadioAttn(nn.Module):
         q, k, v = [
             proj(hidden_states).reshape(shape).transpose(1, 2) for proj in (self.q, self.k, self.v)
         ]
-        backend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
-        if cu_seqlens is not None and self.config._attn_implementation == "eager":
+        backend = self.config.attention_plan.kernel or eager_attn_forward
+        if cu_seqlens is not None and self.config.resolved_attn == "eager":
             groups = torch.arange(cu_seqlens.numel() - 1, device=q.device).repeat_interleave(cu_seqlens.diff().long())
             blocked = groups[:, None] != groups
             attention_mask = q.new_zeros(blocked.shape).masked_fill(blocked, torch.finfo(q.dtype).min)[None, None]
@@ -158,7 +157,7 @@ class RadioAttn(nn.Module):
                 **kwargs,
             )
 
-        if cu_seqlens is not None and self.config._attn_implementation != "eager":
+        if cu_seqlens is not None and self.config.resolved_attn != "eager":
             lengths = cu_seqlens.diff().tolist()
             segments = zip(*(tensor.split(lengths, dim=2) for tensor in (q, k, v)))
             out = torch.cat([attend(*part)[0] for part in segments], dim=1)

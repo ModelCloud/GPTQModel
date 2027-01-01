@@ -17,7 +17,7 @@ from gptqmodel.models.ports.runtime import ALL_ATTN_FUNCTIONS
 @pytest.mark.parametrize("length", [1, 128])
 def test_attn_gpu_forward(backend, length):
     device = torch.device("cuda", torch.cuda.current_device())
-    config = SimpleNamespace(_attn_implementation=backend.value, head_dim=64)
+    config = SimpleNamespace(resolved_attn=backend.value, head_dim=64)
     issue = attn_issue(backend, config, device, torch.float16, local_only=True)
     if issue:
         pytest.skip(issue)

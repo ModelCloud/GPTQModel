@@ -136,7 +136,7 @@ def test_vit_hybrid_nested_quantization(tmp_path, recipe, features):
     wrapped = GPTQModel.load(tmp_path, quantization=quant, hub=HubConfig(subfolder="nested", offline=True), **options)
     definition = ViTHybridFeaturesQModel if features else ViTHybridQModel
     assert type(wrapped) is definition
-    assert wrapped.model.base_model.encoder.layers[0].self_attn.config._attn_implementation == attn.implementation
+    assert wrapped.model.base_model.encoder.layers[0].self_attn.config.resolved_attn == attn.implementation
     assert wrapped.awq_fold_declarations(wrapped.model.base_model.encoder.layers[0]) == []
     images = torch.randint(0, 256, (4, 3, 37, 43), generator=torch.Generator().manual_seed(98), dtype=torch.uint8)
     rows = [dict(wrapped.processor(im, return_tensors="pt")) for im in images]

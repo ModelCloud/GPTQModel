@@ -191,7 +191,7 @@ def _paired_decoder_attn(backend, dtype, *, attention_bias=True, attention_dropo
         attention_bias=attention_bias,
         attention_dropout=attention_dropout,
     )
-    config._attn_implementation = backend
+    config.resolved_attn = backend
     local = QueryAttn(config).to(dtype).eval()
     state = {
         "fused_qkv.weight": torch.cat(

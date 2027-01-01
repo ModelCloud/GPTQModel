@@ -120,7 +120,7 @@ def _tiny_media_source():
     vision = KimiK3VisionConfig(
         patch_size=2, init_pos_emb_height=2, init_pos_emb_width=2, init_pos_emb_time=4,
         vt_num_attention_heads=2, vt_num_hidden_layers=2, vt_hidden_size=8, qkv_hidden_size=16,
-        vt_intermediate_size=16, text_hidden_size=32, _attn_implementation="eager",
+        vt_intermediate_size=16, text_hidden_size=32, resolved_attn="eager",
     )
     config.update(vision_config=vision.to_dict(), media_placeholder_token_id=_MARKER, pad_token_id=_PAD)
     combined = KimiK3Config(text_model.config, vision, media_placeholder_token_id=_MARKER, pad_token_id=_PAD)

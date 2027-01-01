@@ -83,7 +83,7 @@ class _LanguageModel(nn.Module):
         # `run_input_capture` forwards the live text config to the mask builder.
         self.config = SimpleNamespace(
             model_type="mllama_text_model",
-            _attn_implementation="eager",
+            resolved_attn="eager",
             hidden_size=4,
             num_attention_heads=1,
             num_key_value_heads=1,

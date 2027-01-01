@@ -9,7 +9,6 @@ from ...runtime import create_causal_mask, create_sliding_window_causal_mask
 
 from ...rotary import PatternRotaryEmbedding
 from ...runtime import (
-    ALL_ATTN_FUNCTIONS,
     MoeModelOutputWithPast,
     OutputRecorder,
     capture_outputs,
@@ -120,7 +119,7 @@ class MiMoV2FlashAttn(nn.Module):
         k = torch.cat((kr, k[..., dim:]), -1)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, _eager_attn)
+        attend = self.config.attention_plan.kernel or _eager_attn
         context, weights = attend(
             self,
             q,

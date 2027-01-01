@@ -13,7 +13,6 @@ from gptqmodel_torch.norm import center_last, normalize_rms
 from ...residual_paths import lpcd_gqa, lpcd_residual_paths, parallel_residual_paths
 from ...rotary import INTERLEAVED, RotaryEmbedding
 from ...runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
     DynamicCache,
@@ -82,7 +81,7 @@ class CohereAttn(DenseGqaAttn):
             query, key = self.apply_rotary(query, key, *position_embeddings)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx, kwargs=kwargs)
-        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attend = self.config.attention_plan.kernel or eager_attn_forward
         context, weights = attend(
             self,
             query,

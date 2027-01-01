@@ -86,7 +86,7 @@ def test_svtr_attention_dispatches_sdpa_without_dense_weights():
     )
     assert default._supports_sdpa
     assert default._supports_attention_backend
-    assert default.config._attn_implementation == "sdpa"
+    assert default.config.resolved_attn == "sdpa"
 
     eager_config = PPOCRV5MobileRecConfig(attn_implementation="eager", **options)
     sdpa_config = PPOCRV5MobileRecConfig(attn_implementation="sdpa", **options)
@@ -125,7 +125,7 @@ def test_attention_backend_matches_reference(implementation, dtype):
         {checkpoint_key(name): tensor for name, tensor in reference.state_dict().items()}, strict=True
     )
     assert reference_config._attn_implementation == implementation
-    assert native.config._attn_implementation == implementation
+    assert native.config.resolved_attn == implementation
     pixels = torch.randn(2, 3, 48, 64, generator=torch.Generator().manual_seed(1)).to(dtype)
     with torch.inference_mode():
         expected = reference(pixel_values=pixels, output_hidden_states=True)

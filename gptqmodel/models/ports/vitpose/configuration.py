@@ -42,5 +42,5 @@ class VitPoseConfig(ModelingConfig):
         config = PoseEncoderConfig(
             experts=spec.get("num_experts", 1), part_features=spec.get("part_features", 0), **args
         )
-        config._attn_implementation = self._attn_implementation
+        config.resolved_attn = self.resolved_attn
         return config

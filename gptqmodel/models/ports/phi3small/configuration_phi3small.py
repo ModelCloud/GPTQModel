@@ -220,8 +220,8 @@ class Phi3SmallConfig(ModelingConfig):
             **kwargs,
         )
         self.use_cache = use_cache
-        if self._attn_implementation is None:
-            self._attn_implementation = "eager"
+        if self.resolved_attn is None:
+            self.resolved_attn = "eager"
 
     @property
     def head_dim(self):

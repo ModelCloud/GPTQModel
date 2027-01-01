@@ -191,7 +191,6 @@ def _final_norm_forward(self, hidden_states: torch.Tensor | W4AActivation) -> to
 def _attn_forward(self, hidden_states: W4AActivation, position_embeddings=None,
                        attention_mask=None, cache=None, **kwargs):
     from gptqmodel.models.ports.native.llama.modeling_llama import (
-        ALL_ATTN_FUNCTIONS,
         apply_rotary_pos_emb,
         eager_attn_forward,
     )
@@ -212,9 +211,7 @@ def _attn_forward(self, hidden_states: W4AActivation, position_embeddings=None,
     if cache is not None:
         key_states, value_states = cache.update(key_states, value_states, self.layer_idx)
 
-    attn_interface = ALL_ATTN_FUNCTIONS.get_interface(
-        self.config._attn_implementation, eager_attn_forward,
-    )
+    attn_interface = self.config.attention_plan.kernel or eager_attn_forward
     attn_output, attn_weights = attn_interface(
         self, query_states, key_states, value_states, attention_mask,
         dropout=0.0 if not self.training else self.attention_dropout,

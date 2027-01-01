@@ -45,9 +45,9 @@ def tiny_config():
     config = InternS2MobiusConfig.from_dict(
         json.loads((FIXTURES / "tiny.json").read_text(encoding="utf-8"))
     )
-    config._attn_implementation = "eager"
-    config.text_config._attn_implementation = "eager"
-    config.vision_config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
+    config.text_config.resolved_attn = "eager"
+    config.vision_config.resolved_attn = "eager"
     return config
 
 
@@ -1458,9 +1458,9 @@ def test_port_runs_without_transformers():
 
         config_path = Path(sys.argv[1])
         config = InternS2MobiusConfig.from_dict(json.loads(config_path.read_text()))
-        config._attn_implementation = "eager"
-        config.text_config._attn_implementation = "eager"
-        config.vision_config._attn_implementation = "eager"
+        config.resolved_attn = "eager"
+        config.text_config.resolved_attn = "eager"
+        config.vision_config.resolved_attn = "eager"
         model = InternS2MobiusForConditionalGeneration(config).eval()
         with torch.inference_mode():
             logits = model(input_ids=torch.tensor([[4, 6, 8, 10, 12]]), use_cache=False).logits

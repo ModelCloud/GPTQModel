@@ -125,7 +125,7 @@ def _oracle(weights, c, ids, positions, padding=None, past=None, sdpa=False):
         if kind == "longrope":
             freq = freq / torch.tensor(factors, dtype=freq.dtype)
         angles = pos[..., None] * freq
-        trig_dtype = torch.float32 if kind == "longrope" or c._attn_implementation == "eager" else x.dtype
+        trig_dtype = torch.float32 if kind == "longrope" or c.resolved_attn == "eager" else x.dtype
         cos = angles.cos()[:, None].to(trig_dtype) * scale
         sin = angles.sin()[:, None].to(trig_dtype) * scale
         left, right = x.float().chunk(2, dim=-1)

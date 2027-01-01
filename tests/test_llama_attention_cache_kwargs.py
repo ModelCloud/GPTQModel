@@ -32,7 +32,7 @@ def test_llama_attention_forwards_paged_cache_kwargs(monkeypatch):
         num_key_value_heads=1,
         head_dim=16,
     )
-    config._attn_implementation = "sdpa"
+    config.resolved_attn = "sdpa"
     attn = LlamaAttn(config, layer_idx=3)
 
     captured = {}

@@ -67,7 +67,7 @@ def _attend_softmax_fp32(query, key, value, index, mask, cache, scale=None, drop
 
 
 def _backend_name(config):
-    implementation = config.get("_attn_implementation") or config.get("attn_implementation")
+    implementation = config.get("resolved_attn") or config.get("attn_implementation")
     return "sdpa" if implementation is None else implementation
 
 
@@ -666,7 +666,7 @@ class StandaloneOpenAIGPT(_ClassicGPT):
     def configure(self, config):
         config["activation_function"] = "gelu_new" if config["afn"] == "gelu" else config["afn"]
         config["n_inner"] = 4 * config["n_embd"]
-        config["_attn_implementation"] = "eager"
+        config["resolved_attn"] = "eager"
         config["_divide_attention_scale"] = True
 
 

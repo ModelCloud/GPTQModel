@@ -1009,7 +1009,7 @@ class ParoProcessor(RotaryReplayMixin, LoopProcessor):
             if config_id in seen_configs:
                 continue
             seen_configs.add(config_id)
-            for attr in ("_attn_implementation", "attn_implementation"):
+            for attr in ("resolved_attn", "attn_implementation"):
                 if not hasattr(config, attr):
                     continue
                 original_value = getattr(config, attr)
@@ -1082,8 +1082,8 @@ class ParoProcessor(RotaryReplayMixin, LoopProcessor):
             # live model prefers SDPA/flash kernels for inference throughput.
             layer_attn = getattr(prepared_source, "self_attn", None)
             layer_attn_config = getattr(layer_attn, "config", None)
-            if layer_attn_config is not None and hasattr(layer_attn_config, "_attn_implementation"):
-                layer_attn_config._attn_implementation = "eager"
+            if layer_attn_config is not None and hasattr(layer_attn_config, "resolved_attn"):
+                layer_attn_config.resolved_attn = "eager"
 
             state.prepared_group_source_module = prepared_source
 

@@ -305,7 +305,7 @@ def test_idefics_mixed_image_visibility_matches_reference(device, dtype):
 
     reference_config = ReferenceConfig(**_settings())
     config = IdeficsConfig(**_settings())
-    reference_config._attn_implementation = config._attn_implementation = "eager"
+    reference_config._attn_implementation = config.resolved_attn = "eager"
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(118)
         reference = ReferenceModel(reference_config).eval()

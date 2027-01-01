@@ -112,7 +112,7 @@ class MatteLayer(nn.Module):
             spec["num_attention_heads"],
             self.window or height,
             width=self.window or width,
-            attn_implementation=spec.get("_attn_implementation", "eager"),
+            attn_implementation=spec.get("resolved_attn", "eager"),
             dropout=spec.get("attention_dropout", 0.0),
             fp32_softmax=spec.get("_fp32_softmax", False),
         )

@@ -41,7 +41,6 @@ from ..model_entry import TypedModelBase
 from ..native.kimi_linear.modeling_kimi_linear import KimiLinearRMSNorm as KimiRMSNorm
 from ..native.kimi_linear.modeling_kimi_linear import eager_attn_forward
 from ..runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     Cache,
     CausalLMOutputWithPast,
@@ -366,12 +365,10 @@ class KimiMLAAttn(nn.Module):
         if cache is not None:
             key_states, value_states = cache.update(key_states, value_states, self.layer_idx)
 
-        if self.config._attn_implementation == "flash_attention_2" and self.q_head_dim != self.value_head_dim:
+        if self.config.resolved_attn == "flash_attention_2" and self.q_head_dim != self.value_head_dim:
             value_states = F.pad(value_states, [0, self.q_head_dim - self.value_head_dim])
 
-        attn_interface: Callable = ALL_ATTN_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attn_forward
-        )
+        attn_interface: Callable = self.config.attention_plan.kernel or eager_attn_forward
 
         attn_output, _ = attn_interface(
             self,
@@ -384,7 +381,7 @@ class KimiMLAAttn(nn.Module):
             **kwargs,
         )
 
-        if self.config._attn_implementation == "flash_attention_2" and self.q_head_dim != self.value_head_dim:
+        if self.config.resolved_attn == "flash_attention_2" and self.q_head_dim != self.value_head_dim:
             attn_output = attn_output[:, :, :, : self.value_head_dim]
 
         attn_output = attn_output.reshape(batch_size, seq_length, -1).contiguous()

@@ -77,7 +77,7 @@ class TelechatAttn(nn.Module):
         key, value = key.repeat_interleave(kv_groups, dim=1), value.repeat_interleave(kv_groups, dim=1)
         dropout = self.config.attention_dropout if self.training else 0.0
         probabilities = None
-        if self.config._attn_implementation == "sdpa" and not kwargs.get("output_attentions", False):
+        if self.config.resolved_attn == "sdpa" and not kwargs.get("output_attentions", False):
             context = F.scaled_dot_product_attention(query, key, value, attn_mask=~attention_mask, dropout_p=dropout)
         else:
             scores = (query @ key.transpose(-1, -2)) / math.sqrt(self.head_dim)

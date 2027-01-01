@@ -329,7 +329,7 @@ def test_quantize_multibatch_different_padding_and_explicit_implicit_transition(
 def test_all_boolean_and_disabled_replay_policies_are_unchanged(policy, padded):
     config = _text_model(False, "all").config.text_config if policy == "all" else Gemma3TextConfig(hidden_size=16)
     config.sliding_window = 2
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     if policy == "absent":
         del config.use_bidirectional_attention
     else:

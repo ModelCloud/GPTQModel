@@ -133,7 +133,7 @@ def is_flash_attn_requested(
 ) -> bool:
     """Whether a flash-attention implementation is requested, optionally a specific version.
 
-    Exactly one of ``config`` (read ``config._attn_implementation``) or
+    Exactly one of ``config`` (read ``config.resolved_attn``) or
     ``requested_attention_implementation`` may be given.
     """
     if config is not None and requested_attention_implementation is not None:
@@ -143,7 +143,7 @@ def is_flash_attn_requested(
         )
 
     if config is not None:
-        checked_attention_implementation = config._attn_implementation
+        checked_attention_implementation = config.resolved_attn
     else:
         checked_attention_implementation = requested_attention_implementation
 

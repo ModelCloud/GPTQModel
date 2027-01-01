@@ -126,7 +126,7 @@ def _one_block_fixture():
     config = LlamaConfig(vocab_size=128, hidden_size=256, intermediate_size=768,
                          num_attention_heads=4, num_key_value_heads=4, head_dim=64,
                          max_position_embeddings=256, num_hidden_layers=1)
-    config._attn_implementation = 'eager'
+    config.resolved_attn = 'eager'
     model = LlamaForCausalLM(config).eval()
     documents = [{'input_ids': torch.randint(0, 128, (48,)).tolist()} for _ in range(4)]
     return model, documents
@@ -265,7 +265,7 @@ def test_mixed_export_publishes_per_module_bits():
     config = LlamaConfig(vocab_size=128, hidden_size=256, intermediate_size=768,
                          num_attention_heads=4, num_key_value_heads=4, head_dim=64,
                          max_position_embeddings=256, num_hidden_layers=2)
-    config._attn_implementation = 'eager'
+    config.resolved_attn = 'eager'
     model = LlamaForCausalLM(config).eval()
 
     names = ('self_attn.q', 'self_attn.k', 'self_attn.v', 'self_attn.out',

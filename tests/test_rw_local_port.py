@@ -49,7 +49,7 @@ def tiny_config(layout="mqa", **overrides):
     }
     values.update(overrides)
     config = FalconConfig(**values)
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     return config
 
 
@@ -233,7 +233,7 @@ def test_falcon_attention_training_dropout_matches_reference(implementation, dty
 def test_alibi_source_equations_apply_positional_bias_once(backend):
     torch.manual_seed(940)
     config = tiny_config("mha")
-    config._attn_implementation = backend
+    config.resolved_attn = backend
     model = FalconQModel.loader.build(config).double().eval()
     ids = torch.tensor([[1, 4, 6, 9, 3], [1, 3, 8, 5, 7]])
     expected = source_oracle(model, ids)
@@ -248,7 +248,7 @@ def test_source_equations_dtype_cache_generation_and_safetensors(tmp_path, layou
     torch.manual_seed(941)
     bias = layout != "mqa"
     config = tiny_config(layout, bias=bias)
-    config._attn_implementation = backend
+    config.resolved_attn = backend
     # Match HF loading: construct compute dtype without downcasting the
     # nonpersistent FP32 RoPE frequency buffer via blanket Module.to().
     model = FalconQModel.loader.build(config, dtype=dtype).eval()
@@ -294,7 +294,7 @@ def test_source_equations_dtype_cache_generation_and_safetensors(tmp_path, layou
 def test_alibi_non_power_two_heads_padding_and_attention_outputs(backend, heads, output_attentions):
     torch.manual_seed(942)
     config = tiny_config("mha", hidden_size=heads * 8, num_attention_heads=heads, num_kv_heads=heads)
-    config._attn_implementation = backend
+    config.resolved_attn = backend
     model = FalconQModel.loader.build(config).double().eval()
     ids = torch.tensor([[1, 4, 6, 9, 3, 8], [0, 0, 1, 5, 7, 6]])
     mask = (ids != 0).long()
@@ -613,7 +613,7 @@ def test_falcon_attention_dropout_independent_of_alibi(alibi, dtype, monkeypatch
         alibi=alibi,
         attention_dropout=0.5,
     )
-    sdpa_cfg._attn_implementation = "sdpa"
+    sdpa_cfg.resolved_attn = "sdpa"
     sdpa_attn = modeling_falcon.FalconAttn(sdpa_cfg, 0).to(dtype).train()
     captured = {}
 

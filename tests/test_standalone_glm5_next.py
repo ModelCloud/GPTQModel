@@ -90,7 +90,7 @@ def _reference():
         },
         image_token_id=_IMAGE, video_token_id=_VIDEO,
     )
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     config._experts_implementation = "eager"
     with torch.random.fork_rng(devices=[]), torch.no_grad():
         torch.manual_seed(290)

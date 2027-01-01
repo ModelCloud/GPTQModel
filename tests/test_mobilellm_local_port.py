@@ -57,7 +57,7 @@ def _reference(model, ids, mask=None, positions=None, cache=None, rope_state=Non
 
     def project(x, prefix):
         bias = state.get(prefix + ".bias")
-        if config.pretraining_tp > 1 and ("mlp." in prefix or config._attn_implementation == "eager"):
+        if config.pretraining_tp > 1 and ("mlp." in prefix or config.resolved_attn == "eager"):
             bias = None
         return F.linear(x, state[prefix + ".weight"], bias)
 
@@ -121,7 +121,7 @@ def _reference(model, ids, mask=None, positions=None, cache=None, rope_state=Non
 @torch.inference_mode()
 def test_source_equations_all_layouts(tiny_config, kv, bias, sharing, shared_embedding):
     model = _model(tiny_config, num_key_value_heads=kv, attention_bias=bias, mlp_bias=bias,
-                   layer_sharing=sharing, share_embedding=shared_embedding, _attn_implementation="eager")
+                   layer_sharing=sharing, share_embedding=shared_embedding, resolved_attn="eager")
     # Nonuniform gains/biases make the oracle sensitive to omitted norms and branches.
     for name, parameter in model.named_parameters():
         if "layernorm.weight" in name:
@@ -168,7 +168,7 @@ def test_cache_generation_causality_roundtrip(tiny_config, tmp_path, sharing, sh
     from gptqmodel.models.ports.mobilellm import MobileLLMForCausalLM
 
     model = _model(tiny_config, layer_sharing=sharing, share_embedding=shared_embedding,
-                   _attn_implementation=implementation).to(dtype)
+                   resolved_attn=implementation).to(dtype)
     ids = torch.tensor([[1, 3, 8, 9, 7, 4], [1, 6, 2, 9, 11, 5]])
     whole = model(ids, use_cache=False).logits
     cache = None
@@ -409,7 +409,7 @@ def test_independent_rotated_cache_oracle_crosses_original_context(tiny_config, 
     data = tiny_config.to_dict()
     data.pop("rope_parameters", None)
     data.update(rope_scaling=None if kind == "default" else {"type": kind, "factor": 2.0},
-                max_position_embeddings=3, layer_sharing=sharing, _attn_implementation=implementation)
+                max_position_embeddings=3, layer_sharing=sharing, resolved_attn=implementation)
     model = _model(MobileLLMConfig(**data))
     ids = torch.tensor([[0, 1, 9, 4, 7, 3, 8], [1, 5, 11, 13, 9, 22, 4]])
     mask = (ids != 0).long()
@@ -445,7 +445,7 @@ def test_independent_rotated_cache_oracle_crosses_original_context(tiny_config, 
 @torch.inference_mode()
 def test_pretraining_tp_source_slices_and_bias_semantics(tiny_config, tmp_path, implementation, bias, shared_embedding):
     model = _model(tiny_config, pretraining_tp=2, layer_sharing=True, share_embedding=shared_embedding,
-                   attention_bias=bias, mlp_bias=bias, _attn_implementation=implementation)
+                   attention_bias=bias, mlp_bias=bias, resolved_attn=implementation)
     for name, parameter in model.named_parameters():
         if name.endswith(".bias"):
             parameter.copy_(torch.linspace(-0.2, 0.3, parameter.numel()))
@@ -473,7 +473,7 @@ def test_shared_physical_cache_rejected_before_any_mutation_then_retry(tiny_conf
 @pytest.mark.parametrize("shared_embedding", [False, True])
 def test_loss_embeds_output_selection_and_head_replacement(tiny_config, shared_embedding):
     # Transformers 5.23 returns attention probabilities only from eager attention.
-    model = _model(tiny_config, share_embedding=shared_embedding, layer_sharing=True, _attn_implementation="eager")
+    model = _model(tiny_config, share_embedding=shared_embedding, layer_sharing=True, resolved_attn="eager")
     ids = torch.tensor([[1, 7, 13, 8]])
     expected, _ = _reference(model, ids)
     result = model(ids, labels=ids, output_hidden_states=True, output_attentions=True)

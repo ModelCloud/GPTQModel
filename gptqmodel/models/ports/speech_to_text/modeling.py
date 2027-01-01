@@ -198,8 +198,8 @@ class Speech2TextDecoder(Speech2TextStack):
 class Speech2TextModel(nn.Module):
     def __init__(self, config):
         super().__init__()
-        config.encoder._attn_implementation = config._attn_implementation
-        config.decoder._attn_implementation = config._attn_implementation
+        config.encoder.resolved_attn = config.resolved_attn
+        config.decoder.resolved_attn = config.resolved_attn
         self.encoder = Speech2TextEncoder(config.encoder)
         self.decoder = Speech2TextDecoder(config.decoder)
 

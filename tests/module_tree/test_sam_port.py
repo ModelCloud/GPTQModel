@@ -244,13 +244,13 @@ def test_sam_attention_modules_match_reference(backend, dtype):
 
 def test_sam_attention_backend_default_and_switching():
     model = SamModel(SamConfig(**_TINY)).eval()
-    assert model.config._attn_implementation == "sdpa"
+    assert model.config.resolved_attn == "sdpa"
     assert all(layer.self_attn.attn_implementation == "sdpa" for layer in model.encoder.layers)
     assert all(
         layer.self_attn.attn_implementation == "sdpa" for layer in model.mask_decoder.transformer.layers
     )
     model.set_attn_implementation("eager")
-    assert model.config._attn_implementation == "eager"
+    assert model.config.resolved_attn == "eager"
     assert all(layer.self_attn.attn_implementation == "eager" for layer in model.encoder.layers)
     assert all(
         layer.self_attn.attn_implementation == "eager" for layer in model.mask_decoder.transformer.layers

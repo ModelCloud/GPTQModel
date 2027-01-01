@@ -13,7 +13,6 @@ from gptqmodel_torch.attention import eager_grouped_attn
 from ..ctc import greedy_ctc_output
 from ..model_entry import TypedModelBase
 from ..runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutput,
     CausalLMOutput,
     GenerationMixin,
@@ -79,7 +78,7 @@ class GraniteSpeech5Attn(nn.Module):
             keys = F.pad(keep, (0, pad), value=False).reshape(-1, 1, 1, window)
             bias.masked_fill_(~keys, torch.finfo(bias.dtype).min)
 
-        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_grouped_attn)
+        attend = self.config.attention_plan.kernel or eager_grouped_attn
         context, _ = attend(
             self, q, k, v, attention_mask=bias, scaling=self.scaling,
             dropout=self.config.attention_dropout if self.training else 0.0,

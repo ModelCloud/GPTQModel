@@ -22,21 +22,7 @@ class Phi4MMConfig(Phi4MultimodalConfig):
         audio_config=None,
         **kwargs,
     ):
-        # Released phi4mm configs serialize the Transformers-4
-        # ``_attn_implementation: flash_attention_2`` preference. This port
-        # dispatches eager/SDPA only, so treat the checkpoint hint as a
-        # preference unless the caller explicitly requested Flash Attention.
-        requested_attn = kwargs.pop("attn_implementation", None)
-        serialized_attention = kwargs.pop("_attn_implementation", None)
-        attn = requested_attn if requested_attn is not None else serialized_attention
-        if (
-            requested_attn is None
-            and isinstance(attn, str)
-            and attn.startswith("flash_attention")
-        ):
-            attn = "sdpa"
-        if attn is not None:
-            kwargs["attn_implementation"] = attn
+        kwargs.setdefault("attn_implementation", "sdpa")
         # Released phi4mm config.json files spell RoPE as ``rope_scaling``; convert it once at parse time.
         legacy_rope = kwargs.pop("rope_scaling", None)
         rope = kwargs.get("rope_parameters") or legacy_rope or {}

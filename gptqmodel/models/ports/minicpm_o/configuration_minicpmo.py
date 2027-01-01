@@ -212,7 +212,7 @@ class MiniCPMOConfig(Qwen3Config):
         values = self.to_dict()
         values["scale_emb"] = self.scale_emb
         values.pop("model_type", None)
-        values["attn_implementation"] = self._attn_implementation
+        values["attn_implementation"] = self.resolved_attn
         if self.version == "2.6":
             return Qwen2Config(**values)
         for key in ("vision_config", "audio_config", "tts_config", "slice_config", "auto_map", "architectures"):

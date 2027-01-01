@@ -151,7 +151,7 @@ def test_native_loading_ignores_hostile_automap(tmp_path, monkeypatch, alias, tr
 def test_native_forward_cache_generation_and_reload(tmp_path, attention):
     torch.manual_seed(19)
     config = tiny_config()
-    config._attn_implementation = attention
+    config.resolved_attn = attention
     model = Ernie4_5_VLMoeQModel.loader.build(config).eval()
     ids = torch.tensor([[3, 5, 8, 12, 7]])
     with torch.no_grad():
@@ -363,7 +363,7 @@ def test_vendored_port_matches_transformers_numerics(attention):
 
     torch.manual_seed(7)
     config = tiny_config()
-    config._attn_implementation = attention
+    config.resolved_attn = attention
     model = Ernie4_5_VLMoeQModel.loader.build(config).eval()
     assert type(model).__module__.startswith("gptqmodel.models.ports.native.ernie4_5_vl_moe.")
     oracle_config = transformers_ernie_vl.Ernie4_5_VLMoeConfig.from_dict(config.to_dict())

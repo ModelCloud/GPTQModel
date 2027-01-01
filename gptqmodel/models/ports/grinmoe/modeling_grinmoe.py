@@ -30,7 +30,6 @@ from gptqmodel_torch.router_loss import masked_load_balancing_loss as load_balan
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
 from ..runtime import (
-    ALL_ATTN_FUNCTIONS,
     DynamicCache,
     GenerationMixin,
     GradientCheckpointingLayer,
@@ -158,9 +157,7 @@ class GRINMoEAttn(nn.Module):
         key = key * cos + rotate_half(key) * sin
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attn_interface = ALL_ATTN_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attn_forward
-        )
+        attn_interface = self.config.attention_plan.kernel or eager_attn_forward
         output, weights = attn_interface(
             self, query, key, value, attention_mask,
             dropout=self.config.attention_dropout if self.training else 0.0, scaling=self.scaling, **kwargs,
@@ -254,7 +251,7 @@ class GRINMoEModel(GRINMoEModelBase):
             allowed = keys <= queries
             # Model-specific: upstream windows only its eager path (window includes the query and
             # ``sliding_window`` preceding keys); SDPA/other kernels attend to the full context.
-            if self.config.sliding_window is not None and self.config._attn_implementation == "eager":
+            if self.config.sliding_window is not None and self.config.resolved_attn == "eager":
                 allowed = allowed & (keys >= queries - self.config.sliding_window)
             allowed = allowed[None, None].expand(batch, 1, length, kv_length)
             if attention_mask is not None:

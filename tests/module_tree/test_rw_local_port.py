@@ -195,7 +195,7 @@ def test_awq_scale_folds_preserve_every_decoder_layer_output(definition, grouped
                           num_kv_heads=2 if grouped else 4, multi_query=parallel and not grouped,
                           new_decoder_architecture=grouped, parallel_attn=parallel,
                           num_ln_in_parallel_attn=norms, bias=True, alibi=alibi)
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     model = definition.loader.build(config).eval()
     with torch.no_grad():
         for name, value in model.named_parameters():

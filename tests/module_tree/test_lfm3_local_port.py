@@ -29,7 +29,7 @@ def test_native_state_dict_owners_and_quantization_plan(kv_heads, sandwich, gate
     stock_config = tiny_config(num_key_value_heads=kv_heads, use_sandwich_norm=sandwich,
                                use_attention_gate=gate, conv_bias=conv_bias, attention_bias=attention_bias)
     config = Lfm3Config.from_dict(
-        stock_config.to_dict(), attn_implementation=stock_config._attn_implementation,
+        stock_config.to_dict(), attn_implementation=stock_config.resolved_attn,
     )
     with torch.device("meta"):
         model = Lfm3ForCausalLM(config)

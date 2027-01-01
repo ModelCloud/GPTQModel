@@ -79,7 +79,7 @@ def test_bfloat16_positional_buffers():
 def test_sam2_attention_backends():
     model = Sam2Model(Sam2Config(**_TINY)).eval()
     x = torch.randn(1, 3, 64, 64, generator=torch.Generator().manual_seed(5))
-    assert model.config._attn_implementation == "sdpa"
+    assert model.config.resolved_attn == "sdpa"
     expected = model(x)
     model.set_attn_implementation("eager")
     for layer in (*model.embeddings.blocks, *model.encoder.layers, *model.mask_decoder.transformer.layers):

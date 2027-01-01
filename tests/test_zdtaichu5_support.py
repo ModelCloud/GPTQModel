@@ -54,7 +54,7 @@ def _tiny_qwen35_config():
         eos_token_id=2,
         dtype="float32",
     )
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     return config
 
 

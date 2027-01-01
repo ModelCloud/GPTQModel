@@ -83,7 +83,7 @@ class PPFormulaNetTextConfig(ModelingConfig):
             activation_function=self.activation_function, dropout=self.dropout, activation_dropout=self.activation_dropout,
             attention_dropout=self.attention_dropout, init_std=self.init_std, scale_embedding=self.scale_embedding,
             pad_token_id=self.pad_token_id, use_cache=self.use_cache, is_causal=True,
-            attn_implementation=self._attn_implementation,
+            attn_implementation=self.resolved_attn,
         )
 
 

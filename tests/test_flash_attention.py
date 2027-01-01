@@ -38,7 +38,7 @@ class Test(ModelTest):
         tokenizer = Tokenizer.load(src=self.MODEL_ID)
         model = GPTQModel.load(self.MODEL_ID, attn=Flash2Attn(), placement=PlacementConfig(device="cuda"))
 
-        self.assertEqual(model.config._attn_implementation, "flash_attention_2")
+        self.assertEqual(model.config.resolved_attn, "flash_attention_2")
 
         self.assertInference(model=model,tokenizer=tokenizer)
 

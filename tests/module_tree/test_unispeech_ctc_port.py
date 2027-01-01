@@ -204,7 +204,7 @@ def test_unispeech_encoder_attention_routes():
     batch = Wav2Vec2FeatureExtractor(return_attention_mask=True)(_waves(), sampling_rate=16000)
     expected = encoder(**batch)
     encoder.set_attn_implementation("sdpa")
-    assert encoder.config._attn_implementation == "sdpa"
+    assert encoder.config.resolved_attn == "sdpa"
     actual = encoder(**batch)
     torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state)
     torch.testing.assert_close(actual.extract_features, expected.extract_features)

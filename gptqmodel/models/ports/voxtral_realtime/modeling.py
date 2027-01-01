@@ -164,8 +164,8 @@ class VoxtralRealtimeForConditionalGeneration(TypedModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         for tower in (config.audio_config, config.text_config):
-            if tower._attn_implementation is None:
-                tower._attn_implementation = config._attn_implementation
+            if tower.resolved_attn is None:
+                tower.resolved_attn = config.resolved_attn
         self.model = VoxtralRealtimeModel(config)
         self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.post_init()

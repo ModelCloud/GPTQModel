@@ -67,7 +67,7 @@ def test_dense_feature_and_model_parity(attention_backend, training):
     ref_config._attn_implementation = attention_backend
     reference = ref.LasrForCTC(ref_config).train(training)
     config = LasrCTCConfig(**settings)
-    config._attn_implementation = attention_backend
+    config.resolved_attn = attention_backend
     model = LasrForCTC(config).train(training)
     translated = {checkpoint_key(key): tensor for key, tensor in reference.state_dict().items()}
     assert len(translated) == len(reference.state_dict())

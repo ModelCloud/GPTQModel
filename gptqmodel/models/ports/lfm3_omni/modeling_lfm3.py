@@ -30,7 +30,6 @@ from ..model_entry import TypedModelBase
 from ..rope_parameters import ROPE_INIT_FUNCTIONS, dynamic_rope_update
 from ..rotary import PatternRotaryEmbedding
 from ..runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     Cache,
     ConfigBase,
@@ -189,9 +188,7 @@ class Lfm3Attn(nn.Module):
         if cache is not None:
             key_states, value_states = cache.update(key_states, value_states, self.layer_idx)
 
-        attn_interface: Callable = ALL_ATTN_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attn_forward
-        )
+        attn_interface: Callable = self.config.attention_plan.kernel or eager_attn_forward
 
         attn_output, attn_weights = attn_interface(
             self,

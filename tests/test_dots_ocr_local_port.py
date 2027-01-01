@@ -185,7 +185,7 @@ def test_released_defaults_and_tiny_config():
     assert vision.use_bias is False
     assert vision.is_causal is False
     assert vision.init_merger_std == 0.02
-    assert vision._attn_implementation == "sdpa"
+    assert vision.resolved_attn == "sdpa"
 
     tiny = DotsOCRConfig.load(FIXTURES)
     assert tiny.vocab == 64
@@ -193,7 +193,7 @@ def test_released_defaults_and_tiny_config():
     assert tiny.vision_config.embed_dim == 24
     assert tiny.vision_config.hidden_size == 32
     assert tiny.vision_config.attn_heads == 3
-    assert tiny.vision_config._attn_implementation == "eager"
+    assert tiny.vision_config.resolved_attn == "eager"
 
 
 def _released_inventory_key(name):

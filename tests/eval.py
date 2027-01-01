@@ -636,7 +636,7 @@ def _build_evalution_session_from_model(*, engine: Any, model_config: Any, model
         else model_config.trust_remote_code
     )
     requested_attn = (
-            getattr(getattr(inner_model, "config", None), "_attn_implementation", None)
+            getattr(getattr(inner_model, "config", None), "resolved_attn", None)
             or getattr(getattr(inner_model, "config", None), "attn_implementation", None)
             or engine.attn_implementation
     )

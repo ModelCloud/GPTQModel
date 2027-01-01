@@ -47,7 +47,7 @@ def test_qwen_drive_native_checkpoint_and_dispatch(tmp_path, mode, device):
     torch.manual_seed(11)
     config = tiny_config()
     config.vlm_config.tie_word_embeddings = config.tie_word_embeddings = True
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     oracle = QwenDriveForConditionalGeneration(config).eval()
     source = tmp_path / "raw"
     oracle.save(dst=source, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="64KB")))

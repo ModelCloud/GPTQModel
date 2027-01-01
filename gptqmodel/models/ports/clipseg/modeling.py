@@ -66,7 +66,7 @@ class CLIPSegDecoder(TypedModelBase):
             hidden_size=width, intermediate_size=config.decoder_intermediate_size,
             num_attention_heads=config.decoder_attn_heads, num_hidden_layers=len(config.extract_layers),
             hidden_act="relu", attention_dropout=config.decoder_attention_dropout,
-            layer_norm_eps=vision.layer_norm_eps, attn_implementation=config._attn_implementation,
+            layer_norm_eps=vision.layer_norm_eps, attn_implementation=config.resolved_attn,
         )
         self.layers = nn.ModuleList(CLIPSegDecoderLayer(block) for _ in config.extract_layers)
         if config.use_complex_transposed_convolution:

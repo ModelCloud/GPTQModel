@@ -11,7 +11,6 @@ from torch import nn
 from gptqmodel_torch.gemma4_media import Gemma4UnifiedMultimodalEmbedder, Gemma4UnifiedVisionEmbedder
 
 from ...runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     BaseModelOutputWithPooling,
     DynamicCache,
@@ -104,7 +103,7 @@ class Gemma4UnifiedTextAttn(nn.Module):
                 key, value = cache.update(key, value, self.layer_idx)
             if self.store_full_length_kv and shared_kv_states is not None:
                 shared_kv_states[self.layer_type] = key, value
-        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attend = self.config.attention_plan.kernel or eager_attn_forward
         out, weights = attend(
             self,
             query,

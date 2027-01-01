@@ -14,7 +14,6 @@ from gptqmodel_torch.nn import apply_rotary
 
 from ..rotary import SPLIT_HALF, RotaryEmbedding
 from ..runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutput,
     GradientCheckpointingLayer,
     OutputRecorder,
@@ -92,9 +91,7 @@ class Wav2Vec2ConformerAttn(nn.Module):
             bias_u = getattr(self, "bias_u", None)
             if bias_u is not None:
                 q = q + bias_u[:, None]
-        attn = ALL_ATTN_FUNCTIONS.get_interface(
-            self.config._attn_implementation, encoder_eager_attn
-        )
+        attn = self.config.attention_plan.kernel or encoder_eager_attn
         context, weights = attn(
             self, q, k, v, attention_mask, scaling=self.scaling,
             dropout=self.dropout.p if self.training else 0.0,

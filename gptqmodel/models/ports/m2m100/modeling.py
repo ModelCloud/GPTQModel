@@ -60,8 +60,8 @@ class M2M100Decoder(Speech2TextDecoder):
 class M2M100Model(nn.Module):
     def __init__(self, config):
         super().__init__()
-        config.encoder._attn_implementation = config._attn_implementation
-        config.decoder._attn_implementation = config._attn_implementation
+        config.encoder.resolved_attn = config.resolved_attn
+        config.decoder.resolved_attn = config.resolved_attn
         self.encoder = M2M100Encoder(config.encoder)
         self.decoder = M2M100Decoder(config.decoder, token_embedding=self.encoder.token_embedding)
 

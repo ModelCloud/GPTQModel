@@ -75,7 +75,7 @@ class StandaloneBitNet(_StandaloneDecoder):
     def __init__(self, config):
         config = bitnet_config(config)
         super().__init__(config)
-        self.set_attn_implementation(config["_attn_implementation"])
+        self.set_attn_implementation(config["resolved_attn"])
         if config["bitnet_online"]:
             self.prepare_dense_projection = _TernaryProjection
 

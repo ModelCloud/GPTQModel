@@ -633,7 +633,7 @@ class MoonViT3dModel(TypedModelBase):
                 "activation": PytorchGELUTanh(),
                 "attn_bias": config.attn_bias,
                 "linear_bias": config.linear_bias,
-                "attn_implementation": config._attn_implementation,
+                "attn_implementation": config.resolved_attn,
             },
         )
 
@@ -779,7 +779,7 @@ class VisionTowerConfig(ModelingConfig):
         self.intermediate_size = config.vt_intermediate_size
         self.merge_kernel_size = config.merge_kernel_size
         self.merge_type = config.merge_type
-        self._attn_implementation = config._attn_implementation
+        self.resolved_attn = config.resolved_attn
         self.qkv_hidden_size = config.qkv_hidden_size
         self.norm_type = config.norm_type
         self.attn_bias = config.attn_bias

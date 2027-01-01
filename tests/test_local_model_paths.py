@@ -1182,7 +1182,7 @@ def test_model_loader_source_native_bonsai_fast_auto_enables_fa2_on_cuda(monkeyp
         @staticmethod
         def load(path, config=None, **kwargs):
             if "attn_implementation" in kwargs:
-                config._attn_implementation = kwargs["attn_implementation"]
+                config.resolved_attn = kwargs["attn_implementation"]
             model_calls.append({"path": path, "kwargs": kwargs})
             return FakeModel(config)
 
@@ -1284,7 +1284,7 @@ def test_model_loader_source_native_bonsai_fast_keeps_explicit_attn_impl(monkeyp
         @staticmethod
         def load(path, config=None, **kwargs):
             if "attn_implementation" in kwargs:
-                config._attn_implementation = kwargs["attn_implementation"]
+                config.resolved_attn = kwargs["attn_implementation"]
             model_calls.append({"path": path, "kwargs": kwargs})
             return FakeModel(config)
 

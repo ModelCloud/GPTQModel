@@ -12,7 +12,6 @@ from torch.nn import functional as F
 from gptqmodel_torch.activations import ACT2FN
 
 from ...runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPooling,
     GradientCheckpointingLayer,
     MultimodalBaseModelOutputWithPast,
@@ -126,9 +125,7 @@ class HunYuanVLVisionAttn(nn.Module):
             layer(hidden_states).reshape(b, n, -1, self.head_dim).transpose(1, 2)
             for layer in (self.q, self.k, self.v)
         ]
-        attn = ALL_ATTN_FUNCTIONS.get_interface(
-            self.config._attn_implementation, core.eager_attn_forward
-        )
+        attn = self.config.attention_plan.kernel or core.eager_attn_forward
         sizes = cu_seqlens.diff().tolist()
         outputs = [
             attn(self, *group, None, scaling=self.scaling, is_causal=False)[0]

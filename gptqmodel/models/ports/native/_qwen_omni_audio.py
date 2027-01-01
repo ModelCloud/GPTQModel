@@ -10,7 +10,6 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.log_mel_encoder import chunk_log_mel_frames, log_mel_frames, spatial_audio_attn_lengths
 
 from ..runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPooling,
     GradientCheckpointingLayer,
     capture_outputs,
@@ -50,7 +49,7 @@ class OmniAudioAttn(nn.Module):
         q, k, v = [
             proj(hidden_states).view(shape).transpose(0, 1)[None] for proj in (self.q, self.k, self.v)
         ]
-        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attn = self.config.attention_plan.kernel or eager_attn_forward
         options = dict(
             scaling=self.scaling,
             is_causal=False,

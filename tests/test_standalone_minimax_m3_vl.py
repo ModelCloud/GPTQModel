@@ -33,7 +33,7 @@ def _reference(text_config, vision_config, projector_width=32):
         text_config=text_config, vision_config=vision_config, image_token_index=_IMAGE_TOKEN,
         video_token_index=_VIDEO_TOKEN, projector_hidden_size=projector_width,
     )
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     return MiniMaxM3SparseForConditionalGeneration(config).eval()
 
 

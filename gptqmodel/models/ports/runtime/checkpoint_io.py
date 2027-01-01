@@ -136,7 +136,7 @@ def build(cls, config, **kwargs):
             sub_config.dtype = dtype
 
     if "attn_implementation" in kwargs:
-        config._attn_implementation = kwargs.pop("attn_implementation")
+        config.resolved_attn = kwargs.pop("attn_implementation")
     if "experts_implementation" in kwargs:
         config._experts_implementation = kwargs.pop("experts_implementation")
 
@@ -1102,7 +1102,7 @@ def load(
         model_kwargs = kwargs
 
     if "attn_implementation" in kwargs:
-        config._attn_implementation = kwargs.pop("attn_implementation")
+        config.resolved_attn = kwargs.pop("attn_implementation")
     if "experts_implementation" in kwargs:
         config._experts_implementation = kwargs.pop("experts_implementation")
 

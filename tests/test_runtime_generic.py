@@ -49,9 +49,9 @@ def test_explicit_enum_reports_the_valid_values():
 
 
 def test_is_flash_attention_requested_reads_the_config_flag():
-    assert is_flash_attn_requested(SimpleNamespace(_attn_implementation="flash_attention_2"))
-    assert not is_flash_attn_requested(SimpleNamespace(_attn_implementation="sdpa"))
-    assert not is_flash_attn_requested(SimpleNamespace(_attn_implementation=None))
+    assert is_flash_attn_requested(SimpleNamespace(resolved_attn="flash_attention_2"))
+    assert not is_flash_attn_requested(SimpleNamespace(resolved_attn="sdpa"))
+    assert not is_flash_attn_requested(SimpleNamespace(resolved_attn=None))
 
 
 def test_is_flash_attention_requested_accepts_a_direct_name_and_versions():
@@ -64,7 +64,7 @@ def test_is_flash_attention_requested_accepts_a_direct_name_and_versions():
 
 def test_is_flash_attention_requested_rejects_ambiguous_input():
     with pytest.raises(ValueError, match="ambiguous"):
-        is_flash_attn_requested(SimpleNamespace(_attn_implementation="flash_attention_2"), "flash_attention_2")
+        is_flash_attn_requested(SimpleNamespace(resolved_attn="flash_attention_2"), "flash_attention_2")
 
 
 def test_maybe_autocast_is_a_no_op_when_disabled():

@@ -4,7 +4,6 @@ import torch
 from torch import nn
 
 from ..native.roberta.modeling_roberta import RobertaSelfAttn, eager_attn_forward
-from ..runtime import ALL_ATTN_FUNCTIONS
 
 
 def sinusoidal_positions(config):
@@ -42,7 +41,7 @@ class RotaryAttn(RobertaSelfAttn):
         if cache is not None:
             kv = cache.self_attention_cache if hasattr(cache, "cross_attention_cache") else cache
             key, value = kv.update(key, value, self.layer_idx)
-        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attn = self.config.attention_plan.kernel or eager_attn_forward
         attended, weights = attn(
             self,
             query,

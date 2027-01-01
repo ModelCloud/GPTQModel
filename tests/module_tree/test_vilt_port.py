@@ -149,7 +149,7 @@ def test_vilt_retrieval_matches_reference():
 def test_vilt_defaults_to_eager_and_rejects_sdpa():
     config = dict(**TINY["vision_config"], vocab_size=64)
     model = ViltForImageAndTextRetrieval(ViltConfig(**config))
-    assert model.config._attn_implementation == "eager"
+    assert model.config.resolved_attn == "eager"
     with pytest.raises(ValueError, match="does not support"):
         ViltForImageAndTextRetrieval(ViltConfig(**config, attn_implementation="sdpa"))
 

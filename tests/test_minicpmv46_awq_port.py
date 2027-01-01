@@ -58,7 +58,7 @@ def _config(heads=2, head_dim=8, hidden=32):
         linear_conv_kernel_dim=2, max_position_embeddings=64,
         pad_token_id=0, bos_token_id=1, eos_token_id=2,
     )
-    text._attn_implementation = "eager"
+    text.resolved_attn = "eager"
     return MiniCPMV4_6Config(
         text_config=text,
         vision_config={"hidden_size": 16, "intermediate_size": 32, "num_hidden_layers": 1,

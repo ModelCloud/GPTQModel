@@ -161,7 +161,7 @@ def test_auto_compile_does_not_write_tokenizers_parallelism(monkeypatch):
 
     model = SimpleNamespace(
         device=SimpleNamespace(type="cuda"),
-        config=SimpleNamespace(_attn_implementation="sdpa"),
+        config=SimpleNamespace(resolved_attn="sdpa"),
     )
     monkeypatch.delenv("TOKENIZERS_PARALLELISM", raising=False)
 

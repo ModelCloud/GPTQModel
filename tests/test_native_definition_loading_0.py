@@ -129,7 +129,7 @@ def _reset_derived_buffers(model_type, payload, native_auto, *models):
     import transformers
 
     config = transformers.CONFIG_MAPPING[model_type].from_dict(payload)
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     reference = getattr(transformers, native_auto).from_config(config)
     persistent = set(reference.state_dict())
     # The port registers canonical names (``token_embedding.embed_scale``) while
@@ -170,7 +170,7 @@ def test_definition_loader_builds_vendored_classes(model_type, tmp_path):
     # Save the checkpoint with the native Transformers class so loading runs
     # Transformers' checkpoint conversion mappings (key renames, expert fusion).
     native_config = transformers.CONFIG_MAPPING[model_type].from_dict(payload)
-    native_config._attn_implementation = "eager"
+    native_config.resolved_attn = "eager"
     torch.manual_seed(0)
     getattr(transformers, native_auto).from_config(native_config).save_pretrained(tmp_path)
 

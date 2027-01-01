@@ -25,7 +25,6 @@ from ..native.nemotron_h.modeling_nemotron_h import (
     NemotronHRMSNorm,
 )
 from ..runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
     DynamicCache,
@@ -157,9 +156,7 @@ class NemotronHPuzzleAttn(nn.Module):
             k, v = cache.update(k, v, self.layer_idx)
         if attention_mask is None:
             attention_mask = _causal_mask(None, hidden_states, k.shape[-2] - length)
-        attn_interface = ALL_ATTN_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attn_forward
-        )
+        attn_interface = self.config.attention_plan.kernel or eager_attn_forward
         output, _ = attn_interface(
             self, q, k, v, attention_mask,
             dropout=self.config.attention_dropout if self.training else 0.0, scaling=self.scaling, **kwargs,

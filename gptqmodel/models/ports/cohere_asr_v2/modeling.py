@@ -12,13 +12,13 @@ from ..model_entry import TypedModelBase
 from ..native.bart.modeling_bart import shift_tokens_right
 from ..rotary import RotaryEmbedding
 from ..runtime import (
-    ALL_ATTN_FUNCTIONS,
     DynamicCache,
     EncoderDecoderCache,
     GenerationMixin,
     Seq2SeqLMOutput,
     create_causal_mask,
 )
+from ..runtime.attention import sdpa_attn_forward
 from ..runtime.cache import cross_attn_is_cached
 from ..runtime.loss import seq2seq_logits_and_loss
 from ..runtime.outputs import SpeechEncoderOutput
@@ -144,7 +144,7 @@ class DecoderAttn(nn.Module):
                 k, v = selected.update(k, v, self.index)
                 if self.cross:
                     cache.is_updated[self.index] = True
-        context, _ = ALL_ATTN_FUNCTIONS["sdpa"](self, q, k, v, mask, is_causal=not self.cross)
+        context, _ = sdpa_attn_forward(self, q, k, v, mask, is_causal=not self.cross)
         return self.out(context.flatten(2))
 
 
@@ -170,7 +170,7 @@ class CohereAsrV2Decoder(nn.Module):
     def __init__(self, cfg):
         super().__init__()
         self.config = cfg
-        self.config._attn_implementation = "sdpa"
+        self.config.resolved_attn = "sdpa"
         self.token_embedding = nn.Embedding(cfg.vocab, cfg.hidden_size)
         self.layers = nn.ModuleList(DecoderLayer(cfg, index) for index in range(cfg.layers_hidden))
         self.final_layernorm = nn.RMSNorm(cfg.hidden_size, eps=cfg.rms_norm_eps)

@@ -2397,7 +2397,7 @@ def _override_attn_implementation(config: ConfigBase, attn_implementation: str) 
 
     for sub_config in _iter_nested_configs(config):
         try:
-            sub_config._attn_implementation = attn_implementation
+            sub_config.resolved_attn = attn_implementation
         except Exception:
             # Some remote configs may expose read-only wrappers; ignore safely.
             pass
@@ -2415,7 +2415,7 @@ def _set_paged_attn_safe_cuda_graphs(model) -> None:
     if not hasattr(model, "config") or not isinstance(model.config, ConfigBase):
         return
 
-    attn = getattr(model.config, "_attn_implementation", None) or getattr(
+    attn = getattr(model.config, "resolved_attn", None) or getattr(
         model.config, "attn_implementation", None
     )
     if not isinstance(attn, str) or "paged" not in [part.strip() for part in attn.split("|")]:

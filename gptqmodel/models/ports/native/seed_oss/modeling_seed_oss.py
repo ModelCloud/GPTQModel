@@ -6,7 +6,6 @@ from torch import nn
 from torch.nn import functional as F
 
 from ...runtime import (
-    ALL_ATTN_FUNCTIONS,
     GenerationMixin,
     GenericForQuestionAnswering,
     GenericForSequenceClassification,
@@ -51,7 +50,7 @@ class SeedOssAttn(nn.Module):
         value = project(self.v)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attn = self.config.attention_plan.kernel or eager_attn_forward
         context, weights = attn(
             self,
             query,

@@ -62,8 +62,8 @@ def test_apertus15_packed_media_codes_calibration_and_dispatch(tmp_path, path, d
     config = _tiny_apertus1p5_config()
     config.text_config.output_vocab_size = 32
     config.architectures = ["Apertus1p5ForConditionalGeneration"]
-    config._attn_implementation = "eager"
-    config.text_config._attn_implementation = "sdpa"
+    config.resolved_attn = "eager"
+    config.text_config.resolved_attn = "sdpa"
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(342)
         reference = Apertus1p5ForConditionalGeneration(config).eval()

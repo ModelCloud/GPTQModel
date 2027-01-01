@@ -36,14 +36,14 @@ class MiniCPMV(TypedModelBase, GenerationMixin):
 
     def __init__(self, config):
         super().__init__(config)
-        if config._attn_implementation not in (None, "eager", "sdpa"):
+        if config.resolved_attn not in (None, "eager", "sdpa"):
             raise ValueError("MiniCPM-V local port qualifies eager and SDPA attention only")
         decoder = config.decoder_config()
         cls = (Qwen3ForCausalLM if config.version == 4.5 else Qwen2ForCausalLM if config.version == 2.6
                else LlamaForCausalLM if config.version >= 2.5 else MiniCPMForCausalLM)
         self.llm = cls(decoder)
         if config.version >= 2.5:
-            config.vision_config._attn_implementation = config._attn_implementation
+            config.vision_config.resolved_attn = config.resolved_attn
             self.vpm = SiglipVisionTransformer(config.vision_config, config.drop_vision_last_layer)
         else:
             # A fixed, inspected timm constructor; checkpoint strings cannot

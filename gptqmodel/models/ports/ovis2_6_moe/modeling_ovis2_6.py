@@ -26,8 +26,8 @@ class Ovis2_6_MoeForCausalLM(TypedModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         for subconfig in (config.llm_config, config.vit_config):
-            if subconfig._attn_implementation is None:
-                subconfig._attn_implementation = config._attn_implementation
+            if subconfig.resolved_attn is None:
+                subconfig.resolved_attn = config.resolved_attn
         self.llm = self.decoder_class(config.llm_config)
         self.visual_tokenizer = VisualTokenizer(Siglip2NavitModel(config.vit_config), config.visual_vocab_size)
         self.vte = VisualEmbedding(config.visual_vocab_size, config.hidden_size)

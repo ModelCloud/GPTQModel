@@ -49,7 +49,7 @@ def test_mimo_v2_flash_attention_matches_reference(device, attention_bias, dtype
     options = _options(attention_bias=attention_bias)
     local_config = MiMoV2FlashConfig(**options)
     reference_config = transformers.MiMoV2FlashConfig(**options)
-    local_config._attn_implementation = "eager"
+    local_config.resolved_attn = "eager"
     reference_config._attn_implementation = "eager"
 
     torch.manual_seed(1234)

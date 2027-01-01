@@ -148,8 +148,8 @@ def test_attention_backend_matches_reference(implementation, dtype):
     model = FunAsrNanoForConditionalGeneration(config).eval().to(dtype)
     model.load_state_dict({checkpoint_key(k): v for k, v in expected.state_dict().items()}, strict=True)
     assert model._supports_sdpa and model._supports_attention_backend
-    assert config._attn_implementation == implementation
-    assert config.audio_config._attn_implementation == implementation == config.adaptor_config._attn_implementation
+    assert config.resolved_attn == implementation
+    assert config.audio_config.resolved_attn == implementation == config.adaptor_config.resolved_attn
 
     x = torch.linspace(-1, 1, 2 * 5 * 24, dtype=dtype).reshape(2, 5, 24).cos()
     feature_mask = torch.arange(5) < torch.tensor([[5], [2]])
@@ -176,9 +176,9 @@ def test_default_attention_backend_propagates_to_audio_components():
     config = FunAsrNanoConfig(**tiny_config())
     model = FunAsrNanoForConditionalGeneration(config)
     assert model._supports_sdpa and model._supports_attention_backend
-    assert config._attn_implementation == "sdpa"
-    assert config.audio_config._attn_implementation == "sdpa"
-    assert config.adaptor_config._attn_implementation == "sdpa"
+    assert config.resolved_attn == "sdpa"
+    assert config.audio_config.resolved_attn == "sdpa"
+    assert config.adaptor_config.resolved_attn == "sdpa"
 
 
 def test_waveform_padding_and_low_frame_rate_match_kaldi_oracle():

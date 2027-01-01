@@ -51,5 +51,5 @@ class PegasusXConfig(FairseqEncoderDecoderConfig):
         if self.global_tokens <= 0 or self.block_size <= 0 or (self.stagger_local_blocks and self.block_size % 2):
             raise ValueError("Pegasus-X requires global tokens and a positive block size, even when staggering")
 
-        self.encoder = FairseqStackConfig.from_parent(self, attn_implementation=self._attn_implementation)
-        self.decoder = FairseqStackConfig.from_parent(self, decoder=True, attn_implementation=self._attn_implementation)
+        self.encoder = FairseqStackConfig.from_parent(self, attn_implementation=self.resolved_attn)
+        self.decoder = FairseqStackConfig.from_parent(self, decoder=True, attn_implementation=self.resolved_attn)

@@ -27,7 +27,6 @@ from ..native._qwen4_components import (
 )
 from ..native.qwen3_5.modeling_qwen3_5 import Qwen3_5ForConditionalGeneration, Qwen3_5Model
 from ..runtime import (
-    ALL_ATTN_FUNCTIONS,
     DynamicCache,
     DynamicCompressedLayer,
     GenerationMixin,
@@ -139,11 +138,11 @@ class Qwen4IndexedAttn(nn.Module):
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
         allowed = self.indexer(hidden_states, position_embeddings, compression_mask, cache, packed_bounds)
-        backend = self.config._attn_implementation
+        backend = self.config.resolved_attn
         mask = allowed if backend == "sdpa" else torch.zeros_like(allowed, dtype=query.dtype).masked_fill(
             ~allowed, torch.finfo(query.dtype).min,
         )
-        attn = ALL_ATTN_FUNCTIONS.get_interface(backend, eager_attn_forward)
+        attn = self.config.attention_plan.kernel or eager_attn_forward
         result, weights = attn(
             self, query, key, value, mask, scaling=self.head_dim**-0.5,
             dropout=self.config.attention_dropout if self.training else 0.0, **kwargs,

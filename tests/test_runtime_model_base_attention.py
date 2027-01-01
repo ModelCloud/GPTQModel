@@ -63,12 +63,12 @@ def test_unsupported_sdpa_is_rejected_at_construction(implementation):
 
 def test_set_attn_implementation_rejects_unsupported_sdpa_without_mutating():
     model = GPTPanguForCausalLM(_pangu_config())
-    assert model.config._attn_implementation == "eager"
+    assert model.config.resolved_attn == "eager"
 
     with pytest.raises(ValueError, match="does not support scaled_dot_product_attention"):
         model.set_attn_implementation("sdpa")
 
-    assert model.config._attn_implementation == "eager"
+    assert model.config.resolved_attn == "eager"
 
 
 @pytest.mark.parametrize("parent_implementation", [None, "sdpa"])
@@ -92,12 +92,12 @@ def test_constructor_preserves_explicit_submodel_attention_backend(parent_implem
             "patch_size": 2,
         },
     )
-    config._attn_implementation = {"": parent_implementation, "text_config": "eager"}
+    config.resolved_attn = {"": parent_implementation, "text_config": "eager"}
 
     model = Gemma3ForConditionalGeneration(config)
 
-    assert model.config._attn_implementation == "sdpa"
-    assert model.model.language_model.config._attn_implementation == "eager"
+    assert model.config.resolved_attn == "sdpa"
+    assert model.model.language_model.config.resolved_attn == "eager"
 
 
 @pytest.mark.parametrize("implementation", ["eager", "sdpa"])
@@ -167,10 +167,10 @@ def _donut_model(*, attn_implementation=None):
 def _donut_settings(model) -> tuple[dict[str, str | None], str | None, str | None, str | None, str | None]:
     return (
         model.get_attn_implementation(),
-        model.config._attn_implementation,
-        model.encoder.config._attn_implementation,
-        model.config.decoder._attn_implementation,
-        model.decoder.config._attn_implementation,
+        model.config.resolved_attn,
+        model.encoder.config.resolved_attn,
+        model.config.decoder.resolved_attn,
+        model.decoder.config.resolved_attn,
     )
 
 
@@ -183,8 +183,8 @@ def test_donut_composite_attn_round_trip_and_decoder_switch():
     ref_eager.load_state_dict(model.state_dict(), strict=True)
 
     assert model.get_attn_implementation() == {"": "sdpa", "encoder": "eager", "decoder": "sdpa"}
-    assert model.encoder.config._attn_implementation == "eager"
-    assert model.decoder.config._attn_implementation == "sdpa"
+    assert model.encoder.config.resolved_attn == "eager"
+    assert model.decoder.config.resolved_attn == "sdpa"
 
     pixels = torch.randn(1, 3, 29, 37)
     ids = torch.tensor([[55, 13, 10]])
@@ -202,13 +202,13 @@ def test_donut_composite_attn_round_trip_and_decoder_switch():
 
     model.set_attn_implementation({"encoder": "eager", "decoder": "sdpa"})
     assert model.get_attn_implementation() == {"": "sdpa", "encoder": "eager", "decoder": "sdpa"}
-    assert model.decoder.config._attn_implementation == "sdpa"
+    assert model.decoder.config.resolved_attn == "sdpa"
     assert _count_cpu_sdpa_calls(lambda: run_enc(model)) == 0
     assert _count_cpu_sdpa_calls(lambda: run_dec(model, enc_hidden)) > 0
 
     model.set_attn_implementation({"decoder": "eager"})
     assert model.get_attn_implementation() == {"": "sdpa", "encoder": "eager", "decoder": "eager"}
-    assert model.decoder.config._attn_implementation == "eager"
+    assert model.decoder.config.resolved_attn == "eager"
     assert _count_cpu_sdpa_calls(lambda: run_dec(model, enc_hidden)) == 0
     with torch.no_grad():
         torch.testing.assert_close(run_enc(model), run_enc(ref_eager))
@@ -216,15 +216,15 @@ def test_donut_composite_attn_round_trip_and_decoder_switch():
 
     model.set_attn_implementation({"decoder": "sdpa"})
     assert model.get_attn_implementation() == {"": "sdpa", "encoder": "eager", "decoder": "sdpa"}
-    assert model.decoder.config._attn_implementation == "sdpa"
+    assert model.decoder.config.resolved_attn == "sdpa"
     assert _count_cpu_sdpa_calls(lambda: run_dec(model, enc_hidden)) > 0
     with torch.no_grad():
         torch.testing.assert_close(run_enc(model), run_enc(ref_default))
         torch.testing.assert_close(run_dec(model, enc_hidden), run_dec(ref_default, run_enc(ref_default)))
 
     model.set_attn_implementation({"decoder": {"": "eager"}})
-    assert model.decoder.config._attn_implementation == "eager"
-    assert model.config.decoder._attn_implementation == "eager"
+    assert model.decoder.config.resolved_attn == "eager"
+    assert model.config.decoder.resolved_attn == "eager"
     assert model.get_attn_implementation()["decoder"] == "eager"
 
     settings_before_noop = _donut_settings(model)
@@ -237,10 +237,10 @@ def test_donut_composite_attn_round_trip_and_decoder_switch():
 
     model.set_attn_implementation("eager")
     assert model.get_attn_implementation() == {"": "eager", "encoder": "eager", "decoder": "eager"}
-    assert model.decoder.config._attn_implementation == "eager"
+    assert model.decoder.config.resolved_attn == "eager"
     model.set_attn_implementation(None)
     assert model.get_attn_implementation() == {"": "sdpa", "encoder": "eager", "decoder": "sdpa"}
-    assert model.decoder.config._attn_implementation == "sdpa"
+    assert model.decoder.config.resolved_attn == "sdpa"
 
 
 @pytest.mark.parametrize(
@@ -262,19 +262,19 @@ def test_donut_config_rejects_unknown_component_key_at_construction():
     options["attn_implementation"] = {"": "sdpa", "encoder": "sdpa", "decoder": "sdpa"}
     cfg = DonutConfig.from_dict(options)
     with pytest.raises(ValueError, match="bad"):
-        cfg._attn_implementation = {"encoder": "eager", "decoder": {"bad": "sdpa"}}
+        cfg.resolved_attn = {"encoder": "eager", "decoder": {"bad": "sdpa"}}
     with pytest.raises(ValueError, match="encoder"):
-        cfg._attn_implementation = {"": {"encoder": "eager"}}
-    assert cfg._attn_implementation == "sdpa"
-    assert cfg.encoder._attn_implementation == "sdpa"
-    assert cfg.decoder._attn_implementation == "sdpa"
+        cfg.resolved_attn = {"": {"encoder": "eager"}}
+    assert cfg.resolved_attn == "sdpa"
+    assert cfg.encoder.resolved_attn == "sdpa"
+    assert cfg.decoder.resolved_attn == "sdpa"
 
-    cfg._attn_implementation = {"": {}, "encoder": {"": {}}}
-    assert cfg._attn_implementation == "sdpa"
-    assert cfg.encoder._attn_implementation == "sdpa"
-    cfg._attn_implementation = {"": {"": "eager"}, "encoder": {"": {"": "eager"}}}
-    assert cfg._attn_implementation == "eager"
-    assert cfg.encoder._attn_implementation == "eager"
+    cfg.resolved_attn = {"": {}, "encoder": {"": {}}}
+    assert cfg.resolved_attn == "sdpa"
+    assert cfg.encoder.resolved_attn == "sdpa"
+    cfg.resolved_attn = {"": {"": "eager"}, "encoder": {"": {"": "eager"}}}
+    assert cfg.resolved_attn == "eager"
+    assert cfg.encoder.resolved_attn == "eager"
 
     from types import SimpleNamespace
 
@@ -288,26 +288,26 @@ def test_donut_config_rejects_unknown_component_key_at_construction():
             self.enc = enc
             super().__init__(**kwargs)
 
-    ns_holder = _Holder(SimpleNamespace(_attn_implementation="sdpa"), attn_implementation="sdpa")
-    ns_holder._attn_implementation = {"enc": {}}
-    assert ns_holder.enc._attn_implementation == "sdpa"
-    ns_holder._attn_implementation = {"enc": {"": "eager"}}
-    assert ns_holder.enc._attn_implementation == "eager"
+    ns_holder = _Holder(SimpleNamespace(resolved_attn="sdpa"), attn_implementation="sdpa")
+    ns_holder.resolved_attn = {"enc": {}}
+    assert ns_holder.enc.resolved_attn == "sdpa"
+    ns_holder.resolved_attn = {"enc": {"": "eager"}}
+    assert ns_holder.enc.resolved_attn == "eager"
     with pytest.raises(ValueError):
-        ns_holder._attn_implementation = {"": {1: "eager", "a": "sdpa"}}
-    assert ns_holder._attn_implementation == "sdpa"
+        ns_holder.resolved_attn = {"": {1: "eager", "a": "sdpa"}}
+    assert ns_holder.resolved_attn == "sdpa"
 
-    bad_holder = _Holder(SimpleNamespace(_attn_implementation="sdpa"), attn_implementation="sdpa")
+    bad_holder = _Holder(SimpleNamespace(resolved_attn="sdpa"), attn_implementation="sdpa")
     bad_holder.enc = {}
     with pytest.raises(ValueError, match="enc"):
-        bad_holder._attn_implementation = {"": "eager", "enc": {"": "eager"}}
-    assert bad_holder._attn_implementation == "sdpa"
+        bad_holder.resolved_attn = {"": "eager", "enc": {"": "eager"}}
+    assert bad_holder.resolved_attn == "sdpa"
     with pytest.raises(ValueError, match="enc"):
-        bad_holder._attn_implementation = {"": "eager", "enc": "eager"}
-    assert bad_holder._attn_implementation == "sdpa"
+        bad_holder.resolved_attn = {"": "eager", "enc": "eager"}
+    assert bad_holder.resolved_attn == "sdpa"
     with pytest.raises(ValueError, match="enc"):
-        bad_holder._attn_implementation = "eager"
-    assert bad_holder._attn_implementation == "sdpa"
+        bad_holder.resolved_attn = "eager"
+    assert bad_holder.resolved_attn == "sdpa"
 
     class _LeafCfg(ConfigBase):
         model_type = "dummy_leaf"
@@ -329,24 +329,24 @@ def test_donut_config_rejects_unknown_component_key_at_construction():
             self.mid = mid
             super().__init__(**kwargs)
 
-    mid_cfg = _MidCfg(SimpleNamespace(_attn_implementation="sdpa"), attn_implementation="sdpa")
+    mid_cfg = _MidCfg(SimpleNamespace(resolved_attn="sdpa"), attn_implementation="sdpa")
     root_cfg = _RootCfg(_LeafCfg(attn_implementation="sdpa"), mid_cfg, attn_implementation="sdpa")
     mid_cfg.bad = {}
     for req in ("eager", {"ok": "eager", "mid": "eager"}):
         with pytest.raises(ValueError, match="bad"):
-            root_cfg._attn_implementation = req
+            root_cfg.resolved_attn = req
         assert (
-            root_cfg._attn_implementation,
-            root_cfg.ok._attn_implementation,
-            root_cfg.mid._attn_implementation,
+            root_cfg.resolved_attn,
+            root_cfg.ok.resolved_attn,
+            root_cfg.mid.resolved_attn,
         ) == ("sdpa", "sdpa", "sdpa")
 
     cyc: dict = {}
     cyc[""] = cyc
     with pytest.raises(ValueError, match="[Cc]yclic"):
-        ns_holder._attn_implementation = cyc
+        ns_holder.resolved_attn = cyc
     with pytest.raises(ValueError, match="[Cc]yclic"):
-        ns_holder._attn_implementation = {"": cyc}
+        ns_holder.resolved_attn = {"": cyc}
 
 
 @pytest.mark.parametrize(
@@ -408,10 +408,10 @@ def test_composite_shared_config_conflict_and_nested_layer_setter():
 
     composite = _Composite()
     before = (
-        composite.config._attn_implementation,
-        shared._attn_implementation,
-        sibling_cfg._attn_implementation,
-        sam_cfg._attn_implementation,
+        composite.config.resolved_attn,
+        shared.resolved_attn,
+        sibling_cfg.resolved_attn,
+        sam_cfg.resolved_attn,
     )
 
     with pytest.raises(ValueError, match=r"sub_a.*sub_b|sub_b.*sub_a"):
@@ -431,26 +431,26 @@ def test_composite_shared_config_conflict_and_nested_layer_setter():
         composite.set_attn_implementation({"sam": "flash_attention_2"})
 
     assert (
-        composite.config._attn_implementation,
-        shared._attn_implementation,
-        sibling_cfg._attn_implementation,
-        sam_cfg._attn_implementation,
+        composite.config.resolved_attn,
+        shared.resolved_attn,
+        sibling_cfg.resolved_attn,
+        sam_cfg.resolved_attn,
     ) == before
     assert all(layer.self_attn.attn_implementation == "sdpa" for layer in composite.sam.encoder.layers)
 
     composite.set_attn_implementation({"": {"": {"": "eager"}}})
-    assert composite.config._attn_implementation == "eager"
-    assert shared._attn_implementation == "eager"
+    assert composite.config.resolved_attn == "eager"
+    assert shared.resolved_attn == "eager"
 
     composite.set_attn_implementation({"sam": "eager", "sub_a": "eager", "sub_b": "eager"})
-    assert composite.sam.config._attn_implementation == "eager"
+    assert composite.sam.config.resolved_attn == "eager"
     assert all(layer.self_attn.attn_implementation == "eager" for layer in composite.sam.encoder.layers)
     assert all(
         layer.self_attn.attn_implementation == "eager"
         for layer in composite.sam.mask_decoder.transformer.layers
     )
     assert composite.sam.mask_decoder.transformer.final_attn_token_to_image.attn_implementation == "eager"
-    assert sibling_cfg._attn_implementation == "sdpa"
+    assert sibling_cfg.resolved_attn == "sdpa"
 
     gemma_cfg = Gemma3Config(
         text_config={
@@ -468,21 +468,21 @@ def test_composite_shared_config_conflict_and_nested_layer_setter():
         gemma.set_attn_implementation({"": "eager", "model": "sdpa"})
     with pytest.raises(ValueError, match=r"text_config.*model\.language_model|model\.language_model.*text_config"):
         gemma.set_attn_implementation({"text_config": "eager", "model.language_model": "sdpa"})
-    assert gemma.config._attn_implementation == "sdpa"
-    assert gemma.config.text_config._attn_implementation == "sdpa"
-    assert gemma.config.vision_config._attn_implementation == "sdpa"
+    assert gemma.config.resolved_attn == "sdpa"
+    assert gemma.config.text_config.resolved_attn == "sdpa"
+    assert gemma.config.vision_config.resolved_attn == "sdpa"
     gemma.set_attn_implementation({"text_config": "eager"})
-    assert gemma.config.text_config._attn_implementation == "eager"
-    assert gemma.config.vision_config._attn_implementation == "sdpa"
+    assert gemma.config.text_config.resolved_attn == "eager"
+    assert gemma.config.vision_config.resolved_attn == "sdpa"
     gemma.set_attn_implementation({"model.language_model": "sdpa"})
-    assert gemma.config.text_config._attn_implementation == "sdpa"
-    assert gemma.config.vision_config._attn_implementation == "sdpa"
+    assert gemma.config.text_config.resolved_attn == "sdpa"
+    assert gemma.config.vision_config.resolved_attn == "sdpa"
     with pytest.raises(ValueError, match=r"model\.text_config.*text_config|text_config.*model\.text_config"):
         gemma.set_attn_implementation({"model": "eager", "text_config": "sdpa"})
     gemma.set_attn_implementation({"model": "eager"})
-    assert gemma.config._attn_implementation == "eager"
-    assert gemma.config.text_config._attn_implementation == "eager"
-    assert gemma.config.vision_config._attn_implementation == "eager"
+    assert gemma.config.resolved_attn == "eager"
+    assert gemma.config.text_config.resolved_attn == "eager"
+    assert gemma.config.vision_config.resolved_attn == "eager"
 
 
 def test_sam_and_sam2_reject_paged_backends_without_mutating():
@@ -514,12 +514,12 @@ def test_sam_and_sam2_reject_paged_backends_without_mutating():
     for bad in ("paged|sdpa", "paged|eager"):
         with pytest.raises(ValueError, match="does not support"):
             wrap.sam.set_attn_implementation(bad)
-        assert wrap.sam.config._attn_implementation == "sdpa"
+        assert wrap.sam.config.resolved_attn == "sdpa"
         assert all(layer.self_attn.attn_implementation == "sdpa" for layer in wrap.sam.encoder.layers)
 
         with pytest.raises(ValueError, match="does not support"):
             wrap.sam2.set_attn_implementation(bad)
-        assert wrap.sam2.config._attn_implementation == "sdpa"
+        assert wrap.sam2.config.resolved_attn == "sdpa"
         assert all(block.self_attn.attn_implementation == "sdpa" for block in wrap.sam2.embeddings.blocks)
         assert all(layer.self_attn.attn_implementation == "sdpa" for layer in wrap.sam2.encoder.layers)
         assert all(
@@ -529,18 +529,18 @@ def test_sam_and_sam2_reject_paged_backends_without_mutating():
 
         with pytest.raises(ValueError, match=r"does not support.*sam2"):
             wrap.set_attn_implementation({"sam2": bad, "sibling": "eager"})
-        assert wrap.sam2.config._attn_implementation == "sdpa"
-        assert wrap.sibling.config._attn_implementation == "sdpa"
+        assert wrap.sam2.config.resolved_attn == "sdpa"
+        assert wrap.sibling.config.resolved_attn == "sdpa"
 
     wrap.set_attn_implementation({"sam2": "eager"})
-    assert wrap.sam2.config._attn_implementation == "eager"
+    assert wrap.sam2.config.resolved_attn == "eager"
     assert all(block.self_attn.attn_implementation == "eager" for block in wrap.sam2.embeddings.blocks)
     assert all(layer.self_attn.attn_implementation == "eager" for layer in wrap.sam2.encoder.layers)
     assert all(
         layer.self_attn.attn_implementation == "eager"
         for layer in wrap.sam2.mask_decoder.transformer.layers
     )
-    assert wrap.sibling.config._attn_implementation == "sdpa"
+    assert wrap.sibling.config.resolved_attn == "sdpa"
 
 
 def test_hrm_text_prefix_lm_rejects_flash_attn_without_mutating():
@@ -564,7 +564,7 @@ def test_hrm_text_prefix_lm_rejects_flash_attn_without_mutating():
     for bad in ("flash_attention_2", "paged|flash_attention_2"):
         with pytest.raises(ValueError, match="prefix_lm"):
             model.set_attn_implementation(bad)
-        assert model.config._attn_implementation == "sdpa"
+        assert model.config.resolved_attn == "sdpa"
 
     non_prefix = HrmTextModel(
         HrmTextConfig(
@@ -582,7 +582,7 @@ def test_hrm_text_prefix_lm_rejects_flash_attn_without_mutating():
         )
     )
     non_prefix.set_attn_implementation("flash_attention_2")
-    assert non_prefix.config._attn_implementation == "flash_attention_2"
+    assert non_prefix.config.resolved_attn == "flash_attention_2"
 
 
 def test_nested_shared_parent_derived_subconfig_and_musicgen_local_setter():
@@ -610,7 +610,7 @@ def test_nested_shared_parent_derived_subconfig_and_musicgen_local_setter():
 
         def __init__(self, cfg):
             super().__init__(cfg)
-            self.decoder = _Leaf(_SubCfg(attn_implementation=cfg.decoder._attn_implementation))
+            self.decoder = _Leaf(_SubCfg(attn_implementation=cfg.decoder.resolved_attn))
 
     class _Outer(ModelBase):
         _supports_sdpa = True
@@ -626,28 +626,28 @@ def test_nested_shared_parent_derived_subconfig_and_musicgen_local_setter():
     assert outer.mid.decoder.config is not outer.config.decoder
 
     outer.set_attn_implementation({"mid.decoder": "eager", "mg": "eager"})
-    assert outer.mid.decoder.config._attn_implementation == "eager"
-    assert outer.config.decoder._attn_implementation == "eager"
+    assert outer.mid.decoder.config.resolved_attn == "eager"
+    assert outer.config.decoder.resolved_attn == "eager"
     assert outer.get_attn_implementation()["decoder"] == "eager"
-    assert outer.mg.config._attn_implementation == "eager"
-    assert outer.mg.decoder.config._attn_implementation == "eager"
+    assert outer.mg.config.resolved_attn == "eager"
+    assert outer.mg.decoder.config.resolved_attn == "eager"
     assert outer.mg.text_encoder.attn_implementation == "eager"
     assert all(layer.self_attn.attn_implementation == "eager" for layer in outer.mg.text_encoder.layers)
 
     outer.set_attn_implementation({"mg": {"": "sdpa"}})
-    assert outer.mg.config._attn_implementation == "sdpa"
+    assert outer.mg.config.resolved_attn == "sdpa"
     assert outer.mg.text_encoder.attn_implementation == "sdpa"
-    assert outer.mg.decoder.config._attn_implementation == "eager"
+    assert outer.mg.decoder.config.resolved_attn == "eager"
 
     with pytest.raises(ValueError, match=r"mg\.decoder"):
         outer.set_attn_implementation({"mg": "sdpa", "mg.decoder": "eager"})
-    assert outer.mg.config._attn_implementation == "sdpa"
+    assert outer.mg.config.resolved_attn == "sdpa"
     assert outer.mg.text_encoder.attn_implementation == "sdpa"
-    assert outer.mg.decoder.config._attn_implementation == "eager"
+    assert outer.mg.decoder.config.resolved_attn == "eager"
 
     outer.set_attn_implementation({"decoder": "sdpa"})
-    assert outer.mid.decoder.config._attn_implementation == "sdpa"
-    assert outer.config.decoder._attn_implementation == "sdpa"
+    assert outer.mid.decoder.config.resolved_attn == "sdpa"
+    assert outer.config.decoder.resolved_attn == "sdpa"
     assert outer.get_attn_implementation()["decoder"] == "sdpa"
 
     class _EagerLeaf(ModelBase):
@@ -673,5 +673,66 @@ def test_nested_shared_parent_derived_subconfig_and_musicgen_local_setter():
     assert eager_outer.get_attn_implementation()["decoder"] == "eager"
     with pytest.raises(ValueError, match=r"does not support scaled_dot_product_attention.*decoder"):
         eager_outer.set_attn_implementation({"decoder": "sdpa"})
-    assert eager_outer.mid.decoder.config._attn_implementation == "eager"
-    assert eager_outer.config.decoder._attn_implementation == "eager"
+    assert eager_outer.mid.decoder.config.resolved_attn == "eager"
+    assert eager_outer.config.decoder.resolved_attn == "eager"
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA required",
+))])
+@torch.inference_mode()
+def test_bound_attention_switch_and_capture(device, monkeypatch):
+    from gptqmodel.capabilities import ATTN
+    from gptqmodel.models.ports.runtime import attention, masking
+
+    model = InstellaForCausalLM(_config(attn_implementation="eager")).to(device).eval()
+    ids = torch.tensor([[1, 2, 3]], device=device)
+    expected = model(ids, use_cache=False).logits
+    model.set_attn_implementation(ATTN.SDPA)
+    plan = model.config.attention_plan
+    assert plan.backend is ATTN.SDPA
+    assert plan.kernel is attention.sdpa_attn_forward
+    assert plan.mask is masking.sdpa_mask
+    assert "attention_plan" not in model.config.to_dict()
+    with pytest.raises(ValueError):
+        model.set_attn_implementation("invalid")
+    assert model.config.attention_plan is plan
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("a forward pass consulted the attention registry")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(attention.AttnInterface, "get_interface", forbidden)
+        patch.setattr(masking.AttnMaskInterface, "__getitem__", forbidden)
+        actual = model(ids, use_cache=False).logits
+        torch.testing.assert_close(actual, expected, atol=1e-5, rtol=1e-5)
+        if device == "cuda":
+            stream = torch.cuda.Stream()
+            stream.wait_stream(torch.cuda.current_stream())
+            with torch.cuda.stream(stream):
+                model(ids, use_cache=False)
+            torch.cuda.current_stream().wait_stream(stream)
+            graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(graph):
+                captured = model(ids, use_cache=False).logits
+            graph.replay()
+            torch.testing.assert_close(captured, actual)
+    model.set_attn_implementation(ATTN.EAGER)
+    assert model.config.attention_plan.kernel is None
+    assert model.config.attention_plan.mask is masking.eager_mask
+    torch.testing.assert_close(model(ids, use_cache=False).logits, expected)
+
+
+@pytest.mark.parametrize("backend", ["sdpa", "eager"])
+@torch.inference_mode()
+def test_bound_attention_fullgraph(backend):
+    from gptqmodel.models.ports.native.clip.configuration_clip import CLIPTextConfig
+    from gptqmodel.models.ports.native.clip.modeling_clip import CLIPAttn
+
+    config = CLIPTextConfig(hidden_size=32, num_attention_heads=4, attn_implementation=backend)
+    layer = CLIPAttn(config).eval()
+    layer.is_causal = False
+    inputs = torch.randn(1, 8, 32)
+    expected = layer(inputs)[0]
+    compiled = torch.compile(layer, backend="eager", fullgraph=True)
+    torch.testing.assert_close(compiled(inputs)[0], expected)

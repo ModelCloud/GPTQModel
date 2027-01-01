@@ -77,11 +77,11 @@ class UnlimitedOcrForConditionalGeneration:
     @staticmethod
     def _validate_attn(config, kwargs):
         text = config.text_config
-        implementation = kwargs.get("attn_implementation", config._attn_implementation)
+        implementation = kwargs.get("attn_implementation", config.resolved_attn)
         if isinstance(implementation, dict):
             implementation = implementation.get("text_config", implementation.get("", None))
         if implementation is None:
-            implementation = text._attn_implementation
+            implementation = text.resolved_attn
         if implementation == "eager" and text.kv_heads not in (1, text.attn_heads):
             raise ValueError(
                 "Transformers 5 Unlimited-OCR eager attention does not repeat grouped KV heads; "

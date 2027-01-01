@@ -1105,7 +1105,7 @@ class SealKVDynamicCache(TurboQuantDynamicCache):
             # packed split spans 256 tokens plus six dense splits per head.
             or seq_len >= (65536 - 6) * 256
             or q_shape[0] * q_shape[1] > 65535
-            or module.config._attn_implementation not in ("eager", "sdpa")
+            or module.config.resolved_attn not in ("eager", "sdpa")
             or options.get("output_attentions")
             or getattr(module.config, "output_attentions", False)
             or module._forward_hooks

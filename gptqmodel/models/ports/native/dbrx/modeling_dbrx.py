@@ -11,7 +11,6 @@ from gptqmodel_torch.nn import dbrx_topk
 
 from ...dbrx_ops import apply_rotary_pos_emb, eager_attn_forward, load_balancing_loss_func, router_query_mask
 from ...runtime import (
-    ALL_ATTN_FUNCTIONS,
     DynamicCache,
     GenerationMixin,
     GradientCheckpointingLayer,
@@ -62,7 +61,7 @@ class DbrxAttn(nn.Module):
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attn = self.config.attention_plan.kernel or eager_attn_forward
         result, weights = attn(self, q, k, v, attention_mask, scaling=self.scaling,
                                     dropout=self.config.attn_config.attn_pdrop if self.training else 0.0, **kwargs)
         return self.out(result.reshape(batch, length, width)), weights

@@ -344,7 +344,7 @@ def test_blip_defaults_to_eager_and_rejects_sdpa():
         config = {**config, "architectures": [model_cls.__name__]}
         config.pop("attn_implementation", None)
         model = model_cls(BlipConfig(**config))
-        assert model.config._attn_implementation == "eager"
+        assert model.config.resolved_attn == "eager"
         with pytest.raises(ValueError, match="does not support"):
             model_cls(BlipConfig(**{**config, "attn_implementation": "sdpa"}))
 

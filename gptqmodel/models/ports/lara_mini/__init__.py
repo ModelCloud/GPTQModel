@@ -24,7 +24,6 @@ from ..native.qwen3_moe.modeling_qwen3_moe import (
     Qwen3MoeTopKRouter,
 )
 from ..runtime import (
-    ALL_ATTN_FUNCTIONS,
     DynamicCache,
     GradientCheckpointingLayer,
     MoeModelOutputWithPast,
@@ -152,7 +151,7 @@ class LaraMiniAttn(Qwen3Attn):
         v = self.v(hidden_states).view(shape).transpose(1, 2)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        backend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        backend = self.config.attention_plan.kernel or eager_attn_forward
         y, weights = backend(
             self,
             q,

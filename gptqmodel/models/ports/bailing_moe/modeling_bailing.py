@@ -31,7 +31,6 @@ from gptqmodel_torch.nn import rms_norm
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
 from ..runtime import (
-    ALL_ATTN_FUNCTIONS,
     Cache,
     DynamicLayer,
     GenerationMixin,
@@ -190,7 +189,7 @@ class SparseMoeBlock(nn.Module):
 
 
 def attn_interface(config):
-    return ALL_ATTN_FUNCTIONS.get_interface(config._attn_implementation, eager_attn_forward)
+    return config.attention_plan.kernel or eager_attn_forward
 
 
 class DenseAttn(nn.Module):

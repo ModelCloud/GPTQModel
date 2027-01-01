@@ -81,7 +81,7 @@ def quantized_checkpoint(tmp_path_factory, source_model_path):
         dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
     )
-    assert model.model.config._attn_implementation == "eager"
+    assert model.model.config.resolved_attn == "eager"
     model.quantize(
         CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
         backend=BACKEND.TORCH,
@@ -166,7 +166,7 @@ def test_quantized_load_accepts_its_documented_keywords(checkpoint_without_forma
         format=FORMAT.GPTQ,
     )
 
-    assert model.model.config._attn_implementation == attn.implementation
+    assert model.model.config.resolved_attn == attn.implementation
     assert model.dtypes.compute == torch.float16
     assert model.model.dtype == torch.float16
     assert model.quantize_config.bits == 4

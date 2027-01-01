@@ -190,7 +190,7 @@ class Sam2Model(TypedModelBase):
         self.post_init()
 
     def _configure_attn(self, implementation: str | None = None):
-        implementation = self.config._attn_implementation if implementation is None else implementation
+        implementation = self.config.resolved_attn if implementation is None else implementation
         self.mask_decoder.set_attn_implementation(implementation)
         for block in (*self.embeddings.blocks, *self.encoder.layers):
             block.self_attn.attn_implementation = implementation

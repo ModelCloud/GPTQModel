@@ -45,15 +45,15 @@ def _component(config, name, defaults):
     given = config.get(name) or {}
     part = {"rope_theta": 500000.0, **defaults, **given, "model_type": "blt"}
     implementation = (
-        given.get("_attn_implementation")
+        given.get("resolved_attn")
         or given.get("attn_implementation")
-        or config.get("_attn_implementation")
+        or config.get("resolved_attn")
         or config.get("attn_implementation")
         or "sdpa"
     )
     if implementation not in ("eager", "sdpa"):
         raise ValueError(f"BLT does not support attention implementation {implementation!r}")
-    part["_attn_implementation"] = implementation
+    part["resolved_attn"] = implementation
     part["rms_norm_eps"] = given.get("norm_eps", given.get("rms_norm_eps", 1e-5))
     part["vocab"] = given.get("vocab", config.get("vocab", 260))
     if part.get("hidden_act", "silu") != "silu":
@@ -65,7 +65,7 @@ class _BltAttn(_Attn):
     def __init__(self, config, *args, **kwargs):
         super().__init__(config, *args, **kwargs)
         self.scale = self.head_dim**-0.5
-        self.attn_implementation = config.get("_attn_implementation", "sdpa")
+        self.attn_implementation = config.get("resolved_attn", "sdpa")
         self.dropout = config.get("dropout", 0.0)
 
     def position_qk(self, query, key, rotations):
@@ -187,7 +187,7 @@ class _LocalBlocks(_Blocks):
                 self.kv_heads,
                 config["rms_norm_eps"],
                 dropout=config.get("dropout", 0.0),
-                attn_implementation=config.get("_attn_implementation", "sdpa"),
+                attn_implementation=config.get("resolved_attn", "sdpa"),
             )
             for _ in range(len(self.layers) if self.cross_all else 1)
         )

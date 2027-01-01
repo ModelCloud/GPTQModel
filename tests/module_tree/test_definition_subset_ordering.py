@@ -280,7 +280,7 @@ def _build_longcat_flow():
         "num_experts_per_tok": 2,
     }.items():
         setattr(config, key, value)
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     torch.manual_seed(0)
     model = transformers.AutoModelForCausalLM.from_config(
         config, trust_remote_code=False
@@ -300,7 +300,7 @@ def _build_kimi_linear_flow():
     config.num_expert_group = 1
     config.topk_group = 1
     config.num_shared_experts = 1
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     torch.manual_seed(0)
     model = transformers.KimiLinearForCausalLM(config).eval()
     return model, KimiLinearNativeQModel, "kimi_linear", {"num_experts": 4}
@@ -311,7 +311,7 @@ def _build_nemotron_h_flow():
 
     config = _tiny_config("nemotron_h")
     config.layers_block_type = ["linear_attention", "full_attention"]
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     torch.manual_seed(0)
     model = transformers.NemotronHForCausalLM(config).eval()
     return model, MODEL_MAP["nemotron_h"], "nemotron_h", {"n_routed_experts": 4}
@@ -321,7 +321,7 @@ def _build_lfm2_moe_flow():
     from tests.test_awq_scaling_groups import _tiny_config
 
     config = _tiny_config("lfm2_moe")
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     torch.manual_seed(0)
     model = transformers.Lfm2MoeForCausalLM(config).eval()
     return model, MODEL_MAP["lfm2_moe"], "lfm2_moe", {"num_experts": 4}
@@ -351,7 +351,7 @@ def _build_bailing_moe_flow():
         layer_types=["full_attention"],
         mlp_layer_types=["dense"],
     )
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     torch.manual_seed(7)
     model = transformers.BailingHybridForCausalLM(config).eval()
     return (

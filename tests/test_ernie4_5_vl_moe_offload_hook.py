@@ -227,7 +227,7 @@ def _tiny_ernie4_5_vl_moe():
             "spatial_merge_size": 2,
         },
     )
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     return Ernie4_5_VLMoeForConditionalGeneration(config)
 
 

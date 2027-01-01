@@ -123,7 +123,7 @@ class QWenAttn(nn.Module):
                 raise ValueError("Qwen attention_mask must have rank 2 or 4")
         weights = None
         sdpa_mask = allowed if additive_bias is None else additive_bias.masked_fill(~allowed, float("-inf"))
-        if c._attn_implementation == "sdpa" and not output_attentions and head_mask is None:
+        if c.resolved_attn == "sdpa" and not output_attentions and head_mask is None:
             out = F.scaled_dot_product_attention(
                 q, k, v, attn_mask=sdpa_mask, dropout_p=c.attn_dropout_prob if self.training else 0.0
             )

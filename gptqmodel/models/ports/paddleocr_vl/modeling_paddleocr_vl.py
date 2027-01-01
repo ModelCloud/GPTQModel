@@ -19,7 +19,6 @@ from gptqmodel_torch.nn import rms_norm
 
 from ..model_entry import TypedModelBase
 from ..runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     Cache,
     DynamicCache,
@@ -108,9 +107,7 @@ class PaddleOCRVLAttn(nn.Module):
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
 
-        attn_interface = ALL_ATTN_FUNCTIONS.get_interface(
-            self.config._attn_implementation, tiled_eager_grouped_attn
-        )
+        attn_interface = self.config.attention_plan.kernel or tiled_eager_grouped_attn
         kwargs.setdefault("is_causal", self.is_causal)
         context, weights = attn_interface(
             self,
@@ -288,9 +285,7 @@ class PaddleOCRVisionAttn(nn.Module):
         query = query.transpose(0, 1).unsqueeze(0)
         key = key.transpose(0, 1).unsqueeze(0)
         value = value.transpose(0, 1).unsqueeze(0)
-        attn_interface = ALL_ATTN_FUNCTIONS.get_interface(
-            self.config._attn_implementation, tiled_eager_grouped_attn
-        )
+        attn_interface = self.config.attention_plan.kernel or tiled_eager_grouped_attn
         context, _ = attn_interface(
             self,
             query,

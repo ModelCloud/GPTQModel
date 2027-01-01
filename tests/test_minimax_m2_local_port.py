@@ -88,7 +88,7 @@ def tiny_config(model_type, kv=2, layout="mixed", rotary_dim=4, shared=False, po
     if head_dim is not None:
         values["head_dim"] = head_dim
     config = NativeConfig.build(model_type, **values)
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     return config
 
 

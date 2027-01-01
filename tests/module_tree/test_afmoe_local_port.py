@@ -52,7 +52,7 @@ def test_full_native_meta_inventory_matches_pinned_checkpoint_schema(checkpoint)
 def _native_config(config):
     return VendoredAfmoeConfig.from_dict(
         config.to_dict(),
-        attn_implementation=config._attn_implementation,
+        attn_implementation=config.resolved_attn,
         experts_implementation=config._experts_implementation,
     )
 

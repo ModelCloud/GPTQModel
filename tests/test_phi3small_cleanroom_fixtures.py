@@ -788,7 +788,7 @@ def test_public_compatibility_aliases_and_sdpa(work_dir, cleanroom):
     config = Phi3SmallConfig.from_dict(cleanroom["configs"]["dense"])
     assert config.layer_types == ["full_attention"] * config.layers_hidden
     assert isinstance(config.dummy_token_indices, tuple)
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     model = Phi3SmallForCausalLM(config).eval()
     assert model.model.rotary_emb is model.model.rotary_embeddings
     assert torch.equal(
@@ -806,7 +806,7 @@ def test_public_compatibility_aliases_and_sdpa(work_dir, cleanroom):
             attention_mask=torch.ones_like(inputs["input_ids"]),
             position_ids=inputs["position_ids"],
         ).logits
-    model.config._attn_implementation = "sdpa"
+    model.config.resolved_attn = "sdpa"
     seen_masks = []
     handle = model.model.layers[0].self_attn.register_forward_pre_hook(
         lambda _module, _args, kwargs: seen_masks.append(kwargs.get("attention_mask")),
@@ -1085,7 +1085,7 @@ def test_dense_invalid_grid_preserves_cache(work_dir, cleanroom, heads, rows):
 def test_dense_fully_masked_additive_row(work_dir, cleanroom, implementation):
     model, _ = _load_released(work_dir, cleanroom, "dense")
     model.eval()
-    model.config._attn_implementation = implementation
+    model.config.resolved_attn = implementation
     ids = cleanroom["inputs"]["input_ids"][:, 3:9]
     keep = torch.ones(1, 1, 6, 6, dtype=torch.bool).tril()
     keep[..., 0] = False

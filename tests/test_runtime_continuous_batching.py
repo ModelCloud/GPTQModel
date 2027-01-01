@@ -182,7 +182,8 @@ def _config(
         vocab_size=vocab_size,
         sliding_window=sliding_window,
         kv_lora_rank=kv_lora_rank,
-        _attn_implementation=attn_implementation,
+        resolved_attn=attn_implementation,
+        _attn_implementation=attn_implementation,  # Transformers oracle only
         compile_config=None,
     )
 
@@ -789,7 +790,7 @@ def test_drain_queue_matches_framework():
 
 def test_attn_mask_is_needed_matches_framework():
     for implementation in ("paged|eager", "sdpa", "eager", "flash_attention_2"):
-        config = SimpleNamespace(_attn_implementation=implementation)
+        config = _config(attn_implementation=implementation)
         assert utils.attn_mask_is_needed(config) == framework_attn_mask_is_needed(config)
 
 
@@ -1138,7 +1139,8 @@ class _FakeCausalLM(torch.nn.Module):
 
     def set_attn_implementation(self, implementation, **kwargs):
         self.attn_implementations.append(implementation)
-        self.config._attn_implementation = implementation
+        self.config.resolved_attn = implementation
+        self.config._attn_implementation = implementation  # Transformers oracle only
 
     def _get_logits_processor(self, generation_config):
         return self._logits_processor_factory()
@@ -1332,7 +1334,7 @@ def test_continuous_batching_manager_matches_framework():
     )
 
     assert package_model.attn_implementations == framework_model.attn_implementations == ["paged|eager"]
-    assert package_config._attn_implementation == framework_config._attn_implementation == "paged|eager"
+    assert package_config.resolved_attn == framework_config._attn_implementation == "paged|eager"
     assert package_manager.continuous_batching_config.__dict__ == _framework_fields(framework_manager.continuous_batching_config)
     assert package_manager.logit_processor.do_processing is framework_manager.logit_processor.do_processing is False
     assert package_manager.is_tp_driver is framework_manager.is_tp_driver is True
@@ -1546,7 +1548,7 @@ def test_continuous_mixin_lifecycle():
     )
     assert isinstance(manager, continuous_api.ContinuousBatchingManager)
     assert manager.model is model
-    assert model.config._attn_implementation == "paged|eager"
+    assert model.config.resolved_attn == "paged|eager"
 
     model._cached_continuous_batching_manager = manager
     assert model.init_continuous_batching() is manager

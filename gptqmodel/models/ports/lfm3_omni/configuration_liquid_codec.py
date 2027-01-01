@@ -99,7 +99,7 @@ class LiquidCodecConfig(ModelingConfig):
         attention_type = "full_attention" if sliding_window is None else "sliding_attention"
         return Lfm3Config(
             # the backbones are not sub-configs, so the requested attention implementation is handed over here
-            attn_implementation=self._attn_implementation,
+            attn_implementation=self.resolved_attn,
             vocab_size=1,
             pad_token_id=None,
             bos_token_id=None,

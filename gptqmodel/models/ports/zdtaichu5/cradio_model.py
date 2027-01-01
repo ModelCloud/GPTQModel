@@ -544,7 +544,7 @@ def create_vit_from_config(config: RADIOConfig) -> Tuple[VisionTransformer, bool
         global_pool="",
     )
     for block in model.blocks:
-        block.attn.fused_attn = config._attn_implementation == "sdpa"
+        block.attn.fused_attn = config.resolved_attn == "sdpa"
 
     # The ZDTaichu checkpoint was exported after RADIO removed the final ViT norm/head
     # and replaced patch embedding, cls token, and absolute pos embedding with CPE.

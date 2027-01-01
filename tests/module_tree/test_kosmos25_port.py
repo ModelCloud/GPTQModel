@@ -100,7 +100,7 @@ def test_processor_vision_segment_embeddings_and_cached_decode_match_reference()
                                atol=1e-6, rtol=1e-5)
 
     config = hf.Kosmos2_5Config(**settings())
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     with torch.random.fork_rng():
         torch.manual_seed(470)
         reference = hf.Kosmos2_5ForConditionalGeneration(config).eval()
@@ -182,7 +182,7 @@ def test_half_precision_matches_reference(dtype):
     reference_patches = external_processor(images(), return_tensors="pt").flattened_patches
 
     config = hf.Kosmos2_5Config(**settings())
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     with torch.random.fork_rng():
         torch.manual_seed(470)
         reference = hf.Kosmos2_5ForConditionalGeneration(config).eval()

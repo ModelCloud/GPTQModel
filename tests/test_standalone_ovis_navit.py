@@ -138,7 +138,7 @@ def _source(variant):
 
     definition, config_class = CASES[0 if variant == "moe" else 1]
     config = tiny_config(config_class, fullatt_block_indexes=[0])
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     reference = definition.loader.build(config, dtype=torch.float32).eval()
     reference.llm.set_experts_implementation("eager")
     return reference

@@ -353,14 +353,14 @@ def test_attn_implementation_propagates_to_subconfigs_and_models():
 
     for implementation in ("eager", "sdpa"):
         config = PI05Config(**{**tiny_config(), "attn_implementation": implementation})
-        assert config.vlm_config._attn_implementation == implementation
-        assert config.vlm_config.text_config._attn_implementation == implementation
-        assert config.vlm_config.vision_config._attn_implementation == implementation
-        assert config.dit_config._attn_implementation == implementation
+        assert config.vlm_config.resolved_attn == implementation
+        assert config.vlm_config.text_config.resolved_attn == implementation
+        assert config.vlm_config.vision_config.resolved_attn == implementation
+        assert config.dit_config.resolved_attn == implementation
         model = PI05Model(config)
-        assert model.vlm.vision_tower.config._attn_implementation == implementation
-        assert model.vlm.language_model.config._attn_implementation == implementation
-        assert model.config.dit_config._attn_implementation == implementation
+        assert model.vlm.vision_tower.config.resolved_attn == implementation
+        assert model.vlm.language_model.config.resolved_attn == implementation
+        assert model.config.dit_config.resolved_attn == implementation
 
 
 @pytest.mark.parametrize(

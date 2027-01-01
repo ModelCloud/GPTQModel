@@ -226,7 +226,7 @@ def test_independent_full_decoder_equations_and_rotated_kv(moe, shared, kv, bias
         rope_theta=500000 if moe else 10000,
         attn_implementation=implementation,
     )
-    assert model.config._attn_implementation == implementation
+    assert model.config.resolved_attn == implementation
     ids = torch.tensor([[4, 9, 12, 8, 7], [7, 11, 14, 16, 18]])
     mask = torch.ones_like(ids)
     mask[1, 0] = 0
@@ -729,7 +729,7 @@ def test_released_index_metadata_preserves_exported_rope_without_loading_pickle(
     config = tiny_config(num_experts=4, moe_top_k=2)
     raw = config.to_dict()
     del raw["xverse_rope_persistent"]
-    raw["_attn_implementation"] = "flash_attention_2"
+    raw["resolved_attn"] = "flash_attention_2"
     (checkpoint / "config.json").write_text(json.dumps(raw))
     weight_map = {"model.embed_tokens.weight": "never-read.bin"}
     if persistent:
@@ -737,11 +737,11 @@ def test_released_index_metadata_preserves_exported_rope_without_loading_pickle(
     (checkpoint / index_name).write_text(json.dumps({"weight_map": weight_map}))
     loaded = load_model_config(tmp_path, subfolder=subfolder)
     assert loaded.xverse_rope_persistent is persistent
-    assert loaded._attn_implementation is None
+    assert loaded.resolved_attn is None
     model = XverseQModel.loader.build(loaded)
     assert ("model.layers.0.self_attn.rotary_emb.inv_freq" in model.state_dict()) is persistent
-    assert model.config._attn_implementation == "sdpa"
-    assert XverseQModel.loader.build(loaded, attn_implementation="eager").config._attn_implementation == "eager"
+    assert model.config.resolved_attn == "sdpa"
+    assert XverseQModel.loader.build(loaded, attn_implementation="eager").config.resolved_attn == "eager"
     loaded.save(tmp_path / "roundtrip")
     assert XverseQModel.loader.load_config(tmp_path / "roundtrip").xverse_rope_persistent is persistent
 

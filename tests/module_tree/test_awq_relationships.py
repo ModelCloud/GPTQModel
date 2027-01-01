@@ -75,7 +75,7 @@ def case(request):
         )
         for name, value in overrides.items():
             setattr(config, name, value)
-        config._attn_implementation = "eager"
+        config.resolved_attn = "eager"
         definition = MODEL_MAP[family]
         # Build the vendored runtime the definition describes. The stock
         # Transformers classes still use released leaf names (`q_proj`,
@@ -95,7 +95,7 @@ def case(request):
             from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
 
             vendored = CONFIG_MAPPING[family].from_dict(config.to_dict())
-        vendored._attn_implementation = config._attn_implementation
+        vendored.resolved_attn = config.resolved_attn
         model = definition.loader.build(vendored)
         model = model.eval()
         _convert_model_with_defuser(definition, model, cleanup_original=False)
@@ -262,12 +262,12 @@ def test_native_branched_decoders(family, kv_heads):
             hidden_size=32, intermediate_size=64, num_hidden_layers=1, num_attention_heads=4,
             num_key_value_heads=kv_heads, vocab_size=128, eos_token_id=2, layer_types=["full_attention"],
         )
-        config._attn_implementation = "eager"
+        config.resolved_attn = "eager"
         positions = (torch.ones(1, 8, 8), torch.zeros(1, 8, 8))
         if family == "gemma3n_text":
             config = Gemma3nTextConfig.from_dict(config.to_dict())
             config.num_kv_shared_layers = 0
-            config._attn_implementation = "eager"
+            config.resolved_attn = "eager"
             layer = Gemma3nTextDecoderLayer(config, 0).eval()
             hidden = torch.randn(config.altup_num_inputs, 1, 8, 32)
             per_layer = torch.randn(1, 8, config.hidden_size_per_layer_input)

@@ -27,7 +27,7 @@ def spark_checkpoint(request, tmp_path_factory):
             "partial_rotary_factor": 0.5, "rope_theta": 5000000,
         }},
     )
-    config._attn_implementation = "sdpa"
+    config.resolved_attn = "sdpa"
     with torch.random.fork_rng(devices=[]), torch.no_grad():
         torch.manual_seed(172)
         oracle = Spark2_5ForCausalLM(config).eval()

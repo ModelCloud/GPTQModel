@@ -425,7 +425,7 @@ def test_dense_attention_weights_keep_causality_with_sdpa_requested():
         mixer_types=["minicpm4", "minicpm4"],
         tie_word_embeddings=False,
     )
-    config._attn_implementation = "sdpa"
+    config.resolved_attn = "sdpa"
     model = MiniCPMSALAForCausalLM(config).eval()
     ids = torch.tensor([[1, 2, 3, 4, 5]])
     with torch.inference_mode():
@@ -456,7 +456,7 @@ def test_low_precision_attention_with_fp32_additive_mask(dtype, device):
     model = MiniCPMSALAForCausalLM(
         _tiny_config(mixer_types=["minicpm4"], attention_bias=True)
     ).to(device=device, dtype=dtype).eval()
-    model.config._attn_implementation = "sdpa"
+    model.config.resolved_attn = "sdpa"
     ids = torch.tensor([[1, 2, 3, 4]], device=device)
     visible = torch.ones(1, 2, 4, 4, device=device, dtype=torch.bool).tril()
     visible[..., 0, :] = False

@@ -16,7 +16,10 @@ class _Config(PreTrainedConfig):
 
     def __init__(self, attn="eager", sliding_window=None):
         super().__init__()
-        self._attn_implementation = attn
+        from gptqmodel.models.ports.runtime.attention import resolve_attn
+
+        self.resolved_attn = attn
+        self.attention_plan = resolve_attn(attn)
         self._attn_implementation_internal = attn
         self.sliding_window = sliding_window
         self.sliding_window_pattern = None

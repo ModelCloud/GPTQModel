@@ -113,7 +113,7 @@ def _build_tiny_ported_model(
     payload.pop("torch_dtype", None)
     payload["dtype"] = str(dtype).removeprefix("torch.")
     config = _local_class(loader.config_class).from_dict(payload)
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     model = loader.build(config).to(dtype=dtype).eval()
     model.save(target)
     build_wordlevel_tokenizer(int(getattr(config, "vocab_size", 128))).save(target)
@@ -156,7 +156,7 @@ def build_tiny_remote_model(
     for attr in ("dtype", "torch_dtype"):
         if hasattr(config, attr):
             setattr(config, attr, dtype)
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
 
     class_ref = model_class_ref
     if class_ref is None:
@@ -219,7 +219,7 @@ def build_tiny_qwen2_vl(source: str | Path, target: str | Path) -> Path:
     vision.hidden_size = 32
     vision.intermediate_size = 64
     vision.num_heads = 4
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
 
     Qwen2VLForConditionalGeneration(config).eval().save(target)
     build_wordlevel_tokenizer(128).save(target)

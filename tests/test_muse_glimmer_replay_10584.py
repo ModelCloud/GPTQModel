@@ -42,7 +42,7 @@ def _tiny_text_config() -> MuseGlimmerTextConfig:
         eos_token_id=2,
         rope_parameters={"rope_theta": 500000.0, "rope_type": "default"},
     )
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     return config
 
 

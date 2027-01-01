@@ -10,4 +10,4 @@ class MBartStackConfig(FairseqStackConfig):
 
     @classmethod
     def from_mbart(cls, config, *, decoder=False):
-        return cls.from_parent(config, decoder=decoder, attn_implementation=config._attn_implementation)
+        return cls.from_parent(config, decoder=decoder, attn_implementation=config.resolved_attn)

@@ -138,7 +138,7 @@ def test_awq_staged_gsq_defaults_follow_native_llama_projection_names():
     from gptqmodel.looper.named_module import NamedModule
 
     model = _native_llama().eval()
-    model.config._attn_implementation = "eager"
+    model.config.resolved_attn = "eager"
     layer = model.model.layers[0]
     names = (
         "self_attn.q",

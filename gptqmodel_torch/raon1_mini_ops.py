@@ -358,7 +358,7 @@ class Raon1MiniMLA(nn.Module):
             # Chunked prefill after cached tokens: explicit causal mask with the cache offset.
             offset = kv_len - seq
             attention_mask = torch.ones(seq, kv_len, dtype=torch.bool, device=hidden.device).tril(offset)[None, None]
-        if self.config._attn_implementation == "eager":
+        if self.config.resolved_attn == "eager":
             scores = query.float() @ key.float().transpose(-1, -2) * self.softmax_scale
             if attention_mask is None and seq > 1:
                 attention_mask = torch.ones(seq, kv_len, dtype=torch.bool, device=hidden.device).tril(kv_len - seq)

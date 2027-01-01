@@ -20,8 +20,10 @@ import pcre
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import ATTN
+
 from ..rope_parameters import ROPE_INIT_FUNCTIONS
-from .attention import ALL_ATTN_FUNCTIONS, attn_backend_name
+from .attention import ALL_ATTN_FUNCTIONS, attn_backend_name, resolve_attn
 from .generation import CompileConfig, GenerationConfig
 from .loss import LOSS_MAPPING
 from .output_capturing import _CAN_RECORD_REGISTRY
@@ -149,14 +151,14 @@ class ModelBase(_ParallelPlanMixin, nn.Module):
         self.kernel_config = None
         self.warnings_issued = {}
 
-        requested_attn = config._attn_implementation
+        requested_attn = config.resolved_attn
         attn = self._check_and_adjust_attn_implementation(requested_attn, is_init_check=True)
         if attn != requested_attn:
             # Composite configs apply scalar writes recursively. Let each child resolve its own backend.
             if config.sub_configs:
-                config._attn_implementation_internal = attn
+                config.bind_attn(attn)
             else:
-                config._attn_implementation = attn
+                config.resolved_attn = attn
         if config._experts_implementation is None:
             config._experts_implementation_internal = (
                 "grouped_mm" if self._can_set_experts_implementation() else "eager"
@@ -218,11 +220,11 @@ class ModelBase(_ParallelPlanMixin, nn.Module):
         self.config._experts_implementation = experts_implementation
 
     def get_attn_implementation(self) -> dict[str, str | None]:
-        implementations = {"": self.config._attn_implementation}
+        implementations = {"": self.config.resolved_attn}
         for key in self.config.sub_configs:
             subconfig = getattr(self.config, key, None)
             if subconfig is not None:
-                implementations[key] = subconfig._attn_implementation
+                implementations[key] = subconfig.resolved_attn
         return implementations
 
     def _apply_local_attn_implementation(self, implementation: str) -> None:
@@ -300,9 +302,9 @@ class ModelBase(_ParallelPlanMixin, nn.Module):
             owners = config_to_models.get(derived_cfg_id)
             if not owners:
                 continue
-            effective = owners[0][1].config._attn_implementation
+            effective = owners[0][1].config.resolved_attn
             for _, subconfig in pairs:
-                subconfig._attn_implementation_internal = effective
+                subconfig.bind_attn(effective)
 
     @staticmethod
     def _validate_component_attn(
@@ -345,6 +347,8 @@ class ModelBase(_ParallelPlanMixin, nn.Module):
         *,
         allow_all_kernels: bool,
     ) -> None:
+        if isinstance(value, ATTN):
+            value = None if value is ATTN.AUTO else value.value
         resolved_values = [
             self._validate_component_attn(
                 owner, path, value, allow_all_kernels=allow_all_kernels
@@ -434,7 +438,7 @@ class ModelBase(_ParallelPlanMixin, nn.Module):
             )
 
     def set_attn_implementation(
-        self, attn_implementation: str | dict | None, allow_all_kernels: bool = False
+        self, attn_implementation: ATTN | str | dict | None, allow_all_kernels: bool = False
     ) -> None:
         """Switch the attention backend on this model and its nested submodels.
 
@@ -472,8 +476,10 @@ class ModelBase(_ParallelPlanMixin, nn.Module):
                     )
                 planned_modules[id(module)] = (module, resolved)
 
-        for _, cfg, resolved in planned_configs.values():
-            cfg._attn_implementation_internal = resolved
+        # Resolve every callable before publishing any part of the switch.
+        bindings = [(cfg, resolve_attn(name)) for _, cfg, name in planned_configs.values()]
+        for cfg, plan in bindings:
+            cfg.attention_plan = plan
         for module, resolved in planned_modules.values():
             module._apply_local_attn_implementation(resolved)
 

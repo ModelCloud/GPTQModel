@@ -26,7 +26,7 @@ def _model_config():
     text.moe_k = 2
     text.moe_num_experts = 3
     text.rope_parameters["mrope_section"] = [3, 3, 2]
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     config._experts_implementation = "eager"
     return config
 

@@ -465,7 +465,7 @@ def flash_attn_forward(
         softcap=softcap,
         deterministic=deterministic,
         target_dtype=target_dtype,
-        attn_implementation=getattr(module.config, "_attn_implementation", None),
+        attn_implementation=getattr(module.config, "resolved_attn", None),
         s_aux=s_aux.to(query.dtype) if s_aux is not None else None,
         **kwargs,
     )

@@ -213,7 +213,7 @@ class SamModel(TypedModelBase):
             v,
             residual_block_indices=[],
             window_block_indices=[i for i in range(v["num_hidden_layers"]) if i not in v["global_attn_indexes"]],
-            _attn_implementation=config._attn_implementation,
+            resolved_attn=config.resolved_attn,
             _fp32_softmax=True,
         )
         self.encoder = nn.Module()
@@ -230,7 +230,7 @@ class SamModel(TypedModelBase):
         self.post_init()
 
     def _make_decoder(self, config):
-        return MaskDecoder(config._attn_implementation)
+        return MaskDecoder(config.resolved_attn)
 
     def _check_and_adjust_attn_implementation(
         self, attn_implementation, is_init_check: bool = False, allow_all_kernels: bool = False
@@ -332,7 +332,7 @@ def validate_prompts(b, size, dtype, input_points, input_labels, input_boxes, in
 
 class HQMaskDecoder(MaskDecoder):
     def __init__(self, config):
-        super().__init__(config._attn_implementation)
+        super().__init__(config.resolved_attn)
         self.hq_token = nn.Embedding(1, 256)
         self.hq_mask_mlp = MaskHead(32)
         self.compress_vit_conv1 = nn.ConvTranspose2d(config.vision_config["hidden_size"], 256, 2, 2)

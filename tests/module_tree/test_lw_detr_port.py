@@ -188,7 +188,7 @@ def _vit_dropout_configs():
         window_block_indices=[0],
     )
     ref._attn_implementation = "eager"
-    local._attn_implementation = "eager"
+    local.resolved_attn = "eager"
     return ref, local
 
 

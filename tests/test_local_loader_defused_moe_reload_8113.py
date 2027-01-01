@@ -63,7 +63,7 @@ def _kimi_k25_config():
         bos_token_id=1,
         eos_token_id=2,
     )
-    cfg._attn_implementation = "eager"
+    cfg.resolved_attn = "eager"
     return cfg
 
 
@@ -159,7 +159,7 @@ def test_qwen3_moe_defused_checkpoint_reloads_via_local_loader(tmp_path):
         max_position_embeddings=64,
         tie_word_embeddings=False,
     )
-    cfg._attn_implementation = "eager"
+    cfg.resolved_attn = "eager"
     _assert_defused_roundtrip(tmp_path, "qwen3_moe", cfg)
 
 
@@ -177,7 +177,7 @@ def test_aria_text_transposed_defused_checkpoint_reloads_via_local_loader(tmp_pa
         max_position_embeddings=64,
         tie_word_embeddings=False,
     )
-    cfg._attn_implementation = "eager"
+    cfg.resolved_attn = "eager"
     _assert_defused_roundtrip(tmp_path, "aria_text", cfg)
 
 
@@ -195,7 +195,7 @@ def test_gpt_oss_transposed_biased_defused_checkpoint_reloads_via_local_loader(t
         max_position_embeddings=64,
         tie_word_embeddings=False,
     )
-    cfg._attn_implementation = "eager"
+    cfg.resolved_attn = "eager"
     _assert_defused_roundtrip(tmp_path, "gpt_oss", cfg)
 
 
