@@ -102,11 +102,24 @@ class GraniteSpeechForConditionalGeneration(TypedModelBase, GenerationMixin):
             if input_ids is None:
                 raise ValueError("Supply the audio placeholder token ids with Granite Speech features")
             projected = audio.pooler_output
+            clip_lengths = None
             if input_features_mask is not None:
-                projected = projected[input_features_mask.to(device=projected.device, dtype=torch.bool)]
+                mask = input_features_mask.to(device=projected.device, dtype=torch.bool)
+                if mask.ndim != 2 or mask.shape != projected.shape[:2]:
+                    raise ValueError("Granite Speech needs one frame mask per clip")
+                clip_lengths = mask.sum(1)
+                projected = projected[mask]
+            elif projected.ndim == 3:
+                clip_lengths = projected.new_full((projected.size(0),), projected.size(1), dtype=torch.long)
             markers = input_ids.eq(self.config.audio_token_id)
             if markers.sum() != projected.numel() // projected.shape[-1]:
                 raise ValueError("Granite Speech audio tokens do not match the projected frames")
+            if clip_lengths is not None and markers.size(0) > 1:
+                # A prompt can contain several complete clips or none.
+                prompt_ends = markers.sum(1).cumsum(0)[:-1]
+                clip_ends = clip_lengths.to(markers.device).cumsum(0)
+                if not ((prompt_ends == 0) | torch.isin(prompt_ends, clip_ends)).all():
+                    raise ValueError("Granite Speech cannot split one clip across prompts")
             inputs_embeds = inputs_embeds.masked_scatter(markers[..., None], projected.to(inputs_embeds))
             speech_adapter = True
         text = self.model.language_model(

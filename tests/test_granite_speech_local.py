@@ -190,3 +190,15 @@ def test_granite_speech_aligned_loss_and_accumulation_count(checkpoint, keep):
     output = model(ids, labels=ids, shift_labels=targets, logits_to_keep=keep, num_items_in_batch=6)
     expected = torch.nn.functional.cross_entropy(output.logits.transpose(1, 2), targets, reduction="sum") / 6
     torch.testing.assert_close(output.loss, expected)
+
+
+@torch.no_grad()
+def test_speech_clip_boundaries(checkpoint):
+    model, processor = checkpoint
+    audio = [waveform(1300), waveform(7320)]
+    batch = processor(["<|audio|> transcribe", "<|audio|> this clip"], audio=audio, padding=True)
+    assert batch.input_features_mask.sum(1).tolist() == [3, 6]
+    with pytest.raises(ValueError, match="clip"):
+        model(**dict(batch, input_features_mask=batch.input_features_mask.flip(0)))
+    combined = processor(["<|audio|> transcribe <|audio|>", "this clip"], audio=audio, padding=True)
+    assert model(**combined).logits.isfinite().all()
