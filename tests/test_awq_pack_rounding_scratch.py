@@ -648,3 +648,37 @@ def test_repacked_zero_words_are_contiguous_int32(bits, dtype):
     assert actual.dtype == torch.int32
     assert torch.equal(actual, expected)
     assert actual.data_ptr() != source.data_ptr()
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA unavailable",
+))])
+def test_gemm_pack_bounds_affine_scratch_and_preserves_words(device):
+    from gptqmodel.nn_modules.qlinear.gemm_awq import AwqGEMMLinear
+
+    # Two full tiles and a short tail, with different scales at group boundaries.
+    n, k, group = 2176, 1024, 128
+    linear = torch.nn.Linear(k, n, bias=False, dtype=torch.float16)
+    gen = torch.Generator().manual_seed(19)
+    with torch.no_grad():
+        linear.weight.uniform_(-5, 5, generator=gen)
+    scales = torch.rand(n, k // group, generator=gen, dtype=torch.float16) + 0.125
+    zeros = torch.randint(0, 16, scales.shape, generator=gen, dtype=torch.int32)
+    # Exercise packing without requiring the inference extension on CPU.
+    module = torch.nn.Module()
+    module.bits = 4
+    module.group_size = group
+    linear = linear.to(device)
+    scales, zeros = scales.to(device), zeros.to(device)
+    with _AllocationProbe((linear.weight, scales, zeros)) as probe:
+        AwqGEMMLinear.pack(module, linear, scales, zeros)
+
+    quotient = linear.weight.detach().double().reshape(n, -1, group) / scales.double().unsqueeze(-1)
+    codes = (quotient.round() + zeros.unsqueeze(-1)).clamp(0, 15).int().reshape(n, k)
+    for actual, source in ((module.qweight, codes), (module.qzeros, zeros)):
+        lanes = source.T.reshape(source.shape[1], -1, 8)[..., [0, 2, 4, 6, 1, 3, 5, 7]]
+        expected = (lanes << (4 * torch.arange(8, device=device))).sum(-1).int()
+        assert torch.equal(actual, expected)
+    assert torch.equal(module.scales, scales.T)
+    assert probe.peak_bytes <= (8 << 20) + module.qweight.nbytes
+    assert probe.max_bytes <= 4 << 20, probe.peak_bytes
