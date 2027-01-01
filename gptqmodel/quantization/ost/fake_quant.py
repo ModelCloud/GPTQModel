@@ -262,7 +262,18 @@ def fake_quantize_weight(
     grid = _fake_quant_groups(
         detached, bits=bits, group_size=group_size, mse=mse, grid_budget=grid_budget,
     )
-    grid.add_(weight - detached)
+    # Add the straight-through residual in bounded row chunks. The old
+    # ``grid.add_(weight - detached)`` expression materialized a second
+    # full-size plane equal to the projection beside the grid and source.
+    rows, columns = weight.shape
+    chunk_rows = max(
+        1, min(rows, _FAKE_QUANT_CHUNK_ELEMENTS // max(1, columns))
+    )
+    for start in range(0, rows, chunk_rows):
+        end = min(rows, start + chunk_rows)
+        delta = weight[start:end] - detached[start:end]
+        grid[start:end].add_(delta)
+        del delta
     return grid
 
 

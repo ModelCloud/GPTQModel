@@ -205,3 +205,32 @@ flowchart LR
     A[Packed zeros] --> B[Place packed words on weight device]
     B --> C[Shift into logical columns] --> D[Mask in place] --> E[Validate]
 ```
+
+## Zero point storage validation
+
+Machete checks that storing a logical zero point in the scale dtype preserves its value. Every INT32 value is finite and exactly representable in FP64. Comparing the converted value in FP64 with the original INT32 therefore rejects both rounding and nonfinite casts. CUDA promotes the INT32 operand inside the comparison kernel.
+
+| Source | Before | After |
+|---|---|---|
+| INT32 | Widen both tables and separately check finiteness | Widen the converted table and compare directly with the source |
+| Other dtypes | Check finiteness and FP64 equality | Same checks |
+
+```mermaid
+flowchart LR
+    A[INT32 zeros] --> B[Cast to scale dtype]
+    A --> C[Widen source to FP64]
+    B --> D[Widen stored zeros to FP64]
+    C --> E[Compare]
+    D --> E
+    B --> F[Check finiteness]
+    E --> G[Require both checks]
+    F --> G
+```
+
+```mermaid
+flowchart LR
+    A[INT32 zeros] --> B[Cast to scale dtype] --> C[Widen stored zeros to FP64]
+    A --> D[Compare in FP64]
+    C --> D
+    D --> E[Reject any mismatch]
+```

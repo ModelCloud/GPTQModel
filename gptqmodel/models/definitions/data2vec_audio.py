@@ -54,7 +54,31 @@ class Data2VecAudioClassificationQModel(Wav2Vec2ClassificationQModel):
     module_tree = Data2VecAudioCTCQModel.module_tree
 
 
+class Data2VecAudioFrameQModel(Data2VecAudioClassificationQModel):
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        Data2VecAudioClassificationQModel.loader,
+        model_class="gptqmodel.models.ports.data2vec_audio.modeling.Data2VecAudioForAudioFrameClassification",
+    )
+
+
+class Data2VecAudioXVectorQModel(Data2VecAudioClassificationQModel):
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        Data2VecAudioClassificationQModel.loader,
+        model_class="gptqmodel.models.ports.data2vec_audio.modeling.Data2VecAudioForXVector",
+    )
+
+
 def data2vec_audio_definition(architectures):
+    if architectures and list(architectures) == ["Data2VecAudioForXVector"]:
+        return Data2VecAudioXVectorQModel
+    if architectures and list(architectures) == ["Data2VecAudioForAudioFrameClassification"]:
+        return Data2VecAudioFrameQModel
     if architectures and list(architectures) == ["Data2VecAudioForSequenceClassification"]:
         return Data2VecAudioClassificationQModel
     if "Data2VecAudioModel" in (architectures or ()):

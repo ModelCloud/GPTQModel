@@ -81,9 +81,11 @@ def test_symmetric_grid_scale_zero_row_and_rne_clamp(bits):
     # clips to [-h, h-1].
     weights = torch.tensor([[0.5, 1.5, -0.5, 7.0, -9.0, 9.0]], dtype=torch.float64)
     unit = torch.ones((1,), dtype=torch.float64)
+    weights_before = weights.clone()
     codes = quantize_codes(weights, unit, bits)
     expected = [0, 2, 0, 7, max(-h, -9), min(h - 1, 9)]
     assert codes[0].tolist() == expected
+    assert torch.equal(weights, weights_before)
     assert torch.equal(
         reconstruct_from_codes(codes, unit),
         torch.tensor([[float(value) for value in expected]], dtype=torch.float64),

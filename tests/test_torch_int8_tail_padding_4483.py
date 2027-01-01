@@ -269,3 +269,26 @@ def test_partial_qzero_words_portable_consumer_matches():
         output = portable(torch.ones(2, 32))
 
     torch.testing.assert_close(output, torch.full((2, 5), 8.0), rtol=0, atol=0)
+
+
+def test_cold_decode_reuses_output_for_scaled_weights():
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    module, expected = _build(259, out_features=128, group_size=128, seed=4483)
+    module.to(dtype=torch.float32)
+    assert module.int8_module is None
+    storages = set()
+
+    class TrackDecode(TorchDispatchMode):
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            result = func(*args, **(kwargs or {}))
+            if isinstance(result, torch.Tensor) and result.dtype == torch.float32 and result.shape == expected.shape:
+                storages.add(result.untyped_storage().data_ptr())
+            return result
+
+    with TrackDecode():
+        decoded = module.dequantize_weight()
+    torch.testing.assert_close(decoded.double(), expected, rtol=0, atol=0)
+    # This layer fits one chunk. Only the returned weight and expanded
+    # scales may occupy full-size floating-point storage.
+    assert len(storages) <= 2

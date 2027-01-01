@@ -385,3 +385,21 @@ def test_vptq_pack_strided_halfwords_preserves_inputs_and_zero_padding():
     assert torch.equal(packed, expected)
     assert torch.equal(main, before[0])
     assert torch.equal(residual, before[1])
+
+
+@pytest.mark.parametrize("remainder", range(4))
+def test_vptq_pack_byte_fields_without_wide_accumulator(remainder):
+    rows, columns = 256, 4096 + remainder
+    main = torch.arange(columns, dtype=torch.int32).remainder_(64).expand(rows, -1)
+    residual = torch.full((rows, columns), 3, dtype=torch.int8)
+    probe = LiveBytes(ignore=(main, residual))
+    with probe:
+        packed = pack_vptq_indices(main, 6, res_indices=residual, res_bits=2)
+    # Each byte has both residual bits set, including the signed high byte.
+    raw = bytes(192 | (i % 64) for i in range(columns))
+    expected = torch.tensor([
+        int.from_bytes(raw[i:i + 4].ljust(4, b"\x00"), "little", signed=True)
+        for i in range(0, columns, 4)
+    ], dtype=torch.int32)
+    assert torch.equal(packed, expected.expand(rows, -1))
+    assert probe.peak < 3 * 1024 * 1024

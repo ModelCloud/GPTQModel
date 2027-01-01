@@ -170,10 +170,29 @@ def unpack_validated_codes(qweight: torch.Tensor, columns: int, bits: int, dtype
     """Sign-extend the fields of an already validated int32 payload."""
 
     shifts = torch.arange(32 - bits, -1, -bits, dtype=torch.int32, device=qweight.device)
-    # Moving each field's sign bit to bit 31 makes the arithmetic right shift
-    # restore its signed value without first widening the packed words.
-    fields = (qweight.unsqueeze(2) << shifts) >> (32 - bits)
-    return fields.flatten(1)[:, :columns].to(dtype=dtype, memory_format=torch.contiguous_format)
+    rows = int(qweight.shape[0])
+    chunk_rows = _chunk_rows(columns)
+    if rows <= chunk_rows:
+        # Moving each field's sign bit to bit 31 makes the arithmetic right
+        # shift restore its signed value without first widening the packed
+        # words.
+        fields = qweight.unsqueeze(2) << shifts
+        fields.bitwise_right_shift_(32 - bits)
+        return fields.flatten(1)[:, :columns].to(
+            dtype=dtype, memory_format=torch.contiguous_format
+        )
+    out = torch.empty((rows, columns), dtype=dtype, device=qweight.device)
+    for start in range(0, rows, chunk_rows):
+        stop = min(start + chunk_rows, rows)
+        block = qweight[start:stop]
+        # Moving each field's sign bit to bit 31 makes the arithmetic right
+        # shift restore its signed value without first widening the packed
+        # words.  Chunk rows so the INT32 field plane stays bounded when a
+        # caller unpacks a whole layer instead of an output tile.
+        fields = block.unsqueeze(2) << shifts
+        fields.bitwise_right_shift_(32 - bits)
+        out[start:stop].copy_(fields.flatten(1)[:, :columns])
+    return out
 
 
 def compute_row_scales(weights: torch.Tensor, bits: int, storage_dtype: torch.dtype) -> torch.Tensor:
@@ -244,8 +263,10 @@ def quantize_codes(
         block = weights[start:stop]
         if column_index is not None:
             block = block.index_select(1, column_index)
-        quotient = block.to(torch.float64) / scale64[start:stop].unsqueeze(1)
-        codes[start:stop] = torch.round(quotient).clamp(-half, half - 1).to(torch.int8)
+        quotient = block.to(dtype=torch.float64, copy=True)
+        quotient.div_(scale64[start:stop].unsqueeze(1))
+        quotient.round_().clamp_(-half, half - 1)
+        codes[start:stop] = quotient.to(torch.int8)
     return codes
 
 

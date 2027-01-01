@@ -283,32 +283,41 @@ def test_standalone_bert_attention_capabilities():
 
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-def test_bert_frame_classifier_round_trip(tmp_path, method):
+@torch.no_grad()
+@pytest.mark.parametrize("architecture", ["Wav2Vec2BertForSequenceClassification", "Wav2Vec2BertForAudioFrameClassification"])
+def test_bert_classifier(tmp_path, method, architecture):
+    transformers = pytest.importorskip("transformers")
+    options = settings(architectures=[architecture], add_adapter=False,
+                       classifier_proj_size=12, num_labels=3, use_weighted_layer_sum=method is AWQConfig)
+    reference = getattr(transformers, architecture)(transformers.Wav2Vec2BertConfig(**options)).eval()
+    reference.save_pretrained(tmp_path)
+    SeamlessM4TFeatureExtractor(feature_size=8, num_mel_bins=8).save(tmp_path)
+    dense = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH,
+                           attn=SDPAttn(), dtypes=DtypeConfig(compute=torch.float32))
+    assert dense.tokenizer is None
+    batch = dense.processor(waveforms(), sampling_rate=16000)
+    torch.testing.assert_close(dense(**batch).logits, reference(**batch).logits, atol=1e-5, rtol=1e-4)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None)
+    runtime = {"backend": BACKEND.TORCH, "attn": SDPAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
+    wrapped = GPTQModel.load(tmp_path, quantization=quant, **runtime)
+    rows = [wrapped.processor(signal, sampling_rate=16000) for signal in waveforms()]
+    wrapped.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    wrapped.save(tmp_path / "packed")
+    packed = GPTQModel.load(tmp_path / "packed", placement=PlacementConfig(device="cpu"), **runtime)
+    assert sum(hasattr(module, "qweight") for module in packed.model.modules()) == 16
+    assert packed.tokenizer is None
+    batch.input_features = batch.input_features.bfloat16()
+    torch.testing.assert_close(packed(**batch).logits, wrapped(**batch).logits, atol=0, rtol=0)
+
+    for key in ("layer_weights", "classifier.weight", "classifier.bias"):
+        if key == "layer_weights" and not options["use_weighted_layer_sum"]:
+            continue
+        actual = packed.model.state_dict()[key]
+        torch.testing.assert_close(actual, reference.state_dict()[key].to(actual), atol=0, rtol=0)
+
+
+def test_bert_frame_classifier_rejects_adapter():
     from gptqmodel.models.ports.wav2vec2_bert.modeling import Wav2Vec2BertForAudioFrameClassification
 
-    SeamlessM4TFeatureExtractor(feature_size=8, num_mel_bins=8).save(tmp_path)
-    config = Wav2Vec2BertConfig(**settings(
-        architectures=["Wav2Vec2BertForAudioFrameClassification"], add_adapter=False,
-        num_labels=4, use_weighted_layer_sum=True,
-    ))
-    baseline = Wav2Vec2BertForAudioFrameClassification(config).eval()
-    baseline.save(tmp_path)
-    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None)
-    options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH, "attn": SDPAttn()}
-    wrapped = GPTQModel.load(tmp_path, quantization=quant, **options)
-    rows = [dict(wrapped.processor(signal, sampling_rate=16000)) for signal in waveforms()]
-    wrapped.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
-    output = tmp_path / "packed"
-    wrapped.save(output)
-    packed = GPTQModel.load(output, placement=PlacementConfig(device="cpu"), **options)
-    assert packed.tokenizer is None
-    for block in packed.model.base_model.encoder.layers:
-        assert sum(hasattr(module, "qweight") for module in block.modules()) == 8
-    for key in ("layer_weights", "classifier.weight", "classifier.bias"):
-        actual = packed.model.state_dict()[key]
-        torch.testing.assert_close(actual, baseline.state_dict()[key].to(actual), atol=0, rtol=0)
-    batch = packed.processor(waveforms(), sampling_rate=16000)
-    with torch.no_grad():
-        logits = packed(**batch).logits
-        assert logits.shape == (*batch.input_features.shape[:2], 4)
-        torch.testing.assert_close(logits, wrapped(**batch).logits, atol=0, rtol=0)
+    with pytest.raises(ValueError, match="add_adapter=False"):
+        Wav2Vec2BertForAudioFrameClassification(Wav2Vec2BertConfig(**settings(add_adapter=True)))

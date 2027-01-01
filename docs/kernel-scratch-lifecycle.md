@@ -5998,6 +5998,108 @@ origin/main 40.50 MiB, this branch 32.25 MiB).  The bitwise/oracle tests are
 symmetric remap).
 [Tests](../tests/test_bitblas_repack_memory.py)
 
+## BitBLAS AWQ weight-transform host streaming
+
+`AWQBitBlasKernel.pack` and `repack_from_awq` still take the legacy
+`weight_transform` fallback when BitBLAS supplies a CPU weight transform.  The
+transform consumes CPU codes, but both fallbacks first materialized a
+full-layer INT8 code plane on the GPU.  The transformed weight then returned
+from the host while that full code plane was still live, so a 4096 x 4096 layer
+held a 16 MiB input plane beside the 16 MiB transformed output, and a
+4096 x 14336 layer held 56 MiB beside 56 MiB.  `repack_from_awq` also kept one
+8 MiB INT32 unpack chunk beside its full plane.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full GPU code plane before the host transform"]
+        W0["dense AWQ weight"] --> C0["_awq_affine_codes_tiled<br/>full INT8 plane on GPU"]
+        Q0["AWQ packed words"] --> U0["_unpack_awq_codes_chunked<br/>full INT8 plane on GPU"]
+        C0 --> T0["bulk to_cpu copy"]
+        U0 --> T0
+        T0 --> X0["weight_transform on CPU"]
+        X0 --> D0["to device transformed weight"]
+        C0 -. "code plane live during transform" .-> D0
+        U0 -. "plane plus INT32 unpack chunk" .-> T0
+    end
+```
+
+The fallback now writes bounded tiles or output-column chunks straight into a
+pinned host INT8 plane.  GPU transient storage is bounded by the affine tile
+scratch or one column chunk; the transformed weight is the only full-layer GPU
+plane that remains.  The host code plane still exists because the transform API
+consumes a CPU tensor, but it no longer overlaps a second full GPU code plane.
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded GPU staging streams to pinned host codes"]
+        W1["dense AWQ weight"] --> T1["_awq_affine_codes_tiled<br/>FP32 tile cast into 8 MiB GPU staging"]
+        Q1["AWQ packed words"] --> U1["_unpack_awq_codes_chunked<br/>column chunk cast to INT8"]
+        T1 --> H1["pinned CPU INT8 plane"]
+        U1 --> H1
+        H1 --> X1["weight_transform on CPU"]
+        X1 --> D1["to device transformed weight"]
+    end
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| `AWQBitBlasKernel.pack` transform fallback | Full-layer GPU INT8 codes, 8 MiB FP32 affine tile and full transformed GPU weight coexist | Affine tiles cast into one 8 MiB GPU staging buffer and stream into a pinned host INT8 plane; only the transformed GPU weight remains full-layer |
+| `repack_from_awq` transform fallback | Full-layer GPU INT8 plane plus one 8 MiB INT32 unpack chunk, then a bulk host copy | Output-column chunks bounded by `BITBLAS_REPACK_CHUNK_BYTES` cast to INT8 and copied into contiguous pinned host rows |
+| Host transfer | Pageable bulk copy after the full GPU plane exists | Pinned contiguous row or column-slice copies; pageable fallback when pinning is unavailable |
+| Retained state | Packed qweight, scales, qzeros and bias | Unchanged; no dense or dequantized weight cache is retained |
+| Numerics | Independent NumPy/Torch affine and unpack oracle | Bitwise identical codes and zero points |
+
+Measured with
+[`scripts/bench_bitblas_awq_scratch.py`](../scripts/bench_bitblas_awq_scratch.py)
+against a detached worktree of base commit `a39c5c8` (the scope files are
+identical to `91232c987`), on a shared host with load average 61-99 and other
+GPUs occupied.  Peak is the synchronized `torch.cuda.max_memory_allocated`
+delta around one call after warm-up; latency is the alternating
+`scripts/bench_ab.py` round median with 8 rounds, 10 iterations and 0.5 s GPU
+warm-up.  The A/A noise floor was 3.0% on both GPUs.  BitBLAS cannot import on
+this CUDA 13 host, so identity `weight_transform` stand-ins isolate the
+repository staging code.
+
+RTX 4090 (`CUDA_VISIBLE_DEVICES=3`, torch 2.15.0+cu132, Triton 3.9.0):
+
+| Path | Shape | Peak before (MiB) | Peak after (MiB) | Latency before (us) | Latency after (us) | Speedup | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `pack` transform fallback | 4096 x 4096 | 32.25 | 16.25 | 2513.8 | 1752.5 | 1.43x | effect |
+| `repack_from_awq` fallback | 4096 x 4096 | 24.00 | 16.25 | 2465.9 | 1737.3 | 1.42x | effect |
+| `pack` transform fallback | 4096 x 14336 | 112.88 | 56.88 | 20993.1 | 5789.8 | 3.63x | effect |
+| `repack_from_awq` fallback | 4096 x 14336 | 63.98 | 56.88 | 20899.5 | 5703.7 | 3.66x | effect |
+
+RTX 5090 (`CUDA_VISIBLE_DEVICES=4`, torch 2.15.0+cu132, Triton 3.9.0):
+
+| Path | Shape | Peak before (MiB) | Peak after (MiB) | Latency before (us) | Latency after (us) | Speedup | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `pack` transform fallback | 4096 x 4096 | 32.25 | 16.25 | 3150.4 | 2968.2 | 1.06x | effect |
+| `repack_from_awq` fallback | 4096 x 4096 | 24.00 | 16.25 | 3122.2 | 2932.5 | 1.06x | effect |
+| `pack` transform fallback | 4096 x 14336 | 112.88 | 56.88 | 24645.2 | 9918.4 | 2.48x | effect |
+| `repack_from_awq` fallback | 4096 x 14336 | 63.98 | 56.88 | 23187.3 | 9820.3 | 2.36x | effect |
+
+The 4096 x 4096 `pack` fallback is the 8 MiB staging buffer plus one 8 MiB
+affine quotient tile before the transform output allocates; the
+4096 x 4096 `repack_from_awq` fallback is bounded by the 16 MiB transformed
+weight.  On 4096 x 14336 both paths are bounded by the 56 MiB transformed
+weight.  The 4096 x 4096 `pack` and `repack_from_awq` fallbacks also stream
+through pinned host memory, which accounts for the latency improvement over the
+pageable bulk copy in the baseline.
+
+The peak regressions are
+`tests/test_bitblas_repack_memory.py::test_bitblas_awq_pack_transform_fallback_peak_memory_bounded`
+(base 32.25 MiB > 18 MiB gate, branch 16.25 MiB) and
+`test_bitblas_awq_repack_fallback_peak_memory_bounded` (base 24.00 MiB > 18 MiB
+gate, branch 16.25 MiB).  The bitwise oracle tests are
+`test_bitblas_awq_pack_transform_fallback_matches_oracle` (multiple staging
+batches and a tail tile) and
+`test_bitblas_awq_repack_fallback_chunk_tail_matches_oracle` (two-word chunks
+over five packed words, CPU and CUDA), plus the existing
+`test_bitblas_awq_pack_matches_oracle_across_tiles`,
+`test_bitblas_awq_repack_fallback_matches_oracle`, and
+`test_bitblas_gptq_repack_fallback_matches_oracle` controls.
+[Tests](../tests/test_bitblas_repack_memory.py)
+
 ## BitBLAS conversion module lifetime and FP8 lean-prescale launch scratch
 
 Two utility paths held transient memory longer than the work that needed it:
@@ -6551,6 +6653,28 @@ tiled forward for BF16, FP16, FP32 and FP64 activations, with and without bias
 and autograd. The uniform 1D path still delegates its dense fallback to the
 shared Torch decoder; that path was not changed here.
 [Tests](../tests/kernels/test_sinq_tiled_scratch.py)
+
+## SealKV Torch replay scratch
+
+| Stage in `replay_rows` | Before | After on CPU and CUDA at 65,536 symbols or more |
+| --- | --- | --- |
+| Window assembly | INT64 symbols, clone and rolled symbols | INT32 symbols and first roll as accumulator |
+| Codebook lookup | Advanced indexing | INT32 `index_select`, then release windows |
+
+```mermaid
+flowchart TD
+    A["replay_rows"] --> B{"CPU or CUDA and at least 65536 symbols"}
+    B -->|Yes| C["Unpack INT32 symbols"]
+    B -->|No| D["Original INT64 replay"]
+    C --> E["Assemble circular windows and mask to ten bits"]
+    D --> G
+    E --> F["Gather codebook entries and release windows"]
+    F --> G["Restore scales and means before rotation"]
+```
+
+Two-, three- and four-bit codes span at most twelve bits before masking.
+Each codebook index therefore fits in INT32. The packed record and floating
+point operations stay unchanged. This applies to the portable Torch path.
 
 ## SealKV encode scratch
 
@@ -20789,6 +20913,105 @@ fusion-vs-effective-layer controls pass on both. All 67 nodes in
 [tests/test_ostquant_memory.py](../tests/test_ostquant_memory.py) pass after
 the change.
 
+### Residual trainer projection and straight-through scratch
+
+Two full-plane temporaries survived the row-tiled projection pass on the
+training path:
+
+- `_iter_layer_weight_tensors` without `destinations` accumulated each
+  storage-dtype tile in a `parts` list and concatenated them with
+  `torch.cat`, holding the tile list and the concatenated projection at once.
+  The training tuple also computed `q/k/v/o/gate/up/down` in canonical order,
+  so the largest `up`, `gate` and `down` projections were transformed while
+  most of the layer's other outputs were already resident.
+- `fake_quantize_weight` added the straight-through residual with
+  `grid.add_(weight - detached)`, allocating a full-size difference plane
+  beside the grid and source weight. For a 4096x11008 FP16 projection this was
+  an 86 MiB transient on top of the fake-quantized grid.
+
+Training now preallocates one storage-dtype output plane and copies each
+cast tile into its slice. When `destinations` is supplied, fusion keeps its
+existing path and writes each tile directly into the live parameter. When
+`destinations` is absent, the largest projections are transformed first and
+the results are yielded in canonical order, so the smaller outputs accumulate
+after the large working planes have been released. `fake_quantize_weight` adds
+the residual in bounded row chunks sized by `_FAKE_QUANT_CHUNK_ELEMENTS`;
+each chunk computes `weight[start:end] - detached[start:end]` and adds it into
+the matching grid slice, preserving the exact forward values, the identity
+straight-through gradient and strided inputs.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full projection and STE difference planes"]
+        L0["_iter_layer_weight_tensors without destinations"] --> L1["parts tile list plus torch.cat<br/>tile list and projection both live"]
+        L1 --> L2["canonical order: large projections last"]
+        F0["fake_quantize_weight"] --> F1["grid.add_(weight - detached)<br/>full-size difference plane"]
+    end
+    style L1 fill:#ffccc7,stroke:#cf1322
+    style F1 fill:#ffccc7,stroke:#cf1322
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: preallocated output and chunked STE"]
+        L3["_iter_layer_weight_tensors"] --> L4{"destinations supplied?"}
+        L4 -- "yes" --> L5["fusion writes each cast tile into the live parameter"]
+        L4 -- "no" --> L6["preallocate one storage-dtype plane"]
+        L6 --> L7["transform largest projections first<br/>fill tile slices and yield canonical order"]
+        F2["fake_quantize_weight"] --> F3["row chunks up to 4M elements"]
+        F3 --> F4["delta chunk added into grid slice"]
+        F4 --> F5["same grid values and identity gradient"]
+    end
+    style L7 fill:#d9f7be,stroke:#237804
+    style F4 fill:#d9f7be,stroke:#237804
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Training projection fill | `parts` list accumulated all tiles, then `torch.cat` allocated the full storage-dtype projection beside the list | One preallocated storage-dtype plane is filled tile by tile; only one bounded tile is live beside it |
+| Training projection order | Canonical `q/k/v/o/gate/up/down` order left the largest `up`, `gate` and `down` planes until most outputs were resident | Largest projections are transformed first and stored by canonical index; results are yielded in canonical order |
+| Straight-through residual | `grid.add_(weight - detached)` allocated a full-size difference plane | `weight[start:end] - detached[start:end]` is added in 4M-element row chunks |
+| Fusion path | `destinations` wrote each tile straight into the live parameter | Unchanged |
+| Output values and gradients | Full-size subtraction | Bitwise-identical grid values and identity gradient, including strided inputs |
+
+Measured with
+[scripts/bench_ostquant_memory.py](../scripts/bench_ostquant_memory.py)
+against base `91232c987` on an RTX 4090 (GPU 1, nvidia-smi index 1, 1 MiB used
+and 0% utilization before the run), shared AMD Eng Sample host (load average
+29.8), Torch 2.15.0+cu132, Python 3.14.4. The alternating A/B harness was run
+with `--rounds 4 --iters 2`; `bench_ab` reported a 3.0% noise floor on most
+cases and 3.9% on the fake-quant layer case. Peak live is the
+`TorchDispatchMode` storage probe excluding resident inputs; CUDA peak is the
+`torch.cuda.max_memory_allocated` delta.
+
+| Case | Live peak before -> after (MiB) | CUDA peak before -> after (MiB) | Latency before -> after |
+| --- | ---: | ---: | ---: |
+| `fake_quantize_weight` 4096x11008 FP16, `group_size=-1` | 172.0 -> **134.0** | 172.0 -> **134.0** | 3.86 -> 3.70 ms (1.04x faster, 3.0% noise) |
+| `fake_quantize_weight` 2048x8192 FP16, group 128, `mse=2.4` (control) | 127.0 -> 127.0 | 127.0 -> 127.0 | 47.37 -> 47.79 ms (within 3.0% noise) |
+| `_layer_weight_tensors` 4096/11008 FP16, plain | 426.0 -> **364.0** | 426.0 -> **372.2** | 27.8 -> 38.0 ms (within 58.4% noise) |
+| `_layer_weight_tensors` 4096/11008 FP16, fake-quant | 512.0 -> **404.9** | 512.0 -> **404.9** | 44.7 -> 44.1 ms (within 3.9% noise) |
+| `effective_outer_parameters` 32768x2048 FP16 (control) | 288.0 -> 288.0 | 296.1 -> 296.1 | 11.43 -> 11.09 ms (within 5.6% noise) |
+| `fuse_state` one 4096/11008 layer FP16 (control) | 380.1 -> 380.1 | 42.2 -> 42.2 | 174.1 -> 182.1 ms (within 17.8% noise) |
+| `train_ost_transforms` one uncached step, 4 layers FP16 (control) | 483.7 -> 483.7 | 483.7 -> 483.7 | 67.1 -> 68.0 ms (within 3.0% noise) |
+
+An earlier run on GPU 4 (also idle at start, 0% utilization, 1 MiB used)
+reported the same peaks (172 -> 134, 426 -> 364, 512 -> 405 MiB) with latency
+within its 3-9% noise floors. CPU live peaks measured with the same
+`TorchDispatchMode` probe are 172.0 -> 134.0 MiB for the 4096x11008 plain
+fake-quant case, 54.5 -> 48.5 MiB for the 1024/4096 plain layer, and
+70.5 -> 64.5 MiB for the 1024/4096 fake-quant layer; the host was shared
+(load average 29.8), so CPU latency is not reported.
+
+The regression is
+[tests/test_ostquant_memory.py](../tests/test_ostquant_memory.py):
+`test_fake_quant_ste_scratch_is_bounded` and
+`test_layer_weight_ordered_tiling_scratch_is_bounded`. On base `91232c987` the
+two scratch tests fail at their peak assertions (fake-quant 172.0 > 140 MiB;
+layer plain CPU 54.5 > 52 MiB and CUDA 426.0 > 400 MiB), while
+`test_fake_quant_ste_chunking_matches_reference_and_gradient` passes on both
+base and the change as the parity/control. The bitwise layer and optimizer
+parity checks also pass on both; all six added nodes pass after the change.
+
 ## Vendored Mamba and causal-conv1d reference scratch
 
 The Torch reference implementations in `gptqmodel/hf_kernels/` used to
@@ -22912,6 +23135,152 @@ appears in both arms.  EoRA still materializes its own FP32 difference and
 adapter tensors; this change removes the extra host replay copy and the two
 transient FP32 operand casts in the QUIK processor.
 
+### QUIK replay-plane reuse, full-layer unpack and in-place rounding scratch
+
+Four residual full-plane operations remained after the bounded QUIK codec and
+forward changes:
+
+* `QUIK._clone_source_weight` now clones the module weight at its storage
+  dtype instead of the shared GPTQ FP32 clone, and
+  `QUIK._quantized_weight_and_loss` writes each decoded chunk back over that
+  source plane after taking the loss difference.  Previously the FP32 clone
+  and a second full decoded replay plane overlapped the FP64 loss operands.
+* `QUIK._calibrated_payload` kept `values` and `tail` views of the full FP32
+  working plane alive after `del working`; those views pinned the whole plane
+  through `_make_payload` and loss scoring.  The views are now released with
+  the factor before payload construction.
+* `quantize_codes` now rounds, clamps and divides one FP64 scratch copy in
+  place (`copy=True`, so a float64 input never aliases the caller), and
+  `unpack_validated_codes` uses in-place shifts with row-chunked output for
+  full-layer unpacks.  `QUIKLinear.dequantize_weight` decodes directly into
+  the requested dtype instead of materialising a full FP64 plane and casting.
+
+Old flow:
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: overlapping source, replay and working planes"]
+        S0["clone_module: FP32 source plane"] --> Q0["_rtn_payload / _calibrated_payload"]
+        Q0 --> W0["working FP32 plane"]
+        W0 --> K0["kept_weight copy"]
+        W0 -. "tail and values views still alive" .-> L0["_quantized_weight_and_loss"]
+        Q0 --> D0["separate decoded replay plane"]
+        D0 --> L0
+        L0 --> C0["dest.to(FP64) - weight.to(FP64)"]
+        C0 --> E0["pow_ and sum"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph OLD2["Old codec and export"]
+        U0["unpack_codes: full INT32 fields plane"] --> U1["cast full INT8 result"]
+        R0["quantize_codes: quotient, round, clamp planes"] --> R1["INT8 codes"]
+        X0["dequantize_weight: full FP64 decode"] --> X1["cast FP32 result"]
+    end
+```
+
+New flow:
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: reused source plane and released views"]
+        S1["_clone_source_weight: storage-dtype plane"] --> Q1["_rtn_payload / _calibrated_payload"]
+        Q1 --> W1["working FP32 plane"]
+        W1 --> R1["del factor, errors, tail, values"]
+        R1 --> K1["kept_weight copy; del working"]
+        Q1 --> L1["_quantized_weight_and_loss"]
+        L1 --> C1["chunk dest; diff = dest.to(FP64); diff.sub_(source)"]
+        C1 --> O1["diff.pow_(); sum; source chunk.copy_(dest)"]
+        O1 --> P1["source plane is the replay weight"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW2["New codec and export"]
+        U2["unpack_validated_codes: 4M-value row chunks"] --> U3["in-place shifts; copy into INT8/FP32/FP64 out"]
+        R2["quantize_codes: one FP64 copy, div_/round_/clamp_"] --> R3["INT8 codes"]
+        X2["dequantize_weight: decode dtype directly"] --> X3["requested dtype plane"]
+    end
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Source clone | `clone_module` widened the full layer to FP32 | `_clone_source_weight` keeps FP16/BF16/FP32 storage dtype |
+| Replay output | Separate full decoded plane beside the source clone | Each chunk writes over the source clone after its loss difference |
+| Loss difference | Two full-chunk FP64 operand casts plus the result | One FP64 chunk; `sub_` converts the narrow source directly |
+| Calibrated working plane | `tail` and `values` views pinned the full FP32 plane through loss | Views are deleted with the factor; working is released before scoring |
+| `quantize_codes` | Quotient, rounded and clamped FP64 planes | One FP64 copy mutated in place; input is never mutated |
+| `unpack_codes` / `unpack_validated_codes` | Full INT32 field plane for the whole layer | 4M-value row chunks with in-place shifts; single-chunk tiles keep the direct path |
+| `dequantize_weight` | Full FP64 decode followed by an FP32 cast | Decode directly into the requested dtype |
+
+All payload tensors and the reported loss remain bitwise identical to the
+base commit at `1024 x 1024` FP16 (`codes`, `scales`, `kept_weight`, `perm`,
+`inv_perm`, `rows_sum`, `quantized_weight`, and loss for both RTN and
+calibrated QUIK), and `quantize_codes`, `unpack_codes`, and every
+`dequantize_weight` target dtype are bitwise identical on boundary fixtures
+(tie half-steps, signed zero, clamp endpoints, negative/positive extrema, and
+padding-bit rejection).
+
+Measured with `scripts/bench_quik_scratch_ab.py` on one process per GPU with
+both arms alternating through `scripts/bench_ab.py`; peak is
+`torch.cuda.max_memory_allocated` delta around one call excluding resident
+inputs, latency is the median of alternating rounds, and `--self-check`
+reported a 3.0% A/A noise floor on both GPUs.  Host was shared (load average
+25-107), Torch `2.15.0+cu132`, Python 3.14.4, `4096 x 4096` FP16 with
+`bits=4`, `kept=256`, `M=1` decode and `M=8192` prefill controls.  Forward
+peaks and latency are unchanged within the noise floor on both GPUs.
+
+| Case | GPU | Peak before | Peak after | Peak change | Latency before | Latency after |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `codec_unpack` | RTX 4090 | 120.00 MiB | **46.99 MiB** | -60.8% | 0.250 ms | 0.120 ms |
+| `codec_unpack` | RTX 5090 | 120.00 MiB | **46.99 MiB** | -60.8% | 0.101 ms | 0.094 ms |
+| `codec_codes` | RTX 4090 | 111.01 MiB | **79.02 MiB** | -28.8% | 0.711 ms | 0.634 ms |
+| `codec_codes` | RTX 5090 | 111.01 MiB | **79.02 MiB** | -28.8% | 0.437 ms | 0.430 ms |
+| `dequantize_f32` | RTX 4090 | 235.03 MiB | **125.03 MiB** | -46.8% | 1.031 ms | 0.654 ms |
+| `dequantize_f32` | RTX 5090 | 235.03 MiB | **125.03 MiB** | -46.8% | 0.686 ms | 0.351 ms |
+| `quantize_rtn` | RTX 4090 | 235.08 MiB | **169.07 MiB** | -28.1% | 3.775 ms | 2.960 ms |
+| `quantize_rtn` | RTX 5090 | 235.08 MiB | **169.07 MiB** | -28.1% | 2.538 ms | 2.289 ms |
+| `quantize_calibrated` | RTX 4090 | 337.20 MiB | **256.12 MiB** | -24.0% | 232.6 ms | 233.3 ms |
+| `quantize_calibrated` | RTX 5090 | 337.20 MiB | **273.15 MiB** | -19.0% | 228.9 ms | 228.7 ms |
+
+The calibrated quantization latency is dominated by the shared Cholesky
+solve and stayed within the measured noise floor.  On the 5090 the candidate
+calibrated peak is 273.15 MiB rather than 256.12 MiB because the reduced
+candidate peak is now the hessian/working phase whose library workspace is
+larger on SM120; both remain below the base peak.
+
+```bash
+# Same-process alternating A/B measurements:
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=$PWD /root/venv/bin/python \
+  -m scripts.bench_quik_scratch_ab --device cuda:0 --size 4096 \
+  --ms 1,8192 --rounds 8 --iters 10 --quant-iters 3
+CUDA_VISIBLE_DEVICES=4 PYTHONPATH=$PWD /root/venv/bin/python \
+  -m scripts.bench_quik_scratch_ab --device cuda:0 --size 4096 \
+  --ms 1,8192 --rounds 6 --iters 8 --quant-iters 2
+
+# Regressions:
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=$PWD /root/venv/bin/python -m pytest \
+  tests/test_quik.py tests/test_quik_codec.py tests/test_quik_linear.py \
+  tests/test_quik_e2e.py tests/test_quik_memory.py -q -rs
+```
+
+The new regressions in [`tests/test_quik_memory.py`](../tests/test_quik_memory.py)
+cover bounded full-layer unpack, in-place `quantize_codes` rounding and
+non-mutation of float64 inputs, direct-dtype `dequantize_weight`, source-plane
+reuse and loss parity, plus the tightened RTN and calibrated peaks.  On base
+`91232c987` these 14 nodes fail at their peak/reuse assertions; all 37 nodes
+in the file pass on the branch.  Negative controls keep padding-bit rejection
+and reject overflowing decoded weights before the source plane is overwritten.
+
+Limitations: ROCm, MPS and other GPU architectures were not run.  The shared
+host had high CPU load, so the smallest latency differences (notably the
+calibrated solve) were within the measured noise floor; peak-memory reductions
+are deterministic.  The working FP32 plane used by calibrated GPTQ feedback
+remains a single bounded plane because its GEMM row-chunking would change
+FP32 accumulation order.
+
 ## MixLLM quantization and inference scratch
 
 MixLLM's global salience pass and output-channel mixed-precision quantizer
@@ -24158,11 +24527,15 @@ passes, and the benchmark harness measures `38.03 MiB` on the same shape.
 - OSTQuant fake quantization tiles contiguous weights at 4M elements with a
   32 MiB default MSE candidate workspace; selected grids, quantized weights
   and straight-through gradients stay bitwise identical to the previous
-  full-width path on large weights and explicit budgets.
+  full-width path on large weights and explicit budgets, and the
+  straight-through residual is added in bounded row chunks instead of a
+  full-size difference plane.
 - OSTQuant effective layer projections are widened, folded, rotated, cast and
-  fake-quantized one at a time; outer embedding and head transforms tile rows
-  at 4M elements, and fusion rotates rows in place. No effective weight copy
-  survives the training or fusion step.
+  fake-quantized one at a time; training fills one preallocated storage-dtype
+  plane tile by tile in largest-projection-first order, outer embedding and
+  head transforms tile rows at 4M elements, and fusion writes tiles straight
+  into the live parameter. No concatenated projection copy survives the
+  training or fusion step.
 - OSTQuant training compacts the teacher top-k before the student forward and
   releases the full teacher logits; cached and uncached KL share the chunked
   loss and no full-vocabulary teacher plane survives a micro-batch.

@@ -21,7 +21,6 @@ from ...quantization.awq.utils.packing_utils import (
     source_weight_out_in,
 )
 from ...utils.backend import BACKEND
-from ...utils.host import to_cpu
 from ...utils.packing_math import scale_to_storage_dtype
 from ._compile_support import COMPILE_LEVEL
 from .bitblas import (
@@ -45,6 +44,25 @@ def _awq_reverse_shifts(device: torch.device, bits: int) -> torch.Tensor:
     )
 
 
+def _host_code_buffer(
+    shape: tuple[int, ...],
+    *,
+    source_device: torch.device,
+    target_device: torch.device,
+) -> torch.Tensor:
+    """Allocate an INT8 code destination, pinned when streaming GPU to host."""
+    if (
+        target_device.type == "cpu"
+        and source_device.type == "cuda"
+        and torch.cuda.is_available()
+    ):
+        try:
+            return torch.empty(shape, dtype=torch.int8, device="cpu", pin_memory=True)
+        except RuntimeError:
+            pass
+    return torch.empty(shape, dtype=torch.int8, device=target_device)
+
+
 def _awq_affine_codes_tiled(
     weight: torch.Tensor,
     scales: torch.Tensor,
@@ -53,6 +71,7 @@ def _awq_affine_codes_tiled(
     bits: int,
     *,
     compress: bool,
+    device: Optional[torch.device] = None,
 ) -> torch.Tensor:
     """Compute AWQ affine codes one bounded output-row tile at a time.
 
@@ -60,16 +79,50 @@ def _awq_affine_codes_tiled(
     the full weight at once materializes a full-layer FP32 plane beside the
     INT8 codes.  Row tiles keep the arithmetic identical while bounding that
     transient plane to ``BITBLAS_AWQ_CODE_TILE_BYTES``.
+
+    ``device`` selects the destination of the INT8 code plane.  Native
+    transforms consume CPU codes, so that fallback streams each bounded tile
+    straight to the host instead of staging a second full-layer GPU plane.
     """
     rows, cols = weight.shape
     max_code = (1 << bits) - 1
     # Native transforms need every code. Otherwise retain only packed bytes.
     width = cols // (8 // bits) if compress else cols
-    codes = torch.empty((rows, width), dtype=torch.int8, device=weight.device)
+    target_device = weight.device if device is None else device
+    codes = _host_code_buffer(
+        (rows, width), source_device=weight.device, target_device=target_device
+    )
     if rows == 0 or cols == 0:
         return codes
 
     tile_rows = max(1, BITBLAS_AWQ_CODE_TILE_BYTES // max(1, 4 * cols))
+    if not compress and target_device != weight.device:
+        # Stream tiles through a bounded source-device staging buffer so the
+        # host copy stays one byte per code and does not happen per tile.
+        staging_rows = max(
+            tile_rows,
+            (BITBLAS_REPACK_CHUNK_BYTES // max(1, cols) // tile_rows) * tile_rows,
+        )
+        staging_rows = min(rows, staging_rows)
+        staging = torch.empty(
+            (staging_rows, cols), dtype=torch.int8, device=weight.device
+        )
+        for batch_start in range(0, rows, staging_rows):
+            batch_stop = min(rows, batch_start + staging_rows)
+            for start in range(batch_start, batch_stop, tile_rows):
+                stop = min(rows, start + tile_rows)
+                chunk = awq_affine_codes(
+                    weight[start:stop],
+                    scales[start:stop],
+                    zeros[start:stop],
+                    group_size,
+                    max_code,
+                )
+                staging[start - batch_start : stop - batch_start].copy_(chunk)
+                del chunk
+            codes[batch_start:batch_stop].copy_(staging[: batch_stop - batch_start])
+        return codes
+
     for start in range(0, rows, tile_rows):
         stop = min(rows, start + tile_rows)
         chunk = awq_affine_codes(
@@ -92,25 +145,50 @@ def _unpack_awq_codes_chunked(
     *,
     transpose: bool,
     shifts: Optional[torch.Tensor] = None,
+    device: Optional[torch.device] = None,
 ) -> torch.Tensor:
     """Decode AWQ words into INT8 codes one bounded INT32 row chunk at a time.
 
     ``transpose`` selects the weight layout ``(out, in)`` from the stored
     ``(in, words)`` tensor; zero points keep their ``(groups, out)`` layout.
+    ``device`` selects the destination of the decoded INT8 plane so the
+    ``weight_transform`` fallback can stream chunks to the host without
+    materializing a full-layer GPU copy first.
     """
     rows = qtensor.shape[0]
     out_cols = qtensor.shape[1] * (32 // bits)
+    target_device = qtensor.device if device is None else device
     if transpose:
-        out = torch.empty((out_cols, rows), dtype=torch.int8, device=qtensor.device)
-        chunk_rows = max(1, min(rows, BITBLAS_REPACK_CHUNK_BYTES // max(1, out_cols * 4)))
-        for start in range(0, rows, chunk_rows):
-            stop = min(rows, start + chunk_rows)
-            codes = _unpack_columnwise(qtensor[start:stop], bits, dtype=torch.int32, shifts=shifts)
-            out[:, start:stop].copy_(codes.t())
-            del codes
+        out = _host_code_buffer(
+            (out_cols, rows), source_device=qtensor.device, target_device=target_device
+        )
+        codes_per_word = 32 // bits
+        words = qtensor.shape[1]
+        chunk_words = max(
+            1,
+            min(
+                words,
+                BITBLAS_REPACK_CHUNK_BYTES
+                // max(1, rows * codes_per_word * 4),
+            ),
+        )
+        for word_start in range(0, words, chunk_words):
+            word_stop = min(words, word_start + chunk_words)
+            codes = _unpack_columnwise(
+                qtensor[:, word_start:word_stop],
+                bits,
+                dtype=torch.int32,
+                shifts=shifts,
+            )
+            col_start = word_start * codes_per_word
+            col_stop = word_stop * codes_per_word
+            chunk = codes.to(torch.int8).t().contiguous()
+            out[col_start:col_stop].copy_(chunk)
+            del chunk, codes
         return out
 
-    out = torch.empty((rows, out_cols), dtype=torch.int8, device=qtensor.device)
+    out = torch.empty((rows, out_cols), dtype=torch.int8,
+                      device=target_device)
     chunk_rows = max(1, min(rows, BITBLAS_UNPACK_CHUNK_BYTES // max(1, out_cols * 4)))
     for start in range(0, rows, chunk_rows):
         stop = min(rows, start + chunk_rows)
@@ -297,7 +375,9 @@ class AWQBitBlasKernel(BitblasBaseQuantLinear):
         weight = source_weight_out_in(linear)
         compress = self.bitblas_matmul.weight_transform is None
         codes = _awq_affine_codes_tiled(
-            weight, stored_scales, zeros, self.group_size, self.bits, compress=compress,
+            weight, stored_scales, zeros, self.group_size, self.bits,
+            compress=compress,
+            device=None if compress else torch.device("cpu"),
         )
 
         self._load_bitblas_quant_state(
@@ -329,10 +409,18 @@ class AWQBitBlasKernel(BitblasBaseQuantLinear):
         if bitblas_matmul is not None and bitblas_matmul.weight_transform is None and bits == 4:
             packed_weight = _pack_awq_weight_direct(qweight, bits)
         else:
-            intweight = _unpack_awq_codes_chunked(qweight, bits, transpose=True, shifts=shifts)
-            if bitblas_matmul is not None and bitblas_matmul.weight_transform is not None:
-                # Drop device codes before the transformed weight returns from CPU.
-                intweight = to_cpu(intweight)
+            transform_codes = (
+                bitblas_matmul is not None and bitblas_matmul.weight_transform is not None
+            )
+            intweight = _unpack_awq_codes_chunked(
+                qweight,
+                bits,
+                transpose=True,
+                shifts=shifts,
+                # The transform consumes CPU codes; stream chunks straight to
+                # the host instead of staging a full-layer GPU plane first.
+                device=torch.device("cpu") if transform_codes else None,
+            )
 
         intzeros = _unpack_awq_codes_chunked(qzeros, bits, transpose=False, shifts=shifts)
 

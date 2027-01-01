@@ -613,3 +613,29 @@ def test_gguf_affine_pack_bounds_rounding_scratch(pack, center):
     else:
         np.testing.assert_array_equal(boundary[:, 4] & 15, [14, 14])
         np.testing.assert_array_equal(boundary[:, 8:12] & 15, [[0, 0, 1, 15]] * 2)
+
+
+def test_gguf_q8_0_pack_bounds_rounding_scratch():
+    blocks = np.random.default_rng(58).standard_normal((32769, 32), dtype=np.float32)
+    blocks[::257] = 0
+    # Unit scale on both sides of the chunk boundary and in the final block.
+    rows = [4095, 4096, -1]
+    blocks[rows, :5] = [127, -1.5, -0.5, 0.5, 1.5]
+    blocks.flags.writeable = False
+    pack = gguf_qlinear._gguf_quantize_q8_0
+    expected = np.concatenate([pack(part) for part in np.array_split(blocks, 17)])
+
+    tracemalloc.start()
+    try:
+        baseline, _ = tracemalloc.get_traced_memory()
+        tracemalloc.reset_peak()
+        actual = pack(blocks)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    # Include the packed result but exclude even one full FP32 plane.
+    assert peak - baseline < 4 * 1024 * 1024
+    np.testing.assert_array_equal(actual, expected)
+    np.testing.assert_array_equal(actual[rows, :2].view(np.float16), [[1]] * 3)
+    np.testing.assert_array_equal(actual[rows, 2:7].view(np.int8), [[127, -2, -1, 1, 2]] * 3)

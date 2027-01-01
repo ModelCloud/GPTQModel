@@ -4906,6 +4906,16 @@ text = model.processor.batch_decode(ids, skip_special_tokens=True)
 The public Ghana and Ghana v2 checkpoints both use safetensors.
 [Ghana](https://huggingface.co/samwell/medasr-ghana) · [Ghana v2](https://huggingface.co/samwell/medasr-ghana-v2)
 
+### Wav2Vec2-BERT classification
+
+Load a `Wav2Vec2BertForSequenceClassification` checkpoint such as
+[English digits](https://huggingface.co/dmusingu/muk-english-digits-classification/tree/dcb1d14e3c2d0b0303a56f91721bddfb99d4944b).
+Use the audio processor to prepare `input_features` and an `attention_mask`
+for padded clips. The classifier returns one set of logits per clip without
+a vocabulary or tokenizer. GPTQ and AWQ pack the eight attention and MLP
+projections per layer, keeping convolutions, projector and classifier dense.
+AWQ uses direct packing without scale folding.
+
 ### Wav2Vec2-BERT encoder
 
 Use `"architectures": ["Wav2Vec2BertModel"]` in the checkpoint configuration
@@ -5045,6 +5055,24 @@ waveform processor without a tokenizer. Pass mono audio to
 `model(**inputs).logits` for one score per class and recording.
 GPTQ and plain AWQ pack six linears per encoder layer. The frontend,
 positional convolutions, projector and classifier stay dense.
+
+### Data2Vec Audio frame classification
+
+For `Data2VecAudioForAudioFrameClassification`, use the same 16 kHz waveform
+processor as above. Logits have shape `[batch, frames, labels]` and include
+padded frames. The frame classifier and optional layer weights stay dense
+during GPTQ and plain AWQ. CPU validation used the pretrained base encoder
+with a seeded three-label head. Task accuracy remains unverified.
+
+### Data2Vec Audio speaker embeddings
+
+Load a checkpoint with `Data2VecAudioForXVector` weights and a waveform
+processor. Pass 16 kHz mono recordings to `model.processor` and read
+`model(**inputs).embeddings` for one speaker vector per recording.
+GPTQ and plain AWQ pack six linears per encoder layer and keep the
+time-delay layers, speaker projection and classifier dense. Validation
+used the Base encoder with a seeded head and covered numerical parity
+and packed reloads. Speaker verification accuracy remains unmeasured.
 
 ### Data2Vec Audio encoder
 

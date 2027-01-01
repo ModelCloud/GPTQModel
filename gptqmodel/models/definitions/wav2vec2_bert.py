@@ -2,12 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize the split Conformer projections in Wav2Vec2-BERT."""
 
+from dataclasses import replace
+
 from gptqmodel import capabilities as caps
 
 from ..local import DecoderCheckpointLoader, LocalModelLoader
 from ..ports.wav2vec2.checkpoint import encoder_checkpoint_key
 from ..ports.wav2vec2_bert.checkpoint import checkpoint_key
-from .wav2vec2 import Wav2Vec2CTCQModel, Wav2Vec2EncoderQModel
+from .wav2vec2 import Wav2Vec2ClassificationQModel, Wav2Vec2CTCQModel, Wav2Vec2EncoderQModel
 
 
 class Wav2Vec2BertCTCQModel(Wav2Vec2CTCQModel):
@@ -57,24 +59,36 @@ class Wav2Vec2BertEncoderQModel(Wav2Vec2EncoderQModel):
     run_input_capture = Wav2Vec2BertCTCQModel.run_input_capture
 
 
-class Wav2Vec2BertFrameClassificationQModel(Wav2Vec2BertCTCQModel):
+class Wav2Vec2BertClassificationQModel(Wav2Vec2ClassificationQModel):
     TRAITS = frozenset({caps.TRAIT.AUDIO})
     SUPPORTS = caps.SDPA
 
-    loader = LocalModelLoader(
-        config_class=Wav2Vec2BertCTCQModel.loader.config_class,
-        model_class="gptqmodel.models.ports.wav2vec2_bert.modeling.Wav2Vec2BertForAudioFrameClassification",
-        processor_class=Wav2Vec2BertEncoderQModel.loader.processor_class,
+    loader = replace(
+        Wav2Vec2BertEncoderQModel.loader,
+        model_class="gptqmodel.models.ports.wav2vec2_bert.modeling.Wav2Vec2BertForSequenceClassification",
         checkpoint_key_for_load=checkpoint_key,
     )
-    require_load_tokenizer = False
-    modality = []
-    lm_head = "classifier"
+    checkpoint_key_for_load = staticmethod(checkpoint_key)
+    checkpoint_key_for_lazy_load = staticmethod(checkpoint_key)
+    module_tree = Wav2Vec2BertCTCQModel.module_tree
+    run_input_capture = Wav2Vec2BertCTCQModel.run_input_capture
+
+
+class Wav2Vec2BertFrameClassificationQModel(Wav2Vec2BertClassificationQModel):
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        Wav2Vec2BertClassificationQModel.loader,
+        model_class="gptqmodel.models.ports.wav2vec2_bert.modeling.Wav2Vec2BertForAudioFrameClassification",
+    )
 
 
 def wav2vec2_bert_definition(architectures):
     if tuple(architectures or ()) == ("Wav2Vec2BertForAudioFrameClassification",):
         return Wav2Vec2BertFrameClassificationQModel
+    if tuple(architectures or ()) == ("Wav2Vec2BertForSequenceClassification",):
+        return Wav2Vec2BertClassificationQModel
     if tuple(architectures or ()) == ("Wav2Vec2BertModel",):
         return Wav2Vec2BertEncoderQModel
     return Wav2Vec2BertCTCQModel
