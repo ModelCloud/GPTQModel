@@ -117,15 +117,16 @@ def _single_kernel(device, width):
 _RAW_STREAM = getattr(torch._C, "_cuda_getCurrentRawStream", None)
 
 
-def decode_single(q, k, v, scale):
+def decode_single(q, k, v, scale, *, length=None):
     """Use the normalized BF16 decoder with only its tail and no page table."""
     if not q.is_cuda or q.dtype != torch.bfloat16 or q.ndim != 3 or k.ndim != 3:
         return None
     queries, steps, width = q.shape
-    heads, length, channels = k.shape
+    heads, capacity, channels = k.shape
+    length = capacity if length is None else length
     if (width not in (64, 128) or not heads or not queries or queries % heads
             or steps != 1 or q.stride(-1) != 1 or q.is_neg()
-            or not 1 <= length <= 16 or channels != width
+            or not 1 <= length <= capacity <= 16 or channels != width
             or v.shape != k.shape or heads * 16 * width >= 2**31
             or (scale is not None and not isinstance(scale, (int, float)))
             or torch.is_grad_enabled() and (q.requires_grad or k.requires_grad or v.requires_grad)):

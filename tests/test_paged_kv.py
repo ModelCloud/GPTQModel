@@ -448,3 +448,27 @@ def test_single_page_cuda_bf16_normalized_tail(width):
     assert decode_single(q, key[:, :3].contiguous(), value[:, :3], None) is None
     assert decode_single(q, key, torch._neg_view(value), None) is None
     assert decode_single(q.requires_grad_(), key, value, None) is None
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason="NVIDIA CUDA required")
+@pytest.mark.parametrize("lengths", [(1,), (7,), (16,), (1, 7, 16)])
+def test_single_page_dispatch_reads_only_valid_prefix(lengths):
+    torch.manual_seed(91)
+    q = torch.randn(len(lengths), 8, 1, 64, device="cuda", dtype=torch.bfloat16)
+    keys = torch.randn(len(lengths), 2, 16, 64, device="cuda", dtype=q.dtype)
+    values = torch.randn_like(keys)
+    requests, expected = [], []
+    for i, length in enumerate(lengths):
+        page = _Page()
+        for slot, tensor in enumerate((keys, values)):
+            data = tensor[i].clone()
+            data[:, length - 1:] = torch.nan
+            page.layers[0, slot] = data
+        requests.append(_Request([], 1, frozenset(), pages=[page], position=length - 1))
+        scores = q[i].double().reshape(2, 4, 64) @ keys[i, :, :length].double().transpose(-1, -2)
+        expected.append(((scores * 0.125).softmax(-1) @ values[i, :, :length].double()).reshape_as(q[i]))
+    cache = _BatchCache(requests, 16, 1)
+    cache.native = True
+    current = [torch.stack([x[i, :, n-1:n] for i, n in enumerate(lengths)]) for x in (keys, values)]
+    actual = cache.attend(q, *current, 0, None, None)
+    torch.testing.assert_close(actual.double(), torch.stack(expected), atol=1e-5, rtol=0.005)

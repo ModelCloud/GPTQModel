@@ -472,12 +472,13 @@ class _BatchCache(CompressedCacheMixin):
                                  or mask.size(-1) < max(r.position for r in self.requests) + 1):
             return None
 
-        decode = None
+        decode = decode_single = None
+        supports_multi = None
         if (mask is None and self.page_size == 16 and query.is_cuda and torch.version.hip is None
                 and query.dtype in (torch.float16, torch.bfloat16) and query.size(-1) in (64, 128)
-                and torch.cuda.get_device_capability(query.device)[0] >= 8):
+                and not torch.compiler.is_compiling()):
             try:
-                from .paged_kv_cuda import decode
+                from .paged_kv_cuda import decode, decode_single
             except ImportError:
                 pass
 
@@ -489,7 +490,8 @@ class _BatchCache(CompressedCacheMixin):
                 yield read_rows(keys)[:, :length], read_rows(values)[:, :length], bias
 
         self.native_calls += 1
-        output = torch.empty_like(query)
+        solo = len(self.requests) == 1 and query.size(0) == 1
+        output = None if solo else torch.empty_like(query)
         for row, request in enumerate(self.requests):
             index, offset = divmod(request.position, self.page_size)
             tail = request.pages[index]
@@ -498,12 +500,23 @@ class _BatchCache(CompressedCacheMixin):
                 if name not in tail.layers:
                     tail.layers[name] = tensor.new_empty(tensor.size(1), self.page_size, tensor.size(3))
                 tail.layers[name][:, offset].copy_(tensor[row, :, 0])
-            pages = [(p.layers[layer_idx, 0], p.layers[layer_idx, 1]) for p in request.pages[:index + 1]]
             result = None
-            if decode and index:
-                result = decode(query[row], pages, offset + 1, scale, request.cuda_tables, layer_idx)
+            if not index and decode_single and query.dtype == torch.bfloat16:
+                # The first page is still dense. Pass the valid prefix length
+                # directly so the kernel can read the page without slicing it.
+                result = decode_single(query[row], tail.layers[layer_idx, 0], tail.layers[layer_idx, 1],
+                                       scale, length=offset + 1)
             if result is None:
-                result = paged_attn(query[row], spans(row, pages, request.position), scale, single_page=index == 0)
+                pages = [(p.layers[layer_idx, 0], p.layers[layer_idx, 1]) for p in request.pages[:index + 1]]
+                if decode and index:
+                    if supports_multi is None:
+                        supports_multi = torch.cuda.get_device_capability(query.device)[0] >= 8
+                    if supports_multi:
+                        result = decode(query[row], pages, offset + 1, scale, request.cuda_tables, layer_idx)
+                if result is None:
+                    result = paged_attn(query[row], spans(row, pages, request.position), scale, single_page=index == 0)
+            if solo:
+                return result.unsqueeze(0)
             output[row] = result
         return output
 
