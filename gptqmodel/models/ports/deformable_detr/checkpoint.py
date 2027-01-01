@@ -15,3 +15,7 @@ def checkpoint_key(name):
         .replace(".value_proj.", ".v.")
         .replace(".output_proj.", ".out.")
     )
+
+
+def feature_key(name):
+    return checkpoint_key("model." + name.removeprefix("model.")).removeprefix("model.")

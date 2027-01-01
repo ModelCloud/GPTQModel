@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Four-resolution point sampling for the single-stage Deformable DETR detector."""
 
+from dataclasses import dataclass
+
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -9,6 +11,8 @@ from torch.nn import functional as F
 from ..conditional_detr.modeling import ConditionalDetrForObjectDetection
 from ..d_fine.encoder import DFineFeedForward, DFineSelfAttn
 from ..detr.modeling import DetrBackbone, spatial_positions
+from ..model_entry import TypedModelBase
+from ..runtime import ModelOutput, can_return_tuple
 from ..runtime.deformable import DeformableAttn, feature_centers, valid_sizes
 from .configuration import DeformableDetrConfig
 
@@ -48,15 +52,30 @@ class DeformableDetrStack(nn.Module):
         count = config.decoder_layers if decoder else config.layers_hidden
         self.layers = nn.ModuleList(DeformableDetrLayer(config, decoder) for _ in range(count))
 
-    def forward(self, state, **kwargs):
+    def forward(self, state, *, history=None, **kwargs):
         for layer in self.layers:
             state = layer(state, **kwargs)
+            if history is not None:
+                history.append(state)
         return state
 
 
-class DeformableDetrModel(nn.Module):
+@dataclass
+class DeformableDetrFeatures(ModelOutput):
+    init_reference_points: torch.Tensor | None = None
+    last_hidden_state: torch.Tensor | None = None
+    intermediate_hidden_states: torch.Tensor | None = None
+    intermediate_reference_points: torch.Tensor | None = None
+    encoder_last_hidden_state: torch.Tensor | None = None
+
+
+class DeformableDetrModel(TypedModelBase):
+    config_class = DeformableDetrConfig
+    main_input_name = "pixel_values"
+    _supports_sdpa = True
+
     def __init__(self, config):
-        super().__init__()
+        super().__init__(config)
         width = config.hidden_size
         self.backbone = DetrBackbone(config.backbone)
         self.input_projection = nn.ModuleList(
@@ -69,7 +88,17 @@ class DeformableDetrModel(nn.Module):
         self.reference_points = nn.Linear(width, 2)
         self.decoder = DeformableDetrStack(config, decoder=True)
 
-    def forward(self, pixels, pixel_mask):
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, pixel_values, pixel_mask=None, **kwargs):
+        if pixel_values.ndim != 4 or not pixel_values.numel() or pixel_values.shape[1] != 3:
+            raise ValueError("Deformable DETR requires nonempty RGB batches")
+        if pixel_mask is not None and pixel_mask.shape != pixel_values[:, 0].shape:
+            raise ValueError("Expected a BHW pixel mask")
+        return self._features(pixel_values, pixel_mask)
+
+    def _features(self, pixels, pixel_mask, detection=False):
         if pixel_mask is None:
             pixel_mask = torch.ones_like(pixels[:, 0], dtype=torch.bool)
         maps = self.backbone.feature_maps(pixels)
@@ -93,13 +122,28 @@ class DeformableDetrModel(nn.Module):
         )
         queries, content = self.query_position_embeddings.weight.expand(pixels.shape[0], -1, -1).chunk(2, dim=-1)
         reference = self.reference_points(queries)
+        history = None if detection else []
         state = self.decoder(
             content, position_embeddings=queries, visible=visible, anchors=reference.sigmoid()[:, :, None] * scale,
-            shapes=shapes, memory=memory,
+            shapes=shapes, memory=memory, history=history,
         )
-        return (state, reference), memory
+        if detection:
+            return (state, reference), memory
+        points = reference.sigmoid()
+        return DeformableDetrFeatures(
+            init_reference_points=points,
+            last_hidden_state=state,
+            intermediate_hidden_states=torch.stack(history, dim=1),
+            intermediate_reference_points=points[:, None].expand(-1, len(history), -1, -1),
+            encoder_last_hidden_state=memory,
+        )
+
+
+class _DetectionFeatures(DeformableDetrModel):
+    def forward(self, pixels, pixel_mask):
+        return self._features(pixels, pixel_mask, detection=True)
 
 
 class DeformableDetrForObjectDetection(ConditionalDetrForObjectDetection):
     config_class = DeformableDetrConfig
-    model_class = DeformableDetrModel
+    model_class = _DetectionFeatures

@@ -3225,6 +3225,14 @@ Use the [RT-DETRv2 example](#rt-detrv2-r18) with both `pixel_values` and
 each resolution. This port covers the four-level single-stage release
 without iterative box refinement.
 
+For standalone features, set `architectures` to
+`["DeformableDetrModel"]` in a local copy of the configuration. Keep
+the image processor and either the complete detector checkpoint or
+the weights under `model.` with that prefix removed. The feature model
+returns encoder memory, decoder query states, intermediate decoder
+states and initial and intermediate reference points. Its reference
+points are normalized centers, so use the detector for bounding boxes.
+
 GPTQ and plain AWQ pack 24 encoder projections across six layers. The
 value, output and two feed-forward projections are independent targets.
 The learned sampling offsets and weights stay dense, as do the backbone,

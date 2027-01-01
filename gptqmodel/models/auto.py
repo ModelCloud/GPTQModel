@@ -514,7 +514,7 @@ from .definitions.prophetnet import ProphetNetQModel  # noqa: E402
 from .definitions.recurrent_gemma import RecurrentGemmaQModel  # noqa: E402
 from .definitions.reformer import ReformerQModel  # noqa: E402
 from .definitions.rwkv import RwkvQModel  # noqa: E402
-from .definitions.deformable_detr import DeformableDetrQModel  # noqa: E402
+from .definitions.deformable_detr import DeformableDetrFeaturesQModel, DeformableDetrQModel  # noqa: E402
 from .definitions.conditional_detr import ConditionalDetrFeaturesQModel, ConditionalDetrQModel  # noqa: E402
 from .definitions.rf_detr import RfDetrQModel, rf_detr_definition  # noqa: E402
 from .definitions.lw_detr import LwDetrQModel  # noqa: E402
@@ -1376,6 +1376,8 @@ def select_model_definition(model_type: str, config) -> type:
     # supplies an explicit model definition/module tree.
     definition = MODEL_MAP_CASEFOLD.get(model_type, BaseQModel)
 
+    if model_type == "deformable_detr" and getattr(config, "architectures", None) == ["DeformableDetrModel"]:
+        return DeformableDetrFeaturesQModel
     if model_type == "clip_text_model":
         architectures = getattr(config, "architectures", None)
         if architectures == ["CLIPTextModelWithProjection"]:

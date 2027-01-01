@@ -40,7 +40,7 @@ from gptqmodel.models.ports.dab_detr.checkpoint import checkpoint_key as dab_key
 from gptqmodel.models.ports.dab_detr.modeling import DabDetrForObjectDetection
 from gptqmodel.models.ports.deformable_detr.checkpoint import checkpoint_key as deformable_key
 from gptqmodel.models.ports.deformable_detr.configuration import DeformableDetrConfig
-from gptqmodel.models.ports.deformable_detr.modeling import DeformableDetrForObjectDetection
+from gptqmodel.models.ports.deformable_detr.modeling import DeformableDetrForObjectDetection, DeformableDetrModel
 from gptqmodel.models.ports.detr.checkpoint import checkpoint_key
 from gptqmodel.models.ports.detr.configuration import DetrConfig
 from gptqmodel.models.ports.detr.features import DetrModel
@@ -440,3 +440,45 @@ def test_panoptic_reference_masks_on_rectangular_padded_batch():
     expected = reference(pixels, pixel_mask=valid)
     for key in ("pred_boxes", "logits", "pred_masks"):
         torch.testing.assert_close(actual[key], expected[key], atol=1e-4, rtol=1e-4)
+
+
+@pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
+def test_deformable_features_reload(tmp_path, recipe):
+    source = tmp_path / "source"
+    source.mkdir()
+    shutil.copy(_RELEASE.with_name("deformable_detr") / "preprocessor_config.json", source)
+    detector = _model(DeformableDetrForObjectDetection).bfloat16()
+    dense = DeformableDetrModel(detector.config).eval()
+    state = detector.model.state_dict()
+    for name in ("model.backbone.conv_encoder.model.conv1.weight", "model.level_embed",
+                 "model.encoder.layers.0.self_attn.value_proj.weight"):
+        state[name] = state.pop(deformable_key(name).removeprefix("model."))
+    dense.save(source, state_dict=state)
+    cpu = PlacementConfig(device="cpu")
+    options = {"attn": SDPAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH, "hub": HubConfig(offline=True)}
+    config = recipe(bits=4, group_size=16, placement=cpu, fallback=None, offload=OffloadConfig(enabled=recipe is GPTQConfig))
+    model = GPTQModel.load(source, placement=cpu, **options)
+    assert type(model.model) is DeformableDetrModel
+    rows = [model.processor(torch.randint(256, (3, 96, 128), dtype=torch.uint8), do_resize=False) for _ in range(3)]
+    batch = rows[0].to(dtype=torch.bfloat16)
+    with torch.inference_mode():
+        expected = detector(**batch)
+        actual = model(**batch)
+        torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state)
+        torch.testing.assert_close(actual.encoder_last_hidden_state, expected.encoder_last_hidden_state)
+        torch.testing.assert_close(actual.intermediate_hidden_states[:, -1], actual.last_hidden_state)
+        torch.testing.assert_close(actual.intermediate_reference_points[:, 0], actual.init_reference_points)
+    model = GPTQModel.load(source, quantization=config, **options)
+    model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    dst = tmp_path / "packed"
+    model.save(dst)
+    with safe_open(dst / "model.safetensors", framework="pt") as f:
+        assert {key for key in f.keys() if key.endswith(".qweight")} == {
+            "encoder.layers.0." + leaf + ".qweight" for leaf in _DEFORMABLE_TARGETS
+        }
+    loaded = GPTQModel.load(dst, placement=cpu, **options)
+    with torch.inference_mode():
+        before, after = model(**batch), loaded(**batch)
+        assert len(after) == 5
+        for key in before:
+            torch.testing.assert_close(before[key], after[key], atol=0, rtol=0)
