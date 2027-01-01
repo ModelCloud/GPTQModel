@@ -6,7 +6,6 @@
 import math
 
 import torch
-from torch.nn import functional as F
 
 from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
 
@@ -111,15 +110,19 @@ def _pack_signs(negative):
     # shifted tile to int32 on CPU and CUDA, keeping other backends unchanged.
     sum_dtype = torch.uint8 if flat.device.type in ("cpu", "cuda") else torch.int32
     chunk_bits = max(8, _PACK_CHUNK_BITS - _PACK_CHUNK_BITS % 8)
+    # Reuse one private byte tile for both conversion and shifting. Copy
+    # even byte inputs so the in-place shift cannot modify the source mask.
+    scratch = packed.new_empty(min(chunk_bits, packed.numel() * 8))
     for start in range(0, total, chunk_bits):
         stop = min(start + chunk_bits, total)
-        bits = flat[start:stop].to(torch.uint8)
-        if bits.numel() % 8:
-            bits = F.pad(bits, (0, 8 - bits.numel() % 8))
+        count = stop - start
+        bits = scratch[: ((count + 7) // 8) * 8]
+        bits[:count].copy_(flat[start:stop])
+        if count % 8:
+            bits[count:].zero_()
+        lanes = bits.view(-1, 8).bitwise_left_shift_(shifts)
         out_start = start // 8
-        packed[out_start : out_start + bits.numel() // 8] = (
-            (bits.reshape(-1, 8) << shifts).sum(dim=1, dtype=sum_dtype).to(torch.uint8)
-        )
+        packed[out_start : out_start + lanes.size(0)] = lanes.sum(dim=1, dtype=sum_dtype).to(torch.uint8)
     return packed
 
 
