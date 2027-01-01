@@ -19625,6 +19625,151 @@ at 386.0 MiB on the base tree and passes under the 300 MiB bound) and
 MiB on the base tree and passes under 88 MiB). The full contract is in
 [VPTQ dense prefill staging](vptq.md#cuda-dense-prefill-product-plane-chunking).
 
+## VPTQ processor staging and portable CUDA scratch
+
+Three VPTQ transients remained after the native CUDA decode and prefill work:
+the processor's EoRA diff widened both weight operands before subtracting and
+copied the full reconstructed weight into the host pack payload, the portable
+Torch CUDA group-major decode widened a plain-codebook gather to FP32 before
+casting to the requested dtype, and the portable Torch CUDA prefill reduction
+kept one full FP32 product plane.
+
+### Processor EoRA diff and pack payload
+
+The VPTQ processor keeps the reconstructed dense weight on the live module for
+layer replay and EoRA. The pack payload only needs the small codebooks and
+packed indices, yet the old flow also copied the full reconstructed weight to
+host and retained it beside the live module weight. The EoRA difference built
+three full FP32 planes at once: two widened operands and their subtraction.
+
+Old flow:
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: three FP32 planes and a second full weight copy"]
+        A0["VPTQProcessor.process"] --> B0["w_wq_diff = source.float() - replay.float()"]
+        B0 --> C0["three full FP32 planes live"]
+        A0 --> D0["_result_to_cpu copies quantized_weight"]
+        D0 --> E0["state keeps codebooks + full CPU weight"]
+        A0 --> F0["module.weight = replay weight"]
+    end
+```
+
+New flow:
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: one FP32 diff plane and codebook-only payload"]
+        A1["VPTQProcessor.process"] --> B1["vptq_weight_is_finite row chunks"]
+        B1 --> C1["w_wq_diff = source.to(float32)"]
+        C1 --> D1["diff.sub_(replay) in place"]
+        B1 --> E1["drop result.quantized_weight"]
+        E1 --> F1["_result_to_cpu codebooks and indices"]
+        A1 --> G1["module.weight = replay weight"]
+    end
+```
+
+`vptq_weight_is_finite()` checks at most 8 Mi elements per slice, so both the
+processor and `VPTQLinear.load_quant_result()` avoid a full-size boolean mask.
+The EoRA subtraction converts the narrow operand to FP32 exactly, so the result
+is bitwise identical to the previous two-operand expression.
+
+Measured with `scripts/bench_vptq_processor_scratch.py` (both arms in one
+process via `scripts/bench_ab.py`), torch 2.15.0+cu132, `4096x4096` FP16 weight,
+shared host with the selected GPU idle. `bench_ab --self-check` measured a 3.0%
+A/A noise floor on both GPUs.
+
+| Operation | GPU | Peak before | Peak after | Latency before | Latency after |
+| --- | --- | ---: | ---: | ---: | ---: |
+| EoRA diff, device peak | RTX 4090 | 192.00 MiB | 64.00 MiB | 434.6 us | 290.6 us |
+| EoRA diff, device peak | RTX 5090 | 192.00 MiB | 64.00 MiB | 435.0 us | 291.2 us |
+| Finite check, device peak | RTX 4090 | 80.00 MiB | 40.00 MiB | 178.5 us | 112.8 us |
+| Finite check, device peak | RTX 5090 | 80.00 MiB | 40.00 MiB | 178.8 us | 99.0 us |
+| Pack payload, host peak | RTX 4090 | 144.00 MiB | 32.00 MiB | 80.11 ms | 10.84 ms |
+| Pack payload, device peak | RTX 4090 / RTX 5090 | 192.00 MiB | 64.00 MiB | 80.11 ms / 87.06 ms | 10.84 ms / 11.34 ms |
+
+The pack-payload latency includes the legacy host `isfinite` mask the old
+packing path ran after the host copy. The candidate checks row chunks on the
+source device, drops the dense payload reference, and moves only the
+codebooks, indices, permutation and norm tensors to host memory. That
+host-timing arm measured a 22.9% (RTX 4090) and 9.6% (RTX 5090) noise floor
+from CPU contention, while the candidate median stayed near 11 ms, a 7.4-7.7x
+reduction.
+
+### Portable Torch CUDA group-major decode and prefill
+
+`VPTQLinear` is the explicit `BACKEND.VPTQ_TORCH` path and the AUTO fallback
+when the native extension cannot run. On CUDA, its plain-codebook group-major
+decode previously materialized an FP32 copy of the whole layer before casting
+to the requested dtype. Its prefill path also reduced every token row into one
+FP32 product plane.
+
+Old flow:
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: FP32 group-major weight and full prefill product"]
+        G0["VPTQLinear._dequantize_cuda_group_major"] --> G1["gather codebook in FP16"]
+        G1 --> G2["cast full weight to FP32"]
+        G2 --> G3["cast to requested dtype"]
+        P0["VPTQLinear.forward prefill"] --> P1["linear_fp32_reduce over all rows"]
+        P1 --> P2["full FP32 product plane"]
+    end
+```
+
+New flow:
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: direct dtype gather and bounded prefill rows"]
+        G4["VPTQLinear._dequantize_cuda_group_major"] --> G5["gather codebook and cast once to requested dtype"]
+        P4["VPTQLinear.forward prefill"] --> P5{"rows x out x 4 above 32 MiB?"}
+        P5 -- no --> P6["linear_fp32_reduce over all rows"]
+        P5 -- yes --> P7["_vptq_chunked_fp32_reduce<br/>2048 rows for N at most 8192<br/>1024 rows for wider N"]
+        P7 --> P8["write chunk into output rows"]
+        P6 --> P9["activation-dtype output"]
+        P8 --> P9
+    end
+```
+
+The group-major gather has no residual, norm, outlier or permutation
+arithmetic, so casting each codebook value directly to the requested dtype is
+bitwise identical to widening to FP32 first. Prefill chunking keeps one full
+weight decode and splits only the reduction rows; it is gated to NVIDIA CUDA
+FP16/BF16 activations whose full product plane would exceed 32 MiB. CPU, ROCm
+and FP32 activations keep the previous single reduction.
+
+Measured with `scripts/bench_vptq_portable_cuda_scratch.py` (both arms in one
+process via `scripts/bench_ab.py`), torch 2.15.0+cu132, idle selected GPU on a
+shared host, FP16 activations and codebook. The group-major case is a
+`4096x4096` plain-codebook layer; the prefill case is a `14336x1024` layer with
+4 residual centroids.
+
+| GPU | Case | Rows | Peak before | Peak after | Latency before | Latency after |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| RTX 4090 | Group-major forward | 1 | 176.00 MiB | 80.01 MiB | 488.4 us | 240.8 us |
+| RTX 4090 | Group-major forward | 8 | 176.00 MiB | 80.01 MiB | 495.5 us | 244.5 us |
+| RTX 4090 | Prefill forward | 2048 | 252.03 MiB | 196.03 MiB | 1327.2 us | 1259.0 us |
+| RTX 4090 | Prefill forward | 4096 | 476.03 MiB | 252.03 MiB | 2084.4 us | 1962.6 us |
+| RTX 5090 | Group-major forward | 1 | 176.00 MiB | 80.01 MiB | 488.1 us | 238.5 us |
+| RTX 5090 | Group-major forward | 8 | 176.00 MiB | 80.01 MiB | 491.5 us | 239.6 us |
+| RTX 5090 | Prefill forward | 2048 | 252.03 MiB | 196.03 MiB | 1312.4 us | 1249.1 us |
+| RTX 5090 | Prefill forward | 4096 | 476.03 MiB | 252.03 MiB | 2074.8 us | 1956.7 us |
+
+Every arm was bitwise equal in the harness, and every row exceeded the 3.0%
+noise floor on both GPUs.
+
+The regressions are `tests/test_vptq_processor_scratch.py`,
+`test_vptq_load_quant_result_bounds_finite_check_plane` in
+`tests/test_vptq_portable_scratch.py`, and
+`tests/kernels/test_vptq_portable_cuda_scratch.py`. On the base tree the
+processor diff node fails at three live FP32 planes, the payload nodes fail at
+non-`None` staged weights, the finite-check node fails at 16.0 MiB against the
+12 MiB bound, the group-major node fails at 176.0 MiB against 112 MiB, and the
+prefill node fails at 364.0 MiB against 300 MiB. The native VPTQ CUDA kernels
+keep their existing shared-memory reduction and four-byte validation flag;
+they allocate no weight-sized workspace.
+
 ## Native NFX CPU prefill scratch
 
 `gptqmodel_ext/nfx/nfx_cpu.cpp` runs the AVX-512 VBMI prefill kernel over
@@ -21853,6 +21998,10 @@ passes, and the benchmark harness measures `38.03 MiB` on the same shape.
   activation path rounds the codebook sum inside the kernel instead of staging
   a second full weight; prefill-sized batches and layers below 80 MiB keep one
   full-width GEMM; see [VPTQ CUDA dense decode scratch](#vptq-cuda-dense-decode-scratch).
+- VPTQ's processor keeps one FP32 EoRA diff plane and drops the dense weight
+  copy from its pack payload, while the portable Torch CUDA path avoids an FP32
+  group-major weight plane and bounds prefill reduction rows; see [VPTQ
+  processor staging and portable CUDA scratch](#vptq-processor-staging-and-portable-cuda-scratch).
 - Marlin and AWQ-Marlin zero-point preparation folds the column permutation
   into bounded row chunks and releases each padding/permutation staging tensor
   before allocating the next; only the final packed weights, scales and zero
