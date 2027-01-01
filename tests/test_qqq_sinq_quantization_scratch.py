@@ -456,9 +456,13 @@ def test_sinq_replay_codes_bound_distance_scratch(device, codebook, bits, dtype,
     expected = (layer.weight.detach().float().unsqueeze(-1) - levels).abs().argmin(-1)
 
     def run():
-        return module._codebook_codes(layer, scales, zeros, groups)
+        source = module._codebook_source(layer, scales, zeros, groups)
+        return module._codebook_codes(*source, 0, cols)
 
-    assert torch.equal(run(), expected)
+    # Replay now produces CPU bytes even for weights resident on CUDA.
+    actual = run()
+    assert actual.device.type == "cpu" and actual.dtype == torch.uint8
+    assert torch.equal(actual, expected.cpu())
     peak = _measure_peak(device, run, ignore=(layer.weight, scales, zeros, groups))
     assert peak < 25, f"{device} {codebook} replay peak {peak:.2f} MiB"
 
