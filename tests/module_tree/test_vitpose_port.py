@@ -19,11 +19,11 @@ from gptqmodel import (
     HubConfig,
     PlacementConfig,
 )
-from gptqmodel.models.definitions.vitpose import VitPoseQModel
+from gptqmodel.models.definitions.vitpose import VitPoseBackboneQModel, VitPoseQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.vitpose.checkpoint import checkpoint_key, normalize_checkpoint_state
-from gptqmodel.models.ports.vitpose.configuration import VitPoseConfig
-from gptqmodel.models.ports.vitpose.modeling import VitPoseForPoseEstimation
+from gptqmodel.models.ports.vitpose.configuration import VitPoseBackboneConfig, VitPoseConfig
+from gptqmodel.models.ports.vitpose.modeling import VitPoseBackbone, VitPoseForPoseEstimation
 from gptqmodel.weight_loader import safe_open
 
 
@@ -47,6 +47,19 @@ def _tiny(plus):
     config["backbone_config"].update(_TINY["backbone_config"])
     config["backbone_config"].update(num_experts=6, part_features=8, mlp_ratio=2)
     return config
+
+
+def test_pose_backbone_plan():
+    config = VitPoseBackboneConfig(**json.loads((_PORT / "plus/config.json").read_text())["backbone_config"])
+    with torch.device("meta"):
+        model = VitPoseBackbone(config)
+    assert len(model.state_dict()) == 341
+    assert not hasattr(model, "head")
+    plan = ModulePlan.from_tree(VitPoseBackboneQModel.module_tree)
+    for layer in model.vit.encoder.layers:
+        owners = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
+        assert {name for name in owners if plan.find(name).quantize} == _PROJECTIONS
+        assert not VitPoseBackboneQModel.awq_fold_declarations(None, layer)
 
 
 def test_pose_plus_plan():
@@ -86,6 +99,26 @@ def test_pose_plus_mixed_experts():
             model(pixels, dataset_index=invalid)
 
 
+@pytest.mark.parametrize("plus", [False, True])
+@torch.inference_mode()
+def test_vitpose_backbone_features(plus):
+    spec = _tiny(plus)["backbone_config"]
+    full = VitPoseForPoseEstimation(VitPoseConfig(**_tiny(plus))).eval()
+    bare = VitPoseBackbone(VitPoseBackboneConfig(**spec)).eval()
+    bare.vit.load_state_dict(full.vit.state_dict(), strict=True)
+    pixels = torch.randn(1, 3, 256, 192).expand(3, -1, -1, -1)
+    inputs = {"dataset_index": torch.tensor([5, 0, 5])} if plus else {}
+    expected = full.vit(pixels, **inputs)
+    (features,) = bare(pixel_values=pixels, **inputs).feature_maps
+    torch.testing.assert_close(features, expected)
+    if plus:
+        assert not torch.equal(features[0], features[1])
+        with pytest.raises(ValueError, match="dataset_index"):
+            bare(pixel_values=pixels)
+    with pytest.raises(ValueError, match="final"):
+        VitPoseBackboneConfig(**{**spec, "out_indices": [1]})
+
+
 def test_pose_released_plan():
     config = VitPoseConfig.load(_PORT)
     with torch.device("meta"):
@@ -120,9 +153,12 @@ def test_pose_shared_position_offset_and_grid():
 
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
 @pytest.mark.parametrize("plus", [False, True])
-def test_vitpose_nested_checkpoint_and_packed_reload(tmp_path, recipe, plus):
+@pytest.mark.parametrize("standalone", [False, True])
+def test_vitpose_nested_checkpoint_and_packed_reload(tmp_path, recipe, plus, standalone):
     source = tmp_path / "variants/base"
-    dense = VitPoseForPoseEstimation(VitPoseConfig(**_tiny(plus))).eval().bfloat16()
+    config = VitPoseConfig(**_tiny(plus))
+    dense = VitPoseBackbone(config.encoder_config()) if standalone else VitPoseForPoseEstimation(config)
+    dense.eval().bfloat16()
     state = dense.state_dict()
     for name in (
         "backbone.encoder.layer.0.attention.attention.query.weight",
@@ -132,6 +168,8 @@ def test_vitpose_nested_checkpoint_and_packed_reload(tmp_path, recipe, plus):
     if plus:
         for name in ("backbone.encoder.layer.0.mlp.fc2.weight", "backbone.encoder.layer.0.mlp.experts.5.bias"):
             state[name] = state.pop(checkpoint_key(name))
+    if standalone:
+        state = {name.removeprefix("backbone."): value for name, value in state.items()}
     dense.save(source, state_dict=state)
     (source / "preprocessor_config.json").write_text(
         (_PORT / "preprocessor_config.json").read_text(), encoding="utf-8"
@@ -162,7 +200,13 @@ def test_vitpose_nested_checkpoint_and_packed_reload(tmp_path, recipe, plus):
         inputs["dataset_index"] = torch.tensor([5])
     inputs["pixel_values"] = inputs.pixel_values.bfloat16()
     with torch.inference_mode():
-        torch.testing.assert_close(packed(**inputs).heatmaps, working(**inputs).heatmaps, atol=0, rtol=0)
+        actual, expected = packed(**inputs), working(**inputs)
+        if standalone:
+            assert not hasattr(packed.model, "head")
+            assert actual.feature_maps[0].shape == (1, 192, 32)
+            torch.testing.assert_close(actual.feature_maps, expected.feature_maps, atol=0, rtol=0)
+        else:
+            torch.testing.assert_close(actual.heatmaps, expected.heatmaps, atol=0, rtol=0)
 
 
 def test_pose_person_boxes_and_image_padding():

@@ -509,6 +509,7 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | vit_msn | vision | Y | Y | - | - | - | - | - | - | - |
 | vitmatte | vision | Y | - | - | - | - | - | - | - | - |
 | vitpose | vision | Y | Y | - | - | - | - | - | - | - |
+| vitpose_backbone | vision | Y | Y | - | - | - | - | - | - | - |
 | vits | audio | Y | - | - | - | - | - | - | - | - |
 | vivit | video, vision | Y | Y | - | - | - | - | - | - | - |
 | vjepa2 | video, vision | Y | Y | - | - | - | - | - | - | - |

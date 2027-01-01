@@ -209,6 +209,10 @@
       "definition": "VitPoseQModel",
       "reason": "VitPose uses ViT blocks and a separate heatmap head. Fusion remains unqualified."
     },
+    "vitpose_backbone": {
+      "definition": "VitPoseBackboneQModel",
+      "reason": "ViTPose crop features and dataset-specific projections have no qualified fusion profile."
+    },
     "mobilevit": {
       "definition": "MobileViTQModel",
       "reason": "MobileViT patch attention has no qualified fusion profile."

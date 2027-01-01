@@ -26,6 +26,7 @@
     "seggpt": "SegGptQModel",
     "vitmatte": "VitMatteQModel",
     "vitpose": "VitPoseQModel",
+    "vitpose_backbone": "VitPoseBackboneQModel",
     "mobilevit": "MobileViTQModel",
     "levit": "LevitQModel",
     "cvt": "CvtQModel",
@@ -2448,6 +2449,18 @@
       ]
     },
     "VitPoseQModel/gptq": {
+      "layers": ["vit.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"],
+        ["mlp.experts.0:!", "mlp.experts.1:!", "mlp.experts.2:!", "mlp.experts.3:!", "mlp.experts.4:!", "mlp.experts.5:!"]
+      ]
+    },
+    "VitPoseBackboneQModel/gptq": {
       "layers": ["vit.encoder.layers"],
       "blocks": [
         ["input_layernorm:!"],

@@ -419,7 +419,7 @@ from .definitions.sam import SamHQQModel, SamQModel  # noqa: E402
 from .definitions.sam2 import Sam2QModel, Sam2VisionQModel  # noqa: E402
 from .definitions.seggpt import SegGptQModel  # noqa: E402
 from .definitions.vitmatte import VitMatteQModel  # noqa: E402
-from .definitions.vitpose import VitPoseQModel  # noqa: E402
+from .definitions.vitpose import VitPoseBackboneQModel, VitPoseQModel  # noqa: E402
 from .definitions.mobilevit import MobileViTQModel, mobilevit_definition  # noqa: E402
 from .definitions.levit import LevitFeaturesQModel, LevitQModel  # noqa: E402
 from .definitions.cvt import CvtFeaturesQModel, CvtQModel  # noqa: E402
@@ -642,6 +642,7 @@ MODEL_MAP = {
     "seggpt": SegGptQModel,
     "vitmatte": VitMatteQModel,
     "vitpose": VitPoseQModel,
+    "vitpose_backbone": VitPoseBackboneQModel,
     "mobilevit": MobileViTQModel,
     "levit": LevitQModel,
     "cvt": CvtQModel,
