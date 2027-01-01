@@ -120,8 +120,8 @@ def test_processor_vision_segment_embeddings_and_cached_decode_match_reference()
     torch.testing.assert_close(native_out.logits, reference_out.logits, atol=3e-6, rtol=2e-5)
     torch.testing.assert_close(native_out.hidden_states, reference_out.hidden_states, atol=3e-6, rtol=2e-5)
     torch.testing.assert_close(native_out.attentions, reference_out.attentions)
-    torch.testing.assert_close(native_out.image_outputs.last_hidden_state, reference_out.image_outputs.last_hidden_state)
-    torch.testing.assert_close(native_out.image_outputs.pooler_output, reference_out.image_outputs.pooler_output)
+    torch.testing.assert_close(native_out.image_outputs.last_hidden_state, reference_out.vision_model_output.last_hidden_state)
+    torch.testing.assert_close(native_out.image_outputs.pooler_output, reference_out.image_embeds)
     assert torch.equal(native.generate(**actual, max_new_tokens=3), reference.generate(**expected, max_new_tokens=3))
     single = {name: value[:1] for name, value in actual.items()}
     assert torch.equal(native.generate(**single, max_new_tokens=3), native.generate(**single, max_new_tokens=3, use_cache=False))
@@ -214,11 +214,11 @@ def test_half_precision_matches_reference(dtype):
     torch.testing.assert_close(native_out.hidden_states, reference_out.hidden_states, atol=tolerance, rtol=tolerance)
     torch.testing.assert_close(native_out.attentions, reference_out.attentions, atol=tolerance, rtol=tolerance)
     torch.testing.assert_close(
-        native_out.image_outputs.last_hidden_state, reference_out.image_outputs.last_hidden_state,
+        native_out.image_outputs.last_hidden_state, reference_out.vision_model_output.last_hidden_state,
         atol=tolerance, rtol=tolerance,
     )
     torch.testing.assert_close(
-        native_out.image_outputs.pooler_output, reference_out.image_outputs.pooler_output,
+        native_out.image_outputs.pooler_output, reference_out.image_embeds,
         atol=tolerance, rtol=tolerance,
     )
 
