@@ -194,9 +194,9 @@ def mdbf_triton_decode(
     output = torch.empty((rows, rank), dtype=dtype, device=signs.device)
     total = rows * rank
     _mdbf_decode_kernel[(triton.cdiv(total, block),)](
-        signs,
-        row_envelopes,
-        rank_envelopes,
+        signs.contiguous().resolve_neg(),
+        row_envelopes.contiguous().resolve_neg(),
+        rank_envelopes.contiguous().resolve_neg(),
         output,
         total,
         rank,
@@ -233,9 +233,9 @@ def mdbf_triton_decode_pair(
         return output
     total = rows * rank
     _mdbf_decode_kernel[(triton.cdiv(total, block),)](
-        signs,
-        row_envelopes,
-        rank_envelopes,
+        signs.contiguous().resolve_neg(),
+        row_envelopes.contiguous().resolve_neg(),
+        rank_envelopes.contiguous().resolve_neg(),
         output,
         total,
         rank,
@@ -281,9 +281,9 @@ def mdbf_triton_split_or_accumulate(
     programs = max(triton.cdiv(total, _DEFAULT_BLOCK), wide_programs)
     _mdbf_split_or_accumulate_kernel[(programs,)](
         projection,
-        signs,
-        row_envelopes,
-        rank_envelopes,
+        signs.resolve_neg(),
+        row_envelopes.resolve_neg(),
+        rank_envelopes.resolve_neg(),
         max_abs,
         pair,
         output,

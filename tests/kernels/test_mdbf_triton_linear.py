@@ -408,3 +408,20 @@ def test_split_rejects_strided_accumulator_before_wide_write():
     with pytest.raises(ValueError, match="contiguous"):
         mdbf_triton_split_or_accumulate(projection, storage[:, ::2], signs, row, row[:1])
     assert not storage.count_nonzero()
+
+
+@requires_gpu
+def test_factor_views_use_logical_values():
+    signs = torch.tensor([0, 255, 0, 255], device="cuda", dtype=torch.uint8)[::2]
+    row = torch.ones((4, 1), device="cuda", dtype=torch.float16)._neg_view()
+    rank = torch.tensor([[1, 2]] * 4, device="cuda", dtype=torch.float16)[:, :1]
+    expected = torch.full((4, 4), -1.0, device="cuda")
+    actual = mdbf_triton_decode(signs, row, rank, dtype=torch.float32)
+    torch.testing.assert_close(actual, expected)
+    pair = mdbf_triton_decode_pair(signs, row, rank)
+    torch.testing.assert_close(pair.float().sum(0), expected)
+
+    projection = torch.full((1, 4), 70000.0, device="cuda")
+    output = torch.zeros_like(projection)
+    mdbf_triton_split_or_accumulate(projection, output, signs.contiguous(), row, rank.contiguous())
+    torch.testing.assert_close(output, projection @ expected.T)
