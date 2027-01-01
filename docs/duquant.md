@@ -130,6 +130,28 @@ retains a dense decoded weight across calls. The module locks its input dtype
 after the first forward. Empty inputs return an empty output with the original
 shape and dtype.
 
+## Memory and scratch
+
+Transient FP32 planes are bounded by row and output-column tiles. The
+activation transform and per-token affine grid run in 4M-element row chunks
+inside a 16M-element activation row tile; each weight output tile is decoded
+by a trusted row-chunked path after one module-level tensor validation, and
+the codec's quantize/dequantize steps reuse one fresh FP32 plane in place.
+`fit_duquant` builds the scaled weight and calibration planes in chunks,
+rewrites rotations and permutation in place, encodes packed codes by chunk,
+releases the scaled planes before diagnostics, and scores the effective-weight
+MSE by row chunks instead of materializing a full decoded weight beside a full
+difference and squared-difference plane. The packed `duquant-v1` layout, FP32
+transform order, FP16 readback, deterministic tie handling and forward dtype
+contract are unchanged.
+
+On a 4096 x 4096 projection, `DuQuantLinear.forward` at `M = 8192` drops the
+CUDA peak scratch delta from 480.24 to 172.05 MiB (RTX 4090) while forward
+median latency drops from 13.76 to 10.83 ms; `fit_duquant` with 2048
+calibration rows drops from 448.06 to 150.09 MiB. See
+[DuQuant fit and forward scratch](kernel-scratch-lifecycle.md#duquant-fit-and-forward-scratch)
+for the diagrams, full table and validation commands.
+
 The processor samples up to 2048 calibration rows per projection on CPU. Its
 stride grows in powers of two with the cumulative row count. Given the same
 ordered stream, the sampled positions are independent of batch boundaries.
@@ -180,7 +202,8 @@ not provided because the checkpoint stores the transformed packed payload.
 * `tests/test_duquant_solver.py` covers channel/token selection, objectives,
   zigzag permutation, smoothing read-back and the synthetic W4A4 comparison.
 * `tests/test_duquant_linear.py` checks the independent FP64 oracle, tile
-  boundaries, dtype lock, packing validation and absence of a dense weight.
+  boundaries, row-chunk scratch ceilings, dtype lock, packing validation and
+  absence of a dense weight.
 * `tests/test_duquant_e2e.py` covers quantization, save, reload, resave and
   metadata round-trip.
 * `scripts/benchmark_quantization_quality_gate.py` includes `duquant4` and
