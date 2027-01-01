@@ -6,8 +6,9 @@ from gptqmodel import capabilities as caps
 from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..local import LocalModelLoader
-from ..ports.clipseg.checkpoint import checkpoint_key
+from ..ports.clipseg.checkpoint import checkpoint_key, vision_checkpoint_key
 from .vit import ViTQModel
+from .vit_msn import ViTMSNQModel
 
 
 class CLIPSegQModel(BaseQModel):
@@ -33,3 +34,18 @@ class CLIPSegQModel(BaseQModel):
 
     def awq_fold_declarations(self, layer):
         return []
+
+
+class CLIPSegVisionQModel(ViTMSNQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.clipseg.configuration.CLIPSegVisionConfig",
+        model_class="gptqmodel.models.ports.clipseg.modeling.CLIPSegVisionModel",
+        processor_class=CLIPSegQModel.loader.processor_class,
+        checkpoint_key_for_load=vision_checkpoint_key,
+    )
+    checkpoint_key_for_load = staticmethod(vision_checkpoint_key)
+    checkpoint_key_for_lazy_load = staticmethod(vision_checkpoint_key)
+    calibration_device_modules = ("embeddings", "pre_layrnorm")

@@ -7,7 +7,7 @@ import torch
 from torch import nn
 
 from ..model_entry import TypedModelBase
-from ..native.clip.modeling_clip import CLIPMLP, CLIPAttn, CLIPModel
+from ..native.clip.modeling_clip import CLIPMLP, CLIPAttn, CLIPModel, CLIPVisionModel
 from ..runtime import (
     BaseModelOutputWithPooling,
     GradientCheckpointingLayer,
@@ -148,3 +148,13 @@ class CLIPSegForImageSegmentation(TypedModelBase):
                 last_hidden_state=vision.last_hidden_state, pooler_output=vision.pooler_output, attentions=vision.attentions,
             )
         return CLIPSegOutput(decoded.logits, conditional_embeddings, vision.pooler_output, vision, decoded)
+
+
+class CLIPSegVisionModel(CLIPVisionModel):
+    config_class = CLIPSegVisionConfig
+
+    def get_input_embeddings(self):
+        return self.embeddings.patch_embedding
+
+    def forward(self, pixel_values=None, interpolate_pos_encoding=True, **kwargs):
+        return super().forward(pixel_values, interpolate_pos_encoding=interpolate_pos_encoding, **kwargs)

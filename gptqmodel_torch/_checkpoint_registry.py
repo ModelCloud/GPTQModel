@@ -130,6 +130,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.clipseg.configuration.CLIPSegConfig": [
         "clipseg"
     ],
+    "gptqmodel.models.ports.clipseg.configuration.CLIPSegVisionConfig": [
+        "clipseg_vision_model"
+    ],
     "gptqmodel.models.ports.clover_moe.configuration_clover_moe.CloverMoeConfig": [
         "clover_moe"
     ],

@@ -193,3 +193,9 @@ def test_compatibility_rejects_ambiguous_gpu_pool(monkeypatch, abstract):
     assert result.selected_kernel is None
     assert result.issues[0].component == "device"
     assert "cannot mix concrete" in result.issues[0].reason
+
+
+def test_clipseg_vision_capabilities():
+    from gptqmodel import capabilities as caps
+
+    assert "clipseg_vision_model" in GPTQModel.list_models(traits=[caps.TRAIT.VISION], supports=caps.SDPA)

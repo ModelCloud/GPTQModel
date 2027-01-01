@@ -51,6 +51,7 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | clip | vision | Y | Y | Y | Y | Y | Y | - | - | - |
 | clip_vision_model | vision | Y | Y | Y | Y | Y | Y | - | - | - |
 | clipseg | vision | Y | Y | - | - | - | - | - | - | - |
+| clipseg_vision_model | vision | Y | Y | - | - | - | - | - | - | - |
 | clover_moe | moe | Y | Y | - | - | - | - | - | - | - |
 | codegen | causal | Y | Y | Y | Y | Y | Y | - | - | - |
 | cohere | causal, dense, rope | Y | Y | Y | Y | Y | Y | - | - | - |

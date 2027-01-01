@@ -325,6 +325,10 @@
       "definition": "CLIPSegQModel",
       "reason": "CLIPSeg has no qualified fusion profile for the bidirectional vision encoder."
     },
+    "clipseg_vision_model": {
+      "definition": "CLIPSegVisionQModel",
+      "reason": "CLIPSeg has no qualified fusion profile for the bidirectional vision encoder."
+    },
     "siglip2": {
       "definition": "Siglip2QModel",
       "reason": "SigLIP2 has no qualified fusion profile for the bidirectional vision encoder."

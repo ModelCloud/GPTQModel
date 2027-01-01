@@ -16,5 +16,9 @@ def checkpoint_key(name):
         )
         return f"{prefix}.{norms[int(field[-1]) - 1]}.{tail}"
     if field in _NAMES:
-        return f"{prefix}.{_NAMES[field]}.{tail}"
+        return ".".join(filter(None, (prefix, _NAMES[field], tail)))
     return name
+
+
+def vision_checkpoint_key(name):
+    return checkpoint_key(name.removeprefix("clip.vision_model.").removeprefix("vision_model."))
