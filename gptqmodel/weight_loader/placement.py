@@ -501,7 +501,7 @@ class Placement:
         return entries
 
     def concrete_rules(self, model: nn.Module) -> Dict[str, Target]:
-        """Rules with every ``[a:b]`` range expanded to the matching module names.
+        """Rules with every ``[a:b]`` range expanded to matching module and tensor names.
 
         Plain keys (module or tensor paths) are kept verbatim; resolution is
         unchanged because an expanded key has the range rule's depth.
@@ -509,12 +509,18 @@ class Placement:
 
         if not self.is_bound:
             raise PlacementError("Bind the placement to the model before expanding it.")
-        names = [name for name, _ in model.named_modules()]
+        names = None
         expanded: Dict[str, Target] = {}
         for rule in self._rules:
             if not any(isinstance(segment, tuple) for segment in rule.segments):
                 expanded[rule.key] = rule.target
                 continue
+            if names is None:
+                # Match the tensor paths accepted by check_rules, including
+                # tied parameter names, without scanning tensors for plain plans.
+                names = [name for name, _ in model.named_modules()]
+                names.extend(name for name, _ in model.named_parameters(remove_duplicate=False))
+                names.extend(name for name, _ in model.named_buffers(remove_duplicate=False))
             for name in names:
                 parts = _split(name)
                 if len(parts) == rule.depth and rule.matches(parts):
