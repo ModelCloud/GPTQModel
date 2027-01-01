@@ -13,6 +13,7 @@ from gptqmodel.nn_modules.qlinear.mdbf import MDBFLinear
 from gptqmodel.nn_modules.qlinear.mdbf_native import MDBFNativeLinear
 from gptqmodel.nn_modules.qlinear.mdbf_triton import MDBFTritonLinear
 from gptqmodel.quantization import FORMAT, METHOD
+from gptqmodel.quantization.mdbf_triton_kernel import TRITON_AVAILABLE
 from gptqmodel.utils import mdbf_native
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.importer import normalize_backend, select_quant_linear
@@ -309,3 +310,23 @@ def test_native_kernel_declarations():
     assert (KERNEL_FEATURE.GRAPH_CAPTURE in MDBFNativeLinear.SUPPORTS) is False
     assert MDBFNativeLinear.CONSTRAINTS.methods == (METHOD.MDBF,)
     assert MDBFNativeLinear.CONSTRAINTS.formats == {FORMAT.MDBF: 120}
+
+
+@pytest.mark.parametrize("layer,device", [
+    (MDBFLinear, "cpu"),
+    pytest.param(MDBFTritonLinear, "cuda", marks=pytest.mark.skipif(
+        not torch.cuda.is_available() or not TRITON_AVAILABLE, reason="Triton GPU required",
+    )),
+    pytest.param(MDBFNativeLinear, "cuda", marks=requires_native),
+])
+@pytest.mark.parametrize("input_grad", [False, True])
+def test_empty_mdbf_backward_keeps_bias(layer, device, input_grad):
+    module = layer(1, 128, 64, bias=True, target_bits=2.5).to(device)
+    module.bias.requires_grad_()
+    x = torch.empty(2, 0, 128, device=device, requires_grad=input_grad)
+    output = module(x)
+    assert output.shape == (2, 0, 64)
+    output.sum().backward()
+    torch.testing.assert_close(module.bias.grad, torch.zeros_like(module.bias))
+    if input_grad:
+        torch.testing.assert_close(x.grad, torch.zeros_like(x))
