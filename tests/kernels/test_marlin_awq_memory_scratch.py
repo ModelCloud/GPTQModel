@@ -861,3 +861,20 @@ def test_awq_marlin_large_weight_fallback_bounds_forward_scratch(rows, dtype):
         check_determinism=True,
         dtype=dtype,
     )
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="NVIDIA CUDA required")
+@pytest.mark.parametrize("bits", [4, 8])
+@pytest.mark.parametrize("awq", [False, True])
+def test_marlin_zero_points_single_scratch_tile(bits, awq):
+    # Two full 256 KiB tiles and a short tail.
+    groups, size_n = 129, 1024
+    zeros = torch.randint(0, 1 << bits, (groups, size_n), dtype=torch.int32)
+    expected = _marlin_zero_points_reference(zeros, size_n, bits)
+    source = (_pack_awq_tensor(zeros, bits) if awq else zeros).cuda()
+    prepare = marlin_utils.awq_to_marlin_zero_points if awq else marlin_utils.marlin_zero_points
+    peak, result = _peak_delta(source.device, partial(prepare, source, groups, size_n, bits))
+    assert torch.equal(result.cpu(), expected)
+    # One expanded tile and the column maps, including allocator rounding.
+    assert peak - result.nbytes <= 320 * 1024, peak - result.nbytes
