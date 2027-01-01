@@ -36,3 +36,25 @@ class SiglipQModel(ViTQModel):
 
     def run_input_capture(self, example, use_cache, data_device):
         return self.model.vision_model(example["pixel_values"])
+
+
+def vision_checkpoint_key(name):
+    return checkpoint_key("vision_model." + name.removeprefix("vision_model.")).removeprefix("vision_model.")
+
+
+class SiglipVisionQModel(ViTQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.siglip.configuration_siglip.SiglipVisionConfig",
+        model_class="gptqmodel.models.ports.native.siglip.modeling_siglip.SiglipVisionModel",
+        processor_class="gptqmodel.models.ports.native.siglip.image_processing_siglip.SiglipImageProcessor",
+        checkpoint_key_for_load=vision_checkpoint_key,
+    )
+    checkpoint_key_for_load = staticmethod(vision_checkpoint_key)
+    checkpoint_key_for_lazy_load = checkpoint_key_for_load
+    modality = []
+    calibration_device_modules = ("embeddings",)
+    lm_head = "final_layernorm"
+    module_tree = ViTQModel.module_tree[1:]

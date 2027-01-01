@@ -829,6 +829,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.native.siglip.configuration_siglip.SiglipConfig": [
         "siglip"
     ],
+    "gptqmodel.models.ports.native.siglip.configuration_siglip.SiglipVisionConfig": [
+        "siglip_vision_model"
+    ],
     "gptqmodel.models.ports.native.siglip2.configuration_siglip2.Siglip2Config": [
         "siglip2"
     ],

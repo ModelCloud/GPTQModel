@@ -216,6 +216,9 @@ class SiglipVisionModel(SiglipModelBase):
             self.head = self.head_type(config)
         self.post_init()
 
+    def get_input_embeddings(self):
+        return self.embeddings.patch_embedding
+
     def _encode_patches(self, embedded, padding, *, use_pooling_head=True, **kwargs):
         mask = create_bidirectional_mask(self.config, embedded, padding)
         hidden = self.final_layernorm(self.encoder(embedded, mask, **kwargs).last_hidden_state)

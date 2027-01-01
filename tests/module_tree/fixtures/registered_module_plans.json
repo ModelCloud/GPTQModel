@@ -41,6 +41,7 @@
     "clip_vision_model": "CLIPVisionQModel",
     "xclip": "XCLIPQModel",
     "siglip": "SiglipQModel",
+    "siglip_vision_model": "SiglipVisionQModel",
     "flava": "FlavaQModel",
     "altclip": "AltCLIPQModel",
     "altclip_vision_model": "AltCLIPVisionQModel",
