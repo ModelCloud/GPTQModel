@@ -242,3 +242,36 @@ def test_standalone_encoder_round_trip(tmp_path, method):
 
     config = SEWDConfig(**tiny_settings(architectures=["SEWDModel"], share_att_key=method is GPTQConfig))
     check_encoder_round_trip(tmp_path, method, SEWDModel, SEWDEncoderQModel, "sew_d", config)
+
+
+@pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
+def test_sewd_keyword_classification(tmp_path, method):
+    from gptqmodel.models.ports.sew_d.modeling import SEWDForSequenceClassification
+
+    config = SEWDConfig(**tiny_settings(architectures=["SEWDForSequenceClassification"], num_labels=3))
+    model = SEWDForSequenceClassification(config).eval()
+    model.save(tmp_path, state_dict={_RELEASED_NAMES.get(k, k): v for k, v in model.state_dict().items()})
+    Wav2Vec2FeatureExtractor(return_attention_mask=True).save(tmp_path)
+    placement = PlacementConfig(device="cpu")
+    options = {"backend": BACKEND.TORCH, "dtypes": DtypeConfig(compute=torch.bfloat16)}
+    quant = method(bits=4, group_size=16, placement=placement, offload=OffloadConfig(enabled=False), fallback=None)
+    wrapper = GPTQModel.load(tmp_path, quantization=quant, **options)
+    features = wrapper.processor(waveforms(), sampling_rate=16_000)
+    assert wrapper.tokenizer is None
+    frames = model.projector(model.sew_d(**features).last_hidden_state)
+    pooled = torch.stack([frames[0, :39].mean(0), frames[1, :25].mean(0)])
+    torch.testing.assert_close(model(**features).logits, model.classifier(pooled))
+    rows = [wrapper.processor(signal, sampling_rate=16_000) for signal in waveforms()]
+    wrapper.quantize(CalibrationConfig(dataset=rows, batch_size=2, min_length=1), backend=BACKEND.TORCH)
+    destination = tmp_path / "packed"
+    wrapper.save(destination)
+    packed = GPTQModel.load(destination, placement=placement, **options)
+    assert sum(isinstance(m, BaseQuantLinear) for m in packed.model.modules()) == 12
+    for name in ("classifier", "projector"):
+        for key, tensor in getattr(model, name).state_dict().items():
+            actual = getattr(packed.model, name).state_dict()[key]
+            torch.testing.assert_close(actual, tensor.to(actual), atol=0, rtol=0)
+    features.input_values = features.input_values.bfloat16()
+    logits = packed(**features).logits
+    assert logits.shape == (2, 3)
+    torch.testing.assert_close(logits, wrapper(**features).logits, atol=0, rtol=0)
