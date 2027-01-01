@@ -45,6 +45,7 @@ from ..utils.vptq import (
     vptq_group_setting,
     vptq_index_bits,
     vptq_outlier_enabled,
+    vptq_weight_is_finite,
 )
 from .device_order import ordered_partial_devices as _ordered_partial_devices
 from .gptq import _propagate_block_error, gather_symmetric_permutation
@@ -929,9 +930,9 @@ class VPTQ:
     def _hessian_is_usable(hessian: torch.Tensor) -> bool:
         """Report whether the Hessian holds any calibration information."""
 
-        finite = torch.isfinite(hessian).all()
+        finite = vptq_weight_is_finite(hessian)
         nonzero_diagonal = torch.diagonal(hessian).abs().sum() > 0.0
-        return bool(finite & nonzero_diagonal)
+        return finite and bool(nonzero_diagonal)
 
     @torch.no_grad()
     def quantize(self) -> Tuple[VPTQQuantResult, float, float]:
@@ -978,11 +979,11 @@ class VPTQ:
         num_res_centroids = [int(item) for item in qcfg.num_res_centroids]
         target_dtype = target_dtype if target_dtype is not None else self._target_dtype()
         self.fallback_used = False
-        if not bool(torch.isfinite(weight).all()):
+        if not vptq_weight_is_finite(weight):
             raise ValueError(
                 f"VPTQ: `{self.name}` weight contains non-finite values."
             )
-        if not bool(torch.isfinite(hessian).all()):
+        if not vptq_weight_is_finite(hessian):
             raise ValueError(
                 f"VPTQ: `{self.name}` Hessian contains non-finite values."
             )
@@ -1259,7 +1260,7 @@ class VPTQ:
                 quantized.float() * scale.unsqueeze(norm_dim) + bias.unsqueeze(norm_dim)
             ).to(dtype=torch.float32)
 
-        if not bool(torch.isfinite(quantized).all()):
+        if not vptq_weight_is_finite(quantized):
             raise ValueError(
                 f"VPTQ: `{self.name}` produced a non-finite quantized weight."
             )
@@ -1274,7 +1275,7 @@ class VPTQ:
                 f"VPTQ: `{self.name}` produced a non-finite Hessian-weighted loss."
             )
         quantized = quantized.to(dtype=target_dtype)
-        if not bool(torch.isfinite(quantized).all()):
+        if not vptq_weight_is_finite(quantized):
             raise ValueError(
                 f"VPTQ: `{self.name}` quantized weight cannot be represented as "
                 f"finite {target_dtype} values."
