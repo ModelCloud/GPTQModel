@@ -115,24 +115,16 @@ def _unpack_blocks(packed: torch.Tensor, block_size: int) -> torch.Tensor:
     for start in range(0, rows, block_size):
         size = min(block_size, rows - start)
         block = packed[start : start + size]
-        if block_size == 64 and size == 64:
-            # Full AVX512 block: lane 0/2 and lane 1/3 are packed together.
-            lanes = block.reshape(columns, 32)
-            codes[start : start + size] = torch.cat(
-                (lanes & 0x0F, torch.bitwise_right_shift(lanes, 4)), dim=1
-            ).t()
-        elif block_size == 32 and size == 32:
-            # Full AVX2 block: rows d and d+16 share one byte.
-            lanes = block.reshape(columns, 16)
-            codes[start : start + size] = torch.cat(
-                (lanes & 0x0F, torch.bitwise_right_shift(lanes, 4)), dim=1
-            ).t()
+        lanes = block.reshape(columns, size // 2).t()
+        target = codes[start : start + size]
+        if block_size in (32, 64) and size == block_size:
+            # Full vector blocks pair corresponding rows in the two halves.
+            low, high = target[: size // 2], target[size // 2 :]
         else:
-            # Partial block or non-vectorized build: adjacent rows share a byte.
-            lanes = block.reshape(columns, size // 2)
-            codes[start : start + size] = torch.stack(
-                (lanes & 0x0F, torch.bitwise_right_shift(lanes, 4)), dim=-1
-            ).permute(1, 2, 0).reshape(size, columns)
+            # Partial blocks and non-vectorized builds pair adjacent rows.
+            low, high = target[::2], target[1::2]
+        low.copy_(lanes).bitwise_and_(0x0F)
+        high.copy_(lanes).bitwise_right_shift_(4)
     return codes
 
 
