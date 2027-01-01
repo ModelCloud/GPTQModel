@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import sys
 from typing import Optional, Union
 
 import torch
@@ -244,17 +245,27 @@ def _pack_awq_weight_direct(qweight: torch.Tensor, bits: int) -> torch.Tensor:
         dtype=torch.uint8,
         device=qweight.device,
     )
+    # Each nibble lies within one byte. Add a unit-stride dimension before
+    # reinterpreting words so transposed inputs also need no contiguous copy.
+    byte_planes = qweight.unsqueeze(-1).view(torch.uint8).unbind(-1)
+    if sys.byteorder == "big":
+        byte_planes = byte_planes[::-1]
     pair_rows = in_features // 2
     chunk_pairs = max(1, min(pair_rows, BITBLAS_PACK_CHUNK_BYTES // max(1, out_features)))
     for pair_start in range(0, pair_rows, chunk_pairs):
         pair_stop = min(pair_rows, pair_start + chunk_pairs)
-        even = qweight[pair_start * 2 : pair_stop * 2 : 2]
-        odd = qweight[pair_start * 2 + 1 : pair_stop * 2 : 2]
         for lane, output_offset in enumerate(AWQ_ORDER):
-            shift = bits * lane
-            # Both shifts produce private storage. Reuse it for the two nibbles.
-            packed = (even >> shift).bitwise_and_(0xF)
-            high = (odd >> shift).bitwise_and_(0xF).bitwise_left_shift_(4)
+            plane = byte_planes[lane // 2]
+            even = plane[pair_start * 2 : pair_stop * 2 : 2]
+            odd = plane[pair_start * 2 + 1 : pair_stop * 2 : 2]
+            # UINT8 shifts discard the unused nibble. Keep the even
+            # input row in the low half and the odd row in the high half.
+            if lane % 2:
+                packed = even >> 4
+                high = odd & 0xF0
+            else:
+                packed = even & 0x0F
+                high = odd << 4
             packed.bitwise_or_(high)
             out[output_offset::8, pair_start:pair_stop].copy_(packed.t())
             del packed, high
