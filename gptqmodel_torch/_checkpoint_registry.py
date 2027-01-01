@@ -139,6 +139,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.clipseg.configuration.CLIPSegConfig": [
         "clipseg"
     ],
+    "gptqmodel.models.ports.clipseg.configuration.CLIPSegTextConfig": [
+        "clipseg_text_model"
+    ],
     "gptqmodel.models.ports.clipseg.configuration.CLIPSegVisionConfig": [
         "clipseg_vision_model"
     ],

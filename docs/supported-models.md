@@ -232,6 +232,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [GroupViT vision](#groupvit-vision) | `groupvit_vision_model` |
 | [GroupViT scoring and segmentation](#groupvit-image-text-scoring) | `groupvit` |
 | [CLAP fused and unfused](#clap) | `clap` |
+| [CLIPSeg text encoder](#clipseg-text-encoder) | `clipseg_text_model` |
 | [CLIPSeg vision encoder](#clipseg-vision-encoder) | `clipseg_vision_model` |
 | [CLAP Audio](#clap-audio) | `clap_audio_model` |
 | [CLIPSeg RD64 refined](#clipseg-rd64-refined) | `clipseg` |
@@ -2393,6 +2394,19 @@ Calibrate with image-only rows from `dict(model.processor(images=image))`.
 GPTQ and plain AWQ pack 36 attention and MLP projections across the first six
 vision blocks. The two grouping operations, later vision stages, text encoder
 and projection heads stay dense. AWQ applies no scale folds.
+
+### CLIPSeg text encoder
+
+Load a standalone `CLIPSegTextModel` directory with `GPTQModel.load(path)`.
+For RD64 refined, use the nested `text_config` as the local `config.json`,
+set `model_type` to `clipseg_text_model` and set `architectures` to
+`["CLIPSegTextModel"]`. The loader accepts bare and `clip.text_model.`
+weights. Supply pretokenized `input_ids` and an optional `attention_mask`
+for calibration and inference. Use Tokenicer externally for text encoding.
+
+The encoder returns per-token `last_hidden_state` and `pooler_output`
+before text projection. GPTQ and plain AWQ pack six projections per
+encoder block and preserve the embeddings and normalization layers.
 
 ### CLIPSeg vision encoder
 
