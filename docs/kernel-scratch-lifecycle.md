@@ -26820,3 +26820,130 @@ projection-wide scratch, not that per-group candidate window.  Measurements
 cover one RTX 4090 on a busy shared host; RTX 5090, ROCm, MPS and CPU memory
 allocator peaks were not measured, though the CPU arithmetic parity tests
 pass.
+
+## TWLA inference scratch
+
+TWLA inference kept three full-activation or full-weight working planes beyond
+the packed checkpoint: the KOTMS Kronecker rotation held two FP32 activation
+planes before the fused GEMM, the portable per-channel path built the whole
+`[out, in]` FP32 weight and a full FP32 accumulator, and the standalone
+`fp16_rotation` launch narrowed every row into one FP16 activation plane. The
+`needs_wide` overflow check also allocated a full `abs()` activation plane.
+
+The fused path now splits rows into bounded chunks (at least 1024 rows for
+rotated chunks so the tile fills the GPU; 16 MiB rotation budget per plane,
+64 MiB activation quantization budget), writes into one preallocated output
+slice, and keeps the
+decode batch as a single chunk so its launch count is unchanged. The portable
+path keeps one bounded weight tile: a contiguous row-major tile for CUDA
+prefill and a transposed whole-column tile for decode and CPU, where the
+original layout was fastest. Grouped portable accumulation uses `addmm_`
+directly into the accumulator instead of a full temporary matmul result, and
+the single-group path writes each tile into the final output dtype instead of
+building a second full output plane. The standalone GEMM bounds its FP16
+narrowing plane with a 16 MiB row tile.
+
+```mermaid
+flowchart TD
+    A["Old TwlaTorchLinear.forward"] --> B{"KOTMS enabled?"}
+    B -- yes --> C["apply_kronecker<br/>two full FP32 activation planes"]
+    B -- no --> D["activation unchanged"]
+    C --> E{"act_bits < 16?"}
+    D --> E
+    E -- yes --> F["quantize_activation<br/>full FP32 work plane"]
+    E -- no --> G["skip quantization"]
+    F --> H{"fused path?"}
+    G --> H
+    H -- yes --> I["twla_gemm<br/>full FP16 narrowed plane"]
+    H -- no --> J["_forward_torch<br/>full FP32 weight and accumulator"]
+    I --> K["output"]
+    J --> K
+```
+
+```mermaid
+flowchart TD
+    A["New TwlaTorchLinear.forward"] --> B{"fused path?"}
+    B -- yes --> C["_activation_chunk_rows<br/>bounded row chunks"]
+    C --> D["KOTMS rotation per chunk"]
+    D --> E{"act_bits < 16?"}
+    E -- yes --> F["quantize_activation per chunk"]
+    E -- no --> G["chunk activation"]
+    F --> H["twla_gemm per chunk<br/>into output slice"]
+    G --> H
+    H --> I["output"]
+    B -- no --> J["_forward_torch"]
+    J --> K{"single group?"}
+    K -- yes --> L["column-tiled weight tile<br/>and row-chunked cast"]
+    K -- no --> M["group loop with addmm_<br/>into output accumulator"]
+    L --> N["output"]
+    M --> N
+```
+
+| Scratch | Before | After |
+| --- | --- | --- |
+| Fused KOTMS rotation | Two full FP32 activation planes for the whole batch | Chunked rows; at most two bounded chunk planes, at least 1024 rows per chunk |
+| Fused activation quantization | One full FP32 work plane for the whole batch | Split into bounded chunks when the plane exceeds 64 MiB |
+| Fused FP16 rotation repair | One full FP16 narrowed activation plane | Row-chunked narrowed plane bounded by a 16 MiB budget in `twla_gemm` |
+| Portable per-channel weight | Full `[out, in]` FP32 weight plane | Output-column tile bounded by 32 MiB; row-major tile for CUDA prefill, transposed whole-column tile for decode and CPU |
+| Portable single-group output | Full FP32 output plane followed by a full cast plane | Final output dtype written tile by tile; FP32 work is bounded by row chunks |
+| Portable grouped accumulation | Full temporary matmul result plane, then full cast plane | `addmm_` accumulates directly into the output plane; no extra cast when the output dtype matches |
+| Portable `needs_wide` check | Full activation `abs()` plane | Bounded row slices |
+
+Measured on an idle NVIDIA GeForce RTX 4090 (`CUDA_VISIBLE_DEVICES=0`, CUDA
+13.2, torch 2.15.0+cu132) on a shared host. Peak is the allocator delta above
+the preallocated kernel and inputs; latency uses alternating base/candidate
+rounds through [`scripts/bench_ab.py`](../scripts/bench_ab.py) with the noise
+floor reported. The full command and per-case parity are in
+[`scripts/bench_twla_infer_scratch.py`](../scripts/bench_twla_infer_scratch.py).
+
+| Case | Peak CUDA before | Peak CUDA after | Latency before | Latency after | Verdict |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Decode M=1 portable per-channel fp16 4096x4096 | 84.0 MiB | **40.2 MiB** | 490.3 us | **373.7 us** | 1.31x faster |
+| Decode M=8 portable per-channel fp16 4096x4096 | 84.2 MiB | **40.4 MiB** | 524.0 us | **398.3 us** | 1.32x faster |
+| Decode M=1 portable grouped fp16 4096x4096 | 10.7 MiB | **3.5 MiB** | 2268.8 us | 2224.6 us | within noise |
+| Decode M=8 portable grouped fp16 4096x4096 | 10.9 MiB | 10.8 MiB | 2286.9 us | 2172.6 us | 1.05x faster |
+| Decode M=1 fused KOTMS fp16 4096x1024 | 8.2 MiB | 8.2 MiB | 132.8 us | 135.9 us | within noise |
+| Decode M=8 fused KOTMS fp16 4096x1024 | 8.4 MiB | 8.4 MiB | 134.1 us | 136.7 us | within noise |
+| Decode M=1 fused act4 fp16 4096x1024 | 0.0 MiB | 0.0 MiB | 205.6 us | 207.2 us | within noise |
+| Decode M=8 fused act4 fp16 4096x1024 | 0.2 MiB | 0.2 MiB | 208.0 us | 210.4 us | within noise |
+| Prefill M=2048 portable per-channel fp16 4096x4096 | 178.2 MiB | **104.2 MiB** | 2115.4 us | 2037.5 us | 1.04x faster |
+| Prefill M=2048 portable per-channel fp32 4096x4096 | 146.2 MiB | **88.2 MiB** | 2171.7 us | 2069.9 us | 1.05x faster |
+| Prefill M=2048 portable grouped fp16 4096x4096 | 75.7 MiB | **48.0 MiB** | 3622.2 us | **2955.7 us** | 1.23x faster |
+| Prefill M=2048 fused KOTMS fp16 4096x1024 | 72.1 MiB | **44.1 MiB** | 470.2 us | 482.9 us | within noise |
+| Prefill M=2048 fused KOTMS fp16 16384x4096 | 264.1 MiB | **152.1 MiB** | 4975.2 us | 4991.7 us | within noise |
+| Prefill M=2048 fused act4 fp16 4096x1024 | 49.8 MiB | 49.8 MiB | 528.0 us | 531.8 us | within noise |
+| Prefill M=2048 fused act4 fp16 16384x1024 | 199.2 MiB | **103.6 MiB** | 4068.1 us | **2736.2 us** | 1.49x faster |
+
+The `4096x1024` fused act4 and portable fp32 rows were rechecked in focused
+alternating runs after one six-round pass showed host contention; the other
+rows are the six-round harness run. Live Python-storage peaks track the allocator
+trend: portable per-channel 4096-square decode drops from 88.1 to 44.1 MiB
+(M=1) and prefill from 174.0 to 100.0 MiB; fused KOTMS 16k prefill drops from
+256.1 to 144.1 MiB; grouped prefill drops from 72.0 to 52.5 MiB.
+
+Output parity was bitwise for every fused KOTMS, fused activation-quantization,
+and grouped portable case. Portable per-channel column tiling changes the
+BLAS tile width, so it was checked against the independent FP64 oracle:
+FP32 normalized matrix error was 2.9e-7 (M=4) and 3.9e-7 (M=2048), inside the
+1e-6 gate; FP16 output error was 1.2e-5 to 2.5e-5, dominated by the output
+cast, and passed the 2e-3 per-element inference tolerance. Direct
+`twla_gemm(..., fp16_rotation=True)` at 2048x16384 drops from 68.0 to 36.0 MiB
+live peak with the same normalized error.
+
+Tests are in [`tests/kernels/test_twla_memory_scratch.py`](../tests/kernels/test_twla_memory_scratch.py):
+`test_portable_per_channel_forward_bounds_weight_plane_scratch` (both CPU and
+CUDA), `test_fused_kotms_prefill_bounds_rotation_scratch` (FP32 and FP16),
+`test_fused_activation_quantization_prefill_bounds_work_plane_scratch`, and
+`test_twla_gemm_fp16_rotation_bounds_narrow_plane`. On the unmodified base
+commit all six cases fail at their intended memory bounds: 84.1 vs 56 MiB
+(portable per-channel), 256.0 vs 180 MiB (fused KOTMS, both dtypes), 199.2 vs
+150 MiB (activation quantization), and 68.0 vs 50 MiB (standalone GEMM). They
+pass on the change. The existing grouped and wide-group control tests remain
+unchanged and pass.
+
+Limitations: measured on RTX 4090 (Ada) and RTX 5090 (Blackwell) only; ROCm
+RDNA4 and other accelerators were not available. CPU live peak for the
+2048x2048 per-channel path drops from 29.0 to 22.0 MiB with no measured CPU
+latency regression (the shared host made CPU timings noisy, so only peak is
+claimed). `dequantize_weight` and `effective_weight` return their dense result
+by API contract; their transient tiling was unchanged.

@@ -602,3 +602,153 @@ def test_torch_fallback_bounds_rank_one_feedback_scratch(dev_name, monkeypatch):
     assert growth <= 10.0, (
         f"Torch feedback rank-one scratch grew peak by {growth:.1f} MiB"
     )
+
+
+def test_portable_per_channel_forward_bounds_weight_plane_scratch(device, monkeypatch):
+    """A wide per-channel layer must not materialize its full FP32 weight."""
+
+    in_features = out_features = 4096
+    kernel, trits, scales, shifts, g_idx = _build_kernel(
+        device, in_features, out_features, -1
+    )
+    rows = 4
+    x = torch.randn(rows, in_features, device=device, dtype=torch.float32)
+    monkeypatch.setattr(twla_module, "_twla_gpu_gemm", lambda: None)
+    buffers = (kernel.qweight, kernel.scales, kernel.shifts, kernel.g_idx)
+
+    with torch.inference_mode():
+        peak, actual = _peak_mib(lambda: kernel(x), x, *buffers)
+
+    weight = _oracle_weight(trits, scales, shifts, g_idx).to(device)
+    expected = (x.double() @ weight.double().t()).to(x.dtype)
+    error = (actual.double() - expected.double()).norm() / expected.double().norm()
+    assert bool(error <= 1e-6), f"normalized oracle error {float(error):.3e} exceeds 1e-6"
+    assert actual.dtype is x.dtype
+    assert peak <= 56, (
+        f"per-channel portable forward peak {peak:.1f} MiB exceeds 56 MiB"
+    )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA/ROCm device")
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
+def test_fused_kotms_prefill_bounds_rotation_scratch(dtype):
+    """Chunked KOTMS rotation bounds the full FP32 activation planes."""
+
+    _require_fused_family()
+    device = torch.device("cuda")
+    in_features, out_features = 16384, 1024
+    kernel, trits, scales, shifts, g_idx = _build_kernel(
+        device, in_features, out_features, 128, kotms=True
+    )
+    rows = 2048
+    x = torch.randn(rows, in_features, device=device, dtype=dtype)
+    buffers = (
+        kernel.qweight,
+        kernel.scales,
+        kernel.shifts,
+        kernel.g_idx,
+        kernel.twla_l,
+        kernel.twla_r,
+    )
+
+    with torch.inference_mode():
+        peak, actual = _peak_mib(lambda: kernel(x), x, *buffers)
+
+    weight = _oracle_weight(trits, scales, shifts, g_idx).to(device)
+    expected = (x.double() @ weight.double().t()).to(x.dtype)
+    error = (actual.double() - expected.double()).norm() / expected.double().norm()
+    if dtype == torch.float32:
+        assert bool(error <= 1e-6), (
+            f"normalized oracle error {float(error):.3e} exceeds 1e-6"
+        )
+    else:
+        torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+        assert bool(error <= 1e-4), (
+            f"FP16 normalized oracle error {float(error):.3e} exceeds 1e-4"
+        )
+    assert peak <= 180, (
+        f"fused KOTMS forward peak {peak:.1f} MiB exceeds 180 MiB"
+    )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA/ROCm device")
+def test_fused_activation_quantization_prefill_bounds_work_plane_scratch():
+    """A large activation quantizer work plane is split into bounded rows."""
+
+    _require_fused_family()
+    device = torch.device("cuda")
+    in_features, out_features = 16384, 1024
+    kernel, trits, scales, shifts, g_idx = _build_kernel(
+        device, in_features, out_features, 128, act_bits=4
+    )
+    rows = 2048
+    x = torch.randn(rows, in_features, device=device, dtype=torch.float16)
+    buffers = (
+        kernel.qweight,
+        kernel.scales,
+        kernel.shifts,
+        kernel.g_idx,
+    )
+
+    with torch.inference_mode():
+        peak, actual = _peak_mib(lambda: kernel(x), x, *buffers)
+
+    weight = _oracle_weight(trits, scales, shifts, g_idx).to(device)
+    activations = _reference_quantize(x, 4, 128)
+    expected = (activations.double() @ weight.double().t()).to(x.dtype)
+    error = (actual.double() - expected.double()).norm() / expected.double().norm()
+    torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+    assert bool(error <= 1e-4), (
+        f"FP16 normalized oracle error {float(error):.3e} exceeds 1e-4"
+    )
+    assert peak <= 150, (
+        f"fused activation-quant forward peak {peak:.1f} MiB exceeds 150 MiB"
+    )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA/ROCm device")
+def test_twla_gemm_fp16_rotation_bounds_narrow_plane():
+    """A standalone fp16-rotation launch bounds its FP16 narrowed plane."""
+
+    _require_fused_family()
+    from gptqmodel.nn_modules.qlinear.twla_gemm_triton import twla_gemm
+
+    device = torch.device("cuda")
+    in_features, out_features = 16384, 1024
+    kernel, trits, scales, shifts, g_idx = _build_kernel(
+        device, in_features, out_features, 128, kotms=True
+    )
+    rows = 2048
+    x = torch.randn(rows, in_features, device=device, dtype=torch.float32)
+    buffers = (
+        kernel.qweight,
+        kernel.scales,
+        kernel.shifts,
+        kernel.g_idx,
+    )
+
+    with torch.inference_mode():
+        peak, actual = _peak_mib(
+            lambda: twla_gemm(
+                x,
+                kernel.qweight,
+                kernel.scales,
+                kernel.shifts,
+                128,
+                None,
+                fp16_rotation=True,
+            ),
+            x,
+            *buffers,
+        )
+
+    weight = _oracle_weight(trits, scales, shifts, g_idx).to(device)
+    expected = (x.half().double() @ weight.double().t()).to(torch.float16)
+    error = (actual.double() - expected.double()).norm() / expected.double().norm()
+    torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+    assert bool(error <= 1e-4), (
+        f"FP16 normalized oracle error {float(error):.3e} exceeds 1e-4"
+    )
+    assert peak <= 50, (
+        f"fp16-rotation GEMM peak {peak:.1f} MiB exceeds 50 MiB"
+    )

@@ -45,6 +45,12 @@ _TILES = {
     "rdna4": (32, (16, 64, 4, 1), (64, 128, 8, 2)),
 }
 
+#: Upper bound on the FP16 narrowed activation plane allocated by the
+#: ``fp16_rotation`` repair path.  Rows beyond the budget are launched in
+#: consecutive row chunks that write into the caller's output slices, so a
+#: standalone call never materializes a full activation-sized narrow plane.
+_TWLA_NARROW_TILE_BYTES = 16 * 1024 * 1024
+
 
 def twla_gemm_tile(
     rows: int, family: str, dtype: torch.dtype = torch.float16
@@ -325,9 +331,38 @@ def twla_gemm(
         # Keep the FP16 tensor-core path for ordinary rows. The second launch
         # skips their work on device and overwrites rows whose rotated values
         # overflow or round to zero in half precision.
-        narrowed, wide_rows = _narrow_rotated_activations(x)
-        _launch_twla_gemm(narrowed, qweight, scales, shifts, group_size, bias, out)
-        _launch_twla_gemm(x, qweight, scales, shifts, group_size, bias, out, wide_rows=wide_rows)
+        if rows * in_features * 2 <= _TWLA_NARROW_TILE_BYTES:
+            narrowed, wide_rows = _narrow_rotated_activations(x)
+            _launch_twla_gemm(
+                narrowed, qweight, scales, shifts, group_size, bias, out
+            )
+            _launch_twla_gemm(
+                x, qweight, scales, shifts, group_size, bias, out, wide_rows=wide_rows
+            )
+            return out
+        chunk_rows = max(
+            1, _TWLA_NARROW_TILE_BYTES // max(1, in_features * 2)
+        )
+        chunk_rows = min(rows, chunk_rows)
+        for row_start in range(0, rows, chunk_rows):
+            row_stop = min(row_start + chunk_rows, rows)
+            x_rows = x[row_start:row_stop]
+            out_rows = out[row_start:row_stop]
+            narrowed, wide_rows = _narrow_rotated_activations(x_rows)
+            _launch_twla_gemm(
+                narrowed, qweight, scales, shifts, group_size, bias, out_rows
+            )
+            _launch_twla_gemm(
+                x_rows,
+                qweight,
+                scales,
+                shifts,
+                group_size,
+                bias,
+                out_rows,
+                wide_rows=wide_rows,
+            )
+        return out
     else:
         _launch_twla_gemm(x, qweight, scales, shifts, group_size, bias, out)
     return out
