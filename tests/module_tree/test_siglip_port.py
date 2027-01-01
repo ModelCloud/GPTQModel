@@ -67,6 +67,7 @@ def test_siglip_packed_reload(tmp_path, recipe):
     working = GPTQModel.load(source, quantization=quant, **options)
     images = torch.randint(0, 256, (4, 3, 39, 51), generator=torch.Generator().manual_seed(45), dtype=torch.uint8)
     rows = [dict(working.processor(images=image, return_tensors="pt")) for image in images[:3]]
+    rows.append({"pixel_values": torch.randn(2, 3, 40, 64), "interpolate_pos_encoding": torch.tensor([True, True])})
     working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     target = tmp_path / "packed"
     working.save(target)
