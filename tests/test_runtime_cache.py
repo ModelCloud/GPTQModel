@@ -450,3 +450,21 @@ def test_linear_batch_transforms_preserve_rollback(kind, device):
     if kind is not cache.LinearAttnLayer:
         torch.testing.assert_close(layer.keys, expected)
         torch.testing.assert_close(layer.values, -expected)
+
+
+@pytest.mark.parametrize("device", _DEVICES)
+def test_fp8_early_initialization_defers_scale_calibration(device):
+    layer = cache.Fp8QuantizedLayer()
+    history = cache.Cache(layers=[layer])
+    history.early_initialization(1, 2, 8, torch.float32, torch.device(device))
+    assert history.is_initialized and history.get_seq_length() == 0
+    history.batch_repeat_interleave(2)
+    history.batch_select_indices(torch.tensor([1]))
+    keys = torch.ones(1, 2, 1, 8, device=device)
+    values = -3 * keys
+    for actual, expected in zip(layer.update(keys, values), (keys, values)):
+        torch.testing.assert_close(actual, expected)
+    k, v = layer.update(-keys, -values)
+    torch.testing.assert_close(k, torch.cat((keys, -keys), dim=2))
+    torch.testing.assert_close(v, torch.cat((values, -values), dim=2))
+    assert history.get_seq_length() == 2
