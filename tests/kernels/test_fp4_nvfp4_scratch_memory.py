@@ -368,3 +368,21 @@ def test_nvfp4_range_validation_releases_consumed_tiles():
     module.weight[-1, -1] = 0x72
     with pytest.raises(ValueError, match="non-finite"):
         module._validate_loaded_state()
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=_CUDA)])
+@pytest.mark.parametrize("active, expected", [(0.0, True), (-1.0, True), (2**-24, False), (2**-23, True), (11000.0, False)])
+def test_fp4_scale_range_ignores_zeros_without_mutating_scales(device, active, expected):
+    scales = torch.tensor([[0.0, active], [-0.0, 0.0]], device=device, dtype=torch.float32).T
+    original = scales.clone()
+    assert TorchFP4Linear._scale_grid_in_range(None, scales, torch.float16) is expected
+    assert torch.equal(scales.view(torch.int32), original.view(torch.int32))
+
+
+@_CUDA
+def test_fp4_scale_range_avoids_nonzero_indices():
+    scales = torch.ones(1024, 1024, dtype=torch.float32, device="cuda")
+    scales[:, 0] = 0
+    peak = _peak_cuda_bytes(lambda: TorchFP4Linear._scale_grid_in_range(None, scales, torch.float16))
+    # One private FP32 magnitude grid, its boolean mask and reduction scratch.
+    assert peak < 6 * _MIB

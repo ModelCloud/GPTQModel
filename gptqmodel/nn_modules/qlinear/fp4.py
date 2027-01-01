@@ -168,10 +168,11 @@ class TorchFP4Linear(ForwardDtypeLockMixin, nn.Module):
         if low == 0.0:
             # A zero block decodes to zeros, so it binds neither bound; find the
             # smallest non-zero scale for the underflow test.
-            nonzero = magnitudes[magnitudes > 0]
-            if nonzero.numel() == 0:
-                return True
-            low = float(nonzero.amin())
+            # The absolute values are private. Mask zeros in place instead
+            # of gathering the remaining scales through an int64 index grid.
+            # An all-zero grid then has low=inf and high=0, passing both bounds.
+            magnitudes.masked_fill_(magnitudes == 0, float("inf"))
+            low = float(magnitudes.amin())
         return (
             float(high) * _E2M1_MAX_CODE <= info.max
             and low * _E2M1_MIN_CODE >= smallest
