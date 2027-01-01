@@ -591,6 +591,47 @@ def test_refine_paro_export_control_paths():
         )
 
 
+@pytest.mark.parametrize("device", ["cpu"] + (["cuda"] if torch.cuda.is_available() else []))
+def test_refine_paro_export_replays_improved_grid_against_reference(device):
+    torch.manual_seed(3)
+    rows, width, tokens, group, krot = 16, 64, 8, 16, 4
+    weight = torch.randn(rows, width, device=device) * 0.02
+    inputs = torch.randn(tokens, width, device=device)
+    pairs = torch.argsort(
+        torch.rand(krot, width // group, group, device=device), dim=-1,
+    ).reshape(krot, width).to(dtype=torch.int64)
+    theta = (torch.rand(krot, width // 2, device=device) * 0.2 - 0.1)
+    channel = (torch.rand(width, device=device) * 0.5 + 0.75)
+    groups = width // group
+    q_scales = torch.full((rows, groups), 0.02, device=device, dtype=torch.float16)
+    q_zeros = torch.full((rows, groups), 8.0, device=device)
+    pack_weight = torch.zeros((rows, width), device=device, dtype=torch.float16)
+    pseudo_weight = torch.zeros((rows, width), device=device)
+    result = ParoOptimizationResult(
+        pseudo_weight, pack_weight, q_scales, q_zeros, pairs, theta, channel,
+        0.0, 0.0, False,
+    )
+    config = GSQConfig(
+        enabled=True, steps=5, candidates=4, learning_rate=0.1, seed=3,
+        max_candidate_bytes=8 * 1024 ** 2,
+    )
+    expected = _reference_refine_paro_export(
+        result, teacher=weight, inputs=inputs, group_size=group, config=config,
+        storage_dtype=torch.float16, teacher_inputs=None,
+    )
+    actual = gsq_paro_module.refine_paro_export(
+        result, teacher=weight, inputs=inputs, group_size=group, config=config,
+        storage_dtype=torch.float16, teacher_inputs=None,
+    )
+    assert actual["after"] < actual["before"]
+    assert not torch.equal(actual["pseudo_weight"], result.pseudo_weight)
+    for key in ("pack_weight", "pseudo_weight", "q_scales", "q_zeros"):
+        assert _bit_equal(actual[key], expected[key]), key
+    assert actual["before"] == expected["before"]
+    assert actual["after"] == expected["after"]
+    assert actual["history"] == expected["history"]
+
+
 def test_gsq_paro_basis_scratch_is_bounded_on_cpu(monkeypatch):
     monkeypatch.setattr(gsq_paro_module, "_PARO_GSQ_CHUNK_ELEMENTS", 4096, raising=False)
     weight, inputs, _, result = _paro_gsq_fixture(128, 256, 64, group=64, krot=4)
@@ -760,7 +801,45 @@ def test_gsq_paro_refine_export_peak_scratch_is_bounded():
             storage_dtype=torch.float16,
         ),
     )
-    assert peak <= 1100.0, f"refine export peak {peak:.1f} MiB exceeds 1100 MiB"
+    # The bounded affine chunks, released relaxation planes and per-chunk
+    # Paro replay grid keep the full path below 860 MiB (base peaked at ~961).
+    assert peak <= 860.0, f"refine export peak {peak:.1f} MiB exceeds 860 MiB"
+
+
+def test_gsq_paro_replay_export_peak_scratch_is_bounded():
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA device required")
+    rows, width, tokens, group, krot = 4096, 4096, 512, 128, 8
+    generator = torch.Generator().manual_seed(0)
+    weight = (torch.randn(rows, width, generator=generator) * 0.02).to("cuda")
+    inputs = torch.randn(tokens, width, generator=generator).to("cuda")
+    pairs = torch.argsort(
+        torch.rand(krot, width // group, group, generator=generator), dim=-1,
+    ).reshape(krot, width).to(device="cuda", dtype=torch.int64)
+    theta = (torch.rand(krot, width // 2, generator=generator) * 0.2 - 0.1).to("cuda")
+    channel = (torch.rand(width, generator=generator) * 0.5 + 0.75).to("cuda")
+    q_scales = torch.full(
+        (rows, width // group), 0.02, device="cuda", dtype=torch.float16,
+    )
+    q_zeros = torch.full((rows, width // group), 8.0, device="cuda")
+    pack = torch.zeros((rows, width), device="cuda", dtype=torch.float16)
+    pseudo = torch.zeros((rows, width), device="cuda")
+    result = ParoOptimizationResult(
+        pseudo, pack, q_scales, q_zeros, pairs, theta, channel, 0.0, 0.0, False,
+    )
+    config = GSQConfig(
+        enabled=True, steps=5, candidates=4, learning_rate=0.1, seed=3,
+        max_candidate_bytes=8 * 1024 ** 2,
+    )
+    peak = _device_peak_mib(
+        lambda: gsq_paro_module.refine_paro_export(
+            result, teacher=weight, inputs=inputs, group_size=group, config=config,
+            storage_dtype=torch.float16,
+        ),
+    )
+    # Replay computes packed-grid rows chunk-wise instead of materializing a
+    # full FP32 codes plane before the inverse rotation (~338 -> ~290 MiB).
+    assert peak <= 320.0, f"replay export peak {peak:.1f} MiB exceeds 320 MiB"
 
 
 def test_prepare_affine_export_peak_scratch_is_bounded():

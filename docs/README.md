@@ -495,6 +495,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [GSQ distributed collectives scratch](kernel-scratch-lifecycle.md#gsq-distributed-collectives-scratch)
 - [GSQ Paro basis and affine export scratch](kernel-scratch-lifecycle.md#gsq-paro-basis-and-affine-export-scratch)
 - [GSQ residual validation, packed-grid and refinement scratch](kernel-scratch-lifecycle.md#gsq-residual-validation-packed-grid-and-refinement-scratch)
+- [GSQ refinement step-plane and Paro replay scratch](kernel-scratch-lifecycle.md#gsq-refinement-step-plane-and-paro-replay-scratch)
 - [RCO discrete budget export](rco-budget-export.md)
 - [RCO weight-interpolation precision](rco-interpolation-precision.md)
 - [Runtime LoRA output composition](lora-runtime-output.md)

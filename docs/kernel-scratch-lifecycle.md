@@ -12833,6 +12833,130 @@ Contracts:
 - No environment switch, monkeypatch, persistent dense cache or inference
   kernel change is added.
 
+## GSQ refinement step-plane and Paro replay scratch
+
+`refine_affine_scalar` in `gsq_scalar.py` and `refine_qqq_codes` in
+`gsq_qqq.py` already bounded candidate-bank construction, but each optimizer
+step still materialized two full `[rows, columns]` planes — the probability/
+code product and the masked argmax selection — and kept them, the objective
+and the optimizer gradients alive through `optimizer.step()`.  The row-chunked
+outer loop also collected every chunk result and concatenated them at the end,
+holding two extra full output planes.  `refine_paro_export` in `gsq_paro.py`
+additionally materialized a full FP32 `codes` plane before `_replay_pseudo_weight`
+rebuilt the exported replay grid.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full step planes, retained gradients and cat staging"]
+        R0["row chunk result"] --> L0["results list"]
+        L0 --> C0["torch.cat weight and scales<br/>full output planes"]
+        S0["refinement step"] --> P0["full probabilities * codes plane"]
+        P0 --> Q0["soft codes plane"]
+        S0 --> M0["full masked step-valid plane"]
+        M0 --> H0["full hard-code argmax plane"]
+        S0 --> B0["objective + probabilities +<br/>soft codes + scales held through step"]
+        B0 --> G0["zero_grad() keeps full gradient tensors"]
+        W0["fitted affine grid"] --> K0["full FP32 codes plane"]
+        K0 --> X0["chunked replay inverse rotation"]
+        S0 -.->|"non-finite objective or gradient"| F0["ValueError"]
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class F0 failure
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded step planes, released autograd state and chunked replay codes"]
+        S1["refinement step"] --> D1{"step plane > budget?"}
+        D1 -- "No" --> P1["original full-plane expression"]
+        D1 -- "Yes" --> C1["row chunks: product, mask and argmax<br/>fill preallocated output"]
+        C1 --> E1["expected / soft / hard codes"]
+        P1 --> E1
+        E1 --> B1["objective backward"]
+        B1 --> R1["release objective, probabilities,<br/>soft/expected planes and scales"]
+        R1 --> O1["optimizer.step() then<br/>zero_grad(set_to_none=True)"]
+        F1["fitted weight, scales, zeros"] --> K1["row chunk affine_codes<br/>inside _replay_pseudo_weight"]
+        K1 --> X1["in-place replay rotation chunk"]
+        X1 --> Y1["pseudo_weight output"]
+        C1 -.->|"fills preallocated output"| Z1["no results list or torch.cat"]
+        B1 -.->|"non-finite objective or gradient"| ERR1["ValueError"]
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class ERR1 failure
+```
+
+The affine step plane is capped at 32 MiB and the QQQ step plane at 64 MiB;
+when a plane fits, the original expression runs unchanged.  Chunked steps
+write into preallocated expected/soft-code and hard-code planes and release
+their products per row chunk.  Both paths release the objective, probability
+and code planes after backward and clear gradients with `set_to_none=True`
+after the optimizer step.  The outer row-chunked calls fill preallocated output
+weight, scale and code tensors instead of collecting chunk results for a final
+`torch.cat`.  In Paro export, `_replay_pseudo_weight` recovers each row chunk's
+affine codes directly from the fitted grid before the inverse rotation, so the
+full FP32 `codes` plane never exists.  Every operation is per-row, so results,
+history and digests are bitwise identical to the pre-change paths.
+
+Measured with
+[`scripts/bench_gsq_chunk_scratch.py`](../scripts/bench_gsq_chunk_scratch.py)
+on GPU 1, an idle NVIDIA GeForce RTX 4090 (SM 89, 48 GiB) on a shared host,
+torch 2.15.0+cu132.  Baseline and candidate modules ran in one process from
+clean base commit `d1b2989a` and the candidate tree, alternating arm order
+through `scripts/bench_ab.py` (`--rounds 6 --iters 4`; Paro rows used 2
+iterations per round).  Peak is the synchronized
+`torch.cuda.max_memory_allocated()` delta around one call excluding
+preallocated inputs; latency is the interleaved round median.  The A/A
+self-check measured 95.1 us on both arms (1.00x, 3.0% noise floor); per-row
+noise was 3.0-7.7%.  All rows reported equal digests across arms.
+
+```bash
+CUDA_VISIBLE_DEVICES=1 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_gsq_chunk_scratch.py \
+  --baseline-root /root/gptqmodel-agents/r25/aqlm_gsq_base \
+  --device cuda:0 --rounds 6 --iters 4
+```
+
+| Path | Shape | Peak before | Peak after | Saved | Latency before | Latency after | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `refine_affine_scalar` | 2048x4096, 4 candidates | 674.8 MiB | 458.5 MiB | 216.3 MiB | 25.5567 ms | 25.8200 ms | within noise |
+| `refine_qqq_codes` | 2048x2048, 16 candidates | 496.1 MiB | 444.1 MiB | 52.0 MiB | 27.6617 ms | 27.6211 ms | within noise |
+| `refine_paro_export` | 14336x4096, 512 tokens, 64 MiB budget | 960.9 MiB | 780.4 MiB | 180.5 MiB | 142.0986 ms | 145.9620 ms | within noise |
+| `refine_paro_export` replay | 4096x4096, 512 tokens, 8 MiB budget, 5 steps | 337.8 MiB | 289.8 MiB | 48.0 MiB | 290.9157 ms | 289.3112 ms | within noise |
+
+The regression is
+[tests/test_gsq_refinement_scratch.py](../tests/test_gsq_refinement_scratch.py)
+and [tests/test_gsq_memory_lifecycle.py](../tests/test_gsq_memory_lifecycle.py).
+Chunked affine and QQQ steps are bitwise equal to frozen pre-change
+references across forced small budgets, including partial candidate grids and
+row-chunk boundaries; Paro replay is bitwise equal to an out-of-place
+reference.  On the unmodified base `d1b2989a` the four CUDA peak tests fail at
+the intended ceilings: QQQ 496.1 MiB over 480 MiB, affine 674.8 MiB over
+550 MiB, Paro export 960.9 MiB over 860 MiB and replay export 337.8 MiB over
+320 MiB.  The candidate tree passes all four.
+
+Audited residual paths left unchanged: `gsq_distributed.py` already streams
+bounded 4M-element reductions and 16 MiB broadcast tiles; Paro basis and
+affine export remain row-chunked; `refine_gptq_scalar` output preallocation
+raised the 2048x2048 peak (274.5 to 282.7 MiB) and was dropped; AQLM
+`_greedy_search` row-chunking lowered peak (345.9 to 136.1 MiB at 8192) but
+multiplied per-group GEMM launches and regressed latency 7-9x, so `aqlm.py`
+is unchanged.
+
+Contracts:
+
+- A refinement step's temporary candidate planes are bounded by the module
+  step budget (32 MiB affine, 64 MiB QQQ); larger planes are processed in row
+  chunks with the same arithmetic order and tie handling.
+- The step releases the objective, probability, code/expected and current
+  scale planes after backward, and clears gradients with `set_to_none=True`
+  after the optimizer step.
+- Row-chunked refinements fill preallocated output weight, scale and code
+  planes; no results list or final `torch.cat` plane survives a call.
+- Paro replay recovers packed-grid codes chunk by chunk; no full FP32 codes
+  plane is materialized before the inverse rotation.
+- No inference kernel, dispatch rule, packed layout, forward dtype contract,
+  environment switch or persistent dense cache is changed.
+
 ## Paro STE calibration scratch
 
 The Paro calibration loop evaluates the affine and symmetric

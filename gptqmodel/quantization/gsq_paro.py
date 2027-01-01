@@ -146,10 +146,12 @@ def _clean_input_diff(teacher, teacher_inputs, features, pairs, theta, channel_s
     return diff
 
 
-def _replay_pseudo_weight(codes, fitted, groups, pairs, angles, channel, *, group_size, storage_dtype):
+def _replay_pseudo_weight(fitted, groups, pairs, angles, channel, *, group_size, storage_dtype):
     """Build the exported replay grid in bounded row chunks."""
-    rows, width = codes.shape
-    out = torch.empty((rows, width), dtype=torch.float32, device=codes.device)
+    from .gsq_scalar import affine_codes
+
+    rows, width = fitted.weight.shape
+    out = torch.empty((rows, width), dtype=torch.float32, device=fitted.weight.device)
     stored_scales = fitted.scales.to(storage_dtype).float()
     pairs_view, cos_table, sin_table, offsets = _rotation_tables(
         pairs.flip(0), -angles.flip(0), group_size, width,
@@ -157,7 +159,10 @@ def _replay_pseudo_weight(codes, fitted, groups, pairs, angles, channel, *, grou
     step = _row_chunk_rows(width)
     for start in range(0, rows, step):
         end = min(start + step, rows)
-        chunk_codes = codes[start:end].float()
+        chunk_codes = affine_codes(
+            fitted.weight[start:end], fitted.scales[start:end], fitted.zeros[start:end],
+            groups, 4, packing="awq_gemm", scale_dtype=storage_dtype,
+        ).float()
         chunk_scales = stored_scales[start:end][:, groups]
         chunk_zeros = fitted.zeros[start:end][:, groups].float()
         packed = chunk_scales * (chunk_codes - chunk_zeros)
@@ -203,7 +208,7 @@ def refine_paro_export(result, *, teacher, inputs, group_size, config=None, stor
     is not processor wiring.
     """
     from .config import normalize_gsq_config
-    from .gsq_scalar import affine_codes, refine_affine_scalar
+    from .gsq_scalar import refine_affine_scalar
 
     config = normalize_gsq_config(config)
 
@@ -240,11 +245,9 @@ def refine_paro_export(result, *, teacher, inputs, group_size, config=None, stor
         return retained(fitted.before, fitted.after, fitted.history)
     # Replay must use the actual packed grid, not merely the floating transport
     # weights: export casts can otherwise desynchronize replay and inference.
-    codes = affine_codes(fitted.weight, fitted.scales, fitted.zeros, groups, 4,
-                         packing="awq_gemm", scale_dtype=storage_dtype)
     angles = result.theta.to(storage_dtype).float()
     channel = result.channel_scales.to(storage_dtype).float().reshape(-1)
-    pseudo = _replay_pseudo_weight(codes, fitted, groups, result.pairs, angles, channel,
+    pseudo = _replay_pseudo_weight(fitted, groups, result.pairs, angles, channel,
                                    group_size=group, storage_dtype=storage_dtype)
     return {"pack_weight": fitted.weight, "pseudo_weight": pseudo, "q_scales": fitted.scales, "q_zeros": fitted.zeros,
                 "before": fitted.before, "after": fitted.after, "history": fitted.history}

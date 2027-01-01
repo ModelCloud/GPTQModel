@@ -17,6 +17,11 @@ from .gsq_scalar import _all_finite
 from .qqq_activation import qqq_activation_quantize
 
 
+# Row-chunk budget for one refinement step plane. QQQ's plane is already
+# reduced to the hard-candidate grid; 64 MiB keeps the per-step GEMMs large
+# enough that chunking does not add measurable latency.
+_CANDIDATE_STEP_BUDGET_BYTES = 64 * 1024 * 1024
+
 # Row-chunk budget for producer-weight reconstruction. The returned weight is
 # the only full plane; the inverse-cast checks run on one bounded row chunk.
 _PACK_CHUNK_ELEMENTS = 4 * 1024 * 1024
@@ -177,9 +182,11 @@ def refine_qqq_codes(codes, scales, *, target, group_size, hessian, cross_moment
         with torch.inference_mode(False), torch.enable_grad(), native_correction_precision(*stage_devices):
             if _factor is None:
                 _factor = _metric_factor(hessian.detach())
-            results = []
-            normalizers = []
-            energies = []
+            selected_out = torch.empty_like(codes)
+            before_sum = 0.0
+            after_sum = 0.0
+            energy_sum = 0.0
+            history_sums = None
             for start in range(0, codes.shape[0], rows_per_chunk):
                 end = min(start + rows_per_chunk, codes.shape[0])
                 part = refine_qqq_codes(
@@ -189,19 +196,24 @@ def refine_qqq_codes(codes, scales, *, target, group_size, hessian, cross_moment
                     config=config, _factor=_factor, _row_start=_row_start + start,
                 )
                 energy = float((target[start:end].float() @ _factor).square().sum())
-                energies.append(energy)
-                normalizers.append(energy if energy > torch.finfo(torch.float32).eps else 1.0)
-                results.append(part)
+                energy_sum += energy
+                normalizer = energy if energy > torch.finfo(torch.float32).eps else 1.0
+                selected_out[start:end].copy_(part[0])
+                before_sum += part[1] * normalizer
+                after_sum += part[2] * normalizer
+                if history_sums is None:
+                    history_sums = [0.0] * len(part[3])
+                for step, score in enumerate(part[3]):
+                    history_sums[step] += score * normalizer
+                del part
             # Undo each chunk's local normalization before applying the
             # global zero-energy policy once to the real teacher energy.
-            energy = sum(energies)
-            total = energy if energy > torch.finfo(torch.float32).eps else 1.0
+            total = energy_sum if energy_sum > torch.finfo(torch.float32).eps else 1.0
             return (
-                torch.cat([part[0] for part in results]),
-                sum(part[1] * norm for part, norm in zip(results, normalizers)) / total,
-                sum(part[2] * norm for part, norm in zip(results, normalizers)) / total,
-                [sum(part[3][step] * norm for part, norm in zip(results, normalizers)) / total
-                 for step in range(config.steps + 1)],
+                selected_out,
+                before_sum / total,
+                after_sum / total,
+                [score / total for score in history_sums],
             )
     with torch.inference_mode(False), torch.enable_grad(), native_correction_precision(*stage_devices):
         baseline = codes.detach().clone()
@@ -257,6 +269,13 @@ def refine_qqq_codes(codes, scales, *, target, group_size, hessian, cross_moment
         if not torch.isfinite(torch.tensor(before)):
             raise ValueError("non-finite QQQ GSQ baseline objective")
         best, selected_codes, history = before, baseline, [before]
+        rows = codes.shape[0]
+        step_plane_bytes = max(1, width * count * 4)
+        step_rows = max(
+            1,
+            min(rows, _CANDIDATE_STEP_BUDGET_BYTES // step_plane_bytes),
+        )
+        chunk_steps = rows > step_rows
         for step in range(config.steps):
             tau = config.temperature_start * (config.temperature_end / config.temperature_start) ** (
                 step / max(config.steps - 1, 1))
@@ -272,23 +291,54 @@ def refine_qqq_codes(codes, scales, *, target, group_size, hessian, cross_moment
                 scores.masked_fill_(~valid, -torch.inf)
             probabilities = scores.softmax(-1)
             del scores, noise
-            objective = loss((probabilities * values).sum(-1))
+            if chunk_steps:
+                expected = torch.empty(
+                    (rows, width), dtype=probabilities.dtype, device=probabilities.device,
+                )
+                for row_start in range(0, rows, step_rows):
+                    row_end = min(row_start + step_rows, rows)
+                    product = probabilities[row_start:row_end] * values[row_start:row_end]
+                    expected[row_start:row_end].copy_(product.sum(-1))
+                    del product
+            else:
+                expected = (probabilities * values).sum(-1)
+            objective = loss(expected)
             if not torch.isfinite(objective):
                 raise ValueError("non-finite QQQ GSQ relaxed objective")
             optimizer.zero_grad()
             objective.backward()
             if not torch.isfinite(logits.grad).all():
                 raise ValueError("non-finite QQQ GSQ gradient")
+            del objective, probabilities, expected
             optimizer.step()
+            optimizer.zero_grad(set_to_none=True)
             with torch.no_grad():
-                selected = (
-                    logits.argmax(-1, keepdim=True) if valid is None else
-                    logits.masked_fill(~valid, -torch.inf).argmax(-1, keepdim=True)
-                )
-                if count == 16:
-                    hard = grid_codes[selected.squeeze(-1)]
+                if chunk_steps and valid is not None:
+                    hard = torch.empty(
+                        (rows, width), dtype=torch.uint8, device=codes.device,
+                    )
+                    for row_start in range(0, rows, step_rows):
+                        row_end = min(row_start + step_rows, rows)
+                        selected = logits[row_start:row_end].masked_fill(
+                            ~valid[row_start:row_end], -torch.inf,
+                        ).argmax(-1, keepdim=True)
+                        if count == 16:
+                            hard[row_start:row_end] = grid_codes[selected.squeeze(-1)]
+                        else:
+                            hard[row_start:row_end] = candidates[
+                                row_start:row_end
+                            ].gather(-1, selected).squeeze(-1)
+                        del selected
                 else:
-                    hard = candidates.gather(-1, selected).squeeze(-1)
+                    selected = (
+                        logits.argmax(-1, keepdim=True) if valid is None else
+                        logits.masked_fill(~valid, -torch.inf).argmax(-1, keepdim=True)
+                    )
+                    if count == 16:
+                        hard = grid_codes[selected.squeeze(-1)]
+                    else:
+                        hard = candidates.gather(-1, selected).squeeze(-1)
+                    del selected
                 score = float(loss(decode(hard)))
                 if not torch.isfinite(torch.tensor(score)):
                     raise ValueError("non-finite QQQ GSQ hard objective")
