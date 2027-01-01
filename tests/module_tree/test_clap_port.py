@@ -124,14 +124,15 @@ def test_clap_reload(tmp_path, recipe, fused, standalone):
         torch.testing.assert_close(result.logits_per_audio, working.model(**inputs).logits_per_audio, atol=0, rtol=0)
 
 
-@pytest.mark.parametrize("fused", [False, True])
-def test_clap_reference(fused):
+@pytest.mark.parametrize(("fused", "patch"), [(False, 4), (True, 4), (True, 8)])
+def test_clap_reference(fused, patch):
     from transformers import ClapConfig as ReferenceConfig
     from transformers import ClapModel as Reference
 
     from gptqmodel.models.ports.clap.checkpoint import checkpoint_key
 
     audio = {"patch_embeds_hidden_size": 8, "num_attention_heads": [1, 2, 4, 8], "depths": [2, 1, 1, 1],
+             "window_size": 32 // patch, "patch_size": patch, "patch_stride": [patch, patch],
              "projection_hidden_size": 64, "hidden_size": 64, "enable_fusion": fused, "projection_dim": 16}
     text = {"vocab_size": 16, "num_hidden_layers": 1, "hidden_size": 32, "intermediate_size": 64,
             "num_attention_heads": 4, "projection_hidden_size": 32, "projection_dim": 16,
