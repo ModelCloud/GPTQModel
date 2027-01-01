@@ -521,25 +521,17 @@ class TetraLinear(WeightOnlyQuantLinear):
                 )
             stored_bias = prepare_pack_bias(bias, context=context, out_features=self.out_features)
 
-        allocate = not hasattr(self, "codes")
-        device = torch.get_default_device() if allocate else self.codes.device
-        codes = tetra_result.codes.to(device=device)
-        row_scales = tetra_result.row_scales.to(device=device)
-        gain_centroids = tetra_result.gain_centroids.to(device=device)
-        rotation_signs = tetra_result.rotation_signs.to(device=device)
-        rotation_small = tetra_result.rotation_small.to(device=device)
-        tail = tetra_result.tail.to(device=device) if self.tail_len else None
-        if stored_bias is not None:
-            stored_bias = stored_bias.to(device=device)
-        if allocate:
+        if not hasattr(self, "codes"):
             self._allocate_buffers(bias=bias is not None)
-        self.codes.data.copy_(codes)
-        self.row_scales.data.copy_(row_scales)
-        self.gain_centroids.data.copy_(gain_centroids)
-        self.rotation_signs.data.copy_(rotation_signs)
-        self.rotation_small.data.copy_(rotation_small)
+        # Transfer validated payloads directly into their final buffers so
+        # cross-device packing never stages a second complete payload.
+        self.codes.data.copy_(tetra_result.codes)
+        self.row_scales.data.copy_(tetra_result.row_scales)
+        self.gain_centroids.data.copy_(tetra_result.gain_centroids)
+        self.rotation_signs.data.copy_(tetra_result.rotation_signs)
+        self.rotation_small.data.copy_(tetra_result.rotation_small)
         if self.tail_len:
-            self.tail.data.copy_(tail)
+            self.tail.data.copy_(tetra_result.tail)
         if stored_bias is not None:
             self.bias.data.copy_(stored_bias)
         self.clear_weight_cache()
