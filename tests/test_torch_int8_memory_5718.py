@@ -245,13 +245,17 @@ def test_repack_releases_row_major_codes_before_affine_expansion():
     module, checkpoint = _build_resident(in_features=512, out_features=256, group_size=32)
     code_storages = set()
     live_during_affine = []
+    int16_tiles = []
 
     class TrackRepack(TorchDispatchMode):
         def __torch_dispatch__(self, func, types, args=(), kwargs=None):
             result = func(*args, **(kwargs or {}))
             if isinstance(result, torch.Tensor):
-                if result.dtype == torch.int8 and result.numel() == module.in_features * module.out_features:
-                    code_storages.add(StorageWeakRef(result.untyped_storage()))
+                if result.numel() == module.in_features * module.out_features:
+                    if result.dtype == torch.int16:
+                        int16_tiles.append(result.shape)
+                    if result.dtype == torch.int8:
+                        code_storages.add(StorageWeakRef(result.untyped_storage()))
                 if result.dtype == torch.float32 and result.shape == module.scales.shape:
                     live_during_affine.append(sum(not ref.expired() for ref in code_storages))
             return result
@@ -259,5 +263,7 @@ def test_repack_releases_row_major_codes_before_affine_expansion():
     with TrackRepack():
         module.transform_cpu(torch.float32)
 
+    # This layer fits one shift tile. Only the smaller zero points need INT16.
+    assert not int16_tiles
     assert live_during_affine and max(live_during_affine) == 1
     assert torch.equal(module.state_dict()["qweight"], checkpoint["qweight"])

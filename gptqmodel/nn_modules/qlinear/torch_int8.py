@@ -1359,23 +1359,22 @@ class TorchInt8Linear(GPTQQuantLinear):
             if channel_start >= self.in_features:
                 break
             channel_stop = min(row_stop * pack_factor, self.in_features)
-            unsigned = torch.bitwise_and(
-                torch.bitwise_right_shift(
-                    torch.unsqueeze(self.qweight[row_start:row_stop], 1).expand(
-                        -1, pack_factor, -1
-                    ),
-                    self.wf_unsqueeze_neg_one,
-                ).to(self.dequant_dtype),
-                self.maxq,
+            # The shift owns its INT32 storage. Mask and center there so
+            # the only other live code tile is the final signed byte cast.
+            shifted = torch.bitwise_right_shift(
+                torch.unsqueeze(self.qweight[row_start:row_stop], 1).expand(
+                    -1, pack_factor, -1
+                ),
+                self.wf_unsqueeze_neg_one,
             ).reshape(-1, self.out_features)
-            unsigned = unsigned[: channel_stop - channel_start]
-            signed = (unsigned - 128).to(torch.int8)
+            shifted = shifted[: channel_stop - channel_start]
+            signed = shifted.bitwise_and_(self.maxq).sub_(128).to(torch.int8)
             ordered_codes.index_copy_(
                 0,
                 inverse_perm[channel_start:channel_stop],
                 signed,
             )
-            del unsigned, signed
+            del shifted, signed
         # Each group only stores its own kernel-aligned width. A common width
         # keeps the single dense ``[G, N, W]`` tensor; unequal widths use one
         # flat buffer with per-group element offsets, so a short or empty group
