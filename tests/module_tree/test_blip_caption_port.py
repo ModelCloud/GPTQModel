@@ -427,3 +427,91 @@ def test_blip_vision_standalone_reload(tmp_path, quantizer):
         assert actual.last_hidden_state.shape == (2, 5, 48)
         for field in ("last_hidden_state", "pooler_output"):
             torch.testing.assert_close(actual[field], expected[field], atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("quantizer", [GPTQConfig, AWQConfig])
+def test_blip_text_standalone_reload(tmp_path, quantizer):
+    from gptqmodel import HubConfig
+    from gptqmodel.models.ports.blip.configuration import BlipTextConfig
+    from gptqmodel.models.ports.blip.modeling import BlipTextModel
+
+    pooled = quantizer is AWQConfig
+    native = BlipTextModel(BlipTextConfig(**tiny_config()["text_config"], add_pooling_layer=pooled)).eval()
+    state = native.state_dict()
+    state["encoder.layer.0.attention.self.query.weight"] = state.pop("layers.0.self_attn.self.q.weight")
+    if not pooled:
+        state = {"text_encoder." + name: value for name, value in state.items()}
+    native.save(tmp_path, state_dict=state)
+    options = {"backend": BACKEND.TORCH, "hub": HubConfig(offline=True), "dtypes": DtypeConfig(compute=torch.bfloat16)}
+    cpu = PlacementConfig(device="cpu")
+    recipe = quantizer(bits=4, group_size=16, placement=cpu, fallback=None, offload=OffloadConfig(enabled=False))
+    wrapper = GPTQModel.load(tmp_path, quantization=recipe, **options)
+    rows = [{"input_ids": torch.randint(1, 64, (1, 16)), "attention_mask": torch.ones(1, 16, dtype=torch.long)}
+            for _ in range(4)]
+    wrapper.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    wrapper.save(tmp_path / "packed")
+    loaded = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
+    assert {name for name, layer in loaded.model.named_modules() if hasattr(layer, "qweight")} == {
+        f"layers.{index}.{field}" for index in range(2)
+        for field in ("self_attn.self.q", "self_attn.self.k", "self_attn.self.v", "self_attn.output.out", "mlp.up", "mlp.down")
+    }
+    with torch.inference_mode():
+        inputs = dict(rows[0], encoder_hidden_states=torch.randn(1, 3, 48, dtype=torch.bfloat16),
+                      encoder_attention_mask=torch.tensor([[1, 1, 0]]))
+        expected = wrapper.model(**inputs)
+        actual = loaded.model(**inputs)
+        assert actual.last_hidden_state.shape == (1, 16, 32)
+        assert (actual.pooler_output is not None) == pooled
+        torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state, atol=0, rtol=0)
+        torch.testing.assert_close(actual.pooler_output, expected.pooler_output, atol=0, rtol=0)
+
+
+def test_blip_text_masked_conditioning_matches_reference():
+    from gptqmodel.models.ports.blip.checkpoint import text_checkpoint_key
+    from gptqmodel.models.ports.blip.configuration import BlipTextConfig
+    from gptqmodel.models.ports.blip.modeling import BlipTextModel
+
+    transformers = pytest.importorskip("transformers")
+    options = dict(tiny_config()["text_config"], attn_implementation="eager")
+    reference = transformers.BlipTextModel(transformers.BlipTextConfig(**options)).eval()
+    native = BlipTextModel(BlipTextConfig(**options)).eval()
+    native.load_state_dict({text_checkpoint_key(k): v for k, v in reference.state_dict().items()}, strict=True)
+    ids = torch.tensor([[2, 7, 3, 0], [2, 8, 9, 3]])
+    images = torch.randn(2, 3, 48)
+    with torch.inference_mode():
+        actual = native(
+            input_ids=ids, attention_mask=ids.ne(0), encoder_hidden_states=images,
+            encoder_attention_mask=torch.tensor([[1, 1, 0], [1, 1, 1]]),
+        )
+        # The reference ignores encoder_attention_mask. Remove padding from the source directly.
+        for row, length in enumerate((2, 3)):
+            tokens = ids[row:row + 1]
+            expected = reference(
+                input_ids=tokens, attention_mask=tokens.ne(0), encoder_hidden_states=images[row:row + 1, :length],
+            )
+            torch.testing.assert_close(actual.last_hidden_state[row], expected.last_hidden_state[0])
+            torch.testing.assert_close(actual.pooler_output[row], expected.pooler_output[0])
+
+
+def test_blip_text_retrieval_encoder_inventory():
+    from gptqmodel.models.definitions.blip import BlipTextQModel
+    from gptqmodel.models.ports.blip.configuration import BlipTextConfig
+    from gptqmodel.models.ports.blip.modeling import BlipTextModel
+
+    with torch.device("meta"):
+        model = BlipTextModel(BlipTextConfig(add_pooling_layer=False))
+    shapes = {name: list(weight.shape) for name, weight in model.state_dict().items()}
+    # Salesforce/blip-itm-base-coco, text_encoder tensors only.
+    # The legacy checkpoint also stores the nonpersistent position buffer.
+    assert "embeddings.position_ids" not in shapes
+    shapes["embeddings.position_ids"] = list(model.embeddings.position_ids.shape)
+    assert len(shapes) == 317
+    digest = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    assert digest == "bf726cbb7ea9c1d7c043fc0d16a12a15d7e7c3f4f45eabf3f01590ab421be1d3"
+    plan = ModulePlan.from_tree(BlipTextQModel.module_tree)
+    for block in model.layers:
+        owners = {key.rsplit(".", 1)[0] for key in block.state_dict()}
+        specs = [plan.find("cross_attn" if name.startswith("cross_attn.") else name) for name in owners]
+        assert all(spec is not None and (spec.quantize or "!" in spec.flags) for spec in specs)
+        assert sum(spec.quantize for spec in specs) == 6
+        assert not BlipTextQModel.awq_fold_declarations(None, block)

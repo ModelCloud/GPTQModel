@@ -310,6 +310,15 @@
       }
     }
   },
+  "blip_text_model": {
+    "default": {
+      "layers": {
+        "layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "blip_vision_model": {
     "default": {
       "layers": {

@@ -1,5 +1,6 @@
 {
   "models": {
+    "blip_text_model": "BlipTextQModel",
     "blip_vision_model": "BlipVisionQModel",
     "blip": "BlipQModel",
     "kosmos-2": "Kosmos2QModel",
@@ -590,6 +591,18 @@
         ["final_layernorm:!"],
         ["up"],
         ["down"]
+      ]
+    },
+    "BlipTextQModel/gptq": {
+      "layers": ["layers"],
+      "blocks": [
+        ["self_attn.self.q", "self_attn.self.k", "self_attn.self.v"],
+        ["self_attn.output.LayerNorm:!"],
+        ["self_attn.output.out"],
+        ["cross_attn:!"],
+        ["mlp.up"],
+        ["mlp.down"],
+        ["final_layernorm:!"]
       ]
     },
     "BlipVisionQModel/gptq": {

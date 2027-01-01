@@ -97,6 +97,10 @@
       "expert_profiles": {"expert_gate_up": ["gate", "up"]},
       "reason": "Only the opt-in routed expert gate/up path with frozen Torch GPTQ LoRA is qualified."
     },
+    "blip_text_model": {
+      "definition": "BlipTextQModel",
+      "reason": "BLIP text encoder fusion with optional image conditioning remains unqualified."
+    },
     "blip_vision_model": {
       "definition": "BlipVisionQModel",
       "reason": "BLIP vision has no qualified fusion profile for the bidirectional image encoder."
