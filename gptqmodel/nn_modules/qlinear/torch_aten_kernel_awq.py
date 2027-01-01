@@ -15,8 +15,6 @@ from ...models._const import DEVICE
 from ...quantization import FORMAT, METHOD
 from ...quantization.awq.utils.packing_utils import (
     dequantize_gemm,
-    reverse_awq_order,
-    unpack_awq,
 )
 from ...utils.backend import BACKEND
 from ...utils.logger import setup_logger
@@ -25,7 +23,7 @@ from . import AWQuantLinear, detach_cpu_operand
 from ._adapter_output import finish_adapter
 from ._awq_decode import AwqDecodeRangeMixin
 from ._compile_support import COMPILE_LEVEL
-from ._cpu_int4pack_layout import runtime_int4pack_dense_weight
+from ._cpu_int4pack_layout import pack_awq_int4_cpu, runtime_int4pack_dense_weight
 from ._fused_train_state import (
     bind_runtime_qzeros,
     capture_fused_train_state,
@@ -251,11 +249,7 @@ class TorchAtenAwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
         if self._cpu_transformed:
             return
 
-        iweight, izeros = unpack_awq(self.qweight, self.qzeros, self.bits)
-        iweight, izeros = reverse_awq_order(iweight, izeros, self.bits)
-        max_val = (1 << self.bits) - 1
-        iweight = torch.bitwise_and(iweight, max_val).to(torch.uint8)
-        izeros = torch.bitwise_and(izeros, max_val).reshape(self.scales.shape).to(torch.uint8)
+        packed, izeros = pack_awq_int4_cpu(self)
 
         # The op requires the activation and scales/zero-points to share one
         # dtype. Match the first fused activation instead of assuming the
@@ -274,7 +268,7 @@ class TorchAtenAwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
         # dtype so a later forward or save cannot persist a narrowed scale
         # (issue #4178).
         compute_scales = self.scales.to(compute_dtype).contiguous()
-        self.qweight = torch.ops.aten._convert_weight_to_int4pack_for_cpu(iweight.t().int(), 1).contiguous()
+        self.qweight = packed
         # Keep the checkpoint zero codes: the affine offsets installed below
         # are derived from ``scales`` and must be rebuilt if the caller changes
         # them (#5372).
