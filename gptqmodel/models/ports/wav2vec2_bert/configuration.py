@@ -47,6 +47,10 @@ class Wav2Vec2BertConfig(ModelingConfig):
     conformer_conv_dropout: float = 0.1
     feat_proj_dropout: float = 0.0
     final_dropout: float = 0.1
+    tdnn_dim: list[int] | tuple[int, ...] = (512, 512, 512, 512, 1500)
+    tdnn_kernel: list[int] | tuple[int, ...] = (5, 3, 3, 1, 1)
+    tdnn_dilation: list[int] | tuple[int, ...] = (1, 2, 3, 1, 1)
+    xvector_output_dim: int = 512
     classifier_proj_size: int = 768
     use_weighted_layer_sum: bool = False
     layer_norm_eps: float = 1e-5

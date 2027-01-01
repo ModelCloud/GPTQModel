@@ -7,7 +7,7 @@ from ..wav2vec2_conformer.checkpoint import checkpoint_key as conformer_key
 
 def checkpoint_key(name):
     if not name.startswith("wav2vec2_bert."):
-        return name
+        return conformer_key(name) if name in {"feature_extractor.weight", "feature_extractor.bias"} else name
     name = name.replace(".adapter.", ".subsampler.")
     name = name.replace(".subsampler.proj.", ".subsampler.projection.")
     name = name.replace(".subsampler.proj_layer_norm.", ".subsampler.projection_layernorm.")

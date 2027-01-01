@@ -284,11 +284,16 @@ def test_standalone_bert_attention_capabilities():
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 @torch.no_grad()
-@pytest.mark.parametrize("architecture", ["Wav2Vec2BertForSequenceClassification", "Wav2Vec2BertForAudioFrameClassification"])
+@pytest.mark.parametrize("architecture", [
+    "Wav2Vec2BertForSequenceClassification", "Wav2Vec2BertForAudioFrameClassification", "Wav2Vec2BertForXVector",
+])
 def test_bert_classifier(tmp_path, method, architecture):
     transformers = pytest.importorskip("transformers")
     options = settings(architectures=[architecture], add_adapter=False,
                        classifier_proj_size=12, num_labels=3, use_weighted_layer_sum=method is AWQConfig)
+    speaker = architecture == "Wav2Vec2BertForXVector"
+    if speaker:
+        options.update(tdnn_dim=[12, 16], tdnn_kernel=[3, 1], tdnn_dilation=[2, 1], xvector_output_dim=8)
     reference = getattr(transformers, architecture)(transformers.Wav2Vec2BertConfig(**options)).eval()
     reference.save_pretrained(tmp_path)
     SeamlessM4TFeatureExtractor(feature_size=8, num_mel_bins=8).save(tmp_path)
@@ -296,7 +301,10 @@ def test_bert_classifier(tmp_path, method, architecture):
                            attn=SDPAttn(), dtypes=DtypeConfig(compute=torch.float32))
     assert dense.tokenizer is None
     batch = dense.processor(waveforms(), sampling_rate=16000)
-    torch.testing.assert_close(dense(**batch).logits, reference(**batch).logits, atol=1e-5, rtol=1e-4)
+    expected, actual = reference(**batch), dense(**batch)
+    torch.testing.assert_close(actual.logits, expected.logits, atol=1e-5, rtol=1e-4)
+    if speaker:
+        torch.testing.assert_close(actual.embeddings, expected.embeddings, atol=1e-5, rtol=1e-4)
     quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None)
     runtime = {"backend": BACKEND.TORCH, "attn": SDPAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
     wrapped = GPTQModel.load(tmp_path, quantization=quant, **runtime)
@@ -307,7 +315,10 @@ def test_bert_classifier(tmp_path, method, architecture):
     assert sum(hasattr(module, "qweight") for module in packed.model.modules()) == 16
     assert packed.tokenizer is None
     batch.input_features = batch.input_features.bfloat16()
-    torch.testing.assert_close(packed(**batch).logits, wrapped(**batch).logits, atol=0, rtol=0)
+    saved, original = packed(**batch), wrapped(**batch)
+    torch.testing.assert_close(saved.logits, original.logits, atol=0, rtol=0)
+    if speaker:
+        torch.testing.assert_close(saved.embeddings, original.embeddings, atol=0, rtol=0)
 
     for key in ("layer_weights", "classifier.weight", "classifier.bias"):
         if key == "layer_weights" and not options["use_weighted_layer_sum"]:
