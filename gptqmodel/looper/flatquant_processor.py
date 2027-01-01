@@ -72,6 +72,23 @@ def _first_tensor(value: Any) -> Optional[torch.Tensor]:
     return None
 
 
+def _activation_tiles(rows: torch.Tensor, limit: int):
+    """Flatten bounded tiles in logical row order, even for transposed batches."""
+    columns = rows.shape[-1]
+    if rows.ndim == 2 or rows.is_contiguous():
+        yield from rows.view(-1, columns).split(max(1, limit // columns))
+    elif rows.numel() <= limit:
+        yield rows.reshape(-1, columns)
+    else:
+        per_batch = rows[0].numel()
+        if per_batch > limit:
+            for batch in rows:
+                yield from _activation_tiles(batch, limit)
+        else:
+            for tile in rows.split(limit // per_batch):
+                yield tile.reshape(-1, columns)
+
+
 def _move_value(value: Any, device: torch.device) -> Any:
     if torch.is_tensor(value):
         moved = value if value.device == device else value.to(device=device)
@@ -334,19 +351,18 @@ class FlatQuantProcessor(GPTQProcessor):
                 columns = int(rows.shape[-1])
                 if columns <= 0:
                     return
-                flat = rows.reshape(-1, columns)
-                row_count = int(flat.shape[0])
+                row_count = rows.numel() // columns
                 keep = current_keep[0]
                 keep_mask = None
                 if torch.is_tensor(keep) and keep.numel() == row_count:
-                    keep_mask = keep.reshape(-1).to(device=flat.device, dtype=torch.bool)
-                rows_per_chunk = max(1, tile_elements // columns)
+                    keep_mask = keep.reshape(-1).to(device=rows.device, dtype=torch.bool)
                 peak = None
-                for start in range(0, row_count, rows_per_chunk):
-                    stop = min(start + rows_per_chunk, row_count)
-                    chunk = flat[start:stop]
+                offset = 0
+                for chunk in _activation_tiles(rows, tile_elements):
                     if keep_mask is not None:
-                        chunk = chunk[keep_mask[start:stop]]
+                        stop = offset + chunk.shape[0]
+                        chunk = chunk[keep_mask[offset:stop]]
+                        offset = stop
                     if chunk.numel() == 0:
                         continue
                     chunk_peak = chunk.float().abs().amax(dim=0)
