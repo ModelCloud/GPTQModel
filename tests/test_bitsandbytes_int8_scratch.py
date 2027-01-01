@@ -214,3 +214,27 @@ def test_int8_pack_borrows_source_for_chunked_quantization(monkeypatch, dtype):
     assert torch.equal(kernel.weight_scb, stats)
     assert torch.equal(linear.weight, original)
     assert sources == [(linear.weight.data_ptr(), dtype)]
+
+
+def test_int8_epilogue_releases_scratch_between_chunks(monkeypatch):
+    import weakref
+
+    backend = sys.modules[BitsAndBytesLinear.__module__]
+    monkeypatch.setattr(backend, "_INT8_EPILOGUE_SINGLE_CHUNK_MAX_ELEMENTS", 0)
+    monkeypatch.setattr(backend, "_INT8_EPILOGUE_CHUNK_ELEMENTS", 32)
+    scale = backend._int8_fp32_epilogue_scale
+    previous = []
+
+    def tracked(*args):
+        assert all(ref() is None for ref in previous)
+        chunk = scale(*args)
+        previous.append(weakref.ref(chunk))
+        return chunk
+
+    monkeypatch.setattr(backend, "_int8_fp32_epilogue_scale", tracked)
+    product = torch.arange(80, dtype=torch.int32).view(10, 8)
+    out = backend._int8_chunked_fp32_epilogue(
+        product, torch.full((10,), 127.0), torch.full((8,), 127.0), bias=torch.ones(8),
+    )
+    assert len(previous) == 3
+    assert torch.equal(out, product.half() + 1)
