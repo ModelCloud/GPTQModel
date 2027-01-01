@@ -20,7 +20,7 @@ from ..runtime import (
 from ..runtime import initialization as init
 from ..seamless_m4t.modeling import SeamlessM4TFeatureProjection, SeamlessM4TSubsampler
 from ..speech_to_text.modeling import Speech2TextMLP
-from ..wav2vec2.modeling import Wav2Vec2BaseModelOutput, Wav2Vec2ForCTC, Wav2Vec2MaskEmbedding
+from ..wav2vec2.modeling import Wav2Vec2BaseModelOutput, Wav2Vec2ForCTC, Wav2Vec2ForSequenceClassification, Wav2Vec2MaskEmbedding
 from ..wav2vec2_conformer.modeling import (
     Wav2Vec2ConformerAttn,
     Wav2Vec2ConformerConvolution,
@@ -221,3 +221,14 @@ class Wav2Vec2BertForCTC(Wav2Vec2ForCTC):
         if input_features is not None and inputs is not None:
             raise ValueError("Pass the acoustic features once using inputs or input_features")
         return super().generate(input_features, attention_mask=attention_mask, inputs=inputs, **kwargs)
+
+
+class Wav2Vec2BertForSequenceClassification(Wav2Vec2ForSequenceClassification):
+    config_class = Wav2Vec2BertConfig
+    base_model_prefix = "wav2vec2_bert"
+    acoustic_model_class = Wav2Vec2BertModel
+    main_input_name = "input_features"
+    no_split_modules = Wav2Vec2BertForCTC.no_split_modules
+
+    def forward(self, input_features, attention_mask=None, labels=None, **kwargs):
+        return super().forward(input_features, attention_mask=attention_mask, labels=labels, **kwargs)
