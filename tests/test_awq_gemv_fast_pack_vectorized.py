@@ -159,18 +159,19 @@ def test_pack_intweight_masks_only_one_nibble_lane_at_a_time(device):
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
-def test_pack_intweight_releases_consumed_lanes(device):
+@pytest.mark.parametrize("dtype", [torch.int16, torch.int32])
+def test_pack_intweight_releases_consumed_lanes(device, dtype):
     from tests.test_awq_pack_rounding_scratch import _AllocationProbe
 
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("CUDA unavailable")
-    codes = torch.arange(512 * 2048, device=device, dtype=torch.int32).view(512, 2048)
+    codes = torch.arange(512 * 2048, device=device, dtype=torch.int32).to(dtype).view(512, 2048)
     expected = _reference_pack_intweight(codes & 15, interleave=4, kstride=64)
     with _AllocationProbe((codes,)) as probe:
         actual = pack_intweight(codes, interleave=4, kstride=64)
     assert torch.equal(actual, expected)
-    # The word accumulator and one INT32 lane plus the column indices.
-    assert probe.peak_bytes <= 2 * codes.numel() + 8 * codes.size(1), probe.peak_bytes
+    # The accumulator and one lane in the input dtype plus the column indices.
+    assert probe.peak_bytes <= codes.element_size() * codes.numel() // 2 + 8 * codes.size(1), probe.peak_bytes
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])

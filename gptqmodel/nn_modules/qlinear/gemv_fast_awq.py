@@ -89,9 +89,12 @@ def pack_intweight(unpacked_qweight, interleave, kstride):
         columns = torch.arange(K, device=unpacked_qweight.device).reshape(-1, 4, 4, 2)
         columns = columns.permute(0, 2, 1, 3).reshape(-1, 4, 4, 2)
         columns = columns.permute(0, 1, 3, 2).reshape(-1, 4)
-        words = torch.zeros((N, K // 4), dtype=torch.int32, device=unpacked_qweight.device)
-        for lane in range(4):
-            nibble = unpacked_qweight.index_select(1, columns[:, lane]).to(torch.int32)
+        # Four masked lanes occupy exactly 16 bits. Accumulate directly in
+        # checkpoint storage, including the high nibble in the sign bit.
+        lane_dtype = torch.int16 if unpacked_qweight.dtype == torch.int16 else torch.int32
+        words = unpacked_qweight.index_select(1, columns[:, 0]).to(lane_dtype).bitwise_and_(15)
+        for lane in range(1, 4):
+            nibble = unpacked_qweight.index_select(1, columns[:, lane]).to(lane_dtype)
             nibble.bitwise_and_(15).bitwise_left_shift_(4 * lane)
             words.bitwise_or_(nibble)
             del nibble
@@ -388,7 +391,7 @@ class AwqGEMVFastLinear(AWQuantLinear):
         def pack_rows(rows: slice) -> torch.Tensor:
             codes = awq_affine_codes(
                 weight[rows], stored_scales[rows], zeros[rows], self.group_size, (1 << self.bits) - 1,
-            ).to(torch.int32)
+            ).to(torch.int16)
             return pack_intweight(codes.contiguous(), interleave=4, kstride=64)
 
         # Keep four interleaved output rows together, including the last tile.
