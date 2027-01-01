@@ -18,9 +18,9 @@ pre-scaled group zero points are the only retained weight state.
 | Numerics | FP32 accumulation in every tier; output dtype equals the activation dtype. The biased wide path computes an FP32 product and adds the stored bias in FP32 (or the wider bias dtype), then rounds once. Column tiling can select a different cuBLAS kernel than the single-panel GEMM, so the two are bounded within the `2e-3` inference acceptance gate rather than bitwise identical; the tiled vs FP64 oracle check is in `tests/kernels/test_swordfish_wide_bias_scratch.py`. |
 | Determinism | `deterministic=True` selects the non-atomic single-tile decode kernel; default decode Stream-K/atomic and prefill tiers can reorder FP32 partial sums across runs. The packed weight, scales, zero points and outputs are deterministic for fixed inputs under the deterministic flag. |
 | Architecture coverage | NVIDIA SM100/SM103/SM110 only (CUDA 12.8+ build with the Blackwell `a` suffix targets). The extension compiles those targets; this repository's available Ada (SM89) and consumer Blackwell (SM120) GPUs cannot execute the kernel. |
-| Resources | Prepack writes directly into the final `(NB, KB, 512 or 1024)` block layout: GPTQ uses the Marlin tile permutation without a flat Marlin plane, and AWQ reads one 64 x 64 N-packed block at a time into 2 KiB of shared memory without a GPTQ staging plane. Decode and prefill have no per-call Python staging beyond the packed activation copy. Prefill splits M into chunks whose activation footprint is capped near 12 MiB and reuses one call-local CUTLASS workspace across chunks; the default epilogue's workspace size is zero, so no allocation is made. The dense tier allocates a call-local `[K, N]` activation-dtype weight panel (residual, not changed here). The biased wide path bounds the reconstructed weight and FP32 product to panels of at most 1024 columns and a 64 MiB row-chunk budget for batches `>= 2048` rows; smaller batches and grad-enabled calls keep the single full-weight GEMM to preserve decode latency and autograd. |
+| Resources | Prepack writes directly into the final `(NB, KB, 512 or 1024)` block layout: GPTQ uses the Marlin tile permutation without a flat Marlin plane, and AWQ reads one 64 x 64 N-packed block at a time into 2 KiB of shared memory without a GPTQ staging plane. Decode and prefill have no per-call Python staging beyond the packed activation copy. Prefill splits M into chunks whose activation footprint is capped near 12 MiB and reuses one call-local CUTLASS workspace across chunks; the default epilogue's workspace size is zero, so no allocation is made. The dense tier dequantizes one `[K, panel]` activation-dtype weight panel at a time (0 = full width, otherwise a 64-column block-aligned width from `_swordfish_dense_panel_plan`; K-heavy and 4-bit wide-N layers cap the panel at the largest power of two within 16 MiB, at least 512 columns). The biased wide path bounds the reconstructed weight and FP32 product to panels of at most 1024 columns and a 64 MiB row-chunk budget for batches `>= 2048` rows; smaller batches and grad-enabled calls keep the single full-weight GEMM to preserve decode latency and autograd. |
 | Runtime contract | `CONSTRAINTS.compile_level = EAGER`, `GRAPH_CAPTURE is absent from SUPPORTS`; custom ops have no fake/meta implementation. Streams are the current CUDA stream and the device guard follows the input tensor's ordinal. |
-| Selectability | `BACKEND.SWORDFISH` selects the family; `KernelConfig.swordfish_dense_m` pins the dense-tier crossover and `KernelConfig.swordfish_deterministic` pins the deterministic decode kernel. The reference comparison is `BACKEND.GPTQ_TORCH` (or `BACKEND.AWQ_GEMM_TRITON` for AWQ) plus `linear_wide_bias`. |
+| Selectability | `BACKEND.SWORDFISH` selects the family; `KernelConfig.swordfish_dense_m` pins the dense-tier crossover and `KernelConfig.swordfish_deterministic` pins the deterministic decode kernel. The `swordfish_mm` op accepts an explicit `dense_panel_cols` (0 = full width), which the Python wrapper derives from the K/N/bit-width policy. The reference comparison is `BACKEND.GPTQ_TORCH` (or `BACKEND.AWQ_GEMM_TRITON` for AWQ) plus `linear_wide_bias`. |
 
 The contract is mirrored in the native entry points
 (`gptqmodel_ext/swordfish/libtorch_stable/quantization/swordfish/swordfish_mm.cu`,
@@ -128,3 +128,52 @@ Measured with `scripts/bench_swordfish_wide_bias_scratch.py`; the native
 SM100/SM103/SM110 kernel was not executed on the available GPUs, so the
 dequantizer is a call-local stand-in that allocates the same panels while the
 GEMM, bias add, cast and block slicing are the real wrapper code.
+
+## Dense-tier column panels
+
+The dense tier used to allocate the full `[K, N]` dequantized weight before
+its cuBLAS GEMM (`86 MiB` for a `4096 x 11008` FP16 layer, `112 MiB` for
+`14336 x 4096`). `swordfish_mm` now passes an explicit block-aligned
+`dense_panel_cols` to `swordfish_dense_tier_mm`, which dequantizes one
+`[K, panel]` panel and issues one cuBLAS GEMM into the matching output column
+slice. The final output remains full size.
+
+The Python planner keeps the full width for square/near-square layers and for
+8-bit wide-N layers, where the narrower cuBLAS shape regressed measured
+latency. It tiles K-heavy layers (`K >= 2N`) and 4-bit wide-N layers
+(`N > 2K`) with power-of-two panel widths within a 16 MiB budget and at least
+512 columns; every panel and the final remainder are 64-column block aligned.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old dense tier"]
+        X0["x: M x K"] --> W0["dequant full weight: K x N"]
+        W0 --> G0["one cuBLAS GEMM: M x N"]
+        G0 --> O0["output: M x N"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New dense tier"]
+        A1["swordfish_mm"] --> V1["validate dense_panel_cols"]
+        V1 --> P1["panel loop: K x panel_cols"]
+        V1 -.->|"invalid width"| F1["STD_TORCH_CHECK failure"]
+        X1["x: M x K"] --> G1["cuBLAS GEMM into output column slice"]
+        P1 --> D1["cutlass_swordfish_dequant_dense_kernel<br/>64-column block slice"]
+        D1 --> G1
+        G1 -->|"next panel"| P1
+        G1 --> O1["output: M x N"]
+    end
+    classDef failure fill:#f8d7da,stroke:#b00020,color:#000
+    class F1 failure
+```
+
+On an idle RTX 4090 with standalone SM89 builds of the old and new native
+sources (the SM100 extension could not execute on Ada), peak `K x N` weight
+scratch fell from `112 MiB` to `14 MiB` for `14336 x 4096` 4-bit, and from
+`86 MiB` to `16 MiB` for `4096 x 11008` 4-bit. Measured prefill rows were
+faster or within the 3-5% noise floor; square and 8-bit wide-N control shapes
+kept the full-width GEMM unchanged. The full table, boundary oracle checks and
+measurement conditions are in
+[kernel scratch lifecycle](kernel-scratch-lifecycle.md#swordfish-dense-tier-column-panels).

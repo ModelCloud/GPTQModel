@@ -14,6 +14,8 @@
 
 #include <cublas_v2.h>
 
+#include <algorithm>
+
 #include <optional>
 
 #include <torch/csrc/stable/accelerator.h>
@@ -49,7 +51,8 @@ __global__ void cutlass_swordfish_dequant_dense_kernel(
     const typename marlin::MarlinScalarType<type_id>::scalar_t* __restrict__ Z,
     const int32_t* __restrict__ perm,
     typename marlin::MarlinScalarType<type_id>::scalar_t* __restrict__ W, int K,
-    int N, int group_size) {
+    int N, int group_size, int n_base, int w_stride, int64_t w_expert_stride,
+    int s_stride) {
   using Dtype = marlin::MarlinScalarType<type_id>;
   using scalar_t = typename Dtype::scalar_t;
   using scalar_t2 = typename Dtype::scalar_t2;
@@ -59,7 +62,8 @@ __global__ void cutlass_swordfish_dequant_dense_kernel(
   const int warp = threadIdx.x / 32;  // sub-tile within the block
   const int c = lane >> 2;
   const int t = lane & 3;
-  const int nb = blockIdx.x;
+  const int local_nb = blockIdx.x;
+  const int nb = n_base / kBlockN + local_nb;
   const int kb = blockIdx.y;
   const int num_kb = K / kBlockK;
   const int num_nb = N / kBlockN;
@@ -69,9 +73,9 @@ __global__ void cutlass_swordfish_dequant_dense_kernel(
   const int64_t expert = blockIdx.z;
   B += expert * num_nb * num_kb * kBlockW;
   const int num_groups = group_size > 0 ? K / group_size : 1;
-  S += expert * int64_t(num_groups) * N;
-  if constexpr (HAS_ZP) Z += expert * int64_t(num_groups) * N;
-  W += expert * int64_t(K) * N;
+  S += expert * int64_t(num_groups) * s_stride;
+  if constexpr (HAS_ZP) Z += expert * int64_t(num_groups) * s_stride;
+  W += expert * w_expert_stride;
 
   // Rows padded 64 -> 72: a 128 B row stride puts every same-column store
   // across rows on one shared-memory bank; 144 B keeps the 16-byte
@@ -85,8 +89,9 @@ __global__ void cutlass_swordfish_dequant_dense_kernel(
   // One scale group covers the whole 16-row sub-tile for every supported
   // group size.
   const int g = group_size > 0 ? (kb * kBlockK + 16 * warp) / group_size : 0;
-  const scalar_t* srow = S + int64_t(g) * N + nb * kBlockN;
-  const scalar_t* zrow = HAS_ZP ? Z + int64_t(g) * N + nb * kBlockN : nullptr;
+  const scalar_t* srow = S + int64_t(g) * s_stride + nb * kBlockN;
+  const scalar_t* zrow =
+      HAS_ZP ? Z + int64_t(g) * s_stride + nb * kBlockN : nullptr;
 
   const marlin::I4 bq0 =
       *reinterpret_cast<const marlin::I4*>(&buf[W8 ? 2 * lane : lane]);
@@ -152,8 +157,8 @@ __global__ void cutlass_swordfish_dequant_dense_kernel(
       scalar_t run[16];
 #pragma unroll
       for (int r = 0; r < 16; r++) run[r] = tile[warp][r][nn];
-      int4* dst =
-          reinterpret_cast<int4*>(&W[int64_t(nb * kBlockN + nn) * K + k_base]);
+      int4* dst = reinterpret_cast<int4*>(
+          &W[int64_t(local_nb * kBlockN + nn) * K + k_base]);
       dst[0] = *reinterpret_cast<const int4*>(&run[0]);
       dst[1] = *reinterpret_cast<const int4*>(&run[8]);
     }
@@ -165,7 +170,7 @@ __global__ void cutlass_swordfish_dequant_dense_kernel(
 #pragma unroll
     for (int r = lane / 8; r < 16; r += 4) {
       const int64_t k_dst = perm != nullptr ? perm[k_base + r] : k_base + r;
-      *reinterpret_cast<int4*>(&W[k_dst * N + nb * kBlockN + c0]) =
+      *reinterpret_cast<int4*>(&W[k_dst * w_stride + local_nb * kBlockN + c0]) =
           *reinterpret_cast<const int4*>(&tile[warp][r][c0]);
     }
   }
@@ -173,21 +178,32 @@ __global__ void cutlass_swordfish_dequant_dense_kernel(
 
 }  // namespace
 
+// The caller supplies the bounded panel width (0 = full layer width). The
+// dequantized weight is produced one column panel at a time while the GEMM
+// stays on cuBLAS.
 void swordfish_dense_tier_mm(const void* a, const int32_t* b, const void* s,
                              const void* z, const int32_t* perm, void* c,
                              void* w_dense, bool is_half, bool w8, bool has_zp,
                              int m, int k, int n, int group_size,
-                             cudaStream_t stream) {
-  dim3 grid(n / kBlockN, k / kBlockK, 1);
-  const auto run = [&](auto tid, auto w8c, auto zpc) {
+                             cudaStream_t stream, int panel_cols) {
+  if (m <= 0 || k <= 0 || n <= 0) return;
+  if (panel_cols <= 0 || panel_cols > n) panel_cols = n;
+  cublasHandle_t handle = get_current_cuda_blas_handle();
+  SWORDFISH_CHECK_CUBLAS(cublasSetStream(handle, stream));
+  const float alpha = 1.0f, beta = 0.0f;
+  const cudaDataType_t ct = is_half ? CUDA_R_16F : CUDA_R_16BF;
+
+  const auto run_tile = [&](auto tid, auto w8c, auto zpc, int n0, int nc) {
     constexpr aphrodite::ScalarTypeId kTid = decltype(tid)::value;
     using scalar_t = typename marlin::MarlinScalarType<kTid>::scalar_t;
+    const dim3 grid(nc / kBlockN, k / kBlockK, 1);
     cutlass_swordfish_dequant_dense_kernel<kTid, decltype(w8c)::value,
                                    decltype(zpc)::value>
-        <<<grid, 128, 0, stream>>>(b, reinterpret_cast<const scalar_t*>(s),
-                                   reinterpret_cast<const scalar_t*>(z), perm,
-                                   reinterpret_cast<scalar_t*>(w_dense), k, n,
-                                   group_size);
+        <<<grid, 128, 0, stream>>>(
+            b, reinterpret_cast<const scalar_t*>(s),
+            reinterpret_cast<const scalar_t*>(z), perm,
+            reinterpret_cast<scalar_t*>(w_dense), k, n, group_size, n0,
+            panel_cols, int64_t(k) * n, n);
   };
   using kF16 =
       std::integral_constant<aphrodite::ScalarTypeId, aphrodite::kFloat16.id()>;
@@ -195,33 +211,34 @@ void swordfish_dense_tier_mm(const void* a, const int32_t* b, const void* s,
                                        aphrodite::kBFloat16.id()>;
   using kT = std::true_type;
   using kF = std::false_type;
-  if (is_half) {
-    if (has_zp) {
-      run(kF16{}, kF{}, kT{});
-    } else if (w8) {
-      run(kF16{}, kT{}, kF{});
-    } else {
-      run(kF16{}, kF{}, kF{});
-    }
-  } else {
-    if (has_zp) {
-      run(kBF16{}, kF{}, kT{});
-    } else if (w8) {
-      run(kBF16{}, kT{}, kF{});
-    } else {
-      run(kBF16{}, kF{}, kF{});
-    }
-  }
 
-  // C = A W with row-major tensors through column-major cuBLAS as
-  // C^T = W^T A^T.
-  cublasHandle_t handle = get_current_cuda_blas_handle();
-  SWORDFISH_CHECK_CUBLAS(cublasSetStream(handle, stream));
-  const float alpha = 1.0f, beta = 0.0f;
-  const cudaDataType_t ct = is_half ? CUDA_R_16F : CUDA_R_16BF;
-  SWORDFISH_CHECK_CUBLAS(cublasGemmEx(
-      handle, CUBLAS_OP_N, CUBLAS_OP_N, n, m, k, &alpha, w_dense, ct, n, a, ct,
-      k, &beta, c, ct, n, CUDA_R_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP));
+  for (int n0 = 0; n0 < n; n0 += panel_cols) {
+    const int nc = std::min(panel_cols, n - n0);
+    if (is_half) {
+      if (has_zp) {
+        run_tile(kF16{}, kF{}, kT{}, n0, nc);
+      } else if (w8) {
+        run_tile(kF16{}, kT{}, kF{}, n0, nc);
+      } else {
+        run_tile(kF16{}, kF{}, kF{}, n0, nc);
+      }
+    } else {
+      if (has_zp) {
+        run_tile(kBF16{}, kF{}, kT{}, n0, nc);
+      } else if (w8) {
+        run_tile(kBF16{}, kT{}, kF{}, n0, nc);
+      } else {
+        run_tile(kBF16{}, kF{}, kF{}, n0, nc);
+      }
+    }
+    // C = A W with row-major tensors through column-major cuBLAS as
+    // C^T = W^T A^T. C's column slice n0..n0+nc starts at row n0 of C^T.
+    void* c_tile = static_cast<char*>(c) + int64_t(n0) * 2;
+    SWORDFISH_CHECK_CUBLAS(cublasGemmEx(
+        handle, CUBLAS_OP_N, CUBLAS_OP_N, nc, m, k, &alpha, w_dense, ct,
+        panel_cols, a, ct, k, &beta, c_tile, ct, n, CUDA_R_32F,
+        CUBLAS_GEMM_DEFAULT_TENSOR_OP));
+  }
 }
 
 // Standalone dequant for consumers of dense weights, notably the MoE dense
@@ -271,10 +288,11 @@ torch::stable::Tensor swordfish_dequant_dense(
     using scalar_t = typename marlin::MarlinScalarType<kTid>::scalar_t;
     cutlass_swordfish_dequant_dense_kernel<kTid, decltype(w8c)::value,
                                    decltype(zpc)::value, decltype(trc)::value>
-        <<<grid, 128, 0, stream>>>(b, reinterpret_cast<const scalar_t*>(sp),
-                                   reinterpret_cast<const scalar_t*>(zp),
-                                   nullptr, reinterpret_cast<scalar_t*>(wp), k,
-                                   n, gs);
+        <<<grid, 128, 0, stream>>>(
+            b, reinterpret_cast<const scalar_t*>(sp),
+            reinterpret_cast<const scalar_t*>(zp), nullptr,
+            reinterpret_cast<scalar_t*>(wp), k, n, gs, 0, n,
+            int64_t(k) * n, n);
   };
   using kF16 =
       std::integral_constant<aphrodite::ScalarTypeId, aphrodite::kFloat16.id()>;

@@ -651,3 +651,121 @@ def test_machete_identity_act_order_validates_checkpoint_storage(bits, sym):
     checked.assert_called_once()
     prepack.assert_called_once()
     assert module.input_perm.numel() == 0
+@pytest.mark.parametrize("bits,qtype", ((4, scalar_types.uint4b8), (8, scalar_types.uint8b128)))
+def test_permute_gptq_column_major_skips_transpose_copy(bits, qtype):
+    torch.manual_seed(11)
+    rows, columns = 128, 24
+    codes = torch.randint(0, 1 << bits, (rows, columns), dtype=torch.int32)
+    packed = pack_quantized_values_into_int32(codes, qtype, packed_dim=0)
+    perm = torch.randperm(rows, dtype=torch.int32)
+    expected = _reference_permute_gptq(packed, qtype, perm)
+    row_major = permute_gptq_packed_rows(packed, qtype, perm, tile_bytes=128)
+    column_major = permute_gptq_packed_rows(
+        packed, qtype, perm, tile_bytes=128, column_major=True
+    )
+    assert torch.equal(row_major, expected)
+    assert row_major.is_contiguous()
+    assert row_major.stride() == (columns, 1)
+    assert torch.equal(column_major, expected)
+    assert column_major.stride() == (1, rows // (32 // bits))
+    assert not column_major.is_contiguous()
+
+
+@pytest.mark.parametrize(
+    ("bits", "qtype", "order"),
+    (
+        (4, scalar_types.uint4, machete_awq_order(4)),
+        (8, scalar_types.uint8, machete_awq_order(8)),
+    ),
+)
+def test_repack_awq_column_major_skips_transpose_copy(bits, qtype, order):
+    torch.manual_seed(12)
+    rows, columns = 96, 32
+    logical = torch.randint(0, 1 << bits, (rows, columns), dtype=torch.int32)
+    packed = _awq_packed_from_logical(logical, bits, order)
+    expected = _reference_awq_repack(packed, qtype, undo_machete_awq)
+    row_major = repack_awq_packed_to_gptq(packed, qtype, order, tile_bytes=256)
+    column_major = repack_awq_packed_to_gptq(
+        packed, qtype, order, tile_bytes=256, column_major=True
+    )
+    assert torch.equal(row_major, expected)
+    assert row_major.is_contiguous()
+    assert row_major.stride() == (columns, 1)
+    assert torch.equal(column_major, expected)
+    assert column_major.stride() == (1, rows // (32 // bits))
+    assert not column_major.is_contiguous()
+
+
+@_CUDA_SKIP
+@pytest.mark.parametrize("kind", ["gptq", "gptq_desc_act", "awq"])
+def test_machete_post_init_releases_checkpoint_plane_before_prepack(kind):
+    device = torch.device("cuda", torch.cuda.current_device())
+    in_features, out_features = 4096, 11008
+    bits = 4
+    pack_factor = 32 // bits
+    if kind == "awq":
+        module = _new_machete_module(
+            AwqMacheteLinear,
+            bits=bits,
+            group_size=128,
+            desc_act=False,
+            sym=False,
+            in_features=in_features,
+            out_features=out_features,
+            register_buffers=True,
+        )
+        qweight = torch.randint(
+            -(2**31),
+            2**31 - 1,
+            (in_features, out_features // pack_factor),
+            dtype=torch.int32,
+            device=device,
+        )
+        module.qweight.data.copy_(qweight.cpu())
+        module.qzeros.data.zero_()
+    else:
+        module = _new_machete_module(
+            MacheteLinear,
+            bits=bits,
+            group_size=128,
+            desc_act=(kind == "gptq_desc_act"),
+            sym=True,
+            in_features=in_features,
+            out_features=out_features,
+            register_buffers=True,
+        )
+        qweight = torch.randint(
+            -(2**31),
+            2**31 - 1,
+            (in_features // pack_factor, out_features),
+            dtype=torch.int32,
+            device=device,
+        )
+        module.qweight.data.copy_(qweight.cpu())
+        if kind == "gptq_desc_act":
+            module.g_idx.data.copy_(
+                (torch.arange(in_features, dtype=torch.int32) // 128)
+            )
+    module.scales.data.fill_(0.25)
+    module.qzeros.data.zero_()
+    module = module.to(device)
+    packed_bytes = qweight.numel() * qweight.element_size()
+    captured = {}
+
+    def fake_prepack(weight, **kwargs):
+        captured["weight"] = weight
+        return weight.contiguous()
+
+    with patch.object(machete, "machete_prepack_B", side_effect=fake_prepack),             patch.object(machete_awq, "machete_prepack_B", side_effect=fake_prepack):
+        torch.cuda.synchronize(device)
+        torch.cuda.reset_peak_memory_stats(device)
+        baseline = torch.cuda.memory_allocated(device)
+        module.post_init()
+        torch.cuda.synchronize(device)
+        peak = torch.cuda.max_memory_allocated(device) - baseline
+
+    assert captured["weight"].stride() == (1, captured["weight"].shape[0])
+    assert peak <= packed_bytes + 12 * 1024 * 1024, (
+        f"{kind} post_init peak {peak / 1048576:.2f} MiB exceeds "
+        f"{packed_bytes / 1048576 + 12:.2f} MiB"
+    )

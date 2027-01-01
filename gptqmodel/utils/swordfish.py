@@ -349,6 +349,36 @@ def swordfish_prepack_awq_B(
     )
 
 
+_SWORDFISH_DENSE_PANEL_BUDGET_BYTES = 16 << 20
+_SWORDFISH_DENSE_PANEL_MIN_COLS = 512
+
+
+def _swordfish_dense_panel_plan(k: int, n: int, w8: bool) -> int:
+    """Return the dense-tier dequant panel width for a ``(K, N)`` layer.
+
+    The dense tier is only reached for large prefills. Column tiling bounds
+    the transient ``[K, panel]`` weight plane, but narrower cuBLAS shapes
+    changed latency on the measured matrix: K-heavy layers (``K >= 2N``) and
+    4-bit wide-N layers (``N > 2K``) were measured faster or within noise,
+    while square/near-square layers and 8-bit wide-N layers regressed. Those
+    regimes keep the full ``N`` width. Panel widths are powers of two at least
+    512 columns (or the full N when narrower), so every tile is block aligned
+    and the final tile is a multiple of the 64-column Swordfish block.
+    """
+    if k <= 0 or n <= 0:
+        return n
+    k_heavy = k >= 2 * n
+    wide_n = n > 2 * k
+    if not k_heavy and (not wide_n or w8):
+        return n
+    max_cols = _SWORDFISH_DENSE_PANEL_BUDGET_BYTES // (k * 2)
+    max_cols = (max_cols // 64) * 64
+    cols = max(_SWORDFISH_DENSE_PANEL_MIN_COLS, 64)
+    while cols * 2 <= max_cols and cols * 2 <= n:
+        cols *= 2
+    return n if cols >= n else cols
+
+
 def swordfish_mm(
     a: torch.Tensor,
     b_packed: torch.Tensor,
@@ -375,6 +405,7 @@ def swordfish_mm(
         dense_m_override = kernel.swordfish_dense_m
     if deterministic is None:
         deterministic = kernel.swordfish_deterministic
+    panel_cols = _swordfish_dense_panel_plan(size_k, size_n, num_bits == 8)
     return _extension_api().op("swordfish", "swordfish_mm")(
         a,
         b_packed,
@@ -386,6 +417,7 @@ def swordfish_mm(
         size_n,
         int(dense_m_override or 0),
         bool(deterministic),
+        panel_cols,
     )
 
 

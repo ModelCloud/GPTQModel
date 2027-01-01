@@ -33,7 +33,7 @@ void swordfish_dense_tier_mm(const void* a, const int32_t* b, const void* s,
                              const void* z, const int32_t* perm, void* c,
                              void* w_dense, bool is_half, bool w8, bool has_zp,
                              int m, int k, int n, int group_size,
-                             cudaStream_t stream);
+                             cudaStream_t stream, int panel_cols);
 
 // Defined in swordfish_prefill.cu (same extension).
 torch::stable::Tensor swordfish_prefill_mm(
@@ -280,7 +280,8 @@ torch::stable::Tensor swordfish_mm(
     torch::stable::Tensor& group_scales,
     std::optional<torch::stable::Tensor> const& group_zps, int64_t num_bits,
     int64_t group_size, int64_t size_k, int64_t size_n,
-    int64_t dense_m_override, bool deterministic) {
+    int64_t dense_m_override, bool deterministic,
+    int64_t dense_panel_cols) {
   STD_TORCH_CHECK(num_bits == 4 || num_bits == 8,
                   "swordfish supports 4-bit and 8-bit weights");
   const bool w8 = num_bits == 8;
@@ -361,8 +362,16 @@ torch::stable::Tensor swordfish_mm(
       !deterministic) {
     torch::stable::Tensor c =
         torch::stable::empty({size_m, size_n}, a_st, std::nullopt, a.device());
-    torch::stable::Tensor w_dense =
-        torch::stable::empty({size_k, size_n}, a_st, std::nullopt, a.device());
+    STD_TORCH_CHECK(
+        dense_panel_cols == 0 ||
+            (dense_panel_cols > 0 && dense_panel_cols <= size_n &&
+             dense_panel_cols % kBlockN == 0),
+        "dense_panel_cols must be 0 or a multiple of ", kBlockN,
+        " within [1, size_n]; got ", dense_panel_cols);
+    const int panel_cols =
+        dense_panel_cols == 0 ? int(size_n) : int(dense_panel_cols);
+    torch::stable::Tensor w_dense = torch::stable::empty(
+        {size_k, panel_cols}, a_st, std::nullopt, a.device());
     // Act_order folds into the weight scatter here, so the activations are
     // consumed unpermuted.
     swordfish_dense_tier_mm(
@@ -373,7 +382,7 @@ torch::stable::Tensor swordfish_mm(
         /*perm=*/nullptr,
         c.mutable_data_ptr(), w_dense.mutable_data_ptr(),
         a_st == torch::headeronly::ScalarType::Half, w8, has_zp, int(size_m),
-        int(size_k), int(size_n), int(tier_group), stream);
+        int(size_k), int(size_n), int(tier_group), stream, panel_cols);
     return c;
   }
 
