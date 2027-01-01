@@ -48,6 +48,11 @@ def _parse_args(argv=None):
     parser.add_argument("--rows", type=int, nargs="+", default=DEFAULT_ROWS)
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--warmup", type=int, default=2)
+    parser.add_argument(
+        "--alternate",
+        action="store_true",
+        help="run baseline and candidate worker rounds in alternating order",
+    )
     parser.add_argument("--json", type=Path, default=None)
     return parser.parse_args(argv)
 
@@ -214,10 +219,12 @@ def _worker(args):
     return payload
 
 
-def _run_worker(repo_root, args):
+def _run_worker(repo_root, args, *, rounds=None):
     if repo_root is None:
         args.repo_root = Path(__file__).resolve().parents[1]
         return _worker(args)
+    if rounds is None:
+        rounds = args.rounds
     env = dict(os.environ)
     env["PYTHONPATH"] = str(Path(repo_root).resolve())
     env["CUDA_VISIBLE_DEVICES"] = f"GPU-{torch.cuda.get_device_properties(0).uuid}"
@@ -240,7 +247,7 @@ def _run_worker(repo_root, args):
         "--repo-root",
         str(Path(repo_root).resolve()),
         "--rounds",
-        str(args.rounds),
+        str(rounds),
         "--warmup",
         str(args.warmup),
         "--rows",
@@ -257,6 +264,71 @@ def _run_worker(repo_root, args):
     return json.loads(output.strip().splitlines()[-1])
 
 
+def _merge_rounds(runs):
+    merged = {
+        "device": runs[0]["device"],
+        "capability": runs[0]["capability"],
+        "package": runs[0]["package"],
+    }
+    if "quantize" in runs[0]:
+        merged["quantize"] = {
+            "peak_mib": round(
+                statistics.median(run["quantize"]["peak_mib"] for run in runs), 3
+            ),
+            "latency_ms": round(
+                statistics.median(run["quantize"]["latency_ms"] for run in runs), 3
+            ),
+            "shape": runs[0]["quantize"]["shape"],
+        }
+    if "forward" in runs[0]:
+        rows = []
+        for index, row in enumerate(runs[0]["forward"]["rows"]):
+            rows.append(
+                {
+                    "rows": row["rows"],
+                    "scratch_mib": round(
+                        statistics.median(
+                            run["forward"]["rows"][index]["scratch_mib"] for run in runs
+                        ),
+                        3,
+                    ),
+                    "latency_ms": round(
+                        statistics.median(
+                            run["forward"]["rows"][index]["latency_ms"] for run in runs
+                        ),
+                        4,
+                    ),
+                }
+            )
+        merged["forward"] = {
+            "dtype": runs[0]["forward"]["dtype"],
+            "decode_tile": runs[0]["forward"]["decode_tile"],
+            "activation_chunk": runs[0]["forward"]["activation_chunk"],
+            "rows": rows,
+        }
+    return merged
+
+
+def _run_alternating(args):
+    candidate_root = Path(__file__).resolve().parents[1]
+    candidate_runs = []
+    baseline_runs = []
+    for round_index in range(args.rounds):
+        order = (
+            ("baseline", "candidate")
+            if round_index % 2 == 0
+            else ("candidate", "baseline")
+        )
+        for arm in order:
+            root = args.baseline_root if arm == "baseline" else candidate_root
+            result = _run_worker(root, args, rounds=1)
+            if arm == "baseline":
+                baseline_runs.append(result)
+            else:
+                candidate_runs.append(result)
+    return _merge_rounds(candidate_runs), _merge_rounds(baseline_runs)
+
+
 def main(argv=None):
     args = _parse_args(argv)
     if args.worker:
@@ -265,8 +337,14 @@ def main(argv=None):
     if not torch.cuda.is_available():
         print("CUDA is required for the MixLLM memory benchmark", file=sys.stderr)
         return 1
-    candidate = _run_worker(None, args)
-    baseline = _run_worker(args.baseline_root, args) if args.baseline_root else None
+    if args.alternate:
+        if args.baseline_root is None:
+            print("--alternate requires --baseline-root", file=sys.stderr)
+            return 2
+        candidate, baseline = _run_alternating(args)
+    else:
+        candidate = _run_worker(None, args)
+        baseline = _run_worker(args.baseline_root, args) if args.baseline_root else None
     print(f"GPU: {candidate['device']}  capability={candidate['capability']}")
     print(f"candidate package: {candidate['package']}")
     if baseline:

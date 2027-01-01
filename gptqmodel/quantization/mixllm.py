@@ -164,6 +164,7 @@ def _quantize_w4_chunk(
         best_scale = torch.where(better, scale, best_scale)
         best_zero = torch.where(better, zero, best_zero)
         best_mse = torch.where(better, mse, best_mse)
+    del trial
     # Fallback to unclipped (ratio=1) if it beats the clipped selection.
     scale_base, zero_base = _w4_grid(min_val, max_val)
     scale_base64 = scale_base.to(torch.float64).unsqueeze(-1)
