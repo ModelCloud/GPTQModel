@@ -1412,6 +1412,9 @@ class TorchInt8Linear(GPTQQuantLinear):
         # offset that is exactly zero for symmetric GPTQ, in which case it is
         # not stored.
         grouped_codes = grouped_codes.to(torch.int8).contiguous()
+        # The final panels now own the codes. Release the row-major scratch
+        # before expanding zero points and scales to FP32.
+        del ordered_codes, inverse_perm, groups
         group_scale = self.scales.float().contiguous()
         # ``scale * (code - zero) == scale * (code - 128) + scale * (128 - zero)``
         offset = (128.0 - zeros.float()) * group_scale
@@ -1429,9 +1432,8 @@ class TorchInt8Linear(GPTQQuantLinear):
             group_widths=None if group_offsets is None else group_widths,
         )
         self._drop_unpack_buffers()
-        # The grouping scratch is dead once the group buffers are written;
-        # release it before the inverse verification allocates its own tiles.
-        del ordered_codes, grouped_codes
+        # Verification only needs the installed buffers.
+        del grouped_codes, zeros, offset
         # Release the full-size checkpoint copy only after its inverse has been
         # proven against the live bytes (#5718). ``_bind_int8_runtime`` records
         # the post-release source signature so steady-state forwards hit.
