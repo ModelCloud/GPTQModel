@@ -21944,3 +21944,94 @@ the single-launch path bitwise, covers decode, prefill, grouped experts, empty
 experts, fine planes and encoded fixture weights, exercises the native reducer
 on chunked slices, and pins the 96 MiB scratch allowance on the 4096 x 4096
 shape (the pre-fix path measures 384.0 MiB).
+
+## LeapQuant boundary fit and residual scratch
+
+LeapQuant's fused decode kernel keeps the recurrent state slice in registers
+and writes dense state only at a window boundary.  The surrounding Python
+host path owns two transient allocations at that boundary: the normalized
+small Gram matrix used by the compensator fit, and the FP32 residual plane
+subtracted from the incoming state before packing.  Both are bounded now.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Old: eigh workspace and a second full-state residual"]
+        A1["window boundary"] --> B1["launch_step allocates next_state<br/>[B, H, K, V] FP32"]
+        B1 --> C1["_fit_compensator"]
+        C1 --> D1["batched eigh on normalized Gram<br/>[B, H, C, C]"]
+        D1 --> E1["cuSOLVER workspace ~35 MiB on RTX 4090<br/>for an 8x8 matrix"]
+        C1 --> F1["allocate residual<br/>[B, H, K, V] FP32"]
+        E1 --> G1["quantize_ from next_state"]
+        F1 --> G1
+        G1 --> H1["release next_state and residual"]
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW["New: bounded SVD and in-place boundary residual"]
+        A2["window boundary"] --> B2["launch_step allocates next_state<br/>[B, H, K, V] FP32"]
+        B2 --> C2["_fit_compensator"]
+        C2 --> D2["SVD of normalized Gram<br/>[B, H, C, C]"]
+        D2 -->|"C <= 8"| E2["native bounded SVD"]
+        D2 -->|"C > 8"| F2["Torch SVD fallback"]
+        E2 --> G2["subtract factors in place<br/>baddbmm into next_state"]
+        F2 --> G2
+        G2 --> H2["pack residual into checkpoint"]
+        H2 --> I2["release next_state"]
+        D2 -. SVD failure .-> J2["eigh fallback with jitter"]
+        J2 --> G2
+    end
+```
+
+The public `quantize_` path still leaves its source tensor untouched: when the
+caller owns the source it allocates one residual plane.  Only internal
+boundary callers, whose `next_state` tensor is freshly allocated by the fused
+kernel or the Torch replay, pass `consume=True` and subtract the compensator
+into that owned buffer.  The fit and residual arithmetic order is unchanged.
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Thin Gram decomposition | `torch.linalg.eigh` on batched `[B, H, C, C]` Gram; CUDA fallback reserves a large cuSOLVER workspace | SVD of the same normalized Gram; native bounded SVD for `C <= 8`, Torch SVD for `C > 8`, `eigh` with jitter only if SVD raises `LinAlgError` |
+| Boundary residual | Allocate a second full `[B, H, K, V]` FP32 residual while `next_state` is live | Subtract compensator in place into the owned `next_state` via `baddbmm` |
+| Public `quantize_` | Never mutates source | Unchanged; still allocates one residual and leaves source intact |
+| Rank-zero boundary | Allocates a cloned zero residual | Consumes the owned state without a copy |
+| Torch path boundary | Calls public `quantize_` on transient `decayed` | Calls the same owned-state quantizer |
+
+Measured with `scripts/bench_leapquant_scratch.py` on a shared host with the
+selected GPU idle at the start, `--rounds 6 --iters 10`, torch 2.15.0+cu132.
+Both arms run in one process and alternate order each round; latency uses
+`scripts/bench_ab.py`.  The `--self-check` A/A control reported a 3.0% noise
+floor on both GPUs.  Peak values are MiB above the pre-call
+`torch.cuda.memory_allocated()` baseline for a `8x16x128x128` state (8 MiB) at
+the window boundary; decode latency is one 16-token window cycle, and prefill
+is `T=512`, `1x8x128x128`.  Both runs used the same packed 8-bit rank-4 state.
+Shared-host interference raised the prefill noise floor to 5.2% on RTX 4090 and
+16.4% on RTX 5090; the other rows reported 3.0%.
+
+| GPU | Operation | Peak before (MiB) | Peak after (MiB) | Saved (MiB) | Median before | Median after | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| RTX 4090 | compensator fit | 36.691 | 10.162 | 26.529 | 382.5 µs | 328.9 µs | 1.16x, outside 3.0% noise |
+| RTX 4090 | `quantize_` | 36.691 | 16.875 | 19.816 | 793.5 µs | 737.3 µs | 1.08x, outside 3.0% noise |
+| RTX 4090 | boundary decode step | 44.753 | 22.062 | 22.691 | — | — | peak only |
+| RTX 4090 | 16-token decode cycle | — | — | — | 1839.4 µs | 1769.9 µs | 1.04x, outside 3.0% noise |
+| RTX 4090 | prefill T=512 | 11.387 | 10.968 | 0.419 | 61993.5 µs | 57345.2 µs | 1.08x, outside 5.2% noise |
+| RTX 5090 | compensator fit | 34.037 | 34.037 | 0.000 | 377.1 µs | 346.3 µs | 1.09x, outside 3.0% noise; matmul workspace dominates |
+| RTX 5090 | `quantize_` | 40.750 | 40.750 | 0.000 | 788.2 µs | 750.5 µs | 1.05x, outside 3.0% noise |
+| RTX 5090 | boundary decode step | 48.812 | 42.100 | 6.713 | — | — | peak only |
+| RTX 5090 | 16-token decode cycle | — | — | — | 1674.6 µs | 1630.2 µs | 1.03x, within 3.0% noise |
+| RTX 5090 | prefill T=512 | 35.262 | 34.843 | 0.419 | 72215.9 µs | 69008.5 µs | 1.05x, within 16.4% noise |
+
+On RTX 5090 the cuBLAS matmul workspace is about 32 MiB, so the fit's peak is
+unchanged while the boundary residual copy and its packing cost drop.  On
+RTX 4090 the old batched `eigh` cuSOLVER workspace dominated the fit.  The
+prefill rows differ only through the boundary state; steady fused decode
+steps are unchanged.
+
+The regressions are in `tests/test_leapquant_state.py`:
+`test_thin_singular_pairs_match_fp64_oracle` covers `C=1..16` against an FP64
+SVD oracle; `test_compensator_fit_uses_bounded_workspace` and
+`test_fused_boundary_step_peak_is_bounded` pin the peak assertions; and
+`test_quantize_does_not_mutate_source_state` is the public-API control.
+`tests/test_leapquant_models.py` keeps the rank-deficient model fixture and
+the SVD-failure `eigh` fallback test.
