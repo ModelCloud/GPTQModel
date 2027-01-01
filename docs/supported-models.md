@@ -25,6 +25,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | BitNet | `bitnet` |
 | BlenderBot / BlenderBot Small | `blenderbot`, `blenderbot-small` |
 | [BLIP captioning, VQA and retrieval](#blip-image-captioning) | `blip` |
+| [BLIP image features](#blip-image-features) | `blip_vision_model` |
 | [Kosmos-2 grounded captioning](#kosmos-2-grounded-captioning) | `kosmos-2` |
 | [Florence-2](#florence-2) | `florence2` |
 | [UDOP](#udop) | `udop` |
@@ -810,6 +811,22 @@ flowchart LR
 GPTQ and plain AWQ quantize six projections per decoder block. The vision
 encoder, image resampler, segment embeddings, and tied token weights stay
 dense. For calibration, provide processor output for each image and task prompt.
+
+### BLIP image features
+
+Load standalone `BlipVisionModel` checkpoints with
+`model = GPTQModel.load(path, placement=PlacementConfig(device="cpu"))`.
+For the [BLIP retrieval encoder](https://huggingface.co/Salesforce/blip-itm-base-coco),
+save the nested `vision_config` as `config.json` with
+`"model_type": "blip_vision_model"` and `"architectures": ["BlipVisionModel"]`.
+Keep the image processor configuration and vision weights in the same directory.
+Both bare and `vision_model.`-prefixed encoder tensors are supported.
+
+Use `model.processor(image)` to prepare image-only calibration rows.
+GPTQ and plain AWQ pack fused QKV, attention output and both MLP projections.
+For a 384-pixel square image, `model.model(**model.processor(image))` returns
+577 tokens in `last_hidden_state` and a 768-dimensional `pooler_output`.
+The text encoder and retrieval heads are unnecessary.
 
 ### BLIP image captioning
 

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Prepare captioning images and optional Tokenicer text prefixes."""
 
+from ..dinov2.processing import Dinov2Processor
 from ..runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, PILImageResampling, ProcessorMixin, TorchvisionBackend
 from ..runtime.processing import ProcessingKwargs
 
@@ -28,3 +29,9 @@ class BlipProcessor(ProcessorMixin):
 
     def __init__(self, image_processor, tokenizer, **kwargs):
         super().__init__(image_processor, tokenizer, **kwargs)
+
+
+class BlipVisionProcessor(Dinov2Processor):
+    @classmethod
+    def load(cls, src, config=None, tokenizer=None, **kwargs):
+        return cls(BlipImageProcessor.load(src, **kwargs))

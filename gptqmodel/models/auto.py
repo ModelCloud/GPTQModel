@@ -399,7 +399,7 @@ from .definitions.exaone_moe import ExaoneMoeQModel  # noqa: E402
 from .definitions.flex_olmo import FlexOlmoQModel  # noqa: E402
 from .definitions.fuyu import FuyuQModel  # noqa: E402
 from .definitions.git import GitQModel  # noqa: E402
-from .definitions.blip import BlipQModel, BlipRetrievalQModel, BlipVQAQModel  # noqa: E402
+from .definitions.blip import BlipQModel, BlipRetrievalQModel, BlipVisionQModel, BlipVQAQModel  # noqa: E402
 from .definitions.kosmos2 import Kosmos2QModel  # noqa: E402
 from .definitions.kosmos25 import Kosmos25QModel  # noqa: E402
 from .definitions.florence2 import Florence2QModel  # noqa: E402
@@ -613,6 +613,7 @@ MODEL_MAP = {
     "fuyu": FuyuQModel,
     "git": GitQModel,
     "blip": BlipQModel,
+    "blip_vision_model": BlipVisionQModel,
     "kosmos-2": Kosmos2QModel,
     "kosmos-2.5": Kosmos25QModel,
     "florence2": Florence2QModel,
