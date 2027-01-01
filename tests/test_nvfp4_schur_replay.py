@@ -901,3 +901,19 @@ def test_max_scale_per_block_reuses_supplied_block_amax():
         max_scale_per_block(weight, global_scale, block_amax=zeros),
         max_scale_per_block(zero_weight, global_scale),
     )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA peak allocation counter")
+def test_nvfp4_rtn_tile_scratch():
+    rng = torch.Generator(device="cuda").manual_seed(1703)
+    weight = torch.randn((256, 4096), device="cuda", dtype=torch.bfloat16, generator=rng)
+    _quantize_rtn(weight)
+    before = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+    result = _quantize_rtn(weight)
+    peak = torch.cuda.max_memory_allocated() - before
+    # One full tile including the dense result, packed payload and scratch.
+    assert peak <= 19 * weight.numel()
+    reference = _rtn_full_projection_reference(weight)
+    for name in ("weight", "packed", "scale_codes", "global_scale"):
+        assert torch.equal(getattr(result, name), reference[name])
