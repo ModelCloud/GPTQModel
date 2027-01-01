@@ -703,29 +703,29 @@ class StandaloneErnie5_5(ErnieBackbone, nn.Module, metaclass=StandaloneConfigBou
         for normalized, legacy in aliases:
             if normalized in values and legacy not in values:
                 values[legacy] = values[normalized]
-        defaults = dict(
-            dtype="bfloat16",
-            rms_norm_eps=1e-6,
-            activation_situ_beta=4.0,
-            activation_situ_linear_beta=25.0,
-            first_k_dense_replace=1,
-            hc_mult=4,
-            hc_eps=1e-6,
-            hc_sinkhorn_iters=20,
-            sliding_window=128,
-            dspark_target_layer_ids=(),
-            dspark_block_size=0,
-            dspark_noise_token_id=0,
-            dspark_markov_rank=256,
-            dspark_n_routed_experts=0,
-            dspark_num_experts_per_tok=0,
-            rope_theta=8000000.0,
-            compress_rope_theta=160000.0,
-            rope_yarn_factor=16.0,
-            rope_yarn_beta_fast=32.0,
-            rope_yarn_beta_slow=1.0,
-            rope_yarn_original_max_position_embeddings=65536.0,
-        )
+        defaults = {
+            "dtype": "bfloat16",
+            "rms_norm_eps": 1e-6,
+            "activation_situ_beta": 4.0,
+            "activation_situ_linear_beta": 25.0,
+            "first_k_dense_replace": 1,
+            "hc_mult": 4,
+            "hc_eps": 1e-6,
+            "hc_sinkhorn_iters": 20,
+            "sliding_window": 128,
+            "dspark_target_layer_ids": (),
+            "dspark_block_size": 0,
+            "dspark_noise_token_id": 0,
+            "dspark_markov_rank": 256,
+            "dspark_n_routed_experts": 0,
+            "dspark_num_experts_per_tok": 0,
+            "rope_theta": 8000000.0,
+            "compress_rope_theta": 160000.0,
+            "rope_yarn_factor": 16.0,
+            "rope_yarn_beta_fast": 32.0,
+            "rope_yarn_beta_slow": 1.0,
+            "rope_yarn_original_max_position_embeddings": 65536.0,
+        }
         for key, value in defaults.items():
             values.setdefault(key, value)
         if isinstance(values.get("dtype"), str):

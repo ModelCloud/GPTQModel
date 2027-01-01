@@ -8,9 +8,9 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-
 import ttbfp
 import ttbfp.reference as ref
+
 
 ROOT = Path(__file__).resolve().parents[1]
 

@@ -161,30 +161,35 @@ def _benchmark_module(
         x = torch.randn(
             rows, module.in_features, generator=generator, device=device, dtype=module.centroids.weight.dtype
         )
-        cuda_forward = lambda: module(x)
-        torch_forward = lambda: VPTQLinear.forward(module, x)
+        def cuda_forward():
+            return module(x)
+
+        def torch_forward():
+            return VPTQLinear.forward(module, x)
+
         from gptqmodel.utils.vptq_cuda import vptq_cuda_linear
 
         bias = getattr(module, "bias", None)
 
-        fused_forward = lambda: vptq_cuda_linear(
-            x.contiguous(), module.indices, module.centroids.weight,
-            module.res_centroids.weight if module.enable_residual else None,
-            module.outlier_indices if module.enable_outlier else None,
-            module.outlier_centroids.weight if module.enable_outlier else None,
-            module.inverse_perm if module.enable_perm else None,
-            module.weight_scale if module.enable_norm else None,
-            module.weight_bias if module.enable_norm else None,
-            bias,
-            group_size=module.group_size, in_features=module.in_features,
-            out_features=module.out_features, vector_len=module.vector_len,
-            outlier_size=module.outlier_size,
-            outlier_vector_len=module.outlier_vector_len,
-            num_centroids=module.num_centroids,
-            num_res_centroids=module.num_res_centroids,
-            index_bits=module.index_bits, res_bits=module.res_index_bits,
-            norm_dim=module.norm_dim,
-        )
+        def fused_forward():
+            return vptq_cuda_linear(
+                x.contiguous(), module.indices, module.centroids.weight,
+                module.res_centroids.weight if module.enable_residual else None,
+                module.outlier_indices if module.enable_outlier else None,
+                module.outlier_centroids.weight if module.enable_outlier else None,
+                module.inverse_perm if module.enable_perm else None,
+                module.weight_scale if module.enable_norm else None,
+                module.weight_bias if module.enable_norm else None,
+                bias,
+                group_size=module.group_size, in_features=module.in_features,
+                out_features=module.out_features, vector_len=module.vector_len,
+                outlier_size=module.outlier_size,
+                outlier_vector_len=module.outlier_vector_len,
+                num_centroids=module.num_centroids,
+                num_res_centroids=module.num_res_centroids,
+                index_bits=module.index_bits, res_bits=module.res_index_bits,
+                norm_dim=module.norm_dim,
+            )
 
         def dense_forward():
             weight = module._dequantize_cuda().to(dtype=x.dtype)
@@ -303,7 +308,7 @@ def main() -> None:
             shapes = [tuple(int(part) for part in item.lower().split("x")) for item in args.shapes.split(",")]
             if any(len(shape) != 2 or any(dim <= 0 for dim in shape) for shape in shapes):
                 raise ValueError
-        except ValueError as exc:
+        except ValueError:
             parser.error("--shapes must be comma-separated INxOUT pairs with positive dimensions.")
         for index, (in_features, out_features) in enumerate(shapes):
             for vector_len in vector_lens:

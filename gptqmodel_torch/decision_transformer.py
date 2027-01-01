@@ -7,9 +7,9 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
-from .dimensions import StandaloneConfigBoundary
 from .checkpoint import CheckpointIndexView
-from .gpt2 import _normalize_conv1d_checkpoint, StandaloneGPT2
+from .dimensions import StandaloneConfigBoundary
+from .gpt2 import StandaloneGPT2, _normalize_conv1d_checkpoint
 from .model_config import _positive_int
 
 

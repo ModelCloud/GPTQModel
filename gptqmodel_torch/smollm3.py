@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """SmolLM3 with per-layer rotary and attention-window schedules."""
 
-from .llama import _LlamaBackbone, _Layer, _positive_int
+from .llama import _Layer, _LlamaBackbone, _positive_int
 
 
 class _SmolLayer(_Layer):

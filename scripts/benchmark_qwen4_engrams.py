@@ -64,10 +64,10 @@ def benchmark(checkpoint, bits, device, decode_steps):
         if rep:
             elapsed.append(duration)
         samples.append(tokenizer.decode(torch.cat(tokens, dim=1)[0].tolist()))
-    return dict(bits=bits or "bf16", device=device, scored_tokens=len(predictions), predictions=predictions,
-                sample_ppl=math.exp(nll / len(predictions)), decode_steps=decode_steps,
-                decode_seconds=elapsed, median_decode_tok_s=decode_steps / statistics.median(elapsed),
-                greedy_continuation=samples[-1], repeatable=len(set(samples)) == 1)
+    return {"bits": bits or "bf16", "device": device, "scored_tokens": len(predictions), "predictions": predictions,
+            "sample_ppl": math.exp(nll / len(predictions)), "decode_steps": decode_steps,
+            "decode_seconds": elapsed, "median_decode_tok_s": decode_steps / statistics.median(elapsed),
+            "greedy_continuation": samples[-1], "repeatable": len(set(samples)) == 1}
 
 
 if __name__ == "__main__":

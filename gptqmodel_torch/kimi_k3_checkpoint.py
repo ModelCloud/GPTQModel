@@ -27,7 +27,7 @@ def native_k3_quantization(config):
         raise ValueError("Kimi K3 requires the released compressed-tensors MXFP4 format")
     group = groups["group_0"]
     weights = group.get("weights") if isinstance(group, dict) else None
-    options = dict(num_bits=4, group_size=32, type="float", symmetric=True, dynamic=False, scale_dtype="torch.uint8")
+    options = {"num_bits": 4, "group_size": 32, "type": "float", "symmetric": True, "dynamic": False, "scale_dtype": "torch.uint8"}
     if (
         quant.get("quant_method") != "compressed-tensors" or quant.get("format") != _FORMAT
         or not isinstance(weights, dict) or group.get("format") != _FORMAT

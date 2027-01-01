@@ -4,11 +4,19 @@ import csv
 import sys
 
 import torch
+from benchmark_sealkv_codec import (
+    HOLDOUT,
+    MODEL,
+    attn_metrics,
+    load_codec,
+    make_encoder,
+    qwen_captures,
+    rate_book,
+    reconstruct,
+)
+from benchmark_sealkv_long_context import capture_first_layer
 from huggingface_hub import hf_hub_download
 from safetensors import safe_open
-
-from benchmark_sealkv_codec import HOLDOUT, MODEL, attn_metrics, load_codec, make_encoder, qwen_captures, rate_book, reconstruct
-from benchmark_sealkv_long_context import capture_first_layer
 
 
 def normalize(scale):

@@ -6,7 +6,13 @@ from dataclasses import replace
 
 import torch
 
-from .checkpoint import _FLOAT_TYPES, CheckpointIndexView, rename_checkpoint_keys, split_checkpoint_rows, TransposedCheckpointWeight
+from .checkpoint import (
+    _FLOAT_TYPES,
+    CheckpointIndexView,
+    TransposedCheckpointWeight,
+    rename_checkpoint_keys,
+    split_checkpoint_rows,
+)
 from .mx import MxFp4Weight
 
 

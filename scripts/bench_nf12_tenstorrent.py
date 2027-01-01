@@ -16,7 +16,6 @@ import time
 from pathlib import Path
 
 import torch
-from gptqmodel.weight_loader import safe_open
 
 from gptqmodel.utils.nf12_tenstorrent import (
     LINEAR_PACKED_BUFFER_DEPTH,
@@ -24,6 +23,7 @@ from gptqmodel.utils.nf12_tenstorrent import (
     prepare_nf12,
     round_up,
 )
+from gptqmodel.weight_loader import safe_open
 
 
 def _bits(x):

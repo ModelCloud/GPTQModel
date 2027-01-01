@@ -174,6 +174,8 @@ ignore = ["C901", "E501", "E741", "W605", "E402", "F403", "F405", "E722", "E701"
 # Ignore import violations in all `__init__.py` files.
 [tool.ruff.lint.per-file-ignores]
 "__init__.py" = ["E402", "F401", "F403", "F811"]
+# Vendored vLLM/CUTLASS generator: template whitespace affects generated-source parity.
+"gptqmodel_ext/machete/generate.py" = ["W291", "W293"]
 
 [tool.ruff.lint.isort]
 lines-after-imports = 2

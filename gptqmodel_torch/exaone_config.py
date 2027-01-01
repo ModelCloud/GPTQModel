@@ -4,8 +4,8 @@
 
 import math
 
-from .dimensions import model_dimensions
 from .deepseek_config import _validate_groups
+from .dimensions import model_dimensions
 from .model_config import _positive_int
 from .qwen_config import qwen_vision_config
 
