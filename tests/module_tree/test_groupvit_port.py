@@ -234,3 +234,11 @@ def test_groupvit_vision_matches_joint_tower():
         output = standalone(pixel_values=pixels)
         torch.testing.assert_close(output.last_hidden_state, joint.vision_model(pixels, routes=[]), atol=0, rtol=0)
         torch.testing.assert_close(output.pooler_output, joint.vision_model(pixels), atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("height,width", [(4, 4), (4, 16), (9, 8)])
+def test_groupvit_rejects_unconfigured_patch_geometry(height, width):
+    config = GroupViTConfig(**_PARITY_CONFIG)
+    model = GroupViTVisionModel(config.vision_config).eval()
+    with pytest.raises(ValueError, match="image size"):
+        model(pixel_values=torch.randn(1, 3, height, width))

@@ -165,6 +165,7 @@ class Stage(nn.Module):
 class Vision(nn.Module):
     def __init__(self, c):
         super().__init__()
+        self.image_size = c.image_size
         self.patch = nn.Conv2d(c.num_channels, c.hidden_size, c.patch_size, stride=c.patch_size)
         self.input_layernorm = norm(c)
         self.position = nn.Parameter(torch.zeros(1, (c.image_size // c.patch_size) ** 2, c.hidden_size))
@@ -172,6 +173,8 @@ class Vision(nn.Module):
         self.final_layernorm = norm(c)
 
     def encode(self, pixels, routes=None):
+        if pixels.shape[-2:] != (self.image_size, self.image_size):
+            raise ValueError(f"GroupViT requires image size {self.image_size} x {self.image_size}, got {pixels.shape[-2:]}")
         x = self.input_layernorm(self.patch(pixels).flatten(2).transpose(1, 2)) + self.position
         g = None
         for stage in self.stages:
