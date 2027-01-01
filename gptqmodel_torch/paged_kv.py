@@ -113,15 +113,8 @@ def read_rows(rows):
 def _page_attn(q, k, v, mask, scale):
     # Fold the query group into the sequence axis. Each row sees all keys
     # in this span, so no KV expansion or triangular mask is required.
-    if q.device.type == "cpu" and mask is None:
-        out, lse = torch.ops.aten._scaled_dot_product_flash_attention_for_cpu(q, k, v, scale=scale)
-        return out, lse, 1.0
-    if (q.device.type == "cuda" and torch.version.hip is None and mask is None
-            and q.size(-1) % 8 == 0 and q.dtype in (torch.float16, torch.bfloat16)):
-        params = torch.backends.cuda.SDPAParams(q, k, v, None, 0.0, False, False)
-        if torch.backends.cuda.can_use_flash_attention(params):
-            out, lse, *_ = torch.ops.aten._scaled_dot_product_flash_attention(q, k, v, scale=scale)
-            return out, lse[..., :q.size(-2)], 1.0
+    # A single flash logsumexp loses the page mass when the common
+    # score dwarfs log(page_length). Keep peak and mass separate.
     scores = q.float() @ k.float().transpose(-2, -1)
     scores.mul_(q.size(-1) ** -0.5 if scale is None else scale)
     if mask is not None:
@@ -138,11 +131,15 @@ def _page_attn(q, k, v, mask, scale):
     return weights @ v.float(), peak, mass
 
 
-def paged_attn(query, spans, scale):
+def paged_attn(query, spans, scale, *, single_page=False):
     """Merge normalized page means without concatenating KV."""
     result = peak = mass = None
     for key, value, mask in spans:
         q = query.reshape(1, key.size(0), -1, query.size(-1))
+        if single_page and mask is None:
+            return torch.nn.functional.scaled_dot_product_attention(
+                q, key.unsqueeze(0), value.unsqueeze(0), scale=scale,
+            ).reshape_as(query)
         out, page_peak, page_mass = _page_attn(q, key.unsqueeze(0), value.unsqueeze(0), mask, scale)
         out = out.float()
         if result is None:
