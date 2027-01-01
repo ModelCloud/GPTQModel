@@ -86,6 +86,14 @@ across chunk boundaries. See
 [CDQuant and ReCast quantization scratch](kernel-scratch-lifecycle.md#cdquant-and-recast-quantization-scratch)
 for the old/new tensor lifecycle and measurements.
 
+The CDQuant processor also moves the solver payload to CPU before building the
+optional EoRA `w - wq` difference and computes that difference in one FP32
+plane with `to(copy=True)` plus `sub_` instead of materializing both FP32
+operands and the result together. The diff, `wq` snapshot and assigned weight
+remain bitwise equal to the original expression. See
+[ReCast and CDQuant processor replay scratch](kernel-scratch-lifecycle.md#recast-and-cdquant-processor-replay-scratch)
+for the old/new flow and measurements.
+
 ## Checkpoint layout
 
 The persisted layout is `cdquant-affine-v1`:

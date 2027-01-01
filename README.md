@@ -251,7 +251,7 @@ TWLA column feedback stays native for every CUDA/ROCm block width by consuming w
 
 RTN streams independent output rows through one bounded FP32 tile on CPU and CUDA instead of holding a full FP32 clone and quantized plane; see [RTN row-streamed quantization scratch](docs/kernel-scratch-lifecycle.md#rtn-row-streamed-quantization-scratch).
 
-CDQuant and ReCast quantization reuse bounded candidate, work-matrix and output buffers instead of full per-candidate and concatenation planes; see [CDQuant and ReCast quantization scratch](docs/kernel-scratch-lifecycle.md#cdquant-and-recast-quantization-scratch).
+CDQuant and ReCast quantization reuse bounded candidate, work-matrix and output buffers instead of full per-candidate and concatenation planes, and their processor replay paths skip replaced-weight clones, bound penalty/prefix decoded planes with checkpointing, and build the EoRA diff in one FP32 plane; see [CDQuant and ReCast quantization scratch](docs/kernel-scratch-lifecycle.md#cdquant-and-recast-quantization-scratch) and [ReCast and CDQuant processor replay scratch](docs/kernel-scratch-lifecycle.md#recast-and-cdquant-processor-replay-scratch).
 
 SqueezeLLM solver and Fisher calibration stream weight, Fisher, code and residual work through bounded row chunks and release single-call calibration captures during backward; see [SqueezeLLM solver and Fisher calibration scratch](docs/kernel-scratch-lifecycle.md#squeezellm-solver-and-fisher-calibration-scratch).
 

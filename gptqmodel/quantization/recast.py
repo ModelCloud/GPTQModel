@@ -18,6 +18,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+import torch.utils.checkpoint as checkpoint
 
 from ..utils.rocm import quant_blas_backend
 from ..utils.torch import tf32_high_precision_guard
@@ -1187,9 +1188,39 @@ class ReCastPrefixLinear(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         original_dtype = x.dtype
         flat = x.reshape(-1, self.in_features).to(dtype=self.work_dtype)
-        weight = self.dequantize_weight(dtype=self.work_dtype)
         bias = None if self.bias is None else self.bias.to(dtype=self.work_dtype)
-        output = F.linear(flat, weight, bias)
+
+        def _linear(flat_arg, scales_arg, zeros_arg):
+            weight = codec.decode_recast_weight(
+                self.codes,
+                scales_arg,
+                zeros_arg,
+                in_features=self.in_features,
+                group_size=self.group_size,
+                bits=self.bits,
+                mode=self.mode,
+                dtype=self.work_dtype,
+                out_features=self.out_features,
+            )
+            return F.linear(flat_arg, weight, bias)
+
+        # Prefix replay only needs the decoded weight for the current step.
+        # Recomputing the tile in backward bounds retained FP32 weight planes
+        # to one prefix projection instead of the whole window.
+        if torch.is_grad_enabled() and (
+            self.scales.requires_grad
+            or (self.zeros is not None and self.zeros.requires_grad)
+            or flat.requires_grad
+        ):
+            output = checkpoint.checkpoint(
+                _linear,
+                flat,
+                self.scales,
+                self.zeros,
+                use_reentrant=False,
+            )
+        else:
+            output = _linear(flat, self.scales, self.zeros)
         return output.reshape(*x.shape[:-1], self.out_features).to(
             dtype=original_dtype
         )
