@@ -113,6 +113,10 @@ def paro_dequantize(
 
     from gptqmodel.quantization.awq.modules.triton.dequant import _dequantize_fallback
 
+    # Triton broadcasts one metadata row per tile. Multi-group sizes are
+    # powers of two, so limiting the tile height keeps every tile in one group.
+    if qzeros.shape[0] > 1:
+        block_size_y = min(block_size_y, group_size)
     return _dequantize_fallback(
         qweight, scales, qzeros, group_size, result, word_start, tile_words, block_size_x, block_size_y, paro=True,
     )
