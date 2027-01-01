@@ -131,8 +131,12 @@ def unpack_int4_to_e4m3(packed: torch.Tensor, out: torch.Tensor) -> torch.Tensor
     if packed.dtype != torch.int32 or packed.device != out.device:
         raise ValueError("Expected packed INT32 and output on the same device.")
     if driver is None or torch.cuda.get_device_capability(packed.device) < (8, 9):
+        # All centered nibbles are exactly representable in E4M3. Convert
+        # directly in copy_ and reuse one INT32 plane across the eight lanes.
+        lane = torch.empty_like(packed)
         for i in range(8):
-            out[i::8].copy_((((packed >> (4 * i)) & 15) - 8).float())
+            torch.bitwise_right_shift(packed, 4 * i, out=lane)
+            out[i::8].copy_(lane.bitwise_and_(15).sub_(8))
         return out
     with torch.cuda.device(packed.device):
         _, kernel = _kernel(packed.device)

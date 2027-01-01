@@ -167,3 +167,18 @@ def test_strided_fp8_weight_operand_matches_and_stays_bounded():
         layer.fp8_weight_operand().view(torch.uint8),
         contiguous.fp8_weight_operand().view(torch.uint8),
     )
+
+
+@_CUDA
+def test_e4m3_unpack_bounds_lane_scratch():
+    from gptqmodel.nn_modules.qlinear import w4a_cuda
+
+    if w4a_cuda.IS_ROCM:
+        pytest.skip("E4M3 unpack requires NVIDIA CUDA")
+    packed = torch.randint(-(2**31), 2**31, (512, 2048), dtype=torch.int32, device="cuda")[:, ::2]
+    out = torch.empty((1024, 4096), dtype=torch.float8_e4m3fn, device="cuda").t()
+    peak = _peak_bytes(lambda: w4a_cuda.unpack_int4_to_e4m3(packed, out))
+    expected = _shift_unpack_reference(packed).float() - 8
+    assert torch.equal(out.float(), expected)
+    # The portable CUDA path needs only one reusable INT32 lane.
+    assert peak <= packed.nbytes
