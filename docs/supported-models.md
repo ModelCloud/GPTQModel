@@ -170,7 +170,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Wav2Vec2-BERT encoder](#wav2vec2-bert-encoder) and CTC | `wav2vec2-bert` |
 | Wav2Vec2-Conformer CTC | `wav2vec2-conformer` |
 | [Data2Vec Audio encoder and CTC](#data2vec-audio-ctc) | `data2vec-audio` |
-| [UniSpeech CTC](#unispeech-ctc), [encoder](#unispeech-encoder) | `unispeech` |
+| [UniSpeech CTC](#unispeech-ctc), [encoder](#unispeech-encoder), [classification](#unispeech-classification) | `unispeech` |
 | [UniSpeech-SAT CTC](#unispeech-sat-ctc), [encoder](#unispeech-sat-encoder), [UniSpeech-SAT XVector](#unispeech-sat-xvector), [diarization](#unispeech-sat-diarization), [classification](#unispeech-sat-classification) | `unispeech-sat` |
 | MPT | `mpt` |
 | Muse Glimmer | `muse_glimmer` |
@@ -5079,15 +5079,24 @@ features in `output.extract_features` and 1,024 contextual features in
 `output.last_hidden_state`. This path skips the phoneme tokenizer and CTC
 head. GPTQ and plain AWQ pack 144 projections across 24 encoder blocks.
 
-Previously every UniSpeech checkpoint reached CTC validation. Dense and
+### UniSpeech classification
+
+`UniSpeechForSequenceClassification` returns one vector of class logits per
+16 kHz waveform. Supply the attention mask for padded inputs. GPTQ and plain
+AWQ pack six projections per encoder layer without folds. The optional layer
+weights, projector and classifier stay dense. No tokenizer is required.
+
+Previously classification checkpoints reached CTC validation. Dense and
 packed loads now use the same architecture check.
 
 ```mermaid
 flowchart TD
-    A["local_model_loader_for_config and select_model_definition"] --> B{"unispeech_definition receives only UniSpeechModel?"}
-    B -->|Yes| C["UniSpeechEncoderQModel"]
+    A["local_model_loader_for_config and select_model_definition"] --> B{"unispeech_definition architecture"}
+    B -->|UniSpeechModel| C["UniSpeechEncoderQModel"]
     C --> D["Wav2Vec2AudioProcessor and UniSpeechModel"]
-    B -->|No| E["UniSpeechCTCQModel"]
+    B -->|UniSpeechForSequenceClassification| I["UniSpeechClassificationQModel"]
+    I --> J["Wav2Vec2AudioProcessor and UniSpeechForSequenceClassification"]
+    B -->|Other| E["UniSpeechCTCQModel"]
     E --> F{"DecoderCheckpointLoader accepts the architecture?"}
     F -->|Yes| G["UniSpeechProcessor and UniSpeechForCTC"]
     F -->|No| H["Reject mismatched checkpoint"]

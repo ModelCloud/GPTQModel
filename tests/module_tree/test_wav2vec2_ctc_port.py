@@ -19,11 +19,13 @@ from gptqmodel import (
     PlacementConfig,
 )
 from gptqmodel.models.definitions.hubert import HubertClassificationQModel, HubertCTCQModel
+from gptqmodel.models.definitions.unispeech import UniSpeechClassificationQModel
 from gptqmodel.models.definitions.unispeech_sat import UniSpeechSatCTCQModel
 from gptqmodel.models.definitions.wav2vec2 import Wav2Vec2ClassificationQModel, Wav2Vec2CTCQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.hubert.configuration import HubertConfig
 from gptqmodel.models.ports.hubert.modeling import HubertForCTC, HubertForSequenceClassification
+from gptqmodel.models.ports.unispeech.modeling import UniSpeechForSequenceClassification
 from gptqmodel.models.ports.unispeech_sat.configuration import UniSpeechSatConfig
 from gptqmodel.models.ports.unispeech_sat.modeling import UniSpeechSatForCTC
 from gptqmodel.models.ports.wav2vec2.checkpoint import checkpoint_key
@@ -262,6 +264,7 @@ def test_audio_classification_release_inventory(model_class, definition, labels,
 @pytest.mark.parametrize("model_class,definition", [
     (Wav2Vec2ForSequenceClassification, Wav2Vec2ClassificationQModel),
     (HubertForSequenceClassification, HubertClassificationQModel),
+    (UniSpeechForSequenceClassification, UniSpeechClassificationQModel),
 ])
 @pytest.mark.parametrize("method,weighted", [(GPTQConfig, True), (AWQConfig, False)])
 @torch.no_grad()
