@@ -39,3 +39,23 @@ class LevitFeaturesQModel(LevitQModel):
     )
     modality = []
     lm_head = "stages.2.transition"
+
+
+class LevitClassificationQModel(LevitQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
+    loader = replace(
+        LevitQModel.loader,
+        model_class="gptqmodel.models.ports.levit.modeling.LevitForImageClassification",
+    )
+
+
+def levit_definition(architectures):
+    if architectures and list(architectures) == ["LevitModel"]:
+        return LevitFeaturesQModel
+    if architectures and list(architectures) == ["LevitForImageClassification"]:
+        return LevitClassificationQModel
+    if architectures and list(architectures) != ["LevitForImageClassificationWithTeacher"]:
+        raise ValueError("Unsupported LeViT architecture")
+    return LevitQModel
