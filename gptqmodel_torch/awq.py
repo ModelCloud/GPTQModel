@@ -26,6 +26,7 @@ AWQ_REVERSE_ORDER = [0, 4, 1, 5, 2, 6, 3, 7]
 
 
 _AWQ_AFFINE_TILE_ELEMENTS = 1 << 20
+_AWQ_COLUMN_TILE_BYTES = 16 << 20
 
 
 def _pack_contiguous(values: torch.Tensor, bits: int) -> torch.Tensor:
@@ -172,17 +173,28 @@ def pack_awq_columns(codes: torch.Tensor, bits: int, order=None) -> torch.Tensor
     pack_num = 32 // bits
     leading_shape = codes.shape[:-1]
     columns = codes.shape[-1] // pack_num
-    packed = torch.zeros((*leading_shape, columns), dtype=torch.int32, device=codes.device)
-    lane_buffer = torch.empty_like(packed)
+    packed = torch.empty((*leading_shape, columns), dtype=torch.int32, device=codes.device)
+    if packed.numel() == 0:
+        return packed
+
+    # Keep the source strided, including transposed checkpoint codes. Seed
+    # each output tile directly from its first lane and reuse one scratch tile.
+    row_bytes = packed[0].numel() * packed.element_size()
+    tile_rows = max(1, _AWQ_COLUMN_TILE_BYTES // row_bytes)
+    lane_buffer = torch.empty_like(packed[:tile_rows])
     lanes = range(pack_num)
     mask = (1 << bits) - 1
-    for index in lanes:
-        lane = index if order is None else lanes[order[index]]
-        lane_buffer.copy_(codes[..., lane : columns * pack_num : pack_num])
-        lane_buffer.bitwise_and_(mask)
-        if index:
-            lane_buffer.bitwise_left_shift_(index * bits)
-        packed.bitwise_or_(lane_buffer)
+    for start in range(0, packed.shape[0], tile_rows):
+        target = packed[start : start + tile_rows]
+        scratch = lane_buffer[:target.shape[0]]
+        for index in lanes:
+            lane = index if order is None else lanes[order[index]]
+            field = scratch if index else target
+            field.copy_(codes[start : start + tile_rows, ..., lane : columns * pack_num : pack_num])
+            field.bitwise_and_(mask)
+            if index:
+                field.bitwise_left_shift_(index * bits)
+                target.bitwise_or_(field)
     return packed
 
 
