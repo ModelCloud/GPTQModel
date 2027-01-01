@@ -762,6 +762,8 @@ buffer, scaling, or phase plumbing.
 | `patch_layernorm` | Normalize the vision tokens after patch and learned position embeddings, before the first vision block. |
 | `downsample` | Reduce the vision grid after the encoder, for example with a sequence of strided convolutions. |
 | `patch_size`, `temporal_patch_size` | Spatial patch extent in pixels and temporal patch extent in frames. |
+| `encoder_stride` | Spatial downsampling factor of the encoder, in pixels per output token along each axis. |
+| `mask_embedding`, `bool_masked_pos` | Learned replacement for a patch token and a boolean matrix of shape `[batch, patches]` selecting replacements in row-major order. |
 | `attention_window`, `audio_window`, `streaming_audio_window` | Window geometry for a particular encoder or streaming cache. Give each field a defined unit at the owning config boundary. |
 | `self_conditioning` | Granite Speech 5 projects mid-encoder states to a CTC posterior, projects that posterior back to the acoustic width, and adds it before the next encoder block. |
 | `memory` | Fun-ASR-Nano SAN-M uses a depthwise temporal convolution over masked attention values and adds the resulting context to attention output. |

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 _EMBEDDINGS = {
+    "mask_token": "mask_embedding",
     "cls_token": "class_embedding",
     "position_embeddings": "position_embedding",
     "patch_embeddings.projection": "patch_embedding",

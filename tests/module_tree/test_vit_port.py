@@ -9,6 +9,7 @@ import pytest
 import torch
 
 from gptqmodel import (
+    ATTN,
     BACKEND,
     AWQConfig,
     CalibrationConfig,
@@ -19,11 +20,12 @@ from gptqmodel import (
     HubConfig,
     PlacementConfig,
 )
+from gptqmodel.models.auto import select_model_definition
 from gptqmodel.models.definitions.beit import BeitQModel
 from gptqmodel.models.definitions.data2vec_vision import Data2VecVisionFeaturesQModel, Data2VecVisionQModel
 from gptqmodel.models.definitions.deit import DeiTQModel
 from gptqmodel.models.definitions.ijepa import IJepaQModel
-from gptqmodel.models.definitions.vit import ViTQModel
+from gptqmodel.models.definitions.vit import ViTMaskedQModel, ViTQModel
 from gptqmodel.models.definitions.vit_msn import ViTMSNQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.beit.checkpoint import checkpoint_key as beit_key
@@ -45,6 +47,7 @@ from gptqmodel.models.ports.ijepa.modeling import IJepaModel
 from gptqmodel.models.ports.vit.checkpoint import checkpoint_key
 from gptqmodel.models.ports.vit.configuration import ViTConfig
 from gptqmodel.models.ports.vit.features import ViTModel
+from gptqmodel.models.ports.vit.masked import ViTForMaskedImageModeling
 from gptqmodel.models.ports.vit.modeling import ViTForImageClassification
 from gptqmodel.models.ports.vit_msn.checkpoint import checkpoint_key as msn_key
 from gptqmodel.models.ports.vit_msn.configuration import ViTMSNConfig
@@ -243,6 +246,78 @@ def test_vit_matches_reference(config_cls, model_cls, key_fn, prefix, field):
             torch.testing.assert_close(actual[name], expected[name], rtol=2e-5, atol=2e-6)
 
 
+def test_vit_masked_inventory():
+    # ImageNet-21k ViT Base with a seeded SimMIM decoder and mask token.
+    with torch.device("meta"):
+        model = ViTForMaskedImageModeling(ViTConfig())
+    layout = {key: list(tensor.shape) for key, tensor in model.state_dict().items()}
+    digest = hashlib.sha256(json.dumps(layout, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    assert digest == "2e605296fc88614ab4be8c3c73491e9d04b66518db1a209a5639f45e32893bbf"
+
+
+_MASKED = pytest.mark.parametrize(
+    "config_cls,model_cls,key_fn,prefix,definition",
+    [
+        (ViTConfig, ViTForMaskedImageModeling, checkpoint_key, "vit.", ViTMaskedQModel),
+    ],
+)
+
+
+@_MASKED
+@torch.inference_mode()
+def test_masked_patch_reference(config_cls, model_cls, key_fn, prefix, definition):
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    opts = dict(**_TINY, encoder_stride=4, architectures=[model_cls.__name__], attn_implementation="eager")
+    reference = getattr(oracle, model_cls.__name__)(getattr(oracle, config_cls.__name__)(**opts)).eval()
+    reference.get_parameter(prefix + "embeddings.mask_token").normal_()
+    model = model_cls(config_cls(**opts)).eval()
+    model.load_state_dict({key_fn(k): v for k, v in reference.state_dict().items()}, strict=True)
+    pixels = torch.linspace(-1, 1, 1536).reshape(2, 3, 16, 16)
+    for mask in (None, torch.arange(32).view(2, 16) % 3 == 1):
+        inputs = {"pixel_values": pixels, "bool_masked_pos": mask, "output_hidden_states": True, "output_attentions": True}
+        expected, actual = reference(**inputs), model(**inputs)
+        for field in ("reconstruction", "loss", "hidden_states", "attentions"):
+            torch.testing.assert_close(getattr(actual, field), getattr(expected, field), atol=2e-6, rtol=2e-5)
+
+
+@_MASKED
+@torch.inference_mode()
+def test_masked_patch_visibility_and_plan(config_cls, model_cls, key_fn, prefix, definition):
+    config = config_cls(**_TINY, architectures=[model_cls.__name__], encoder_stride=4)
+    assert select_model_definition(config.model_type, config) is definition
+    caps = GPTQModel.capabilities(config.model_type, config=config)
+    assert caps.attention == {ATTN.EAGER, ATTN.SDPA}
+    with pytest.raises(ValueError, match="does not support"):
+        caps.validate(config.model_type, ATTN.FLASH2)
+    model = definition.loader.build(config).eval()
+    assert type(model) is model_cls
+    plan = ModulePlan.from_tree(definition.module_tree)
+    for layer in model.base_model.encoder.layers:
+        owners = {key.rsplit(".", 1)[0] for key in layer.state_dict()}
+        assert {name for name in owners if plan.find(name).quantize} == _PROJECTIONS
+        assert owners - _PROJECTIONS == {"input_layernorm", "post_attn_layernorm"}
+    pixels = torch.randn(2, 3, 16, 16)
+    mask = torch.zeros(2, 16, dtype=torch.bool)
+    assert model(pixels, bool_masked_pos=mask).loss == 0
+    mask[1, 6] = True
+    actual = model(pixels, bool_masked_pos=mask)
+    selected = (1, slice(None), slice(4, 8), slice(8, 12))
+    torch.testing.assert_close(actual.loss, (actual.reconstruction[selected] - pixels[selected]).abs().mean())
+    pixels[selected] += 3
+    loss, reconstruction = model(pixels, bool_masked_pos=mask, return_dict=False)
+    assert loss != actual.loss
+    torch.testing.assert_close(actual.reconstruction, reconstruction, atol=0, rtol=0)
+    for invalid in (mask.float(), mask[:, :-1], mask[:1]):
+        with pytest.raises(ValueError, match="one boolean"):
+            model(pixels, bool_masked_pos=invalid)
+
+
+@pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
+@_MASKED
+def test_masked_patch_packed_reload(tmp_path, recipe, config_cls, model_cls, key_fn, prefix, definition):
+    _packed_reload(tmp_path, recipe, config_cls, model_cls, key_fn, prefix, "reconstruction")
+
+
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
 @_VARIANTS
 def test_vit_nested_checkpoint_and_packed_reload(tmp_path, recipe, config_cls, model_cls, key_fn, prefix, field):
@@ -259,6 +334,8 @@ def _packed_reload(tmp_path, recipe, config_cls, model_cls, key_fn, prefix, fiel
     options = _FEATURES if model_cls is Data2VecVisionModel else {}
     if model_cls in (ViTModel, DeiTModel, DeiTForImageClassification):
         options = {"architectures": [model_cls.__name__]}
+    elif field == "reconstruction":
+        options = {"architectures": [model_cls.__name__], "encoder_stride": 4}
     elif dit:
         options = _DIT
     dense = model_cls(config_cls(**_TINY, **options)).eval().bfloat16()
@@ -266,6 +343,8 @@ def _packed_reload(tmp_path, recipe, config_cls, model_cls, key_fn, prefix, fiel
         with torch.no_grad():
             dense.position_bias.relative_position_bias.normal_()
     state = dense.state_dict()
+    if field == "reconstruction":
+        state[prefix + "embeddings.mask_token"] = state.pop(prefix + "embedder.mask_embedding").normal_()
     if model_cls is Data2VecVisionModel:
         state["encoder.relative_position_bias.relative_position_bias_table"] = state.pop("position_bias.relative_position_bias")
         state["encoder.relative_position_bias.relative_position_index"] = state.pop("position_bias.relative_position_index")
@@ -302,6 +381,9 @@ def _packed_reload(tmp_path, recipe, config_cls, model_cls, key_fn, prefix, fiel
     rng = torch.Generator().manual_seed(61)
     images = torch.randint(0, 256, (5, 3, 21, 19), generator=rng, dtype=torch.uint8)
     rows = [dict(working.processor(im, return_tensors="pt")) for im in images[:4]]
+    if field == "reconstruction":
+        for i, row in enumerate(rows):
+            row["bool_masked_pos"] = torch.arange(16).unsqueeze(0) % 4 == i
     working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dest = tmp_path / "packed"
     working.save(dest)
@@ -315,6 +397,8 @@ def _packed_reload(tmp_path, recipe, config_cls, model_cls, key_fn, prefix, fiel
     assert packed.tokenizer is None
     inputs = packed.processor(images[-1], return_tensors="pt")
     assert inputs.pixel_values.shape == (1, 3, 16, 16)
+    if field == "reconstruction":
+        inputs["bool_masked_pos"] = torch.arange(16).unsqueeze(0) % 3 == 0
     with torch.inference_mode():
         torch.testing.assert_close(packed(**inputs)[field], working(**inputs)[field], atol=0, rtol=0)
 

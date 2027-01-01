@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Quantize ViT classifier encoder blocks."""
+"""Quantize ViT encoder blocks."""
+
+from dataclasses import replace
 
 from gptqmodel import capabilities as caps
 
@@ -38,3 +40,12 @@ class ViTQModel(BaseQModel):
 
     def awq_fold_declarations(self, layer):
         return []
+
+
+class ViTMaskedQModel(ViTQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(ViTQModel.loader, model_class="gptqmodel.models.ports.vit.masked.ViTForMaskedImageModeling")
+    modality = [MODALITY.MASKED_IMAGE_MODELING]
+    lm_head = "decoder.0"

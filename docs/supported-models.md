@@ -2723,6 +2723,15 @@ For calibration, pass a list of processor outputs as tensor dictionaries,
 one per image. The released checkpoint uses 224 × 224 pixels. To run a
 different patch grid, pass `interpolate_pos_encoding=True` in the forward call.
 
+For a local checkpoint declaring `ViTForMaskedImageModeling`, load the directory
+with `GPTQModel.load`. The checkpoint needs a mask token and a pixel decoder.
+Pass `pixel_values` and an optional boolean `bool_masked_pos` tensor of shape
+`[batch, patches]`. Each true entry replaces one patch in row-major order.
+The model returns `reconstruction` and, when given a mask, the mean absolute
+error over masked pixels as `loss`. Masked input requires `encoder_stride`
+equal to `patch_size`. Supply the same tensor keys for calibration. GPTQ and
+plain AWQ leave the mask token and decoder dense.
+
 ### ViT Hybrid
 
 [Google ViT Hybrid Base BiT 384](https://huggingface.co/google/vit-hybrid-base-bit-384/tree/e8cc9d5fe904240b3b0035837daeabff06202bf2)

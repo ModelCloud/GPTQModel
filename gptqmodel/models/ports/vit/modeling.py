@@ -83,8 +83,9 @@ class ViTBackbone(nn.Module):
         self.encoder = self.encoder_class(config)
         self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
 
-    def forward(self, pixels, **kwargs):
-        encoded = self.encoder(self.embedder(pixels), **kwargs)
+    def forward(self, pixels, bool_masked_pos=None, **kwargs):
+        tokens = self.embedder(pixels) if bool_masked_pos is None else self.embedder(pixels, bool_masked_pos)
+        encoded = self.encoder(tokens, **kwargs)
         return self.final_layernorm(encoded.last_hidden_state)
 
 
@@ -92,7 +93,7 @@ class ManualViTBackbone(ViTBackbone):
     encoder_class = ManualViTEncoder
 
 
-class ViTForImageClassification(TypedModelBase):
+class ViTModelBase(TypedModelBase):
     backbone_class = ViTBackbone
     config_class = ViTConfig
     base_model_prefix = "vit"
@@ -106,8 +107,6 @@ class ViTForImageClassification(TypedModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.vit = self.backbone_class(config)
-        self.classifier = nn.Linear(config.hidden_size, config.num_labels)
-        self.post_init()
 
     def _init_weights(self, module):
         super()._init_weights(module)
@@ -117,6 +116,13 @@ class ViTForImageClassification(TypedModelBase):
 
     def get_input_embeddings(self):
         return None
+
+
+class ViTForImageClassification(ViTModelBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.classifier = nn.Linear(config.hidden_size, config.num_labels)
+        self.post_init()
 
     @can_return_tuple
     @capture_outputs

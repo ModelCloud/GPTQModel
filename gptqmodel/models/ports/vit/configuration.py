@@ -18,6 +18,7 @@ class ViTConfig(ModelingConfig):
     initializer_range: float = 0.02
     image_size: int = 224
     patch_size: int = 16
+    encoder_stride: int = 16
     num_channels: int = 3
     qkv_bias: bool = True
     use_mask_token = False
