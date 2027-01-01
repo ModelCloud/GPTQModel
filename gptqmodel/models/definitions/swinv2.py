@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Quantize the final Swinv2 stage for classification or feature extraction."""
+"""Quantize the final Swinv2 stage for classification, feature extraction or reconstruction."""
 
 from dataclasses import replace
 
@@ -51,9 +51,23 @@ class Swinv2FeaturesQModel(Swinv2QModel):
     lm_head = "final_layernorm"
 
 
+class Swinv2MaskedQModel(Swinv2QModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
+    loader = replace(
+        Swinv2QModel.loader,
+        model_class="gptqmodel.models.ports.swinv2.modeling.Swinv2ForMaskedImageModeling",
+    )
+    modality = [MODALITY.MASKED_IMAGE_MODELING]
+    lm_head = "decoder.0"
+
+
 def swinv2_definition(architectures):
     if architectures and list(architectures) == ["Swinv2Model"]:
         return Swinv2FeaturesQModel
+    if architectures and list(architectures) == ["Swinv2ForMaskedImageModeling"]:
+        return Swinv2MaskedQModel
     if architectures and list(architectures) != ["Swinv2ForImageClassification"]:
         raise ValueError(f"Unsupported SwinV2 architecture {architectures}")
     return Swinv2QModel

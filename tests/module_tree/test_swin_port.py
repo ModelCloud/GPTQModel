@@ -26,7 +26,11 @@ from gptqmodel.models.ports.swin.configuration import SwinConfig
 from gptqmodel.models.ports.swin.modeling import SwinForImageClassification, SwinForMaskedImageModeling, SwinModel
 from gptqmodel.models.ports.swin.processing import SwinImageProcessor
 from gptqmodel.models.ports.swinv2.configuration import Swinv2Config
-from gptqmodel.models.ports.swinv2.modeling import Swinv2ForImageClassification, Swinv2Model
+from gptqmodel.models.ports.swinv2.modeling import (
+    Swinv2ForImageClassification,
+    Swinv2ForMaskedImageModeling,
+    Swinv2Model,
+)
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
 
@@ -35,14 +39,18 @@ _TINY = {"image_size": 64, "embed_dim": 8, "depths": [1, 2, 1, 2], "num_heads": 
 _TARGETS = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.up", "mlp.down"}
 
 
+@pytest.mark.parametrize("model_cls, prefix", [
+    (SwinForMaskedImageModeling, "swin"),
+    (Swinv2ForMaskedImageModeling, "swinv2"),
+])
 @torch.inference_mode()
-def test_simmim_patch_replacement_and_masked_loss(tmp_path):
+def test_simmim_patch_replacement_and_masked_loss(tmp_path, model_cls, prefix):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
-    config = oracle.SwinConfig(**_TINY, attn_implementation="eager")
-    reference = oracle.SwinForMaskedImageModeling(config).eval()
-    reference.swin.embeddings.mask_token.copy_(torch.linspace(-1, 1, 8))
+    config = getattr(oracle, model_cls.config_class.__name__)(**_TINY, attn_implementation="eager")
+    reference = getattr(oracle, model_cls.__name__)(config).eval()
+    getattr(reference, prefix).embeddings.mask_token.copy_(torch.linspace(-1, 1, 8))
     reference.save_pretrained(tmp_path)
-    native = SwinForMaskedImageModeling.load(tmp_path, local_files_only=True).eval()
+    native = model_cls.load(tmp_path, local_files_only=True).eval()
     pixels = torch.linspace(-1, 1, 2 * 3 * 64 * 64).reshape(2, 3, 64, 64)
     mask = torch.arange(512).reshape(2, 256) % 3 == 0
     expected = reference(pixels, bool_masked_pos=mask)
@@ -160,11 +168,12 @@ def test_swinv2_pretrained_window_sizes_match_reference(tmp_path, pretrained_win
 def test_swinv2_architecture_selection():
     assert swinv2_definition(None) is Swinv2QModel
     with pytest.raises(ValueError, match="Unsupported SwinV2"):
-        swinv2_definition(["Swinv2ForMaskedImageModeling"])
+        swinv2_definition(["Swinv2ForMaskedImageModeling", "Swinv2Model"])
 
 
 @pytest.mark.parametrize("model_cls", [
-    SwinForImageClassification, Swinv2ForImageClassification, SwinForMaskedImageModeling, SwinModel, Swinv2Model,
+    SwinForImageClassification, Swinv2ForImageClassification, SwinForMaskedImageModeling,
+    Swinv2ForMaskedImageModeling, SwinModel, Swinv2Model,
 ])
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_swin_packed_reload(tmp_path, method, model_cls):
@@ -195,9 +204,12 @@ def test_swin_packed_reload(tmp_path, method, model_cls):
             expected = wrapper(**pixels)
             torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state, atol=0, rtol=0)
             torch.testing.assert_close(actual.pooler_output, expected.pooler_output, atol=0, rtol=0)
-        elif model_cls is SwinForMaskedImageModeling:
+        elif model_cls in (SwinForMaskedImageModeling, Swinv2ForMaskedImageModeling):
             pixels["bool_masked_pos"] = torch.arange(256).unsqueeze(0) % 3 == 0
-            torch.testing.assert_close(loaded(**pixels).reconstruction, wrapper(**pixels).reconstruction, atol=0, rtol=0)
+            actual = loaded(**pixels)
+            expected = wrapper(**pixels)
+            torch.testing.assert_close(actual.reconstruction, expected.reconstruction, atol=0, rtol=0)
+            torch.testing.assert_close(actual.loss, expected.loss, atol=0, rtol=0)
         else:
             torch.testing.assert_close(loaded(**pixels).logits, wrapper(**pixels).logits, atol=0, rtol=0)
 
