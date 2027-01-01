@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Measure AWQ symmetric search staging and bound-precheck scratch.
+"""Measure AWQ symmetric search and final-staging scratch.
 
-The baseline arm reproduces the pre-change full-plane symmetric staging and
-full-plane column maximum inside the same process, while the candidate arm
-calls the installed production helpers. Both arms alternate order through
-``scripts/bench_ab.py``. Peak memory is ``torch.cuda.max_memory_allocated`` on
-CUDA and live storage bytes from a ``TorchDispatchMode`` probe on CPU.
+The baseline arms reproduce the pre-change full-plane symmetric staging,
+final pseudo-quantization and column maximum inside the same process, while
+the candidate arms call the installed production helpers. Both arms alternate
+order through ``scripts/bench_ab.py``. Peak memory is
+``torch.cuda.max_memory_allocated`` on CUDA and live storage bytes from a
+``TorchDispatchMode`` probe on CPU.
 
 The optional full-search arm runs ``AWQProcessor._search_best_scale`` on one
 norm + linear group; run the script from the base and candidate trees to compare
@@ -19,6 +20,8 @@ Usage:
     PYTHONPATH=. /root/venv/bin/python scripts/bench_awq_search_symmetric_scratch.py --device cpu --size 1024 --skip-infer
     CUDA_VISIBLE_DEVICES=0 PYTHONPATH=. /root/venv/bin/python \
         scripts/bench_awq_search_symmetric_scratch.py --device cuda:0 --size 4096 --full-search
+    CUDA_VISIBLE_DEVICES=0 PYTHONPATH=. /root/venv/bin/python \
+        scripts/bench_awq_search_symmetric_scratch.py --device cuda:0 --size 4096 --rows 8192 --pseudo --skip-infer
 """
 
 from __future__ import annotations
@@ -131,8 +134,10 @@ class _Stub:
 
     def __init__(self):
         self.qcfg = AWQConfig(bits=4, group_size=128, sym=True, format=FORMAT.GEMM)
+        self.pack_weight = None
 
     _pseudo_quantize_tensor_into = AWQProcessor._pseudo_quantize_tensor_into
+    pseudo_quantize_tensor = AWQProcessor.pseudo_quantize_tensor
 
 
 def _baseline_stage(
@@ -194,6 +199,33 @@ def _baseline_bound_flags(entries, candidate_abs, margin=0.99):
             limit = float(torch.finfo(decode_dtype).max) * margin
             flags[index] = math.isfinite(scaled_max) and scaled_max <= limit
     return flags
+
+
+def _baseline_pseudo(weight: torch.Tensor, *, bits: int = 4, group_size: int = 128, fmt: FORMAT = FORMAT.GEMM):
+    """The pre-change full-plane ``pseudo_quantize_tensor`` symmetric path."""
+
+    org_w_shape = weight.shape
+    input_dtype = weight.dtype
+    w = weight.reshape(-1, group_size) if group_size > 0 else weight
+    decode_dtype = _awq_symmetric_decode_dtype(input_dtype, fmt)
+    max_val = w.abs().amax(dim=1, keepdim=True)
+    max_int = 2 ** (bits - 1) - 1
+    min_int = -(2 ** (bits - 1))
+    scales = (max_val / max_int).to(w.dtype).clamp_(min=scale_storage_floor(decode_dtype))
+    scales = _awq_repair_symmetric_scale(scales, max_val, max_int, decode_dtype)
+    codes = _awq_round_quotient(w, scales).to(w.dtype)
+    bound = _awq_symmetric_code_bound(scales, max_int, decode_dtype)
+    codes = torch.maximum(torch.minimum(codes, bound), -bound).clamp_(min_int, max_int)
+    staged = codes * scales
+    failures = ~torch.isfinite(scales) | torch.isnan(staged)
+    failures = failures | ~torch.isfinite(staged.to(decode_dtype))
+    assert not bool(failures.any())
+    if input_dtype.is_floating_point:
+        limits = torch.finfo(input_dtype)
+        staged.clamp_(limits.min, limits.max)
+    scales = scales.view(org_w_shape[0], -1)
+    zeros = torch.full_like(scales, 2 ** (bits - 1))
+    return staged.reshape(org_w_shape).to(dtype=input_dtype), scales, zeros
 
 
 def _make_module(device):
@@ -291,6 +323,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--infer-rows", default="1,8,512,2048")
     parser.add_argument("--skip-infer", action="store_true")
     parser.add_argument("--skip-functions", action="store_true")
+    parser.add_argument("--pseudo", action="store_true", help="benchmark pseudo_quantize_tensor symmetric staging")
+    parser.add_argument("--pseudo-group-size", type=int, default=128)
     parser.add_argument("--full-search", action="store_true")
     parser.add_argument("--search-width", type=int, default=4096)
     parser.add_argument("--search-out", type=int, default=4096)
@@ -371,6 +405,37 @@ def main(argv: list[str] | None = None) -> int:
                 f"{format_result('latency', result)}"
             )
             del weight, out, candidates, entries
+
+    if args.pseudo:
+        for dtype in dtypes:
+            weight = torch.randn(rows, args.size, dtype=dtype, device=device) * 0.1
+            group_size = args.pseudo_group_size
+            baseline = partial(_baseline_pseudo, weight, bits=4, group_size=group_size, fmt=FORMAT.GEMM)
+            candidate = partial(
+                stub.pseudo_quantize_tensor,
+                weight, bits=4, group_size=group_size, format=FORMAT.GEMM, sym=True,
+            )
+            expected = baseline()
+            actual = candidate()
+            for left, right in zip(expected, actual):
+                assert torch.equal(left, right), "pseudo-quantize staging diverged from baseline"
+            base_peak = _peak_bytes(device, (weight,), baseline)
+            cand_peak = _peak_bytes(device, (weight,), candidate)
+            result = ab(
+                baseline,
+                candidate,
+                rounds=args.rounds,
+                iters=args.iters,
+                warmup=args.warmup,
+                warm_gpu_seconds=0.2 if device.type == "cuda" else 0.0,
+                sync=lambda: _sync(device),
+            )
+            print(
+                f"pseudo symmetric {dtype} {rows}x{args.size} g={group_size}: "
+                f"peak before={base_peak / 1048576:.2f} MiB after={cand_peak / 1048576:.2f} MiB | "
+                f"{format_result('latency', result)}"
+            )
+            del weight
 
     if args.full_search:
         _full_search(

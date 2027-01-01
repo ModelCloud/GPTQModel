@@ -610,6 +610,11 @@ layouts, exact `qweight`/`qzeros` words, the in-place candidate-search parity,
 the offset layouts' rejection, an FP32 source narrowed to FP16 storage, a
 subnormal-scale control, and a bit-identical ordinary-range control.
 
+Final AWQ symmetric staging also reuses the bounded row-tile helper rather
+than materializing full magnitude, quotient, bound and guard planes. Its
+before/after peak and latency measurements are recorded in
+[AWQ final symmetric staging scratch](kernel-scratch-lifecycle.md#awq-final-symmetric-staging-scratch).
+
 ## AWQ affine clip range validation
 
 The affine clip search validates the source magnitude once. Every candidate

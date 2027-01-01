@@ -18615,6 +18615,118 @@ On unmodified base `f5b465228`, eight peak assertions fail: staging peak
 64/112/128/224 MiB against 56 MiB. The remaining 53 parity and oracle nodes
 pass on base; after the change all 61 nodes pass.
 
+## AWQ final symmetric staging scratch
+
+`AWQProcessor.pseudo_quantize_tensor` stages the final symmetric checkpoint
+grid after scale search. The previous path computed `max_val = w.abs().amax(dim=1)`
+over the whole flattened weight, rounded the full quotient plane, clamped it
+against a full bound plane, and checked the staged value with full-weight
+boolean and decode-dtype cast planes. Those full planes were independent of any
+chunk budget and repeated for every module.
+
+The final staging now reuses `_awq_stage_symmetric_rows` with an optional
+`scales_out` buffer. It writes each row tile's magnitude, quotient, repaired
+bound and staged value into one preallocated result plane; the guard check
+reduces the same predicates tile by tile and combines their scalar `any`
+without a host synchronization per tile. The returned weight, scale and zero
+point tensors are bit-identical to the full-plane path.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-plane final symmetric staging"]
+        W0["weight rows [out*n_group, group]"] --> A0["abs(): full magnitude plane"]
+        A0 --> M0["amax per row"]
+        M0 --> S0["scales + optional repair"]
+        W0 --> Q0["_awq_round_quotient<br/>full FP32/FP64 quotient plane"]
+        S0 --> Q0
+        Q0 --> C0["full codes + bound clamp"]
+        C0 --> R0["full staged = codes * scales"]
+        R0 --> G0["full isnan / isfinite / decode cast planes"]
+        G0 --> O0["guard any"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded final symmetric staging"]
+        W1["weight rows"] --> T1["row tile <= 4M elements"]
+        T1 --> A1["abs tile + row amax"]
+        A1 --> S1["tile scales; repair; store scales_out"]
+        S1 --> Q1["_awq_round_quotient tile"]
+        Q1 --> C1["clamp codes; multiply scales"]
+        C1 --> D1["write staged tile"]
+        W1 --> G1["guard tile: isfinite / isnan / decode cast"]
+        G1 --> H1["any -> OR accumulator"]
+        D1 --> N1{"more rows?"}
+        H1 --> N1
+        N1 -- yes --> T1
+        N1 -- no --> OUT1["staged weight + scales + zeros"]
+        H1 --> ONE["single host read"]
+    end
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Magnitude / quotient / bound / code planes | Four full-weight planes per module | One 4M-element row tile at a time |
+| Guard check | Full bool plane and decode-dtype cast plane | Row-tile bool reduction, one final host read |
+| Returned staged weight | Full weight plane | Same full weight plane (required output) |
+| `pack_weight` and non-symmetric path | Unchanged | Unchanged |
+| Outputs, scales, zeros, guards | Baseline | Bitwise identical; non-finite inputs still raise |
+
+Measured on 2027-01-01 on a shared host with GPU 3 (RTX 4090) idle for the
+CUDA runs, `torch 2.15.0+cu132`, load average 24.3-36.3, and 8 CPU threads.
+CUDA peak is the synchronized `torch.cuda.max_memory_allocated` delta above the
+input weight; CPU peak is live storage from the `TorchDispatchMode` probe.
+Latency uses alternating arms through `scripts/bench_ab.py`; CUDA noise floor
+was 3.0%, CPU noise floor 3.7-6.8%. Commands:
+
+```bash
+CUDA_VISIBLE_DEVICES=3 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_awq_search_symmetric_scratch.py --device cuda:0 \
+  --size 4096 --rows 8192 --dtypes fp16,bf16,fp32 --rounds 6 --iters 10 \
+  --warmup 3 --pseudo --skip-functions --skip-infer
+PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_awq_search_symmetric_scratch.py --device cpu \
+  --size 4096 --rows 4096 --dtypes fp16,bf16,fp32 --rounds 4 --iters 3 \
+  --warmup 1 --threads 8 --pseudo --skip-functions --skip-infer
+```
+
+| Device | Dtype (shape, group 128) | Peak before | Peak after | Latency before | Latency after | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| RTX 4090 | FP16 8192x4096 | 321.50 MiB | **88.50 MiB** | 2630.8 us | **2199.4 us** | 1.20x, effect |
+| RTX 4090 | BF16 8192x4096 | 321.50 MiB | **88.50 MiB** | 2641.7 us | **2229.9 us** | 1.18x, effect |
+| RTX 4090 | FP32 8192x4096 | 515.00 MiB | **161.00 MiB** | 4181.3 us | **3079.2 us** | 1.36x, effect |
+| CPU, 8 threads | FP16 4096x4096 | 128.75 MiB | **56.25 MiB** | 51176.8 us | **24142.6 us** | 2.12x, effect |
+| CPU, 8 threads | BF16 4096x4096 | 128.75 MiB | **56.25 MiB** | 56687.3 us | **28933.1 us** | 1.96x, effect |
+| CPU, 8 threads | FP32 4096x4096 | 194.00 MiB | **96.50 MiB** | 69076.8 us | **33294.8 us** | 2.07x, effect |
+
+The 14336x4096 FP16 default-grid stage measured 449.8 MiB before and
+136.9 MiB after, with 5.0 ms -> 4.1 ms in a three-round direct measurement.
+Every arm compared the returned weight, scales and zeros with `torch.equal`
+before timing.
+
+Contracts:
+
+- `_awq_stage_symmetric_rows` accepts an optional `scales_out` buffer and casts
+  the amplitude-derived scale back to the source dtype before the floor clamp,
+  matching the prior full-plane `_awq_symmetric_grid` behavior for wide
+  fallback amplitudes.
+- `pseudo_quantize_tensor` leaves the source weight untouched, returns the same
+  dtype and shape, and keeps non-finite guard assertions.
+- The tiled guard reduces `~isfinite(scales) | isnan(w)`, the scaled-offset
+  finite check and the symmetric decode-dtype check with the same predicates;
+  only the reduction grouping changes, and any true result still asserts.
+- No scratch is cached across calls, and no dense or dequantized weight cache
+  is added.
+
+The regression is
+[tests/test_awq_search_symmetric_scratch.py](../tests/test_awq_search_symmetric_scratch.py).
+On unmodified base `67279ba98`, both `test_pseudo_quantize_symmetric_peak_is_bounded`
+nodes (CPU and CUDA) fail at the peak assertion with `256.0 MiB` against the
+`128 MiB` bound (`268468224 > 2 * 67108864`). The remaining 140 parity,
+fallback and guard nodes pass on base. After the change all 142 nodes in the
+file pass.
+
 ## EXL3 held-out scoring scratch
 
 `BestOf` scores each candidate with `held_out_error(weight, quantized,
