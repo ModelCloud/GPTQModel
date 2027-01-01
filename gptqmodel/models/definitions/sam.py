@@ -56,3 +56,15 @@ class SamVisionQModel(SamQModel):
         processor_class=SamQModel.loader.processor_class,
         checkpoint_key_for_load=checkpoint_key,
     )
+
+
+class SamHQVisionQModel(SamVisionQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.sam.configuration.SamHQVisionConfig",
+        model_class="gptqmodel.models.ports.sam.modeling.SamHQVisionModel",
+        processor_class=SamQModel.loader.processor_class,
+        checkpoint_key_for_load=checkpoint_key,
+    )

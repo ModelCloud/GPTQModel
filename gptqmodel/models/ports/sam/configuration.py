@@ -53,6 +53,15 @@ class SamVisionConfig(ModelingConfig):
         _validate_vision(self.to_dict())
 
 
+class SamHQVisionConfig(SamVisionConfig):
+    model_type = "sam_hq_vision_model"
+
+    def __post_init__(self, **kwargs):
+        super().__post_init__(**kwargs)
+        if not any(i in range(self.layers_hidden) for i in self.global_attn_indexes):
+            raise ValueError("SAM HQ requires a global block to produce intermediate embeddings")
+
+
 class SamConfig(ModelingConfig):
     model_type = "sam"
     vision_config: dict | None = None

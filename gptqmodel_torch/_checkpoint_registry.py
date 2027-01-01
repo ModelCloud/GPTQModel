@@ -1064,6 +1064,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.sam.configuration.SamHQConfig": [
         "sam_hq"
     ],
+    "gptqmodel.models.ports.sam.configuration.SamHQVisionConfig": [
+        "sam_hq_vision_model"
+    ],
     "gptqmodel.models.ports.sam.configuration.SamVisionConfig": [
         "sam_vision_model"
     ],

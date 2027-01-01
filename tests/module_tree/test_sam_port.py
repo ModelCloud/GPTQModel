@@ -18,11 +18,11 @@ from gptqmodel import (
     HubConfig,
     PlacementConfig,
 )
-from gptqmodel.models.definitions.sam import SamQModel, SamVisionQModel
+from gptqmodel.models.definitions.sam import SamHQVisionQModel, SamQModel, SamVisionQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.sam.checkpoint import checkpoint_key
-from gptqmodel.models.ports.sam.configuration import SamConfig, SamHQConfig, SamVisionConfig
-from gptqmodel.models.ports.sam.modeling import MaskAttn, SamHQModel, SamModel, SamVisionModel
+from gptqmodel.models.ports.sam.configuration import SamConfig, SamHQConfig, SamHQVisionConfig
+from gptqmodel.models.ports.sam.modeling import MaskAttn, SamHQModel, SamHQVisionModel, SamModel, SamVisionModel
 from gptqmodel.models.ports.vitmatte.modeling import SpatialAttn
 from gptqmodel.weight_loader import safe_open
 
@@ -60,22 +60,29 @@ def test_sam_released_projection_plan():
     )
 
 
+@pytest.mark.parametrize("model_cls", [SamVisionModel, SamHQVisionModel])
 @torch.inference_mode()
-def test_sam_vision_features():
+def test_sam_vision_features(model_cls):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
-    opts = {**_TINY["vision_config"], "model_type": "sam_vision_model", "attn_implementation": "eager"}
-    reference = oracle.SamVisionModel(oracle.SamVisionConfig(**opts)).eval()
-    model = SamVisionModel(SamVisionConfig(**opts)).eval()
+    opts = dict(_TINY["vision_config"], model_type=model_cls.config_class.model_type, attn_implementation="eager")
+    opts.update(num_hidden_layers=3, global_attn_indexes=[0, 2])
+    reference_cls = oracle.SamHQVisionModel if model_cls is SamHQVisionModel else oracle.SamVisionModel
+    reference = reference_cls(reference_cls.config_class(**opts)).eval()
+    model = model_cls(model_cls.config_class(**opts)).eval()
     model.load_state_dict({checkpoint_key(k): v for k, v in reference.state_dict().items()}, strict=True)
     assert {name.split(".")[0] for name in model.state_dict()} == {"embeddings", "encoder", "neck"}
     pixels = torch.randn(2, 3, 64, 64, generator=torch.Generator().manual_seed(3))
-    expected = reference(pixel_values=pixels).last_hidden_state
-    actual = model(pixel_values=pixels).last_hidden_state
-    assert actual.shape == (2, 256, 4, 4)
-    torch.testing.assert_close(actual, expected, atol=2e-5, rtol=2e-5)
+    expected = reference(pixel_values=pixels)
+    actual = model(pixel_values=pixels)
+    assert actual.last_hidden_state.shape == (2, 256, 4, 4)
+    torch.testing.assert_close(actual.to_tuple(), expected.to_tuple(), atol=2e-5, rtol=2e-5)
+    if model_cls is SamHQVisionModel:
+        assert [grid.shape for grid in actual.intermediate_embeddings] == [(2, 4, 4, 32)] * 2
+        with pytest.raises(ValueError, match="global block"):
+            SamHQVisionConfig(**dict(opts, global_attn_indexes=[]))
     model.set_attn_implementation("sdpa")
     assert all(layer.self_attn.attn_implementation == "sdpa" for layer in model.encoder.layers)
-    torch.testing.assert_close(model(pixels, return_dict=False)[0], actual, atol=2e-5, rtol=2e-5)
+    torch.testing.assert_close(model(pixels, return_dict=False), actual.to_tuple(), atol=2e-5, rtol=2e-5)
     with pytest.raises(ValueError, match="does not support"):
         model.set_attn_implementation("flash_attention_2")
     with pytest.raises(ValueError, match="square"):
@@ -113,12 +120,13 @@ def test_cached_prompts():
 
 
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-@pytest.mark.parametrize("model_cls", [SamModel, SamHQModel, SamVisionModel])
+@pytest.mark.parametrize("model_cls", [SamModel, SamHQModel, SamVisionModel, SamHQVisionModel])
 def test_sam_nested_checkpoint_and_packed_reload(tmp_path, recipe, model_cls):
     source = tmp_path / "variants/base"
     options = {
         SamModel: _TINY,
         SamHQModel: _hq_config(),
+        SamHQVisionModel: {**_TINY["vision_config"], "model_type": "sam_hq_vision_model"},
         SamVisionModel: {**_TINY["vision_config"], "model_type": "sam_vision_model"},
     }
     dense = model_cls(model_cls.config_class(**options[model_cls])).eval().bfloat16()
@@ -132,8 +140,8 @@ def test_sam_nested_checkpoint_and_packed_reload(tmp_path, recipe, model_cls):
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
     quant = recipe(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None)
     working = GPTQModel.load(tmp_path, quantization=quant, hub=HubConfig(subfolder="variants/base", offline=True), **options)
-    if model_cls is SamVisionModel:
-        assert isinstance(working, SamVisionQModel)
+    if issubclass(model_cls, SamVisionModel):
+        assert type(working) is (SamHQVisionQModel if model_cls is SamHQVisionModel else SamVisionQModel)
         assert working.awq_fold_declarations(working.model.encoder.layers[0]) == []
         plan = working.module_plan()
         for layer in working.model.encoder.layers:
@@ -156,11 +164,14 @@ def test_sam_nested_checkpoint_and_packed_reload(tmp_path, recipe, model_cls):
     assert packed.tokenizer is None
     inputs = {"pixel_values": images[-1:].bfloat16() / 255}
     output = "last_hidden_state"
-    if model_cls is not SamVisionModel:
+    if not issubclass(model_cls, SamVisionModel):
         inputs["input_points"] = torch.tensor([[[[21.0, 40.0]]]])
         output = "pred_masks"
     with torch.inference_mode():
-        torch.testing.assert_close(packed(**inputs)[output], working(**inputs)[output], atol=0, rtol=0)
+        actual, expected = packed(**inputs), working(**inputs)
+        torch.testing.assert_close(actual[output], expected[output], atol=0, rtol=0)
+        if model_cls is SamHQVisionModel:
+            torch.testing.assert_close(actual.intermediate_embeddings, expected.intermediate_embeddings, atol=0, rtol=0)
 
 
 def test_sam_resize():
