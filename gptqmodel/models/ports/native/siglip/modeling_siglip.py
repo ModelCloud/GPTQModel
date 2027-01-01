@@ -187,6 +187,9 @@ class SiglipTextModel(SiglipModelBase):
         self.head = nn.Linear(config.hidden_size, config.projection_size)
         self.post_init()
 
+    def get_input_embeddings(self):
+        return self.embeddings.token_embedding
+
     @capture_outputs(tie_last_hidden_states=False)
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, **kwargs):
         if input_ids is None:

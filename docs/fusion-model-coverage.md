@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **522 registered model types**: **75 qualified** and **447 not
+accounts for all **523 registered model types**: **75 qualified** and **448 not
 qualified for the standard dense executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. The standard matrix
@@ -560,6 +560,7 @@ layout alone does not authorize it.
 | `siglip` | `SiglipQModel` | Siglip has no qualified fusion profile for the bidirectional vision encoder. |
 | `siglip2` | `Siglip2QModel` | SigLIP2 has no qualified fusion profile for the bidirectional vision encoder. |
 | `siglip2_vision_model` | `Siglip2VisionQModel` | Standalone SigLIP2 vision blocks have no qualified fusion profile. |
+| `siglip_text_model` | `SiglipTextQModel` | Standalone SigLIP text blocks have no qualified fusion profile. |
 | `siglip_vision_model` | `SiglipVisionQModel` | Standalone SigLIP vision blocks have no qualified fusion profile. |
 | `solar_open2` | `SolarOpen2QModel` | Package-owned Solar-Open2 hybrid GQA/KDA MoE with vector-decay recurrent state; fusion executor has not been qualified. |
 | `spark2_5` | `Spark2_5QModel` | Package-owned Spark2.5 packed-QKV/head-gated hybrid decoder; fusion executor has not been qualified. |

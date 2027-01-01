@@ -1,0 +1,10 @@
+{
+  "hidden_size": 768,
+  "intermediate_size": 3072,
+  "model_type": "siglip_text_model",
+  "num_attention_heads": 12,
+  "vocab_size": 32000,
+  "architectures": [
+    "SiglipTextModel"
+  ]
+}

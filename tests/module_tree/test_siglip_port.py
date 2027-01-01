@@ -122,3 +122,39 @@ def test_siglip_vision_reload(tmp_path, recipe):
         for key in ("last_hidden_state", "pooler_output"):
             assert after[key].isfinite().all()
             torch.testing.assert_close(before[key], after[key], rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
+def test_siglip_text_reload_without_tokenizer(tmp_path, recipe):
+    source = tmp_path / "text"
+    dense = SiglipModel(SiglipConfig(**_config())).text_model.eval().bfloat16()
+    state = dense.state_dict()
+    if recipe is GPTQConfig:
+        state = {f"text_model.{key}": value for key, value in state.items()}
+    dense.save(source, state_dict=state)
+    options = {"backend": BACKEND.TORCH, "hub": HubConfig(offline=True), "attn": EagerAttn(),
+               "dtypes": DtypeConfig(compute=torch.bfloat16)}
+    quant = recipe(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None)
+    working = GPTQModel.load(source, quantization=quant, **options)
+    assert working.tokenizer is None
+    ids = torch.tensor([[4, 6, 2, 1], [7, 8, 9, 2]])
+    mask = ids.ne(1).long()
+    rows = [{"input_ids": x[None], "attention_mask": m[None]} for x, m in zip(ids, mask)]
+    working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    target = tmp_path / "packed"
+    working.save(target)
+    with safe_open(target / "model.safetensors", framework="pt") as tensors:
+        assert sum(key.endswith(".qweight") for key in tensors.keys()) == 12
+        for key, value in dense.state_dict().items():
+            if not key.startswith("encoder."):
+                torch.testing.assert_close(tensors.get_tensor(key), value, atol=0, rtol=0)
+    packed = GPTQModel.load(target, placement=PlacementConfig(device="cpu"), **options)
+    with torch.inference_mode():
+        before = working.model(input_ids=ids, attention_mask=mask)
+        after = packed.model(input_ids=ids, attention_mask=mask)
+        assert after.last_hidden_state.shape == (2, 4, 32)
+        assert after.pooler_output.shape == (2, 32)
+        torch.testing.assert_close(after.pooler_output, dense.head(after.last_hidden_state[:, -1]))
+        for key in ("last_hidden_state", "pooler_output"):
+            assert after[key].isfinite().all()
+            torch.testing.assert_close(before[key], after[key], rtol=0, atol=0)

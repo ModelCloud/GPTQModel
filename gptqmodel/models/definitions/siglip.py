@@ -74,3 +74,25 @@ class SiglipVisionQModel(ViTQModel):
         if "interpolate_pos_encoding" in example:
             example = {**example, "interpolate_pos_encoding": _interpolate_batch(example)}
         return super().run_input_capture(example, use_cache, data_device)
+
+
+def text_checkpoint_key(name):
+    return checkpoint_key(name.removeprefix("text_model."))
+
+
+class SiglipTextQModel(ViTQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT, caps.TRAIT.DENSE})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.siglip.configuration_siglip.SiglipTextConfig",
+        model_class="gptqmodel.models.ports.native.siglip.modeling_siglip.SiglipTextModel",
+        checkpoint_key_for_load=text_checkpoint_key,
+    )
+    checkpoint_key_for_load = staticmethod(text_checkpoint_key)
+    checkpoint_key_for_lazy_load = checkpoint_key_for_load
+    require_load_processor = False
+    modality = []
+    calibration_device_modules = ("embeddings",)
+    lm_head = "head"
+    module_tree = ViTQModel.module_tree[1:]
