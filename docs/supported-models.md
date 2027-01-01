@@ -230,7 +230,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Chinese CLIP text](#chinese-clip-text) | `chinese_clip_text_model` |
 | [Chinese CLIP vision](#chinese-clip-vision) | `chinese_clip_vision_model` |
 | [Chinese CLIP](#chinese-clip) | `chinese_clip` |
-| [LayoutLM Base, document QA, token and document classification](#layoutlm-base) | `layoutlm` |
+| [LayoutLM Base, masked language modeling, document QA, token and document classification](#layoutlm-base) | `layoutlm` |
 | [LXMERT encoder](#lxmert-encoder), [LXMERT VQA](#lxmert-vqa) | `lxmert` |
 | [VisualBERT encoder](#visualbert-encoder), [VisualBERT VQA](#visualbert-vqa), [VisualBERT NLVR2](#visualbert-nlvr2), [VisualBERT VCR](#visualbert-vcr) | `visual_bert` |
 | [LayoutLMv3 Base](#layoutlmv3-base), [FUNSD token classification](#layoutlmv3-funsd), [document QA](#layoutlmv3-document-qa), [RVL-CDIP](#layoutlmv3-rvl-cdip) | `layoutlmv3` |
@@ -2450,6 +2450,12 @@ positions for special and padding tokens. Omitted boxes default to zeros.
 Use the same tensor dictionaries for calibration. GPTQ and plain AWQ pack
 the 72 attention and feed-forward projections across 12 bidirectional blocks.
 Token and spatial embeddings, normalization and pooling remain dense.
+
+For masked token prediction, load a checkpoint with the `LayoutLMForMaskedLM`
+architecture and trained prediction weights. Supply the same inputs with mask
+token IDs at the positions to predict. Read `logits` shaped
+`[batch, tokens, vocabulary]`. The prediction head stays dense. The base
+encoder alone does not include the prediction weights.
 
 For extractive answers, load
 [Impira LayoutLM Document QA](https://huggingface.co/impira/layoutlm-document-qa/tree/beed3c4d02d86017ebca5bd0fdf210046b907aa6)

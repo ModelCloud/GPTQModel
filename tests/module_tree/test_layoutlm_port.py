@@ -23,6 +23,7 @@ from gptqmodel.models.definitions.layoutlm import LayoutLMQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.layoutlm.configuration import LayoutLMConfig
 from gptqmodel.models.ports.layoutlm.modeling import (
+    LayoutLMForMaskedLM,
     LayoutLMForQuestionAnswering,
     LayoutLMForSequenceClassification,
     LayoutLMForTokenClassification,
@@ -81,7 +82,26 @@ def test_layoutlm_boxes_and_positions():
             with pytest.raises(ValueError, match="bbox"):
                 native(**dict(row, bbox=bad))
     with pytest.raises(ValueError, match="base document"):
-        LayoutLMConfig(architectures=["LayoutLMForMaskedLM"])
+        LayoutLMConfig(architectures=["LayoutLMForMultipleChoice"])
+
+
+def test_layoutlm_masked_tokens():
+    import transformers
+
+    from gptqmodel.models.definitions.layoutlm import LayoutLMMaskedQModel
+
+    config = dict(TINY, architectures=["LayoutLMForMaskedLM"], attn_implementation="eager")
+    ref = transformers.LayoutLMForMaskedLM(transformers.LayoutLMConfig(**config)).eval()
+    native = LayoutLMForMaskedLM(LayoutLMConfig(**config)).eval()
+    key = LayoutLMMaskedQModel.checkpoint_key_for_load
+    native.load_state_dict({key(name): weight for name, weight in ref.state_dict().items()})
+    row = dict(_row(3), labels=torch.tensor([[-100, 7, -100, -100]]))
+    with torch.inference_mode():
+        actual = native(**row)
+        expected = ref(**row)
+        torch.testing.assert_close(actual.logits, expected.logits)
+        torch.testing.assert_close(actual.loss, expected.loss)
+        assert not torch.equal(actual.logits, native(**dict(row, bbox=None)).logits)
 
 
 def test_layoutlm_document_classification():
@@ -136,7 +156,7 @@ def test_layoutlm_document_qa():
 
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
 @pytest.mark.parametrize("model_class", [
-    LayoutLMModel, LayoutLMForQuestionAnswering, LayoutLMForTokenClassification, LayoutLMForSequenceClassification,
+    LayoutLMModel, LayoutLMForMaskedLM, LayoutLMForQuestionAnswering, LayoutLMForTokenClassification, LayoutLMForSequenceClassification,
 ])
 def test_layoutlm_reload(tmp_path, recipe, model_class):
     token_classifier = model_class is LayoutLMForTokenClassification
@@ -165,6 +185,7 @@ def test_layoutlm_reload(tmp_path, recipe, model_class):
         expected = loaded.model(**rows[0])
         fields = {
             LayoutLMForQuestionAnswering: ("start_logits", "end_logits"),
+            LayoutLMForMaskedLM: ("logits",),
             LayoutLMModel: ("last_hidden_state",),
             LayoutLMForTokenClassification: ("logits",),
             LayoutLMForSequenceClassification: ("logits",),
@@ -175,6 +196,9 @@ def test_layoutlm_reload(tmp_path, recipe, model_class):
             torch.testing.assert_close(packed.model.classifier.state_dict(), native.classifier.bfloat16().state_dict())
         if model_class is LayoutLMForSequenceClassification:
             torch.testing.assert_close(packed.model.layoutlm.pooler.state_dict(), native.layoutlm.pooler.bfloat16().state_dict())
+        if model_class is LayoutLMForMaskedLM:
+            assert packed.model.get_output_embeddings().weight is packed.model.get_input_embeddings().weight
+            torch.testing.assert_close(packed.model.lm_head.state_dict(), native.lm_head.bfloat16().state_dict())
         for field in fields:
             assert actual[field].isfinite().all()
             torch.testing.assert_close(actual[field], expected[field], rtol=0, atol=0)
