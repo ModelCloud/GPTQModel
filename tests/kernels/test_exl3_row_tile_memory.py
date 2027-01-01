@@ -42,7 +42,7 @@ def _native_extension():
         pytest.skip("the EXL3 torch.ops extension is not available in this build")
 
 
-def _projection(*, q4nx: bool, seed: int = 17) -> LinearEXL3:
+def _projection(*, q4nx: bool, seed: int = 17, kernel: KernelConfig | None = None) -> LinearEXL3:
     device = torch.device("cuda")
     generator = torch.Generator(device=device).manual_seed(seed)
     trellis = torch.randint(
@@ -68,7 +68,7 @@ def _projection(*, q4nx: bool, seed: int = 17) -> LinearEXL3:
         out_dtype=torch.float16,
         transformers_fix=True,
         key="scratch_test",
-        kernel=None,
+        kernel=kernel,
         q4nx=marker,
     )
 
@@ -250,7 +250,9 @@ def _peak_mib(fn) -> tuple[float, torch.Tensor]:
 
 def test_native_q4nx_row_tiles_bound_prefill_scratch():
     """Q4NX prefill must not allocate full-batch FP32 accum and rotated input."""
-    layer = _projection(q4nx=True)
+    # Default Ampere dispatch expands this weight for HGEMM. Select the
+    # fused GEMM explicitly so the bound measures its row tiles on every GPU.
+    layer = _projection(q4nx=True, kernel=KernelConfig(exl3_fused_gemm=True))
     x = (torch.randn(2048, _DIM, device="cuda") * 0.1).half()
 
     peak_mib, out = _peak_mib(lambda: layer.forward(x, {}))
