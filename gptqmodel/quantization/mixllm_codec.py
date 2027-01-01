@@ -19,6 +19,7 @@ HIGH_BITS = 8
 SUPPORTED_LOW_BITS = (4,)
 SUPPORTED_HIGH_BITS = (8,)
 SUPPORTED_GROUP_SIZES = (128,)
+_CHUNK_ELEMENTS = 4 << 20
 
 
 def _validate_int(value, name: str) -> int:
@@ -82,13 +83,17 @@ def _validate_codes(codes: torch.Tensor, low: bool) -> torch.Tensor:
         raise ValueError("MixLLM codes must be an integer tensor.")
     if codes.shape[1] == 0:
         raise ValueError("MixLLM codes must have at least one column.")
+    rows, columns = codes.shape
     limit = 1 << LOW_BITS if low else 128
-    if low:
-        if bool(((codes < 0) | (codes >= limit)).any()):
-            raise ValueError("MixLLM 4-bit code out of range [0, 15].")
-    else:
-        if bool(((codes < -127) | (codes > 127)).any()):
-            raise ValueError("MixLLM 8-bit code out of range [-127, 127].")
+    chunk_rows = max(1, _CHUNK_ELEMENTS // max(1, columns))
+    for start in range(0, rows, chunk_rows):
+        chunk = codes[start : min(start + chunk_rows, rows)]
+        if low:
+            if bool(((chunk < 0) | (chunk >= limit)).any()):
+                raise ValueError("MixLLM 4-bit code out of range [0, 15].")
+        else:
+            if bool(((chunk < -127) | (chunk > 127)).any()):
+                raise ValueError("MixLLM 8-bit code out of range [-127, 127].")
     return codes
 
 
@@ -98,10 +103,20 @@ def pack_w4_codes(codes: torch.Tensor) -> torch.Tensor:
     codes = _validate_codes(codes, low=True)
     if codes.shape[1] % 2:
         raise ValueError("MixLLM W4 codes require an even column count.")
-    values = codes.to(torch.int64)
-    low = values[:, 0::2]
-    high = values[:, 1::2]
-    return (low | (high << 4)).to(torch.uint8)
+    rows, columns = codes.shape
+    packed = torch.empty((rows, columns // 2), dtype=torch.uint8, device=codes.device)
+    if rows == 0:
+        return packed
+    chunk_rows = max(1, _CHUNK_ELEMENTS // max(1, columns))
+    for start in range(0, rows, chunk_rows):
+        stop = min(start + chunk_rows, rows)
+        chunk = codes[start:stop].to(torch.uint8)
+        out = packed[start:stop]
+        out.copy_(chunk[:, 0::2])
+        shifted = chunk[:, 1::2] << 4
+        out.bitwise_or_(shifted)
+        del shifted
+    return packed
 
 
 def unpack_w4_codes(packed: torch.Tensor, rows: int, columns: int) -> torch.Tensor:
@@ -114,8 +129,10 @@ def unpack_w4_codes(packed: torch.Tensor, rows: int, columns: int) -> torch.Tens
     if columns % 2 or packed.shape != (rows, columns // 2):
         raise ValueError(f"MixLLM packed W4 codes must have shape {(rows, columns // 2)}, got {tuple(packed.shape)}.")
     out = torch.empty((rows, columns), dtype=torch.uint8, device=packed.device)
-    out[:, 0::2] = packed & 0x0F
-    out[:, 1::2] = (packed >> 4) & 0x0F
+    out[:, 0::2] = packed
+    out[:, 0::2].bitwise_and_(0x0F)
+    out[:, 1::2] = packed
+    out[:, 1::2].bitwise_right_shift_(4)
     return out
 
 
@@ -134,8 +151,9 @@ def decode_w4_codes(
     rows, columns = codes.shape
     groups = columns // group_size
     values = codes.to(dtype).view(rows, groups, group_size)
-    decoded = (values - zeros.to(dtype).unsqueeze(-1)) * scales.to(dtype).unsqueeze(-1)
-    return decoded.view(rows, columns)
+    values.sub_(zeros.to(dtype).unsqueeze(-1))
+    values.mul_(scales.to(dtype).unsqueeze(-1))
+    return values.view(rows, columns)
 
 
 def decode_w8_codes(
@@ -150,8 +168,8 @@ def decode_w8_codes(
     rows, columns = codes.shape
     groups = columns // group_size
     values = codes.to(dtype).view(rows, groups, group_size)
-    decoded = values * scales.to(dtype).unsqueeze(-1)
-    return decoded.view(rows, columns)
+    values.mul_(scales.to(dtype).unsqueeze(-1))
+    return values.view(rows, columns)
 
 
 def decode_codes(codes: torch.Tensor) -> torch.Tensor:

@@ -21825,6 +21825,129 @@ GPU peak, and 0.132 -> 0.076 s median wall time. The standard path trades
 per-sequence delta recomputation for bounded host and device scratch;
 arbitrary callbacks retain the previous full-input behavior.
 
+### MixLLM processor, codec and residual scratch
+
+The MixLLM processor, codec and standalone salience helper still built full
+transient planes after the quantizer and collector chunking landed. The
+processor widened both source and replay weights to full FP32 planes before
+subtracting, and copied the replay weight to the host before EoRA consumed it.
+The codec widened every W4 code to `int64` for packing, materialized two
+full-size unpack temporaries, and allocated two extra planes during decode.
+`salience_from_gradients` widened and multiplied whole `[D, O, K]` inputs, and
+the W4 clipping search kept its last trial plane alive while allocating the
+unclipped fallback.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-plane processor and codec scratch"]
+        P0["MixLLMProcessor.process"] --> P1["weight.to(FP32) and replay.to(FP32)<br/>two full FP32 planes"]
+        P1 --> P2["FP32 w - wq plane"]
+        P0 --> P3["replay.to(CPU, copy=True)<br/>full host copy"]
+        C0["pack_w4_codes"] --> C1["codes.to(int64)<br/>full widened plane"]
+        C1 --> C2["shift, OR and cast<br/>full int64 and uint8 planes"]
+        U0["unpack_w4_codes"] --> U1["packed and 0x0F, packed >> 4<br/>two full temporary planes"]
+        D0["decode_w4_codes and decode_w8_codes"] --> D1["codes.to(FP32 or FP64)<br/>subtract and multiply planes"]
+        S0["salience_from_gradients"] --> S1["full FP64 gradient, delta and product planes"]
+        Q0["_quantize_w4_chunk"] --> Q1["last clipping trial held while fallback trial allocates"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded row chunks and in-place decode"]
+        P1["MixLLMProcessor.process"] --> P2["3M-element row chunks<br/>widen source and replay, subtract into FP32 slice"]
+        P1 --> P3["state wq aliases replay on device<br/>EoRA writes the single CPU copy"]
+        V1["_validate_codes"] --> C1["pack_w4_codes"]
+        C1 --> C2["4M-element uint8 row chunks<br/>copy low nibble and OR shifted high nibble"]
+        U1["unpack_w4_codes"] --> U2["write packed bytes into even and odd slices<br/>mask or shift in place"]
+        D1["decode_w4_codes and decode_w8_codes"] --> D2["cast codes once<br/>subtract and multiply in place"]
+        S1["salience_from_gradients"] --> S2["1M-element output-row chunks<br/>cast, multiply and reduce into u slice"]
+        Q1["_quantize_w4_chunk"] --> Q2["release last clipping trial<br/>then allocate fallback trial"]
+    end
+```
+
+| Mechanism | Before | After | Retained after call |
+| --- | --- | --- | --- |
+| Processor `w - wq` | Two full FP32 casts plus the FP32 result | 3M-element row chunks widen and subtract into the returned FP32 slice | Only the returned FP32 diff plane |
+| Processor replay handoff | Full host copy of the replay weight before EoRA | Device alias of the replay weight; EoRA stores the single host copy after its update | EoRA host copy only |
+| W4 validation and packing | Full `int64` code plane, shifted plane and cast | 4M-element uint8 row chunks; low nibble copy and shifted high nibble OR | Packed uint8 payload only |
+| W4 unpacking | Two full-size temporary nibble planes | In-place mask and right shift on the output's even and odd slices | Returned uint8 code plane only |
+| W4/W8 decode | Cast plane plus subtract and multiply result planes | Cast once, then subtract and multiply in place | Returned decoded plane only |
+| Standalone salience | Full FP64 gradient cast, delta cast and elementwise product | 1M-element output-row chunks write directly into the FP64 `u` slice | Per-row FP64 `u` and FP32 score only |
+| W4 clipping fallback | Last ratio trial held while fallback trial allocated | Last trial released before fallback trial | Current trial plane only |
+
+Bitwise parity is preserved for FP16/BF16/FP32 processor diffs, packed W4 bytes
+across all integer input dtypes, unpacked nibbles, FP32/FP64 decode results,
+salience scores with ties and empty rows, and quantizer payloads. The
+processor test also checks the replay-weight storage identity so a host copy
+cannot regress silently.
+
+Measured on an otherwise idle RTX 4090 (CUDA index 1, SM89) on a shared host
+with torch 2.15.0+cu132 and CUDA 13.2. `scripts/bench_ab.py --self-check`
+reported 1.00x and a 3.0% noise floor. Each scenario ran five alternating
+subprocess rounds of ten synchronized calls after two warmups; peak is the
+`torch.cuda.max_memory_allocated` delta around one call. The processor
+scenario drives `MixLLMProcessor.process` with a prebuilt quantizer result so
+the diff plane and replay handoff are isolated from quantization.
+
+| Workload | Peak before | Peak after | Latency before | Latency after | Verdict |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Processor `w - wq`, `4096x4096` FP16 | 192.0 MiB | **88.0 MiB** | 11.091 ms | **0.207 ms** | 2.18x peak, 53x faster |
+| `pack_w4_codes`, `4096x4096` codes | 256.0 MiB | **12.0 MiB** | 0.805 ms | **0.221 ms** | 21.3x peak, 3.64x faster |
+| `unpack_w4_codes`, `4096x2048` packed | 32.0 MiB | **16.0 MiB** | 0.054 ms | 0.067 ms | 2.00x peak, +0.013 ms |
+| `decode_w4_codes`, `1024x4096` FP32 | 48.1 MiB | **16.1 MiB** | 0.043 ms | 0.043 ms | 2.99x peak, unchanged |
+| `salience_from_gradients`, `1x4096x4096` FP32 | 384.0 MiB | **24.0 MiB** | 1.006 ms | **0.737 ms** | 16x peak, 1.36x faster |
+
+The unpack microbenchmark trades 0.013 ms on a full `4096x4096` code matrix
+for half the peak plane. Forward weight tiles are at most 1M elements, where
+the in-place unpack performs the same four writes as the previous two masked
+assignments; forward latency stayed within noise (below).
+
+The same alternating protocol on
+[`scripts/bench_mixllm_memory.py`](../scripts/bench_mixllm_memory.py) measured
+quantizer peak `206.2 -> 182.2 MiB` for `4096x4096` (releasing the extra
+clipping trial plane).  Quantizer latency stayed within the shared-host spread
+across runs (baseline `24.9-26.0` ms, candidate `22.9-27.4` ms), so no latency
+claim is made for that path.  Forward peak was
+`13.06 -> 12.15`, `13.13 -> 12.22`, `13.41 -> 12.52`, `21.05 -> 20.64`,
+`46.14 -> 46.14`, `80.14 -> 80.14` MiB at M = 1, 4, 16, 512, 2048, 8192.  An
+in-process `scripts/bench_ab.py` comparison of the previous and new decode
+paths over eight alternating rounds of ten calls measured 1.00x at every M
+(M=1 `1132.3 -> 1132.7` us, M=4 `1170.5 -> 1169.9` us, M=16 `1178.2 -> 1179.9`
+us, M=512 `1430.1 -> 1430.1` us, M=2048 `3099.7 -> 3082.5` us, M=8192
+`9537.5 -> 9533.2` us), all within the 3.0% noise floor.
+
+On the base commit the new regression cases fail at the intended allocation
+or storage assertions: 3 full FP32 planes in `MixLLMProcessor.process` and a
+separate host replay copy, 1 full `int64` pack plane, 2 full unpack temporary
+planes, 2-3 full decode planes, and 3 full FP64 salience planes.  The unpack
+case also checks that no temporary plane as large as the packed input is
+allocated.  On this branch all 31 new cases pass alongside the existing MixLLM
+suite on CPU and CUDA; `tests/test_specialized_eora_lifecycle.py` and
+`tests/test_eora_weight_lifecycle.py` pass except the pre-existing
+`test_awq_eora_keeps_the_scaled_base_checkpoint` model attribute failure
+(`Qwen3DecoderLayer.post_attn_layernorm`), unrelated to MixLLM.
+
+```bash
+# Alternating processor, codec and salience measurements:
+CUDA_VISIBLE_DEVICES=1 /root/venv/bin/python \
+  scripts/bench_mixllmscratch.py --baseline-root /tmp/mixllm-base \
+  --rounds 5 --iters 10
+
+# Alternating quantizer and forward measurements:
+CUDA_VISIBLE_DEVICES=1 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_mixllm_memory.py --alternate --rounds 5 \
+  --baseline-root /tmp/mixllm-base
+
+# Affected tests:
+CUDA_VISIBLE_DEVICES=1 /root/venv/bin/python -m pytest \
+  tests/test_mixllm.py tests/test_mixllm_gpu.py \
+  tests/test_mixllm_memory.py -q
+```
+
+Hardware coverage: RTX 4090 (SM89) only.  ROCm, MPS, RTX 5090 and other GPU
+architectures were not run for this change.
+
 ## FlatQuant codec and forward scratch
 
 FlatQuant's packed codec and portable inference forward previously held

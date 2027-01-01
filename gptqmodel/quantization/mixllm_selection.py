@@ -54,7 +54,15 @@ def salience_from_gradients(
             delta = delta.unsqueeze(0)
         elif gradient.ndim != 3:
             raise MixLLMGradientError("MixLLM gradient tensors must be [O, K] or [D, O, K].")
-        u = (gradient.to(torch.float64) * delta.to(torch.float64)).sum(dim=-1)
+        samples, rows, columns = gradient.shape
+        u = torch.empty((samples, rows), dtype=torch.float64, device=gradient.device)
+        chunk_rows = max(1, _SCORE_CHUNK_ELEMENTS // max(1, samples * columns))
+        for start in range(0, rows, chunk_rows):
+            stop = min(start + chunk_rows, rows)
+            g_chunk = gradient[:, start:stop].to(torch.float64)
+            d_chunk = delta[:, start:stop].to(torch.float64)
+            u[:, start:stop] = (g_chunk * d_chunk).sum(dim=-1)
+            del g_chunk, d_chunk
         per_sample = (u + 0.5 * u.square()).abs()
         scores[name] = per_sample.mean(dim=0).to(torch.float32)
     return scores

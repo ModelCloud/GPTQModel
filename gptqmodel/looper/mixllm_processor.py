@@ -19,6 +19,7 @@ from ..utils.torch import CPU
 
 
 log = setup_logger()
+_DIFF_CHUNK_ELEMENTS = 3 << 20
 
 
 class MixLLMProcessor(GPTQProcessor):
@@ -83,6 +84,27 @@ class MixLLMProcessor(GPTQProcessor):
         del module
         return weight
 
+    @staticmethod
+    def _w_wq_diff(weight: torch.Tensor, replay_weight: torch.Tensor) -> torch.Tensor:
+        """Build the FP32 ``w - wq`` plane in bounded row chunks.
+
+        Both operands are widened per chunk so the full FP16/BF16 casts never
+        coexist with the full FP32 result.
+        """
+
+        rows, columns = weight.shape
+        out = torch.empty((rows, columns), dtype=torch.float32, device=weight.device)
+        if rows == 0 or columns == 0:
+            return out
+        chunk_rows = max(1, _DIFF_CHUNK_ELEMENTS // columns)
+        for start in range(0, rows, chunk_rows):
+            stop = min(start + chunk_rows, rows)
+            source = weight[start:stop].to(torch.float32)
+            replay = replay_weight[start:stop].to(torch.float32)
+            torch.sub(source, replay, out=out[start:stop])
+            del source, replay
+        return out
+
     def process(
         self,
         module: NamedModule,
@@ -102,7 +124,7 @@ class MixLLMProcessor(GPTQProcessor):
             task.free()
         replay_wq = self._replay_weight(module, result.quantized_weight)
         if self.calculate_w_wq_diff:
-            w_wq_diff = module.weight.data.to(dtype=torch.float32) - replay_wq.to(dtype=torch.float32)
+            w_wq_diff = self._w_wq_diff(module.weight.data, replay_wq)
         else:
             w_wq_diff = None
         result = self._result_to_cpu(result)
@@ -110,7 +132,10 @@ class MixLLMProcessor(GPTQProcessor):
             module.state["mixllm_result"] = result
             if self.calculate_w_wq_diff:
                 module.state["w_wq_diff"] = w_wq_diff
-                module.state["wq"] = replay_wq.detach().to(device=CPU, copy=True)
+                # EoRA consumes the reconstruction on its execution device and
+                # stores its own CPU copy after applying the low-rank update.
+                # Keep the alias here instead of copying the full weight twice.
+                module.state["wq"] = replay_wq.detach()
         self.record_stat_row(
             module, loss=avg_loss, nsamples=nsamples, damp="0.00000", duration=duration
         )

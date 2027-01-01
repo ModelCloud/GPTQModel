@@ -130,9 +130,21 @@ is added. Quantized payloads and salience scores are bitwise identical to the
 full-plane path; large prefill chunks match the single-chunk and FP64-oracle
 results within floating GEMM tolerance.
 
+`MixLLMProcessor` builds the optional FP32 `w - wq` EoRA plane in 3M-element
+row chunks, so the source and replay casts never coexist as full planes. When
+EoRA is enabled, `state["wq"]` aliases the replay weight on its device and EoRA
+stores the single CPU copy after applying its low-rank update. The codec
+validates and packs 4-bit rows in 4M-element chunks with uint8 nibble
+arithmetic instead of a full int64 plane, unpacks nibbles in place, and decodes
+W4/W8 by scaling the cast plane in place. `salience_from_gradients` scores
+1M-element output-row chunks, and the quantizer releases the last clipping
+trial plane before allocating the unclipped fallback. Quantized payloads,
+replay weights, decoded tiles and salience scores remain bitwise identical to
+the full-plane path.
+
 See [Kernel scratch lifecycle](kernel-scratch-lifecycle.md#mixllm-quantization-and-inference-scratch)
 for the old/new flow diagrams and measured impact.
 
 Scratch and parity coverage is in `tests/test_mixllm_memory.py`;
-`scripts/bench_mixllm_memory.py` measures quantization and forward peaks and
-latency against a baseline checkout.
+`scripts/bench_mixllm_memory.py` and `scripts/bench_mixllmscratch.py` measure
+quantization, forward and processor/codec scratch against a baseline checkout.

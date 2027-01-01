@@ -17,11 +17,22 @@ from torch.utils._python_dispatch import TorchDispatchMode
 import gptqmodel.quantization.mixllm as mixllm_module
 import gptqmodel.quantization.mixllm_selection as mixllm_selection
 from gptqmodel import OffloadConfig
+from gptqmodel.looper.mixllm_processor import MixLLMProcessor
+from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.nn_modules.qlinear.mixllm import MixLLMLinear
-from gptqmodel.quantization.config import MixLLMConfig
+from gptqmodel.quantization.config import CalibrationConfig, MixLLMConfig
 from gptqmodel.quantization.mixllm import MixLLM, low_bit_delta
-from gptqmodel.quantization.mixllm_codec import decode_w4_codes, decode_w8_codes
-from gptqmodel.quantization.mixllm_selection import collect_mixllm_scores, select_high_rows
+from gptqmodel.quantization.mixllm_codec import (
+    decode_w4_codes,
+    decode_w8_codes,
+    pack_w4_codes,
+    unpack_w4_codes,
+)
+from gptqmodel.quantization.mixllm_selection import (
+    collect_mixllm_scores,
+    salience_from_gradients,
+    select_high_rows,
+)
 
 
 DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
@@ -479,3 +490,254 @@ def test_codec_fp32_decode_matches_fp64_cast():
     fp32 = decode_w8_codes(codes8, scales, dtype=torch.float32)
     fp64 = decode_w8_codes(codes8, scales).to(torch.float32)
     assert torch.equal(fp32, fp64)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+def test_processor_diff_bounds_fp32_casts_and_reuses_replay(device, dtype):
+    torch.manual_seed(19)
+    qcfg = MixLLMConfig(
+        bits=4,
+        high_bits=8,
+        group_size=128,
+        high_percent=0,
+        use_clip=False,
+        offload=OffloadConfig(enabled=False),
+    )
+    processor = MixLLMProcessor(
+        tokenizer=None,
+        qcfg=qcfg,
+        calibration=CalibrationConfig(),
+        calculate_w_wq_diff=True,
+    )
+    linear = nn.Linear(4096, 800, bias=False).to(device=device, dtype=dtype)
+    original = linear.weight.data.clone()
+    named = NamedModule(linear, "proj", "model.proj", 0)
+    processor.tasks["proj"] = MixLLM(module=named, qcfg=qcfg, high_rows=[])
+    full_numel = 800 * 4096
+    tracker = AllocationTracker(target_numel=full_numel, target_dtype=torch.float32)
+    with torch.inference_mode(), tracker:
+        processor.process(named)
+    replay = named.weight.data
+    expected = original.to(torch.float32) - replay.to(torch.float32)
+    assert torch.equal(named.state["w_wq_diff"], expected)
+    # FP16/BF16 widen in chunks; only the returned FP32 diff plane is full-size.
+    assert tracker.total_full <= (1 if dtype is not torch.float32 else 3)
+    assert (
+        named.state["wq"].untyped_storage().data_ptr()
+        == replay.untyped_storage().data_ptr()
+    )
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_processor_diff_handles_empty_rows(device):
+    qcfg = MixLLMConfig(
+        bits=4,
+        high_bits=8,
+        group_size=128,
+        high_percent=0,
+        use_clip=False,
+        offload=OffloadConfig(enabled=False),
+    )
+    processor = MixLLMProcessor(
+        tokenizer=None,
+        qcfg=qcfg,
+        calibration=CalibrationConfig(),
+        calculate_w_wq_diff=True,
+    )
+    linear = nn.Linear(256, 1, bias=False).to(device=device)
+    linear.weight = nn.Parameter(
+        torch.empty((0, 256), dtype=linear.weight.dtype, device=device)
+    )
+    linear.out_features = 0
+    named = NamedModule(linear, "empty", "model.empty", 0)
+    processor.tasks["empty"] = MixLLM(module=named, qcfg=qcfg, high_rows=[])
+    with torch.inference_mode():
+        processor.process(named)
+    assert named.state["w_wq_diff"].shape == (0, 256)
+    assert named.state["wq"].shape == (0, 256)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+def test_salience_from_gradients_matches_fp64_oracle(dtype):
+    torch.manual_seed(21)
+    gradients = {
+        "small": torch.randint(-2, 3, (17, 128), dtype=torch.int8).to(dtype),
+        "batched": torch.randint(-2, 3, (3, 41, 128), dtype=torch.int8).to(dtype),
+        "empty": torch.empty((0, 128), dtype=dtype),
+    }
+    deltas = {
+        "small": torch.randint(-2, 3, (17, 128), dtype=torch.int8).to(dtype),
+        "batched": torch.randint(-2, 3, (3, 41, 128), dtype=torch.int8).to(dtype),
+        "empty": torch.empty((0, 128), dtype=dtype),
+    }
+    scores = salience_from_gradients(gradients, deltas)
+    for name in gradients:
+        g = gradients[name]
+        d = deltas[name]
+        if g.ndim == 2:
+            g = g.unsqueeze(0)
+            d = d.unsqueeze(0)
+        u = (g.to(torch.float64) * d.to(torch.float64)).sum(dim=-1)
+        expected = ((u + 0.5 * u.square()).abs().mean(dim=0)).to(torch.float32)
+        assert torch.equal(scores[name], expected), name
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+def test_salience_from_gradients_does_not_allocate_full_fp64_planes(device, dtype):
+    torch.manual_seed(22)
+    gradients = torch.randn(3, 4096, 128, dtype=dtype, device=device)
+    deltas = torch.randn(3, 4096, 128, dtype=dtype, device=device)
+    tracker = AllocationTracker(
+        target_numel=gradients.numel(), target_dtype=torch.float64
+    )
+    with tracker:
+        scores = salience_from_gradients({"p": gradients}, {"p": deltas})["p"]
+    assert scores.shape == (4096,)
+    assert tracker.total_full == 0
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_pack_w4_codes_bounds_int64_plane_and_matches_reference(device):
+    torch.manual_seed(23)
+    codes = torch.randint(0, 16, (2048, 2048), dtype=torch.uint8, device=device)
+    tracker = AllocationTracker(
+        target_numel=codes.numel(), target_dtype=torch.int64
+    )
+    with tracker:
+        packed = pack_w4_codes(codes)
+    values = codes.to(torch.int64)
+    expected = (values[:, 0::2] | (values[:, 1::2] << 4)).to(torch.uint8)
+    assert torch.equal(packed, expected)
+    assert tracker.total_full == 0
+    assert torch.equal(pack_w4_codes(codes.to(torch.int16)), packed)
+
+    empty = torch.empty((0, 128), dtype=torch.uint8, device=device)
+    assert pack_w4_codes(empty).shape == (0, 64)
+    with pytest.raises(ValueError, match="even column"):
+        pack_w4_codes(torch.zeros((1, 129), dtype=torch.uint8, device=device))
+
+
+@pytest.mark.parametrize(
+    ("codes", "match"),
+    [
+        (torch.zeros((4096, 2048), dtype=torch.uint8), "4-bit code out of range"),
+        (torch.full((4096, 2048), -1, dtype=torch.int16), "4-bit code out of range"),
+    ],
+    ids=["uint8-high", "int16-negative"],
+)
+def test_pack_w4_codes_validates_every_chunk(codes, match):
+    codes[-1, -1] = 16 if codes.dtype == torch.uint8 else -1
+    with pytest.raises(ValueError, match=match):
+        pack_w4_codes(codes)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_unpack_w4_codes_without_full_temp_plane(device):
+    torch.manual_seed(24)
+    packed = torch.randint(0, 256, (4096, 2048), dtype=torch.uint8, device=device)
+    tracker = AllocationTracker(
+        target_numel=packed.numel(), target_dtype=torch.uint8
+    )
+    with tracker:
+        unpacked = unpack_w4_codes(packed, 4096, 4096)
+    expected = torch.empty((4096, 4096), dtype=torch.uint8, device=device)
+    expected[:, 0::2] = packed & 0x0F
+    expected[:, 1::2] = (packed >> 4) & 0x0F
+    assert torch.equal(unpacked, expected)
+    assert tracker.total_full == 0
+    assert unpack_w4_codes(
+        torch.empty((0, 2048), dtype=torch.uint8, device=device), 0, 4096
+    ).shape == (0, 4096)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("low", [True, False], ids=["w4", "w8"])
+def test_codec_decode_reuses_fp_plane_without_extra_full_copy(device, low):
+    torch.manual_seed(25)
+    rows, columns = 64, 4096
+    groups = columns // 128
+    scales = (torch.rand((rows, groups), device=device) * 0.5 + 0.5).half()
+    tracker = AllocationTracker(
+        target_numel=rows * columns, target_dtype=torch.float32
+    )
+    with tracker:
+        if low:
+            codes = torch.randint(
+                0, 16, (rows, columns), dtype=torch.uint8, device=device
+            )
+            zeros = torch.randint(
+                0, 16, (rows, groups), dtype=torch.uint8, device=device
+            )
+            decoded = decode_w4_codes(codes, scales, zeros, dtype=torch.float32)
+        else:
+            codes = torch.randint(
+                -127, 128, (rows, columns), dtype=torch.int8, device=device
+            )
+            decoded = decode_w8_codes(codes, scales, dtype=torch.float32)
+    if low:
+        expected = (
+            (
+                codes.to(torch.float64).view(rows, groups, 128)
+                - zeros.to(torch.float64).unsqueeze(-1)
+            )
+            * scales.to(torch.float64).unsqueeze(-1)
+        ).view(rows, columns).to(torch.float32)
+    else:
+        expected = (
+            codes.to(torch.float64).view(rows, groups, 128)
+            * scales.to(torch.float64).unsqueeze(-1)
+        ).view(rows, columns).to(torch.float32)
+    assert torch.equal(decoded, expected)
+    assert tracker.total_full == 1
+
+    empty_scales = torch.empty((0, groups), dtype=torch.float16, device=device)
+    empty_codes = torch.empty(
+        (0, columns), dtype=torch.uint8 if low else torch.int8, device=device
+    )
+    if low:
+        empty = decode_w4_codes(
+            empty_codes,
+            empty_scales,
+            torch.empty((0, groups), dtype=torch.uint8, device=device),
+            dtype=torch.float32,
+        )
+    else:
+        empty = decode_w8_codes(empty_codes, empty_scales, dtype=torch.float32)
+    assert empty.shape == (0, columns)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("high", [False, True], ids=["w4", "w8"])
+def test_linear_decode_rows_bounds_fp32_plane(device, high):
+    module = _packed_module(device, in_features=512, out_features=64)
+    count = (
+        module.mixllm_w8_indices.numel()
+        if high
+        else module.mixllm_w4_indices.numel()
+    )
+    tracker = AllocationTracker(
+        target_numel=count * 512, target_dtype=torch.float32
+    )
+    with tracker:
+        decoded = module._decode_rows(0, count, high=high, dtype=torch.float32)
+    if high:
+        expected = (
+            module.mixllm_w8_codes[:count].to(torch.float64).view(count, 4, 128)
+            * module.mixllm_w8_scales[:count].to(torch.float64).unsqueeze(-1)
+        ).view(count, 512).to(torch.float32)
+    else:
+        packed = module.mixllm_w4_codes[:count]
+        codes = torch.empty((count, 512), dtype=torch.uint8, device=device)
+        codes[:, 0::2] = packed & 0x0F
+        codes[:, 1::2] = (packed >> 4) & 0x0F
+        expected = (
+            (
+                codes.to(torch.float64).view(count, 4, 128)
+                - module.mixllm_w4_zeros[:count].to(torch.float64).unsqueeze(-1)
+            )
+            * module.mixllm_w4_scales[:count].to(torch.float64).unsqueeze(-1)
+        ).view(count, 512).to(torch.float32)
+    assert torch.equal(decoded, expected)
+    assert tracker.total_full == 1
