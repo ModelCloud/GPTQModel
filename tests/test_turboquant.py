@@ -1027,3 +1027,16 @@ def test_beta_pdf_normalizes():
     grid = torch.linspace(-1.0, 1.0, 100_001, dtype=torch.float64)
     for dim in (8, 64, 128):
         assert float(torch.trapezoid(_beta_pdf(grid, dim), grid)) == pytest.approx(1.0, abs=1e-9)
+
+
+def test_mse_releases_fp32_scratch_before_bucketize():
+    x = torch.randn(1, 2, 256, 64, dtype=torch.float16)
+    bounds = torch.linspace(-0.25, 0.25, 7)
+    signs = torch.ones(64)
+    tracker = _LiveStorageBytes()
+    with tracker:
+        indices, rms, unit = _quantize_mse(x, bounds, signs)
+    assert torch.equal(indices, torch.bucketize(_hadamard(unit) / 8, bounds))
+    torch.testing.assert_close(rms, x.float().square().mean(-1).sqrt())
+    # Unit vectors, rotated values and int64 indices, plus per-row norms.
+    assert tracker.peak <= 17 * x.numel()

@@ -205,6 +205,8 @@ def _quantize_mse(
     unit = scaled / scaled_norm.clamp_min(1.0)
     # RMS stays within the input's range even when the L2 norm overflows.
     rms = (scaled_norm.squeeze(-1) / math.sqrt(x.shape[-1])) * maximum.squeeze(-1)
+    # Release both FP32 planes before allocating rotation scratch and int64 codes.
+    del xf, scaled
     indices = torch.bucketize(_rotate(unit, signs), bounds)
     return indices, rms, unit
 
