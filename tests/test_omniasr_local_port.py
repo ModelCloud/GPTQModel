@@ -213,3 +213,21 @@ def test_speech_encoder_training_dropout_attention_and_gradients(dtype):
         results.append((result.last_hidden_state, result.attentions, result.hidden_states, x.grad))
     tolerances = {"rtol": 1e-12, "atol": 1e-14} if dtype == torch.float64 else {}
     torch.testing.assert_close(results[0], results[1], **tolerances)
+
+
+@pytest.mark.parametrize("padded", [False, True])
+@torch.no_grad()
+def test_omniasr_rejects_cross_prompt_audio(padded):
+    model = omniasr.OmniASRForConditionalGeneration(omniasr.OmniASRConfig(**speech_spec())).eval()
+    values, padding = waveforms()
+    options = {"input_values": values, "padding_mask": padding if padded else None, "use_cache": False}
+    ids = torch.tensor([[1, 1, 3, 29, 29, 29], [3, 29, 29, 29, 29, 29]])
+    if not padded:
+        ids[0] = ids[1]
+    assert model(ids, **options).logits.isfinite().all()
+    grouped = torch.ones((2, 10), dtype=torch.long)
+    grouped[0, :8 if padded else 10] = 29
+    assert model(grouped, **options).logits.isfinite().all()
+    ids[0, 0], ids[1, -1] = 29, 1
+    with pytest.raises((ValueError, RuntimeError), match="clip boundaries"):
+        model(ids, **options)
