@@ -6157,8 +6157,17 @@ class BaseQModel(nn.Module):
             raise ValueError(f"{type(model).__name__} has no supported generative decoding head")
         config = model.config.get_text_config(decoder=True)
         conditional = ConditionalDispatchAdapter(model, device=device)
+        projections = None
+        execution = getattr(model, "_execution_policy", None)
+        if device.type == "cuda" and execution and execution.trace_fusion and (
+            execution.compile_prefill or execution.compile_decode
+        ):
+            from .fusion import ContinuousProjections
+
+            projections = ContinuousProjections(execution)
         return ContinuousDispatch(
             adapter if adapter is not None else self.forward, device=device, dtype=model.dtype, vocab_size=getattr(config, "vocab_size", None),
+            projection_context=projections,
             layer_count=getattr(config, "num_hidden_layers", 0), conditional=conditional, kv=policy,
             model_masks=encoder_decoder or adapter.model_masks, replay_prefix=bool(adapter and adapter.replay_prefix),
             independent_prefix_replay=bool(adapter and adapter.independent_prefix_replay),

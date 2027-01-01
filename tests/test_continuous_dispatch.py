@@ -273,3 +273,21 @@ def test_batch_limit_controls_admission():
     dispatch.submit("next", [2], max_new_tokens=1)
     assert [row[0] for row in dispatch.step()] == ["first"]
     assert [row[0] for row in dispatch.step()] == ["next"]
+
+
+def test_projection_phase_uses_capacity_for_mixed_and_shrinking_batches():
+    from contextlib import nullcontext
+
+    phases = []
+
+    def projections(prefill, max_rows):
+        phases.append((prefill, max_rows))
+        return nullcontext()
+
+    dispatch = ContinuousDispatch(RecordingDecoder(), device="cpu", dtype=torch.float32,
+                                  batching=BatchConfig(batch=5), projection_context=projections)
+    dispatch.submit("a", [1], max_new_tokens=4)
+    dispatch.submit("b", [2, 3], max_new_tokens=2)
+    for _ in range(4):
+        dispatch.step()
+    assert phases == [(True, 5), (True, 5), (False, 5), (False, 5)]

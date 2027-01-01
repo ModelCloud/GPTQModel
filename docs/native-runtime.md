@@ -149,6 +149,17 @@ The route report distinguishes requested compilation, installed callables and
 fallback. The fused call counter measures eager execution only. Each kernel
 declares its own packed layout. Unsupported layouts use ordinary projections.
 
+For native paged text dispatch, enable fusion and trace fusion along with
+the desired compile phases before calling `continuous_dispatch`. Each dispatcher
+uses its own `BatchConfig.batch` as the maximum concurrent request count.
+Pure decode projects one row per active request. Prompt and mixed steps use
+the prefill graph with an upper bound of concurrency times the token width
+of the current forward. For example, five requests processing eight tokens
+each allow up to 40 projection rows. The kernel receives the actual row count
+without padding inactive requests. K and N come from each projection. The
+compiled region covers eligible projections and leaves mutable KV updates
+outside the graph. Single-row calls specialize separately.
+
 By default tracing uses the original projections. Experimental
 `trace_fusion=True` with `fusion=True` allows eligible TorchLinear GPTQ
 INT4 groups in FP16 or BF16 inference to run inside the compiled graph.
