@@ -790,7 +790,8 @@ def replay(chunk, name, bits, book, signs, dtype, *, out=None, token_offset=0):
     batch, heads, tokens = codes.shape[-4:-1]
     if grouped:
         _check_replay_destination(out, codes, width, dtype, token_offset)
-    else:
+    elif driver is not None or not codes.numel():
+        # For nonempty fallback reads, replay_rows owns the returned storage.
         out = codes.new_empty((*codes.shape[:-1], width), dtype=dtype)
     if not codes.numel():
         return out

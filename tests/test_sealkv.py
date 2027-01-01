@@ -2990,3 +2990,37 @@ def test_sealkv_split_block_released_before_tail_copy(key_bits):
     # Allow allocator rounding, but no overlap with even one 128 KiB scratch operand.
     live = _unique_tensor_bytes([*chunks[1].values(), *chunks[2].values()])
     assert peak * MIB < live + 128 * 1024
+
+
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+def test_replay_without_driver_uses_returned_storage(dtype, monkeypatch):
+    from gptqmodel.utils import sealkv_cuda
+    from gptqmodel_torch.kv_codec import replay_rows
+
+    width, bits = 128, 3
+    signs = torch.randn(width, device="cuda").sign()
+    if not sealkv_cuda._cuda_rows_supported(signs):
+        pytest.skip("requires supported CUDA replay rows")
+    monkeypatch.setattr(sealkv_cuda, "driver", None)
+    book = torch.randn(1024, device="cuda")
+    codes = torch.randint(256, (1, 4, 1024, 48), device="cuda", dtype=torch.uint8)
+    mean = torch.randint(256, (1, 4, 1, 64), device="cuda", dtype=torch.uint8)
+    scale = torch.rand(1, 4, 1024, 1, device="cuda", dtype=torch.bfloat16)
+    step = torch.rand(1, 4, 1, 1, device="cuda", dtype=torch.bfloat16)
+    chunk = {"k_codes": codes, "k_mean": mean, "k_scale": scale, "k_step": step}
+    direct_peak, expected = _peak_delta(lambda: replay_rows(codes, mean, step, scale, bits, book, signs, dtype))
+    peak, actual = _peak_delta(lambda: sealkv_cuda.replay(chunk, "k", bits, book, signs, dtype))
+    assert torch.equal(actual, expected)
+    assert peak <= direct_peak
+
+    grouped = {name: field.unsqueeze(0) for name, field in chunk.items()}
+    out = actual.new_zeros(1, 4, 1026, width)
+    assert sealkv_cuda.replay(grouped, "k", bits, book, signs, dtype, out=out, token_offset=1) is out
+    assert torch.equal(out[:, :, 1:-1], expected)
+    assert not out[:, :, [0, -1]].any()
+
+    chunk.update(k_codes=codes[:, :, :0], k_scale=scale[:, :, :0])
+    empty = sealkv_cuda.replay(chunk, "k", bits, book, signs, dtype)
+    assert empty.shape == (1, 4, 0, width)
+    assert empty.dtype == dtype
