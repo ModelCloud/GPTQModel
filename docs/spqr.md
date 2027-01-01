@@ -143,10 +143,16 @@ absolute replacement values. Each outlier adds 48 bits to the packed payload.
 `SpQRLinear` retains only the packed buffers, CSR arrays, and canonical FP32
 bias. Forward targets bounded output-row tiles of at most 1,048,576 FP32
 elements (`DECODE_TILE_VALUES = 1 << 20`), performs the reduction in FP32,
-adds the bias once, and casts to the input dtype. Tiles are released after use,
-so no dense decoded weight persists across calls. Autograd forward recomputes
-tiles per output chunk instead of saving a dense weight. The first eager
-forward fixes the activation dtype.
+adds the bias once per output element in FP32, and casts to the input dtype. Tiles are released after use,
+so no dense decoded weight persists across calls. Large prefill outputs are
+written directly in the activation dtype: the FP32 activation cast is bounded
+by `FORWARD_ROW_VALUES = 1 << 23` elements per row chunk, each output-row tile
+is added to its FP32 bias slice and copy-cast once, and no full FP32 output or
+second cast plane is materialized. Output planes at or below
+`FORWARD_FP32_OUTPUT_VALUES = 1 << 20` elements keep the single FP32 output
+path so small decode batches do not pay per-tile launch overhead. Autograd
+forward recomputes tiles per output chunk instead of saving a dense weight.
+The first eager forward fixes the activation dtype.
 
 Decode unpacks codes as uint8 by gathering two adjacent packed bytes per
 column, then applies the group scale and zero in place over a
@@ -162,7 +168,7 @@ for the before/after flows and measurements.
 | Shapes | Input and output widths are arbitrary. Partial 16-column input groups and 16-row output groups are supported, and empty batches bypass decoding. |
 | Layout | Packed 3-bit first-level codes, interleaved 3-bit second-level `S`/`Z` pairs, FP16 second-level parameters, and a CSR FP16 outlier table. Pack and load validate every tensor. |
 | Numerics | FP32 decode, reduction, and single bias addition for FP16, BF16 and FP32 activations. The output uses the input dtype. |
-| Resources | Decoded tiles target at most 1,048,576 FP32 values, with at least one output row; uint8 code buffers and grouped in-place decode keep transient scratch bounded (11.4 MiB on a 512 x 2048 tile). The module retains only the packed payload, sparse CSR, and bias. |
+| Resources | Decoded tiles target at most 1,048,576 FP32 values, with at least one output row; uint8 code buffers and grouped in-place decode keep transient scratch bounded (11.4 MiB on a 512 x 2048 tile). Large forward outputs write directly in the activation dtype, and activation casts are capped at 8,388,608 FP32 elements per row chunk; see [portable forward scratch](kernel-scratch-lifecycle.md#spqr-portable-forward-scratch). The module retains only the packed payload, sparse CSR, and bias. |
 | Runtime | Eager Torch operations on the current stream. Graph capture, compiled generation, and training the quantized weights are unsupported. |
 
 ## Configuration
