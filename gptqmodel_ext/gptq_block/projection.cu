@@ -116,3 +116,92 @@ extern "C" __global__ void cutlass_project_int4(
     }
 #endif
 }
+
+// The flat column grid has no idle KV blocks when Q is much wider.
+#undef SELECT
+#define SELECT(t) (part == 0 ? t##0 : (part == 1 ? t##1 : t##2))
+#define INPUTS \
+    int part = absolute < width0 ? 0 : (absolute < width0 + width1 ? 1 : 2); \
+    int c = absolute - (part == 0 ? 0 : (part == 1 ? width0 : width0 + width1))
+
+__device__ __forceinline__ scalar decode_lane(unsigned word, unsigned zero, int c, int j, scalar scale) {
+    int code = (word >> (4 * j)) & 15;
+    int zp = (zero >> (4 * (c % 8))) & 15;
+    return narrow((code - zp) * wide(scale));
+}
+
+// Eight warps cooperate on 32 columns, each consuming a different K stripe.
+// Reuse each decoded value across up to eight tokens before the shared reduction.
+extern "C" __global__ void cutlass_project_stripes(
+    LEAF(0), LEAF(1), LEAF(2), const scalar* x, scalar* out, int k, int n, int m) {
+    int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
+    int absolute = blockIdx.x * 32 + lane;
+    INPUTS;
+    constexpr int rows = STRIPE_ROWS;
+    __shared__ float partial[rows][8][32];
+    float acc[rows] = {};
+    if (absolute < n) {
+        for (int base = warp * 8; base < k; base += 64) {
+            unsigned word = SELECT(w)[base / 8 * SELECT(ws) + c];
+            #pragma unroll
+            for (int j = 0; j < 8; ++j) {
+                int group = SELECT(g)[base + j];
+                if (group < 0) group += SELECT(count);
+                if (unsigned(group) >= unsigned(SELECT(count))) group = 0;
+                float value = wide(decode_lane(word, SELECT(z)[group * SELECT(zs) + c / 8],
+                                               c, j, SELECT(s)[group * SELECT(ss) + c]));
+                #pragma unroll
+                for (int r = 0; r < rows; ++r) {
+                    int row = blockIdx.y * rows + r;
+                    if (row < m) acc[r] = fmaf(value, wide(x[row * k + base + j]), acc[r]);
+                }
+            }
+        }
+    }
+    #pragma unroll
+    for (int r = 0; r < rows; ++r) partial[r][warp][lane] = acc[r];
+    __syncthreads();
+    int row = blockIdx.y * rows + warp;
+    if (warp < rows && row < m && absolute < n) {
+        float sum = 0;
+        #pragma unroll
+        for (int i = 0; i < 8; ++i) sum += partial[warp][i][lane];
+        out[row * n + absolute] = narrow(sum + wide(SELECT(b)[c]));
+    }
+}
+
+// Stage one contiguous column tile for all M rows of the tensor-core GEMM.
+extern "C" __global__ void cutlass_project_stage(
+    LEAF(0), LEAF(1), LEAF(2), scalar* tile, scalar* bias, int start, int width, int k) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= width) return;
+    int absolute = start + i;
+    INPUTS;
+    if (blockIdx.y == 0) bias[i] = SELECT(b)[c];
+    for (int base = blockIdx.y * 8; base < k; base += gridDim.y * 8) {
+        unsigned word = SELECT(w)[base / 8 * SELECT(ws) + c];
+        // Canonical groups share a scale and zero across the entire word.
+        // Check the actual map, including shuffled and boundary-spanning words.
+        const int* ids = SELECT(g) + base;
+        int first = ids[0];
+        int different = 0;
+        #pragma unroll
+        for (int j = 1; j < 8; ++j) different |= first ^ ids[j];
+        if (!different && unsigned(first) < unsigned(SELECT(count))) {
+            unsigned zero = SELECT(z)[first * SELECT(zs) + c / 8];
+            scalar scale = SELECT(s)[first * SELECT(ss) + c];
+            #pragma unroll
+            for (int j = 0; j < 8; ++j)
+                tile[(base + j) * width + i] = decode_lane(word, zero, c, j, scale);
+            continue;
+        }
+        #pragma unroll
+        for (int j = 0; j < 8; ++j) {
+            int group = SELECT(g)[base + j];
+            if (group < 0) group += SELECT(count);
+            if (unsigned(group) >= unsigned(SELECT(count))) group = 0;
+            tile[(base + j) * width + i] = decode_lane(word, SELECT(z)[group * SELECT(zs) + c / 8],
+                                                       c, j, SELECT(s)[group * SELECT(ss) + c]);
+        }
+    }
+}

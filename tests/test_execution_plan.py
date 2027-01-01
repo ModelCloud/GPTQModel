@@ -161,3 +161,40 @@ def test_compiled_projection_strided_groups(k, dtype):
         weight = ((codes - zeros[groups]) * scales[groups].float()).to(dtype)
         expected.append((x.double() @ weight.double() + bias.double()).to(dtype))
     torch.testing.assert_close(compiled(x, operands), torch.cat(expected, dim=1))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason="NVIDIA CUDA")
+@pytest.mark.parametrize("tokens,fallback", [(1, False), (7, False), (7, True), (33, False), (33, True)])
+@torch.inference_mode()
+def test_native_projection_wide_bias(tokens, fallback, monkeypatch):
+    from gptqmodel.nn_modules.qlinear import _projection_op as op
+
+    if torch.cuda.get_device_capability()[0] < 8:
+        pytest.skip("Native INT4 projection requires NVIDIA SM80 or newer")
+    # Force an uneven tile crossing the boundary between the two projections.
+    monkeypatch.setattr(op, "_MAX_TILE_BYTES", 512 * 2 * 128)
+    offsets = []
+    if fallback:
+        class Interrupted:
+            def project(self, x, weight, bias, out, offset, width, *rest):
+                offsets.append(offset)
+                if offset:
+                    raise torch.cuda.OutOfMemoryError("simulated second tile allocation")
+                out[:, :width].fill_(float("nan"))
+
+        monkeypatch.setattr(op, "_blas", lambda device: Interrupted())
+    x = torch.full((tokens, 512), 128.0, device="cuda", dtype=torch.float16)
+    operands = []
+    for width in (104, 56):
+        operands.extend((
+            torch.full((64, width), 0x11111111, device="cuda", dtype=torch.int32),
+            torch.zeros((4, width // 8), device="cuda", dtype=torch.int32),
+            torch.ones((4, width), device="cuda", dtype=x.dtype),
+            torch.arange(512, device="cuda", dtype=torch.int32) // 128,
+            torch.full((width,), -60000, device="cuda", dtype=x.dtype),
+        ))
+    # The pre-bias sum of 65536 overflows FP16. All routes must add bias first.
+    actual = op.project_int4_group(x, operands)
+    torch.testing.assert_close(actual, torch.full_like(actual, 5536), rtol=0, atol=0)
+    if fallback:
+        assert offsets == [0, 128]
