@@ -1349,6 +1349,12 @@ uses a fixed 224-pixel crop. Pass RGB images through the loaded processor and us
 16 final-stage attention and MLP projections. Batch normalization, both earlier stages, the
 convolutional stem and the two classifier heads stay dense. Inference averages both logits.
 
+For a single classifier, use `"architectures": ["LevitForImageClassification"]`.
+To reproduce the tested checkpoint, copy the release locally, set this field in
+`config.json` and omit the seven `classifier_distill.*` tensors from the weights.
+The remaining dense `classifier` maps the pooled features to `logits` of shape
+`[batch, 1000]`. GPTQ and AWQ pack the same 16 projections.
+
 For standalone features, set `"architectures": ["LevitModel"]` in a local
 copy of the release's `config.json` before calling `GPTQModel.load(local_path)`.
 This omits both classifier heads and keeps the same 16 quantization targets.

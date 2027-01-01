@@ -7,7 +7,7 @@ from torch.nn import functional as F
 
 from ..deit.modeling import DeiTClassifierOutput
 from ..model_entry import TypedModelBase
-from ..runtime import BaseModelOutputWithPooling, can_return_tuple
+from ..runtime import BaseModelOutputWithPooling, ImageClassifierOutput, can_return_tuple
 from .checkpoint import normalize_checkpoint_state
 from .configuration import LevitConfig
 
@@ -196,4 +196,18 @@ class LevitForImageClassificationWithTeacher(LevitBase):
             cls_logits=cls,
             distillation_logits=teacher,
             hidden_states=features.hidden_states,
+        )
+
+
+class LevitForImageClassification(LevitBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.classifier = LevitHead(config)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, pixel_values, output_hidden_states=False, labels=None, **kwargs):
+        features = self._features(pixel_values, output_hidden_states, labels)
+        return ImageClassifierOutput(
+            logits=self.classifier(features.pooler_output), hidden_states=features.hidden_states
         )

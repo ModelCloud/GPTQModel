@@ -17,12 +17,17 @@ from gptqmodel import (
     HubConfig,
     PlacementConfig,
 )
-from gptqmodel.models.definitions.levit import LevitQModel
+from gptqmodel.models.definitions.levit import LevitQModel, levit_definition
+from gptqmodel.models.local import local_model_loader_for_config
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.convnext.processing import ConvNextImageProcessor
 from gptqmodel.models.ports.levit.checkpoint import checkpoint_key
 from gptqmodel.models.ports.levit.configuration import LevitConfig
-from gptqmodel.models.ports.levit.modeling import LevitForImageClassificationWithTeacher, LevitModel
+from gptqmodel.models.ports.levit.modeling import (
+    LevitForImageClassification,
+    LevitForImageClassificationWithTeacher,
+    LevitModel,
+)
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
 
@@ -43,6 +48,13 @@ def test_levit_released_layout_and_plan():
     with torch.device("meta"):
         model = LevitForImageClassificationWithTeacher(config)
         features = LevitModel(config)
+        single = LevitForImageClassification(config)
+    assert set(single.state_dict()) == {k for k in model.state_dict() if not k.startswith("classifier_distill.")}
+    assert levit_definition(None) is LevitQModel
+    payload = {"model_type": "levit", "architectures": ["LevitForImageClassification"]}
+    assert local_model_loader_for_config(payload).model_class.endswith(".LevitForImageClassification")
+    with pytest.raises(ValueError, match="Unsupported LeViT"):
+        levit_definition(["LevitForImageClassification", "LevitModel"])
     assert set(features.state_dict()) == {k for k in model.state_dict() if not k.startswith("classifier")}
     assert len(model.state_dict()) == 336
     assert model.classifier.linear.weight.shape == (1000, 384)
@@ -97,13 +109,35 @@ def test_levit_reference_features():
     torch.testing.assert_close(native(pixels, return_dict=False), (actual.last_hidden_state, actual.pooler_output))
 
 
-@pytest.mark.parametrize("features", [False, True])
+@torch.inference_mode()
+def test_levit_reference_single_classifier():
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    opts = dict(**_TINY, attn_implementation="eager")
+    reference = oracle.LevitForImageClassification(oracle.LevitConfig(**opts)).eval()
+    native = LevitForImageClassification(LevitConfig(**opts)).eval()
+    result = native.load_state_dict({checkpoint_key(k): v for k, v in reference.state_dict().items()}, strict=False)
+    assert not result.unexpected_keys
+    assert all(k.endswith("attn_bias_idxs") for k in result.missing_keys)
+    pixels = torch.randn(2, 3, 64, 64)
+    actual = native(pixels, output_hidden_states=True)
+    expected = reference(pixels, output_hidden_states=True)
+    assert set(actual) == {"logits", "hidden_states"}
+    torch.testing.assert_close(actual.logits, expected.logits)
+    torch.testing.assert_close(actual.hidden_states, expected.hidden_states)
+    torch.testing.assert_close(native(pixels, return_dict=False), (actual.logits,))
+
+
+@pytest.mark.parametrize(
+    "expected_class", [LevitForImageClassificationWithTeacher, LevitModel, LevitForImageClassification]
+)
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-def test_levit_packed_reload(tmp_path, method, features):
+def test_levit_packed_reload(tmp_path, method, expected_class):
+    features = expected_class is LevitModel
+    source_class = LevitForImageClassificationWithTeacher if features else expected_class
     src = tmp_path / "assets"
     with torch.random.fork_rng():
         torch.manual_seed(33)
-        model = LevitForImageClassificationWithTeacher(LevitConfig(**_TINY)).eval()
+        model = source_class(LevitConfig(**_TINY)).eval()
     model.save(src)
     if features:
         model.config.architectures = ["LevitModel"]
@@ -112,7 +146,6 @@ def test_levit_packed_reload(tmp_path, method, features):
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
     quant = method(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None)
     wrapper = GPTQModel.load(tmp_path, hub=HubConfig(subfolder="assets", offline=True), quantization=quant, **options)
-    expected_class = LevitModel if features else LevitForImageClassificationWithTeacher
     assert isinstance(wrapper.model, expected_class)
     image = torch.arange(3 * 56 * 70).reshape(3, 56, 70).byte()
     rows = [dict(wrapper.processor(image.roll(i, 1))) for i in range(3)]
