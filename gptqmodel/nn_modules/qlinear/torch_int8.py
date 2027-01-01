@@ -1231,31 +1231,36 @@ class TorchInt8Linear(GPTQQuantLinear):
             out_features=self.out_features,
         )
 
-        weight = torch.bitwise_and(
-            torch.bitwise_right_shift(
-                torch.unsqueeze(qweight, 1).expand(-1, self.pack_factor, -1),
-                self.wf_unsqueeze_neg_one,
-            ).to(self.dequant_dtype),
-            self.maxq,
-        )
-        weight = weight.reshape(weight.shape[0] * weight.shape[1], weight.shape[2])
-
-        # The packed layout pads the input-channel axis up to the pack factor
-        # (K=17 stores 20 rows). Only the real channels are logical, matching
-        # the crop `transform_cpu` applies when it builds the runtime view, so a
-        # cold source decode must crop before indexing the per-channel groups.
-        if weight.shape[0] < self.in_features:
+        # A final packed word can include padding (K=17 stores 20 rows).
+        available = qweight.shape[0] * self.pack_factor
+        if available < self.in_features:
             raise RuntimeError(
                 "TorchInt8Linear GPTQ buffers decode fewer channels than "
-                f"in_features: got {weight.shape[0]} rows for in_features={self.in_features}."
+                f"in_features: got {available} rows for in_features={self.in_features}."
             )
-        weight = weight[: self.in_features]
 
         groups = _normalize_g_idx(self.g_idx, int(self.scales.shape[0]))
         # Match the runtime layout's FP32 affine arithmetic for FP16 scales.
-        # Casting the result later cannot recover overflow or lost precision.
         scale_dtype = torch.promote_types(self.scales.dtype, torch.float32)
-        return self.scales.to(scale_dtype)[groups] * (weight - zeros[groups])
+        scales = self.scales.to(scale_dtype)
+        # Bound the shift, expanded scales and zero points by decoding complete
+        # packed rows at a time. Only the returned dense weight spans all rows.
+        columns = qweight.shape[1]
+        chunk = max(1, _INT8_TRANSFORM_CHUNK_BYTES // max(1, 4 * self.pack_factor * columns))
+        result = scales.new_empty((self.in_features, columns))
+        for start in range(0, qweight.shape[0], chunk):
+            first = start * self.pack_factor
+            if first >= self.in_features:
+                break
+            stop = min(first + chunk * self.pack_factor, self.in_features)
+            weight = torch.bitwise_right_shift(
+                qweight[start:start + chunk].unsqueeze(1), self.wf_unsqueeze_neg_one
+            ).to(self.dequant_dtype).bitwise_and_(self.maxq)
+            weight = weight.flatten(0, 1)[:stop - first]
+            index = groups[first:stop]
+            result[first:stop] = scales[index] * (weight - zeros[index])
+            del weight
+        return result
 
     @torch.inference_mode()
     def pack_block(
