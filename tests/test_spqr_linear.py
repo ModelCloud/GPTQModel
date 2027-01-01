@@ -269,3 +269,23 @@ def test_load_rejects_wrong_dtype_before_sparse_resize(name):
     with pytest.raises(RuntimeError, match=name):
         target.load_state_dict(state)
     assert target.spqr_cols.numel() == target.spqr_vals.numel() == 0
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA",
+))])
+@pytest.mark.parametrize("input_grad", [False, True])
+def test_empty_spqr_preserves_operand_gradients(device, input_grad):
+    linear, result = _result()
+    module = _module(result, linear).to(device)
+    operands = (module.bias, module.spqr_ss, module.spqr_zs, module.spqr_sz, module.spqr_zz)
+    for operand in operands:
+        operand.requires_grad_(True)
+    x = torch.empty((2, 0, result.in_features), device=device, requires_grad=input_grad)
+    out = module(x)
+    assert out.shape == (2, 0, result.out_features)
+    out.sum().backward()
+    for operand in operands:
+        torch.testing.assert_close(operand.grad, torch.zeros_like(operand))
+    if input_grad:
+        torch.testing.assert_close(x.grad, torch.zeros_like(x))
