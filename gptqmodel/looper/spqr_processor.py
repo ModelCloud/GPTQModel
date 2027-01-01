@@ -105,6 +105,32 @@ class SpQRProcessor(GPTQProcessor):
             return weight.t().contiguous()
         return weight.contiguous()
 
+    @staticmethod
+    def _weight_diff_fp32(source: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+        """Build ``source - target`` in FP32 without two full cast planes.
+
+        The source and target weights share the module's storage layout.  The
+        FP32 source plane is the result buffer; each target row chunk is cast
+        and subtracted in place, so only one bounded chunk is transient.
+        """
+
+        if source.shape != target.shape:
+            raise ValueError(
+                f"SpQRProcessor: weight shapes differ: {tuple(source.shape)} vs {tuple(target.shape)}."
+            )
+        diff = source.detach().to(dtype=torch.float32, copy=True)
+        if diff.ndim == 0:
+            return diff.sub_(target.detach().to(dtype=torch.float32))
+        rows = int(diff.shape[0])
+        row_elements = max(1, int(diff.numel()) // max(1, rows))
+        rows_per_chunk = max(1, (1 << 22) // row_elements)
+        for start in range(0, rows, rows_per_chunk):
+            stop = min(start + rows_per_chunk, rows)
+            chunk = target.detach()[start:stop].to(dtype=torch.float32)
+            diff[start:stop].sub_(chunk)
+            del chunk
+        return diff
+
     def process(
         self,
         module: NamedModule,
@@ -125,11 +151,12 @@ class SpQRProcessor(GPTQProcessor):
             task.free()
 
         replay_wq = self._replay_weight(module, result.quantized_weight)
+        # A Conv1D replay transposes into a new tensor; release the solver
+        # plane before the optional FP32 diff allocation.  For a same-dtype
+        # linear layer ``replay_wq`` is that tensor and keeps it alive.
+        result.quantized_weight = None
         if self.calculate_w_wq_diff:
-            w_wq_diff = (
-                module.weight.data.to(dtype=torch.float32)
-                - replay_wq.to(dtype=torch.float32)
-            )
+            w_wq_diff = self._weight_diff_fp32(module.weight.data, replay_wq)
         else:
             w_wq_diff = None
 
