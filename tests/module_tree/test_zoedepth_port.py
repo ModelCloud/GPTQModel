@@ -166,6 +166,21 @@ def test_calibration_save_and_reload_preserve_dense_depth_owners(tiny_release, t
 
 
 @torch.inference_mode()
+def test_zoedepth_bicubic_override():
+    from gptqmodel.models.ports.runtime.image_utils import PILImageResampling
+    from gptqmodel.models.ports.zoedepth.processing import ZoeDepthImageProcessor
+
+    processor = ZoeDepthImageProcessor.load(_FIXTURE)
+    pixels = torch.zeros(3, 16, 16)
+    pixels[:, 8, 8] = 1
+    expected = torch.nn.functional.interpolate(pixels[None], (32, 32), mode="bicubic", align_corners=True)
+    actual = processor(pixels, do_pad=False, do_rescale=False, do_normalize=False,
+                       size={"height": 32, "width": 32}, resample=PILImageResampling.BICUBIC,
+                       return_tensors="pt").pixel_values
+    torch.testing.assert_close(actual, expected)
+
+
+@torch.inference_mode()
 def test_padding_and_rectangular_relative_bias_match_reference():
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
     processor = NativeProcessor.load(_FIXTURE, local_files_only=True)
