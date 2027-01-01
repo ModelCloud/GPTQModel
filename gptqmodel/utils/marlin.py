@@ -1473,7 +1473,7 @@ def unpack_cols(
     mask = (1 << num_bits) - 1
     shifts = torch.arange(pack_factor, dtype=torch.int32) * num_bits
     words = packed_q_w_cpu.view(size_k, size_n // pack_factor, 1)
-    q_res = ((words >> shifts) & mask).view(size_k, size_n)
+    q_res = (words >> shifts).bitwise_and_(mask).view(size_k, size_n)
 
     return q_res.to(orig_device).contiguous()
 

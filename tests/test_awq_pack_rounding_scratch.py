@@ -870,3 +870,21 @@ def test_pack_awq_bytes_allocates_only_packed_storage(width, dtype):
         packed = _pack_contiguous(codes, 8)
     assert torch.equal(packed, expected)
     assert probe.peak_bytes == packed.nbytes
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+def test_machete_awq_zero_unpack_uses_one_int32_plane(bits):
+    from gptqmodel.utils.marlin import unpack_cols
+
+    words = torch.randint(-(1 << 31), 1 << 31, (64, 128), dtype=torch.int32)
+    words[0].fill_(-1)
+    original = words.clone()
+    lanes = 32 // bits
+    expected = torch.stack(
+        [(original.long() >> (bits * lane)) & ((1 << bits) - 1) for lane in range(lanes)], dim=-1
+    ).flatten(1).int()
+    with _AllocationProbe([words]) as probe:
+        actual = unpack_cols(words, bits, words.shape[0], words.shape[1] * lanes)
+    assert torch.equal(words, original)
+    assert torch.equal(actual, expected)
+    assert probe.peak_bytes <= actual.nbytes + lanes * actual.element_size()
