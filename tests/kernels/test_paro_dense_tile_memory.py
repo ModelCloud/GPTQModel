@@ -231,6 +231,21 @@ def test_paro_tile_column_policy():
 
 @requires_nvidia_cuda
 @pytest.mark.cuda
+def test_paro_dequantize_fallback_tile_spanning_groups(monkeypatch):
+    from gptqmodel.quantization.paro.modules import dequant
+
+    pytest.importorskip("triton")
+    monkeypatch.setattr(dequant, "driver", None)
+    weight = torch.full((96, 5), 0x22222222, dtype=torch.int32, device="cuda")
+    scales = torch.arange(1, 121, dtype=torch.float16, device="cuda").reshape(3, 40)
+    zeros = torch.full((3, 5), 0x11111111, dtype=torch.int32, device="cuda")
+    expected = scales.repeat_interleave(32, dim=0)[:, 8:32]
+    actual = dequant.paro_dequantize(weight, scales, zeros, block_size_y=64, col_start=8, col_stop=32)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@requires_nvidia_cuda
+@pytest.mark.cuda
 @pytest.mark.parametrize("group_size", [32, 64, 128, "per_channel"])
 @pytest.mark.parametrize("out_dtype", [torch.float16, torch.bfloat16])
 def test_paro_dequantize_column_range_matches_full(group_size, out_dtype):
