@@ -355,14 +355,16 @@ def test_hessian_error_stays_finite_for_large_operands(scale):
 
 def _record_hessian_errors(monkeypatch):
     records = []
-    original = fitq_quant.hessian_error
+    original = fitq_quant.hessian_error_delta
 
-    def wrapped(error, hessian, reference):
-        value = original(error, hessian, reference)
-        records.append((value, _float64_hessian_error(error, hessian, reference)))
+    def wrapped(actual, expected, hessian, reference):
+        value = original(actual, expected, hessian, reference)
+        records.append(
+            (value, _float64_hessian_error(actual - expected, hessian, reference))
+        )
         return value
 
-    monkeypatch.setattr(fitq_quant, "hessian_error", wrapped)
+    monkeypatch.setattr(fitq_quant, "hessian_error_delta", wrapped)
     return records
 
 

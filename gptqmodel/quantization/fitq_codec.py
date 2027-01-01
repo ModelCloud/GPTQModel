@@ -264,6 +264,11 @@ def check_pad_bits(code: FITQCode, words: torch.Tensor, n_values: int) -> torch.
 
 _DECODE_RING_SCRATCH_BYTES = 256 << 20
 _ENCODE_RING_SCRATCH_BYTES = 128 << 20
+# Bound the row/column working plane used by the FITQ rotations to 8 MiB.
+# Each butterfly is independent per row, so chunking rows preserves the exact
+# elementwise arithmetic and rounding while keeping the transient plane
+# bounded independently of the matrix size.
+_ROTATION_CHUNK_BYTES = 8 << 20
 
 
 def _decode_ring_chunk(words: torch.Tensor, code: FITQCode, n_values: int) -> torch.Tensor:
@@ -499,11 +504,146 @@ def _unrotate_owned(y: torch.Tensor, signs: Optional[torch.Tensor], block: int) 
     return _hadamard_blocks_owned(y, block).mul_(signs)
 
 
+def _check_hadamard_block(columns: int, block: int) -> None:
+    if block < 1 or block & (block - 1):
+        raise ValueError(f"FITQ: Hadamard block {block} must be a power of two")
+    if columns % block:
+        raise ValueError(f"FITQ: Hadamard block {block} must divide {columns}")
+
+
+def _rotate_rows_into_(
+    src: torch.Tensor,
+    dst: torch.Tensor,
+    signs: Optional[torch.Tensor],
+    block: int,
+) -> torch.Tensor:
+    """Apply ``rotate`` row by row from ``src`` into contiguous ``dst``."""
+
+    rows, columns = src.shape
+    _check_hadamard_block(columns, block)
+    row_bytes = max(1, columns * dst.element_size())
+    step = max(1, _ROTATION_CHUNK_BYTES // row_bytes)
+    for start in range(0, rows, step):
+        stop = min(start + step, rows)
+        chunk = dst[start:stop]
+        torch.mul(src[start:stop], signs, out=chunk)
+        _hadamard_blocks_owned(chunk, block)
+    return dst
+
+
+def _unrotate_rows_into_(
+    src: torch.Tensor,
+    dst: torch.Tensor,
+    signs: Optional[torch.Tensor],
+    block: int,
+) -> torch.Tensor:
+    """Apply ``unrotate`` row by row from ``src`` into contiguous ``dst``."""
+
+    rows, columns = src.shape
+    _check_hadamard_block(columns, block)
+    row_bytes = max(1, columns * dst.element_size())
+    step = max(1, _ROTATION_CHUNK_BYTES // row_bytes)
+    for start in range(0, rows, step):
+        stop = min(start + step, rows)
+        chunk = dst[start:stop]
+        chunk.copy_(src[start:stop])
+        _hadamard_blocks_owned(chunk, block)
+        chunk.mul_(signs)
+    return dst
+
+
+def _rotate_columns_inplace_(
+    matrix: torch.Tensor,
+    signs: Optional[torch.Tensor],
+    block: int,
+) -> torch.Tensor:
+    """Apply ``rotate`` to every column of a contiguous 2-D ``matrix``.
+
+    Equivalent to ``rotate(matrix.t(), signs, block).t()`` while processing
+    bounded column chunks, so the transient transpose/butterfly plane does
+    not scale with the full matrix.
+    """
+
+    if block == 1:
+        return matrix
+    rows, columns = matrix.shape
+    _check_hadamard_block(rows, block)
+    row_bytes = max(1, rows * matrix.element_size())
+    step = max(1, _ROTATION_CHUNK_BYTES // row_bytes)
+    for start in range(0, columns, step):
+        stop = min(start + step, columns)
+        chunk = torch.empty((stop - start, rows), dtype=matrix.dtype, device=matrix.device)
+        torch.mul(matrix[:, start:stop].t(), signs, out=chunk)
+        _hadamard_blocks_owned(chunk, block)
+        matrix[:, start:stop].copy_(chunk.t())
+    return matrix
+
+
+def _unrotate_columns_into_(
+    src: torch.Tensor,
+    dst: torch.Tensor,
+    signs: Optional[torch.Tensor],
+    block: int,
+) -> torch.Tensor:
+    """Apply ``unrotate`` to every column of ``src`` into contiguous ``dst``."""
+
+    if block == 1:
+        dst.copy_(src)
+        return dst
+    rows, columns = src.shape
+    _check_hadamard_block(rows, block)
+    row_bytes = max(1, rows * src.element_size())
+    step = max(1, _ROTATION_CHUNK_BYTES // row_bytes)
+    for start in range(0, columns, step):
+        stop = min(start + step, columns)
+        chunk = torch.empty((stop - start, rows), dtype=src.dtype, device=src.device)
+        chunk.copy_(src[:, start:stop].t())
+        _hadamard_blocks_owned(chunk, block)
+        chunk.mul_(signs)
+        dst[:, start:stop].copy_(chunk.t())
+    return dst
+
+
+def _unrotate_rows_inplace_(
+    matrix: torch.Tensor,
+    signs: Optional[torch.Tensor],
+    block: int,
+) -> torch.Tensor:
+    """Apply ``unrotate`` to every row of a contiguous 2-D ``matrix``."""
+
+    if block == 1:
+        return matrix
+    rows, columns = matrix.shape
+    _check_hadamard_block(columns, block)
+    row_bytes = max(1, columns * matrix.element_size())
+    step = max(1, _ROTATION_CHUNK_BYTES // row_bytes)
+    for start in range(0, rows, step):
+        stop = min(start + step, rows)
+        chunk = matrix[start:stop]
+        _hadamard_blocks_owned(chunk, block)
+        chunk.mul_(signs)
+    return matrix
+
+
 def rotate(x: torch.Tensor, signs: Optional[torch.Tensor], block: int) -> torch.Tensor:
     """``R(x) = had_b(sigma * x)`` along the last dim (§7.1)."""
 
     if block == 1:
         return x
+    if (
+        x.dim() == 2
+        and not (
+            torch.is_grad_enabled()
+            and (
+                x.requires_grad
+                or (signs is not None and signs.requires_grad)
+            )
+        )
+    ):
+        dtype = torch.result_type(x, signs) if x.is_contiguous() else x.dtype
+        work = torch.empty(x.shape, dtype=dtype, device=x.device)
+        _rotate_rows_into_(x, work, signs, block)
+        return work
     if x.is_contiguous():
         work = x * signs
     else:
@@ -520,6 +660,19 @@ def unrotate(y: torch.Tensor, signs: Optional[torch.Tensor], block: int) -> torc
 
     if block == 1:
         return y
+    if (
+        y.dim() == 2
+        and not (
+            torch.is_grad_enabled()
+            and (
+                y.requires_grad
+                or (signs is not None and signs.requires_grad)
+            )
+        )
+    ):
+        work = torch.empty_like(y, memory_format=torch.contiguous_format)
+        _unrotate_rows_into_(y, work, signs, block)
+        return work
     work = y.clone() if y.is_contiguous() else y.contiguous()
     work = _hadamard_blocks_owned(work, block)
     work.mul_(signs)
@@ -535,8 +688,36 @@ def to_rotated_basis(
 ) -> torch.Tensor:
     """``W~ = V W U^T``: R_in on every row, then R_out on every column."""
 
-    w = rotate(weight, sign_in, rot_in)
-    return rotate(w.t(), sign_out, rot_out).t()
+    needs_grad = (
+        torch.is_grad_enabled()
+        and (
+            weight.requires_grad
+            or (sign_in is not None and sign_in.requires_grad)
+            or (sign_out is not None and sign_out.requires_grad)
+        )
+    )
+    if (
+        weight.dim() != 2
+        or needs_grad
+        or weight.numel() == 0
+        or min(weight.shape) == 1
+    ):
+        w = rotate(weight, sign_in, rot_in)
+        return rotate(w.t(), sign_out, rot_out).t()
+    if rot_in == 1 and rot_out == 1:
+        return weight
+
+    if rot_in == 1:
+        dtype = weight.dtype
+        out = torch.empty(weight.shape, dtype=dtype, device=weight.device)
+        out.copy_(weight)
+    else:
+        dtype = torch.result_type(weight, sign_in) if weight.is_contiguous() else weight.dtype
+        out = torch.empty(weight.shape, dtype=dtype, device=weight.device)
+        _rotate_rows_into_(weight, out, sign_in, rot_in)
+    if rot_out != 1:
+        _rotate_columns_inplace_(out, sign_out, rot_out)
+    return out
 
 
 def from_rotated_basis(
@@ -548,8 +729,30 @@ def from_rotated_basis(
 ) -> torch.Tensor:
     """``W = diag(s_out) had_out W~ had_in diag(s_in)`` (§7.2)."""
 
-    w = unrotate(rotated.t(), sign_out, rot_out).t()
-    return unrotate(w, sign_in, rot_in)
+    needs_grad = (
+        torch.is_grad_enabled()
+        and (
+            rotated.requires_grad
+            or (sign_in is not None and sign_in.requires_grad)
+            or (sign_out is not None and sign_out.requires_grad)
+        )
+    )
+    if (
+        rotated.dim() != 2
+        or needs_grad
+        or rotated.numel() == 0
+        or min(rotated.shape) == 1
+    ):
+        w = unrotate(rotated.t(), sign_out, rot_out).t()
+        return unrotate(w, sign_in, rot_in)
+
+    if rot_out == 1 and rot_in == 1:
+        return rotated
+    out = torch.empty(rotated.shape, dtype=rotated.dtype, device=rotated.device)
+    _unrotate_columns_into_(rotated, out, sign_out, rot_out)
+    if rot_in != 1:
+        _unrotate_rows_inplace_(out, sign_in, rot_in)
+    return out
 
 
 def pack_signs(signs: torch.Tensor) -> torch.Tensor:
@@ -809,16 +1012,20 @@ def encode_rings_reference(
         + n_values
     )
     chunk = max(1, _ENCODE_RING_SCRATCH_BYTES // max(1, per_ring))
-    words_chunks = []
-    q_chunks = []
+    if rings <= chunk:
+        return _encode_rings_chunk(targets, code, keep, warmup_steps)
+    words = torch.empty(
+        (rings, code.words_per_ring(n_values)),
+        dtype=torch.int64,
+        device=targets.device,
+    )
+    q = torch.empty((rings, n_values), dtype=torch.uint8, device=targets.device)
     for start in range(0, rings, chunk):
         stop = min(start + chunk, rings)
-        words, q = _encode_rings_chunk(targets[start:stop], code, keep, warmup_steps)
-        words_chunks.append(words)
-        q_chunks.append(q)
-    if len(words_chunks) == 1:
-        return words_chunks[0], q_chunks[0]
-    return torch.cat(words_chunks), torch.cat(q_chunks)
+        words_chunk, q_chunk = _encode_rings_chunk(targets[start:stop], code, keep, warmup_steps)
+        words[start:stop].copy_(words_chunk)
+        q[start:stop].copy_(q_chunk)
+    return words, q
 
 
 def q_targets(x: torch.Tensor, code: FITQCode | str, unit: float) -> torch.Tensor:

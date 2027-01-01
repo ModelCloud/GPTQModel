@@ -27300,3 +27300,125 @@ RDNA4 and other accelerators were not available. CPU live peak for the
 latency regression (the shared host made CPU timings noisy, so only peak is
 claimed). `dequantize_weight` and `effective_weight` return their dense result
 by API contract; their transient tiling was unchanged.
+
+## FITQ quantization solver scratch
+
+`FITQ.quantize_weight` rotates the weight and Hessian, picks a row scale from
+`scale_grid`, scores candidates, optionally refits row scales, and measures
+the final relative weight error.  The legacy Torch path materialized a
+full-plane temporary for each of those steps beside the live solver matrices.
+The bounded path keeps only the owned output planes and fixed-size row or
+column tiles; per-row and per-column arithmetic is unchanged, so discrete
+outputs, row scales and quantized weights remain bitwise identical.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-plane solver temporaries"]
+        H0["Hessian [K, K] fp64"] --> HR0["row plane + transposed plane + contiguous copy"]
+        W0["weight [N, K] fp32"] --> WR0["row plane + column plane per rotation"]
+        WR0 --> RMS0["row RMS: full square plane"]
+        WR0 --> SC0["candidate score: full FP32 difference plane"]
+        WR0 --> L0["loss: FP64 weight, delta and square planes"]
+        R0["row-scale refit"] --> RF0["FP64 chunk planes and full scaled decoded plane"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded solver scratch"]
+        H1["Hessian [K, K] fp64"] --> HR1["8 MiB row chunks into one output plane"]
+        HR1 --> HC1["8 MiB column chunks rotated in place"]
+        W1["weight [N, K] fp32"] --> WR1["8 MiB row and column chunks"]
+        WR1 --> RMS1["2M-element row RMS tiles"]
+        WR1 --> SC1["1M-element FP32 difference blocks widened to FP64"]
+        WR1 --> L1["1M-element FP64 loss tiles"]
+        R1["row-scale refit"] --> RF1["256K-element FP64 row tiles and in-place scaling"]
+    end
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Hessian rotation | Three full FP64 planes: row work, transpose work and contiguous copy | One output plane plus an 8 MiB row chunk and an 8 MiB column chunk; column rotation writes in place |
+| Weight rotations | Row work plane and column work plane beside the output | One output plane with bounded row and column chunks |
+| Row RMS | Full FP32 square plane before the row mean | 2M-element row tiles |
+| Candidate scoring | Full FP32 `weight - decoded` plane per candidate | 1M-element FP32 difference blocks widened to FP64 |
+| Row-scale refit score | Full FP64 scaled decoded plane plus full FP32 difference | Row-chunked FP64 energy; winning candidate scales `decoded` in place |
+| Final weight error | Full FP64 weight, quantized, delta and square planes | 1M-element FP64 row tiles with in-place squares |
+| Candidate lifetime | Winning decoded plane and the next candidate decoded plane both live | A non-winning candidate is released before the next candidate |
+| Solver lifetime | Hessian, factor, metric and working weight remain referenced through inverse rotation and loss | Each plane is released as soon as its last consumer finishes |
+| Reference encoder output | Chunk lists held and concatenated into a second full output | Output rows preallocated and filled chunk by chunk |
+
+Measured on 2027-01-01 on a shared host (load average 23-81) with an idle
+RTX 4090 (`CUDA_VISIBLE_DEVICES=0`), `torch 2.15.0+cu132`.  CUDA peaks are
+synchronized `torch.cuda.max_memory_allocated` deltas above live inputs; CPU
+peaks are live storage from the `TorchDispatchMode` probe.  Stage cases
+alternate the legacy and bounded implementations in one process through
+`scripts/bench_ab.py` (5 rounds, 3 iterations, noise floor 3.0% unless noted).
+
+| RTX 4090, 2048 x 2048 | Peak before | Peak after | Latency before | Latency after |
+| --- | ---: | ---: | ---: | ---: |
+| Weight forward rotation | 40.25 MiB | **32.00 MiB** | 778.4 us | 1010.9 us |
+| Weight inverse rotation | 40.02 MiB | **32.00 MiB** | 737.8 us | 961.2 us |
+| Hessian rotation | 96.00 MiB | **48.00 MiB** | 1444.8 us | 2195.1 us |
+| Row RMS | 16.01 MiB | **8.01 MiB** | 23.6 us | 36.3 us |
+| Candidate score | 48.13 MiB | **36.13 MiB** | 28.48 ms | 28.49 ms |
+| Proxy score (encoder isolated) | 24.00 MiB | **8.00 MiB** | 125.3 us | 137.8 us |
+| Final weight error | 96.00 MiB | **32.00 MiB** | 292.3 us | 244.5 us |
+| Row-scale refit | 32.17 MiB | **16.16 MiB** | 14.46 ms | 13.52 ms |
+
+At 4096 x 4096 the bounded rotations also run faster than the full-plane
+paths: weight forward rotation 161.0 -> 80.0 MiB and 6.48 -> 3.94 ms, inverse
+rotation 160.0 -> 80.0 MiB and 6.48 -> 3.89 ms, Hessian rotation 384.0 -> 144.0
+MiB and 21.50 -> 10.92 ms, row RMS 64.0 -> 8.0 MiB and 167.1 -> 125.6 us, final
+weight error 384.0 -> 32.0 MiB and 1.68 -> 0.93 ms, and proxy score 72.0 ->
+8.0 MiB and 651.9 -> 550.0 us (4 rounds, 2 iterations, 3.0% noise floor).
+At 2048 the smaller chunk count trades sub-millisecond rotation launch overhead
+for 2-4x lower transient memory; the 4096 shapes amortize that overhead.
+
+The full solver alternates two checkouts of the same commit in separate worker
+processes (`FITQ` 4-bit `t4`, `keep=16`, `scale_grid=(1.0,)`, FP16 weight, FP32
+Hessian, 4 rounds):
+
+| Shape | Peak before | Peak after | Median latency before | Median latency after |
+| ---: | ---: | ---: | ---: | ---: |
+| 1024 x 1024 | 60.65 MiB | **52.65 MiB** | 101.9 ms | 100.8 ms |
+| 2048 x 2048 | 242.06 MiB | **134.18 MiB** | 242.2 ms | 269.1 ms (observed, shared host) |
+| 4096 x 4096 | 968.11 MiB | **428.23 MiB** | 1038.0 ms | **931.7 ms** |
+
+On CPU, the same 2048 x 2048 stage peaks drop as follows (live storage probe,
+host load made per-call latency noisy so it is not a speed claim): weight
+rotations 40.25 -> 32.00 MiB, Hessian rotation 96.00 -> 48.00 MiB, row RMS
+16.01 -> 8.01 MiB, proxy score 24.00 -> 8.00 MiB, weight error 96.00 -> 32.00
+MiB and row-scale refit 24.05 -> 8.03 MiB.
+
+Commands:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_fitq_quant_scratch.py --device cuda:0 \
+  --rows 2048 --cols 2048 --rounds 5 --iters 3 --warmup 2
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_fitq_quant_scratch.py --device cuda:0 --cases full \
+  --baseline-root /root/gptqmodel-agents/r23/fitq_quant_base \
+  --full-sizes 1024,2048,4096 --rounds 4
+```
+
+The regression file
+[tests/test_fitq_quantization_scratch.py](../tests/test_fitq_quantization_scratch.py)
+adds independent dense-Hadamard and FP64 oracles plus live-storage bounds.
+On unmodified base `e787ac4` the entry-point memory tests fail at the intended
+bounds: weight rotation 40.2 vs 36 MiB, Hessian rotation 96.0 vs 64 MiB,
+row-scale refit 24.0 vs 16 MiB, proxy score 12.0 vs 8 MiB (CPU and CUDA) and
+full `FITQ.quantize_weight` 250.1 vs 180 MiB on CUDA.  The helper-only
+`_row_rms`, `hessian_error_delta` and `_weight_relative_error` nodes fail on
+base with `AttributeError` because those symbols are new; they are not counted
+as red evidence.  After the change all 15 nodes pass with CUDA; on a CPU-only
+host 7 pass and the 8 CUDA nodes skip.  Quantized streams, row scales, signs
+and weights are bitwise identical to base on both CPU and CUDA for the tested
+2048 x 2048 and 4096 x 4096 cases, and with `refit_scales=True` at
+2048 x 2048.
+
+Contracts: the rotation, scoring, RMS, refit and loss reductions are
+row-independent; the chunked implementations preserve the legacy arithmetic
+and deterministic ordering.  No inference module, checkpoint layout, kernel
+selection, or native code is changed.
