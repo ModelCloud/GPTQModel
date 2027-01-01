@@ -186,10 +186,11 @@ def _gptvq_module(device, out_features=4096, in_features=4096, seed=11):
 
 @pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize(
-    ("rows", "limit_mib"),
-    [(1, 14.0), (2048, 30.0)],
+    ("rows", "cpu_limit_mib", "cuda_limit_mib"),
+    [(1, 14.0, 14.0), (2048, 28.5, 26.5)],
 )
-def test_aqlm_forward_peak_scratch_is_bounded(device, rows, limit_mib):
+def test_aqlm_forward_peak_scratch_is_bounded(device, rows, cpu_limit_mib, cuda_limit_mib):
+    limit_mib = cpu_limit_mib if device == "cpu" else cuda_limit_mib
     module = _aqlm_module(device)
     x = torch.randn(
         (rows, 4096),
@@ -201,7 +202,9 @@ def test_aqlm_forward_peak_scratch_is_bounded(device, rows, limit_mib):
         lambda: module(x),
         ignore=(x, *module.buffers()),
     )
-    # Base: 16.26 MiB at M=1 and 32.0 MiB at M=2048 on both CPU and CUDA.
+    # Previous base: 16.26 MiB at M=1 and 32.0 MiB at M=2048; the current
+    # baseline before direct staging measured 29.25 CPU / 27.00 CUDA at M=2048,
+    # while direct staging measured 28.25 CPU / 26.00 CUDA.
     assert peak < limit_mib, f"{device} AQLM forward M={rows} peak {peak:.2f} MiB"
 
 
@@ -278,6 +281,30 @@ def test_aqlm_paired12_decode_peak_scratch_is_bounded(device):
         ignore=(codebooks, codes, scales),
     )
     assert peak < 24.0, f"{device} paired12 AQLM decode peak {peak:.2f} MiB"
+
+
+def test_aqlm_default_recipe_cpu_forward_peak_and_parity_are_bounded():
+    module = _aqlm_module(
+        "cpu",
+        bits=16,
+        num_codebooks=1,
+        dtype=torch.float16,
+    )
+    x = torch.randn(
+        (1, 4096),
+        dtype=torch.float16,
+        generator=torch.Generator().manual_seed(103),
+    )
+    peak = _measure_peak(
+        "cpu",
+        lambda: module(x),
+        ignore=(x, *module.buffers()),
+    )
+    # The default 1x16 recipe's CPU decode previously allocated zeros beside
+    # the gathered FP32 codebook plane (13.00 MiB peak); reusing the first
+    # gathered plane keeps it below 10 MiB (9.01 MiB).
+    assert peak < 10.0, f"CPU 1x16 AQLM forward peak {peak:.2f} MiB"
+    assert torch.equal(module(x).view(torch.uint8), _legacy_aqlm_tiled_forward(module, x).view(torch.uint8))
 
 
 @pytest.mark.parametrize("device", DEVICES)

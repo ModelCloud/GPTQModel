@@ -6,12 +6,15 @@
 from __future__ import annotations
 
 import weakref
+from types import SimpleNamespace
 
 import pytest
 import torch
 import torch.nn as nn
 from torch.utils._python_dispatch import TorchDispatchMode
 
+from gptqmodel.looper.aqlm_processor import AQLMProcessor
+from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.quantization import aqlm as aqlm_module
 from gptqmodel.quantization.aqlm import AQLM
 from gptqmodel.quantization.aqlm_codec import (
@@ -20,7 +23,7 @@ from gptqmodel.quantization.aqlm_codec import (
     pack_codebook_indices,
     unpack_codebook_indices,
 )
-from gptqmodel.quantization.config import AQLMConfig
+from gptqmodel.quantization.config import AQLMConfig, CalibrationConfig
 
 
 MIB = 1024 * 1024
@@ -338,3 +341,228 @@ def test_decode_single_row_and_empty_boundaries_match_scalar_oracle(device):
     )
     assert tuple(empty.shape) == (0, 1)
     assert empty.dtype == torch.float64
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_add_batch_bounds_activation_widen_and_matches_fp64_oracle(device):
+    columns, tokens = 1024, 2048
+    generator = torch.Generator().manual_seed(61)
+    inputs = torch.randn(
+        (tokens, columns),
+        generator=generator,
+        dtype=torch.float16,
+    ).to(device)
+    layer = nn.Linear(columns, 4, bias=False, device=device)
+    config = _config()
+
+    def run():
+        task = AQLM(layer, config)
+        task.fallback = None
+        task.add_batch(inputs)
+        return task
+
+    peak = _measure_peak(device, run, ignore=(inputs, layer.weight))
+    # The old full-batch FP64 widening materializes 16 MiB beside the
+    # 8 MiB Gram (24 MiB CPU / 32.12 MiB CUDA including the GEMM workspace).
+    # Bounded 8 MiB chunks stay below 16 MiB CPU / 24.12 MiB CUDA.
+    limit = 20.0 if device == "cpu" else 28.0
+    assert peak < limit, f"{device} add_batch peak {peak:.2f} MiB"
+
+    task = AQLM(layer, config)
+    task.fallback = None
+    task.add_batch(inputs)
+    actual = task.materialize_hessian(device)
+    flat = inputs.to(torch.float64)
+    expected = flat.t() @ flat / float(tokens)
+    if device == "cpu":
+        # CPU BLAS accumulates each element in row order; chunking the rows
+        # preserves that order and therefore the exact bits.
+        assert _bit_equal(actual, expected)
+    else:
+        error = (actual - expected).abs()
+        assert float(error.max()) <= 1e-9
+        assert float(error.sum() / expected.abs().sum()) <= 1e-12
+    assert bool(torch.isfinite(actual).all())
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_all_finite_chunks_internal_isinf_plane(device):
+    tensor = torch.randn(
+        (4096, 4096),
+        generator=torch.Generator().manual_seed(67),
+        dtype=torch.float32,
+    ).to(device)
+    peak = _measure_peak(device, lambda: aqlm_module._all_finite(tensor), ignore=(tensor,))
+    limit = 8.0 if device == "cpu" else 24.0
+    assert peak < limit, f"{device} _all_finite peak {peak:.2f} MiB"
+    assert aqlm_module._all_finite(tensor)
+
+    tensor[-1, -1] = float("nan")
+    assert not aqlm_module._all_finite(tensor)
+    tensor[-1, -1] = float("inf")
+    assert not aqlm_module._all_finite(tensor)
+    tensor[-1, -1] = float("-inf")
+    assert not aqlm_module._all_finite(tensor)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_solver_epoch_scratch_is_bounded(device):
+    rows = 1024 if device == "cpu" else 4096
+    layer = _layer(rows, rows, device)
+    generator = torch.Generator().manual_seed(71)
+    inputs = torch.randn((rows, rows), generator=generator).to(device)
+    config = _config(epochs=1, steps_per_epoch=0, beam_size=1)
+
+    def run():
+        task = AQLM(layer, config)
+        task.fallback = None
+        task.add_batch(inputs)
+        return task.quantize()
+
+    peak = _measure_peak(device, run, ignore=(layer.weight, inputs))
+    limit = 34.0 if device == "cpu" else 310.0
+    # Unmodified base: 36.02 MiB CPU at 1024 and 344.21 MiB CUDA at 4096;
+    # the bounded solver measures 32.02 CPU and 304.64 CUDA.
+    assert peak < limit, f"{device} AQLM epoch solver peak {peak:.2f} MiB"
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_processor_diff_and_replay_staging_scratch_is_bounded(device):
+    rows = 2048
+    generator = torch.Generator(device=device).manual_seed(73)
+    weight = torch.randn((rows, rows), generator=generator, dtype=torch.float16, device=device)
+    replay = torch.randn((rows, rows), generator=generator, dtype=torch.float16, device=device)
+    linear = nn.Linear(rows, rows, bias=False, dtype=torch.float16, device=device)
+    with torch.no_grad():
+        linear.weight.copy_(weight)
+    source = linear.weight.data.clone()
+    named = NamedModule(linear, name="proj", full_name="proj", layer_index=0)
+
+    codebooks = torch.zeros((1, 256, 1, 8), dtype=torch.float16)
+    codes = torch.zeros((rows, rows // 8, 1), dtype=torch.int8)
+    scales = torch.ones((rows, 1, 1, 1), dtype=torch.float16)
+    class _Task:
+        nsamples = 1
+
+        def quantize(self):
+            return (
+                SimpleNamespace(
+                    codebooks=codebooks,
+                    codes=codes,
+                    scales=scales,
+                    quantized_weight=replay,
+                    stats={},
+                ),
+                0.0,
+                0.0,
+            )
+
+        def free(self):
+            pass
+
+    qcfg = AQLMConfig(
+        num_codebooks=1,
+        nbits_per_codebook=8,
+        in_group_size=8,
+        epochs=0,
+        steps_per_epoch=0,
+    )
+    processor = AQLMProcessor(
+        tokenizer=None,
+        qcfg=qcfg,
+        calibration=CalibrationConfig(),
+        calculate_w_wq_diff=True,
+    )
+    processor.draw_progress = lambda *args, **kwargs: None
+    processor.record_stat_row = lambda *args, **kwargs: None
+    processor.tasks["proj"] = _Task()
+
+    def run():
+        named.weight.data.copy_(source)
+        processor.process(named)
+
+    peak = _measure_peak(
+        device,
+        run,
+        ignore=(source, linear.weight.data, replay, codebooks, codes, scales),
+    )
+    # Base: 48 MiB CPU / 48 MiB CUDA from two widening copies beside the
+    # difference.  The candidate owns one 16 MiB FP32 plane and no CPU copy.
+    assert peak < 40.0, f"{device} AQLM processor diff peak {peak:.2f} MiB"
+
+    expected_diff = source.to(torch.float32) - replay.to(torch.float32)
+    assert _bit_equal(named.state["w_wq_diff"], expected_diff)
+    # The replay weight is retained for the forward pass; EoRA consumes the
+    # same storage before moving its final copy to CPU.
+    staged_wq = named.state["wq"]
+    assert staged_wq.device == named.weight.device
+    assert staged_wq.untyped_storage().data_ptr() == named.weight.data.untyped_storage().data_ptr()
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_processor_fp32_diff_owns_copy_and_does_not_mutate_source(device):
+    rows, cols = 16, 16
+    generator = torch.Generator(device=device).manual_seed(79)
+    source = torch.randn((rows, cols), generator=generator, dtype=torch.float32, device=device)
+    replay = torch.randn((rows, cols), generator=generator, dtype=torch.float32, device=device)
+    source_bits = source.clone()
+    replay_bits = replay.clone()
+    expected = source_bits - replay_bits
+
+    linear = nn.Linear(cols, rows, bias=False, dtype=torch.float32, device=device)
+    with torch.no_grad():
+        linear.weight.copy_(source_bits)
+    original_weight = linear.weight.data
+    original_bits = linear.weight.data.clone()
+    named = NamedModule(linear, name="proj", full_name="proj", layer_index=0)
+    codebooks = torch.zeros((1, 256, 1, 8), dtype=torch.float32)
+    codes = torch.zeros((rows, cols // 8, 1), dtype=torch.int8)
+    scales = torch.ones((rows, 1, 1, 1), dtype=torch.float32)
+
+    class _Task:
+        nsamples = 1
+
+        def quantize(self):
+            return (
+                SimpleNamespace(
+                    codebooks=codebooks,
+                    codes=codes,
+                    scales=scales,
+                    quantized_weight=replay,
+                    stats={},
+                ),
+                0.0,
+                0.0,
+            )
+
+        def free(self):
+            pass
+
+    qcfg = AQLMConfig(
+        num_codebooks=1,
+        nbits_per_codebook=8,
+        in_group_size=8,
+        epochs=0,
+        steps_per_epoch=0,
+    )
+    processor = AQLMProcessor(
+        tokenizer=None,
+        qcfg=qcfg,
+        calibration=CalibrationConfig(),
+        calculate_w_wq_diff=True,
+    )
+    processor.draw_progress = lambda *args, **kwargs: None
+    processor.record_stat_row = lambda *args, **kwargs: None
+    processor.tasks["proj"] = _Task()
+
+    processor.process(named)
+    assert _bit_equal(original_weight, original_bits), "process mutated the FP32 source storage"
+    assert _bit_equal(named.state["w_wq_diff"], expected)
+    assert _bit_equal(replay, replay_bits), "process mutated the replay weight"
+    assert named.weight.data.untyped_storage().data_ptr() == replay.untyped_storage().data_ptr()
+
+    diff = AQLMProcessor._w_wq_diff(source, replay)
+    assert _bit_equal(source, source_bits), "source weight was mutated by _w_wq_diff"
+    assert _bit_equal(replay, replay_bits), "replay weight was mutated by _w_wq_diff"
+    assert _bit_equal(diff, expected)
+    assert diff.untyped_storage().data_ptr() != source.untyped_storage().data_ptr()
