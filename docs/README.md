@@ -411,6 +411,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Marlin and AWQ-Marlin forward fallback scratch](kernel-scratch-lifecycle.md#marlin-and-awq-marlin-forward-fallback-scratch) — Ada/Blackwell large-weight tile dispatch
 - [Marlin activation-order permutation scratch](kernel-scratch-lifecycle.md#marlin-activation-order-permutation-scratch) — bounded per-launch activation permutation
 - [Qronos first-column scratch](kernel-scratch-lifecycle.md#qronos-first-column-scratch)
+- [Qronos solve tail tiles and output-plane reuse](kernel-scratch-lifecycle.md#qronos-solve-tail-tiles-and-output-plane-reuse)
 - [QQQ native activation quantization scratch](kernel-scratch-lifecycle.md#qqq-native-activation-quantization-scratch)
 - [QQQ higher-rank activation quantization scratch](kernel-scratch-lifecycle.md#qqq-higher-rank-activation-quantization-scratch)
 - [QQQ portable prefill activation-code chunks](kernel-scratch-lifecycle.md#qqq-portable-prefill-activation-code-chunks)
