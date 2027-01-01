@@ -165,7 +165,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SeamlessM4T v1 speech-to-text](#seamlessm4t-v1-speech-to-text) | `seamless_m4t` |
 | [SeamlessM4T v2 speech-to-text](#seamlessm4t-v2-speech-to-text) | `seamless_m4t_v2` |
 | [SpeechT5 ASR](#speecht5-asr) | `speecht5` |
-| [Wav2Vec2 encoder](#wav2vec2-encoder), Wav2Vec2 and HuBERT CTC, [Wav2Vec2 keyword spotting](#wav2vec2-keyword-spotting), [Wav2Vec2 XVector](#wav2vec2-xvector), [HuBERT frame features](#hubert-frame-features), [HuBERT audio classification](#hubert-audio-classification) | `wav2vec2`, `hubert` |
+| [Wav2Vec2 encoder](#wav2vec2-encoder), Wav2Vec2 and HuBERT CTC, [Wav2Vec2 keyword spotting](#wav2vec2-keyword-spotting), [frame classification](#wav2vec2-frame-classification), [Wav2Vec2 XVector](#wav2vec2-xvector), [HuBERT frame features](#hubert-frame-features), [HuBERT audio classification](#hubert-audio-classification) | `wav2vec2`, `hubert` |
 | [LASR CTC](#lasr-ctc) | `lasr_ctc` |
 | [Wav2Vec2-BERT encoder](#wav2vec2-bert-encoder), CTC and [frame classification](#wav2vec2-bert-frame-classification) | `wav2vec2-bert` |
 | Wav2Vec2-Conformer CTC | `wav2vec2-conformer` |
@@ -5905,6 +5905,15 @@ Pass 16 kHz mono recordings to `model.processor` and use
 mask when padding a batch. GPTQ and plain AWQ pack six projections per
 encoder layer and preserve the time-delay network and speaker head in
 floating point. No tokenizer is required.
+
+### Wav2Vec2 frame classification
+
+Load a `Wav2Vec2ForAudioFrameClassification` checkpoint with a waveform
+processor. For the [Japanese speech diarization release](https://huggingface.co/Ivydata/wav2vec2-large-speech-diarization-jp/tree/adeb5b68b9a335035d90c81f1d36f27cb4c2270c),
+convert the legacy weights with DataShoal and supply a local
+`preprocessor_config.json`. We tested normalized 16 kHz mono audio with
+attention masks. GPTQ and AWQ pack six projections per encoder block and
+keep the frame classifier dense. Logits include padded frames.
 
 ### Wav2Vec2 keyword spotting
 

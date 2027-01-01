@@ -20,6 +20,7 @@ from gptqmodel import (
 )
 from gptqmodel.models.definitions import unispeech_sat
 from gptqmodel.models.definitions.unispeech_sat import UniSpeechSatFrameClassificationQModel, UniSpeechSatXVectorQModel
+from gptqmodel.models.definitions.wav2vec2 import Wav2Vec2FrameClassificationQModel
 from gptqmodel.models.definitions.wavlm import (
     WavLMCTCQModel,
     WavLMEncoderQModel,
@@ -36,6 +37,7 @@ from gptqmodel.models.ports.unispeech_sat.modeling import (
     UniSpeechSatModel,
 )
 from gptqmodel.models.ports.wav2vec2.checkpoint import checkpoint_key as acoustic_checkpoint_key
+from gptqmodel.models.ports.wav2vec2.modeling import Wav2Vec2ForAudioFrameClassification
 from gptqmodel.models.ports.wav2vec2.processing import Wav2Vec2FeatureExtractor
 from gptqmodel.models.ports.wavlm.checkpoint import checkpoint_key, encoder_checkpoint_key
 from gptqmodel.models.ports.wavlm.configuration import WavLMConfig
@@ -304,7 +306,7 @@ def speaker_settings(model_class, **kwargs):
         architectures=[model_class.__name__], tdnn_dim=(12, 16), tdnn_kernel=(3, 3),
         tdnn_dilation=(1, 2), xvector_output_dim=8, **kwargs,
     )
-    if model_class.config_class is UniSpeechSatConfig:
+    if model_class.config_class is not WavLMConfig:
         options.pop("num_buckets")
         options.pop("max_bucket_distance")
     return options
@@ -342,7 +344,7 @@ def test_speaker_vectors_match_explicit_dilated_windows(weighted, speaker_model)
         model(torch.ones(1, 33))
 
 
-@pytest.fixture(params=[WavLMForAudioFrameClassification, UniSpeechSatForAudioFrameClassification])
+@pytest.fixture(params=[Wav2Vec2ForAudioFrameClassification, WavLMForAudioFrameClassification, UniSpeechSatForAudioFrameClassification])
 def frame_model(request):
     return request.param
 
@@ -351,7 +353,10 @@ def frame_model(request):
 def test_frame_classifier_reference(frame_model):
     upstream = pytest.importorskip("transformers")
     options = speaker_settings(frame_model, use_weighted_layer_sum=True)
-    if frame_model is UniSpeechSatForAudioFrameClassification:
+    if frame_model is Wav2Vec2ForAudioFrameClassification:
+        config, reference_model = upstream.Wav2Vec2Config, upstream.Wav2Vec2ForAudioFrameClassification
+        translate = acoustic_checkpoint_key
+    elif frame_model is UniSpeechSatForAudioFrameClassification:
         config, reference_model = upstream.UniSpeechSatConfig, upstream.UniSpeechSatForAudioFrameClassification
         translate = acoustic_checkpoint_key
     else:
@@ -397,6 +402,7 @@ def test_frame_logits(weighted, frame_model):
 @pytest.mark.parametrize(("speaker_model", "definition"), [
     (WavLMForXVector, WavLMXVectorQModel),
     (UniSpeechSatForXVector, UniSpeechSatXVectorQModel),
+    (Wav2Vec2ForAudioFrameClassification, Wav2Vec2FrameClassificationQModel),
     (WavLMForAudioFrameClassification, WavLMFrameClassificationQModel),
     (WavLMForSequenceClassification, WavLMSequenceClassificationQModel),
     (UniSpeechSatForAudioFrameClassification, UniSpeechSatFrameClassificationQModel),

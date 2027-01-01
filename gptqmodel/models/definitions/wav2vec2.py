@@ -78,6 +78,16 @@ class Wav2Vec2XVectorQModel(Wav2Vec2ClassificationQModel):
     )
 
 
+class Wav2Vec2FrameClassificationQModel(Wav2Vec2ClassificationQModel):
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        Wav2Vec2ClassificationQModel.loader,
+        model_class="gptqmodel.models.ports.wav2vec2.modeling.Wav2Vec2ForAudioFrameClassification",
+    )
+
+
 class Wav2Vec2EncoderQModel(Wav2Vec2CTCQModel):
     TRAITS = frozenset({caps.TRAIT.AUDIO})
     SUPPORTS = caps.SDPA
@@ -107,4 +117,6 @@ def wav2vec2_definition(architectures):
         return Wav2Vec2ClassificationQModel
     if "Wav2Vec2ForXVector" in (architectures or ()):
         return Wav2Vec2XVectorQModel
+    if "Wav2Vec2ForAudioFrameClassification" in (architectures or ()):
+        return Wav2Vec2FrameClassificationQModel
     return Wav2Vec2CTCQModel

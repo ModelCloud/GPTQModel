@@ -1,4 +1,4 @@
-Wav2Vec2 CTC and XVector speaker verification
+Wav2Vec2 CTC, frame classification and XVector speaker verification
 Independent implementation using the published checkpoint inventories and
 observed behavior. Uses GPT-QModel's native attention and the Tokenicer
 character CTC tokenizer provider.
@@ -7,6 +7,7 @@ Architecture
 https://arxiv.org/abs/2006.11477
 
 Published checkpoints
+https://huggingface.co/Ivydata/wav2vec2-large-speech-diarization-jp/tree/adeb5b68b9a335035d90c81f1d36f27cb4c2270c
 https://huggingface.co/anton-l/wav2vec2-base-superb-sv/tree/eb0be47779dda10620d068ab579fca970ee7e417
 https://huggingface.co/facebook/wav2vec2-base-960h/tree/22aad52d435eb6dbaf354bdad9b0da84ce7d6156
 https://huggingface.co/facebook/wav2vec2-large-robust-ft-libri-960h/tree/5d28473cc25ef7b338c9f731fe55626c4b082f58
