@@ -321,6 +321,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.flava.configuration.FlavaConfig": [
         "flava"
     ],
+    "gptqmodel.models.ports.flava.configuration.FlavaImageConfig": [
+        "flava_image_model"
+    ],
     "gptqmodel.models.ports.flex_olmo.FlexOlmoConfig": [
         "flex_olmo"
     ],

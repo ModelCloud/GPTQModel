@@ -15,6 +15,7 @@ class FlavaTextConfig(ViTConfig):
 
 class FlavaImageConfig(ViTConfig):
     model_type = "flava_image_model"
+    mask_token: bool = True
 
 
 class FlavaMultimodalConfig(ViTConfig):

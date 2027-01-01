@@ -14,3 +14,10 @@ def checkpoint_key(name):
     if tower in ("text_model", "image_model", "multimodal_model"):
         return tower + "." + vit_key("vit." + field).removeprefix("vit.")
     return name
+
+
+def image_key(name):
+    name = name.removeprefix("flava.").removeprefix("image_model.")
+    if name == "embeddings.mask_token":
+        return "embedder.mask_embedding"
+    return vit_key("vit." + name).removeprefix("vit.")
