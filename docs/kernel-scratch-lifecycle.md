@@ -24900,3 +24900,100 @@ multi-chunk row count with a final partial chunk.  On the base commit
 `750c3552e` the three new peak assertions fail at 194.5 MiB, 680.8 MiB and
 169.6 MiB against their 155, 500 and 166 MiB bounds; on the change all 39
 tests in the file pass, along with `tests/test_paro.py` (278 tests; 317 total).
+
+## Paro grouped best-state snapshot scratch
+
+Paro's grouped `compute_block` and `layer` stages compare validation loss after
+every epoch and keep the best state of the modules being optimized.  The
+snapshot is taken from the grouped layer clone, whose state keys are filtered to
+the active module prefixes.  Before this change, `_snapshot_group_best_state`
+allocated a fresh dictionary on every improvement.  Each value was cloned, or
+converted with `.to(...).clone()` when the snapshot lived off-device.  The
+previous best snapshot stayed alive while its replacement was built, so a
+streamed improvement held the old CPU snapshot plus two converted copies of the
+largest tensor, and a grouped GPU improvement held two full snapshots at once.
+
+The snapshot now allocates one target-device and target-dtype buffer per active
+key and refreshes it in place with `copy_`.  A first snapshot allocates its
+buffer directly with `copy=True` instead of converting and then cloning.  If an
+active key disappears, or its shape, dtype or device no longer matches the
+target, only that entry is dropped or reallocated.  Restoring the best state
+still copies the exact best values into the live layer and leaves inactive
+prefixes untouched.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Old: allocate a second snapshot per improvement"]
+        V1["validation improves"] --> S1["state_dict active prefixes"]
+        S1 --> C1["to target device and dtype"]
+        C1 --> C2["clone"]
+        C2 --> N1["new snapshot dict"]
+        O1["previous best snapshot stays live"] --> B1["two snapshots resident"]
+        N1 --> B1
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW["New: refresh one snapshot in place"]
+        V2["validation improves"] --> S2["state_dict active prefixes"]
+        S2 --> D2["drop stale keys"]
+        D2 --> E2{"shape dtype and device match?"}
+        E2 -- "Yes" --> C2["copy_ into existing buffer"]
+        E2 -- "No" --> A2["allocate target buffer once"]
+        C2 --> R2["one snapshot resident"]
+        A2 --> R2
+        R2 --> X2["restore best values into live layer"]
+    end
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Initial streamed snapshot | `.to(device=CPU, dtype=target).clone()` allocated a converted copy and then a second copy | One `to(device=..., dtype=..., copy=True)` target buffer per active key |
+| Validation improvement, streamed | Old CPU snapshot plus the new snapshot and its converted temporary | Existing CPU buffers receive `copy_`; no second snapshot |
+| Validation improvement, grouped GPU | Old GPU snapshot plus a fresh full GPU snapshot | Existing GPU buffers receive `copy_`; no second snapshot |
+| Active prefix filter | Only keys under the optimized module prefixes were captured | Unchanged; removed prefixes drop stale keys |
+| Rollback | Restore copied the best snapshot into every active live key | Unchanged; inactive prefixes stay untouched |
+
+Measured with `scripts/bench_paro_processor_scratch.py` on the shared host with
+GPU 3 (`CUDA_VISIBLE_DEVICES=3`, RTX 4090, SM89, torch 2.15.0+cu132).  The
+layer was a 4096-wide decoder shape with `q/k/v/o` at 4096x4096 and
+`gate/up/down` at 4096x14336 FP32, 928 MiB total.  Both arms ran in one process
+with alternating order through `scripts/bench_ab.py`; the A/A control reported
+a 3.0% noise floor.  GPU peak is the `torch.cuda.max_memory_allocated()` delta
+and CPU peak is the `TorchDispatchMode` live-storage peak created during the
+call, excluding the source layer and the snapshot held before a refresh.
+Latency is the median of four alternating rounds with four iterations each.
+
+| Case | Peak before (MiB) | Peak after (MiB) | Saved (MiB) | Latency before (ms) | Latency after (ms) | Noise | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Initial streamed GPU to CPU snapshot | 1152.00 | 928.00 | 224.00 | 561.96 | 340.27 | 3.3% | faster |
+| Streamed refresh on validation improvement | 1152.00 | 0.00 | 1152.00 | 698.98 | 52.62 | 12.6% | faster; host noisy |
+| Initial grouped GPU snapshot | 928.00 | 928.00 | 0.00 | 2.08 | 2.08 | 3.0% | within noise |
+| Grouped GPU refresh on validation improvement | 928.00 | 0.00 | 928.00 | 2.08 | 2.08 | 3.0% | within noise |
+
+The streamed refresh row excludes the 928 MiB snapshot already held before the
+call: the old path temporarily held that snapshot plus 1152 MiB of replacement
+and conversion storage, while the new path holds only the one 928 MiB snapshot.
+The grouped GPU refresh row similarly drops total held snapshot storage from
+1856 MiB to 928 MiB.  The 12.6% spread on the streamed latency reflects the
+shared host; both streamed rows are far outside that spread and the GPU rows
+stay inside the 3.0% noise floor.
+
+The regressions are in
+[`tests/test_paro.py`](../tests/test_paro.py):
+`test_paro_processor_group_best_state_reuses_snapshot_storage_on_improvement`
+and
+`test_paro_processor_streamed_best_state_reuses_cpu_snapshot_storage` compare
+the snapshot storage address across two improving validation epochs and assert
+that rollback restores the second best value.  On the base tree both fail at
+`assert snapshot_ptrs[0] == snapshot_ptrs[1]` (`233455424 == 255217216` and
+`782551424 == 784812928`); on the change both pass.
+`test_paro_processor_group_best_state_drops_stale_keys_and_retypes_entries`
+pins stale-key removal and target-dtype reallocation.  Existing tests still pin
+active-prefix isolation, CPU snapshots, dtype conversion and integer buffers.
+
+Limitations: the benchmark exercises the grouped best-state snapshot path on
+one RTX 4090; RTX 5090, ROCm, MPS and full-model quantization runs were not
+executed.  The other transient copies in the processor (`original_weight`,
+finalization payload clones and replay staging) are unchanged by this patch.

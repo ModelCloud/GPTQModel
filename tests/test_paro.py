@@ -5249,6 +5249,188 @@ def test_paro_processor_group_best_state_can_cast_float_snapshots_without_touchi
     assert best_state["a.index"].dtype == torch.int32
 
 
+def test_paro_processor_group_best_state_reuses_snapshot_storage_on_improvement(monkeypatch):
+    """Guard grouped rollback against allocating a second full snapshot for each better validation epoch."""
+
+    class _ToyLayer(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.a = torch.nn.Linear(4, 4, bias=False)
+            self.b = torch.nn.Linear(4, 4, bias=False)
+            self.b.weight.requires_grad_(False)
+
+    processor = object.__new__(ParoProcessor)
+    processor.qcfg = SimpleNamespace(
+        opt_stage_impl="fast",
+        opt_amp=False,
+        opt_optimizer="adamw",
+        opt_best_state_dtype="fp32",
+    )
+    layer = _ToyLayer()
+    original_snapshot = processor._snapshot_group_best_state
+    snapshot_ptrs = []
+    snapshot_values = []
+
+    def recording_snapshot(*args, **kwargs):
+        snapshot = original_snapshot(*args, **kwargs)
+        snapshot_ptrs.append(snapshot["a.weight"].data_ptr())
+        snapshot_values.append(snapshot["a.weight"].detach().clone())
+        return snapshot
+
+    monkeypatch.setattr(processor, "_snapshot_group_best_state", recording_snapshot)
+    monkeypatch.setattr(
+        processor,
+        "_forward_group_batch_train",
+        lambda layer, **_kwargs: layer.a.weight.sum().reshape(1),
+    )
+    val_losses = iter((2.0, 1.0))
+    monkeypatch.setattr(
+        processor,
+        "_evaluate_group_layer",
+        lambda *_args, **_kwargs: next(val_losses),
+    )
+
+    processor._run_group_stage(
+        layer,
+        optim_modules={"a": SimpleNamespace(reset_masked_angles=lambda: None)},
+        input_batches_train=[[torch.zeros(1)]],
+        input_kwargs_train=[{}],
+        target_batches_train=[[torch.zeros(1)]],
+        position_ids_train=[None],
+        attention_masks_train=[None],
+        input_batches_val=[[torch.zeros(1)]],
+        input_kwargs_val=[{}],
+        target_batches_val=[[torch.zeros(1)]],
+        position_ids_val=[None],
+        attention_masks_val=[None],
+        param_groups=[{
+            "params": [layer.a.weight],
+            "lr": 0.05,
+            "weight_decay": 0.01,
+            "betas": (0.9, 0.95),
+            "eps": 1e-10,
+        }],
+        epochs=2,
+    )
+
+    assert len(snapshot_ptrs) == 2
+    assert snapshot_ptrs[0] == snapshot_ptrs[1]
+    assert not torch.equal(snapshot_values[0], snapshot_values[1])
+    assert torch.equal(layer.a.weight, snapshot_values[1])
+
+
+def test_paro_processor_streamed_best_state_reuses_cpu_snapshot_storage(monkeypatch):
+    """Guard streamed rollback against reallocating the off-device snapshot after each improvement."""
+
+    class _ToyLayer(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.a = torch.nn.Linear(4, 4, bias=False)
+            self.b = torch.nn.Linear(4, 4, bias=False)
+            self.b.weight.requires_grad_(False)
+
+    processor = object.__new__(ParoProcessor)
+    processor.qcfg = SimpleNamespace(
+        opt_stage_impl="fast",
+        opt_amp=False,
+        opt_optimizer="adamw",
+        opt_best_state_dtype="fp32",
+    )
+    layer = _ToyLayer()
+    replay = paro_processor_module._ParoReplayBatch(
+        inputs=[torch.zeros(1)],
+        input_kwargs={},
+        target=torch.zeros(1),
+        position_ids=None,
+        attention_mask=None,
+        row_count=1,
+    )
+    original_snapshot = processor._snapshot_group_best_state
+    snapshot_ptrs = []
+    snapshot_values = []
+
+    def recording_snapshot(*args, **kwargs):
+        snapshot = original_snapshot(*args, **kwargs)
+        snapshot_ptrs.append(snapshot["a.weight"].data_ptr())
+        snapshot_values.append(snapshot["a.weight"].detach().clone())
+        return snapshot
+
+    monkeypatch.setattr(processor, "_snapshot_group_best_state", recording_snapshot)
+    monkeypatch.setattr(
+        processor,
+        "_forward_replay_batch_train",
+        lambda layer, **_kwargs: layer.a.weight.sum().reshape(1),
+    )
+    val_losses = iter((2.0, 1.0))
+    monkeypatch.setattr(
+        processor,
+        "_evaluate_group_layer_streamed",
+        lambda *_args, **_kwargs: next(val_losses),
+    )
+
+    processor._run_group_stage_streamed(
+        layer,
+        optim_modules={
+            "a": SimpleNamespace(
+                theta=torch.zeros(1),
+                reset_masked_angles=lambda: None,
+            ),
+        },
+        replay_batches_train=[replay],
+        replay_batches_val=[replay],
+        param_groups=[{
+            "params": [layer.a.weight],
+            "lr": 0.05,
+            "weight_decay": 0.01,
+            "betas": (0.9, 0.95),
+            "eps": 1e-10,
+        }],
+        epochs=2,
+    )
+
+    assert len(snapshot_ptrs) == 2
+    assert snapshot_ptrs[0] == snapshot_ptrs[1]
+    assert not torch.equal(snapshot_values[0], snapshot_values[1])
+    assert torch.equal(layer.a.weight, snapshot_values[1])
+
+
+def test_paro_processor_group_best_state_drops_stale_keys_and_retypes_entries():
+    """Guard snapshot reuse when the active prefix set or target dtype changes."""
+
+    class _ToyBranch(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.weight = torch.nn.Parameter(torch.arange(6, dtype=torch.float32).view(2, 3))
+            self.register_buffer("index", torch.tensor([1, 2], dtype=torch.int32))
+
+    class _ToyLayer(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.a = _ToyBranch()
+            self.b = _ToyBranch()
+
+    processor = object.__new__(ParoProcessor)
+    layer = _ToyLayer()
+    snapshot = processor._snapshot_group_best_state(
+        layer,
+        active_prefixes=("a", "b"),
+    )
+    index_ptr = snapshot["a.index"].data_ptr()
+
+    refreshed = processor._snapshot_group_best_state(
+        layer,
+        active_prefixes=("a",),
+        target_dtype=torch.bfloat16,
+        snapshot=snapshot,
+    )
+
+    assert refreshed is snapshot
+    assert sorted(refreshed) == ["a.index", "a.weight"]
+    assert refreshed["a.weight"].dtype == torch.bfloat16
+    assert torch.equal(refreshed["a.weight"], layer.a.weight.to(torch.bfloat16))
+    assert refreshed["a.index"].data_ptr() == index_ptr
+
+
 def test_paro_quantize_config_accepts_torch_float16_best_state_dtype():
     """Guard direct config construction so torch.float16 snapshots serialize as fp16."""
     cfg = ParoConfig(
