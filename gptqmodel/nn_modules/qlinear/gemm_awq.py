@@ -10,7 +10,7 @@ import torch
 from torch import nn
 
 from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
-from gptqmodel_torch.awq import awq_affine_codes
+from gptqmodel_torch.awq import _AWQ_AFFINE_TILE_ELEMENTS, awq_affine_codes
 
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
@@ -1031,24 +1031,36 @@ class AwqGEMMLinear(AWQuantLinear):
         weight = source_weight_out_in(linear)
         # The checkpoint decodes with the stored scale, so derive the affine
         # codes from that same grid (#5605).
-        intweight = awq_affine_codes(
-            weight, stored_scales, zeros, self.group_size, (1 << self.bits) - 1,
-        ).t().to(torch.int32).contiguous()
-
         best_device = str(linear.weight.device)
 
-        # Avoid: The operator 'aten::__lshift__.Scalar' is not currently implemented for the MPS device
-        if "mps" in best_device:
-            intweight = to_cpu(intweight)
+        def pack_rows(rows: slice) -> torch.Tensor:
+            codes = awq_affine_codes(
+                weight[rows], stored_scales[rows], zeros[rows], self.group_size, (1 << self.bits) - 1,
+            ).t().to(torch.int32).contiguous()
+            # MPS lacks the scalar left shift used by the packer.
+            return _pack_awq_columns(to_cpu(codes) if "mps" in best_device else codes, self.bits)
 
-        qweight = _pack_awq_columns(intweight, self.bits)
+        # Tile along N on whole word boundaries. Only the packed destination
+        # survives between tiles, even for a short final group of words.
+        n, k = weight.shape
+        lanes = 32 // self.bits
+        tile_rows = lanes * max(1, _AWQ_AFFINE_TILE_ELEMENTS // (lanes * max(1, k)))
+        if n <= tile_rows or stored_scales.shape[0] != n or zeros.shape[0] != n:
+            qweight = pack_rows(slice(None))
+        else:
+            target = "cpu" if "mps" in best_device else weight.device
+            qweight = torch.empty((k, n // lanes), dtype=torch.int32, device=target)
+            for start in range(0, n, tile_rows):
+                stop = min(n, start + tile_rows)
+                qweight[:, start // lanes:stop // lanes].copy_(pack_rows(slice(start, stop)))
+
         zeros = zeros.t().contiguous().to(dtype=torch.int32, device=best_device)
 
         if "mps" in best_device:
             zeros = to_cpu(zeros)
 
         qzeros = _pack_awq_columns(zeros, self.bits)
-        self.register_buffer("scales", stored_scales.t().contiguous().clone())
+        self.register_buffer("scales", stored_scales.t().clone(memory_format=torch.contiguous_format))
         if stored_bias is not None:
             self.register_buffer("bias", stored_bias)
         else:
