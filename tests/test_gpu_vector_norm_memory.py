@@ -228,6 +228,151 @@ def test_feature_axis_padded_columns_and_keepdim(device, dtype):
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("order", [0, 1, 2, 3, math.inf, -math.inf, -2])
+def test_feature_axis_explicit_output_dtype_bounded(device, dtype, order):
+    rows, width = 2048, 4096
+    x = torch.randn((rows, width), device=device, dtype=dtype)
+    peak, actual = _cuda_peak_allocated_delta(
+        lambda: linalg_dispatch("vector_norm", x, ord=order, dim=0, dtype=dtype)
+    )
+    assert peak < 2 * 1024 * 1024
+    assert actual.dtype == dtype and actual.shape == (width,)
+    oracle = torch.linalg.vector_norm(x.double(), ord=order, dim=0, dtype=torch.float64)
+    _assert_matches_oracle(actual, oracle)
+
+
+@pytest.mark.parametrize(
+    ("dtype", "requested"),
+    [
+        (torch.float16, None),
+        (torch.float16, torch.float32),
+        (torch.float16, torch.float64),
+        (torch.bfloat16, None),
+        (torch.bfloat16, torch.float32),
+        (torch.bfloat16, torch.float64),
+        (torch.float32, None),
+        (torch.float32, torch.float32),
+        (torch.float32, torch.float64),
+        (torch.float64, None),
+        (torch.float64, torch.float64),
+    ],
+)
+@pytest.mark.parametrize("order", [0, 1, 2, 3, math.inf])
+def test_noncontiguous_last_axis_bounded(device, dtype, requested, order):
+    rows, width = 4096, 4096
+    x = torch.randn((width, rows), device=device, dtype=dtype).T
+    peak, actual = _cuda_peak_allocated_delta(
+        lambda: linalg_dispatch("vector_norm", x, ord=order, dim=1, dtype=requested)
+    )
+    bound = 40 * 1024 * 1024 if dtype == torch.float64 else 2 * 1024 * 1024
+    assert peak < bound
+    assert actual.shape == (rows,)
+    oracle = torch.linalg.vector_norm(x.double(), ord=order, dim=1, dtype=torch.float64)
+    if actual.dtype == torch.float64:
+        torch.testing.assert_close(actual, oracle, rtol=1e-10, atol=0, equal_nan=True)
+    else:
+        _assert_matches_oracle(actual, oracle)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
+def test_noncontiguous_slice_last_axis_fp64_bounded(device, dtype):
+    rows, width = 4096, 4096
+    backing = torch.randn((rows * 2, width), device=device, dtype=dtype)
+    x = backing[::2]
+    peak, actual = _cuda_peak_allocated_delta(
+        lambda: linalg_dispatch("vector_norm", x, ord=2, dim=1, dtype=torch.float64)
+    )
+    assert peak < 64 * 1024 * 1024
+    oracle = torch.linalg.vector_norm(x.double(), ord=2, dim=1, dtype=torch.float64)
+    torch.testing.assert_close(actual, oracle, rtol=1e-10, atol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
+def test_row_strided_last_axis_stays_on_torch(device, dtype):
+    from gptqmodel_torch.linalg._gpu_vector_norm import vector_norm_fallback
+
+    rows, width = 4096, 4096
+    backing = torch.randn((rows * 2, width), device=device, dtype=dtype)
+    x = backing[::2]
+    assert vector_norm_fallback(x, ord=2, dim=1, dtype=None) is None
+    peak, actual = _cuda_peak_allocated_delta(
+        lambda: linalg_dispatch("vector_norm", x, ord=2, dim=1, dtype=None)
+    )
+    assert peak < 2 * 1024 * 1024
+    oracle = torch.linalg.vector_norm(x.double(), ord=2, dim=1, dtype=torch.float64)
+    _assert_matches_oracle(actual, oracle)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+@pytest.mark.parametrize("order", [0, 1, 2, 3, math.inf, -math.inf, -2])
+def test_noncontiguous_feature_axis_fp64_bounded(device, dtype, order):
+    rows, width = 4096, 4096
+    x = torch.randn((width, rows), device=device, dtype=dtype).T
+    peak, actual = _cuda_peak_allocated_delta(
+        lambda: linalg_dispatch("vector_norm", x, ord=order, dim=0, dtype=torch.float64)
+    )
+    assert peak < 40 * 1024 * 1024
+    assert actual.dtype == torch.float64 and actual.shape == (width,)
+    oracle = torch.linalg.vector_norm(x.double(), ord=order, dim=0, dtype=torch.float64)
+    torch.testing.assert_close(actual, oracle, rtol=1e-10, atol=0, equal_nan=True)
+
+
+@pytest.mark.parametrize("order", [0, 1, 2, 3, math.inf, -math.inf, -2, 1.5])
+def test_noncontiguous_feature_axis_special_values(device, order):
+    rows, width = 4096, 4096
+    x = torch.randn((width, rows), device=device, dtype=torch.float32).T
+    x[0].zero_()
+    x[1].fill_(float("inf"))
+    x[2].fill_(float("nan"))
+    x[3, 0] = -0.0
+    actual = linalg_dispatch("vector_norm", x, ord=order, dim=0, dtype=torch.float64)
+    oracle = torch.linalg.vector_norm(x.double(), ord=order, dim=0, dtype=torch.float64)
+    torch.testing.assert_close(actual, oracle, rtol=1e-10, atol=0, equal_nan=True)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("order", [0, 1, 2, 3, math.inf])
+def test_noncontiguous_global_low_precision_fp64_bounded(device, dtype, order):
+    rows, width = 4096, 4096
+    x = torch.randn((width, rows), device=device, dtype=dtype).T
+    peak, actual = _cuda_peak_allocated_delta(
+        lambda: linalg_dispatch("vector_norm", x, ord=order, dim=None, dtype=torch.float64)
+    )
+    assert peak < 40 * 1024 * 1024
+    assert actual.dtype == torch.float64 and actual.shape == ()
+    oracle = torch.linalg.vector_norm(x.double(), ord=order, dim=None, dtype=torch.float64)
+    torch.testing.assert_close(actual, oracle, rtol=1e-10, atol=0, equal_nan=True)
+
+
+@pytest.mark.parametrize("order", [1, 2, math.inf])
+def test_noncontiguous_slice_global_low_precision_fp64_bounded(device, order):
+    rows, width = 4096, 4096
+    backing = torch.randn((rows * 2, width), device=device, dtype=torch.float16)
+    x = backing[::2]
+    peak, actual = _cuda_peak_allocated_delta(
+        lambda: linalg_dispatch("vector_norm", x, ord=order, dim=None, dtype=torch.float64)
+    )
+    assert peak < 48 * 1024 * 1024
+    oracle = torch.linalg.vector_norm(x.double(), ord=order, dim=None, dtype=torch.float64)
+    torch.testing.assert_close(actual, oracle, rtol=1e-10, atol=0)
+
+
+@pytest.mark.parametrize("dim", [None, -1, 0])
+@pytest.mark.parametrize("keepdim", [False, True])
+def test_noncontiguous_fp64_keepdim_shapes(device, dim, keepdim):
+    rows, width = 4096, 4096
+    x = torch.randn((width, rows), device=device, dtype=torch.float16).T
+    actual = linalg_dispatch(
+        "vector_norm", x, ord=2, dim=dim, keepdim=keepdim, dtype=torch.float64
+    )
+    expected = torch.linalg.vector_norm(
+        x, ord=2, dim=dim, keepdim=keepdim, dtype=torch.float64
+    )
+    assert actual.shape == expected.shape and actual.dtype == torch.float64
+    torch.testing.assert_close(actual, expected, rtol=1e-10, atol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("order", [0, 1, 2, 3, math.inf, -math.inf, -2])
 @pytest.mark.parametrize("requested", [None, torch.float32])
 def test_feature_axis_non_l2_fallback_bounded(device, dtype, order, requested):
     rows, width = 2048, 4096

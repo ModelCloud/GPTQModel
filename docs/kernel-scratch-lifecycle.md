@@ -8759,6 +8759,127 @@ quantization-time linear algebra reductions, not token GEMM decode/prefill
 kernels; the `512x4096` rows are the small-matrix regime and the
 `4096x8192`/`8192x16384` rows are the large/prefill-matrix regime.
 
+### Non-contiguous vector-norm fallback scratch
+
+The `vector_norm_fallback` paths above covered contiguous feature-axis and
+FP64-output reductions.  Two large 2-D gaps still reached Torch and
+materialized a full widened plane: an explicit low-precision output dtype
+equal to the input dtype (for example FP16 input with `dtype=torch.float16` on
+the feature axis), and non-contiguous 2-D views (transposed last-axis,
+transposed feature-axis, transposed global and row-sliced views).
+`_gpu_vector_norm` now routes those cases through the contiguous parent when
+one exists, or through fixed 4 Mi-element row/column tiles and chunks.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: non-contiguous and explicit-dtype calls reach Torch"]
+        A["linalg_dispatch vector_norm"] --> B{"try_gpu matched?"}
+        B -- yes --> C["Measured native envelope"]
+        B -- no --> D["vector_norm_fallback"]
+        D --> E{"Existing contiguous feature or FP64 cell?"}
+        E -- yes --> F["Existing native or tiled fallback"]
+        E -- no --> G["Torch vector_norm"]
+        G --> H["Full-plane temporary<br/>96-512 MiB at 4096x8192"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: parent layout and bounded 4 Mi-element tiles"]
+        A["linalg_dispatch vector_norm"] --> B{"try_gpu matched?"}
+        B -- yes --> C["Measured native envelope"]
+        B -- no --> D["vector_norm_fallback"]
+        D --> E{"valid requested dtype<br/>and large enough?"}
+        E -- no --> T["Torch vector_norm"]
+        E -- yes --> F{"2-D feature layout?"}
+        F -- yes --> G["Native feature_norm<br/>FP32 or FP64 accumulator"]
+        F -- no --> H{"non-contiguous 2-D?"}
+        H -- no --> I["Existing contiguous FP64 path"]
+        H -- yes --> J{"dtype float64?"}
+        J -- yes --> K["_noncontiguous_2d_fp64_norm<br/>parent native, 4 Mi tiles or chunks"]
+        J -- no --> L{"last axis and stride(0) == 1?"}
+        L -- yes --> M["_noncontiguous_2d_last_norm<br/>native on parent or tiled last axis"]
+        L -- no --> T
+    end
+    classDef fallback fill:#fde2e2,stroke:#b91c1c,color:#7f1d1d
+    class T fallback
+```
+
+| Path | Before | After |
+| --- | --- | --- |
+| Explicit FP16/BF16 feature-axis output (`dtype` equals input dtype) | Torch widens the full input to FP32 | Native `feature_norm` reads the input directly, accumulates in FP32, and casts the single column vector to the requested dtype |
+| Transposed last-axis 2-D view, non-FP64 output | Torch full-plane temporary | Contiguous parent passed to native `feature_norm` when supported, else 4 Mi-element row tiles |
+| Transposed last-axis 2-D view, FP64 output | Torch full FP64 plane | Native `feature_norm` on the contiguous parent, or 4 Mi-element row tiles |
+| Transposed feature-axis 2-D view, FP64 output | Torch full FP64 plane | Native row norm on the contiguous parent for `ord=2`/`+inf`; otherwise 4 Mi-element row chunks in FP64 or column tiles |
+| Transposed global 2-D low-precision view, FP64 output | Torch full FP64 plane | Native global norm on the contiguous parent for `ord=2`/`+inf`; 4 Mi-element global chunks otherwise |
+| Row-sliced 2-D views | Torch full plane | 4 Mi-element row tiles for last/global reductions, column tiles for feature-axis, 4 Mi-element row chunks for the transposed parent |
+| Row-strided last-axis non-FP64, FP32/FP64-input feature-axis, N-D/middle axes, `out`, autograd, autocast, compiled and functorch calls | Torch | Torch (unchanged) |
+
+The 4 Mi-element tiles and chunks keep every FP64 widening plane at 32 MiB
+and each row-strided copy at 8–16 MiB; row-sliced last-axis and global calls
+peak at 40 MiB because the chunk copy and FP64 plane coexist.  Tile order is
+fixed and no scratch is retained after the call.
+
+Measured on RTX 4090 (GPU 3) and RTX 5090 (GPU 4) on an otherwise idle shared
+host with torch 2.15.0+cu132.  Every case is a `4096x8192` element input
+(33.55M elements); `transposed` cases are contiguous `8192x4096` parents
+viewed transposed, and `slice` cases are `[::2]` row slices of a
+`8192x8192` parent.  Peak is the `torch.cuda.max_memory_allocated` delta for
+one call; latency is the interleaved `bench_ab.ab` median (`rounds=6`,
+`iters=20`, warmup 5).  Per-case noise floors were 3.0–4.4%; the standalone
+`scripts/bench_ab.py --self-check` on the same GPUs measured 3.0%.
+
+| Case | 4090 peak before → after (MiB) | 5090 peak before → after (MiB) | 4090 latency before → after (µs) | 5090 latency before → after (µs) |
+| --- | ---: | ---: | ---: | ---: |
+| `explicit_fp16_feature` | 96.02 → 0.05 | 128.02 → 0.05 | 32.3 → 61.1 | 27.4 → 54.2 |
+| `explicit_bf16_feature` | 96.02 → 0.05 | 128.02 → 0.05 | 35.2 → 65.3 | 27.8 → 54.3 |
+| `transposed_last_none` | 96.01 → 0.02 | 128.01 → 0.02 | 36.9 → 69.6 | 28.5 → 54.2 |
+| `transposed_last_fp32_none` | 96.02 → 0.02 | 128.02 → 0.02 | 154.0 → 360.8 | 96.2 → 102.3 |
+| `transposed_last_f64` | 448.03 → 0.03 | 512.03 → 0.03 | 665.7 → 124.5 | 392.7 → 120.3 |
+| `transposed_last_fp64_none` | 192.03 → 32.06 | 256.03 → 32.06 | 293.5 → 484.9 | 183.5 → 283.9 |
+| `transposed_feature_f64_tiled` | 256.06 → 32.06 | 256.06 → 32.06 | 663.4 → 436.0 | 386.0 → 345.7 |
+| `transposed_feature_f64_native` | 256.06 → 0.06 | 256.06 → 0.06 | 664.3 → 141.5 | 387.1 → 108.4 |
+| `transposed_global_f64_chunked` | 256.00 → 32.00 | 256.00 → 32.01 | 662.6 → 449.3 | 383.4 → 345.0 |
+| `transposed_global_f64_native` | 256.00 → 0.01 | 256.00 → 0.01 | 663.1 → 131.7 | 385.8 → 113.2 |
+| `slice_last_f64` | 256.03 → 40.03 | 256.03 → 40.03 | 662.6 → 396.0 | 383.5 → 278.1 |
+| `slice_feature_f64` | 448.06 → 0.06 | 512.06 → 0.06 | 665.4 → 125.5 | 396.2 → 108.0 |
+| `slice_global_f64` | 256.00 → 40.00 | 256.00 → 40.01 | 664.2 → 582.8 | 387.1 → 416.6 |
+
+Seven cases are faster on both GPUs; the FP64-output native and tiled paths
+range from 1.11x to 5.30x.  The remaining cases are memory-first trade-offs:
+removing a 96–512 MiB full-plane temporary costs latency, most notably the
+transposed non-FP64 paths.  `slice_global_f64` is faster on the RTX 4090 but
+7% slower on the RTX 5090 while removing 216 MiB.  Every case preserves Torch
+output values within the FP64 oracle tolerance (`rtol=1e-10` for FP64 output,
+`2 * eps` or `1e-5` for low-precision/FP32 output) and preserves the
+`out`/autograd/autocast/compiled contract cases on Torch.
+
+Regression coverage lives in
+[`tests/test_gpu_vector_norm_memory.py`](../tests/test_gpu_vector_norm_memory.py)
+(`test_feature_axis_explicit_output_dtype_bounded`,
+`test_noncontiguous_last_axis_bounded`,
+`test_noncontiguous_slice_last_axis_fp64_bounded`,
+`test_row_strided_last_axis_stays_on_torch`,
+`test_noncontiguous_feature_axis_fp64_bounded`,
+`test_noncontiguous_feature_axis_special_values`,
+`test_noncontiguous_global_low_precision_fp64_bounded`,
+`test_noncontiguous_slice_global_low_precision_fp64_bounded` and
+`test_noncontiguous_fp64_keepdim_shapes`).  The benchmark harness is
+[`scripts/bench_vector_norm_layout.py`](../scripts/bench_vector_norm_layout.py).
+
+```bash
+PYTHONPATH=. python scripts/bench_vector_norm_layout.py memory
+PYTHONPATH=. python scripts/bench_vector_norm_layout.py ab --rounds 6 --iters 20
+PYTHONPATH=. python scripts/bench_ab.py --self-check --rounds 6 --iters 20 --size 2048
+PYTHONPATH=. python -m pytest tests/test_gpu_vector_norm.py \
+  tests/test_gpu_vector_norm_memory.py -q
+```
+
+Hardware coverage is RTX 4090 (`sm_89`) and RTX 5090 (`sm_120`); Radeon AI
+PRO R9700 (`gfx1201`) was not available on this host.  No native kernel source
+changed; the native envelopes and `vector_norm_supported` predicate are
+unchanged.
+
 ### Blocked FP64 QR panel scratch
 
 `qr_blocked` previously kept a WY update buffer for every panel, totalling

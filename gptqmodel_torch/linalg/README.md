@@ -35,16 +35,24 @@ avoids full-plane temporaries for large non-last-axis inputs and FP64 outputs:
 low-precision FP16/BF16 feature-axis inputs with `dtype=None` or `float32` use
 the native `feature_norm` kernel for every valid order (the non-L2 orders trade
 a small fixed latency increase for removing the full FP32 widening plane); for
-`dtype=torch.float64`, the native `feature_norm` reads FP16/BF16/FP32 inputs
-for every order with an FP64 accumulator, and the base one-million-element
-column tile remains only when the native kernel is unavailable on a
-low-precision input. Last-axis FP64 output uses native `vector_norm` for ord
-2/+inf (row tiles when alignment fails) and 4 Mi-element row tiles for ord
-0/1/-inf; global FP64 output uses native `vector_norm` for ord 2/+inf and 4
-Mi-element chunks for ord 0/1/3. Global `ord=0` counts in INT32 and the
-`ord=1`/`3` chunk loops release each FP64 plane before allocating the next.
-Other orders, FP64 inputs, N-D feature axes, middle axes and small inputs stay
-on Torch, as do `out`, autograd, autocast, compiled and functorch calls. CPU
+an explicit low-precision output dtype equal to the input dtype uses the same
+native path and casts the result. For `dtype=torch.float64`, the native
+`feature_norm` reads FP16/BF16/FP32 inputs for every order with an FP64
+accumulator, and the base one-million-element column tile remains only when
+the native kernel is unavailable on a low-precision input. Last-axis FP64
+output uses native `vector_norm` for ord 2/+inf (row tiles when alignment
+fails) and 4 Mi-element row tiles for ord 0/1/-inf; global FP64 output uses
+native `vector_norm` for ord 2/+inf and 4 Mi-element chunks for ord 0/1/3.
+Global `ord=0` counts in INT32 and the `ord=1`/`3` chunk loops release each FP64
+plane before allocating the next. Non-contiguous 2-D inputs use the contiguous
+parent when one exists and 4 Mi-element row/column tiles or chunks otherwise:
+transposed last-axis views route through native `feature_norm` on the parent
+(or row tiles for FP64 output), transposed FP64 feature-axis views use native
+row norms or 4 Mi-element row chunks, low-precision transposed global FP64
+reductions use native or chunked global reductions, and row-sliced views use
+the bounded tiles. Other orders, FP64-input feature axes, N-D feature axes,
+middle axes, row-strided non-FP64 last-axis calls and small inputs stay on
+Torch, as do `out`, autograd, autocast, compiled and functorch calls. CPU
 `range_safe_vector_norm_rows` chunks exceptional FP64 recomputation at one
 million elements. The blocked FP64 QR kernel keeps one `n * kPanelColumns` WY
 scratch panel and recomputes it during Q replay.
@@ -68,6 +76,7 @@ triangle and mirroring it in a second launch; the `n²` workspace remains only
 for smaller orders and aliased non-lower-row-major layouts. See
 [GPU linear algebra](../../docs/gpu-linalg.md#bounded-norm-fallbacks-and-blocked-qr-scratch),
 [general vector-norm fallbacks](../../docs/kernel-scratch-lifecycle.md#general-vector-norm-fallbacks-and-fp64-output)
+[non-contiguous vector-norm fallback scratch](../../docs/kernel-scratch-lifecycle.md#non-contiguous-vector-norm-fallback-scratch)
 and [kernel scratch lifecycle](../../docs/kernel-scratch-lifecycle.md#cholesky-inverse-in-place-output-workspace).
 
 ## Module contract
