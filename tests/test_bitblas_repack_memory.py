@@ -605,7 +605,7 @@ def test_convert_to_bitblas_peak_memory_bounded(monkeypatch):
 @pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("zero_dtype", [torch.int32, torch.float32], ids=["int", "float"])
 def test_bitblas_awq_pack_matches_oracle_across_tiles(device, zero_dtype):
-    in_features, out_features, group_size = 1024, 2048, 128
+    in_features, out_features, group_size = 1024, 2064, 128
     groups = in_features // group_size
     out_idx = torch.arange(out_features)
     grp_idx = torch.arange(groups)
@@ -711,8 +711,8 @@ def test_bitblas_awq_pack_peak_memory_bounded():
     module.pack(linear, scales, zeros)
     torch.cuda.synchronize()
     peak = torch.cuda.max_memory_allocated() - base
-    # The full FP32 code plane used to add 64 MiB on top of the 16 MiB codes.
-    assert peak <= 40 * MiB, f"AWQ pack peak {peak / MiB:.2f} MiB exceeds 40 MiB"
+    # Only the compressed output and bounded affine scratch need to coexist.
+    assert peak <= 21 * MiB, f"AWQ pack peak {peak / MiB:.2f} MiB exceeds 21 MiB"
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")
@@ -800,3 +800,16 @@ def test_bitblas_awq_direct_pack_scratch():
     expected, _ = _oracle_awq_weight(source.qweight, source.qzeros, 4)
     assert torch.equal(packed.cpu(), expected)
     assert scratch <= MiB, scratch
+
+
+def test_bitblas_awq_pack_transformed_weights_receive_uncompressed_codes():
+    linear = nn.Linear(128, 16, bias=False, dtype=torch.float16)
+    codes = torch.arange(128).remainder(16).expand(16, 128)
+    with torch.no_grad():
+        linear.weight.copy_(codes - 8)
+    module = _make_target(
+        AWQBitBlasKernel, bits=4, group_size=128, weight_transform=lambda values: values,
+    )
+    module.pack(linear, torch.ones(16, 1), torch.full((16, 1), 8))
+    assert module.qweight.dtype == torch.int8
+    assert torch.equal(module.qweight, codes)
