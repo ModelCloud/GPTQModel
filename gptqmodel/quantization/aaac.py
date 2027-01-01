@@ -118,12 +118,72 @@ def _rank_requests(numel: int) -> List[Tuple[int, int, float]]:
     return requests
 
 
-def _iter_flat_chunks(values: torch.Tensor, width: int):
-    rows = int(values.shape[0])
-    chunk_rows = max(1, _SORT_CHUNK_ELEMENTS // max(1, width))
+class _NormalizedRows:
+    """Lazily materialize bounded FP64 ``weight / scale`` row chunks."""
+
+    def __init__(
+        self,
+        weight: torch.Tensor,
+        scales_positive: torch.Tensor,
+        in_features: int,
+        padded: int,
+        group_size: int,
+    ) -> None:
+        self.weight = weight
+        self.scales_positive = scales_positive
+        self.in_features = int(in_features)
+        self.padded = int(padded)
+        self.group_size = int(group_size)
+        self.shape = (int(weight.shape[0]), self.padded)
+        self.device = weight.device
+
+    def chunk(self, start: int, stop: int) -> torch.Tensor:
+        rows = stop - start
+        chunk = torch.zeros((rows, self.padded), dtype=torch.float64, device=self.device)
+        chunk[:, : self.in_features].copy_(self.weight[start:stop])
+        chunk.view(rows, self.padded // self.group_size, self.group_size).div_(
+            self.scales_positive[start:stop].unsqueeze(-1)
+        )
+        return chunk
+
+
+class _TensorRows:
+    """Expose an already-materialized normalized matrix through ``chunk``."""
+
+    def __init__(self, values: torch.Tensor) -> None:
+        self.values = values
+        self.shape = values.shape
+        self.device = values.device
+
+    def chunk(self, start: int, stop: int) -> torch.Tensor:
+        return self.values[start:stop]
+
+
+def _rows_source(values) -> "_NormalizedRows | _TensorRows":
+    if isinstance(values, (_NormalizedRows, _TensorRows)):
+        return values
+    return _TensorRows(values)
+
+
+def _materialize_rows(source, width: int) -> torch.Tensor:
+    if isinstance(source, _TensorRows):
+        return source.values
+    rows, cols = int(source.shape[0]), int(source.shape[1])
+    out = torch.empty((rows, int(width)), dtype=torch.float64, device=source.device)
+    chunk_rows = max(1, _ROW_CHUNK_ELEMENTS // max(1, cols))
     for start in range(0, rows, chunk_rows):
         stop = min(start + chunk_rows, rows)
-        yield values[start:stop, :width].reshape(-1)
+        out[start:stop] = source.chunk(start, stop)[:, : int(width)]
+    return out
+
+
+def _iter_flat_chunks(source, width: int):
+    rows = int(source.shape[0])
+    cols = int(source.shape[1])
+    chunk_rows = max(1, _SORT_CHUNK_ELEMENTS // max(1, cols))
+    for start in range(0, rows, chunk_rows):
+        stop = min(start + chunk_rows, rows)
+        yield source.chunk(start, stop)[:, :width].reshape(-1)
 
 
 def _tables_from_rank_values(rank_values: Dict[int, torch.Tensor], requests) -> torch.Tensor:
@@ -160,7 +220,7 @@ def _initial_tables_direct(values: torch.Tensor, width: int) -> torch.Tensor:
     return torch.stack(rows)
 
 
-def _initial_tables(normalized: torch.Tensor, width: int = None) -> torch.Tensor:
+def _initial_tables(normalized, width: int = None) -> torch.Tensor:
     """FP64 quantile initial tables with bounded sort scratch.
 
     Small inputs keep one stable sort.  Larger inputs locate the required
@@ -169,20 +229,21 @@ def _initial_tables(normalized: torch.Tensor, width: int = None) -> torch.Tensor
     to the direct sort so every value stays bitwise identical to that oracle.
     """
 
+    source = _rows_source(normalized)
     if width is None:
-        width = int(normalized.shape[1])
-    numel = int(normalized.shape[0]) * int(width)
+        width = int(source.shape[1])
+    numel = int(source.shape[0]) * int(width)
     if numel == 0:
         raise ValueError("AAAC normalized weight must be non-empty.")
     if numel <= _SORT_CHUNK_ELEMENTS:
-        return _initial_tables_direct(normalized, width)
+        return _initial_tables_direct(_materialize_rows(source, width), width)
     requests = _rank_requests(numel)
     ranks = sorted({lo for lo, _, _ in requests} | {hi for _, hi, _ in requests})
 
     # First pass: value range.  Only scalar reductions survive this pass.
     min_v = None
     max_v = None
-    for chunk in _iter_flat_chunks(normalized, width):
+    for chunk in _iter_flat_chunks(source, width):
         lo, hi = chunk.aminmax()
         min_v = lo if min_v is None else torch.minimum(min_v, lo)
         max_v = hi if max_v is None else torch.maximum(max_v, hi)
@@ -190,18 +251,18 @@ def _initial_tables(normalized: torch.Tensor, width: int = None) -> torch.Tensor
     max_scalar = float(max_v.item())
     span = max_scalar - min_scalar
     if not math.isfinite(span) or span <= 0.0:
-        return _initial_tables_direct(normalized, width)
+        return _initial_tables_direct(_materialize_rows(source, width), width)
 
     bins = _HISTOGRAM_BINS
     inv = bins / span
-    hist = torch.zeros(bins, dtype=torch.int64, device=normalized.device)
-    for chunk in _iter_flat_chunks(normalized, width):
+    hist = torch.zeros(bins, dtype=torch.int64, device=source.device)
+    for chunk in _iter_flat_chunks(source, width):
         idx = torch.floor((chunk - min_scalar) * inv).to(torch.int64)
         idx.clamp_(0, bins - 1)
         hist += torch.bincount(idx, minlength=bins)
 
     cumulative = hist.cumsum(0)
-    rank_t = torch.tensor(ranks, dtype=torch.int64, device=normalized.device)
+    rank_t = torch.tensor(ranks, dtype=torch.int64, device=source.device)
     rank_bins = torch.searchsorted(cumulative, rank_t, right=True)
     offsets = torch.where(
         rank_bins > 0,
@@ -217,10 +278,10 @@ def _initial_tables(normalized: torch.Tensor, width: int = None) -> torch.Tensor
     # A large bin can still be trivial when every value in it is identical.
     uniform_values: Dict[int, torch.Tensor] = {}
     if large_bins:
-        large_min = torch.full((len(large_bins),), float("inf"), dtype=torch.float64, device=normalized.device)
-        large_max = torch.full((len(large_bins),), float("-inf"), dtype=torch.float64, device=normalized.device)
+        large_min = torch.full((len(large_bins),), float("inf"), dtype=torch.float64, device=source.device)
+        large_max = torch.full((len(large_bins),), float("-inf"), dtype=torch.float64, device=source.device)
         # Compare membership against the same linear bin map used above.
-        for chunk in _iter_flat_chunks(normalized, width):
+        for chunk in _iter_flat_chunks(source, width):
             idx = torch.floor((chunk - min_scalar) * inv).to(torch.int64)
             idx.clamp_(0, bins - 1)
             for j, b in enumerate(large_bins):
@@ -236,7 +297,7 @@ def _initial_tables(normalized: torch.Tensor, width: int = None) -> torch.Tensor
             if bool((large_min[j] == large_max[j]).item()):
                 uniform_values[b] = large_min[j].clone()
             else:
-                return _initial_tables_direct(normalized, width)
+                return _initial_tables_direct(_materialize_rows(source, width), width)
 
     remaining_ranks = [r for r, b in zip(ranks, rank_bin_list) if b not in uniform_values]
     if not remaining_ranks:
@@ -246,16 +307,16 @@ def _initial_tables(normalized: torch.Tensor, width: int = None) -> torch.Tensor
     target_bins = torch.tensor(
         sorted({b for b in rank_bin_list if b not in uniform_values}),
         dtype=torch.int64,
-        device=normalized.device,
+        device=source.device,
     )
     total_candidates = int(hist[target_bins].sum().item())
     if total_candidates > _HISTOGRAM_COLLECT_LIMIT:
-        return _initial_tables_direct(normalized, width)
+        return _initial_tables_direct(_materialize_rows(source, width), width)
 
     values_list = []
     ids_list = []
     num_targets = target_bins.numel()
-    for chunk in _iter_flat_chunks(normalized, width):
+    for chunk in _iter_flat_chunks(source, width):
         idx = torch.floor((chunk - min_scalar) * inv).to(torch.int64)
         idx.clamp_(0, bins - 1)
         target_index = torch.searchsorted(target_bins, idx)
@@ -265,9 +326,9 @@ def _initial_tables(normalized: torch.Tensor, width: int = None) -> torch.Tensor
         ids_list.append(target_index_clamped[hit])
 
     all_values = (
-        torch.cat(values_list) if values_list else torch.empty((0,), dtype=torch.float64, device=normalized.device)
+        torch.cat(values_list) if values_list else torch.empty((0,), dtype=torch.float64, device=source.device)
     )
-    all_ids = torch.cat(ids_list) if ids_list else torch.empty((0,), dtype=torch.int64, device=normalized.device)
+    all_ids = torch.cat(ids_list) if ids_list else torch.empty((0,), dtype=torch.int64, device=source.device)
     sorted_bins: Dict[int, torch.Tensor] = {}
     for j, b_tensor in enumerate(target_bins.tolist()):
         b = int(b_tensor)
@@ -318,7 +379,7 @@ def _nearest_codes(
 
 def _assign(
     tables: torch.Tensor,
-    normalized: torch.Tensor,
+    normalized,
     column_weight: torch.Tensor,
     selection_group_size: int,
     *,
@@ -345,7 +406,7 @@ def _assign(
     total = torch.zeros((), dtype=torch.float64, device=normalized.device)
     for start in range(0, rows, chunk_rows):
         stop = min(start + chunk_rows, rows)
-        values = normalized[start:stop]
+        values = normalized.chunk(start, stop)
         chunk_len = stop - start
         code0, dist0 = _nearest_codes(values, tables[0], return_codes=need_codes, code_dtype=code_dtype)
         dist0.mul_(column_weight.unsqueeze(0))
@@ -376,7 +437,7 @@ def _assign(
 def _update_tables(
     tables: torch.Tensor,
     sigma: torch.Tensor,
-    normalized: torch.Tensor,
+    normalized,
     column_weight: torch.Tensor,
     selection_group_size: int,
     inner_iters: int,
@@ -391,7 +452,7 @@ def _update_tables(
             sum_weighted = torch.zeros(codec.AAAC_TABLE_SIZE, dtype=torch.float64, device=normalized.device)
             for start in range(0, rows, chunk_rows):
                 stop = min(start + chunk_rows, rows)
-                values = normalized[start:stop]
+                values = normalized.chunk(start, stop)
                 assigned = (sigma[start:stop] == bool(table_index)).repeat_interleave(selection_group_size, dim=1)
                 assigned.logical_and_(column_weight.unsqueeze(0) > 0)
                 if not bool(assigned.any()):
@@ -449,6 +510,8 @@ def _skipped_result(
     group_size: int,
     selection_group_size: int,
     reason: str,
+    *,
+    return_quantized_weight: bool = True,
 ) -> AAACQuantResult:
     out_features, in_features = int(weight.shape[0]), int(weight.shape[1])
     padded = codec.padded_in_features(in_features, group_size)
@@ -462,7 +525,11 @@ def _skipped_result(
         selection = codec.pack_selection(sigma)
     else:
         selection = torch.empty((0,), dtype=torch.uint8, device=weight.device)
-    quantized = torch.zeros((out_features, in_features), dtype=torch.float32, device=weight.device)
+    quantized = (
+        torch.zeros((out_features, in_features), dtype=torch.float32, device=weight.device)
+        if return_quantized_weight
+        else None
+    )
     stats: Dict[str, Any] = {
         "objective": 0.0,
         "objective_history": [],
@@ -512,6 +579,43 @@ def _objective_from_decoded(
     for start in range(0, out_features, chunk_rows):
         stop = min(start + chunk_rows, out_features)
         total.add_(_objective_chunk(weight[start:stop], decoded[start:stop], imp))
+    return float(total.item())
+
+
+def _objective_from_payload(
+    weight: torch.Tensor,
+    importance: torch.Tensor,
+    indices: torch.Tensor,
+    scales: torch.Tensor,
+    tables: torch.Tensor,
+    selection: Optional[torch.Tensor],
+    *,
+    group_size: int,
+    selection_group_size: int,
+) -> float:
+    """Score a packed payload in the same bounded row chunks as a full decode."""
+
+    out_features, in_features = int(weight.shape[0]), int(weight.shape[1])
+    imp = importance.to(device=indices.device, dtype=torch.float64)
+    chunk_rows = max(1, min(out_features, _OBJECTIVE_CHUNK_ELEMENTS // max(1, in_features)))
+    total = torch.zeros((), dtype=torch.float64, device=indices.device)
+    for start in range(0, out_features, chunk_rows):
+        stop = min(start + chunk_rows, out_features)
+        decoded = codec.decode_weight_tile(
+            indices,
+            scales,
+            tables,
+            selection,
+            out_features=out_features,
+            in_features=in_features,
+            group_size=int(group_size),
+            selection_group_size=int(selection_group_size),
+            row_start=start,
+            row_end=stop,
+            dtype=torch.float32,
+        )
+        total.add_(_objective_chunk(weight[start:stop], decoded, imp))
+        del decoded
     return float(total.item())
 
 
@@ -569,6 +673,7 @@ def aaac_solve(
     selection_group_size: int = 16,
     outer_iters: int = 3,
     inner_iters: int = 10,
+    return_quantized_weight: bool = True,
 ) -> AAACQuantResult:
     """Quantize a ``[out, in]`` weight matrix against per-column importance."""
 
@@ -583,22 +688,18 @@ def aaac_solve(
     device = weight.device
     imp = importance.to(device=device, dtype=torch.float64)
     if not bool((imp > 0).any()):
-        return _skipped_result(weight, group_size, selection_group_size, "zero_importance")
+        return _skipped_result(
+            weight,
+            group_size,
+            selection_group_size,
+            "zero_importance",
+            return_quantized_weight=return_quantized_weight,
+        )
 
     padded = codec.padded_in_features(in_features, group_size)
     scale_bytes, scale_values = codec.encode_scales(weight, group_size, selection_group_size)
     scales_positive = scale_values.to(device=device, dtype=torch.float64)
-    groups = padded // group_size
-    normalized = torch.zeros((out_features, padded), dtype=torch.float64, device=device)
-    chunk_rows = max(1, min(out_features, _ROW_CHUNK_ELEMENTS // max(1, padded)))
-    for start in range(0, out_features, chunk_rows):
-        stop = min(start + chunk_rows, out_features)
-        rows = stop - start
-        chunk = torch.zeros((rows, padded), dtype=torch.float64, device=device)
-        chunk[:, :in_features].copy_(weight[start:stop])
-        chunk.view(rows, groups, group_size).div_(scales_positive[start:stop].unsqueeze(-1))
-        normalized[start:stop] = chunk
-        del chunk
+    normalized = _NormalizedRows(weight, scales_positive, in_features, padded, group_size)
     column_weight = torch.zeros(padded, dtype=torch.float64, device=device)
     column_weight[:in_features] = imp
 
@@ -634,24 +735,37 @@ def aaac_solve(
         scale_bytes, _ = codec.encode_scales(weight, group_size, selection_group_size, selection=sigma)
     selection = _packed_selection(sigma, group_size, selection_group_size)
     selection_arg = None if selection_group_size == group_size else selection
-    decoded = torch.empty((out_features, in_features), dtype=torch.float32, device=device)
-    tile_rows = max(1, (1 << 20) // max(1, padded))
-    for start in range(0, out_features, tile_rows):
-        stop = min(start + tile_rows, out_features)
-        decoded[start:stop] = codec.decode_weight_tile(
+    if return_quantized_weight:
+        decoded = torch.empty((out_features, in_features), dtype=torch.float32, device=device)
+        tile_rows = max(1, (1 << 20) // max(1, padded))
+        for start in range(0, out_features, tile_rows):
+            stop = min(start + tile_rows, out_features)
+            decoded[start:stop] = codec.decode_weight_tile(
+                indices,
+                scale_bytes,
+                encoded_tables,
+                selection_arg,
+                out_features=out_features,
+                in_features=in_features,
+                group_size=group_size,
+                selection_group_size=selection_group_size,
+                row_start=start,
+                row_end=stop,
+                dtype=torch.float32,
+            )
+        objective = _objective_from_decoded(weight, importance, decoded)
+    else:
+        decoded = None
+        objective = _objective_from_payload(
+            weight,
+            importance,
             indices,
             scale_bytes,
             encoded_tables,
             selection_arg,
-            out_features=out_features,
-            in_features=in_features,
             group_size=group_size,
             selection_group_size=selection_group_size,
-            row_start=start,
-            row_end=stop,
-            dtype=torch.float32,
         )
-    objective = _objective_from_decoded(weight, importance, decoded)
     stats: Dict[str, Any] = {
         "objective": float(objective),
         "objective_history": [float(value) for value in objective_history],
@@ -795,6 +909,7 @@ class AAAC:
         selection_group_size = getattr(self.qcfg, "selection_group_size", 16)
         outer_iters = getattr(self.qcfg, "outer_iters", 3)
         inner_iters = getattr(self.qcfg, "inner_iters", 10)
+        return_quantized_weight = bool(getattr(self, "return_quantized_weight", True))
         if self.nsamples == 0:
             result = aaac_solve(
                 weight,
@@ -803,6 +918,7 @@ class AAAC:
                 selection_group_size=selection_group_size,
                 outer_iters=outer_iters,
                 inner_iters=inner_iters,
+                return_quantized_weight=return_quantized_weight,
             )
             result.stats["skip_reason"] = "no_calibration_samples"
         else:
@@ -813,6 +929,7 @@ class AAAC:
                 selection_group_size=selection_group_size,
                 outer_iters=outer_iters,
                 inner_iters=inner_iters,
+                return_quantized_weight=return_quantized_weight,
             )
         duration = time.time() - start
         loss = float(result.stats.get("objective", 0.0))

@@ -11,16 +11,22 @@ and pass once every stage writes bounded tiles into its owned output.
 
 from __future__ import annotations
 
+import threading
+
 import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel.looper import aaac_processor as processor_module
+from gptqmodel.looper.aaac_processor import AAACProcessor
+from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.nn_modules.qlinear.aaac import AAACLinear
 from gptqmodel.quantization import FORMAT
 from gptqmodel.quantization import aaac as aaac_module
 from gptqmodel.quantization import aaac_codec as codec
 from gptqmodel.quantization.aaac import AAAC, AAACQuantResult, aaac_solve
 from gptqmodel.utils.backend import BACKEND
+from gptqmodel_torch.conv1d import Conv1D
 from tests.test_torch_helpers_scratch_memory import _measure_peak_mib
 
 
@@ -329,3 +335,180 @@ def test_aaac_decode_weight_tile_matches_full(group_size, selection_group_size, 
         )
     stitched = torch.cat(tiles, dim=0)
     assert _bitwise_equal(stitched, full)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_aaac_solver_normalized_chunks_bounded(monkeypatch, device):
+    target = torch.device(device)
+    monkeypatch.setattr(aaac_module, "_ROW_CHUNK_ELEMENTS", 4_096, raising=False)
+    monkeypatch.setattr(aaac_module, "_SORT_CHUNK_ELEMENTS", 4_096, raising=False)
+    monkeypatch.setattr(aaac_module, "_OBJECTIVE_CHUNK_ELEMENTS", 4_096, raising=False)
+    monkeypatch.setattr(codec, "_SCALE_CHUNK_ELEMENTS", 4_096, raising=False)
+    generator = torch.Generator().manual_seed(41)
+    weight = torch.randn(128, 128, dtype=torch.float64, generator=generator).to(target)
+    importance = (torch.rand(128, dtype=torch.float64, generator=generator) + 0.1).to(target)
+
+    def run():
+        return aaac_solve(
+            weight,
+            importance,
+            group_size=128,
+            selection_group_size=16,
+            outer_iters=1,
+            inner_iters=1,
+        )
+
+    peak = _measure_peak_mib(target, run, ignore=(weight, importance))
+    assert peak < 0.50
+
+
+def _processor_run(device, *, calculate, out_features=128, in_features=256, dtype=torch.float32):
+    target = torch.device(device)
+    torch.manual_seed(7)
+    linear = nn.Linear(in_features, out_features, bias=True).to(device=target, dtype=dtype)
+    named = NamedModule(linear, "projection", "projection", 0)
+    task = AAAC(named)
+    task.return_quantized_weight = bool(calculate)
+    generator = torch.Generator().manual_seed(9)
+    inputs = torch.randn(4, in_features, dtype=torch.float64, generator=generator).to(target)
+    task.add_batch(inputs)
+    processor = AAACProcessor.__new__(AAACProcessor)
+    processor.tasks = {"projection": task}
+    processor.calculate_w_wq_diff = calculate
+    processor.lock = threading.RLock()
+    processor.draw_progress = lambda *args, **kwargs: None
+    processor.record_stat_row = lambda *args, **kwargs: None
+    processor.process(named)
+    return named, processor
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("calculate", [False, True])
+def test_aaac_processor_peak_scratch_bounded(monkeypatch, device, calculate):
+    monkeypatch.setattr(aaac_module, "_ROW_CHUNK_ELEMENTS", 4_096, raising=False)
+    monkeypatch.setattr(aaac_module, "_SORT_CHUNK_ELEMENTS", 4_096, raising=False)
+    monkeypatch.setattr(aaac_module, "_OBJECTIVE_CHUNK_ELEMENTS", 4_096, raising=False)
+    monkeypatch.setattr(codec, "_SCALE_CHUNK_ELEMENTS", 4_096, raising=False)
+    monkeypatch.setattr(processor_module, "_COPY_TILE_ELEMENTS", 4_096, raising=False)
+
+    def run():
+        return _processor_run(device, calculate=calculate)
+
+    peak = _measure_peak_mib(torch.device(device), run)
+    assert peak < 0.70
+
+
+def test_aaac_solver_omits_quantized_weight_but_matches():
+    generator = torch.Generator().manual_seed(53)
+    weight = torch.randn(19, 67, dtype=torch.float64, generator=generator)
+    importance = torch.rand(67, dtype=torch.float64, generator=generator) + 0.1
+    full = aaac_solve(
+        weight,
+        importance,
+        group_size=16,
+        selection_group_size=4,
+        outer_iters=1,
+        inner_iters=2,
+    )
+    lean = aaac_solve(
+        weight,
+        importance,
+        group_size=16,
+        selection_group_size=4,
+        outer_iters=1,
+        inner_iters=2,
+        return_quantized_weight=False,
+    )
+    assert lean.quantized_weight is None
+    for name in ("indices", "scales", "tables", "selection"):
+        assert _bitwise_equal(getattr(lean, name), getattr(full, name))
+    assert lean.stats["objective"] == full.stats["objective"]
+    assert lean.stats["objective_history"] == full.stats["objective_history"]
+
+    skipped = aaac_solve(
+        weight,
+        torch.zeros_like(importance),
+        group_size=16,
+        selection_group_size=4,
+        return_quantized_weight=False,
+    )
+    assert skipped.skipped
+    assert skipped.quantized_weight is None
+
+
+@pytest.mark.parametrize("layout", ["linear", "conv1d"])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("return_weight", [True, False])
+def test_aaac_processor_decoded_copies_match_full_decode(monkeypatch, layout, dtype, return_weight):
+    monkeypatch.setattr(processor_module, "_COPY_TILE_ELEMENTS", 256, raising=False)
+    torch.manual_seed(61)
+    out_features, in_features = 9, 33
+    if layout == "linear":
+        linear = nn.Linear(in_features, out_features, bias=False)
+    else:
+        linear = Conv1D(out_features, in_features)
+    with torch.no_grad():
+        linear.weight.normal_(0, 0.5)
+    linear = linear.to(dtype=dtype)
+    named = NamedModule(linear, "projection", "projection", 0)
+    weight = linear.weight.detach()
+    solve_weight = weight.t() if layout == "conv1d" else weight
+    generator = torch.Generator().manual_seed(63)
+    importance = torch.rand(in_features, dtype=torch.float64, generator=generator) + 0.1
+    result = aaac_solve(
+        solve_weight.to(torch.float32),
+        importance,
+        group_size=16,
+        selection_group_size=4,
+        outer_iters=1,
+        inner_iters=1,
+        return_quantized_weight=return_weight,
+    )
+    selection = result.selection if result.selection_group_size < result.group_size else None
+    full = codec.decode_weight_tile(
+        result.indices,
+        result.scales,
+        result.tables,
+        selection,
+        out_features=result.out_features,
+        in_features=result.in_features,
+        group_size=result.group_size,
+        selection_group_size=result.selection_group_size,
+        dtype=torch.float32,
+    )
+    expected_diff = solve_weight.to(torch.float32) - full
+    expected_wq = full.to(dtype)
+    if layout == "conv1d":
+        expected_diff = expected_diff.t()
+        expected_wq = expected_wq.t()
+    diff, wq = AAACProcessor._decoded_copies(named, result)
+    assert wq.device.type == "cpu"
+    assert _bitwise_equal(diff, expected_diff)
+    assert _bitwise_equal(wq, expected_wq)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_aaac_processor_eora_copies_match_full_decode(device):
+    named, processor = _processor_run(device, calculate=True, out_features=9, in_features=33, dtype=torch.float32)
+    try:
+        result = named.state["aaac_result"]
+        selection = result.selection if result.selection_group_size < result.group_size else None
+        full = codec.decode_weight_tile(
+            result.indices,
+            result.scales,
+            result.tables,
+            selection,
+            out_features=result.out_features,
+            in_features=result.in_features,
+            group_size=result.group_size,
+            selection_group_size=result.selection_group_size,
+            dtype=torch.float32,
+        )
+        expected_diff = named.module.weight.data.cpu().to(torch.float32) - full
+        expected_wq = full.to(dtype=torch.float32)
+        assert named.state["wq"].device.type == "cpu"
+        assert _bitwise_equal(named.state["w_wq_diff"], expected_diff)
+        assert _bitwise_equal(named.state["wq"], expected_wq)
+        assert result.quantized_weight is None
+    finally:
+        processor._remove_packed_replay(named)

@@ -20943,6 +20943,80 @@ commit at 35.29 MiB (solver 640x640), 96.01 MiB (`add_batch` 1024x4096) and
 28.63/32.62 MiB (linear forward `M=1`/`M=512` at 1024x1024), and pass after the
 change.
 
+## AAAC processor replay and normalized solver scratch
+
+The earlier AAAC pass bounded row chunks and output tiles but still held the
+whole normalized FP64 weight in `aaac_solve` and, in `AAACProcessor`, packed a
+CPU `AAACLinear`, copied it to the layer device, materialized the full FP32
+decoded weight, built the EoRA residual with a second full FP32 cast, and
+copied the replay weight to CPU while its GPU copy was live.  The normalized
+matrix is now a lazy row-chunk view of the source weight and scales, the
+processor packs its temporary replay directly on the layer device, and the
+decoded weight, EoRA residual and CPU replay copy are only produced when EoRA
+requests them.
+
+```mermaid
+flowchart LR
+    subgraph OLD_PROC["Old processor and solver planes"]
+        W0["weight"] --> N0["full FP64 normalized matrix"]
+        W0 --> D0["full FP32 decoded weight"]
+        D0 --> C0["FP32 cast copy"]
+        W0 --> T0["FP32 weight copy"]
+        T0 --> X0["FP32 residual plane"]
+        C0 --> CPU0["CPU replay weight copy"]
+        R0["CPU packed replay"] --> G0["replay copy on layer device"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW_PROC["New processor and solver chunks"]
+        W1["weight rows and scales"] --> N1["bounded FP64 normalized chunk"]
+        N1 --> S1["table assignment and update"]
+        W1 --> E1{"EoRA requested"}
+        E1 -->|no| P1["packed payload only"]
+        E1 -->|yes| D1["decoded payload tiles"]
+        D1 --> X1["one owned FP32 residual plane"]
+        D1 --> CPU1["direct CPU replay copy"]
+        P1 --> R1["replay buffers on layer device"]
+        X1 --> R1
+        CPU1 --> R1
+    end
+```
+
+| Mechanism | Previous transient | Current lifetime |
+| --- | --- | --- |
+| `aaac_solve` normalization | Full `out_features x padded` FP64 normalized matrix retained for the whole solve | Bounded FP64 row chunk recomputed from the weight and scale rows for each pass |
+| Processor decoded weight | Full FP32 `quantized_weight` decoded for every AAAC layer | Omitted unless EoRA needs `w_wq_diff`; otherwise scored from bounded decode tiles |
+| EoRA residual and replay copy | Separate FP32 weight cast, FP32 residual plane, FP32 decoded plane and CPU copy of the GPU replay weight | One owned FP32 residual plane and one direct CPU module-dtype copy |
+| Temporary replay module | CPU `AAACLinear` payload packed then moved with `.to(layer_device)` | Buffers allocated directly on the layer device before packing |
+
+The packed indices, scales, BF16 tables, selection bitmap, decoded weight,
+EoRA residual and CPU replay weight remain bitwise identical to the previous
+implementation on CPU and CUDA; the objective and objective history are
+unchanged.  No dense decoded weight is retained by the processor; EoRA still
+receives the full residual tensor it requires.
+
+Measured with `scripts/bench_aaac_scratch.py` on an RTX 4090 (GPU 1, SM89,
+torch 2.15.0+cu132) on a shared host whose load average was 80.6 at the start
+of the rounds.  Baseline and candidate ran in alternating separate processes;
+each cell is the median of 3 rounds of 5 iterations after warm-up, and peak is
+the synchronized `torch.cuda.max_memory_allocated` delta around one call.
+
+| Case | Peak before (MiB) | Peak after (MiB) | Median before (ms) | Median after (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Solver `1024x1024`, `g=128`, `S=16`, `outer=3`, `inner=10` | 34.21 | 34.21 | 60.1 | 61.8 |
+| Solver `4096x4096`, `g=128`, `S=16`, `outer=1`, `inner=1` | 219.00 | 112.00 | 81.3 | 82.4 |
+| Processor `2048x2048` FP16, no EoRA | 78.80 | 62.05 | 385.0 | 203.0 |
+| Processor `2048x2048` FP16, EoRA residual and copy | 78.80 | 62.05 | 397.2 | 241.6 |
+
+The `1024x1024` solver case keeps the same peak because its 1M-element
+normalized matrix fits one 2M-element row chunk; the latency change is within
+the shared-host noise floor.  `tests/test_aaac_scratch_memory.py` pins the new
+chunked normalization and processor peaks; on the base commit its new nodes
+fail at 0.541 MiB (solver 128x128 with 4K-element chunk constants) and
+0.807 MiB (processor 128x256) against limits of 0.50 and 0.70 MiB.
+
 ## SliM-LLM solver and inference scratch
 
 SliM-LLM's solver builds a FP32 working weight copy, searches SBA and SQC

@@ -234,6 +234,7 @@ class AAACLinear(WeightOnlyQuantLinear):
         name: Optional[str] = None,
         lm_head_name: Optional[str] = None,
         layout_version: str = AAAC_LAYOUT_VERSION,
+        device: Optional[torch.device | str] = None,
         **kwargs,
     ):
         del lm_head_name
@@ -276,6 +277,7 @@ class AAACLinear(WeightOnlyQuantLinear):
         self.sym = False
         self.scale_type = scale_type_for_group_size(requested_group_size)
         self.layout_version = layout_version
+        self._buffer_device = torch.device(device) if device is not None else None
         if self.bits != 4:
             raise ValueError(f"AAACLinear supports bits [4], got {self.bits!r}.")
         self._packed_validated = False
@@ -287,7 +289,7 @@ class AAACLinear(WeightOnlyQuantLinear):
     # ------------------------------------------------------------------ buffers
     def _allocate_buffers(self, *, bias: bool) -> None:
         n, k = self.out_features, self.in_features
-        device = getattr(self, "device", None)
+        device = getattr(self, "_buffer_device", None)
         if not isinstance(device, (torch.device, str)):
             device = torch.get_default_device()
         padded = padded_in_features(k, self.group_size)
