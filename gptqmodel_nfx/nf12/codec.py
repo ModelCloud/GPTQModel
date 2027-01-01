@@ -310,9 +310,15 @@ def rowmajor_pack_cpu(packed: torch.Tensor, escapes: torch.Tensor, exp_base: int
         # [super-row, K block, lane=4*row+group, atom, row-half, metadata/low bytes]
         # -> [logical row, K block, group=4*atom+group, metadata/low bytes]
         order = (0, 5, 2, 1, 4, 3, 6)
-        metas = selected.unflatten(2, (8, 4)).permute(order).reshape(len(slab), k_blocks, 32)
-        lows = row_lows.unflatten(2, (8, 4)).permute(order).reshape(len(slab), k_blocks, 64)
-        result[start : start + len(slab)].copy_(torch.cat((metas, lows), -1).reshape(len(slab), width))
+        # View the destination in lane order so neither permuted plane nor
+        # their concatenation needs a contiguous slab-sized temporary.
+        metas = selected.unflatten(2, (8, 4)).permute(order)
+        lows = row_lows.unflatten(2, (8, 4)).permute(order)
+        dest = result[start : start + len(slab)].view(len(slab), k_blocks, 96)
+        dest[..., :32].view_as(metas).copy_(metas)
+        dest[..., 32:].view_as(lows).copy_(lows)
+        # Release low-byte scratch and masks before preparing the next slab.
+        del lows, row_words, row_lows, low, escaped, collision, old_ids
     return result, torch.cat(parts)
 
 

@@ -1242,6 +1242,22 @@ def test_nf12_encode_bounds_group_scratch_and_preserves_escape_indices():
     assert probe.peak <= 24 * weight.numel()
 
 
+def test_nf12_rowmajor_pack_bounds_scratch_and_preserves_lane_order():
+    # One full slab plus a tail. Exponents 126 and 127 both encode offset 3
+    # above base 60, giving the positive pair metadata byte 0x1b.
+    low = torch.arange(528 * 128).reshape(528, 128).to(torch.uint8)
+    weight = (low.to(torch.int16) | 0x3F00).view(torch.bfloat16)
+    packed, escapes, base = nf12_codec.encode(weight, exp_base=60)
+    with _PeakLiveBytes(ignore=(packed, escapes)) as probe:
+        result, records = nf12_codec.rowmajor_pack_cpu(packed, escapes, base)
+    assert records.numel() == 0
+    blocks = result.view(528, 2, 96)
+    assert (blocks[..., :32] == 0x1B).all()
+    expected = low.view(528, 2, 4, 2, 4, 2).transpose(-3, -2).reshape(528, 2, 64)
+    assert torch.equal(blocks[..., 32:], expected)
+    assert probe.peak <= 3 * packed.numel()
+
+
 def _peak_bytes(module, x):
     with torch.inference_mode():
         for _ in range(2):
