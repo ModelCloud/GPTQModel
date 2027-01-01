@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-from ..owlvit.configuration import OwlViTConfig, OwlViTVisionConfig
+from ..owlvit.configuration import OwlViTConfig, OwlViTTextConfig, OwlViTVisionConfig
 
 
 class Owlv2Config(OwlViTConfig):
@@ -20,3 +20,7 @@ class Owlv2Config(OwlViTConfig):
 class Owlv2VisionConfig(OwlViTVisionConfig):
     model_type = "owlv2_vision_model"
     patch_size: int = 16
+
+
+class Owlv2TextConfig(OwlViTTextConfig):
+    model_type = "owlv2_text_model"

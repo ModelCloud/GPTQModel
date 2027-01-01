@@ -163,6 +163,7 @@
     "owlvit_text_model": "OwlViTTextQModel",
     "owlvit_vision_model": "OwlViTVisionQModel",
     "owlv2": "Owlv2QModel",
+    "owlv2_text_model": "Owlv2TextQModel",
     "owlv2_vision_model": "Owlv2VisionQModel",
     "yolos": "YolosQModel",
     "d_fine": "DFineQModel",
@@ -1877,6 +1878,17 @@
     },
     "OwlViTVisionQModel/gptq": {
       "layers": ["vision_model.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "Owlv2TextQModel/gptq": {
+      "layers": ["text_model.encoder.layers"],
       "blocks": [
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],

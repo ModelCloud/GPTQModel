@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **529 registered model types**: **75 qualified** and **454 not
+accounts for all **530 registered model types**: **75 qualified** and **455 not
 qualified for the standard dense executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. The standard matrix
@@ -486,6 +486,7 @@ layout alone does not authorize it.
 | `ovis2_6_moe` | `Ovis2_6_MoeQModel` | Package-owned Ovis2.6 NaViT/soft-visual-vocabulary wrapper with native Qwen3 MoE; fusion executor has not been qualified. |
 | `ovis2_6_next` | `Ovis2_6_NextQModel` | Package-owned Ovis2.6 NaViT/soft-visual-vocabulary wrapper with native Qwen3 Next linear-attention/MoE; fusion executor has not been qualified. |
 | `owlv2` | `Owlv2QModel` | OWLv2 vision encoder projection fusion awaits qualification. |
+| `owlv2_text_model` | `Owlv2TextQModel` | OWLv2 text encoder projection fusion awaits qualification. |
 | `owlv2_vision_model` | `Owlv2VisionQModel` | OWLv2 vision encoder projection fusion awaits qualification. |
 | `owlvit` | `OwlViTQModel` | OWL-ViT vision encoder projection fusion awaits qualification. |
 | `owlvit_text_model` | `OwlViTTextQModel` | OWL-ViT text encoder projection fusion awaits qualification. |

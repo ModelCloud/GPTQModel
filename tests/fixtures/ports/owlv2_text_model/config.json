@@ -1,0 +1,6 @@
+{
+  "architectures": [
+    "Owlv2TextModel"
+  ],
+  "model_type": "owlv2_text_model"
+}
