@@ -5,7 +5,7 @@
 from gptqmodel import capabilities as caps
 
 from ..local import LocalModelLoader
-from ..ports.owlvit.checkpoint import checkpoint_key
+from ..ports.owlvit.checkpoint import checkpoint_key, vision_checkpoint_key
 from .vit import ViTQModel
 
 
@@ -32,3 +32,21 @@ class OwlViTQModel(ViTQModel):
 
     def run_input_capture(self, example, use_cache, data_device):
         return self.model.owlvit.vision_model(example["pixel_values"])
+
+
+class OwlViTVisionQModel(ViTQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.owlvit.configuration.OwlViTVisionConfig",
+        model_class="gptqmodel.models.ports.owlvit.modeling.OwlViTVisionModel",
+        processor_class="gptqmodel.models.ports.owlvit.processing.OwlViTVisionProcessor",
+        checkpoint_key_for_load=vision_checkpoint_key,
+    )
+    checkpoint_key_for_load = staticmethod(vision_checkpoint_key)
+    checkpoint_key_for_lazy_load = checkpoint_key_for_load
+    modality = []
+    calibration_device_modules = ("vision_model.embeddings", "vision_model.pre_layrnorm")
+    lm_head = "vision_model.final_layernorm"
+    module_tree = OwlViTQModel.module_tree[1:]

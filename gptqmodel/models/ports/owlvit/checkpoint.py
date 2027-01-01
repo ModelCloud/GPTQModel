@@ -27,3 +27,7 @@ def normalize_checkpoint_state(state_dict, key_fn=checkpoint_key):
             raise ValueError(f"Multiple OWL weights resolve to {owner!r}")
         result[owner] = value
     return result
+
+
+def vision_checkpoint_key(name):
+    return checkpoint_key(name.removeprefix("owlvit."))
