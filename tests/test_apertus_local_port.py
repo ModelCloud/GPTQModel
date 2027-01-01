@@ -521,3 +521,20 @@ def test_awq_scale_search_covers_every_decoder_projection_and_retry(
         torch.testing.assert_close(layer.state_dict()[name], value, rtol=0, atol=0)
     with torch.inference_mode():
         assert torch.isfinite(model(torch.tensor([[1, 12, 13]]), use_cache=False).logits).all()
+
+
+@pytest.mark.parametrize("kind", ["apertus1p5", "apertus1p5_pruned"])
+@pytest.mark.parametrize("token,count", [(4, 16), (5, 5)])
+@torch.no_grad()
+def test_apertus_complete_media_per_prompt(kind, token, count):
+    model = tiny_model(kind)
+    media = (
+        {"pixel_values": torch.randn(1, 3, 8, 8), "image_sizes": torch.tensor([[8, 8]])}
+        if token == 4 else
+        {"input_features": torch.randn(1, 1, 17), "feature_attention_mask": torch.ones(1, 17, dtype=torch.long)}
+    )
+    ids = torch.tensor([[token] * count, [1] * count])
+    assert model(ids, **media, use_cache=False).logits.isfinite().all()
+    ids[0, -1], ids[1, 0] = 1, token
+    with pytest.raises(ValueError, match="complete groups"):
+        model(ids, **media, use_cache=False)

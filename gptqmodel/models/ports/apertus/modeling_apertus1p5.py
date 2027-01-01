@@ -19,6 +19,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.apertus_image import ApertusImageTokenizer, image_codes
+from gptqmodel_torch.llava import _ImageTokenDecoder
 
 from ..model_entry import TypedModelBase
 from ..native.apertus.modeling_apertus import ApertusModel, ApertusModelBase
@@ -474,23 +475,34 @@ class Apertus1p5Model(Apertus1p5ModelBase):
 
         image_features = None
         if mm_encoder_outputs.get("image") is not None:
-            image_features = torch.cat(mm_encoder_outputs["image"].pooler_output, dim=0).to(
+            image_groups = mm_encoder_outputs["image"].pooler_output
+            image_features = torch.cat(image_groups, dim=0).to(
                 inputs_embeds.device, inputs_embeds.dtype
             )
         audio_features = None
         if input_features is not None:
-            audio_features = self.get_audio_features(
+            audio_groups = self.get_audio_features(
                 input_features, feature_attention_mask, return_dict=True
             ).pooler_output
-            audio_features = torch.cat(audio_features, dim=0)
+            audio_features = torch.cat(audio_groups, dim=0)
 
         if image_features is not None or audio_features is not None:
             special_image_mask, special_audio_mask = self.get_placeholder_mask(
                 input_ids, inputs_embeds=inputs_embeds, image_features=image_features, audio_features=audio_features
             )
             if image_features is not None:
+                if inputs_embeds.size(0) > 1:
+                    _ImageTokenDecoder.validate_media_groups(
+                        special_image_mask.squeeze(-1), (group.size(0) for group in image_groups),
+                        "Apertus image tokens must preserve complete groups per prompt",
+                    )
                 inputs_embeds = inputs_embeds.masked_scatter(special_image_mask, image_features)
             if audio_features is not None:
+                if inputs_embeds.size(0) > 1:
+                    _ImageTokenDecoder.validate_media_groups(
+                        special_audio_mask.squeeze(-1), (group.size(0) for group in audio_groups),
+                        "Apertus audio tokens must preserve complete groups per prompt",
+                    )
                 inputs_embeds = inputs_embeds.masked_scatter(special_audio_mask, audio_features)
 
         return self.language_model(
