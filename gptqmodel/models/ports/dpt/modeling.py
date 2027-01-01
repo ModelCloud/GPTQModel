@@ -18,7 +18,8 @@ from ..runtime import can_return_tuple, capture_outputs
 from ..segformer.modeling import SegformerOutput
 from ..upernet.modeling import FeatureConv
 from ..vit.modeling import ViTAttn, ViTBackbone
-from .checkpoint import normalize_checkpoint_state, segmentation_key
+from ..vit_msn.modeling import ViTMSNModel
+from .checkpoint import feature_key, normalize_checkpoint_state, segmentation_key
 from .configuration import DPTConfig
 
 
@@ -143,3 +144,14 @@ class DPTForSemanticSegmentation(DPTModelBase):
     def predict(self, fused, size, states):
         logits = F.interpolate(self.decode_head(fused), scale_factor=2, mode="bilinear", align_corners=True)
         return SegformerOutput(logits=logits, hidden_states=states)
+
+
+class DPTModel(ViTMSNModel):
+    config_class = DPTConfig
+    embedding_class = DPTEmbeddings
+    base_model_prefix = "dpt"
+    _normalize_checkpoint_state_dict = staticmethod(partial(normalize_checkpoint_state, translate=feature_key))
+
+    def forward(self, pixel_values, **kwargs):
+        kwargs.pop("interpolate_pos_encoding", None)
+        return super().forward(pixel_values, interpolate_pos_encoding=True, **kwargs)
