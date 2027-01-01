@@ -433,7 +433,7 @@ from .definitions.videomae import VideoMAEQModel, videomae_definition  # noqa: E
 from .definitions.vivit import VivitQModel, vivit_definition  # noqa: E402
 from .definitions.timesformer import TimesformerFeaturesQModel, TimesformerQModel  # noqa: E402
 from .definitions.vit_mae import ViTMAEFeaturesQModel, ViTMAEQModel  # noqa: E402
-from .definitions.clip import CLIPQModel, CLIPTextProjectionQModel, CLIPTextQModel, CLIPVisionFeaturesQModel, CLIPVisionQModel  # noqa: E402
+from .definitions.clip import CLIPImageClassificationQModel, CLIPQModel, CLIPTextProjectionQModel, CLIPTextQModel, CLIPVisionFeaturesQModel, CLIPVisionQModel  # noqa: E402
 from .definitions.xclip import XCLIPQModel, XCLIPTextQModel, XCLIPVisionQModel  # noqa: E402
 from .definitions.flava import FlavaImageQModel, FlavaMultimodalQModel, FlavaQModel, FlavaTextQModel  # noqa: E402
 from .definitions.altclip import AltCLIPQModel, AltCLIPTextQModel, AltCLIPVisionQModel  # noqa: E402
@@ -1406,6 +1406,8 @@ def select_model_definition(model_type: str, config) -> type:
         return ClapAudioProjectionQModel
     if model_type == "clap_text_model" and getattr(config, "architectures", None) == ["ClapTextModelWithProjection"]:
         return ClapTextProjectionQModel
+    if model_type == "clip" and getattr(config, "architectures", None) == ["CLIPForImageClassification"]:
+        return CLIPImageClassificationQModel
     if model_type == "clip_text_model":
         architectures = getattr(config, "architectures", None)
         if architectures == ["CLIPTextModelWithProjection"]:
