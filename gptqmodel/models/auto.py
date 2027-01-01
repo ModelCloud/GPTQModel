@@ -447,7 +447,12 @@ from .definitions.visual_bert import (  # noqa: E402
     VisualBertQModel,
     VisualBertReasoningQModel,
 )
-from .definitions.layoutlmv3 import LayoutLMv3QAModel, LayoutLMv3QModel, LayoutLMv3TokenQModel  # noqa: E402
+from .definitions.layoutlmv3 import (  # noqa: E402
+    LayoutLMv3QAModel,
+    LayoutLMv3QModel,
+    LayoutLMv3SequenceQModel,
+    LayoutLMv3TokenQModel,
+)
 from .definitions.bridgetower import BridgeTowerQModel, bridgetower_definition  # noqa: E402
 from .definitions.vilt import ViltFeaturesQModel, ViltPairQModel, ViltQModel, ViltRetrievalQModel  # noqa: E402
 from .definitions.groupvit import GroupViTQModel, GroupViTTextQModel, GroupViTVisionQModel  # noqa: E402
@@ -1446,10 +1451,14 @@ def select_model_definition(model_type: str, config) -> type:
     if model_type == "videomae":
         return videomae_definition(getattr(config, "architectures", None))
 
-    if model_type == "layoutlmv3" and "LayoutLMv3ForQuestionAnswering" in (getattr(config, "architectures", None) or ()):
-        return LayoutLMv3QAModel
-    if model_type == "layoutlmv3" and "LayoutLMv3ForTokenClassification" in (getattr(config, "architectures", None) or ()):
-        return LayoutLMv3TokenQModel
+    if model_type == "layoutlmv3":
+        architectures = getattr(config, "architectures", None) or ()
+        if "LayoutLMv3ForQuestionAnswering" in architectures:
+            return LayoutLMv3QAModel
+        if "LayoutLMv3ForSequenceClassification" in architectures:
+            return LayoutLMv3SequenceQModel
+        if "LayoutLMv3ForTokenClassification" in architectures:
+            return LayoutLMv3TokenQModel
     if model_type == "vilt":
         architectures = getattr(config, "architectures", None) or ()
         if "ViltModel" in architectures:

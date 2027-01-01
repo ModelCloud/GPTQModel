@@ -1,3 +1,4 @@
 Independent PyTorch implementation based on LayoutLMv3 (Huang et al., 2022) and microsoft/layoutlmv3-base tensor metadata.
 The FUNSD linear head follows the released nielsr/layoutlmv3-finetuned-funsd configuration and tensor metadata.
 The document QA head follows rubentito/layoutlmv3-base-mpdocvqa tensor metadata.
+The document classifier follows gordonlim/layoutlmv3-base-finetuned-rvlcdip tensor metadata at d049bf0112a891583ea4c43b259023ddd1374a34.

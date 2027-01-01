@@ -6,8 +6,13 @@ import math
 import torch
 from torch import nn
 
-from ..native.roberta.modeling_roberta import RobertaEmbeddings, RobertaEncoder, RobertaModelBase
-from ..runtime import QuestionAnsweringModelOutput, TokenClassifierOutput
+from ..native.roberta.modeling_roberta import (
+    RobertaClassificationHead,
+    RobertaEmbeddings,
+    RobertaEncoder,
+    RobertaModelBase,
+)
+from ..runtime import QuestionAnsweringModelOutput, SequenceClassifierOutput, TokenClassifierOutput
 from .configuration import LayoutLMv3Config
 
 
@@ -140,3 +145,14 @@ class LayoutLMv3ForQuestionAnswering(LayoutLMv3Model):
         hidden = self.qa_outputs.dense(self.dropout(encoded.last_hidden_state)).tanh()
         start, end = self.qa_outputs.out_proj(self.dropout(hidden)).unbind(-1)
         return QuestionAnsweringModelOutput(start_logits=start.contiguous(), end_logits=end.contiguous())
+
+
+class LayoutLMv3ForSequenceClassification(LayoutLMv3Model):
+    def __init__(self, config):
+        super().__init__(config)
+        self.classifier = RobertaClassificationHead(config)
+        self.post_init()
+
+    def forward(self, input_ids=None, bbox=None, pixel_values=None, attention_mask=None, token_type_ids=None, **kwargs):
+        encoded = super().forward(input_ids, bbox, pixel_values, attention_mask, token_type_ids, **kwargs)
+        return SequenceClassifierOutput(logits=self.classifier(encoded.last_hidden_state))
