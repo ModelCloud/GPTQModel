@@ -12,6 +12,10 @@ description: Use when starting or delegating GPT-QModel work, submitting fixes o
 Work in a fresh clone; publish as a draft and promote the same PR only after
 GitHub confirms it is conflict-free. Ready for review does not authorize merge.
 
+Include the [repository kernel policy](../../../AGENTS.md#repository-wide-rules)
+in kernel assignments. Require custom CUDA, HIP or low-level SDK implementations,
+PyTorch only for the numerical oracle, and no Triton.
+
 ## Start or delegate work
 
 Give each agent and task a fresh clone of the remote origin URL. Branch from

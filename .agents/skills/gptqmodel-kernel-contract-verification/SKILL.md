@@ -27,9 +27,18 @@ the affected kernel tests.
   compare it with the previous path on matched decode and prefill workloads.
   Check explicit selectors, AUTO and remaining fallback devices separately.
   Label historical measurements with the implementation actually timed.
-- Prefix every GPTQModel-owned CUDA, Triton and Gluon kernel entry with
-  `cutlass_`, including kernels unrelated to CUTLASS. Use the package Triton JIT
-  for automatic symbol naming. For native, generated, embedded and standalone
+- **Kernel implementations must use custom CUDA, HIP, or a target SDK's
+  low-level native APIs.** Use PyTorch only as an independent numerical
+  oracle for kernel math. Framework bindings may validate metadata, allocate
+  tensors, select devices and streams, and launch native code.
+- No Triton or Gluon kernels, wrappers, generated implementations, dependencies,
+  or fallback routes. Do not implement production kernels by composing PyTorch
+  operations or compiling them with Inductor. Apply this rule to new kernels,
+  replacements, optimizations and fallbacks. Migrate touched legacy kernels
+  to a native implementation. Leave unrelated legacy code out of scope.
+- Prefix every GPTQModel-owned native GPU kernel entry with
+  `cutlass_`, including kernels unrelated to CUTLASS. For native, generated,
+  embedded and standalone
   sources run `python scripts/prefix_kernels.py --write`, review callers and
   verify with `python scripts/prefix_kernels.py`. Keep host APIs unchanged.
 - Check a compiled symbol against [the naming contract](../../../docs/kernel-names.md).
@@ -65,8 +74,7 @@ In GPT-QModel, a kernel's contract lives in three places, and they must agree:
    split-K or tile choices, and fallbacks in `forward` and the native entry point
    under `gptqmodel_ext/`.
 3. **A dispatch document** under `docs/`, for example
-   [`docs/nf12-short-m-dispatch.md`](../../../docs/nf12-short-m-dispatch.md) or
-   [`docs/triton-dispatch.md`](../../../docs/triton-dispatch.md). Each kernel
+   [`docs/nf12-short-m-dispatch.md`](../../../docs/nf12-short-m-dispatch.md). Each kernel
    with runtime routing needs one. Add the contract table to the kernel's page,
    or create one, and link it from the native source header and from the PR.
 
