@@ -347,20 +347,28 @@ def qronos_solve(
         factor_work,
     ) = _prepare_inputs(weight, hessian, cross_delta, damping, inverse_factor)
     rows, columns = weight_work.shape
+    # Without a cross term the first-column tail is an elementwise broadcast
+    # update, so row tiles are bitwise identical to one full-width operation.
+    # With a cross term keep the caller's full row width for the GEMMs so the
+    # BLAS reduction stays bitwise unchanged.
+    tile_first_column = delta_work is None
     q_col, tail = _solve_first_column(
         weight_work,
         h00,
         delta_work,
         factor_work,
         quantize_column,
+        update_weight=tile_first_column,
     )
-    weight_work[:, 1:] = tail
+    if not tile_first_column:
+        weight_work[:, 1:] = tail
     del tail
-    quantized = torch.empty_like(weight_work)
-    quantized[:, 0] = q_col
+    # The working plane is private to this call and every later column only
+    # reads columns at or after the one it replaces. Reuse it for the packed
+    # codes instead of allocating a second output-sized plane.
+    weight_work[:, 0] = q_col
     for column in range(1, columns):
         q_col = _quantize_column(quantize_column, weight_work[:, column], rows)
-        quantized[:, column] = q_col
         if column + 1 < columns:
             error = weight_work[:, column] - q_col
             diagonal = factor_work[column, column]
@@ -372,7 +380,8 @@ def qronos_solve(
                 weight_work[start:end, column + 1 :].sub_(
                     scale[start:end].unsqueeze(1) * factor_work[column, column + 1 :].unsqueeze(0)
                 )
-    return quantized
+        weight_work[:, column] = q_col
+    return weight_work
 
 
 class Qronos(GPTAQ):

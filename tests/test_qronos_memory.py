@@ -178,6 +178,34 @@ def test_qronos_solve_scratch_is_bounded(device):
         assert peak <= 38 * _MIB, f"solve scratch {peak / _MIB:.1f} MiB exceeded 38 MiB"
 
 
+@pytest.mark.parametrize("device", _DEVICES)
+def test_qronos_solve_without_delta_tiles_tail_and_reuses_working_plane(device):
+    weight, hessian, _delta, factory = _make_inputs(16384, 128, device)
+
+    def run():
+        return qronos_solve(weight, hessian, None, 0.0, factory, _round_grid)
+
+    def validate(quantized):
+        assert quantized.shape == weight.shape
+
+    if device == "cuda":
+        report = measure_peak_memory(
+            run,
+            validate=validate,
+            baseline_matmul_shapes=[],
+            device=device,
+        )
+        # One private 8 MiB working plane plus a 4 MiB row tile. The old path
+        # kept a second 8 MiB tail plane live during the first column.
+        report.assert_within(8 * _MIB, label="Qronos no-delta solve")
+    else:
+        peak, quantized = _peak(device, run)
+        validate(quantized)
+        assert peak <= 16 * _MIB, (
+            f"no-delta solve scratch {peak / _MIB:.1f} MiB exceeded 16 MiB"
+        )
+
+
 def test_qronos_tiled_results_match_full_reference(monkeypatch):
     generator = torch.Generator().manual_seed(17)
     rows, cols = 23, 9
@@ -200,6 +228,116 @@ def test_qronos_tiled_results_match_full_reference(monkeypatch):
     assert torch.equal(default_col, tiled_col)
     assert torch.equal(default_tail, tiled_tail)
     assert torch.equal(tiled_q, expected)
+
+
+@pytest.mark.parametrize("device", _DEVICES)
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize("with_delta", [False, True])
+def test_qronos_solve_reuses_working_plane_and_matches_reference(
+    monkeypatch, device, dtype, with_delta
+):
+    generator = torch.Generator().manual_seed(53)
+    rows, cols = 37, 9
+    a = torch.randn((cols, cols), generator=generator, dtype=torch.float64)
+    hessian = (a.T @ a) / cols + torch.eye(cols, dtype=torch.float64)
+    factor = torch.linalg.cholesky(torch.linalg.inv(hessian)).T
+    delta = 0.05 * torch.randn((cols, cols), generator=generator, dtype=torch.float64)
+    weight = torch.randn((rows, cols), generator=generator, dtype=torch.float64)
+    tensors = [tensor.to(device=device, dtype=dtype) for tensor in (weight, hessian, factor)]
+    weight, hessian, factor = tensors
+    cross_delta = (
+        delta.to(device=device, dtype=dtype) if with_delta else None
+    )
+    original_weight = weight.clone()
+    expected = _reference_solve(
+        weight,
+        hessian,
+        None if cross_delta is None else cross_delta.clone(),
+        factor,
+        _round_grid,
+    )
+    # Force multiple row tiles so the no-delta tail path crosses tile bounds.
+    monkeypatch.setattr(qronos_mod, "_TAIL_TILE_ELEMENTS", 7)
+    actual = qronos_solve(
+        weight,
+        hessian,
+        None if cross_delta is None else cross_delta.clone(),
+        0.0,
+        factor,
+        _round_grid,
+    )
+    assert torch.equal(actual, expected)
+    assert torch.equal(weight, original_weight)
+    assert actual.data_ptr() != weight.data_ptr()
+
+
+@pytest.mark.parametrize("device", _DEVICES)
+@pytest.mark.parametrize(
+    "rows,cols",
+    [(0, 5), (1, 1), (4, 1), (5, 2), (17, 9)],
+)
+def test_qronos_solve_boundary_shapes_match_reference(device, rows, cols):
+    generator = torch.Generator().manual_seed(59)
+    a = torch.randn((cols, cols), generator=generator, dtype=torch.float32)
+    hessian = (a.T @ a) / cols + torch.eye(cols, dtype=torch.float32)
+    factor = torch.linalg.cholesky(torch.linalg.inv(hessian)).T
+    delta = 0.05 * torch.randn((cols, cols), generator=generator, dtype=torch.float32)
+    weight = torch.randn((rows, cols), generator=generator, dtype=torch.float32)
+    tensors = [tensor.to(device=device) for tensor in (weight, hessian, delta, factor)]
+    weight, hessian, delta, factor = tensors
+    for cross_delta in (None, delta):
+        expected = _reference_solve(
+            weight,
+            hessian,
+            None if cross_delta is None else cross_delta.clone(),
+            factor,
+            _round_grid,
+        )
+        actual = qronos_solve(
+            weight,
+            hessian,
+            None if cross_delta is None else cross_delta.clone(),
+            0.0,
+            factor,
+            _round_grid,
+        )
+        assert actual.shape == (rows, cols)
+        assert torch.equal(actual, expected)
+
+
+@pytest.mark.parametrize("device", _DEVICES)
+def test_qronos_solve_noncontiguous_weight_matches_reference(device):
+    generator = torch.Generator().manual_seed(61)
+    rows, cols = 19, 7
+    a = torch.randn((cols, cols), generator=generator, dtype=torch.float64)
+    hessian = (a.T @ a) / cols + torch.eye(cols, dtype=torch.float64)
+    factor = torch.linalg.cholesky(torch.linalg.inv(hessian)).T
+    delta = 0.05 * torch.randn((cols, cols), generator=generator)
+    weight = torch.randn((cols, rows), generator=generator).T
+    assert not weight.is_contiguous()
+    tensors = [
+        tensor.to(device=device, dtype=torch.float64)
+        for tensor in (weight, hessian, delta, factor)
+    ]
+    weight, hessian, delta, factor = tensors
+    assert not weight.is_contiguous()
+    for cross_delta in (None, delta):
+        expected = _reference_solve(
+            weight,
+            hessian,
+            None if cross_delta is None else cross_delta.clone(),
+            factor,
+            _round_grid,
+        )
+        actual = qronos_solve(
+            weight,
+            hessian,
+            None if cross_delta is None else cross_delta.clone(),
+            0.0,
+            factor,
+            _round_grid,
+        )
+        assert torch.equal(actual, expected)
 
 
 def test_qronos_first_column_tail_matches_direct_formula(monkeypatch):

@@ -209,7 +209,9 @@ flowchart TD
     H --> I["tail = tmp @ f<br/>reuses output buffer"]
     I --> J["tmp = w - error * f0"]
     J --> K["tail.add_(tmp)"]
-    K --> L["qronos_solve releases tail<br/>before quantized output"]
+    K --> L{"delta present?"}
+    L -->|"yes"| M["qronos_solve copies tail into the working plane<br/>and returns that plane as the codes"]
+    L -->|"no"| N["qronos_solve tiles the elementwise tail<br/>into the working plane and returns it"]
 ```
 
 | Case | CPU peak before -> after | CUDA peak before -> after |
@@ -224,6 +226,26 @@ The regression lives in
 [tests/test_qronos_memory.py](../tests/test_qronos_memory.py). CUDA peaks
 include the ~8.1 MiB cuBLAS workspace; the shared-host measurement conditions
 and latency table are in the scratch lifecycle document.
+
+### Solve tail tiles and output-plane reuse
+
+The standalone `qronos_solve` helper previously kept a full first-column tail
+plane and then allocated a second full output plane. Without a cross term its
+first-column tail is an elementwise broadcast, so row tiles now write directly
+into the private working plane with identical bits. With a cross term the
+three GEMMs keep the caller's full row width for bitwise parity and retain the
+tail plus one scratch plane; the separate output plane is removed by writing
+each code into its consumed column of the working plane and returning it.
+
+| Case | CPU peak before -> after | CUDA peak before -> after |
+| --- | --- | --- |
+| `qronos_solve`, 16384x128 FP32, no cross term | 20.19 -> 12.19 MiB | 20.19 -> 12.19 MiB |
+| `qronos_solve`, 16384x128 FP32, cross term | 24.06 -> 24.06 MiB | 32.19 -> 32.19 MiB |
+| `qronos_solve`, 4096x1024 FP32, no cross term | n/a | 36.05 -> 21.00 MiB |
+| `qronos_solve`, 4096x1024 FP32, cross term | n/a | 56.14 -> 56.14 MiB |
+
+The alternating latency A/B and scratch contract live in [Qronos solve tail
+tiles and output-plane reuse](kernel-scratch-lifecycle.md#qronos-solve-tail-tiles-and-output-plane-reuse).
 
 ## Failure contracts
 

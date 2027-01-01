@@ -16236,6 +16236,107 @@ Scratch contract:
 - Validation order and error messages are unchanged; the gradient-enabled
   path keeps out-of-place products when any operand requires gradients.
 
+## Qronos solve tail tiles and output-plane reuse
+
+The [first-column pass](#qronos-first-column-scratch) bounded validation and
+the production row-tiled update, but the public `qronos_solve` helper still
+allocated a full first-column tail plane, a second full plane for a cross
+term, and then a third full plane for the returned codes. With no cross term
+the tail update is an elementwise broadcast, so row tiles produce the same
+bits as one full-width operation. With a cross term the three GEMMs keep the
+caller's full row width so the BLAS reduction order stays unchanged; only the
+separate output plane is removed by overwriting columns already consumed from
+the private working plane.
+
+### Old and new tensor lifecycle
+
+```mermaid
+flowchart TD
+    A["qronos_solve"] --> B["_prepare_inputs<br/>private working plane"]
+    B --> C["_solve_first_column(update_weight=False)"]
+    C --> D["_correct_tail<br/>full tail plane"]
+    D -->|"cross_delta present"| E["full tmp plane<br/>for delta products"]
+    D --> F["copy tail into working plane"]
+    E --> F
+    F --> G["torch.empty_like(weight_work)<br/>full output plane"]
+    G --> H["write codes column by column"]
+    H --> I["return separate output plane"]
+```
+
+```mermaid
+flowchart TD
+    A["qronos_solve"] --> B["_prepare_inputs<br/>private working plane"]
+    B --> C{"cross_delta is None?"}
+    C -->|"yes"| D["_solve_first_column(update_weight=True)<br/>row tiles write the tail into the working plane"]
+    C -->|"no"| E["_solve_first_column(update_weight=False)<br/>full-width GEMM tail plus one scratch plane"]
+    E --> F["copy tail into working plane<br/>release tail and scratch"]
+    D --> G["write each code into its consumed column<br/>of the working plane"]
+    F --> G
+    G --> H["return the working plane<br/>no second output plane"]
+    D -. "validation failure" .-> X["ValueError"]
+    E -. "validation failure" .-> X
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class X failure
+```
+
+### Measurement and contract
+
+Measured with
+[scripts/bench_qronos_solve_ab.py](../scripts/bench_qronos_solve_ab.py) on the
+same working tree: the baseline arm reproduces the previous full-plane
+implementation in-process and the candidate arm calls `qronos_solve`, with
+arm order alternating each round through `scripts/bench_ab.py`. CPU peak is
+the live-storage peak from `torch.profiler`; CUDA peak is the synchronized
+`torch.cuda.max_memory_allocated()` delta above preallocated inputs. CPU
+latency uses eight Torch threads. Host: AMD Eng Sample 100-000001458-01 (640
+logical CPUs, load average 60-70 with other agents), Python 3.14.4, torch
+2.15.0+cu132. CUDA ran on GPU 3, an NVIDIA GeForce RTX 4090 with 0-4%
+utilization and no other compute processes, driver 615.71.10. Shared-host CPU
+latency spread was 10-15%; CUDA spread was 3-6%.
+
+```text
+PYTHONPATH=. python scripts/bench_qronos_solve_ab.py --device cpu --rounds 4 --iters 4 --threads 8
+CUDA_VISIBLE_DEVICES=3 PYTHONPATH=. python scripts/bench_qronos_solve_ab.py --device cuda:0 --rounds 4 --iters 6 --threads 8
+```
+
+| Case | CPU peak before -> after | CUDA peak before -> after | CPU median before -> after | CUDA median before -> after |
+| --- | --- | --- | --- | --- |
+| `qronos_solve`, 16384x128 FP32, no cross term | 20.19 -> 12.19 MiB | 20.19 -> 12.19 MiB | 47.49 -> 42.75 ms | 6.14 -> 6.13 ms |
+| `qronos_solve`, 16384x128 FP32, cross term | 24.06 -> 24.06 MiB | 32.19 -> 32.19 MiB | 66.69 -> 70.15 ms | 6.33 -> 6.22 ms |
+| `qronos_solve`, 4096x1024 FP32, no cross term | n/a | 36.05 -> 21.00 MiB | n/a | 62.52 -> 61.76 ms |
+| `qronos_solve`, 4096x1024 FP32, cross term | n/a | 56.14 -> 56.14 MiB | n/a | 63.62 -> 62.96 ms |
+
+All latency deltas are within the measured alternating noise floor; the
+largest shared-host CPU movement is the cross-term row at 5% slower against a
+15% noise floor. Peaks are allocation-local and stable. The cross-term rows
+keep the same peak because the full-row GEMM tail and scratch planes still
+dominate; they drop the separate output allocation. Without a cross term the
+first-column tail plane is gone, cutting the 4096x1024 CUDA peak by 15 MiB and
+the 16384x128 peak by 8 MiB on both devices.
+
+The regressions live in
+[tests/test_qronos_memory.py](../tests/test_qronos_memory.py). On the
+unmodified base `561c1ebc8`, the new peak case fails at
+`Qronos no-delta solve: steady peak 20.19 MiB exceeds 16.00 MiB` on CPU and
+CUDA. The new bitwise parity cases over delta/no-delta, FP32/FP64, empty rows,
+single-column, boundary shapes and non-contiguous weights pass on both base
+and candidate. After the change all 38 tests in the file pass.
+
+Scratch contract:
+
+- `qronos_solve` returns its private working plane; every column is written
+  only after the column's rounding error and future-column update have read
+  the original value, so no second output-sized plane is allocated.
+- Without a cross term, the first-column tail is computed in row tiles of at
+  most `_TAIL_TILE_ELEMENTS` elements directly into the working plane. The
+  elementwise multiply, sign flip and add stay in the same order, so results
+  remain bitwise identical.
+- With a cross term, the first-column GEMMs keep the caller's full row width
+  and reuse the existing tail and scratch planes; row tiling is deliberately
+  not applied because a different BLAS row extent can change rounding.
+- Validation and `_prepare_inputs` scratch remain unchanged from the previous
+  section.
+
 ## OWQ codec, forward and quantization scratch
 
 OWQ persists packed 3/4-bit codes, per-row scale and zero metadata, and a
