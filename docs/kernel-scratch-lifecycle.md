@@ -2483,6 +2483,139 @@ pre-scale/re-scale parity and peak bounds are pinned by
 `tests/test_exl3_bf16_fused_prescale_5148.py`; the Torch window bounds and
 bit-exact parity are pinned by `tests/test_exllamav3_cpu.py`.
 
+## EXL3 router candidate and capture frontier scratch
+
+Three transient sites in the EXL3 routed-expert calibration path used to keep
+full duplicate planes until the end of their stage.  `learned_router_ranked_choices`
+kept the raw score plane, the masked grouped-policy result and a cloned score
+plane for the remaining top-k at once.  `zero_route_recovery_context` retained
+up to one full sample budget for every candidate rank, even after a lower rank
+already filled the expert's budget, and then built the expert input by
+concatenating rank chunks and then concatenating those chunks again.  The
+capture frontier `commit_streaming` loaded the reference gate Hessian and its
+up sibling together before writing either payload, and lazy hydration staged a
+host copy before copying an accelerator Hessian.  Every payload is still
+bit-identical; only scratch lifetime changes.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Before: full score planes and per-rank retention"]
+        A0["learned_router_ranked_choices"] --> B0["logits.float and score_fn plane"]
+        B0 --> C0["scores + correction plane"]
+        C0 --> D0["masked_fill grouped plane"]
+        D0 --> E0["clone remaining_scores plane"]
+        E0 --> F0["top-k remaining candidates"]
+        G0["recovery capture: rank 8 rows retained"] --> H0["rank 7 rows retained"]
+        H0 --> I0["rank chunk cat and selected row cat"]
+        I0 --> J0["expert forward"]
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW["After: in-place masks, one budget and one preallocated input"]
+        A1["learned_router_ranked_choices"] --> B1["logits.float and score_fn plane"]
+        B1 --> C1["scores + correction plane; drop scores"]
+        C1 --> D1["masked_fill_ in place for grouped policy"]
+        D1 --> E1["scatter_ -inf on selected indices in place"]
+        E1 --> F1["top-k remaining candidates"]
+        G1["recovery capture: rank 7 fills budget"] --> H1["trim rank 8 tail rows"]
+        H1 --> I1["preallocated expert input buffer"]
+        I1 --> J1["expert forward"]
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph OLD["Before: two full Hessians live together"]
+        R0["hessian_loader reference"] --> R1["hessian_loader candidate"]
+        R1 --> R2{"torch.equal"}
+        R2 --> R3["save reference payload"]
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW["After: payload first, bounded mapped comparison"]
+        S0["hessian_loader reference"] --> S1["save reference payload"]
+        S1 --> S2["drop reference tensor"]
+        S2 --> S3["hessian_loader candidate"]
+        S3 --> S4["compare quarter-payload mapped row chunks"]
+        S4 --> S5{"all chunks equal"}
+        S5 -- yes --> S6["publish manifest"]
+        S5 -- no --> S7["EXL3CaptureFrontierError and remove temporary frontier"]
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class S7 failure
+```
+
+| Site | Before | After |
+| --- | --- | --- |
+| Router ranking scores | Score plane, `scores + correction`, `masked_fill` result and a cloned remaining plane could coexist | `scores` is released before the grouped policy; the policy masks in place and `scatter_` replaces the clone |
+| Recovery candidate rows | Up to one sample budget per rank (six ranks) retained per expert; redundant `index_select().clone()` copies | Higher-rank retention is capped at the remaining budget after lower ranks; retained tail rows are trimmed and redundant clones are removed |
+| Recovery expert input | Rank chunk `cat`, then full `cat` while originals remained live | One preallocated buffer filled rank by rank; rank lists are released per expert |
+| Frontier commit | Reference and candidate Hessians loaded together | Reference payload is saved and released before the sibling is loaded; comparison reads 8 MiB mapped row chunks |
+| Frontier load | Every file tensor was materialized before key validation | Keys are checked first, then only `H` is loaded |
+| Frontier hydration | CPU host copy held while copying to the accelerator owner | Accelerator targets copy directly from the mapped payload; CPU targets keep an owned copy |
+
+The compare chunk target is one quarter of the payload, clamped between 1 MiB
+and the module constant `_HESSIAN_COMPARE_MAX_CHUNK_BYTES = 16 * 1024 * 1024`;
+the recovery budget is
+`target_sample_count - natural_count` and the ranking mask is applied to the
+freshly computed score tensor.  No environment switch or public option was
+added, and no decoded weight, Hessian cache or per-forward scratch is retained.
+Router selection order, grouped-policy masks, recovery histograms, gap
+summaries, captured Hessians and frontier payload bytes remain bitwise equal to
+the previous path.
+
+Measured on the same commit with
+`scripts/bench_exl3_router_capture_scratch.py`, which loads the baseline
+modules from a base checkout and alternates both arms through
+`scripts/bench_ab.py`.  The router rows ran on an idle NVIDIA GeForce RTX 4090
+(GPU 1, `CUDA_VISIBLE_DEVICES=1`, shared host; other GPUs were used by other
+agents), torch 2.15.0+cu132; the recovery and frontier rows ran on CPU on the
+same shared host.  `scripts/bench_ab.py --self-check --rounds 6 --iters 20`
+reported 97.1 vs 96.7 us (3.0% noise floor).  Peak is
+`torch.cuda.max_memory_allocated` above resident inputs on GPU and live tensor
+storage from a `TorchDispatchMode` probe on CPU.  Rounds and iterations:
+`--rounds 6 --iters 4`, with `--threads 4` to bound CPU contention; frontier
+uses the harness's shorter loop.  All parity columns are bitwise across both
+arms.
+
+| Case | Peak before -> after (MiB) | Saved (MiB) | Latency before -> after | Noise floor | Parity |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Grouped router, 8192 x 256 bf16 | 28.56 -> 22.00 | 6.56 | 603.1 -> 584.1 us | 4.1% | bitwise |
+| Grouped router, 8192 x 256 fp32 | 28.56 -> 22.00 | 6.56 | 565.2 -> 548.5 us | 3.0% | bitwise |
+| Softmax router, 8192 x 256 fp32 | 26.68 -> 22.00 | 4.68 | 372.6 -> 368.2 us | 3.0% | bitwise |
+| Recovery hook, rank 8 then rank 7, 1024 x 1024 | 28.05 -> 20.04 | 8.01 | 19340.1 -> 19027.9 us | 4.5% | bitwise |
+| Recovery spool, rank 8 then rank 7, 1024 x 1024 | 32.12 -> 20.09 | 12.03 | 18423.8 -> 17871.8 us | 3.0% | bitwise |
+| Frontier gate/up pair, 2048 x 2048 | 32.00 -> 24.00 | 8.00 | 224.9 -> 220.9 ms | 8.1% | bitwise |
+| Frontier gate/up pair, 4096 x 4096 | 128.00 -> 80.00 | 48.00 | 533.2 -> 529.1 ms | 7.5% | bitwise |
+
+Every latency cell is within or faster than its measured shared-host noise
+floor; the two 1.03x rows (grouped fp32 and recovery spool) are effects in the
+candidate's favour.  The router and recovery cases avoid the per-rank clone and
+duplicate row planes; the frontier case trades the second full Hessian for a
+bounded mapped read-back of the saved payload.  Earlier shared-host rounds
+varied from 0.79x to 1.17x on the 4096 frontier row because disk and page-cache
+timing was noisy, so the 16 MiB cap is chosen as the memory/latency balance.
+The regression nodes are
+`tests/test_exl3_router_candidates.py::test_grouped_router_ranking_bounds_transient_scores`,
+`test_softmax_router_ranking_bounds_transient_scores`,
+`test_grouped_router_ranking_bounds_cuda_scores`,
+`test_recovery_capture_trims_unselectable_higher_rank_rows`,
+`test_recovery_capture_fills_shortfall_from_next_rank`,
+`tests/test_exl3_capture_frontier.py::test_streaming_commit_bounds_duplicate_hessian_scratch`,
+`test_streaming_commit_rejects_drift_in_tail_chunk` and
+`test_processor_hydrates_frontier_directly_to_cuda`.  On the base commit the
+five peak assertions fail at 29,949,953 > 25 MiB (grouped CPU), 27,976,705 > 24
+MiB (softmax), 29,950,464 > 25 MiB (grouped CUDA), 29,917,288 > 24 MiB
+(recovery), and 134,217,728 > 96 MiB (frontier).  The hydration test fails on
+base because the load device list is `['cpu', 'cpu']` instead of
+`['cuda:0', 'cuda:0']`.  The shortfall control and tail drift negative control
+pass both before and after.  The benchmark is
+`scripts/bench_exl3_router_capture_scratch.py`.
+
 ## CPTC and FITQ encoder scratch
 
 CPTC and FITQ encode independent blocks or rings and write only the final

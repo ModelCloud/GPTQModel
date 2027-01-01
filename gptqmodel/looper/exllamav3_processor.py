@@ -1472,17 +1472,23 @@ class EXL3Processor(SharedInputCaptureProcessor):
             if getattr(capture, "_device_hessian_partials", {}):
                 raise RuntimeError("EXL3 refused to mix lazy and live capture state")
             if capture.H is None:
-                # Keep durable frontier payloads in owned host storage.
-                host_hessian = store.load_record_hessian(record, device="cpu")
-                hessian = host_hessian.to(
-                    device=target_device,
-                    dtype=torch.float32,
-                    non_blocking=False,
-                    copy=True,
-                )
+                if target_device.type == "cpu":
+                    # Keep durable frontier payloads in owned host storage.
+                    host_hessian = store.load_record_hessian(record, device="cpu")
+                    hessian = host_hessian.to(
+                        device=target_device,
+                        dtype=torch.float32,
+                        non_blocking=False,
+                        copy=True,
+                    )
+                    del host_hessian
+                else:
+                    # Copy straight from the mapped payload to the owner device.
+                    hessian = store.load_record_hessian(
+                        record, device=target_device
+                    )
                 if target_device.type == "cuda":
                     torch.cuda.synchronize(target_device)
-                del host_hessian
                 capture.H = hessian
                 capture.nsamples = record.sample_count
                 capture._hessian_dirty = False
