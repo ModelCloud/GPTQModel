@@ -952,3 +952,19 @@ def test_pack_contiguous_aligned_reuses_bounded_column_scratch(bits, monkeypatch
 
     assert torch.equal(packed, expected)
     assert probe.peak_bytes <= packed.nbytes + tile_bytes
+
+
+@pytest.mark.parametrize("bits", [2, 4])
+@pytest.mark.parametrize("extra", [1, 3])
+def test_pack_contiguous_partial_words_bound_byte_scratch(bits, extra, monkeypatch):
+    from gptqmodel_torch import awq
+
+    tile_bytes = 11 * 17
+    monkeypatch.setattr(awq, "_AWQ_COLUMN_TILE_BYTES", tile_bytes)
+    values = torch.randint(-512, 512, (16 * (32 // bits) + extra, 11), dtype=torch.int32).t()
+    expected = _pack_contiguous_oracle(values, bits)
+    with _AllocationProbe([values]) as probe:
+        packed = _pack_contiguous(values, bits)
+
+    assert torch.equal(packed, expected)
+    assert probe.peak_bytes <= packed.nbytes + tile_bytes
