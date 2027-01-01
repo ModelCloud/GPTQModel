@@ -6,18 +6,29 @@
 from __future__ import annotations
 
 import weakref
+from types import SimpleNamespace
 
 import pytest
 import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
+from gptqmodel import OffloadConfig
+from gptqmodel.looper.named_module import NamedModule
+from gptqmodel.looper.slim_llm_processor import SlimLLMProcessor
 from gptqmodel.nn_modules.qlinear.slim_llm import SlimLLMLinear
+from gptqmodel.quantization.config import CalibrationConfig, SlimLLMConfig
 from gptqmodel.quantization.slim_llm import (
+    SlimLLM,
     fit_slim_llm_weight,
     quantize_slim_llm_group,
     select_slim_llm_bits,
 )
-from gptqmodel.quantization.slim_llm_codec import pack_grouped_codes
+from gptqmodel.quantization.slim_llm_codec import (
+    SLIM_LLM_LAYOUT_VERSION,
+    pack_codes,
+    pack_grouped_codes,
+    unpack_codes,
+)
 
 
 DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
@@ -34,10 +45,15 @@ def _iter_tensors(value):
 class AllocationTracker(TorchDispatchMode):
     """Track fresh tensor storages allocated inside the mode."""
 
-    def __init__(self, *, target_numel=None, target_dtype=None):
+    def __init__(self, *, target_numel=None, target_dtype=None, existing=()):
         super().__init__()
         self.target_numel = target_numel
         self.target_dtype = target_dtype
+        self._existing = {
+            tensor.untyped_storage().data_ptr()
+            for tensor in _iter_tensors(existing)
+            if isinstance(tensor, torch.Tensor)
+        }
         self._live = {}
         self._full = {}
         self.total_full = 0
@@ -59,7 +75,7 @@ class AllocationTracker(TorchDispatchMode):
                 continue
             storage = tensor.untyped_storage()
             ptr = storage.data_ptr()
-            if ptr in self._live:
+            if ptr in self._existing or ptr in self._live:
                 continue
             self._live[ptr] = weakref.ref(storage)
             if self.target_dtype is not None and tensor.dtype == self.target_dtype:
@@ -302,3 +318,246 @@ def test_fit_streaming_pack_matches_grouped_pack_oracle():
     expected = pack_grouped_codes(group_codes, [bits] * len(group_codes))
     assert torch.equal(result.codes, expected)
     assert torch.equal(result.decode(torch.float32), result.quantized_weight)
+
+
+def _scalar_pack_row(row, bits):
+    out = bytearray((len(row) * bits + 7) // 8)
+    for column, value in enumerate(row):
+        code = int(value)
+        for bit in range(bits):
+            if (code >> bit) & 1:
+                position = column * bits + bit
+                out[position // 8] |= 1 << (position % 8)
+    return bytes(out)
+
+
+class Conv1D(torch.nn.Module):
+    def __init__(self, in_features, out_features, dtype, device):
+        super().__init__()
+        self.weight = torch.nn.Parameter(
+            torch.empty(in_features, out_features, dtype=dtype, device=device)
+        )
+        self.nf = out_features
+
+
+def _processor_replay_result(rows, cols, device):
+    return SimpleNamespace(
+        codes=torch.zeros(max(1, rows * cols // 4), dtype=torch.uint8, device=device),
+        group_bits=torch.full(((cols + 127) // 128,), 3, dtype=torch.uint8, device=device),
+        scales=torch.ones(rows, (cols + 127) // 128, dtype=torch.float16, device=device),
+        zeros=torch.zeros(rows, (cols + 127) // 128, dtype=torch.float16, device=device),
+        quantized_weight=None,
+        in_features=cols,
+        out_features=rows,
+        base_bits=3,
+        group_size=128,
+        layout_version=SLIM_LLM_LAYOUT_VERSION,
+        stats={"damp": 0.01},
+    )
+
+
+def _processor_for(result, *, calculate_w_wq_diff):
+    class _Task:
+        nsamples = 1
+
+        def quantize(self):
+            return result, 1.0, 0.0
+
+        def free(self):
+            pass
+
+    processor = SlimLLMProcessor(
+        tokenizer=None,
+        qcfg=SlimLLMConfig(bits=3, group_size=128),
+        calibration=CalibrationConfig(),
+        calculate_w_wq_diff=calculate_w_wq_diff,
+    )
+    processor.tasks["proj"] = _Task()
+    processor.record_stat_row = lambda *args, **kwargs: None
+    return processor
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("conv1d", [False, True])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+def test_processor_replay_staging_matches_oracle_and_aliases_replay(device, conv1d, dtype):
+    rows, cols = 13, 16
+    generator = torch.Generator(device=device).manual_seed(97)
+    replay = torch.randn((rows, cols), generator=generator, dtype=torch.float32, device=device)
+    original = torch.randn(
+        (cols, rows) if conv1d else (rows, cols),
+        generator=generator,
+        dtype=dtype,
+        device=device,
+    )
+    if conv1d:
+        linear = Conv1D(cols, rows, dtype, device)
+    else:
+        linear = torch.nn.Linear(cols, rows, bias=False, dtype=dtype, device=device)
+    with torch.no_grad():
+        linear.weight.copy_(original)
+    named = NamedModule(linear, name="proj", full_name="proj", layer_index=0)
+    result = _processor_replay_result(rows, cols, device)
+    result.quantized_weight = replay
+    processor = _processor_for(result, calculate_w_wq_diff=True)
+
+    processor.process(named)
+
+    expected_replay = replay.to(dtype)
+    if conv1d:
+        expected_replay = expected_replay.t().contiguous()
+    expected_diff = original.to(torch.float32) - expected_replay.to(torch.float32)
+    assert torch.equal(named.weight.data, expected_replay)
+    assert torch.equal(named.state["w_wq_diff"], expected_diff)
+    staged = named.state["wq"]
+    assert staged.device == named.weight.device
+    assert staged.untyped_storage().data_ptr() == named.weight.data.untyped_storage().data_ptr()
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("conv1d", [False, True])
+def test_processor_replay_staging_bounds_cast_and_diff_scratch(device, conv1d):
+    rows, cols = 2048, 1024
+    generator = torch.Generator(device=device).manual_seed(101)
+    replay = torch.randn((rows, cols), generator=generator, dtype=torch.float32, device=device)
+    original = torch.randn(
+        (cols, rows) if conv1d else (rows, cols),
+        generator=generator,
+        dtype=torch.float16,
+        device=device,
+    )
+    if conv1d:
+        linear = Conv1D(cols, rows, torch.float16, device)
+    else:
+        linear = torch.nn.Linear(cols, rows, bias=False, dtype=torch.float16, device=device)
+    with torch.no_grad():
+        linear.weight.copy_(original)
+    named = NamedModule(linear, name="proj", full_name="proj", layer_index=0)
+    result = _processor_replay_result(rows, cols, device)
+    result.quantized_weight = replay
+    processor = _processor_for(result, calculate_w_wq_diff=True)
+
+    tracker = AllocationTracker(existing=(original, linear.weight.data, replay))
+    with tracker:
+        processor.process(named)
+
+    expected_replay = replay.to(torch.float16)
+    if conv1d:
+        expected_replay = expected_replay.t().contiguous()
+    assert torch.equal(named.weight.data, expected_replay)
+    assert torch.equal(
+        named.state["w_wq_diff"],
+        original.to(torch.float32) - expected_replay.to(torch.float32),
+    )
+    # Base stages a full fp16 replay copy, two full FP32 widening copies and
+    # the FP32 difference (28 MiB for this shape); the bounded path owns only
+    # the 8 MiB difference plane plus row-chunk temporaries (16 MiB here).
+    assert tracker.peak_bytes < 20 << 20, f"{device} replay scratch {tracker.peak_bytes / 2**20:.1f} MiB"
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_processor_overflow_rejects_without_mutating_source(device):
+    rows, cols = 8, 16
+    linear = torch.nn.Linear(cols, rows, bias=False, dtype=torch.float16, device=device)
+    with torch.no_grad():
+        linear.weight.fill_(1.0)
+    before = linear.weight.data.clone()
+    named = NamedModule(linear, name="proj", full_name="proj", layer_index=0)
+    result = _processor_replay_result(rows, cols, device)
+    result.quantized_weight = torch.full(
+        (rows, cols), 1e6, dtype=torch.float32, device=device
+    )
+    processor = _processor_for(result, calculate_w_wq_diff=False)
+    with pytest.raises(ValueError, match="overflow the source dtype"):
+        processor.process(named)
+    assert torch.equal(linear.weight.data, before)
+
+
+@pytest.mark.parametrize(
+    "device,rows,cols",
+    [
+        ("cpu", 0, 16),
+        ("cuda", 0, 16),
+        ("cpu", 7, 64),
+        ("cuda", 7, 64),
+    ],
+)
+def test_processor_replay_empty_and_boundary_shapes(device, rows, cols):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("accelerator unavailable")
+    generator = torch.Generator(device=device).manual_seed(113)
+    replay = torch.randn((rows, cols), generator=generator, dtype=torch.float32, device=device)
+    linear = torch.nn.Linear(cols, rows, bias=False, dtype=torch.float16, device=device)
+    with torch.no_grad():
+        linear.weight.copy_(torch.randn((rows, cols), generator=generator, dtype=torch.float16, device=device))
+    original = linear.weight.data.clone()
+    named = NamedModule(linear, name="proj", full_name="proj", layer_index=0)
+    result = _processor_replay_result(rows, cols, device)
+    result.quantized_weight = replay
+    processor = _processor_for(result, calculate_w_wq_diff=True)
+    processor.process(named)
+    expected_replay = replay.to(torch.float16)
+    assert torch.equal(named.weight.data, expected_replay)
+    assert torch.equal(
+        named.state["w_wq_diff"],
+        original.to(torch.float32) - expected_replay.to(torch.float32),
+    )
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_quantize_loss_scratch_is_bounded_and_bitwise_equal(device):
+    rows, cols, tokens = 1024, 512, 2048
+    generator = torch.Generator(device=device).manual_seed(127)
+    linear = torch.nn.Linear(cols, rows, bias=False, dtype=torch.float32, device=device)
+    with torch.no_grad():
+        linear.weight.copy_(
+            torch.randn((rows, cols), generator=generator, dtype=torch.float32, device=device)
+        )
+    config = SlimLLMConfig(
+        bits=3,
+        group_size=128,
+        use_sba=False,
+        use_sqc=False,
+        tau_steps=1,
+        sba_tokens=tokens,
+        offload=OffloadConfig(enabled=False),
+    )
+    task = SlimLLM(linear, qcfg=config)
+    task.finalize_hessian = lambda target_device=None: None
+    activation = torch.randn(
+        (tokens, cols),
+        generator=torch.Generator().manual_seed(131),
+        dtype=torch.float32,
+    )
+    task._slim_batches = {0: activation}
+    tracker = AllocationTracker(existing=(activation,))
+    with tracker:
+        result, _, loss = task.quantize()
+
+    source = linear.weight.detach().to(torch.float32)
+    device_activation = activation.to(device=device, dtype=torch.float32)
+    target = device_activation @ source.t()
+    fitted = device_activation @ result.quantized_weight.t()
+    expected = float(((target - fitted) ** 2).mean().item())
+    assert loss == expected
+    # Base keeps target, fitted, difference and squared-difference planes
+    # together (16 MiB extra at this shape); the in-place loss bounds them.
+    assert tracker.peak_bytes < 30 << 20, f"{device} loss scratch {tracker.peak_bytes / 2**20:.1f} MiB"
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_pack_codes_bounds_bit_plane_scratch(device):
+    rows, columns, bits = 11008, 128, 3
+    generator = torch.Generator(device=device).manual_seed(137)
+    codes = torch.randint(
+        0, 1 << bits, (rows, columns), generator=generator, dtype=torch.int64, device=device
+    )
+    tracker = AllocationTracker(existing=(codes,))
+    with tracker:
+        packed = pack_codes(codes, bits)
+    assert torch.equal(unpack_codes(packed, columns, bits), codes)
+    for row in (0, 8191, 8192, rows - 1):
+        assert bytes(packed[row].tolist()) == _scalar_pack_row(codes[row].tolist(), bits)
+    # Base holds int64 code, int32 plane and masked product planes for every
+    # row at once (about 25 MiB here); row chunks bound the bit planes.
+    assert tracker.peak_bytes < 16 << 20, f"{device} pack scratch {tracker.peak_bytes / 2**20:.1f} MiB"

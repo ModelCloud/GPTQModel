@@ -115,16 +115,25 @@ def pack_codes(codes: torch.Tensor, bits: int) -> torch.Tensor:
     nbytes = (columns * bits + 7) // 8
     if rows == 0 or columns == 0:
         return torch.zeros((rows, nbytes), dtype=torch.uint8, device=codes.device)
+    out = torch.empty((rows, nbytes), dtype=torch.uint8, device=codes.device)
     positions = torch.arange(columns, device=codes.device, dtype=torch.int64) * bits
-    work = torch.zeros((rows, nbytes), dtype=torch.int32, device=codes.device)
-    code64 = codes.to(torch.int64)
-    for bit in range(bits):
-        offsets = positions + bit
-        byte_index = offsets // 8
-        mask = (1 << (offsets % 8)).to(torch.int32)
-        plane = ((code64 >> bit) & 1).to(torch.int32)
-        work.index_add_(1, byte_index, plane * mask.unsqueeze(0))
-    return work.clamp_(0, 255).to(torch.uint8)
+    # Bound the code and bit-plane scratch to a fixed element budget.  The
+    # packed result itself is still one full-size uint8 payload.
+    rows_per_chunk = max(1, (1 << 21) // max(1, columns))
+    for start in range(0, rows, rows_per_chunk):
+        stop = min(start + rows_per_chunk, rows)
+        work = torch.zeros((stop - start, nbytes), dtype=torch.uint8, device=codes.device)
+        code8 = codes[start:stop].to(torch.uint8)
+        for bit in range(bits):
+            offsets = positions + bit
+            byte_index = offsets // 8
+            mask = (1 << (offsets % 8)).to(torch.uint8)
+            plane = code8 >> bit
+            plane.bitwise_and_(1)
+            plane.mul_(mask)
+            work.index_add_(1, byte_index, plane)
+        out[start:stop] = work
+    return out
 
 
 def unpack_codes(packed: torch.Tensor, columns: int, bits: int) -> torch.Tensor:

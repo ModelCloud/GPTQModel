@@ -341,6 +341,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Paro and SINQ wide row-chunked reductions](kernel-scratch-lifecycle.md#paro-and-sinq-wide-row-chunked-reductions)
 - [Paro calibration pseudo-quantize and export scratch](kernel-scratch-lifecycle.md#paro-calibration-pseudo-quantize-and-export-scratch)
 - [SliM-LLM solver and inference scratch](kernel-scratch-lifecycle.md#slim-llm-solver-and-inference-scratch)
+- [SliM-LLM processor, replay and codec scratch](kernel-scratch-lifecycle.md#slim-llm-processor-replay-and-codec-scratch)
 - [Paro rotation-gradient partials](kernel-scratch-lifecycle.md#paro-rotation-gradient-partials)
 - [Paro rotation fallback tile scratch](kernel-scratch-lifecycle.md#paro-rotation-fallback-scratch)
 - [Paro rotation fallback tile plane reuse](kernel-scratch-lifecycle.md#paro-rotation-fallback-tile-plane-reuse)

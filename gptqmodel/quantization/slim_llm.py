@@ -467,11 +467,11 @@ def _encode_column(
     column: torch.Tensor, bits: int, scale: torch.Tensor, zero: torch.Tensor
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     if bits == 1:
-        codes = (column >= zero).to(torch.int64)
+        codes = (column >= zero).to(torch.uint8)
         decoded = zero + (2.0 * codes.to(torch.float32) - 1.0) * scale
         return codes, decoded
     max_code = (1 << bits) - 1
-    codes = torch.clamp(torch.round(column / scale) + zero, 0, max_code).to(torch.int64)
+    codes = torch.clamp(torch.round(column / scale) + zero, 0, max_code).to(torch.uint8)
     decoded = scale * (codes.to(torch.float32) - zero)
     return codes, decoded
 
@@ -622,11 +622,11 @@ def _encode_columns(
     values: torch.Tensor, bits: int, scale: torch.Tensor, zero: torch.Tensor
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     if bits == 1:
-        codes = (values >= zero.unsqueeze(1)).to(torch.int64)
+        codes = (values >= zero.unsqueeze(1)).to(torch.uint8)
         decoded = zero.unsqueeze(1) + (2.0 * codes.to(torch.float32) - 1.0) * scale.unsqueeze(1)
         return codes, decoded
     max_code = (1 << bits) - 1
-    codes = torch.clamp(torch.round(values / scale.unsqueeze(1)) + zero.unsqueeze(1), 0, max_code).to(torch.int64)
+    codes = torch.clamp(torch.round(values / scale.unsqueeze(1)) + zero.unsqueeze(1), 0, max_code).to(torch.uint8)
     decoded = scale.unsqueeze(1) * (codes.to(torch.float32) - zero.unsqueeze(1))
     return codes, decoded
 
@@ -672,7 +672,7 @@ def _encode_group_with_feedback(
         )
         max_code = (1 << bits) - 1
         codes = (
-            torch.round(block_quantized / scale.unsqueeze(1) + zero.unsqueeze(1)).clamp_(0, max_code).to(torch.int64)
+            torch.round(block_quantized / scale.unsqueeze(1) + zero.unsqueeze(1)).clamp_(0, max_code).to(torch.uint8)
         )
         quantized_weight[:, start:stop] = block_quantized
         if stop < work.shape[1]:
@@ -687,7 +687,7 @@ def _encode_group_with_feedback(
             )
         return codes
 
-    group_codes = torch.empty((rows, length), dtype=torch.int64, device=work.device)
+    group_codes = torch.empty((rows, length), dtype=torch.uint8, device=work.device)
     group_errors = torch.empty((rows, length), dtype=work.dtype, device=work.device)
     for offset in range(length):
         column = start + offset
@@ -759,10 +759,31 @@ class SlimLLM(GPTQ):
         super().add_batch(inp, out, batch_index=batch_index, row_weights=row_weights)
         self._capture_slim_inputs(inp, batch_index)
 
-    def slim_activation(self) -> Optional[torch.Tensor]:
+    def slim_activation(
+        self,
+        device: Optional[torch.device] = None,
+        dtype: Optional[torch.dtype] = None,
+    ) -> Optional[torch.Tensor]:
         with self.lock:
             batches = [self._slim_batches[index] for index in sorted(self._slim_batches)]
-        return torch.cat(batches, dim=0) if batches else None
+        if not batches:
+            return None
+        if device is None and dtype is None:
+            return torch.cat(batches, dim=0)
+        target_device = batches[0].device if device is None else device
+        target_dtype = batches[0].dtype if dtype is None else dtype
+        rows = sum(int(batch.shape[0]) for batch in batches)
+        out = torch.empty(
+            (rows, int(batches[0].shape[1])),
+            dtype=target_dtype,
+            device=target_device,
+        )
+        cursor = 0
+        for batch in batches:
+            count = int(batch.shape[0])
+            out[cursor : cursor + count].copy_(batch)
+            cursor += count
+        return out
 
     def quantize(self, blocksize=128):
         del blocksize
@@ -772,10 +793,9 @@ class SlimLLM(GPTQ):
             weight = weight.t()
         device = weight.device
         hessian = self.finalize_hessian(target_device=device)
-        activation = self.slim_activation()
+        activation = self.slim_activation(device=device, dtype=torch.float32)
         target = None
         if activation is not None:
-            activation = activation.to(device=device, dtype=torch.float32)
             with torch.autocast(device_type=device.type, enabled=False):
                 # Compute the dense target before the solver allocates its own
                 # FP32 working plane; the temporary conversion is released here.
@@ -801,9 +821,15 @@ class SlimLLM(GPTQ):
         if activation is not None:
             with torch.autocast(device_type=device.type, enabled=False):
                 fitted = activation @ result.quantized_weight.t()
-                avg_loss = float(((target - fitted) ** 2).mean().item())
+                target.sub_(fitted)
+                del fitted
+                target.square_()
+                avg_loss = float(target.mean().item())
         else:
-            avg_loss = float(((weight - result.quantized_weight) ** 2).mean().item())
+            difference = weight - result.quantized_weight
+            difference.square_()
+            avg_loss = float(difference.mean().item())
+            del difference
         duration = float(result.stats.get("duration", 0.0))
         return result, duration, avg_loss
 
