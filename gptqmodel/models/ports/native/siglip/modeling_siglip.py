@@ -56,7 +56,10 @@ class SiglipVisionEmbeddings(nn.Module):
         self.embed_dim = config.hidden_size
         self.patch_size = config.patch_size
         self.image_size = config.image_size
-        self.num_patches = (self.image_size // self.patch_size) ** 2
+        height, width = (self.image_size, self.image_size) if isinstance(self.image_size, int) else self.image_size
+        self.patch_dims = (self.patch_size, self.patch_size) if isinstance(self.patch_size, int) else tuple(self.patch_size)
+        self.grid_size = (height // self.patch_dims[0], width // self.patch_dims[1])
+        self.num_patches = self.grid_size[0] * self.grid_size[1]
         self.num_positions = self.num_patches
         self.patch_embedding = nn.Conv2d(
             config.channels, self.embed_dim, self.patch_size, stride=self.patch_size, padding="valid"
@@ -65,12 +68,12 @@ class SiglipVisionEmbeddings(nn.Module):
         self.register_buffer("position_ids", torch.arange(self.num_positions)[None], persistent=False)
 
     def interpolate_pos_encoding(self, embeddings, height, width):
-        if not torch.jit.is_tracing() and embeddings.shape[1] == self.num_positions and height == width:
+        target = (height // self.patch_dims[0], width // self.patch_dims[1])
+        if not torch.jit.is_tracing() and target == self.grid_size:
             return self.position_embedding(self.position_ids)
-        side = self.image_size // self.patch_size
-        grid = self.position_embedding.weight.reshape(side, side, -1).permute(2, 0, 1)[None]
+        grid = self.position_embedding.weight.reshape(*self.grid_size, -1).permute(2, 0, 1)[None]
         grid = F.interpolate(
-            grid, size=(height // self.patch_size, width // self.patch_size), mode="bicubic", align_corners=False,
+            grid, size=target, mode="bicubic", align_corners=False,
         )
         return grid.flatten(2).transpose(1, 2)
 
@@ -78,9 +81,8 @@ class SiglipVisionEmbeddings(nn.Module):
         tokens = self.patch_embedding(pixel_values.to(self.patch_embedding.weight.dtype)).flatten(2).transpose(1, 2)
         if interpolate_pos_encoding:
             return tokens + self.interpolate_pos_encoding(tokens, *pixel_values.shape[-2:])
-        side = self.image_size // self.patch_size
         height, width = pixel_values.shape[-2:]
-        if (height // self.patch_size, width // self.patch_size) != (side, side):
+        if (height // self.patch_dims[0], width // self.patch_dims[1]) != self.grid_size:
             raise ValueError("A different SigLIP patch grid requires interpolate_pos_encoding=True")
         return tokens + self.position_embedding(self.position_ids)
 
