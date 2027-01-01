@@ -400,8 +400,12 @@ def dequantize_nvfp4(
         )
     compute_dtype = torch.float64 if target_dtype == torch.float64 else torch.float32
     codes = unpack_e2m1_codes(packed)
-    values = _e2m1_levels(packed.device, compute_dtype)[(codes & 0x07).to(torch.int64)]
-    values = torch.where((codes & 0x08) != 0, -values, values)
+    # Both nibbles are in [0, 15]. Gather the signed level directly,
+    # preserving negative zero without a full-size sign mask or negation.
+    levels = _e2m1_levels(packed.device, compute_dtype)
+    signed = torch.cat((levels, -levels))
+    values = signed.index_select(0, codes.flatten().to(torch.int32)).view(rows, columns)
+    del codes
     scale = decode_e4m3_codes(scale_codes).to(compute_dtype) * global_scale.to(compute_dtype)
     blocks = values.view(rows, columns // block_size, block_size)
     return (blocks * scale.unsqueeze(-1)).reshape(rows, columns).to(target_dtype)

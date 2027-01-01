@@ -1195,3 +1195,32 @@ def test_nvfp4_native_mma_without_triton(monkeypatch, dtype, clamp):
         raw.clamp_min_(1)
     dense = nvfp4_triton.dequant_nvfp4(q, raw.view(torch.float8_e4m3fn), 0.5)
     torch.testing.assert_close(actual, (dense.T + bias).to(dtype), atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64])
+def test_nvfp4_decode_all_bytes(dtype):
+    packed = torch.arange(256, dtype=torch.uint8).reshape(8, 32).t()
+    levels = [0., 0.5, 1., 1.5, 2., 3., 4., 6.]
+    levels += [-value for value in levels]
+    expected = torch.tensor([
+        [levels[code] for byte in row for code in (byte % 16, byte // 16)]
+        for row in packed.tolist()
+    ], dtype=dtype)
+    scales = torch.full((32, 1), 56, dtype=torch.uint8)  # E4M3 1.0
+    decoded = dequantize_nvfp4(packed, scales, torch.tensor(1.), target_dtype=dtype)
+    assert decoded.dtype == dtype
+    assert torch.equal(decoded, expected)
+    assert torch.equal(decoded.signbit(), expected.signbit())
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA peak allocation counter")
+def test_nvfp4_decode_scratch():
+    packed = torch.zeros((1024, 1024), device="cuda", dtype=torch.uint8)
+    scales = torch.full((1024, 128), 56, device="cuda", dtype=torch.uint8)
+    factor = torch.tensor(1., device="cuda")
+    dequantize_nvfp4(packed, scales, factor)
+    before = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+    decoded = dequantize_nvfp4(packed, scales, factor)
+    # Allow 12 bytes per weight including the FP32 result and scale temporaries.
+    assert torch.cuda.max_memory_allocated() - before <= 12 * decoded.numel()
