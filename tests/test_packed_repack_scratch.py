@@ -440,7 +440,8 @@ def test_permute_gptq_peak_memory_below_unpacked_path():
     )
     assert torch.equal(new_packed.cpu(), old_expected)
     assert old_peak > 8 * packed_bytes
-    assert new_peak <= 6 * packed_bytes
+    # One output and one gathered lane, with headroom for index vectors.
+    assert new_peak <= 2 * packed_bytes + packed_bytes // 2
     assert new_peak * 2 < old_peak
 
 

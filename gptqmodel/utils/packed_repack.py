@@ -98,16 +98,20 @@ def permute_gptq_packed_rows(
     chunk_words = max(1, _tile_rows(columns, tile_bytes))
     for start in range(0, word_rows, chunk_words):
         stop = min(start + chunk_words, word_rows)
-        chunk = torch.zeros((stop - start, columns), dtype=torch.int32, device=qweight.device)
+        # Accumulate directly in the output and keep only one gathered lane live.
+        chunk = out[start:stop]
         for lane in range(pack_factor):
             source_word = src_words[start:stop, lane]
             source_nibble = src_nibbles[start:stop, lane] * bits
             gathered = qweight[source_word]
             gathered.bitwise_right_shift_(source_nibble.unsqueeze(1))
             gathered.bitwise_and_(mask)
-            gathered.bitwise_left_shift_(lane * bits)
-            chunk.bitwise_or_(gathered)
-        out[start:stop] = chunk
+            if lane == 0:
+                chunk.copy_(gathered)
+            else:
+                gathered.bitwise_left_shift_(lane * bits)
+                chunk.bitwise_or_(gathered)
+            del gathered
     return out
 
 
