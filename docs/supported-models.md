@@ -5011,6 +5011,18 @@ GPTQ and AWQ pack the four attention and four feed-forward projections
 per layer. Convolutions, relative position projections and the classification
 head remain dense.
 
+### Wav2Vec2-Conformer frame classification
+
+Load a `Wav2Vec2ConformerForAudioFrameClassification` checkpoint with
+`model = GPTQModel.load(local_path)`. Pass mono recordings to
+`inputs = model.processor(waveforms, sampling_rate=16000)`. Keep the padding
+mask when batching different lengths. `model(**inputs).logits` has one row
+per acoustic frame, including padding. Ignore padded frames when scoring.
+
+Use processor batches directly for calibration. GPTQ and AWQ pack eight
+projections per encoder block and preserve the dense frame classifier and
+optional layer weights. No transcript vocabulary is required.
+
 ### Wav2Vec2-Conformer CTC
 
 For acoustic features without transcript decoding, see the [standalone encoder](#wav2vec2-conformer-encoder).

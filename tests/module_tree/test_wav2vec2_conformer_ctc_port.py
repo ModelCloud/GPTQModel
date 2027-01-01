@@ -26,6 +26,7 @@ from gptqmodel.models.definitions.wav2vec2_conformer import (
     Wav2Vec2ConformerClassificationQModel,
     Wav2Vec2ConformerCTCQModel,
     Wav2Vec2ConformerEncoderQModel,
+    Wav2Vec2ConformerFrameQModel,
     wav2vec2_conformer_definition,
 )
 from gptqmodel.models.module_plan import ModulePlan
@@ -268,11 +269,12 @@ def test_standalone_conformer_features(tmp_path, checkpoint, method):
 
 
 @pytest.mark.parametrize(("mode", "method"), [("relative", GPTQConfig), ("rotary", AWQConfig)])
-def test_conformer_sequence_classifier(tmp_path, mode, method):
+@pytest.mark.parametrize("architecture", ["Wav2Vec2ConformerForSequenceClassification", "Wav2Vec2ConformerForAudioFrameClassification"])
+def test_conformer_classifier(tmp_path, mode, method, architecture):
     transformers = pytest.importorskip("transformers")
-    options = settings(mode, architectures=["Wav2Vec2ConformerForSequenceClassification"], num_labels=3,
+    options = settings(mode, architectures=[architecture], num_labels=3,
                        classifier_proj_size=16, use_weighted_layer_sum=mode == "rotary")
-    reference = transformers.Wav2Vec2ConformerForSequenceClassification(
+    reference = getattr(transformers, architecture)(
         transformers.Wav2Vec2ConformerConfig(**options),
     ).eval()
     reference.save_pretrained(tmp_path)
@@ -291,16 +293,23 @@ def test_conformer_sequence_classifier(tmp_path, mode, method):
     for block in packed.model.wav2vec2_conformer.encoder.layers:
         assert sum(hasattr(layer, "qweight") for layer in block.modules()) == 8
         assert packed.awq_fold_declarations(block) == []
-    for name in ("projector", "classifier"):
+    if reference.config.use_weighted_layer_sum:
+        weights = packed.model.layer_weights
+        torch.testing.assert_close(weights, reference.layer_weights.to(weights), atol=0, rtol=0)
+    for name in ("projector", "classifier") if architecture == "Wav2Vec2ConformerForSequenceClassification" else ("classifier",):
         head = getattr(packed.model, name)
         torch.testing.assert_close(head.weight, getattr(reference, name).weight.to(head.weight), atol=0, rtol=0)
     batch = packed.processor(waveforms(), sampling_rate=16000).to(dtype=torch.bfloat16)
     torch.testing.assert_close(packed(**batch).logits, model(**batch).logits, atol=0, rtol=0)
 
 
-def test_conformer_classifier_plan():
-    definition = wav2vec2_conformer_definition(["Wav2Vec2ConformerForSequenceClassification"])
-    assert definition is Wav2Vec2ConformerClassificationQModel
+@pytest.mark.parametrize(("architecture", "expected"), [
+    ("Wav2Vec2ConformerForSequenceClassification", Wav2Vec2ConformerClassificationQModel),
+    ("Wav2Vec2ConformerForAudioFrameClassification", Wav2Vec2ConformerFrameQModel),
+])
+def test_conformer_classifier_plan(architecture, expected):
+    definition = wav2vec2_conformer_definition([architecture])
+    assert definition is expected
     assert definition.require_load_tokenizer is False
     assert definition.module_tree == Wav2Vec2ConformerCTCQModel.module_tree
     assert definition.lm_head == "classifier"
