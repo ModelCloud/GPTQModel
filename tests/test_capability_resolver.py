@@ -183,3 +183,13 @@ def test_fitq_compatibility_rejects_unknown_code_rate():
     report = GPTQModel.compatibility("llama", method="fitq", bits=2.75, device="cpu")
     assert report.kernel is None
     assert report.issues[0].component == "quantization"
+
+
+@pytest.mark.parametrize("abstract", ["cuda", DEVICE.CUDA])
+def test_compatibility_rejects_ambiguous_gpu_pool(monkeypatch, abstract):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    result = GPTQModel.compatibility("llama", device=[abstract, "cuda:0"], backend="torch")
+    assert result.selected_kernel is None
+    assert result.issues[0].component == "device"
+    assert "cannot mix concrete" in result.issues[0].reason
