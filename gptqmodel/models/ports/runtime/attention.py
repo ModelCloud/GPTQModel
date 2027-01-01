@@ -49,8 +49,12 @@ def _warn_once(message):
 
 def pack_gqa(hidden_states, kv_groups):
     """(batch, attn_heads, 1, head_dim) -> (batch, kv_heads, kv_groups, head_dim) for single-query decoding."""
-    if hidden_states is None or hidden_states.shape[1] == 1:
+    # SDPA aligns broadcast axes from the right. A matrix is shared by
+    # all heads, while a rank-three bias may carry one row per head.
+    if hidden_states is None or hidden_states.ndim <= 2 or hidden_states.shape[-3] == 1:
         return hidden_states
+    if hidden_states.ndim == 3:
+        hidden_states = hidden_states.unsqueeze(0)
     batch, attn_heads, _, head_dim = hidden_states.shape
     return hidden_states.reshape(batch, attn_heads // kv_groups, kv_groups, head_dim)
 
