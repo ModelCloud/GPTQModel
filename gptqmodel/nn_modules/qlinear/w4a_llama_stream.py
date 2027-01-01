@@ -15,7 +15,13 @@ import torch
 
 from gptqmodel_torch.attention_keys import resolve_post_attn_layernorm, resolve_projection_name
 
-from .w4a_activation import W4AActivation, _CalibratedNVFP4Scale, pack_activation
+from .w4a_activation import (
+    _W4A_FULL_PLANE_BYTES,
+    W4AActivation,
+    _CalibratedNVFP4Scale,
+    _row_chunk_size,
+    pack_activation,
+)
 from .w4a_boundary import (
     NVFP4BoundaryQuantizer,
     layer_mlp_policy,
@@ -145,20 +151,68 @@ def _norm_forward(self, hidden_states: W4AActivation) -> W4AActivation:
         raise ValueError("RMSNorm cannot consume a projection-rotated W4A operand.")
     mode, recipe = _boundary_policy(self, "norm")
     x = hidden_states.exact(torch.float32)
-    variance = x.square().mean(dim=-1, keepdim=True)
-    inv_rms = torch.rsqrt(variance + self.variance_epsilon)
-    # The token-rescale shortcut leaves the FP4 codes and hardware scales
-    # untouched, so it is only valid when this norm reproduces the carrier it
-    # consumed. Across a mode change the operand must be repacked.
-    if (getattr(self, "_w4a_preserve_norm_codes", False) and mode == "w4a_nvfp4"
-            and hidden_states.mode == mode and hidden_states.recipe == recipe):
-        # The reciprocal RMS comes from the norm arithmetic on this device.
-        # Keep that result and any nonfinite inputs in the tensor path.
-        return hidden_states._rescale_tokens(inv_rms.reshape(-1), validate_finiteness=False)
-    y = x * inv_rms
-    # Reuse the product buffer for the norm-weight multiply instead of
-    # allocating a second full FP32 activation plane.
-    y.mul_(self.weight.float())
+    preserve_norm_codes = (
+        getattr(self, "_w4a_preserve_norm_codes", False) and mode == "w4a_nvfp4"
+        and hidden_states.mode == mode and hidden_states.recipe == recipe
+    )
+    reference = hidden_states.reference
+    # `exact(float32)` returns the caller-visible reference when it is already
+    # FP32, so only a freshly cast or decoded plane may be mutated in place.
+    owned = (reference is None or reference.dtype != torch.float32)
+    needs_grad = torch.is_grad_enabled() and (
+        x.requires_grad or self.weight.requires_grad
+    )
+    if owned and not needs_grad and x.is_contiguous():
+        width = x.shape[-1]
+        rows = x.numel() // width
+        flat = x.reshape(rows, width)
+        bounded = rows * width * 4 > _W4A_FULL_PLANE_BYTES
+        chunk = _row_chunk_size(width)
+        if preserve_norm_codes:
+            if bounded:
+                inv_rms = torch.empty(rows, device=x.device, dtype=torch.float32)
+                for start in range(0, rows, chunk):
+                    stop = min(rows, start + chunk)
+                    part = flat[start:stop]
+                    variance = part.square().mean(dim=-1, keepdim=True)
+                    inv_rms[start:stop] = torch.rsqrt(
+                        variance + self.variance_epsilon
+                    ).reshape(-1)
+            else:
+                variance = flat.square().mean(dim=-1, keepdim=True)
+                inv_rms = torch.rsqrt(
+                    variance + self.variance_epsilon
+                ).reshape(-1)
+            # The reciprocal RMS comes from the norm arithmetic on this device.
+            # Keep that result and any nonfinite inputs in the tensor path.
+            return hidden_states._rescale_tokens(inv_rms, validate_finiteness=False)
+        if bounded:
+            # Normalize and multiply in bounded row chunks, reusing the private
+            # FP32 plane instead of allocating a second full-size product.
+            for start in range(0, rows, chunk):
+                stop = min(rows, start + chunk)
+                part = flat[start:stop]
+                variance = part.square().mean(dim=-1, keepdim=True)
+                part.mul_(torch.rsqrt(variance + self.variance_epsilon))
+        else:
+            variance = flat.square().mean(dim=-1, keepdim=True)
+            flat.mul_(torch.rsqrt(variance + self.variance_epsilon))
+        flat.mul_(self.weight.float())
+        y = x
+    else:
+        variance = x.square().mean(dim=-1, keepdim=True)
+        inv_rms = torch.rsqrt(variance + self.variance_epsilon)
+        # The token-rescale shortcut leaves the FP4 codes and hardware scales
+        # untouched, so it is only valid when this norm reproduces the carrier it
+        # consumed. Across a mode change the operand must be repacked.
+        if preserve_norm_codes:
+            # The reciprocal RMS comes from the norm arithmetic on this device.
+            # Keep that result and any nonfinite inputs in the tensor path.
+            return hidden_states._rescale_tokens(inv_rms.reshape(-1), validate_finiteness=False)
+        y = x * inv_rms
+        # Reuse the product buffer for the norm-weight multiply instead of
+        # allocating a second full FP32 activation plane.
+        y.mul_(self.weight.float())
     consumers = getattr(self, "_w4a_output_scale_consumers", (None,))
     return pack_activation(
         y, mode,
@@ -169,23 +223,76 @@ def _norm_forward(self, hidden_states: W4AActivation) -> W4AActivation:
 
 def _final_norm_forward(self, hidden_states: torch.Tensor | W4AActivation) -> torch.Tensor:
     """Consume the encoded final decoder output at the unquantized head edge."""
-    if isinstance(hidden_states, W4AActivation):
+    is_carrier = isinstance(hidden_states, W4AActivation)
+    if is_carrier:
         output_dtype = hidden_states.model_dtype
-        if hidden_states.reference is not None:
-            # Match `exact()` then `float()` without retaining both planes.
-            y = hidden_states.reference.to(output_dtype).float()
-        else:
+        source = hidden_states.reference
+        if source is None:
             y = hidden_states.decode().float()
+            variance = y.square().mean(dim=-1, keepdim=True)
+            inv_rms = torch.rsqrt(variance + self.variance_epsilon)
+            if y.requires_grad:
+                y = y * inv_rms
+            else:
+                y.mul_(inv_rms)
+            return self.weight * y.to(output_dtype)
+        shape = tuple(hidden_states.shape)
+        round_source = True
     else:
         output_dtype = hidden_states.dtype
-        y = hidden_states.float()
-    variance = y.square().mean(dim=-1, keepdim=True)
-    inv_rms = torch.rsqrt(variance + self.variance_epsilon)
-    if y.requires_grad:
-        y = y * inv_rms
-    else:
+        source = hidden_states
+        shape = tuple(hidden_states.shape)
+        round_source = False
+
+    weight = self.weight
+    needs_grad = torch.is_grad_enabled() and (
+        source.requires_grad or weight.requires_grad
+    )
+    if needs_grad:
+        y = (source.to(output_dtype) if round_source else source).float()
+        variance = y.square().mean(dim=-1, keepdim=True)
+        inv_rms = torch.rsqrt(variance + self.variance_epsilon)
+        if y.requires_grad:
+            y = y * inv_rms
+        else:
+            y.mul_(inv_rms)
+        return weight * y.to(output_dtype)
+
+    width = shape[-1]
+    rows = source.numel() // width
+    if rows * width * 4 <= _W4A_FULL_PLANE_BYTES or not source.is_contiguous():
+        # Match `exact()` then `float()` without retaining both planes, and
+        # release the FP32 plane before the output cast is multiplied.
+        y = (source.to(output_dtype) if round_source else source).float()
+        variance = y.square().mean(dim=-1, keepdim=True)
+        inv_rms = torch.rsqrt(variance + self.variance_epsilon)
         y.mul_(inv_rms)
-    return self.weight * y.to(output_dtype)
+        cast = y.to(output_dtype)
+        del y
+        if weight.dtype == cast.dtype:
+            cast.mul_(weight)
+            return cast
+        return weight * cast
+
+    flat = source.reshape(rows, width)
+    out_dtype = torch.promote_types(weight.dtype, output_dtype)
+    out = torch.empty(shape, device=source.device, dtype=out_dtype)
+    if rows:
+        out_flat = out.reshape(rows, width)
+        chunk = _row_chunk_size(width)
+        for start in range(0, rows, chunk):
+            stop = min(rows, start + chunk)
+            part = flat[start:stop]
+            y = (part.to(output_dtype) if round_source else part).float()
+            variance = y.square().mean(dim=-1, keepdim=True)
+            y.mul_(torch.rsqrt(variance + self.variance_epsilon))
+            cast = y.to(output_dtype)
+            if weight.dtype == cast.dtype:
+                cast.mul_(weight)
+            else:
+                cast = weight * cast
+            out_flat[start:stop].copy_(cast)
+    return out
 
 
 def _attn_forward(self, hidden_states: W4AActivation, position_embeddings=None,
@@ -232,7 +339,14 @@ def _mlp_forward(self, x: W4AActivation) -> W4AActivation:
     if not isinstance(x, W4AActivation):
         raise TypeError("W4A MLP requires an encoded activation and its scales.")
     gate, up, down = _projections(self, self._w4a_projection_names)
-    product = self.act_fn(_decode(gate(x))) * _decode(up(x))
+    product = self.act_fn(_decode(gate(x)))
+    up_value = _decode(up(x))
+    if product.requires_grad or up_value.requires_grad:
+        product = product * up_value
+    else:
+        # Both operands are fresh projection outputs, so the act buffer can own
+        # the product instead of allocating a second model-dtype plane.
+        product.mul_(up_value)
     rotated = bool(down.online_full_had or down.online_partial_had)
     if rotated:
         product = down._apply_rotation_to_input(product)

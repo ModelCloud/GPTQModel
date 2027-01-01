@@ -4240,6 +4240,107 @@ cache policy are unchanged, and there are no environment switches.
 cover padded, column-strided, permuted three-dimensional, higher-rank and
 combined-strided operands on both decode- and prefill-sized batches.
 
+## W4A residual stream and packed-weight scratch
+
+The W4A stream still had full-plane transients after the activation-boundary
+and strided-operand reductions. `W4AFP8Linear` staged a whole-layer E4M3
+weight operand on every non-GB10 forward (and on Ada prefills above 16 rows),
+`_mlp_forward` allocated a second model-dtype plane for the SiLU product,
+`_norm_forward` allocated a second FP32 plane for a model-dtype first-layer
+reference, and the final norm, token rescale, and FP8 decode each kept a full
+FP32 plane beside their model-dtype result.
+
+The packed INT4 words already held by the checkpoint are now consumed directly
+by `cutlass_grouped_fp8_gemm` for every CUDA batch size; each INT4 nibble is
+expanded to E4M3 inside the MMA loop. `fp8_weight_operand()` remains the CPU
+and non-native fallback and the independent staging reference, never a
+retained cache. Stream arithmetic reuses the freshly produced activation
+buffer for the MLP product and for an owned RMSNorm plane, and operations
+whose full plane would exceed the 32 MiB single-plane cap run in 16 MiB row
+chunks into the result buffer. A narrow FP8 decode uses the same row cap; a
+32-bit decode already owns its result plane and is unchanged.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-plane staging per forward"]
+        W0["packed qweight"] --> W1["fp8_weight_operand<br/>full E4M3 plane"]
+        W1 --> W2["cutlass_grouped_fp8_gemm"]
+        M0["gate and up outputs"] --> M1["act plane plus product plane"]
+        N0["norm input"] --> N1["cast plane plus product plane"]
+        F0["final residual"] --> F1["FP32 plane, cast plane and product"]
+        R0["carrier reference"] --> R1["full FP32 multiply and model-dtype cast"]
+        D0["FP8 codes"] --> D1["full FP32 decode and narrow cast"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: packed words and bounded row chunks"]
+        W1["packed qweight"] --> W2["cutlass_grouped_fp8_gemm<br/>PACKED path"]
+        M1["act buffer"] -->|"mul_ in place"| M2["product carrier"]
+        N1{"owned FP32 plane above 32 MiB?"} -- No --> N2["normalize in place"]
+        N1 -- Yes --> N3["16 MiB row chunks"]
+        F1{"FP32 plane above 32 MiB?"} -- No --> F2["release FP32 before cast multiply"]
+        F1 -- Yes --> F3["16 MiB row chunks into output"]
+        R1{"FP32 plane above 32 MiB?"} -- No --> R2["fused multiply and cast"]
+        R1 -- Yes --> R3["16 MiB row chunks with FP32 work buffer"]
+        D1{"narrow decode above 32 MiB?"} -- No --> D2["single FP32 plane"]
+        D1 -- Yes --> D3["16 MiB row chunks into result dtype"]
+    end
+```
+
+| Site | Previous lifetime | Current lifetime |
+| --- | --- | --- |
+| `W4AFP8Linear._fp8_gemm_weight` | Allocated a full E4M3 weight plane per forward outside GB10 and Ada short decode | Returns native packed `qweight`; the kernel expands nibbles in registers |
+| `_mlp_forward` | Held the activation plane and a new product plane together | Multiplies the fresh activation plane in place unless autograd needs it |
+| `_norm_forward` first-layer reference | Cast FP32 and product planes coexisted (72 MiB at 2048 x 4096) | Reuses the owned cast plane; above 32 MiB the variance runs in 16 MiB row chunks |
+| `_final_norm_forward` | Full FP32 plane, cast plane, and product coexisted | Releases the FP32 plane before the cast multiply; above 32 MiB processes rows in 16 MiB chunks |
+| `W4AActivation.rescale_tokens` | Full FP32 multiply plane plus model-dtype cast (48 MiB at 2048 x 4096) | Above 32 MiB, a 16 MiB FP32 work buffer multiplies and narrows row chunks |
+| `W4AActivation.decode` (FP8, narrow dtype) | Full FP32 decode plane plus narrowed result (96 MiB at 4096 x 4096 BF16) | Above 32 MiB, a 16 MiB FP32 work buffer fills row chunks of the result |
+
+Measured with
+[`scripts/bench_w4a_residual_scratch.py`](../scripts/bench_w4a_residual_scratch.py),
+which reproduces the pre-change helpers in the same process and alternates
+arm order through [`scripts/bench_ab.py`](../scripts/bench_ab.py). Peak is the
+`torch.cuda.max_memory_allocated` delta above preallocated operands; latency is
+the alternating median. On an idle RTX 4090 (SM 89, GPU 3, torch 2.15.0+cu132)
+with 8 rounds of 10 iterations, the measured noise floor was 3.0-3.5%:
+
+| Case | Peak before (MiB) | Peak after (MiB) | Median before (us) | Median after (us) | Verdict |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `W4AFP8Linear` decode 2048 x 2048, M=8 | 4.05 | 0.05 | 63.8 | 58.1 | 1.10x faster |
+| `W4AFP8Linear` prefill 4096 x 14336, M=2048 | 120.01 | 64.01 | 2336.7 | 1831.0 | 1.28x faster |
+| `_mlp_forward` 2048 x 14336 | 112.00 | 84.01 | 349.8 | 358.8 | within noise |
+| `_norm_forward` BF16 ref 2048 x 4096 | 72.02 | 64.01 | 141.6 | 112.3 | 1.26x faster |
+| `_norm_forward` BF16 ref 4096 x 4096 | 144.05 | 80.02 | 565.1 | 446.7 | 1.27x faster |
+| `_norm_forward` FP32 ref control 2048 x 4096 | 40.02 | 40.02 | 100.8 | 101.2 | within noise |
+| `_final_norm_forward` FP32 weight 2048 x 4096 | 80.02 | 64.01 | 200.3 | 177.9 | 1.13x faster |
+| `_final_norm_forward` BF16 weight 4096 x 4096 | 128.03 | 80.00 | 606.4 | 358.4 | 1.69x faster |
+| `rescale_tokens` BF16 ref 2048 x 4096 (control) | 48.00 | 48.00 | 80.9 | 81.8 | within noise |
+| `rescale_tokens` BF16 ref 4096 x 4096 | 96.00 | 48.00 | 302.3 | 138.0 | 2.19x faster |
+| `rescale_tokens` BF16 ref 8192 x 4096 | 192.00 | 80.00 | 745.2 | 239.4 | 3.11x faster |
+| `rescale_tokens` FP32 ref 2048 x 4096 (control) | 48.00 | 48.00 | 98.9 | 99.6 | within noise |
+| `decode` BF16 2048 x 4096 (control) | 48.00 | 48.00 | 56.9 | 57.6 | within noise |
+| `decode` BF16 4096 x 4096 | 96.00 | 48.00 | 241.4 | 123.8 | 1.95x faster |
+
+On an idle RTX 5090 (SM 120, GPU 2, same torch build), the packed prefill
+weight path reduced the 4096 x 14336, M=2048 peak from 120.01 to 64.01 MiB and
+latency from 2363.6 to 1364.9 us (1.73x), the 4096 x 4096 BF16-reference norm
+from 144.05 to 80.02 MiB and 233.6 to 199.7 us, the 8192 x 4096 rescale from
+192.00 to 80.00 MiB and 468.9 to 200.7 us, and the 4096 x 4096 BF16 decode from
+96.00 to 48.00 MiB and 128.5 to 101.3 us. The 2048-row control cases remained
+within the 3.0% noise floor; the MLP product and first-layer norm measured
+1.05x and 1.03x faster there.
+
+Outputs are bitwise identical to the previous paths and to independent Torch
+oracles for every decode, packed-weight, product, norm, rescale and decode
+case, including non-finite token-multiplier rejection. The forward dtype
+contract, `cutlass_` prefixes, deterministic ordering, and persistent cache
+policy are unchanged; there are no environment switches.
+[Tests](../tests/kernels/test_w4a_stream_scratch.py) and
+[packed-weight tests](../tests/kernels/test_w4afp8_packed_decode.py) pin the
+memory bounds and parity.
+
 ## W4A NVFP4 portable fallback scratch
 
 The native W4A NVFP4 decode and group-accumulation kernels

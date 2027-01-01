@@ -7,8 +7,9 @@ Both policies keep the saved GPTQ checkpoint in the ordinary INT32-packed
 `qweight`, `qzeros`, `scales`, and `g_idx` layout.
 
 [W4AFP8](https://github.com/ModelCloud/GPTQModel/wiki/W4AFP8) validates the
-packed layout in `post_init()`. On GB10 it expands centered INT4 codes into
-E4M3 registers inside the GEMM, avoiding a temporary weight matrix.
+packed layout in `post_init()`. On every supported CUDA generation it expands
+centered INT4 codes into E4M3 registers inside the GEMM, avoiding a temporary
+weight matrix.
 [W4A-NVFP4](https://github.com/ModelCloud/GPTQModel/wiki/W4A-NVFP4) builds
 two packed weight planes in `post_init()` and retains them across forwards.
 These derived operands are absent from the saved checkpoint.
@@ -238,29 +239,35 @@ policy pins the W4A kernel, so the checkpoint is refused rather than silently
 reloaded with another kernel; re-export the weights without a W4A activation
 policy to load them with `backend=BACKEND.TORCH`.
 
-### Packed W4AFP8 on GB10 and Ada
+### Packed W4AFP8 on CUDA
 
-GB10 consumes packed weights for all batch sizes. On Ada, W4AFP8 forwards with up to 16 rows and K and N of at least 4096
-load INT4 tiles directly. Each tile expands into E4M3 in registers before
-the existing tensor-core dot. The former path staged a full E4M3 operand
-for every forward. Larger Ada prefills and other GPU generations retain the
-staged route.
+Every supported CUDA generation consumes packed weights for all batch sizes.
+Each INT4 tile expands into E4M3 registers inside the GEMM before the existing
+tensor-core dot. The former path staged a full E4M3 operand for every forward
+outside GB10 and for Ada prefills above 16 rows. The packed route also avoids
+the per-forward unpack launch, so it is faster as well as smaller at both
+decode and prefill shapes.
 
 ```mermaid
 flowchart LR
-    A["W4AFP8 activation and packed INT4 weights"] --> B{"GB10 or short, wide Ada decode?"}
-    B -- Yes --> C["Expand each tile in the GEMM"]
-    B -- No --> D["Stage E4M3 weight operand"]
-    C --> E["FP8 tensor-core dot and original GPTQ scales"]
-    D --> E
+    A["W4AFP8 activation and packed INT4 weights"] --> B["Expand each tile in the GEMM"]
+    B --> C["FP8 tensor-core dot and original GPTQ scales"]
 ```
 
-On GB10, CUDA event medians improved over Gluon in all 24 grouped GEMM
-comparisons with BF16 scales and output. Six warmups preceded 18 timed
-calls per implementation, alternating the launch order. For a 4096 × 11008
-projection at 512 rows, packed INT4 fell from 2694.05 to 1015.50 µs and
-pre-expanded E4M3 fell from 2078.45 to 1860.00 µs. Outputs matched exactly.
-These timings exclude input and weight preparation.
+The residual scratch measurements and the bitwise parity checks for this route
+are in
+[W4A residual stream and packed-weight scratch](kernel-scratch-lifecycle.md#w4a-residual-stream-and-packed-weight-scratch).
+On an RTX 4090, a 4096 x 14336 projection at 2048 rows reduced peak transient
+memory from 120.01 to 64.01 MiB and median latency from 2336.7 to 1831.0 us;
+on an RTX 5090 the same case went from 2363.6 to 1364.9 us. Outputs are
+bitwise identical to the staged E4M3 path.
+
+The earlier GB10 Gluon-to-CUDA migration also measured packed INT4 against
+Gluon. With six warmups and 18 timed calls per implementation, alternating
+launch order, all 24 grouped GEMM comparisons improved. For a 4096 x 11008
+projection at 512 rows, packed INT4 fell from 2694.05 to 1015.50 us and
+pre-expanded E4M3 fell from 2078.45 to 1860.00 us, with exact outputs; those
+timings excluded input and weight preparation.
 
 ## Activation stream boundaries
 

@@ -12,7 +12,6 @@ from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelCo
 
 from ...models._const import DEVICE, PLATFORM, normalize_device
 from ...quantization import FORMAT, METHOD
-from ...utils.arch import cuda_capability
 from ...utils.backend import BACKEND
 from ...utils.logger import setup_logger
 from . import PackableQuantLinear
@@ -411,10 +410,12 @@ class W4AFP8Linear(PackableQuantLinear):
         launch is ordered on the stream. It is never stored on the module, so
         nothing here touches module state or synchronizes the device.
 
-        On CUDA the decode runs as one fused CUDA kernel that reads packed
-        words and writes E4M3 directly, so no intermediate plane exists at all.
-        The Torch decode remains the CPU fallback and the reference the kernel
-        is pinned against.
+        CUDA forwards consume the native packed INT4 words directly, so this
+        staging path is only used for CPU or non-native weight layouts. On CUDA
+        it runs as one fused CUDA kernel that reads packed words and writes
+        E4M3 directly, so no intermediate plane exists at all. The Torch decode
+        remains the CPU fallback and the reference the kernel is pinned
+        against.
         """
         self._require_current_weights()
         if self.qweight.device.type == "cuda" and self.qweight.dtype == torch.int32:
@@ -434,14 +435,14 @@ class W4AFP8Linear(PackableQuantLinear):
         return self._centered_int4_codes().to(torch.float8_e4m3fn)
 
     def _fp8_gemm_weight(self, rows: int) -> torch.Tensor:
+        # The prepacked FP8 GEMM expands each INT4 word into E4M3 registers
+        # inside the MMA loop. Passing the native packed tensor directly avoids
+        # a full-layer E4M3 staging plane for every forward, at every batch
+        # size, on every supported CUDA generation. `rows` stays in the
+        # signature so callers can still name the batch being dispatched.
         if self.qweight.is_cuda and self.qweight.dtype == torch.int32:
-            capability = cuda_capability(self.qweight.device)
-            # GB10 consumes the packed checkpoint directly for both decode and prefill.
-            if capability == (12, 1) or (
-                capability == (8, 9) and 0 < rows <= 16 and self.in_features >= 4096 and self.out_features >= 4096
-            ):
-                self._require_current_weights()
-                return self.qweight
+            self._require_current_weights()
+            return self.qweight
         return self.fp8_weight_operand()
 
     def _forward_fp8_operand(self, x) -> torch.Tensor:

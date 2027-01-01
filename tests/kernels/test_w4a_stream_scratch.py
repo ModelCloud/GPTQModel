@@ -21,6 +21,7 @@ from gptqmodel.nn_modules.qlinear.w4a_activation import pack_activation
 from gptqmodel.nn_modules.qlinear.w4a_llama_stream import (
     _add_stream,
     _final_norm_forward,
+    _mlp_forward,
     _norm_forward,
 )
 from gptqmodel.quantization.activation_floatx import fp8_token_qdq
@@ -72,6 +73,57 @@ def _norm_case(device: torch.device):
     return run, oracle, "reference"
 
 
+def _norm_first_layer_case(device: torch.device):
+    """The first selected layer arrives with a model-dtype reference."""
+    generator = torch.Generator(device=device).manual_seed(4111)
+    reference = torch.randn((_ROWS, _WIDTH), generator=generator, device=device, dtype=torch.bfloat16)
+    carrier = _fp8_carrier(reference, reference)
+    norm = SimpleNamespace(
+        variance_epsilon=1e-5,
+        weight=torch.randn(_WIDTH, generator=generator, device=device, dtype=torch.bfloat16),
+        _w4a_norm_mode="w4afp8",
+        _w4a_norm_recipe=None,
+        _w4a_preserve_norm_codes=False,
+    )
+
+    def run():
+        return _norm_forward(norm, carrier)
+
+    def oracle():
+        x32 = reference.float()
+        variance = x32.square().mean(dim=-1, keepdim=True)
+        y = x32 * torch.rsqrt(variance + norm.variance_epsilon)
+        return y * norm.weight.float()
+
+    return run, oracle, "reference"
+
+
+def _norm_prefill_case(device: torch.device):
+    """A prefill-sized first-layer operand above the full-plane cap."""
+    rows, width = 4096, 4096
+    generator = torch.Generator(device=device).manual_seed(4112)
+    reference = torch.randn((rows, width), generator=generator, device=device, dtype=torch.bfloat16)
+    carrier = _fp8_carrier(reference, reference)
+    norm = SimpleNamespace(
+        variance_epsilon=1e-5,
+        weight=torch.randn(width, generator=generator, device=device, dtype=torch.bfloat16),
+        _w4a_norm_mode="w4afp8",
+        _w4a_norm_recipe=None,
+        _w4a_preserve_norm_codes=False,
+    )
+
+    def run():
+        return _norm_forward(norm, carrier)
+
+    def oracle():
+        x32 = reference.float()
+        variance = x32.square().mean(dim=-1, keepdim=True)
+        y = x32 * torch.rsqrt(variance + norm.variance_epsilon)
+        return y * norm.weight.float()
+
+    return run, oracle, "reference"
+
+
 def _add_case(device: torch.device):
     generator = torch.Generator(device=device).manual_seed(4102)
     left_reference = torch.randn((_ROWS, _WIDTH), generator=generator, device=device, dtype=torch.float32)
@@ -104,21 +156,60 @@ def _decode_case(device: torch.device):
     return run, oracle, "return"
 
 
+def _decode_narrow_case(device: torch.device):
+    rows, width = 4096, 4096
+    generator = torch.Generator(device=device).manual_seed(4113)
+    carrier = pack_activation(
+        torch.randn((rows, width), generator=generator, device=device, dtype=torch.bfloat16),
+        "w4afp8",
+    )
+
+    def run():
+        return carrier.decode(torch.bfloat16)
+
+    def oracle():
+        return (carrier.codes.float() * carrier.scales[:, None]).to(torch.bfloat16)
+
+    return run, oracle, "return"
+
+
 def _rescale_case(device: torch.device):
+    rows, width = 4096, 4096
     generator = torch.Generator(device=device).manual_seed(4104)
-    base = torch.randn((_ROWS, _WIDTH), generator=generator, device=device, dtype=torch.bfloat16)
+    base = torch.randn((rows, width), generator=generator, device=device, dtype=torch.bfloat16)
     carrier = pack_activation(
         base, "w4a_nvfp4",
         global_scale=torch.tensor(0.01, device=device), recipe="nvidia", reference=base,
     )
-    factor = torch.rand((_ROWS,), generator=torch.Generator(device=device).manual_seed(9), device=device)
+    factor = torch.rand((rows,), generator=torch.Generator(device=device).manual_seed(9), device=device)
 
     def run():
         return carrier.rescale_tokens(factor)
 
     def oracle():
         return (
-            carrier.reference.reshape(_ROWS, _WIDTH).float() * factor[:, None]
+            carrier.reference.reshape(rows, width).float() * factor[:, None]
+        ).to(carrier.model_dtype).reshape(carrier.shape)
+
+    return run, oracle, "reference"
+
+
+def _rescale_fp32_case(device: torch.device):
+    rows, width = 4096, 4096
+    generator = torch.Generator(device=device).manual_seed(4114)
+    base = torch.randn((rows, width), generator=generator, device=device, dtype=torch.float32)
+    carrier = pack_activation(
+        base.to(torch.bfloat16), "w4a_nvfp4",
+        global_scale=torch.tensor(0.01, device=device), recipe="nvidia", reference=base,
+    )
+    factor = torch.rand((rows,), generator=torch.Generator(device=device).manual_seed(9), device=device)
+
+    def run():
+        return carrier.rescale_tokens(factor)
+
+    def oracle():
+        return (
+            carrier.reference.reshape(rows, width) * factor[:, None]
         ).to(carrier.model_dtype).reshape(carrier.shape)
 
     return run, oracle, "reference"
@@ -131,9 +222,13 @@ def _rescale_case(device: torch.device):
     ("builder", "limit_mib"),
     [
         pytest.param(_norm_case, 48.0, id="norm"),
+        pytest.param(_norm_first_layer_case, 68.0, id="norm-bf16-reference"),
+        pytest.param(_norm_prefill_case, 96.0, id="norm-bf16-prefill"),
         pytest.param(_add_case, 48.0, id="residual"),
         pytest.param(_decode_case, 40.0, id="decode"),
-        pytest.param(_rescale_case, 56.0, id="rescale"),
+        pytest.param(_decode_narrow_case, 72.0, id="decode-bf16-prefill"),
+        pytest.param(_rescale_case, 72.0, id="rescale"),
+        pytest.param(_rescale_fp32_case, 72.0, id="rescale-fp32"),
     ],
 )
 @torch.inference_mode()
@@ -160,6 +255,116 @@ def test_w4a_stream_boundaries_do_not_materialize_extra_fp32_planes(builder, lim
     assert peak < limit_mib * _MIB, (
         f"{builder.__name__} peaked at {peak / _MIB:.2f} MiB, expected below "
         f"{limit_mib:.0f} MiB (one full FP32 plane is {_ROWS * _WIDTH * 4 / _MIB:.0f} MiB)"
+    )
+
+
+@pytest.mark.cuda
+@CUDA_FP8
+@FP8_HARDWARE
+@torch.inference_mode()
+def test_w4a_mlp_product_reuses_the_activation_plane():
+    if not torch.cuda.is_available() or torch.version.hip is not None:
+        pytest.skip("W4A Triton kernels require an NVIDIA CUDA device")
+    device = torch.device("cuda")
+    rows, width = 2048, 4096
+    generator = torch.Generator(device=device).manual_seed(4115)
+    gate = torch.randn((rows, width), generator=generator, device=device, dtype=torch.bfloat16)
+    up = torch.randn((rows, width), generator=generator, device=device, dtype=torch.bfloat16)
+    activation = pack_activation(
+        torch.randn((rows, 128), generator=generator, device=device, dtype=torch.bfloat16),
+        "w4afp8",
+    )
+    act_fn = torch.nn.SiLU()
+
+    class Projection:
+        def __init__(self, value):
+            self.value = value
+            self.online_full_had = False
+            self.online_partial_had = False
+
+        def __call__(self, x):
+            return self.value
+
+    encoded = {}
+
+    class Down(Projection):
+        def __call__(self, x):
+            encoded["value"] = x
+            return x
+
+    module = SimpleNamespace(
+        _w4a_projection_names=("gate", "up", "down"),
+        gate=Projection(gate),
+        up=Projection(up),
+        down=Down(torch.zeros(1, device=device, dtype=torch.bfloat16)),
+        act_fn=act_fn,
+        _w4a_product_mode="w4afp8",
+        _w4a_product_recipe=None,
+    )
+
+    def run():
+        return _mlp_forward(module, activation)
+
+    result = run()
+    assert result is encoded["value"]
+    product = act_fn(gate) * up
+    expected = pack_activation(
+        product, "w4afp8", model_dtype=activation.model_dtype, reference=product,
+    )
+    assert torch.equal(result.reference, expected.reference)
+    assert torch.equal(result.codes.view(torch.uint8), expected.codes.view(torch.uint8))
+    assert torch.equal(result.scales, expected.scales)
+    del result, expected, product
+    encoded.clear()
+    warm = run()
+    del warm
+    encoded.clear()
+    torch.cuda.synchronize(device)
+    peak = _peak_bytes(run, device)
+    assert peak < 28.0 * _MIB, (
+        f"W4A MLP product peaked at {peak / _MIB:.2f} MiB, expected below 28 MiB"
+    )
+
+
+@pytest.mark.cuda
+@CUDA_FP8
+@FP8_HARDWARE
+@pytest.mark.parametrize(
+    ("rows", "weight_dtype", "limit_mib"),
+    [
+        pytest.param(2048, torch.float32, 72.0, id="fp32-weight-single-plane"),
+        pytest.param(4096, torch.bfloat16, 100.0, id="bf16-weight-row-chunked"),
+    ],
+)
+@torch.inference_mode()
+def test_w4a_final_norm_bounds_full_planes(rows, weight_dtype, limit_mib):
+    if not torch.cuda.is_available() or torch.version.hip is not None:
+        pytest.skip("W4A Triton kernels require an NVIDIA CUDA device")
+    device = torch.device("cuda")
+    width = 4096
+    generator = torch.Generator(device=device).manual_seed(4116)
+    reference = torch.randn((rows, width), generator=generator, device=device)
+    carrier = _fp8_carrier(torch.randn_like(reference), reference)
+    norm = SimpleNamespace(
+        variance_epsilon=1e-5,
+        weight=torch.randn(width, generator=generator, device=device).to(weight_dtype),
+    )
+
+    def run():
+        return _final_norm_forward(norm, carrier)
+
+    actual = run()
+    y = reference.to(carrier.model_dtype).float()
+    variance = y.square().mean(dim=-1, keepdim=True)
+    y = y * torch.rsqrt(variance + norm.variance_epsilon)
+    expected = norm.weight * y.to(carrier.model_dtype)
+    assert torch.equal(actual, expected)
+    del actual, expected, y
+
+    torch.cuda.synchronize(device)
+    peak = _peak_bytes(run, device)
+    assert peak < limit_mib * _MIB, (
+        f"final norm peaked at {peak / _MIB:.2f} MiB, expected below {limit_mib:.0f} MiB"
     )
 
 
