@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Pack PP-DocLayoutV3 projections using the shared intra-scale encoder plan."""
 
+from dataclasses import replace
+
 from gptqmodel import capabilities as caps
 
 from ..local import LocalModelLoader
@@ -21,3 +23,20 @@ class PPDocLayoutV3QModel(DFineQModel):
     )
     checkpoint_key_for_load = staticmethod(checkpoint_key)
     checkpoint_key_for_lazy_load = staticmethod(checkpoint_key)
+
+
+def feature_key(name):
+    return checkpoint_key("model." + name.removeprefix("model."))
+
+
+class PPDocLayoutV3FeaturesQModel(PPDocLayoutV3QModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        PPDocLayoutV3QModel.loader,
+        model_class="gptqmodel.models.ports.pp_doclayout_v3.modeling.PPDocLayoutV3Model",
+        checkpoint_key_for_load=feature_key,
+    )
+    checkpoint_key_for_load = staticmethod(feature_key)
+    checkpoint_key_for_lazy_load = checkpoint_key_for_load
