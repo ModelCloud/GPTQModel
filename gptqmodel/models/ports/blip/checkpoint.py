@@ -27,6 +27,8 @@ def vision_checkpoint_key(name):
 
 
 def checkpoint_key(name):
+    if name.startswith("text_model."):
+        return "text_model." + text_checkpoint_key(name.removeprefix("text_model."))
     if name.startswith("vision_model."):
         return "vision_model." + vision_checkpoint_key(name)
     if name.startswith(("text_decoder.bert.", "text_encoder.encoder.layer.", "text_encoder.embeddings.")):
