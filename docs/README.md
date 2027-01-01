@@ -391,6 +391,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Row-tiled projection fusion and verification logits](kernel-scratch-lifecycle.md#row-tiled-projection-fusion-and-verification-logits)
 - [BitBLAS conversion module lifetime and FP8 lean-prescale launch scratch](kernel-scratch-lifecycle.md#bitblas-conversion-module-lifetime-and-fp8-lean-prescale-launch-scratch)
 - [BitBLAS affine pack and weight-transform fallback scratch](kernel-scratch-lifecycle.md#bitblas-affine-pack-and-weight-transform-fallback-scratch)
+- [BitBLAS AWQ weight-transform host streaming](kernel-scratch-lifecycle.md#bitblas-awq-weight-transform-host-streaming)
 - [Humming conversion and wider-activation staging](kernel-scratch-lifecycle.md#humming-conversion-and-wider-activation-staging)
 - [Humming AWQ tiled conversion scratch](kernel-scratch-lifecycle.md#humming-awq-tiled-conversion-scratch)
 - [Humming non-viewable activation staging](kernel-scratch-lifecycle.md#humming-non-viewable-activation-staging)
