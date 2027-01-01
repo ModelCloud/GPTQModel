@@ -1281,6 +1281,26 @@ To extract features, set `"architectures": ["Swinv2Model"]` in the
 Their mean is `output.pooler_output`. The same final-stage quantization
 policy applies. The standalone export omits the classifier.
 
+For masked image modeling, use a checkpoint declaring
+`Swinv2ForMaskedImageModeling` with a mask token and reconstruction decoder.
+The Tiny classifier above lacks these weights. Pass a boolean
+`bool_masked_pos` tensor with one flag per patch in raster order. For
+256 × 256 inputs and 4 × 4 patches its shape is `(batch, 4096)`.
+The mask token and decoder stay dense under the same final-stage policy.
+
+| Architecture | Previous behavior | Current behavior |
+| --- | --- | --- |
+| `Swinv2ForMaskedImageModeling` | Rejected at load | Returns reconstructed pixels and, when masked, mean absolute error over masked pixels |
+
+```mermaid
+flowchart LR
+    A[swinv2_definition] --> B[Swinv2MaskedQModel]
+    B --> C[Swinv2ForMaskedImageModeling]
+    C --> D[Swinv2Encoder]
+    D --> E[PixelShuffle decoder]
+    E --> F[reconstruction and optional loss]
+```
+
 ### V-JEPA 2 video features
 
 [V-JEPA 2 ViT-L/16](https://huggingface.co/facebook/vjepa2-vitl-fpc64-256/tree/b3c1679b7c34d3255ef3547f27c7b226aefab26f)
