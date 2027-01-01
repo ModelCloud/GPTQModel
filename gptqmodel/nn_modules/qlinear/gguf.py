@@ -384,6 +384,17 @@ def _clamp_fp16_scale(scale: np.ndarray) -> np.ndarray:
 
 
 def _gguf_quantize_q4_0(blocks: np.ndarray) -> np.ndarray:
+    # Keep the FP64 rounding plane within 1 MiB, including for large exports.
+    chunk = 4096
+    if len(blocks) <= chunk:
+        return _quantize_q4_0_chunk(blocks)
+    packed = np.empty((len(blocks), _GGUF_TYPE_INFO["Q4_0"]["type_size"]), dtype=np.uint8)
+    for start in range(0, len(blocks), chunk):
+        packed[start:start + chunk] = _quantize_q4_0_chunk(blocks[start:start + chunk])
+    return packed
+
+
+def _quantize_q4_0_chunk(blocks: np.ndarray) -> np.ndarray:
     n_blocks = blocks.shape[0]
     block_size = _GGUF_TYPE_INFO["Q4_0"]["block_size"]
 
@@ -395,7 +406,9 @@ def _gguf_quantize_q4_0(blocks: np.ndarray) -> np.ndarray:
         inv_d = np.where(d == 0, 0, 1.0 / d)
 
     # Match ggml's q4_0 reference path by truncating after the +8.5 offset.
-    qs = np.trunc((blocks.astype(np.float64) * inv_d.astype(np.float64)) + 8.5).astype(np.uint8)
+    scaled = np.multiply(blocks, inv_d, dtype=np.float64)
+    scaled += 8.5
+    qs = np.trunc(scaled, out=scaled).astype(np.uint8)
     qs = np.clip(qs, 0, 15)
     qs = qs.reshape((n_blocks, 2, block_size // 2))
     qs = qs[:, 0, :] | (qs[:, 1, :] << np.uint8(4))
