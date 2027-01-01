@@ -6442,15 +6442,18 @@ class BaseQModel(nn.Module):
                 module.stream_workspace_bytes = config.stream_workspace_bytes
         for group in getattr(getattr(self, "_fusion_plan", None), "groups", ()):
             group.trace_fusion = config.trace_fusion
-            if group.kernel.trace_int4:
+            spec = group.kernel
+            if spec.compiled_projection_bits:
                 for leaf in group.modules:
-                    if (config.trace_fusion and leaf.bits == 4 and leaf.qweight.is_cuda
-                            and not torch.version.hip and leaf.g_idx is not None):
+                    enabled = config.trace_fusion and leaf.bits in spec.compiled_projection_bits
+                    index = getattr(leaf, spec.shared_input_index, None)
+                    weight = getattr(leaf, spec.weight_name)
+                    if enabled and weight.is_cuda and not torch.version.hip and index is not None:
                         leaf._trace_group_indices = True
-                        leaf.g_idx = leaf.g_idx.to(leaf.qweight.device)
+                        setattr(leaf, spec.shared_input_index, index.to(weight.device))
                     else:
                         vars(leaf).pop("_trace_group_indices", None)
-                    if config.trace_fusion:
+                    if enabled:
                         leaf._ensure_decode_caches()
             if changed_workspace.intersection(group.modules):
                 group.invalidate()

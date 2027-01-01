@@ -22,8 +22,9 @@ class FusionKernelSpec:
     _: KW_ONLY
     # Only ordinary packed matrices have a single packed dimension.
     packed_axis: int | None = None
-    shared_g_idx: bool = False
-    trace_int4: bool = False
+    # The named operand maps input channels to groups or a shared permutation.
+    shared_input_index: str | None = None
+    compiled_projection_bits: frozenset[int] = frozenset()
     rebuild_from_buffers: bool = False
     projection_lora: bool = False
     equal_qkv_widths: bool = False
@@ -43,8 +44,20 @@ class FusionKernelSpec:
             raise ValueError("Only packed layouts support a packing axis")
         if self.projection_lora and not self.rebuild_from_buffers:
             raise ValueError("Projection LoRA requires an executor rebuilt from buffers")
-        if self.trace_int4 and (self.packed_axis != 0 or not self.shared_g_idx or self.zero_name != "qzeros"):
-            raise ValueError("Traced INT4 requires input-axis packing and shared group indices")
+        name = self.shared_input_index
+        if name is not None and (not isinstance(name, str) or not name.isidentifier()
+                                 or name in dict(self.axes)):
+            raise ValueError("Expected a shared input index distinct from concatenated operands")
+        bits = self.compiled_projection_bits
+        if not isinstance(bits, frozenset) or any(type(width) is not int for width in bits):
+            raise TypeError("compiled_projection_bits must be a frozenset of integer bit widths")
+        if bits:
+            from ._projection_op import COMPILED_PROJECTIONS
+
+            if not bits.issubset(COMPILED_PROJECTIONS):
+                raise ValueError("No compiled projection registered for the requested bit width")
+            if self.packed_axis != 0 or name is None or self.zero_name is None or self.pack_dtype != torch.int32:
+                raise ValueError("Compiled projections require input-axis INT32 packing, zeros and a shared input index")
 
     @property
     def private_mappings(self) -> tuple[str, ...]:
@@ -61,6 +74,9 @@ class FusionKernelSpec:
     @property
     def extra_tensors(self):
         names = ("scales_and_zeros",) if self.layout in ("cpu_aten", "cpu_legacy") else ()
+        if self.layout == "marlin":
+            # Guard the empty native reordering buffers, which must stay empty.
+            names = ("g_idx", "g_idx_sort_indices")
         if self.layout == "exllamav2":
             names = ("_fusion_q_perm", "_fusion_q_invperm")
         if self.layout == "int8":
@@ -70,8 +86,9 @@ class FusionKernelSpec:
                 "int8_weight_gnk",
                 "int8_group_scale",
                 "int8_group_offset",
-                "int8_input_perm",
             )
+        if self.shared_input_index is not None:
+            names = (*names, self.shared_input_index)
         return tuple(dict.fromkeys((*names, self.weight_name, self.scale_name,
                                     *((self.zero_name,) if self.zero_name is not None else ()))))
 
@@ -228,13 +245,18 @@ class FusionKernelSpec:
             zero = getattr(module, "int8_group_offset", None)
             if zero is not None and tuple(zero.shape) != tuple(scale.shape):
                 return "CPU INT8 group offset metadata does not match the per-group scale layout"
-            perm = getattr(module, "int8_input_perm", None)
-            if not isinstance(perm, torch.Tensor):
-                return "CPU INT8 fusion requires an explicit activation-order permutation"
         return ""
 
     def operand_error(self, module, first):
         """Validate packed shapes and shared input ordering against the first source."""
+        if self.shared_input_index is not None:
+            index = getattr(module, self.shared_input_index, None)
+            reference = getattr(first, self.shared_input_index, None)
+            if (not isinstance(index, torch.Tensor) or not isinstance(reference, torch.Tensor)
+                    or index.is_meta or index.device != reference.device or index.dtype != reference.dtype
+                    or (self.packed_axis is not None and index.numel() != module.in_features)
+                    or not torch.equal(index, reference)):
+                return "shared input indices differ"
         columns = module.out_features * module.bits // module.pack_dtype_bits
         rows = math.ceil(module.in_features / module.group_size)
         if self.packed_axis is None and self.layout != "marlin":
@@ -242,17 +264,10 @@ class FusionKernelSpec:
             if reason:
                 return reason
             if self.layout == "int8":
-                # Every source stores activations in its own group order; a
-                # fused executor permutes once, so all sources must agree.
-                if not torch.equal(module.int8_input_perm, first.int8_input_perm):
-                    return "CPU INT8 activation-order permutations differ"
                 # Hybrid symmetric/asymmetric checkpoints cannot share one
                 # concatenated offset operand.
                 if (module.int8_group_offset is None) != (first.int8_group_offset is None):
                     return "CPU INT8 group offset presence differs"
-            if self.shared_g_idx and (
-                    module.g_idx.shape != first.g_idx.shape or not torch.equal(module.g_idx, first.g_idx)):
-                return "activation-order group indices differ"
             return ""
         if self.layout == "marlin":
             from ...models._const import DEVICE, normalize_device
@@ -278,14 +293,6 @@ class FusionKernelSpec:
         if (tuple(module.qweight.shape) != weight_shape or tuple(module.qzeros.shape) != (rows, columns)
                 or tuple(module.scales.shape) != (rows, module.out_features)):
             return "packed operand shapes require padding or a different layout"
-        if self.shared_g_idx and (
-            not isinstance(module.g_idx, torch.Tensor)
-            or module.g_idx.device.type == "meta"
-            or module.g_idx.shape != first.g_idx.shape
-            or module.g_idx.numel() != module.in_features
-            or not torch.equal(module.g_idx, first.g_idx)
-        ):
-            return "activation-order group indices differ"
         return ""
 
     def combined_shape_error(self, modules, dtype=None):

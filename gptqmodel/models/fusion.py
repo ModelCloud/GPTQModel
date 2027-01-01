@@ -23,7 +23,7 @@ from types import CellType, FunctionType, MethodType
 import torch
 
 from ..nn_modules.qlinear import _check_forward_dtype
-from ..nn_modules.qlinear._projection_op import HAS_NATIVE_PROJECTION, project_int4_group
+from ..nn_modules.qlinear._projection_op import COMPILED_PROJECTIONS, HAS_NATIVE_PROJECTION
 from ..nn_modules.qlinear._runtime_cache import tensor_cache_key
 from ..utils.marlin import marlin_pad_dim, replace_parameter
 from ..utils.model import get_layers_with_prefixes
@@ -40,7 +40,7 @@ _FIELDS = (
     "backend", "format", "_qzeros_format", "compute_dtype", "in_features",
     "fp32", "weight_type", "is_k_full", "_marlin_tile_padding",
 )
-_TENSORS = ("qweight", "qzeros", "scales", "bias", "g_idx", "g_idx_sort_indices")
+_TENSORS = ("qweight", "qzeros", "scales", "bias")
 _SHARED_OPERANDS = (("qweight", 1), ("qzeros", 1), ("scales", 1), ("bias", 0))
 
 
@@ -823,17 +823,27 @@ class _FusionGroup:
             return True
 
     def _trace_projection(self, x):
-        if (not self.trace_fusion or not self.kernel.trace_int4 or torch.is_grad_enabled()
+        spec = self.kernel
+        bits = self.modules[0].bits
+        if not self.trace_fusion or bits not in spec.compiled_projection_bits:
+            return None
+        lanes = 32 // bits
+        if (torch.is_grad_enabled()
                 or x.dtype not in (torch.float16, torch.bfloat16) or not x.is_cuda
                 or not HAS_NATIVE_PROJECTION or torch.cuda.get_device_capability(x.device)[0] < 8
                 or not x.is_contiguous() or len(self.modules) not in (2, 3)
-                or x.numel() == 0 or x.shape[-1] % 8 or x.numel() >= 2**31
+                or x.numel() == 0 or x.shape[-1] % lanes or x.numel() >= 2**31
                 or x.numel() // x.shape[-1] > 65535 * 16
                 or max(x.shape[-1], x.numel() // x.shape[-1]) * sum(self.widths) >= 2**31):
             return None
         operands = []
         for name, module in zip(self.names, self.modules):
-            if (getattr(self.parent, name) is not module or module.training or module.bits != 4
+            index = getattr(module, spec.shared_input_index, None)
+            weight = getattr(module, spec.weight_name)
+            zeros = getattr(module, spec.zero_name)
+            scales = getattr(module, spec.scale_name)
+            if (getattr(self.parent, name) is not module or module.training or module.bits != bits
+                    or not isinstance(index, torch.Tensor)
                     or module.in_features != x.shape[-1] or module.adapter is not None
                     or hasattr(module, "_adapter_binding") or hasattr(module, "_placement_hook")
                     or module._forward_hooks or module._forward_pre_hooks or module._backward_hooks
@@ -841,17 +851,17 @@ class _FusionGroup:
                     or module._streaming_enabled or module.gptq_signed_scales
                     or "forward" in module.__dict__
                     or module.out_features != self.widths[len(operands) // 5]
-                    or module.qweight.shape != (module.in_features // 8, module.out_features)
-                    or module.qzeros.shape != (module.scales.shape[0], module.out_features // 8)
-                    or module.scales.shape[1] != module.out_features
-                    or module.bias is None or module.bias.dtype != x.dtype or module.scales.dtype != x.dtype
+                    or weight.shape != (module.in_features // lanes, module.out_features)
+                    or zeros.shape != (scales.shape[0], module.out_features // lanes)
+                    or scales.shape[1] != module.out_features
+                    or module.bias is None or module.bias.dtype != x.dtype or scales.dtype != x.dtype
                     or module.bias.shape != (module.out_features,) or not module.bias.is_contiguous()
-                    or module.g_idx.shape != (module.in_features,) or not module.g_idx.is_contiguous()
-                    or module.g_idx.dtype != torch.int32 or module.qweight.dtype != torch.int32
-                    or module.qzeros.dtype != torch.int32 or module.out_features % 8
+                    or index.shape != (module.in_features,) or not index.is_contiguous()
+                    or index.dtype != torch.int32 or weight.dtype != torch.int32
+                    or zeros.dtype != torch.int32 or module.out_features % lanes
                     or not (module._decode_fit_cache or {}).get(x.dtype, False)):
                 return None
-            tensors = (module.qweight, module.qzeros, module.scales, module.g_idx.to(x.device), module.bias)
+            tensors = (weight, zeros, scales, index.to(x.device), module.bias)
             if any(t.device != x.device for t in tensors):
                 return None
             if any(t.stride(1) != 1 or t.stride(0) * t.shape[0] >= 2**31 for t in tensors[:3]):
@@ -859,7 +869,7 @@ class _FusionGroup:
             operands.extend(tensors)
         for module in self.modules:
             _check_forward_dtype(module, (x,), {})
-        return project_int4_group(x, operands).split(self.widths, dim=-1)
+        return COMPILED_PROJECTIONS[bits](x, operands).split(self.widths, dim=-1)
 
     def execute(self, x):
         if (not self.active or self.parent_state["training"] or x.requires_grad

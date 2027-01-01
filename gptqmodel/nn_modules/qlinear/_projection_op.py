@@ -180,6 +180,8 @@ def _project(x, operands):
 
 
 project_int4_group = torch.ops.gptqmodel.project_int4_group.default
+# Only registered implementations may be advertised by a fusion layout.
+COMPILED_PROJECTIONS = {4: project_int4_group}
 HAS_NATIVE_PROJECTION = driver is not None and not torch.version.hip
 
 

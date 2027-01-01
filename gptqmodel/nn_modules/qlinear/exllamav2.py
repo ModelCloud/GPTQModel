@@ -132,7 +132,7 @@ class ExllamaV2Linear(GPTQQuantLinear):
     # (~266 MiB and ~640 us for a 4096x11008 layer, see #4213). AUTO must
     # therefore rank ExLlamaV2 below kernels with a native path for those
     # dtypes. Explicit backend selection still reaches this kernel.
-    FUSION_LAYOUT = FusionKernelSpec("exllamav2", shared_g_idx=True, private_fields=('q_handle', '_fusion_native_view'))
+    FUSION_LAYOUT = FusionKernelSpec("exllamav2", shared_input_index="g_idx", private_fields=('q_handle', '_fusion_native_view'))
     AUTO_NON_FP16_PRIORITY = 1
 
 

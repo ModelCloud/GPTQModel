@@ -1,5 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+from dataclasses import replace
+
 import pytest
 import torch
 
@@ -198,3 +200,24 @@ def test_native_projection_wide_bias(tokens, fallback, monkeypatch):
     torch.testing.assert_close(actual, torch.full_like(actual, 5536), rtol=0, atol=0)
     if fallback:
         assert offsets == [0, 128]
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason="NVIDIA CUDA")
+@torch.inference_mode()
+def test_trace_uses_declared_input_index_and_widths():
+    if torch.cuda.get_device_capability()[0] < 8:
+        pytest.skip("Native INT4 projection requires NVIDIA SM80 or newer")
+    wrapper, _ = _wrapper(device="cuda", automatic=False)
+    wrapper.optimize(OptimizationConfig(fusion=True, trace_fusion=True))
+    group = wrapper._fusion_plan.groups[0]
+    x = torch.randn(1, 1, 64, device="cuda", dtype=torch.float16)
+    expected = group._trace_projection(x)
+    assert expected is not None
+    group.kernel = replace(group.kernel, shared_input_index="channel_map")
+    assert group._trace_projection(x) is None
+    for leaf in group.modules:
+        leaf.register_buffer("channel_map", leaf.g_idx.clone())
+    compiled = torch.compile(group._trace_projection, backend="eager", fullgraph=True)
+    torch.testing.assert_close(compiled(x), expected)
+    group.kernel = replace(group.kernel, compiled_projection_bits=frozenset())
+    assert compiled(x) is None

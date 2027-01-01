@@ -42,9 +42,19 @@ whether a projection can trace, concatenate weights, or share a group map.
 For ordinary packed matrices, `FusionKernelSpec("packed", packed_axis=0)`
 packs input channels and `packed_axis=1` packs output channels. The axis
 describes the packed dimension before fusion. The concatenation axes are
-specified separately. Declare `shared_g_idx` only when the executor uses one
-group map for the whole projection group. Use `zero_name=None` when there
-is no stored zero-point operand.
+specified separately. Use `zero_name=None` when there is no stored zero-point
+operand.
+
+Set `shared_input_index` to the name of the tensor that must agree across
+projections, such as `"g_idx"` for a group map or `"int8_input_perm"` for a
+permutation. The planner checks the tensor and tracks it for cache invalidation.
+Leave it as `None` when no shared index is required.
+
+`compiled_projection_bits` defaults to an empty frozenset. A kernel can opt in
+to a registered projection operator with `compiled_projection_bits=frozenset({4})`.
+Only INT4 is registered today. Other widths bypass compiled fusion. Adding a
+width requires a validated operator and an explicit declaration on each
+eligible kernel.
 
 Declare `rebuild_from_buffers` for kernels that construct a new executor from
 the concatenated buffers and implement `_build_fused_linear` on the owner.

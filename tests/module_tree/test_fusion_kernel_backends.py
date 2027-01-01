@@ -77,25 +77,31 @@ def test_fusion_traits_are_independent():
     assert SPECS[TorchLinear].layout == SPECS[AwqTorchLinear].layout == "packed"
     assert SPECS[TorchLinear].packed_axis == 0
     assert SPECS[AwqTorchLinear].packed_axis == 1
-    assert [cls for cls, spec in SPECS.items() if spec.trace_int4] == [TorchLinear]
+    assert SPECS[TorchLinear].compiled_projection_bits == frozenset({4})
+    assert not SPECS[AwqTorchLinear].compiled_projection_bits
     assert SPECS[MarlinLinear].zero_name is None
     assert SPECS[AwqMarlinLinear].zero_name == "qzeros"
-    assert not SPECS[MarlinLinear].shared_g_idx
-    assert SPECS[ExllamaV2Linear].shared_g_idx
-    assert not SPECS[AwqExllamaV2Linear].shared_g_idx
+    assert not SPECS[MarlinLinear].shared_input_index
+    assert SPECS[ExllamaV2Linear].shared_input_index
+    assert not SPECS[AwqExllamaV2Linear].shared_input_index
 
 
 def test_shared_group_indices_are_independent_of_packing():
     first = SimpleNamespace(
         in_features=64, out_features=32, group_size=32, bits=4, pack_dtype_bits=32,
         qweight=torch.empty(8, 32), qzeros=torch.empty(2, 4), scales=torch.empty(2, 32),
-        g_idx=torch.arange(64) // 32,
+        channel_map=torch.arange(64) // 32,
     )
     other = copy.copy(first)
-    other.g_idx = first.g_idx.flip(0)
+    other.channel_map = first.channel_map.flip(0)
     assert not FusionKernelSpec("packed", packed_axis=0).operand_error(other, first)
-    shared = FusionKernelSpec("packed", packed_axis=0, shared_g_idx=True)
-    assert shared.operand_error(other, first) == "activation-order group indices differ"
+    shared = FusionKernelSpec("packed", packed_axis=0, shared_input_index="channel_map")
+    assert "channel_map" in shared.extra_tensors
+    assert shared.operand_error(other, first) == "shared input indices differ"
+    other.channel_map = first.channel_map.clone()
+    assert not shared.operand_error(other, first)
+    del other.channel_map
+    assert shared.operand_error(other, first)
     assert "packed operand shapes" in FusionKernelSpec("packed", packed_axis=1).operand_error(other, first)
 
 
@@ -103,8 +109,21 @@ def test_fusion_rejects_ambiguous_packing():
     for axis in (None, False, -1, 2):
         with pytest.raises(ValueError, match="packing axis"):
             FusionKernelSpec("packed", packed_axis=axis)
-    with pytest.raises(ValueError, match="Traced INT4"):
-        FusionKernelSpec("packed", packed_axis=1, shared_g_idx=True, trace_int4=True)
+    with pytest.raises(ValueError, match="Compiled projections"):
+        FusionKernelSpec("packed", packed_axis=1, shared_input_index="channel_map",
+                         compiled_projection_bits=frozenset({4}))
+
+
+def test_fusion_projection_requires_registered_width_and_index():
+    with pytest.raises(ValueError, match="shared input index"):
+        FusionKernelSpec("packed", packed_axis=0, compiled_projection_bits=frozenset({4}))
+    with pytest.raises(ValueError, match="registered"):
+        FusionKernelSpec("packed", packed_axis=0, shared_input_index="map", compiled_projection_bits=frozenset({0}))
+    with pytest.raises(TypeError, match="frozenset"):
+        FusionKernelSpec("packed", packed_axis=0, compiled_projection_bits={4})
+    for name in (True, "", "qweight"):
+        with pytest.raises(ValueError, match="shared input index"):
+            FusionKernelSpec("packed", packed_axis=0, shared_input_index=name)
 
 
 def test_zero_free_kernel_contracts_never_include_a_zero_operand():

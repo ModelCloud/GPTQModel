@@ -193,7 +193,7 @@ def _avx512_launch_bias(bias: torch.Tensor | None) -> torch.Tensor | None:
 class TorchCpuAvx512Linear(TorchAtenLinear):
     # The AVX512 kernel consumes the ragged final group; unlike ATen's
     # int4pack op it does not require in_features % group_size == 0.
-    FUSION_LAYOUT = FusionKernelSpec("cpu_avx512", shared_g_idx=True, fields=('_cpu_transformed', '_cpu_transform_dtype', 'linear_mode'))
+    FUSION_LAYOUT = FusionKernelSpec("cpu_avx512", shared_input_index="g_idx", fields=('_cpu_transformed', '_cpu_transform_dtype', 'linear_mode'))
     CPU_INT4PACK_REQUIRES_DIVISIBLE_IN_FEATURES = False
 
     """CPU GPTQ W4A16 kernel using AVX512-BF16."""
