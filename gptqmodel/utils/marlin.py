@@ -1575,9 +1575,12 @@ def marlin_zero_points(zp: torch.Tensor, size_k: int, size_n: int,
 
 def awq_to_marlin_zero_points(q_zp_packed: torch.Tensor, size_k: int,
                               size_n: int, num_bits: int) -> torch.Tensor:
-    # AWQ zero-points are quantized and packed on the column dim.  Undoing the
-    # AWQ interleave and applying Marlin's permutation are both folded into one
-    # source-column map, so the packed checkpoint never expands on the GPU.
+    return packed_to_marlin_zero_points(q_zp_packed, size_k, size_n, num_bits, awq=True)
+
+
+def packed_to_marlin_zero_points(q_zp_packed: torch.Tensor, size_k: int,
+                                 size_n: int, num_bits: int, *, awq: bool) -> torch.Tensor:
+    """Gather packed checkpoint lanes in Marlin order, undoing AWQ interleave only for AWQ."""
     pack_factor = 32 // num_bits
     if tuple(q_zp_packed.shape) != (size_k, size_n // pack_factor):
         raise AssertionError(
@@ -1589,7 +1592,7 @@ def awq_to_marlin_zero_points(q_zp_packed: torch.Tensor, size_k: int,
     work_device = device if device.type == "cuda" else torch.device("cpu")
     words = size_n // pack_factor
     source_index = _marlin_zero_point_source_index_torch(
-        size_n, num_bits, awq=True, device=work_device
+        size_n, num_bits, awq=awq, device=work_device
     ).reshape(words, pack_factor)
     source_word = source_index // pack_factor
     # Keep the shifts in int32 so the gathered words stay in their packed dtype.
