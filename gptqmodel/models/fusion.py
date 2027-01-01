@@ -837,6 +837,12 @@ class _FusionGroup:
                 or max(x.shape[-1], x.numel() // x.shape[-1]) * sum(self.widths) >= 2**31):
             return None
         operands = []
+        scale_dtype = getattr(self.modules[0], spec.scale_name).dtype
+        if scale_dtype not in (torch.float16, torch.bfloat16):
+            return None
+        # A zero-length operand preserves the graph signature without allocating
+        # an output-width vector or executing a bias addition.
+        no_bias = x.new_empty(0) if self.modules[0].bias is None else None
         for name, module in zip(self.names, self.modules):
             index = getattr(module, spec.shared_input_index, None)
             weight = getattr(module, spec.weight_name)
@@ -854,14 +860,15 @@ class _FusionGroup:
                     or weight.shape != (module.in_features // lanes, module.out_features)
                     or zeros.shape != (scales.shape[0], module.out_features // lanes)
                     or scales.shape[1] != module.out_features
-                    or module.bias is None or module.bias.dtype != x.dtype or scales.dtype != x.dtype
-                    or module.bias.shape != (module.out_features,) or not module.bias.is_contiguous()
+                    or scales.dtype != scale_dtype or (module.bias is None) != (no_bias is not None)
+                    or (module.bias is not None and (module.bias.dtype != x.dtype
+                        or module.bias.shape != (module.out_features,) or not module.bias.is_contiguous()))
                     or index.shape != (module.in_features,) or not index.is_contiguous()
                     or index.dtype != torch.int32 or weight.dtype != torch.int32
                     or zeros.dtype != torch.int32 or module.out_features % lanes
                     or not (module._decode_fit_cache or {}).get(x.dtype, False)):
                 return None
-            tensors = (weight, zeros, scales, index.to(x.device), module.bias)
+            tensors = (weight, zeros, scales, index.to(x.device), module.bias if no_bias is None else no_bias)
             if any(t.device != x.device for t in tensors):
                 return None
             if any(t.stride(1) != 1 or t.stride(0) * t.shape[0] >= 2**31 for t in tensors[:3]):

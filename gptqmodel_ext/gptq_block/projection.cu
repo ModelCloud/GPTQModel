@@ -4,14 +4,14 @@
 // Dispatch contract: docs/native-runtime.md#compiled-int4-projection
 using scalar = unsigned short;
 
+template<bool IsBfloat = BF16>
 __device__ float wide(scalar x) {
-#if BF16
-    return __uint_as_float(unsigned(x) << 16);
-#else
+    if constexpr (IsBfloat) {
+        return __uint_as_float(unsigned(x) << 16);
+    }
     float value;
     asm("cvt.f32.f16 %0, %1;" : "=f"(value) : "h"(x));
     return value;
-#endif
 }
 
 __device__ scalar narrow(float value) {
@@ -59,11 +59,11 @@ extern "C" __global__ void cutlass_project_int4(
             unsigned zero = zeros[group * SELECT(zs) + col / 8];
             int code = (word >> (4 * j)) & 15;
             int zp = (zero >> (4 * (col % 8))) & 15;
-            scalar value = narrow((code - zp) * wide(scales[group * SELECT(ss) + col]));
+            scalar value = narrow((code - zp) * wide<SCALE_BF16>(scales[group * SELECT(ss) + col]));
             acc = fmaf(wide(x[blockIdx.y * k + row]), wide(value), acc);
         }
     }
-    out[blockIdx.y * n + offset + col] = narrow(acc + wide(SELECT(b)[col]));
+    out[blockIdx.y * n + offset + col] = narrow(SELECT(b) ? acc + wide(SELECT(b)[col]) : acc);
 #else
     // One warp computes a 16 x 8 output tile. Decode B into the column
     // fragment registers, retaining FP32 accumulators across K tiles.
@@ -87,7 +87,7 @@ extern "C" __global__ void cutlass_project_int4(
                 unsigned zero = zeros[group * SELECT(zs) + col / 8];
                 int code = (word >> (4 * (idx % 8))) & 15;
                 int zp = (zero >> (4 * (col % 8))) & 15;
-                scalar val = narrow((code - zp) * wide(scales[group * SELECT(ss) + col]));
+                scalar val = narrow((code - zp) * wide<SCALE_BF16>(scales[group * SELECT(ss) + col]));
                 b[half] |= unsigned(val) << (16 * j);
                 #pragma unroll
                 for (int r = 0; r < 2; ++r) {
@@ -112,7 +112,7 @@ extern "C" __global__ void cutlass_project_int4(
     for (int i = 0; i < 4; ++i) {
         int y = row + 8 * (i / 2);
         int c = tile + 2 * (lane % 4) + i % 2;
-        if (y < m) out[y * n + offset + c] = narrow(sum[i] + wide(SELECT(b)[c]));
+        if (y < m) out[y * n + offset + c] = narrow(SELECT(b) ? sum[i] + wide(SELECT(b)[c]) : sum[i]);
     }
 #endif
 }
@@ -127,7 +127,7 @@ extern "C" __global__ void cutlass_project_int4(
 __device__ __forceinline__ scalar decode_lane(unsigned word, unsigned zero, int c, int j, scalar scale) {
     int code = (word >> (4 * j)) & 15;
     int zp = (zero >> (4 * (c % 8))) & 15;
-    return narrow((code - zp) * wide(scale));
+    return narrow((code - zp) * wide<SCALE_BF16>(scale));
 }
 
 // Eight warps cooperate on 32 columns, each consuming a different K stripe.
@@ -166,7 +166,7 @@ extern "C" __global__ void cutlass_project_stripes(
         float sum = 0;
         #pragma unroll
         for (int i = 0; i < 8; ++i) sum += partial[warp][i][lane];
-        out[row * n + absolute] = narrow(sum + wide(SELECT(b)[c]));
+        out[row * n + absolute] = narrow(SELECT(b) ? sum + wide(SELECT(b)[c]) : sum);
     }
 }
 
@@ -177,7 +177,7 @@ extern "C" __global__ void cutlass_project_stage(
     if (i >= width) return;
     int absolute = start + i;
     INPUTS;
-    if (blockIdx.y == 0) bias[i] = SELECT(b)[c];
+    if (bias && blockIdx.y == 0) bias[i] = SELECT(b)[c];
     for (int base = blockIdx.y * 8; base < k; base += gridDim.y * 8) {
         unsigned word = SELECT(w)[base / 8 * SELECT(ws) + c];
         // Canonical groups share a scale and zero across the entire word.

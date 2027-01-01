@@ -221,3 +221,60 @@ def test_trace_uses_declared_input_index_and_widths():
     torch.testing.assert_close(compiled(x), expected)
     group.kernel = replace(group.kernel, compiled_projection_bits=frozenset())
     assert compiled(x) is None
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason="NVIDIA CUDA")
+@pytest.mark.parametrize("tokens", [1, 32])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@torch.inference_mode()
+def test_bias_free_projection_preserves_checkpoint_scale_precision(tokens, dtype):
+    from gptqmodel.nn_modules.qlinear._projection_op import project_int4_group
+
+    if torch.cuda.get_device_capability()[0] < 8:
+        pytest.skip("Native INT4 projection requires NVIDIA SM80 or newer")
+    torch.manual_seed(17)
+    k = 2048
+    x = torch.randn(tokens, k, device="cuda", dtype=dtype)
+    operands, expected = [], []
+    shifts = torch.arange(0, 32, 4, device=x.device)
+    for width in (2048, 512, 512):
+        w = torch.randint(-2**31, 2**31, (k // 8, width), device=x.device, dtype=torch.int32)
+        z = torch.full((16, width // 8), -2004318072, device=x.device, dtype=torch.int32)
+        scales = torch.empty((16, width), device=x.device, dtype=torch.float16).uniform_(0.001, 0.004)
+        groups = torch.randperm(k, device=x.device, dtype=torch.int32) // 128
+        operands.extend((w, z, scales, groups, x.new_empty(0)))
+        codes = ((w[:, None, :] >> shifts[:, None]) & 15).reshape(k, -1)
+        decoded = ((codes - 8) * scales[groups].float()).to(dtype)
+        expected.append((x.double() @ decoded.double()).to(dtype))
+    actual = project_int4_group(x, operands)
+    torch.testing.assert_close(actual, torch.cat(expected, dim=1))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason="NVIDIA CUDA")
+@torch.inference_mode()
+def test_bias_free_generation_reuses_separate_phase_graphs():
+    if torch.cuda.get_device_capability()[0] < 8:
+        pytest.skip("Native INT4 projection requires NVIDIA SM80 or newer")
+    wrapper, _ = _wrapper(device="cuda", automatic=False)
+    model = wrapper.model
+    for layer in model.model.layers:
+        for leaf in (layer.self_attn.q, layer.self_attn.k, layer.self_attn.v, layer.mlp.gate, layer.mlp.up):
+            leaf.bias = None
+    ids = torch.tensor([[1, 2, 3]], device="cuda")
+
+    def generate():
+        return model.generate(ids, min_new_tokens=3, max_new_tokens=3, cache_implementation="static",
+                              do_sample=False, **wrapper._generation_compile_kwargs({}))
+
+    wrapper.optimize(OptimizationConfig())
+    expected = generate()
+    wrapper.optimize(OptimizationConfig(
+        fusion=True, trace_fusion=True, compile_prefill=True, compile_decode=True, backend="eager",
+    ))
+    assert torch.equal(generate(), expected)
+    prefill, decode = model._prefill_compile_cache[1], model._compiled_call
+    assert prefill is not decode
+    assert model._last_compile_config.dynamic is False
+    assert torch.equal(generate(), expected)
+    assert model._prefill_compile_cache[1] is prefill and model._compiled_call is decode
+    assert not any(getattr(fn, "_gptq_compile_state", {}).get("fallback") for fn in (prefill, decode))

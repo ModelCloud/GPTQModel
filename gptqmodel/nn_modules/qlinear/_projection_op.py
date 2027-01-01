@@ -17,14 +17,14 @@ _TYPES = ((ctypes.c_void_p,) * 5 + (ctypes.c_int,) * 5) * 3 + (ctypes.c_void_p,)
 
 
 @functools.cache
-def _kernel(device, dtype, route, rows=1):
+def _kernel(device, dtype, scale_dtype, route, rows=1):
     from gptqmodel_torch._nvrtc import compile_cuda
 
     major, minor = torch.cuda.get_device_capability(device)
     symbol = "int4" if route in ("small", "mma") else route
     return compile_cuda(_SOURCE, f"cutlass_project_{symbol}".encode(), [
         f"-arch=sm_{major}{minor}", f"-DBF16={int(dtype == torch.bfloat16)}", f"-DSMALL={int(route == 'small')}",
-        f"-DSTRIPE_ROWS={rows}",
+        f"-DSTRIPE_ROWS={rows}", f"-DSCALE_BF16={int(scale_dtype == torch.bfloat16)}",
     ])
 
 
@@ -62,10 +62,11 @@ class _BlasLt:
             # column is one token; broadcast the width-element bias over M.
             # CUBLAS_COMPUTE_32F, CUDA_R_32F. No reduced-precision split-K workspace.
             self._check(lib.cublasLtMatmulDescCreate(ctypes.byref(desc), 68, 0))
-            epilogue = ctypes.c_int(4)  # CUBLASLT_EPILOGUE_BIAS
-            address = ptr(bias.data_ptr())
-            self._check(lib.cublasLtMatmulDescSetAttribute(desc, 7, ctypes.byref(epilogue), ctypes.sizeof(epilogue)))
-            self._check(lib.cublasLtMatmulDescSetAttribute(desc, 8, ctypes.byref(address), ctypes.sizeof(address)))
+            if bias is not None:
+                epilogue = ctypes.c_int(4)  # CUBLASLT_EPILOGUE_BIAS
+                address = ptr(bias.data_ptr())
+                self._check(lib.cublasLtMatmulDescSetAttribute(desc, 7, ctypes.byref(epilogue), ctypes.sizeof(epilogue)))
+                self._check(lib.cublasLtMatmulDescSetAttribute(desc, 8, ctypes.byref(address), ctypes.sizeof(address)))
             for layout, rows, cols, ld in ((a, width, k, width), (b, k, m, k), (d, width, m, n)):
                 self._check(lib.cublasLtMatrixLayoutCreate(ctypes.byref(layout), dtype, ctypes.c_uint64(rows),
                                                            ctypes.c_uint64(cols), ctypes.c_int64(ld)))
@@ -90,7 +91,7 @@ def _blas(device):
         return None
 
 
-def _prefill(x, out, args, k, n, m, stream):
+def _prefill(x, out, args, k, n, m, stream, scale_dtype):
     from gptqmodel_torch._nvrtc import _check
 
     blas = _blas(x.device)
@@ -104,11 +105,11 @@ def _prefill(x, out, args, k, n, m, stream):
     tiles = (n + limit - 1) // limit
     cols = min(n, ((n + tiles * 128 - 1) // (tiles * 128)) * 128)
     weight = x.new_empty((k, cols))
-    bias = x.new_empty((cols,))
-    _, decode = _kernel(x.device, x.dtype, "stage")
+    bias = x.new_empty((cols,)) if args[4] else None
+    _, decode = _kernel(x.device, x.dtype, scale_dtype, "stage")
     for start in range(0, n, cols):
         width = min(cols, n - start)
-        params = (*args, weight.data_ptr(), bias.data_ptr(), start, width, k)
+        params = (*args, weight.data_ptr(), bias.data_ptr() if bias is not None else 0, start, width, k)
         _check(driver.cuLaunchKernel(decode, (width + 127) // 128, min(k // 8, 65535), 1,
                                      128, 1, 1, 0, stream, (params, _TYPES), 0))
         blas.project(x, weight, bias, out, start, width, m, n, k, stream)
@@ -119,6 +120,7 @@ def _cuda(x, operands):
 
     k = x.shape[-1]
     m = x.numel() // k
+    biased = operands[4].numel() != 0
     widths = []
     args = []
     for i in range(0, len(operands), 5):
@@ -127,11 +129,11 @@ def _cuda(x, operands):
         if (not width or width % 8 or w.shape != (k // 8, width) or g.shape != (k,)
                 or g.dtype != torch.int32 or not g.is_contiguous() or not s.shape[0]
                 or z.shape != (s.shape[0], width // 8) or s.shape[1] != width
-                or b.shape != (width,) or not b.is_contiguous()
+                or b.shape != (width if biased else 0,) or not b.is_contiguous()
                 or any(t.stride(1) != 1 or t.stride(0) * t.shape[0] >= 2**31 for t in (w, z, s))):
             return None
         widths.append(width)
-        args.extend((w.data_ptr(), z.data_ptr(), s.data_ptr(), g.data_ptr(), b.data_ptr(),
+        args.extend((w.data_ptr(), z.data_ptr(), s.data_ptr(), g.data_ptr(), b.data_ptr() if biased else 0,
                      width, s.shape[0], w.stride(0), z.stride(0), s.stride(0)))
     if len(widths) == 2:
         args.extend(args[-10:])
@@ -144,7 +146,7 @@ def _cuda(x, operands):
         stream = torch.cuda.current_stream(x.device).cuda_stream
         if k >= 512 and m > 1 and x.data_ptr() % 16 == 0:
             try:
-                _prefill(x, out, args, k, n, m, stream)
+                _prefill(x, out, args, k, n, m, stream, operands[2].dtype)
                 return out.reshape(*x.shape[:-1], n)
             except (_Unavailable, torch.cuda.OutOfMemoryError):
                 # Recompute every column, including any already written tiles.
@@ -156,7 +158,7 @@ def _cuda(x, operands):
             route, rows = ("small" if small else "mma"), 1
             grid = ((max(widths) + 31) // 32, m if small else (m + 15) // 16, len(widths))
             threads = 32 if small else 128
-        _, fn = _kernel(x.device, x.dtype, route, rows)
+        _, fn = _kernel(x.device, x.dtype, operands[2].dtype, route, rows)
         args.extend((x.data_ptr(), out.data_ptr(), k, n, m))
         _check(driver.cuLaunchKernel(fn, *grid, threads, 1, 1, 0, stream, (tuple(args), _TYPES), 0))
     return out.reshape(*x.shape[:-1], n)
@@ -171,8 +173,9 @@ def _project(x, operands):
     if (x.is_contiguous() and not x.is_neg() and driver is not None and not torch.version.hip and len(operands) in (10, 15)
             and x.dtype in (torch.float16, torch.bfloat16) and x.numel() and x.shape[-1] % 8 == 0
             and torch.cuda.get_device_capability(x.device)[0] >= 8
+            and operands[2].dtype in (torch.float16, torch.bfloat16)
             and all(t.device == x.device and not t.is_neg() and t.dtype == dtype
-                    for t, dtype in zip(operands, (torch.int32, torch.int32, x.dtype, torch.int32, x.dtype) * 3))):
+                    for t, dtype in zip(operands, (torch.int32, torch.int32, operands[2].dtype, torch.int32, x.dtype) * 3))):
         result = _cuda(x, operands)
         if result is not None:
             return result
