@@ -164,6 +164,17 @@ def _assert_sym_parity(
 
 
 @requires_nvidia_cuda
+def test_affine_ste_fresh_autograd_worker():
+    pytest.importorskip("cuda.bindings")
+    w = torch.ones(1, 16, device="cuda", requires_grad=True)
+    s = torch.ones(1, 1, device="cuda")
+    z = torch.zeros_like(s)
+    out = ste._AffineQuantDequantCudaSTE.apply(w, s, z, 0, 15, 16)
+    out.backward(torch.ones_like(w))
+    torch.testing.assert_close(w.grad, torch.ones_like(w))
+
+
+@requires_nvidia_cuda
 def test_paro_affine_ste_forward_peak_avoids_saved_intermediates():
     """The affine STE forward must not save full-size centered/neg-scaled tensors."""
     if not ste.affine_quant_dequant_ste_available():

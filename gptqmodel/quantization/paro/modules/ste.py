@@ -38,6 +38,12 @@ def _launch(phase, weight, scale, zero, out, size, qmin, qmax, saved_scale=None,
     tensors = (weight, scale, zero, out, saved_scale, saved_zero, grad, partial)
     args = tuple(t.data_ptr() if t is not None else 0 for t in tensors) + (count, size, float(qmin), float(qmax))
     with torch.cuda.device(weight.device):
+        # A fresh autograd worker can have the correct ordinal but no CUDA
+        # context yet. Bind the runtime primary context before raw driver calls.
+        if not int(_check(driver.cuCtxGetCurrent())):
+            from cuda.bindings import runtime
+
+            _check(runtime.cudaSetDevice(weight.device.index))
         group = size if size in (16, 32, 64, 128, 256) else "size"
         vec = 4 if phase < 2 and size % 4 == 0 and not args[0] % 16 else 1
         _, kernel = _kernel(weight.device, zero is not None, phase, group, vec)
