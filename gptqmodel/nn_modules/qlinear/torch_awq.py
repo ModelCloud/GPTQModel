@@ -9,7 +9,7 @@ from typing import Optional
 import torch
 
 from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
-from gptqmodel_torch.awq import awq_affine_codes
+from gptqmodel_torch.awq import _AWQ_AFFINE_TILE_ELEMENTS, awq_affine_codes
 from gptqmodel_torch.projection_bias import ProjectionBias
 
 from ...adapter.adapter import Adapter, Lora
@@ -28,6 +28,7 @@ from ._awq_decode import AwqDecodeRangeMixin
 from ._checkpoint_layout import awq_gemm_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import autocast_active, linear_wide_bias, matmul_fp32_reduce, rocm_wide_prefill_input
+from ._pack_validation import validate_pack_tensor
 from ._runtime_cache import carry_decode_ranges, tensor_cache_key
 
 
@@ -274,10 +275,33 @@ class AwqTorchLinear(AwqDecodeRangeMixin, AWQuantLinear):
         assert scales is not None and zeros is not None
 
         weight = source_weight_out_in(linear)
-        intweight = awq_affine_codes(
-            weight, scales, zeros, self.group_size, (1 << self.bits) - 1,
-        ).t().to(torch.int32).contiguous()
-        qweight, qzeros = pack_awq(intweight, zeros.t().contiguous().to(torch.int32), self.bits)
+        n, k = weight.shape
+        shape = (n, (k + self.group_size - 1) // self.group_size)
+        for field, value in (("scales", scales), ("zeros", zeros)):
+            validate_pack_tensor(value, context="Torch AWQ", field=field, shape=shape, dtype=None)
+
+        def pack_rows(rows: slice):
+            codes = awq_affine_codes(
+                weight[rows], scales[rows], zeros[rows], self.group_size, (1 << self.bits) - 1,
+            )
+            return pack_awq(codes.t(), zeros[rows].t().to(torch.int32), self.bits)
+
+        # Every 32 output rows end on a word boundary for all supported
+        # widths. Only the last tile can require bit-stream padding.
+        tile_rows = 32 * max(1, _AWQ_AFFINE_TILE_ELEMENTS // max(32 * k, 1))
+        if n <= tile_rows:
+            qweight, qzeros = pack_rows(slice(None))
+        else:
+            words = (n * self.bits + 31) // 32
+            qweight = weight.new_empty((k, words), dtype=torch.int32)
+            qzeros = zeros.new_empty((shape[1], words), dtype=torch.int32)
+            for start in range(0, n, tile_rows):
+                stop = min(n, start + tile_rows)
+                packed, packed_zeros = pack_rows(slice(start, stop))
+                columns = slice(start * self.bits // 32, (stop * self.bits + 31) // 32)
+                qweight[:, columns].copy_(packed)
+                qzeros[:, columns].copy_(packed_zeros)
+                del packed, packed_zeros
 
         # Torch AWQ converts scales for each forward, so packing need not
         # narrow a source scale before writing the checkpoint.
