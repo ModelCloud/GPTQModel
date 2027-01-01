@@ -117,7 +117,7 @@ def _lanczos_lambda_max(hessian: torch.Tensor, tolerance: float) -> Optional[flo
         w = w - block.T @ (block @ w)
         beta = torch.linalg.vector_norm(w)
         count = index + 1
-        invariant = float(beta) <= eps * max(abs(float(alpha)), 1.0)
+        invariant = float(beta) <= eps * abs(float(alpha))
         if count % _LANCZOS_CHECK_STEPS == 0 or count == steps or invariant:
             tridiagonal = torch.diag(alphas[:count])
             if count > 1:
@@ -135,7 +135,7 @@ def _lanczos_lambda_max(hessian: torch.Tensor, tolerance: float) -> Optional[flo
             if lam > 0.0 and residual <= tolerance * lam:
                 return lam
             if invariant:
-                return lam if lam > 0.0 else None
+                return None
         if count < steps:
             betas[index] = beta
             previous = q
