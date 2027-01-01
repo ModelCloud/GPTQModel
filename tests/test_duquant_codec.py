@@ -259,3 +259,15 @@ def test_chunked_encode_and_decode_match_full_reference_bitwise(monkeypatch):
     bad_delta = delta.clone().float()
     with pytest.raises(ValueError):
         codec.decode_weight(packed, bad_delta, zero, in_features=9)
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA required",
+))])
+def test_affine_live_tensor_preserves_scale_gradient(device):
+    x = torch.tensor([[-1., 0., 2.]], device=device, requires_grad=True)
+    codes, delta, zero = codec.quantize_activation(x, 1.0)
+    torch.testing.assert_close(codes, torch.tensor([[0, 5, 15]], dtype=torch.uint8, device=device))
+    assert zero.item() == 5
+    delta.sum().backward()
+    torch.testing.assert_close(x.grad, torch.tensor([[-1., 0., 1.]], device=device) / 15)
