@@ -240,7 +240,9 @@ def _dequantize_mse(
     centroids: torch.Tensor,
     signs: torch.Tensor,
 ) -> torch.Tensor:
-    return _restore_scale(_unrotate(centroids[indices], signs, consume=True), rms)
+    gathered = centroids[indices]
+    del indices
+    return _restore_scale(_unrotate(gathered, signs, consume=True), rms)
 
 
 def _dequantize_prod(
@@ -252,7 +254,10 @@ def _dequantize_prod(
     signs: torch.Tensor,
     qjl_signs: torch.Tensor,
 ) -> torch.Tensor:
-    mse_reconstruction = _unrotate(centroids[indices], signs, consume=True)
+    gathered = centroids[indices]
+    del indices
+    mse_reconstruction = _unrotate(gathered, signs, consume=True)
+    del gathered
     qjl = qjl_bits.to(torch.float32, copy=True)
     if torch.is_grad_enabled() and qjl.requires_grad:
         qjl = qjl * 2.0 - 1.0
@@ -262,10 +267,10 @@ def _dequantize_prod(
     if torch.is_grad_enabled() and (
         mse_reconstruction.requires_grad or residual.requires_grad or residual_norm.requires_grad
     ):
-        residual = residual * (_QJL_REPLAY / indices.shape[-1]) * residual_norm.unsqueeze(-1)
+        residual = residual * (_QJL_REPLAY / mse_reconstruction.shape[-1]) * residual_norm.unsqueeze(-1)
         reconstruction = mse_reconstruction + residual
     else:
-        residual.mul_(_QJL_REPLAY / indices.shape[-1]).mul_(residual_norm.unsqueeze(-1))
+        residual.mul_(_QJL_REPLAY / mse_reconstruction.shape[-1]).mul_(residual_norm.unsqueeze(-1))
         reconstruction = mse_reconstruction.add_(residual)
     return _restore_scale(reconstruction, rms)
 
@@ -523,11 +528,6 @@ class TurboQuantLayer(CacheLayerMixin):
             return self._empty()
         # Materialize keys before unpacking values so the packed-code buffers
         # for the two halves never overlap with each other's dense scratch.
-        key_indices = _unpack_codes(
-            self._packed_field("k_indices"),
-            self._key_mse_bits,
-            self.head_dim,
-        )
         key_rms = self._packed_field("k_rms")
         scale = None
         if self._mu_k is not None and self.dtype != torch.float16:
@@ -542,7 +542,7 @@ class TurboQuantLayer(CacheLayerMixin):
             key_qjl = (packed.unsqueeze(-1) >> shifts).bitwise_and_(1).flatten(-2)[..., :self.head_dim]
             del packed
             keys = _dequantize_prod(
-                key_indices,
+                _unpack_codes(self._packed_field("k_indices"), self._key_mse_bits, self.head_dim),
                 key_rms,
                 key_residual_norm,
                 key_qjl,
@@ -553,25 +553,20 @@ class TurboQuantLayer(CacheLayerMixin):
             del key_residual_norm, key_qjl
         else:
             keys = _dequantize_mse(
-                key_indices,
+                _unpack_codes(self._packed_field("k_indices"), self._key_mse_bits, self.head_dim),
                 key_rms,
                 self._key_centroids,
                 self._mse_signs,
             )
-        del key_indices, key_rms
-        value_indices = _unpack_codes(
-            self._packed_field("v_indices"),
-            self._value_bits,
-            self.head_dim,
-        )
+        del key_rms
         value_rms = self._packed_field("v_rms")
         values = _dequantize_mse(
-            value_indices,
+            _unpack_codes(self._packed_field("v_indices"), self._value_bits, self.head_dim),
             value_rms,
             self._value_centroids,
             self._mse_signs,
         )
-        del value_indices, value_rms
+        del value_rms
         if self._mu_k is not None:
             mean = self._mu_k.unsqueeze(-2)
             if scale is None:

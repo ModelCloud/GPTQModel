@@ -1092,3 +1092,18 @@ def test_mse_replay_reuses_gathered_centroids():
     assert torch.equal(actual, expected * signs)
     assert torch.equal(centroids, torch.arange(-4, 4).float())
     assert tracker.peak <= 2 * actual.nbytes, tracker.peak
+
+
+@pytest.mark.parametrize("use_qjl", [False, True])
+def test_materialize_releases_indices_after_gather(use_qjl):
+    config = TurboQuantConfig(bits=KVBitsConfig(4, 3), use_qjl=use_qjl)
+    layer = make_turboquant_cache(_config(), config).layers[0]
+    key, value = _states(length=256, dtype=torch.float16)
+    expected = layer.update(key, value)
+    tracker = _LiveStorageBytes()
+    with tracker:
+        actual = layer.materialize()
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    # The dense FP32 key may overlap the INT64 value indices and gathered
+    # FP32 centroids, but the indices must be gone by the inverse rotation.
+    assert tracker.peak <= 17 * key.numel(), tracker.peak
