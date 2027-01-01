@@ -503,6 +503,9 @@ class MarlinLinear(GPTQQuantLinear):
                 pack_factor=8, maxq=15, dtype=torch.int32, out_features=self.out_features,
             )
             validate_signed_grid(self.scales, zeros, self.g_idx, midpoint=8, name=self.name)
+            # The symmetric kernel uses an implicit midpoint. Release the
+            # decoded INT32 table before allocating the repacked weight.
+            del zeros
 
         if not marlin_runtime_available(self.compute_dtype):
             raise ModuleNotFoundError(

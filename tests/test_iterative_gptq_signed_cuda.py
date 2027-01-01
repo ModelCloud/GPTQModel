@@ -117,3 +117,27 @@ def test_signed_cuda_checkpoint(tmp_path, bits):
     (copied / "quantize_config.json").write_text(json.dumps(quant))
     with pytest.raises(ValueError, match="undeclared negative"):
         _reload(copied, BACKEND.MARLIN, device="cuda:0", dtype=torch.float16)
+
+
+@torch.no_grad()
+def test_signed_marlin_releases_validation_zeros_before_repack():
+    layer = MarlinLinear(
+        bits=4, group_size=128, desc_act=False, sym=True, in_features=4096, out_features=4096,
+        format=FORMAT.GPTQ_V2, gptq_signed_scales=True, dtype=torch.float16,
+    ).cuda()
+    layer.scales.fill_(-0.25)
+    layer.qweight.fill_(0x77777777)
+    layer.qzeros.fill_(-2004318072)  # INT32 representation of 0x88888888.
+    packed_bytes = layer.qweight.nbytes
+    torch.cuda.synchronize()
+    torch.cuda.reset_peak_memory_stats()
+    start = torch.cuda.memory_allocated()
+    layer.post_init()
+    torch.cuda.synchronize()
+    peak = torch.cuda.max_memory_allocated() - start
+    # Allow workspace and alignment overhead, but no 512 KiB decoded grid.
+    assert peak <= packed_bytes + (256 << 10), peak
+    assert layer.qzeros.numel() == 0
+    x = torch.zeros((1, 4096), device="cuda", dtype=torch.float16)
+    x[0, 0] = 1
+    assert (layer(x) == 0.25).all()
