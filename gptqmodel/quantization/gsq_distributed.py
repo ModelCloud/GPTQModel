@@ -136,6 +136,24 @@ class GSQDistributed:
             raise ValueError('GSQ distributed tensors must be dense, strided CPU/CUDA tensors')
         return tuple(tensor.shape), tensor.dtype
 
+    def _broadcast_logical_view(self, target):
+        # Byte views cannot carry logical flags. Stage the same bounded tiles
+        # as strided operands, preserving the receiver's original backing store.
+        if not target.numel():
+            return
+        for dimension in _expanded_dimensions(target):
+            target = target.narrow(dimension, 0, 1)
+        budget = max(1, _BROADCAST_CHUNK_BYTES // target.element_size())
+        for slices in _tile_slices(target.shape, _tile_shape(target.shape, budget)):
+            part = target[slices]
+            staged = torch.empty(part.numel(), dtype=part.dtype, device=self._collective_device)
+            if self.is_primary:
+                staged.view_as(part).copy_(part)
+            dist.broadcast(staged.view(torch.uint8), src=self._global_rank(0), group=self.group)
+            if not self.is_primary:
+                part.copy_(staged.view_as(part))
+            del staged
+
     def _broadcast_tensor(self, tensor):
         # Byte transport also supports packed integer and FP8 buffers. Neither
         # object serialization nor the backend needs to understand their dtype.
@@ -143,6 +161,8 @@ class GSQDistributed:
         # Broadcast its compact storage: copying into the expanded view would
         # fail, and materializing it would needlessly replicate the whole bank.
         target = tensor.detach()
+        if target.is_neg() or target.is_conj():
+            return self._broadcast_logical_view(target)
         for dimension, (size, stride) in enumerate(zip(tensor.shape, tensor.stride())):
             if size > 1 and stride == 0:
                 target = target.narrow(dimension, 0, 1)
