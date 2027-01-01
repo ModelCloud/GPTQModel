@@ -255,28 +255,34 @@ def pack_vptq_indices(
         res_indices.reshape(-1, num_elements) if res_indices is not None else None
     )
     num_rows = flat_indices.shape[0]
-    if total_bits == 16:
-        # Each pair fills exactly one word. Copy the low field first so the
-        # high half of an unpaired final word stays zero. Shift only private
-        # int32 storage, reusing it for both residual fields.
+    if total_bits in (8, 16):
+        # Two or four fields fill a word. Copy the low field first to zero
+        # unused high bits of a partial word. Shift only private int32 storage,
+        # reusing it for every remaining main and residual field.
+        lanes = 32 // total_bits
         packed = torch.empty(num_rows, words, dtype=torch.int32, device=indices.device)
         rows = max(1, _PACK_BLOCK_ELEMENTS // words)
         scratch = packed.new_empty((min(rows, num_rows), words))
-        pairs = num_elements // 2
         for start in range(0, num_rows, rows):
             stop = min(start + rows, num_rows)
             out = packed[start:stop]
             tmp = scratch[:stop - start]
             main = flat_indices[start:stop]
-            out.copy_(main[:, ::2])
-            tmp[:, :pairs].copy_(main[:, 1::2]).bitwise_left_shift_(16)
-            out[:, :pairs].bitwise_or_(tmp[:, :pairs])
-            if flat_res_indices is not None:
-                residual = flat_res_indices[start:stop]
-                tmp.copy_(residual[:, ::2]).bitwise_left_shift_(index_bits)
-                out.bitwise_or_(tmp)
-                tmp[:, :pairs].copy_(residual[:, 1::2]).bitwise_left_shift_(16 + index_bits)
-                out[:, :pairs].bitwise_or_(tmp[:, :pairs])
+            out.copy_(main[:, ::lanes])
+            for lane in range(lanes):
+                field = main[:, lane::lanes]
+                count = field.shape[1]
+                if not count:
+                    break
+                part = tmp[:, :count]
+                target = out[:, :count]
+                shift = lane * total_bits
+                if lane:
+                    part.copy_(field).bitwise_left_shift_(shift)
+                    target.bitwise_or_(part)
+                if flat_res_indices is not None:
+                    part.copy_(flat_res_indices[start:stop, lane::lanes]).bitwise_left_shift_(shift + index_bits)
+                    target.bitwise_or_(part)
         return packed.reshape(*indices.shape[:-1], words)
 
     packed = torch.zeros(
