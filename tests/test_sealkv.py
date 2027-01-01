@@ -327,7 +327,8 @@ def test_packed_prefill_transform_batches_fields_across_groups():
 @pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
 @pytest.mark.parametrize("key_bits,value_bits", [(k, v) for k in (2, 3, 4) for v in (2, 3, 4)])
 @torch.inference_mode()
-def test_packed_attention_matches_the_materialized_cache(key_bits, value_bits):
+@pytest.mark.parametrize("negative", [False, True])
+def test_packed_attention_matches_the_materialized_cache(key_bits, value_bits, negative):
     import torch.nn.functional as F
 
     from gptqmodel.utils import sealkv_cuda
@@ -341,6 +342,8 @@ def test_packed_attention_matches_the_materialized_cache(key_bits, value_bits):
     layer = make_kv_quant_cache(config, SealKVConfig(bits=KVBitsConfig(key_bits, value_bits))).layers[0]
     opts = {"device": "cuda", "dtype": torch.bfloat16}
     q = torch.randn(batch, qheads, 1, dim, **opts)
+    if negative:
+        q = torch._neg_view(q)
     sink = {n: torch.randn(batch, heads, 128, dim, **opts) for n in ("k", "v")}
     if not sealkv_cuda.supported(sink["k"]):
         pytest.skip("requires NVIDIA SM80+ and Triton")
