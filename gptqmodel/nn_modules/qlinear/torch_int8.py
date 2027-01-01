@@ -1006,7 +1006,7 @@ class TorchInt8Linear(GPTQQuantLinear):
             # ``panel`` is ``[output, width]``; slice the requested output
             # columns, then transpose so contraction rows lead the checkpoint
             # word order, and keep only the group's real rows.
-            codes = panel[column_start:column_stop, :].t().to(torch.int32).add(128)
+            codes = panel[column_start:column_stop, :].t()
             pieces.append(codes[:length])
         rows = (
             torch.cat(pieces, dim=0)
@@ -1024,8 +1024,12 @@ class TorchInt8Linear(GPTQQuantLinear):
             grouped = rows[: full_words * pack_factor].reshape(
                 full_words, pack_factor, column_count
             )
+            # Keep group assembly and inverse permutation in signed bytes.
+            # Widen only the current lane before restoring the unsigned code.
             for lane in range(pack_factor):
-                words[:full_words].bitwise_or_(grouped[:, lane, :] << (self.bits * lane))
+                field = grouped[:, lane, :].to(torch.int32, copy=True)
+                words[:full_words].bitwise_or_(field.add_(128).bitwise_left_shift_(self.bits * lane))
+                del field
         tail = rows[full_words * pack_factor:]
         if tail.shape[0]:
             if full_words >= word_rows:
@@ -1034,7 +1038,7 @@ class TorchInt8Linear(GPTQQuantLinear):
                 )
             packed_tail = torch.zeros(column_count, dtype=dtype, device=rows.device)
             for lane in range(tail.shape[0]):
-                packed_tail.bitwise_or_(tail[lane] << (self.bits * lane))
+                packed_tail.bitwise_or_((tail[lane].int() + 128) << (self.bits * lane))
             words[full_words] = packed_tail
         return words
 
