@@ -192,6 +192,9 @@ def batched_mm_experts_forward(
         selected_hidden_states, selected_weights, bias=selected_biases, is_transposed=self.is_transposed
     )  # (S, 2 * intermediate_dim) or  (S, intermediate_dim) depending on whether we have gating
 
+    # Drop the per-route copies before gathering the down projection.
+    del selected_weights, selected_biases, selected_hidden_states
+
     # Apply gating or activation
     if self.has_gate:
         # for gated experts we apply the custom/default gating mechanism
@@ -208,6 +211,7 @@ def batched_mm_experts_forward(
     proj_out = _batched_linear(
         proj_out, selected_weights, bias=selected_biases, is_transposed=self.is_transposed
     )  # (S, hidden_dim)
+    del selected_weights, selected_biases
 
     # Apply optional post expert norm
     if self.has_post_expert_norm:

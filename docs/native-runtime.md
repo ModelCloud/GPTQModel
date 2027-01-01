@@ -53,3 +53,20 @@ flowchart LR
 Use `no_split_modules` and `placement_skip_keys` for placement boundaries. Regular `fp32_patterns` apply to FP16 loads. Strict patterns also apply to BF16. Use `module_hook` to inspect placement hooks and `is_initialized` to check whether a tensor is already populated.
 
 Ports declare `stateful` and `supports_fullgraph` independently. A port declaring `supports_fullgraph = False` uses a local compile configuration that allows graph breaks. The caller can reuse the original request with a different model.
+
+### Batched expert memory
+
+Previously the up projection kept a copy of each routed expert's weights until the down projection had gathered its own weights. In inference the two projections now release their gathered tensors after each multiplication. Autograd can retain tensors needed for backward.
+
+```mermaid
+flowchart LR
+  A[Gather up weights] --> B[Up projection]
+  B --> C[Release up copies]
+  C --> D[Gate or activation]
+  D --> E[Gather down weights]
+  E --> F[Down projection]
+  F --> G[Release down copies]
+  G --> H[Normalize and combine routes]
+```
+
+The largest gather still scales with token count times top-k. Use grouped execution for large prefill batches.

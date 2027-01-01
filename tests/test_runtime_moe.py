@@ -251,3 +251,31 @@ def test_experts_decode_graph_replay():
         graph.replay()
         torch.testing.assert_close(captured, expected)
     assert config.experts_plan.backend is EXPERTS.GROUPED_MM
+
+
+@torch.inference_mode()
+def test_batched_mm_releases_up_gather_before_down(monkeypatch):
+    import weakref
+
+    experts = _Experts(has_bias=True)
+    inputs = _inputs()
+    expected = package.batched_mm_experts_forward(experts, *inputs)
+    linear = package._batched_linear
+    gathered = []
+
+    def track_linear(x, weight, bias, is_transposed):
+        gathered.extend((weakref.ref(weight), weakref.ref(bias)))
+        return linear(x, weight, bias, is_transposed)
+
+    gate = experts._apply_gate
+
+    def check_gate(x):
+        assert len(gathered) == 2
+        assert all(ref() is None for ref in gathered)
+        return gate(x)
+
+    monkeypatch.setattr(package, "_batched_linear", track_linear)
+    monkeypatch.setattr(experts, "_apply_gate", check_gate)
+    actual = package.batched_mm_experts_forward(experts, *inputs)
+    assert len(gathered) == 4
+    assert torch.equal(actual, expected)
