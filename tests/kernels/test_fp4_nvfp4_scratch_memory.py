@@ -349,3 +349,22 @@ def test_nvfp4_loaded_scale_check_avoids_full_grid_masks():
     module.weight_scale[-1, -1] = 255
     with pytest.raises(ValueError, match=r"2 invalid E4M3 code.*first=127"):
         module._validate_loaded_state()
+
+
+@_CUDA
+def test_nvfp4_range_validation_releases_consumed_tiles():
+    module = NVFP4Linear(
+        bits=4, in_features=2048, out_features=4097, bias=False,
+        register_buffers=True, dtype=torch.bfloat16,
+    ).cuda()
+    # The worst-case E2M1 magnitude overflows, but the actual codes are ones.
+    module.weight_scale.fill_(0x38)
+    module.weight_scale_2.fill_(1e38)
+    module.weight.fill_(0x22)
+    peak = _peak_cuda_bytes(module._validate_loaded_state)
+    assert peak < 64 * _MIB, peak
+
+    # The short last tile must still be checked.
+    module.weight[-1, -1] = 0x72
+    with pytest.raises(ValueError, match="non-finite"):
+        module._validate_loaded_state()
