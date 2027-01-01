@@ -5023,6 +5023,17 @@ The composite processor follows the released attention-mask setting. Pass
 GPTQ and plain AWQ pack six linears per encoder block. The waveform frontend,
 five positional convolutions, and CTC head stay dense.
 
+### Data2Vec Audio classification
+
+Load the [GTZAN classifier](https://huggingface.co/veluchs/data2vec-audio-base-960h-finetuned-gtzan/tree/675cd6e450db1a1fa2d725e393707681d4e0c1a0)
+with `GPTQModel.load(path, convert_bin=True)` for the original PyTorch ZIP.
+Its `Data2VecAudioForSequenceClassification` architecture selects a
+waveform processor without a tokenizer. Pass mono audio to
+`model.processor(samples, sampling_rate=16000)` and use
+`model(**inputs).logits` for one score per class and recording.
+GPTQ and plain AWQ pack six linears per encoder layer. The frontend,
+positional convolutions, projector and classifier stay dense.
+
 ### Data2Vec Audio encoder
 
 For frame features, use a local copy of the

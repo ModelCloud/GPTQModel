@@ -2,11 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize the six Transformer linears per Data2Vec Audio block."""
 
+from dataclasses import replace
+
 from gptqmodel import capabilities as caps
 
 from ..local import DecoderCheckpointLoader, LocalModelLoader
 from ..ports.wav2vec2.checkpoint import checkpoint_key, encoder_checkpoint_key
-from .wav2vec2 import Wav2Vec2CTCQModel, Wav2Vec2EncoderQModel
+from .wav2vec2 import Wav2Vec2ClassificationQModel, Wav2Vec2CTCQModel, Wav2Vec2EncoderQModel
 
 
 class Data2VecAudioCTCQModel(Wav2Vec2CTCQModel):
@@ -40,7 +42,21 @@ class Data2VecAudioEncoderQModel(Wav2Vec2EncoderQModel):
     checkpoint_key_for_lazy_load = staticmethod(audio_encoder_key)
 
 
+class Data2VecAudioClassificationQModel(Wav2Vec2ClassificationQModel):
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        Wav2Vec2ClassificationQModel.loader,
+        config_class=Data2VecAudioCTCQModel.loader.config_class,
+        model_class="gptqmodel.models.ports.data2vec_audio.modeling.Data2VecAudioForSequenceClassification",
+    )
+    module_tree = Data2VecAudioCTCQModel.module_tree
+
+
 def data2vec_audio_definition(architectures):
+    if architectures and list(architectures) == ["Data2VecAudioForSequenceClassification"]:
+        return Data2VecAudioClassificationQModel
     if "Data2VecAudioModel" in (architectures or ()):
         return Data2VecAudioEncoderQModel
     return Data2VecAudioCTCQModel
