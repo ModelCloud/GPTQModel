@@ -46,7 +46,7 @@ def _compact_view(tensor, device):
     target = tensor
     for dimension in expanded:
         target = target.narrow(dimension, 0, 1)
-    compact = target.to(device)
+    compact = target.to(device).resolve_conj().resolve_neg()
     return compact.expand(tensor.shape) if expanded else compact
 
 
@@ -373,7 +373,7 @@ class GSQDistributed:
                 shape, dtype = self._tensor_metadata(value)
                 expanded = _expanded_dimensions(value)
                 index = len(tensors)
-                tensors.append(value.detach().resolve_conj().resolve_neg())
+                tensors.append(value.detach())
                 return 'tensor', index, shape, dtype, expanded
             if value is None or isinstance(value, (bool, int, float, str, bytes)):
                 return 'value', value, None, None, None

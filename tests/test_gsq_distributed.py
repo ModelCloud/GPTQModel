@@ -361,6 +361,12 @@ def _compact_primary(context):
     expected = torch.arange(4., dtype=torch.float32).reshape(4, 1, 1).expand(shape)
     assert torch.equal(tensor, expected)
 
+    # Resolve logical flags on the compact bank, before expanding the result.
+    for levels in (torch._neg_view(torch.arange(4.)), torch.complex(torch.arange(4.), torch.ones(4)).conj()):
+        result = context.primary_call(lambda: levels.reshape(4, 1, 1).expand(shape))
+        assert result.untyped_storage().nbytes() == 4 * levels.element_size()
+        assert torch.equal(result, levels.reshape(4, 1, 1).expand(shape))
+
 
 def _strided_broadcast(context):
     rows, cols = 4096, 2048
