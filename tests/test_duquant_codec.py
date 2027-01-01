@@ -232,3 +232,30 @@ def test_block_size_validation():
         codec.rotation_shape(250, 128, rotation=True, permutation=False)
     with pytest.raises(ValueError, match="divide"):
         codec.payload_bytes(16, 250, 128, rotation=True, permutation=False)
+
+
+def test_chunked_encode_and_decode_match_full_reference_bitwise(monkeypatch):
+    torch.manual_seed(17)
+    weight = torch.randn(7, 9, dtype=torch.float32)
+    original_chunk = getattr(codec, "_CHUNK_VALUES", None)
+    try:
+        monkeypatch.setattr(codec, "_CHUNK_VALUES", 1 << 20, raising=False)
+        full_codes, full_delta, full_zero = codec.quantize_affine(weight, 0.8)
+        full_packed = codec.pack_codes(full_codes)
+        full_decoded = codec.decode_weight(full_packed, full_delta, full_zero, in_features=9)
+
+        monkeypatch.setattr(codec, "_CHUNK_VALUES", 4, raising=False)
+        packed, delta, zero = codec.encode_weight(weight, 0.8)
+        decoded = codec.decode_weight(packed, delta, zero, in_features=9)
+    finally:
+        if original_chunk is not None:
+            monkeypatch.setattr(codec, "_CHUNK_VALUES", original_chunk, raising=False)
+
+    assert torch.equal(packed, full_packed)
+    assert torch.equal(delta, full_delta)
+    assert torch.equal(zero, full_zero)
+    assert torch.equal(decoded, full_decoded)
+
+    bad_delta = delta.clone().float()
+    with pytest.raises(ValueError):
+        codec.decode_weight(packed, bad_delta, zero, in_features=9)

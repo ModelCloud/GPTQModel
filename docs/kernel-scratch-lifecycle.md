@@ -22383,3 +22383,109 @@ out-of-place formula on random, tied and non-finite inputs.  Existing
 `tests/test_moequant_agq.py` and `tests/test_moequant_ebss.py` cover the FP64
 Hessian oracle, masked rows, batched and per-candidate beam selection and
 deterministic tie order.
+
+## DuQuant fit and forward scratch
+
+DuQuant's portable `DuQuantLinear` forward and `fit_duquant` calibration
+previously materialized full FP32 activation planes for each transform and
+quantization stage, and the calibration diagnostics held full FP32 copies of
+the source weight, scaled weight, encoded intermediates and decoded effective
+weight. The packed payload was already bounded; the transient scratch was not.
+The codec and forward now bound every transient FP32 plane by row chunks while
+keeping the same per-row arithmetic and packed layout.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: full-matrix FP32 scratch"]
+        X1["DuQuantLinear.forward"] --> A1["x reshaped and cast to full FP32 M x K"]
+        A1 --> B1["scale divide, R1, permutation and R2 as full FP32 planes"]
+        B1 --> C1["quantize_activation: work, quotient, rounded, offset and clamped planes"]
+        C1 --> D1["dequantize_activation: full FP32 activation"]
+        D1 --> E1["decode_weight per output tile: unpacked uint8 plus FP32 codes, subtract and multiply planes"]
+        E1 --> F1["GEMM into output tile and copy to output dtype"]
+        F1 --> G1["fit_duquant: full FP32 source copies, scaled copies, encode intermediates, decoded effective weight and MSE planes"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: bounded row and output tiles"]
+        X2["DuQuantLinear.forward"] --> A2["flat view split into row tiles of ROW_TILE_VALUES elements"]
+        A2 --> B2["_transform_activation_rows: 4M-element chunks for scale, rotations and permutation"]
+        B2 --> C2["quantize_affine_trusted: in-place round, offset and clamp on one fresh plane"]
+        C2 --> D2["dequantize_affine_trusted: in-place subtract and multiply on one fresh plane"]
+        D2 --> E2["validate_tensors once, then _decode_weight_trusted per output tile"]
+        E2 --> F2["GEMM tile copied into preallocated output dtype"]
+        F2 --> G2["fit_duquant: chunked smoothing and scaling, in-place rotations and permutation, chunked encode, released scaled planes, chunked diagnostics"]
+    end
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Activation transform | Full `M x K` FP32 planes for divide, both rotations and permutation | `_transform_activation_rows` processes bounded row chunks; the dequantized output is either returned directly or filled into the tile plane |
+| Activation quantization | `work`, quotient, rounded, offset and clamped planes could overlap at full size | `quantize_affine` and `_quantize_affine_trusted` reuse one freshly allocated quotient plane in place; `dequantize_affine` reuses its fresh FP32 output |
+| Weight decode | `unpack_codes` and `dequantize_affine` staged full unpacked uint8 and three FP32 tile planes | `_decode_weight_trusted` unpacks and dequantizes bounded row chunks in place; `DuQuantLinear.forward` validates tensors once per call and uses the trusted tile decoder |
+| Forward GEMM | One full-`M` GEMM per output tile | `ROW_TILE_VALUES` row tiles repeat the validated output-column weight tiles; `DECODE_TILE_VALUES` still bounds each decoded weight tile |
+| Fit scaling | Full FP32 copies of the source weight and activations plus full scaled copies | Source tensors are cast and scaled in row chunks directly into the scaled FP32 planes |
+| Fit transforms | Full replacement planes for rotations and permutation | `_apply_block_rotation_inplace` and `_permute_columns_inplace` rewrite bounded row chunks in place |
+| Fit encoding | Full FP32 `work` and full intermediate code plane | `_encode_weight_trusted` quantizes and packs bounded row chunks directly into the packed outputs |
+| Fit diagnostics | Full decoded effective weight, full difference and squared-difference planes | `_weight_mse` decodes, inverse-transforms and scores row chunks; the output-error sample and reference product are tiled |
+| Host synchronization | Per-tile finite and shape checks on every decode call | Public codec entry points keep validation; forward validates module tensors once per call and uses trusted internal paths after input finiteness is checked |
+
+The regression is
+[`tests/test_duquant_linear.py`](../tests/test_duquant_linear.py) and
+[`tests/test_duquant_codec.py`](../tests/test_duquant_codec.py). The memory
+tests pin the live-storage ceilings for forward and fit; the boundary tests
+force one-row and two-row chunks against the independent NumPy FP64 oracle,
+reject non-finite input, keep empty-input dtype behavior, and compare chunked
+codec output bitwise against the full reference. The full suite also exercises
+the real tiny Qwen DuQuant checkpoint lifecycle in `tests/test_duquant_e2e.py`.
+
+Measured with `scripts/bench_duquant_scratch.py` on a shared host with the
+selected GPU idle, torch 2.15.0+cu132. Both arms run in one process through
+`scripts/bench_ab.py`; the baseline arm loads the pre-change codec, solver and
+`DuQuantLinear` from `origin/main` at `bfd17f45a`, and the candidate arm runs
+this change. Peak memory is the `torch.cuda.max_memory_allocated` delta above
+resident tensors; live peak is the storage probe. The forward noise floor was
+3.0% for every row except RTX 5090 `M = 8192` at 5.8%. The fit noise floor was
+8.6% on RTX 4090 and 4.6% on RTX 5090. All forward rows were faster than
+baseline; `M = 1, 4, 16, 512` and `M = 2048` matched the base output bitwise,
+and `M = 8192` differed by at most one BF16 unit (`0.125` absolute on this
+fixture, within the independent FP64 oracle tolerance). Fit payloads were
+bitwise equal to the baseline across the default, shared-rotation, odd-shape
+and empty-calibration fixtures.
+
+| GPU | Regime | M | Layer N x K | CUDA peak before (MiB) | CUDA peak after (MiB) | Live peak before (MiB) | Live peak after (MiB) | Median before (ms) | Median after (ms) | Verdict |
+| --- | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| RTX 4090 | decode | 1 | 4096 x 4096 | 12.17 | 12.15 | 17.07 | 17.06 | 2.282 | 1.601 | effect 1.43x |
+| RTX 4090 | decode | 4 | 4096 x 4096 | 12.24 | 12.22 | 17.14 | 17.13 | 2.354 | 1.649 | effect 1.43x |
+| RTX 4090 | decode | 16 | 4096 x 4096 | 12.53 | 12.52 | 17.42 | 17.41 | 2.367 | 1.663 | effect 1.42x |
+| RTX 4090 | prefill | 512 | 4096 x 4096 | 30.03 | 24.62 | 29.05 | 29.03 | 2.363 | 1.661 | effect 1.42x |
+| RTX 4090 | prefill | 2048 | 4096 x 4096 | 120.07 | 76.05 | 96.07 | 68.08 | 4.798 | 3.642 | effect 1.32x |
+| RTX 4090 | prefill | 8192 | 4096 x 4096 | 480.24 | 172.05 | 384.24 | 172.11 | 13.763 | 10.834 | effect 1.27x |
+| RTX 5090 | decode | 1 | 4096 x 4096 | 12.17 | 12.15 | 17.07 | 17.06 | 2.336 | 1.624 | effect 1.44x |
+| RTX 5090 | decode | 16 | 4096 x 4096 | 12.53 | 12.52 | 17.42 | 17.41 | 2.431 | 1.702 | effect 1.43x |
+| RTX 5090 | prefill | 512 | 4096 x 4096 | 30.03 | 24.62 | 29.05 | 29.03 | 2.402 | 1.693 | effect 1.42x |
+| RTX 5090 | prefill | 2048 | 4096 x 4096 | 120.07 | 76.05 | 96.07 | 68.08 | 4.384 | 3.626 | effect 1.21x |
+| RTX 5090 | prefill | 8192 | 4096 x 4096 | 480.24 | 172.05 | 384.24 | 172.11 | 15.603 | 10.817 | effect 1.44x |
+
+The RTX 5090 `M = 8192` row's noise floor was 5.8%; the smaller rows used
+the 3.0% floor.
+
+| GPU | Regime | Layer N x K | Calibration rows | Rotation steps | CUDA peak before (MiB) | CUDA peak after (MiB) | Live peak before (MiB) | Live peak after (MiB) | Median before (ms) | Median after (ms) | Verdict |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ----: | ---: | ---: | :---: | --- |
+| RTX 4090 | quantization | 4096 x 4096 | 2048 | 8 | 448.06 | 150.09 | 312.16 | 150.15 | 83.29 | 82.75 | within noise |
+| RTX 5090 | quantization | 4096 x 4096 | 2048 | 8 | 448.06 | 150.09 | 312.16 | 150.15 | 99.14 | 98.38 | within noise |
+
+With `max_rotation_steps = 0`, the fit peak drops
+from 448.06 to 128.09 MiB on RTX 4090 and the median from 6.401 to 3.989 ms
+(1.60x). The memory regression tests cover the non-rotation chunked path; the
+measured table above exercises the full two-stage rotation search.
+
+Scope limits: the portable `DuQuantLinear` path is CPU, CUDA and ROCm Torch
+code, so these measurements exercise Torch kernels on NVIDIA SM89 (RTX 4090)
+and SM120 (RTX 5090). No AMD/ROCm hardware was available on this host; the
+codec and chunked paths are device-agnostic Torch operations, but HIP was not
+run. The reference `duquant_forward` and `duquant_effective_weight` APIs still
+return full tensors by contract; their internal decode, rotation, permutation
+and scale work is row-chunked, but the returned output remains full size.

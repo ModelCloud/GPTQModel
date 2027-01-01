@@ -644,3 +644,87 @@ def test_tiled_forward_bounds_peak_allocation():
     # at about 129 MiB on CUDA and 145 MiB on ROCm for this shape.
     limit_mib = 135 if torch.version.hip is not None else 80
     assert peak < limit_mib << 20, f"DuQuant forward peak {peak / 2**20:.1f} MiB exceeds {limit_mib} MiB"
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
+def test_forward_row_tiling_bounds_activation_scratch(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA or ROCm required")
+    torch.manual_seed(19)
+    in_features, out_features, rows = 4096, 64, 2048
+    weight = torch.randn(out_features, in_features, dtype=torch.float32) * 0.1
+    activations = torch.randn(8, in_features, dtype=torch.float32)
+    result = fit_duquant(
+        weight,
+        activations,
+        block_size=128,
+        max_rotation_steps=0,
+        permutation_rounds=0,
+        smoothing=False,
+    )
+    linear = torch.nn.Linear(in_features, out_features, bias=True)
+    module = _module(result, linear, dtype=torch.bfloat16).to(device)
+    x = torch.randn(rows, in_features, dtype=torch.bfloat16, device=device)
+    with torch.inference_mode():
+        probe = _LiveBytesProbe(ignore=(x,))
+        with probe:
+            out = module(x)
+    assert out.shape == (rows, out_features)
+    assert out.dtype == torch.bfloat16
+    # Full-matrix activation transforms held ~96 MiB here; bounded row tiles
+    # stay below 80 MiB on both CPU and CUDA.
+    assert probe.peak < 80 * 1024 * 1024, (
+        f"DuQuant forward held {probe.peak / (1024 * 1024):.1f} MiB of live tensors"
+    )
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
+def test_fit_duquant_bounds_weight_and_diagnostic_scratch(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA or ROCm required")
+    torch.manual_seed(23)
+    weight = torch.randn(4096, 4096, dtype=torch.float32, device=device)
+    activations = torch.randn(64, 4096, dtype=torch.float32, device=device)
+    with _LiveBytesProbe(ignore=(weight, activations)) as probe:
+        result = fit_duquant(
+            weight,
+            activations,
+            block_size=128,
+            max_rotation_steps=0,
+            permutation_rounds=0,
+            smoothing=False,
+        )
+    assert result.codes.shape == (4096, 2048)
+    assert bool(torch.isfinite(result.delta).all())
+    assert result.perm.tolist() == list(range(4096))
+    # Full diagnostic weight decoding held ~267 MiB here; chunked diagnostics
+    # stay below 160 MiB.
+    assert probe.peak < 160 * 1024 * 1024, (
+        f"DuQuant fit held {probe.peak / (1024 * 1024):.1f} MiB of live tensors"
+    )
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
+def test_forced_row_chunk_boundaries_match_oracle_and_reject_nonfinite(monkeypatch, device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA or ROCm required")
+    linear, result = _case()
+    module = _module(result, linear, dtype=torch.float32).to(device)
+    # Two-row row tiles and two-row activation chunks leave a one-row tail.
+    monkeypatch.setattr(DuQuantLinear, "ROW_TILE_VALUES", 2 * result.in_features, raising=False)
+    monkeypatch.setattr(DuQuantLinear, "ACTIVATION_CHUNK_VALUES", 2 * result.in_features, raising=False)
+    torch.manual_seed(53)
+    x = torch.randn(7, result.in_features, dtype=torch.float32, device=device)
+    with torch.inference_mode():
+        out = module(x)
+    assert out.shape == (7, result.out_features)
+    expected = _oracle_forward(x, result, linear.bias)
+    np.testing.assert_allclose(out.detach().cpu().numpy(), expected, rtol=2e-3, atol=2e-3)
+
+    bad = x.clone()
+    bad[3, 1] = float("nan")
+    with pytest.raises(ValueError, match="finite"):
+        module(bad)
+    empty = module(torch.empty(0, result.in_features, dtype=torch.float32, device=device))
+    assert empty.shape == (0, result.out_features)
+    assert empty.dtype == torch.float32

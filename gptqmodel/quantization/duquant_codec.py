@@ -37,6 +37,10 @@ _INTEGER_DTYPES = (
     torch.int64,
 )
 
+# Bound row chunks by the number of elements in one FP32 plane so affine
+# encoding and decoding scratch stays independent of the matrix size.
+_CHUNK_VALUES = 4 << 20
+
 __all__ = [
     "LAYOUT_ID",
     "LAYOUT_VERSION",
@@ -216,12 +220,25 @@ def _validate_code_matrix(codes: torch.Tensor, name: str) -> torch.Tensor:
 
 def pack_codes(codes: torch.Tensor) -> torch.Tensor:
     codes = _validate_code_matrix(codes, "codes")
+    return _pack_codes_trusted(codes)
+
+
+def _pack_codes_trusted(codes: torch.Tensor) -> torch.Tensor:
     rows, columns = codes.shape
     padded_columns = (columns + 1) // 2 * 2
     padded = torch.zeros((rows, padded_columns), dtype=torch.uint8, device=codes.device)
     padded[:, :columns] = codes.to(torch.uint8)
     packed = torch.bitwise_or(padded[:, 0::2], torch.bitwise_left_shift(padded[:, 1::2], 4))
     return packed.to(torch.uint8)
+
+
+def _unpack_codes_trusted(packed: torch.Tensor, in_features: int) -> torch.Tensor:
+    low = torch.bitwise_and(packed, 0x0F)
+    high = torch.bitwise_and(torch.bitwise_right_shift(packed, 4), 0x0F)
+    unpacked = torch.empty((packed.shape[0], packed.shape[1] * 2), dtype=torch.uint8, device=packed.device)
+    unpacked[:, 0::2] = low
+    unpacked[:, 1::2] = high
+    return unpacked[:, :in_features]
 
 
 def unpack_codes(packed: torch.Tensor, in_features: int) -> torch.Tensor:
@@ -241,12 +258,7 @@ def unpack_codes(packed: torch.Tensor, in_features: int) -> torch.Tensor:
         tail = packed[:, -1]
         if bool(torch.any((tail >> 4) != 0)):
             raise ValueError("DuQuant packed codes have nonzero padding in the tail high nibble.")
-    low = torch.bitwise_and(packed, 0x0F)
-    high = torch.bitwise_and(torch.bitwise_right_shift(packed, 4), 0x0F)
-    unpacked = torch.empty((packed.shape[0], packed.shape[1] * 2), dtype=torch.uint8, device=packed.device)
-    unpacked[:, 0::2] = low
-    unpacked[:, 1::2] = high
-    return unpacked[:, :in_features]
+    return _unpack_codes_trusted(packed, in_features)
 
 
 def _validate_affine_inputs(x: torch.Tensor, clip_ratio: float) -> torch.Tensor:
@@ -263,10 +275,9 @@ def _validate_affine_inputs(x: torch.Tensor, clip_ratio: float) -> torch.Tensor:
     return work
 
 
-def quantize_affine(x: torch.Tensor, clip_ratio: float) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Quantize each row onto the asymmetric four-bit affine grid."""
-
-    work = _validate_affine_inputs(x, clip_ratio)
+def _quantize_affine_rows(
+    work: torch.Tensor, clip_ratio: float, *, validate: bool = True
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     low = clip_ratio * torch.amin(work, dim=-1)
     high = clip_ratio * torch.amax(work, dim=-1)
     delta = torch.clamp((high - low) / 15.0, min=MIN_SCALE, max=MAX_SCALE)
@@ -281,20 +292,63 @@ def quantize_affine(x: torch.Tensor, clip_ratio: float) -> tuple[torch.Tensor, t
     )
     low = torch.where(refit, low.clamp_max(0), low)
     delta_fp16 = torch.where(refit, refit_delta.to(torch.float16), delta_fp16)
-    if not bool(torch.isfinite(delta_fp16).all()) or not bool((delta_fp16 > 0).all()):
+    if validate and (
+        not bool(torch.isfinite(delta_fp16).all()) or not bool((delta_fp16 > 0).all())
+    ):
         raise ValueError("DuQuant step size is not a finite positive float16 value.")
     delta_f32 = delta_fp16.to(torch.float32)
     zero_f = round_nearest_even(torch.clamp(-low / delta_f32, min=-MAX_ZERO_POINT, max=MAX_ZERO_POINT))
     zero_i16 = zero_f.to(torch.int16)
-    codes_f = torch.clamp(
-        round_nearest_even(work / delta_f32[:, None]) + zero_f[:, None],
-        min=0.0,
-        max=15.0,
-    )
-    if not bool(torch.isfinite(codes_f).all()):
+    # Reuse the freshly allocated quotient plane for round, offset and clamp
+    # so one row chunk never holds three full FP32 planes at once.
+    codes_f = work / delta_f32[:, None]
+    torch.round(codes_f, out=codes_f)
+    codes_f.add_(zero_f[:, None])
+    codes_f.clamp_(min=0.0, max=15.0)
+    if validate and not bool(torch.isfinite(codes_f).all()):
         raise ValueError("DuQuant quantized codes are not finite.")
     codes = codes_f.to(torch.uint8)
     return codes, delta_fp16, zero_i16
+
+
+def _quantize_affine_trusted(work: torch.Tensor, clip_ratio: float) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Quantize finite FP32 rows without host-sync validation."""
+
+    return _quantize_affine_rows(work, clip_ratio, validate=False)
+
+
+def quantize_affine(x: torch.Tensor, clip_ratio: float) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Quantize each row onto the asymmetric four-bit affine grid."""
+
+    if not isinstance(x, torch.Tensor):
+        raise ValueError("DuQuant input must be a torch.Tensor.")
+    if x.ndim != 2:
+        raise ValueError(f"DuQuant input must be two-dimensional, got {tuple(x.shape)}.")
+    rows, columns = int(x.shape[0]), int(x.shape[1])
+    if rows <= 0 or columns <= 0:
+        raise ValueError("DuQuant input must have positive dimensions.")
+    clip_ratio = validate_clip_ratio(clip_ratio, "clip_ratio")
+    codes = torch.empty((rows, columns), dtype=torch.uint8, device=x.device)
+    delta = torch.empty((rows,), dtype=torch.float16, device=x.device)
+    zero = torch.empty((rows,), dtype=torch.int16, device=x.device)
+    rows_per_chunk = max(1, _CHUNK_VALUES // max(1, columns))
+    for start in range(0, rows, rows_per_chunk):
+        stop = min(start + rows_per_chunk, rows)
+        work = _validate_affine_inputs(x[start:stop], clip_ratio)
+        chunk_codes, chunk_delta, chunk_zero = _quantize_affine_rows(work, clip_ratio)
+        codes[start:stop].copy_(chunk_codes)
+        delta[start:stop].copy_(chunk_delta)
+        zero[start:stop].copy_(chunk_zero)
+    return codes, delta, zero
+
+
+def _dequantize_affine_trusted(codes: torch.Tensor, delta: torch.Tensor, zero: torch.Tensor) -> torch.Tensor:
+    delta_f = delta.to(torch.float32)
+    zero_f = zero.to(torch.float32)
+    out = codes.to(torch.float32)
+    out.sub_(zero_f[:, None])
+    out.mul_(delta_f[:, None])
+    return out
 
 
 def dequantize_affine(codes: torch.Tensor, delta: torch.Tensor, zero: torch.Tensor) -> torch.Tensor:
@@ -311,11 +365,9 @@ def dequantize_affine(codes: torch.Tensor, delta: torch.Tensor, zero: torch.Tens
         raise ValueError(f"DuQuant delta must be float16 of shape ({rows},).")
     if zero.shape != (rows,) or zero.dtype != torch.int16:
         raise ValueError(f"DuQuant zero must be int16 of shape ({rows},).")
-    if not bool(torch.isfinite(delta).all()) or not bool((delta > 0).all()):
+    if not bool((torch.isfinite(delta) & (delta > 0)).all()):
         raise ValueError("DuQuant delta must be finite and positive.")
-    delta_f = delta.to(torch.float32)
-    zero_f = zero.to(torch.float32)
-    return (codes.to(torch.float32) - zero_f[:, None]) * delta_f[:, None]
+    return _dequantize_affine_trusted(codes, delta, zero)
 
 
 def quantize_activation(
@@ -333,8 +385,41 @@ def encode_weight(
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     if not isinstance(weight, torch.Tensor) or weight.ndim != 2:
         raise ValueError("DuQuant weight must be a two-dimensional tensor.")
-    codes, delta, zero = quantize_affine(weight, clip_ratio)
-    return pack_codes(codes), delta, zero
+    rows, columns = int(weight.shape[0]), int(weight.shape[1])
+    if rows <= 0 or columns <= 0:
+        raise ValueError("DuQuant input must have positive dimensions.")
+    packed = torch.empty((rows, packed_bytes(columns)), dtype=torch.uint8, device=weight.device)
+    delta = torch.empty((rows,), dtype=torch.float16, device=weight.device)
+    zero = torch.empty((rows,), dtype=torch.int16, device=weight.device)
+    rows_per_chunk = max(1, _CHUNK_VALUES // max(1, columns))
+    for start in range(0, rows, rows_per_chunk):
+        stop = min(start + rows_per_chunk, rows)
+        codes, chunk_delta, chunk_zero = quantize_affine(weight[start:stop], clip_ratio)
+        packed[start:stop].copy_(pack_codes(codes))
+        delta[start:stop].copy_(chunk_delta)
+        zero[start:stop].copy_(chunk_zero)
+    return packed, delta, zero
+
+
+def _encode_weight_trusted(
+    weight: torch.Tensor, clip_ratio: float = DEFAULT_CLIP_RATIO_WEIGHT
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Encode a finite FP32 weight plane without per-chunk host syncs."""
+
+    rows, columns = int(weight.shape[0]), int(weight.shape[1])
+    packed = torch.empty((rows, packed_bytes(columns)), dtype=torch.uint8, device=weight.device)
+    delta = torch.empty((rows,), dtype=torch.float16, device=weight.device)
+    zero = torch.empty((rows,), dtype=torch.int16, device=weight.device)
+    rows_per_chunk = max(1, _CHUNK_VALUES // max(1, columns))
+    for start in range(0, rows, rows_per_chunk):
+        stop = min(start + rows_per_chunk, rows)
+        codes, chunk_delta, chunk_zero = _quantize_affine_rows(
+            weight[start:stop], clip_ratio, validate=False
+        )
+        packed[start:stop].copy_(_pack_codes_trusted(codes))
+        delta[start:stop].copy_(chunk_delta)
+        zero[start:stop].copy_(chunk_zero)
+    return packed, delta, zero
 
 
 def decode_weight(
@@ -347,8 +432,38 @@ def decode_weight(
     if not isinstance(packed, torch.Tensor) or packed.dtype != torch.uint8:
         raise ValueError("DuQuant packed codes must be a uint8 tensor.")
     in_features = _validate_positive_int(in_features, "in_features")
-    codes = unpack_codes(packed, in_features)
-    return dequantize_affine(codes, delta, zero)
+    if packed.ndim != 2:
+        raise ValueError(f"DuQuant packed codes must be nonempty 2-D, got {tuple(packed.shape)}.")
+    rows = int(packed.shape[0])
+    if rows <= 0:
+        raise ValueError(f"DuQuant packed codes must be nonempty 2-D, got {tuple(packed.shape)}.")
+    validate_tensors(packed, delta, zero, in_features=in_features, out_features=rows)
+    decoded = torch.empty((rows, in_features), dtype=torch.float32, device=packed.device)
+    rows_per_chunk = max(1, _CHUNK_VALUES // max(1, in_features))
+    for start in range(0, rows, rows_per_chunk):
+        stop = min(start + rows_per_chunk, rows)
+        codes = _unpack_codes_trusted(packed[start:stop], in_features)
+        decoded[start:stop].copy_(_dequantize_affine_trusted(codes, delta[start:stop], zero[start:stop]))
+    return decoded
+
+
+def _decode_weight_trusted(
+    packed: torch.Tensor,
+    delta: torch.Tensor,
+    zero: torch.Tensor,
+    *,
+    in_features: int,
+) -> torch.Tensor:
+    """Decode a validated packed tile without host-sync validation."""
+
+    rows = int(packed.shape[0])
+    decoded = torch.empty((rows, in_features), dtype=torch.float32, device=packed.device)
+    rows_per_chunk = max(1, _CHUNK_VALUES // max(1, in_features))
+    for start in range(0, rows, rows_per_chunk):
+        stop = min(start + rows_per_chunk, rows)
+        codes = _unpack_codes_trusted(packed[start:stop], in_features)
+        decoded[start:stop].copy_(_dequantize_affine_trusted(codes, delta[start:stop], zero[start:stop]))
+    return decoded
 
 
 def validate_tensors(
@@ -373,7 +488,7 @@ def validate_tensors(
         raise ValueError(
             f"DuQuant zero must be int16 of shape ({out_features},), got {tuple(zero.shape)} {zero.dtype}."
         )
-    if not bool(torch.isfinite(delta).all()) or not bool((delta > 0).all()):
+    if not bool((torch.isfinite(delta) & (delta > 0)).all()):
         raise ValueError("DuQuant delta must be finite and positive.")
     if in_features % 2 and bool(torch.any((packed[:, -1] >> 4) != 0)):
         raise ValueError("DuQuant packed codes have nonzero padding in the tail high nibble.")
