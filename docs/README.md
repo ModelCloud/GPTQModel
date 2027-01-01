@@ -191,6 +191,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Astro normalized Hessian staging](kernel-scratch-lifecycle.md#normalized-hessian-staging)
 - [EXL3 wide activation dispatch](exl3-wide-activation-dispatch.md)
 - [EXL3 Hessian conditioning, output-channel scaling and proxy error](exl3-numerical-diagnostics.md)
+- [EXL3 quantization solver scratch](kernel-scratch-lifecycle.md#exl3-quantization-solver-scratch)
 - [External runtime device mapping](external-runtime-device-mapping.md)
 - [Fused kernel dispatch and bias epilogues](fused-kernel-epilogues.md)
 - [Generate on a CPU-offloaded model](generate-cpu-offload-autograd.md)

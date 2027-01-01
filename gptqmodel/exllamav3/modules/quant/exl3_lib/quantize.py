@@ -45,6 +45,10 @@ EXL3_HESSIAN_SYMMETRY_CONTRACT = "mean-with-transpose-fp64"
 # Symmetrization tile edge. The fp64 working copy is C^2 either way; tiling
 # bounds the *temporary* pair to this many elements instead of another C^2.
 EXL3_HESSIAN_SYMMETRY_TILE = 1024
+# FP64 congruence tile edge. Each tile holds two bounded 128-aligned
+# transforms and its transpose partner, so the congruence never materializes
+# a full C^2 FP64 working copy.
+EXL3_HESSIAN_CONGRUENCE_TILE = 1024
 EXL3_OUT_SCALE_SKEW_CUTOFF = 0.15
 EXL3_OUT_SCALE_LIVE_RATIO = 0.10
 EXL3_OUT_SCALE_MIN = 0.10
@@ -853,7 +857,7 @@ def ldlq(
                 b_err = b_weight - b_weight_q
                 prod_cache[:i].addmm_(b_L[:, :i].T, b_err, alpha = 1.0, beta = 1.0)
 
-        if not torch.isfinite(weight_q).all():
+        if not _all_finite_rows(weight_q):
             raise RuntimeError("EXL3 ldlq encountered non-finite (NaN/Inf) weights during quantization.")
 
     outer_stream.wait_stream(main_stream)
@@ -1070,26 +1074,76 @@ def regularize_and_transform_hessian_(
     sigma_reg = _hessian_sigma(quant_args)
 
     regularization = float(sigma_reg) * float(diag_mean.item())
-    transformed = H.to(dtype=torch.float64)
+    size = H.shape[0]
+    if size % had_k:
+        raise ValueError(
+            "EXL3 FP64 Hessian congruence requires a 128-aligned square matrix"
+        )
+    had = get_hadamard_dt(had_k, H.device, torch.float64, 1 / math.sqrt(had_k))
     su_fp64 = su.to(dtype=torch.float64)
-    # Conjugate H by signed input channel scales (D_u S_u H S_u D_u) before
-    # adding the search-space diagonal regularizer and applying the FP64
-    # block-Hadamard congruence Q_k (...) Q_k. When |su| == 1 (sign-only),
-    # diagonal entries are unchanged so this is identical to adding before sign
-    # flips; when |su| carries channel magnitudes, adding the regularizer after
-    # D_u scaling keeps the search-space Hessian strictly positive-definite
-    # (cond <= k / sigma_reg + 1) even for zero or 1e-6 dead input rows.
-    transformed *= su_fp64.transpose(0, 1)
-    transformed *= su_fp64
-    # ``diagonal()`` is a view, so this avoids the index tensors and the
-    # gather/scatter pair that advanced indexing performs.
-    transformed.diagonal().add_(regularization)
-    blockwise_preapply_had_r_(transformed, had_k)
-    blockwise_preapply_had_l_(transformed, had_k)
-    restore_hessian_symmetry_(transformed, quant_args)
+    correction = torch.zeros((), dtype=torch.float64, device=H.device)
+
+    def transform_tile(row_start: int, row_end: int, col_start: int, col_end: int):
+        rows = row_end - row_start
+        cols = col_end - col_start
+        tile = H[row_start:row_end, col_start:col_end].to(dtype=torch.float64)
+        # Conjugate H by signed input channel scales (D_u S_u H S_u D_u) before
+        # adding the search-space diagonal regularizer and applying the FP64
+        # block-Hadamard congruence Q_k (...) Q_k. When |su| == 1 (sign-only),
+        # diagonal entries are unchanged so this is identical to adding before
+        # sign flips; when |su| carries channel magnitudes, adding the
+        # regularizer after D_u scaling keeps the search-space Hessian strictly
+        # positive-definite (cond <= k / sigma_reg + 1) even for zero or 1e-6
+        # dead input rows.
+        tile *= su_fp64[col_start:col_end].transpose(0, 1)
+        tile *= su_fp64[row_start:row_end]
+        if row_start == col_start:
+            # ``diagonal()`` is a view, so this avoids the index tensors and
+            # the gather/scatter pair that advanced indexing performs.
+            tile.diagonal().add_(regularization)
+        right = torch.matmul(
+            tile.reshape(rows, cols // had_k, had_k), had
+        ).reshape(rows, cols)
+        del tile
+        return torch.matmul(
+            had, right.reshape(rows // had_k, had_k, cols)
+        ).reshape(rows, cols)
+
+    starts = list(range(0, size, EXL3_HESSIAN_CONGRUENCE_TILE))
+    for row_index, row_start in enumerate(starts):
+        row_end = min(row_start + EXL3_HESSIAN_CONGRUENCE_TILE, size)
+        for col_index in range(row_index, len(starts)):
+            col_start = starts[col_index]
+            col_end = min(col_start + EXL3_HESSIAN_CONGRUENCE_TILE, size)
+            block = transform_tile(row_start, row_end, col_start, col_end)
+            if row_start == col_start:
+                mean = (block + block.transpose(0, 1)) * 0.5
+                correction = torch.maximum(correction, (block - mean).abs().max())
+                H[row_start:row_end, col_start:col_end].copy_(
+                    mean.to(dtype=torch.float32)
+                )
+            else:
+                transpose_block = transform_tile(
+                    col_start, col_end, row_start, row_end
+                )
+                mean = (block + transpose_block.transpose(0, 1)) * 0.5
+                correction = torch.maximum(correction, (block - mean).abs().max())
+                correction = torch.maximum(
+                    correction,
+                    (transpose_block - mean.transpose(0, 1)).abs().max(),
+                )
+                H[row_start:row_end, col_start:col_end].copy_(
+                    mean.to(dtype=torch.float32)
+                )
+                H[col_start:col_end, row_start:row_end].copy_(
+                    mean.transpose(0, 1).to(dtype=torch.float32)
+                )
+            del block
+
+    quant_args["hessian_symmetry_restoration"] = EXL3_HESSIAN_SYMMETRY_CONTRACT
+    quant_args["hessian_symmetry_correction_max_abs"] = float(correction.item())
     if quant_args["hessian_symmetry_restoration"] != EXL3_HESSIAN_SYMMETRY_CONTRACT:
         raise RuntimeError("EXL3 FP64 Hessian symmetry contract was not recorded")
-    H.copy_(transformed)
 
     quant_args["hessian_numerical_contract"] = EXL3_HESSIAN_NUMERICAL_CONTRACT
     quant_args["hessian_transform_compute_dtype"] = "torch.float64"
@@ -1645,34 +1699,128 @@ def reconstruction_error_metrics(
             f"{tile_rows}x{tile_cols}, got {rows}x{columns}"
         )
 
-    error_sq = error.square()
-    reference_sq = reference.square()
-    element_count = error.numel()
-    error_sum_sq = error_sq.sum().item()
-    reference_sum_sq = reference_sq.sum().item()
+    return _reconstruction_error_metrics_chunked(
+        rows,
+        columns,
+        error.device,
+        lambda start, stop: error[start:stop],
+        lambda start, stop: reference[start:stop],
+        tile_rows=tile_rows,
+        tile_cols=tile_cols,
+        worst_tiles=worst_tiles,
+    )
+
+
+_ERROR_METRICS_CHUNK_ELEMENTS = 1 << 22
+
+
+def _all_finite_rows(tensor: torch.Tensor) -> bool:
+    """Check finiteness of a 2-D plane in bounded row chunks.
+
+    ``torch.isfinite`` allocates a full bool plane and, on CUDA, a wider
+    temporary for the comparison. Row chunks bound both allocations.
+    """
+
+    rows, columns = tensor.shape
+    chunk_rows = max(1, _ERROR_METRICS_CHUNK_ELEMENTS // max(columns, 1))
+    for start in range(0, rows, chunk_rows):
+        if not torch.isfinite(tensor[start : min(start + chunk_rows, rows)]).all().item():
+            return False
+    return True
+
+
+def _reconstruction_error_metrics_chunked(
+    rows: int,
+    columns: int,
+    device: torch.device,
+    error_chunk,
+    reference_chunk,
+    *,
+    tile_rows: int = 16,
+    tile_cols: int = 16,
+    worst_tiles: int = 16,
+):
+    """Compute reconstruction diagnostics from bounded row chunks.
+
+    ``error_chunk`` and ``reference_chunk`` return a row slice of the error and
+    reference planes. The caller may pass views of already materialized tensors
+    or a residual difference computed from two planes; neither full-plane
+    squared, absolute, or finiteness temporaries are allocated here.
+    """
+
+    element_count = rows * columns
+    tile_row_count = rows // tile_rows
+    tile_column_count = columns // tile_cols
+    tile_count = tile_row_count * tile_column_count
+    tile_sse = torch.empty(
+        (tile_row_count, tile_column_count),
+        dtype=torch.float32,
+        device=device,
+    )
+
+    chunk_rows = max(
+        tile_rows,
+        ((_ERROR_METRICS_CHUNK_ELEMENTS // max(columns, 1)) // tile_rows) * tile_rows,
+    )
+    chunk_rows = min(rows, chunk_rows) if rows else 1
+
+    error_sum_sq = 0.0
+    reference_sum_sq = 0.0
+    mean_abs_sum = 0.0
+    max_abs_error = 0.0
+    reference_finite = True
+    error_finite = True
+    for start in range(0, rows, chunk_rows):
+        stop = min(start + chunk_rows, rows)
+        e_chunk = error_chunk(start, stop)
+        r_chunk = reference_chunk(start, stop)
+
+        e_sq = e_chunk.square()
+        error_sum_sq += float(e_sq.sum().item())
+        tile_sse[start // tile_rows : stop // tile_rows] = (
+            e_sq.reshape(
+                (stop - start) // tile_rows,
+                tile_rows,
+                tile_column_count,
+                tile_cols,
+            )
+            .sum(dim=(1, 3))
+        )
+        del e_sq
+
+        r_sq = r_chunk.square()
+        reference_sum_sq += float(r_sq.sum().item())
+        del r_sq
+
+        e_abs = e_chunk.abs()
+        mean_abs_sum += float(e_abs.sum().item())
+        if e_abs.numel():
+            max_abs_error = max(max_abs_error, float(e_abs.max().item()))
+        del e_abs
+
+        if error_finite:
+            error_finite = bool(torch.isfinite(e_chunk).all().item())
+        if reference_finite:
+            reference_finite = bool(torch.isfinite(r_chunk).all().item())
+        del e_chunk, r_chunk
+
     mse = error_sum_sq / max(element_count, 1)
     nmse = error_sum_sq / max(reference_sum_sq, 1e-20)
-
-    tile_sse = (
-        error_sq.reshape(rows // tile_rows, tile_rows, columns // tile_cols, tile_cols)
-        .sum(dim=(1, 3))
-        .flatten()
-    )
+    tile_sse_flat = tile_sse.flatten()
     quantile_levels = torch.tensor(
         [0.5, 0.9, 0.99, 0.999],
         dtype=torch.float,
-        device=tile_sse.device,
+        device=tile_sse_flat.device,
     )
-    quantiles = torch.quantile(tile_sse.float(), quantile_levels).tolist()
-    worst_count = min(max(int(worst_tiles), 0), tile_sse.numel())
+    quantiles = torch.quantile(tile_sse_flat.float(), quantile_levels).tolist()
+    worst_count = min(max(int(worst_tiles), 0), tile_sse_flat.numel())
     if worst_count:
-        worst_values, worst_indices = torch.topk(tile_sse, worst_count)
+        worst_values, worst_indices = torch.topk(tile_sse_flat, worst_count)
         worst_values = worst_values.tolist()
         worst_indices = worst_indices.tolist()
     else:
         worst_values = []
         worst_indices = []
-    tile_columns = columns // tile_cols
 
     return {
         "domain": "regularized_exl3_search_space",
@@ -1683,14 +1831,14 @@ def reconstruction_error_metrics(
         "mse": mse,
         "nmse": nmse,
         "relative_frobenius": math.sqrt(max(nmse, 0.0)),
-        "mean_abs_error": error.abs().mean().item(),
-        "max_abs_error": error.abs().max().item(),
-        "reference_finite": bool(torch.isfinite(reference).all().item()),
-        "error_finite": bool(torch.isfinite(error).all().item()),
+        "mean_abs_error": mean_abs_sum / max(element_count, 1),
+        "max_abs_error": max_abs_error,
+        "reference_finite": reference_finite,
+        "error_finite": error_finite,
         "tile_shape": [tile_rows, tile_cols],
-        "tile_count": tile_sse.numel(),
-        "tile_sse_sum": tile_sse.sum().item(),
-        "tile_sse_max": tile_sse.max().item(),
+        "tile_count": tile_count,
+        "tile_sse_sum": tile_sse_flat.sum().item(),
+        "tile_sse_max": tile_sse_flat.max().item(),
         "tile_sse_percentiles": {
             "p50": quantiles[0],
             "p90": quantiles[1],
@@ -1699,13 +1847,144 @@ def reconstruction_error_metrics(
         },
         "worst_tiles": [
             {
-                "row": index // tile_columns,
-                "column": index % tile_columns,
+                "row": index // tile_column_count,
+                "column": index % tile_column_count,
                 "sse": value,
             }
             for index, value in zip(worst_indices, worst_values)
         ],
     }
+
+
+def _residual_reconstruction_error_metrics(
+    reference: torch.Tensor,
+    quantized: torch.Tensor,
+    *,
+    tile_rows: int = 16,
+    tile_cols: int = 16,
+    worst_tiles: int = 16,
+):
+    """Compute :func:`reconstruction_error_metrics` without a full residual plane."""
+
+    if reference.shape != quantized.shape:
+        raise ValueError("EXL3 reference and quantized tensors must have identical shapes")
+    if reference.ndim != 2:
+        raise ValueError("EXL3 reconstruction diagnostics require rank-2 tensors")
+    rows, columns = reference.shape
+    if rows % tile_rows or columns % tile_cols:
+        raise ValueError(
+            "EXL3 reconstruction diagnostics require dimensions divisible by "
+            f"{tile_rows}x{tile_cols}, got {rows}x{columns}"
+        )
+    return _reconstruction_error_metrics_chunked(
+        rows,
+        columns,
+        reference.device,
+        lambda start, stop: reference[start:stop] - quantized[start:stop],
+        lambda start, stop: reference[start:stop],
+        tile_rows=tile_rows,
+        tile_cols=tile_cols,
+        worst_tiles=worst_tiles,
+    )
+
+
+_HESSIAN_TRACE_CHUNK_ELEMENTS = 1 << 22
+
+
+def _block_hadamard_right(chunk: torch.Tensor, had: torch.Tensor, block: int) -> torch.Tensor:
+    """Apply the block-diagonal right Hadamard transform to a contiguous chunk."""
+
+    rows, width = chunk.shape
+    blocks = width // block
+    if blocks == 1:
+        return torch.matmul(chunk, had)
+    return torch.matmul(chunk.reshape(rows, blocks, block), had).reshape(rows, width)
+
+
+def _chunked_hessian_proxy_metrics(
+    reference: torch.Tensor,
+    quantized: torch.Tensor,
+    Hd: torch.Tensor,
+    sv_device: torch.Tensor,
+    *,
+    need_output_transform: bool,
+    need_unreg_norm: bool,
+    had_dim: int = had_n,
+):
+    """Accumulate Hessian-weighted error metrics in bounded column chunks.
+
+    The residual ``reference - quantized`` and the transformed reference are
+    never materialized as full planes. Each chunk is transformed in place,
+    traced against ``Hd`` and released before the next chunk.
+    """
+
+    device = Hd.device
+    rows, columns = reference.shape
+    if rows != Hd.shape[0] or columns != sv_device.shape[1]:
+        raise ValueError("EXL3 Hessian proxy operands have inconsistent shapes")
+    chunk_columns = max(
+        had_dim,
+        ((_HESSIAN_TRACE_CHUNK_ELEMENTS // max(rows, 1)) // had_dim) * had_dim,
+    )
+    chunk_columns = min(columns, chunk_columns) if columns else 1
+    had = (
+        get_hadamard_dt(had_dim, device, torch.float32, 1 / math.sqrt(had_dim))
+        if need_output_transform
+        else None
+    )
+
+    num_reg = torch.zeros((), dtype=torch.float64, device=device)
+    den_reg = torch.zeros((), dtype=torch.float64, device=device)
+    e_sq = torch.zeros((), dtype=torch.float64, device=device) if need_unreg_norm else None
+    w_sq = torch.zeros((), dtype=torch.float64, device=device) if need_unreg_norm else None
+
+    for start in range(0, columns, chunk_columns):
+        stop = min(start + chunk_columns, columns)
+        sv_chunk = sv_device[:, start:stop]
+        ref_chunk = reference[:, start:stop]
+        q_chunk = quantized[:, start:stop]
+        if ref_chunk.device != device:
+            ref_chunk = ref_chunk.to(device)
+        if q_chunk.device != device:
+            q_chunk = q_chunk.to(device)
+
+        error_chunk = ref_chunk - q_chunk
+        del ref_chunk, q_chunk
+        if need_output_transform:
+            transformed = _block_hadamard_right(error_chunk, had, had_dim)
+            del error_chunk
+            transformed.mul_(sv_chunk)
+            error_chunk = transformed
+        elif not error_chunk.is_contiguous():
+            error_chunk = error_chunk.contiguous()
+        product = torch.matmul(Hd, error_chunk)
+        num_reg += torch.dot(
+            error_chunk.reshape(-1), product.reshape(-1)
+        ).double()
+        del product
+        if need_unreg_norm:
+            e_sq += error_chunk.square().sum(dtype=torch.float64)
+        del error_chunk
+
+        weight_chunk = reference[:, start:stop]
+        if weight_chunk.device != device:
+            weight_chunk = weight_chunk.to(device)
+        weight_chunk = weight_chunk.contiguous()
+        if need_output_transform:
+            transformed = _block_hadamard_right(weight_chunk, had, had_dim)
+            del weight_chunk
+            transformed.mul_(sv_chunk)
+            weight_chunk = transformed
+        product = torch.matmul(Hd, weight_chunk)
+        den_reg += torch.dot(
+            weight_chunk.reshape(-1), product.reshape(-1)
+        ).double()
+        del product
+        if need_unreg_norm:
+            w_sq += weight_chunk.square().sum(dtype=torch.float64)
+        del weight_chunk
+
+    return num_reg, e_sq, den_reg, w_sq
 
 
 def block_trace(A: torch.Tensor, B: torch.Tensor, block_size: int = 1024):
@@ -2202,8 +2481,7 @@ def _quantize_exl3_body(
         # Metrics. Keep every component needed to compare K values; a lone
         # proxy number is insufficient because the fallback and Hessian paths
         # do not have the same meaning.
-        E = weight_r - weight_q  # may run on CPU
-        error_metrics = reconstruction_error_metrics(E, weight_r)
+        error_metrics = _residual_reconstruction_error_metrics(weight_r, weight_q)
         hessian_num = None
         hessian_den = None
         hessian_ratio = None
@@ -2214,7 +2492,6 @@ def _quantize_exl3_body(
             else "regularized_exl3_search_space"
         )
         if not q_fallback:
-            W = weight_r
             Hd = None
             try:
                 Hd = H.to(device)
@@ -2234,29 +2511,21 @@ def _quantize_exl3_body(
                 # and Q_k is orthogonal, letting E_out = E @ Q_n @ diag(sv):
                 #   tr(E_out^T H_t E_out) - reg_addend * ||E_out||_F^2
                 #     = (1 / su_rms^2) * tr(Delta_W^T H_mean Delta_W)
-                # Both E and weight_r are dropped right after this block, so
-                # transforming E_device and W_device in-place avoids an extra
-                # (k, n) GPU allocation, and chunked squared-norm accumulation
-                # avoids a full (k, n) temporary. When apply_out_scales is False
-                # and there are no zero output columns, Q_n @ diag(sv) is
-                # orthogonal so the output transform is an exact identity and
-                # skipped.
+                # The residual and transformed reference are processed in
+                # bounded column chunks against H_t, so no full (k, n)
+                # transformed E or W plane is materialized. When
+                # apply_out_scales is False and there are no zero output
+                # columns, Q_n @ diag(sv) is orthogonal so the output transform
+                # is an exact identity and skipped.
                 need_unreg_norm = reg_addend > 0.0 and hessian_uses_su_scale
-                E_device = E.to(device)
-                if need_output_transform:
-                    blockwise_preapply_had_r_(E_device, had_n)
-                    E_device *= sv_device
-                num_reg = block_trace(E_device, Hd)
-                e_sq = _chunked_frobenius_sq(E_device) if need_unreg_norm else None
-                E_device = None
-
-                W_device = W.to(device)
-                if need_output_transform:
-                    blockwise_preapply_had_r_(W_device, had_n)
-                    W_device *= sv_device
-                den_reg = block_trace(W_device, Hd)
-                w_sq = _chunked_frobenius_sq(W_device) if need_unreg_norm else None
-                W_device = None
+                num_reg, e_sq, den_reg, w_sq = _chunked_hessian_proxy_metrics(
+                    weight_r,
+                    weight_q,
+                    Hd,
+                    sv_device,
+                    need_output_transform=need_output_transform,
+                    need_unreg_norm=need_unreg_norm,
+                )
 
                 (
                     hessian_status,
@@ -2279,7 +2548,6 @@ def _quantize_exl3_body(
                 proxy_err = -1.0
             finally:
                 Hd = None
-                W = None
         else:
             proxy_err = error_metrics["mse"]
 
@@ -2334,7 +2602,6 @@ def _quantize_exl3_body(
             "reconstruction": error_metrics,
         }
         weight_r = None
-        E = None
 
         # free_mem()
 

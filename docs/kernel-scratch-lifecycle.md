@@ -2411,6 +2411,103 @@ flowchart TD
 - `DevCtx::get_num_sms` is called on every kernel launch; after the first query
   per device it reads an atomic instead of taking the `DevCtx` mutex.
 
+## EXL3 quantization solver scratch
+
+`quantize_exl3` runs the EXL3 solver in
+`gptqmodel/exllamav3/modules/quant/exl3_lib/quantize.py`. Its residual
+reconstruction report, Hessian-weighted proxy, finiteness check and FP64
+Hessian congruence used to stage whole `K x N` or `K x K` planes even though
+each consumer only needed bounded row, column or tile slices. The quantized
+`trellis`, `suh`, `svh` and `mcg`/`mul1` tensors, output dtypes, diagnostic
+metadata keys and inference kernels are unchanged. There is no environment
+switch, persistent dense cache or public option.
+
+```mermaid
+flowchart TD
+    Q0["quantize_exl3 body"] --> E0["E = weight_r - weight_q<br/>full K x N plane"]
+    E0 --> M0["reconstruction_error_metrics<br/>full error^2, reference^2<br/>abs and isfinite planes"]
+    E0 --> P0["copy E and weight_r to device<br/>full transformed E and W planes"]
+    P0 --> T0["block_trace(E_device, Hd)<br/>block_trace(W_device, Hd)<br/>_chunked_frobenius_sq"]
+    Q0 --> L0["ldlq: torch.isfinite(weight_q)<br/>full bool plane"]
+    Q0 --> H0["regularize_and_transform_hessian_<br/>transformed = H.to(fp64)<br/>full C x C FP64 working copy"]
+    H0 --> S0["blockwise Hadamard right and left<br/>restore_hessian_symmetry_<br/>H.copy_(transformed)"]
+```
+
+```mermaid
+flowchart TD
+    Q1["quantize_exl3 body"] --> R1["_residual_reconstruction_error_metrics<br/>row chunks up to 4M elements"]
+    R1 --> C1["_reconstruction_error_metrics_chunked<br/>per-chunk square, abs, finite; FP32 tile SSE"]
+    Q1 --> P1["_chunked_hessian_proxy_metrics<br/>128-aligned column chunks up to 4M elements"]
+    P1 --> T1["block Hadamard right, Hd @ chunk<br/>FP64 trace and norm accumulators"]
+    Q1 --> L1["_all_finite_rows<br/>row chunks up to 4M elements"]
+    Q1 --> H1["regularize_and_transform_hessian_<br/>1024 x 1024 FP64 tile pairs"]
+    H1 --> S1["right and left Hadamard per tile<br/>FP64 symmetrize pair, FP32 copy back<br/>track max abs correction"]
+    C1 --> OUT["error_metrics / hessian proxy / ldlq result"]
+    T1 --> OUT
+    L1 --> OUT
+    S1 --> H2["H_t in FP32 and quant_args metadata"]
+    S1 -. "size not divisible by 128" .-> ERR["ValueError"]
+    style ERR fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+```
+
+| Scratch site | Before | After |
+| --- | --- | --- |
+| Residual reconstruction report | `E = weight_r - weight_q` full plane, then full `error.square()`, `reference.square()`, `error.abs()` and `isfinite` planes | Row chunks bounded to 4M elements (16 MiB FP32); residual, squares, abs and finiteness are built per chunk and tile SSE is filled directly |
+| Hessian-weighted proxy | Full residual and transformed weight copies on the trace device, then full-plane `block_trace` and squared-norm temporaries | 128-aligned column chunks bounded to 4M elements; each chunk is transformed, traced against `Hd`, and accumulated in FP64 before release |
+| `ldlq` finiteness check | `torch.isfinite(weight_q).all()` allocated a full bool plane and CUDA comparison temporary | `_all_finite_rows` checks row chunks bounded to 4M elements and still fails closed |
+| FP64 Hessian congruence | Full `C x C` FP64 `transformed` copy plus a second FP64 plane during symmetrization, then `H.copy_` | 1024 x 1024 FP64 tile pairs transformed and symmetrized in FP64, written back to the FP32 `H`, with the maximum symmetry correction recorded |
+| `ldlq` residual accumulator | `prod_cache` (`K x N` FP32) accumulated across columns | Unchanged: it is the required in-call residual accumulator, not a persistent cache; no dense or dequantized cache is added |
+
+`restore_hessian_symmetry_` and `block_trace` remain available for direct
+callers and existing tests; the solver path no longer materializes their
+full-plane inputs. The chunk constants (`_ERROR_METRICS_CHUNK_ELEMENTS`,
+`_HESSIAN_TRACE_CHUNK_ELEMENTS`, `EXL3_HESSIAN_CONGRUENCE_TILE`) are fixed in
+`quantize.py`.
+
+Measured on an RTX 4090 (SM89) with PyTorch 2.15.0+cu132,
+`CUDA_VISIBLE_DEVICES=0`, on a shared host where other agents used host CPU.
+Both arms run in one process with alternating arm order via `scripts/bench_ab.py`
+inside [`scripts/bench_exl3_solver_scratch.py`](../scripts/bench_exl3_solver_scratch.py);
+the baseline arm restores the pre-change full-plane helpers on the same commit.
+Peak is the CUDA allocator delta above the resident inputs; the one-time tile
+workspace is warmed and excluded. Latency is the median of 4 rounds at 1
+iteration per arm with a 0.5 s GPU warm-up; the noise floor is the A/A
+variation. Repro:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=. /root/venv/bin/python \
+    scripts/bench_exl3_solver_scratch.py --device cuda:0 \
+    --shapes 2048x4096 4096x4096 4096x14336 14336x4096 \
+    --rounds 4 --iters 1
+```
+
+| Case | Peak before -> after (MiB) | Median latency before -> after (ms) | Noise floor | Verdict |
+| --- | ---: | ---: | ---: | --- |
+| Full solver 2048 x 4096 | 200.2 -> 128.1 | 260.577 -> 256.378 | 3.0% | within noise |
+| Full solver 4096 x 4096 | 400.4 -> 224.1 | 489.389 -> 484.872 | 3.0% | within noise |
+| Full solver 4096 x 14336 | 1401.0 -> 603.8 | 1612.706 -> 1604.520 | 3.0% | within noise |
+| Full solver 14336 x 4096 | 1604.6 -> 1176.4 | 2162.803 -> 2179.282 | 3.4% | within noise |
+| Congruence 4096 x 4096 | 152.0 -> 48.2 | 10.211 -> 9.309 | 3.0% | faster |
+| Reconstruction metrics 2048 x 4096 | 120.1 -> 28.1 | 0.850 -> 0.753 | 3.2% | faster |
+
+CPU profiler peaks fall from 96.1 to 16.2 MiB for reconstruction metrics
+(2048 x 4096) and from 152.2 to 40.0 MiB for the 4096 congruence. Including the
+first-call tile workspace, full-solver peaks fall from 532.5 to 356.3 MiB
+(4096 x 4096), 1533.2 to 736.0 MiB (4096 x 14336) and 1736.8 to 1308.5 MiB
+(14336 x 4096). Quantized weights and the `trellis`/`suh`/`svh` tensors are
+bitwise identical to the baseline for the tested shapes and seeds. The tiled
+congruence differs from the full-plane FP64 result by at most 3.7e-9 absolute
+on RTX 4090 and RTX 5090, and the Hessian proxy differs by at most 5.1e-11
+absolute from FP32 reduction order.
+
+[`tests/test_exl3_solver_scratch.py`](../tests/test_exl3_solver_scratch.py)
+pins the peak bounds, full-plane oracles for reconstruction metrics, residual
+metrics, Hessian proxy and congruence, late-row finiteness and full solver
+scratch. On base `18a3542` the peak tests fail (reconstruction 120.1 MiB vs the
+48 MiB bound, congruence 152.2 MiB vs the 80 MiB bound, full solver 200.2 MiB vs
+the 160 MiB bound) and the new-helper parity tests skip; all 14 pass on RTX
+4090 and RTX 5090 with the change.
+
 ## EXL3 Python codebook scratch
 
 The portable Q4NX/R4NX codebook helpers in `gptqmodel/exllamav3/q4nx.py` and
