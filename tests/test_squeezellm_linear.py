@@ -622,3 +622,36 @@ def test_state_dict_roundtrip_resizes_variable_residual_buffers():
     fresh.post_init()
     x = torch.randn(3, 8)
     torch.testing.assert_close(fresh(x), source(x), rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.parametrize("bits", [3, 4])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float64])
+def test_dequantize_casts_after_residuals_per_tile(monkeypatch, bits, dtype):
+    from gptqmodel.quantization import squeezellm_codec
+
+    module, _, _, _ = _packed_module(bits, 33, 7, sparse_rows=(0, 2, 6))
+    expected = module.dequantize_weight().to(dtype)
+    monkeypatch.setattr(squeezellm_codec, "_DECODE_TILE_VALUES", 2 * 33)
+    actual = module.dequantize_weight(dtype)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device unavailable")
+def test_dequantize_half_avoids_full_fp32_weight():
+    layer = SqueezeLLMLinear(
+        bits=4,
+        in_features=4096,
+        out_features=4096,
+        bias=False,
+        format=FORMAT.SQUEEZELLM,
+        backend=BACKEND.SQUEEZELLM_TORCH,
+    ).cuda()
+    layer.squeezellm_codebook.uniform_(-1, 1)
+    expected = layer.dequantize_weight().half()
+    torch.cuda.reset_peak_memory_stats()
+    baseline = torch.cuda.memory_allocated()
+    actual = layer.dequantize_weight(torch.float16)
+    peak = torch.cuda.max_memory_allocated() - baseline
+    assert torch.equal(actual, expected)
+    # The half output takes 32 MiB. A full FP32 weight alongside it needs 96 MiB.
+    assert peak < 80 * 1024 * 1024

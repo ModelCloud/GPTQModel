@@ -497,7 +497,8 @@ class SqueezeLLMLinear(WeightOnlyQuantLinear):
             self.out_features,
             self.in_features,
             self.bits,
-        ).to(dtype)
+            dtype=dtype,
+        )
 
     def effective_weight(self, dtype: Optional[torch.dtype] = None) -> torch.Tensor:
         return self.dequantize_weight(dtype=dtype)
