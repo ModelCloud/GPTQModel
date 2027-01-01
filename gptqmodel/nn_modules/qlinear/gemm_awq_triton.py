@@ -388,7 +388,10 @@ class AwqGemmTritonFn(torch.autograd.Function):
     ):
         # Only quantized weights and input metadata are needed for the
         # input-gradient backward; input and bias values are not retained.
-        qweight, qzeros, scales = qweight.contiguous(), qzeros.contiguous(), scales.contiguous()
+        # Triton reads physical storage even for contiguous lazy negative views.
+        qweight = qweight.contiguous().resolve_neg()
+        qzeros = qzeros.contiguous().resolve_neg()
+        scales = scales.contiguous().resolve_neg()
         ctx.save_for_backward(qweight, qzeros, scales)
         ctx.input_shape = tuple(x.shape)
         ctx.bias_shape = None if bias is None else bias.shape
@@ -411,7 +414,7 @@ class AwqGemmTritonFn(torch.autograd.Function):
             return empty_linear_output(x, out_features)
 
         # Triton consumes [rows, features]; restore leading dimensions later.
-        x_2d = x.reshape(rows, x.shape[-1]).contiguous()
+        x_2d = x.reshape(rows, x.shape[-1]).contiguous().resolve_neg()
         request = prefer_backend if isinstance(prefer_backend, dict) else {}
         # Keep the biased sum wide even when low-precision accumulation was
         # requested: rounding the GEMM first can turn a finite sum into inf.

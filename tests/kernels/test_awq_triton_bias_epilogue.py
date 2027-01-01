@@ -154,3 +154,29 @@ def test_awq_triton_eval_adapter_can_update_output():
                        @ (torch.ones((128, 128), device="cuda", dtype=torch.float64)
                           + a.double() @ b.double()).T).half()
     torch.testing.assert_close(x.grad, expected_x_grad, rtol=2e-3, atol=2e-3)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.parametrize("rows", [1, 129])
+@pytest.mark.parametrize("operand", ["activation", "bias", "scale", "qweight", "qzeros"])
+def test_awq_triton_negative_view(rows, operand):
+    pytest.importorskip("triton")
+    qweight, qzeros, scales = _packed_unit_weight("cuda")
+    x = torch.ones((rows, 128), dtype=torch.float16, device="cuda")
+    bias = torch.full((128,), 3, dtype=torch.float16, device="cuda")
+    if operand == "activation":
+        x = torch._neg_view(x)
+    elif operand == "bias":
+        bias = torch._neg_view(bias)
+    elif operand == "qweight":
+        qweight = torch._neg_view(-qweight)
+    elif operand == "qzeros":
+        qweight.fill_(0x22222222)
+        qzeros = torch._neg_view(torch.full_like(qzeros, -0x11111111))
+    else:
+        scales = torch._neg_view(scales)
+    actual = AwqGemmTritonFn.apply(
+        x, qweight, qzeros, scales, 4, 128, bias, 128, {"schedule_mode": "legacy"},
+    )
+    expected = {"bias": 125, "qweight": 131, "qzeros": 131}.get(operand, -125)
+    torch.testing.assert_close(actual, torch.full_like(actual, expected), rtol=0, atol=0)
