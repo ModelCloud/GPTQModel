@@ -1058,6 +1058,26 @@ def test_mse_releases_fp32_scratch_before_bucketize():
     assert tracker.peak <= 17 * x.numel()
 
 
+def test_qjl_quantization_reuses_private_butterfly_buffers():
+    x = torch.randn(1, 2, 256, 64, dtype=torch.float16)
+    centroids = torch.linspace(-0.25, 0.25, 8)
+    bounds = (centroids[1:] + centroids[:-1]) / 2
+    signs = torch.randn(64).sign()
+    sketch = torch.randn(64).sign()
+    indices, rms, unit = _quantize_mse(x, bounds, signs)
+    residual = unit - _hadamard(centroids[indices]) * signs / 8
+    expected_bits = (_hadamard(residual * sketch) > 0).byte()
+    tracker = _LiveStorageBytes()
+    with tracker:
+        actual = _quantize_prod(x, centroids, bounds, signs, sketch)
+    assert torch.equal(actual[0], indices)
+    assert torch.equal(actual[1], rms)
+    assert torch.equal(actual[2], residual.square().sum(dim=-1).sqrt())
+    assert torch.equal(actual[3], expected_bits)
+    # INT64 indices, three FP32 planes and per-row statistics.
+    assert tracker.peak <= 21 * x.numel(), tracker.peak
+
+
 @pytest.mark.parametrize("use_qjl", [False, True])
 def test_append_packs_key_before_quantizing_values(use_qjl):
     policy = TurboQuantConfig(bits=KVBitsConfig(4, 3), use_qjl=use_qjl)
