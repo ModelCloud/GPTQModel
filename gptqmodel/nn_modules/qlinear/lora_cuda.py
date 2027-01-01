@@ -184,6 +184,9 @@ def lora16_decode(x, base, adapter):
     ):
         return None
     adapter._align_forward_dtype(x)
+    # Raw device pointers expose storage without PyTorch’s logical sign.
+    x, base = x.resolve_neg(), base.resolve_neg()
+    a, b = a.resolve_neg(), b.resolve_neg()
     if torch.version.hip is not None:
         if rocm_arch(x.device) != "gfx1201" or _hip_tools() is None:
             return _decode_fallback(x, base, adapter)
@@ -264,7 +267,7 @@ def lora16_into(base, projection, b, out):
     ):
         raise ValueError("Invalid rank-16 LoRA inference tile")
     height = 2 if cols > 2048 else 8
-    if rows // height > 65535:
+    if rows // height > 65535 or base.is_neg() or projection.is_neg() or b.is_neg() or out.is_neg():
         _lora16_into_torch(base, projection, b, out)
         return
     pitch = out.stride(0)
