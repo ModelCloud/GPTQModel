@@ -363,6 +363,23 @@ def test_mdbf_gram_svd_matches_torch_svd(device, shape):
     )
 
 
+@pytest.mark.parametrize("shape", [(128, 32768), (32768, 128)])
+def test_mdbf_gram_svd_scales_one_rectangular_factor(device, shape):
+    generator = torch.Generator(device=device).manual_seed(109)
+    matrix = torch.randn(*shape, generator=generator, device=device)
+    left, values, right_t = mdbf._gram_svd(matrix)
+    inverse = values.reciprocal().unsqueeze(0)
+    if shape[0] < shape[1]:
+        _bitwise_equal(right_t.T, (matrix.T @ left) * inverse)
+    else:
+        _bitwise_equal(left, (matrix @ right_t.T) * inverse)
+    del left, values, right_t, inverse
+
+    # One factor occupies 16 MiB. Allow solver workspace but no second factor.
+    peak = _peak_mib(device, lambda: mdbf._gram_svd(matrix), matrix)
+    assert peak < 30, f"MDBF Gram SVD peaked at {peak:.2f} MiB"
+
+
 def test_mdbf_orthonormal_basis_handles_full_and_rank_deficient(device):
     generator = torch.Generator(device=device).manual_seed(110)
     full = torch.randn(48, 12, generator=generator, device=device)

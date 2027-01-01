@@ -164,7 +164,7 @@ def _gram_svd(matrix):
             values > 0, values, torch.ones_like(values)
         ).reciprocal()
         inverse = torch.where(values > 0, inverse, torch.zeros_like(values))
-        right = (matrix.T @ left) * inverse.unsqueeze(0)
+        right = (matrix.T @ left).mul_(inverse.unsqueeze(0))
         return left, values, right.T
     values_sq, right = torch.linalg.eigh(matrix.T @ matrix)
     values_sq = values_sq.clamp_min(0.0)
@@ -176,7 +176,7 @@ def _gram_svd(matrix):
         values > 0, values, torch.ones_like(values)
     ).reciprocal()
     inverse = torch.where(values > 0, inverse, torch.zeros_like(values))
-    left = (matrix @ right) * inverse.unsqueeze(0)
+    left = (matrix @ right).mul_(inverse.unsqueeze(0))
     return left, values, right.T
 
 
