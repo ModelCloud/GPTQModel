@@ -282,7 +282,7 @@ def test_conformer_sequence_classifier(tmp_path, mode, method):
     inputs = dense.processor(waveforms(), sampling_rate=16000)
     torch.testing.assert_close(dense(**inputs).logits, reference(**inputs).logits, atol=1e-5, rtol=1e-5)
     quant = method(bits=4, group_size=16, placement=cpu, offload=OffloadConfig(enabled=False), fallback=None)
-    load = dict(dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH, attn=SDPAttn())
+    load = {"dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH, "attn": SDPAttn()}
     model = GPTQModel.load(tmp_path, quantization=quant, **load)
     rows = [model.processor(signal, sampling_rate=16000) for signal in waveforms()]
     model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
