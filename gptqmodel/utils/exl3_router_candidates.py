@@ -184,13 +184,16 @@ def learned_router_ranked_choices(
         raise RuntimeError("EXL3 learned-router score function output is invalid")
     correction = correction.to(device=logits.device, dtype=torch.float32)
     scores = scores.to(device=logits.device, dtype=torch.float32)
-    scores_are_finite = torch.isfinite(scores).all() & torch.isfinite(correction).all()
+    # Finite operands can overflow during correction. Check before group masking inserts intentional infinities.
+    choice_scores = scores + correction
+    del scores
+    scores_are_finite = torch.isfinite(choice_scores).all() & torch.isfinite(correction).all()
     choice_scores = _apply_group_policy(
         router,
-        scores + correction,
+        choice_scores,
         inplace=True,
     )
-    del scores, correction
+    del correction
     if selected_indices is not None:
         if (
             not isinstance(selected_indices, torch.Tensor)

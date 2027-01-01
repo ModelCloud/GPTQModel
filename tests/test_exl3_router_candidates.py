@@ -495,3 +495,17 @@ def test_recovery_capture_fills_shortfall_from_next_rank() -> None:
             / torch.linalg.norm(expected)
         )
         assert error.item() < 1e-6
+
+
+@pytest.mark.parametrize("live", [False, True])
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA",
+))])
+def test_router_rejects_overflow_after_correction(device, live):
+    router = _Router(experts=3).to(device)
+    router.score_fn = nn.Identity()
+    router.e_score_correction_bias[0] = 2e38
+    logits = torch.tensor([[2e38, 2.0, 1.0]], device=device)
+    selected = torch.tensor([[0]], device=device) if live else None
+    with pytest.raises(RuntimeError, match="non-finite"):
+        learned_router_ranked_choices(router, logits, rank_max=2, selected_indices=selected)
