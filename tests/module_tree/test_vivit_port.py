@@ -135,3 +135,13 @@ def test_vivit_offset_precedes_normalization():
 def test_vivit_requires_whole_tubelets():
     with pytest.raises(ValueError, match="complete spatiotemporal"):
         VivitConfig(num_frames=5, tubelet_size=[2, 16, 16])
+
+
+def test_vivit_offset_override_is_local(tmp_path):
+    processor = VivitImageProcessor(do_resize=False, do_center_crop=False, offset=False)
+    processor.save(tmp_path)
+    loaded = VivitImageProcessor.load(tmp_path)
+    clip = torch.tensor([0, 255], dtype=torch.uint8).view(2, 1, 1, 1).expand(2, 3, 6, 6)
+    for options, expected in [({}, [-1., 3.]), ({"offset": True}, [-3., 1.]), ({}, [-1., 3.])]:
+        output = loaded(clip, **options).pixel_values
+        torch.testing.assert_close(output[0, :, 0, 0, 0], torch.tensor(expected))
