@@ -34,6 +34,14 @@ class JanusImageProcessor(TorchvisionBackend):
     do_rescale = True
     do_normalize = True
 
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        if kwargs.get("background_color") is None:
+            mean = self.image_mean
+            if isinstance(mean, (int, float)):
+                mean = [mean] * 3
+            self.background_color = [int(value * 255) for value in mean] if mean is not None else [127] * 3
+
     def _preprocess(
         self, images, *, do_resize, size, min_size, resample, do_rescale, rescale_factor,
         do_normalize, image_mean, image_std, do_pad, background_color, return_tensors, **kwargs,

@@ -179,3 +179,15 @@ def test_janus_nested_calibration_and_packed_reload(tmp_path, quantizer):
         result = packed.generate(**held_out, max_new_tokens=3, return_dict_in_generate=True, output_scores=True)
     assert result.sequences.shape[1] > held_out.input_ids.shape[1]
     assert all(step.isfinite().all() for step in result.scores)
+
+
+def test_janus_background_follows_configured_mean(tmp_path):
+    options = {"image_mean": [0.2, 0.4, 0.6], "image_std": [0.5] * 3, "do_resize": False}
+    image = Image.new("RGB", (8, 4), (51, 102, 153))
+    JanusImageProcessor(**options).save(tmp_path)
+    processor = JanusImageProcessor.load(tmp_path)
+    pixels = processor(image, return_tensors="pt").pixel_values
+    torch.testing.assert_close(pixels, torch.zeros(1, 3, 8, 8))
+    explicit = JanusImageProcessor(**options, background_color=[0, 0, 0])
+    border = explicit(image, return_tensors="pt").pixel_values[0, :, 0, 0]
+    torch.testing.assert_close(border, torch.tensor([-0.4, -0.8, -1.2]))
