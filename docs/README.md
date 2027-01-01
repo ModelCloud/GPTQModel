@@ -367,6 +367,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [OmniQuant processor capture and result scratch](kernel-scratch-lifecycle.md#omniquant-processor-capture-and-result-scratch)
 - [Quantization helper smooth and FP8 scratch](kernel-scratch-lifecycle.md#quantization-helper-smooth-and-fp8-scratch)
 - [NVFP4 helper candidate-plane scratch](kernel-scratch-lifecycle.md#nvfp4-helper-candidate-plane-scratch)
+- [NVFP4 GPTQ solver scratch](kernel-scratch-lifecycle.md#nvfp4-gptq-solver-scratch)
 - [SpQR solver and decode scratch](kernel-scratch-lifecycle.md#spqr-solver-and-decode-scratch)
 - [SpQR portable forward scratch](kernel-scratch-lifecycle.md#spqr-portable-forward-scratch)
 - [SpQR processor and residual forward scratch](kernel-scratch-lifecycle.md#spqr-processor-and-residual-forward-scratch)

@@ -1,0 +1,124 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Bound the transient planes of the NVFP4 GPTQ solver.
+
+The solver used to materialize a second full FP32 projection plane for the
+rounded units, a full-width INT64 ``searchsorted`` plane while deriving E2M1
+codes, full-plane distance temporaries for E4M3 scale codes, and a full-width
+rank-1 feedback product for every column.  These tests pin:
+
+* a CUDA peak-allocation bound that the unbounded solver exceeds;
+* bitwise equality between the tiled scratch path and the single-tile path on
+  every boundary (scale tiles, code tiles, feedback tiles, scale-code tiles);
+* unchanged handling of a non-contiguous transposed weight view.
+"""
+
+from __future__ import annotations
+
+import pytest
+import torch
+
+import gptqmodel.quantization.nvfp4 as nvfp4_module
+from gptqmodel.quantization.nvfp4 import (
+    NVFP4_BLOCK,
+    gptq_nvfp4_quantize,
+)
+
+
+_CUDA = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")
+_MIB = 1024 * 1024
+
+
+def _spd_hessian(columns: int, seed: int) -> torch.Tensor:
+    generator = torch.Generator().manual_seed(seed)
+    samples = torch.randn(columns, 2 * columns, generator=generator)
+    hessian = samples @ samples.T / samples.shape[1]
+    hessian.diagonal().add_(0.05)
+    return hessian
+
+
+def _peak_cuda_bytes(fn) -> int:
+    output = fn()
+    del output
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    torch.cuda.reset_peak_memory_stats()
+    baseline = torch.cuda.memory_allocated()
+    output = fn()
+    torch.cuda.synchronize()
+    peak = torch.cuda.max_memory_allocated() - baseline
+    del output
+    torch.cuda.empty_cache()
+    return peak
+
+
+@_CUDA
+@pytest.mark.parametrize("selector", ("max", "schur_replay"))
+def test_gptq_quantize_peak_allocation_is_bounded(selector):
+    rows, columns = 4096, 2048
+    generator = torch.Generator(device="cuda").manual_seed(17)
+    weight = torch.randn(
+        rows, columns, generator=generator, device="cuda"
+    ) * 0.02
+    hessian = _spd_hessian(columns, seed=23).to("cuda")
+
+    peak = _peak_cuda_bytes(
+        lambda: gptq_nvfp4_quantize(weight, hessian, selector=selector)
+    )
+    weight_bytes = weight.numel() * weight.element_size()
+    # The pre-tiling solver materialized ~182 MiB above the inputs for this
+    # shape: a second FP32 projection plane, a full INT64 code plane and a
+    # full-width feedback product.  The bounded path peaks near 84-109 MiB
+    # (2.6-3.4x the 32 MiB source weight), under the 4x gate.
+    assert peak < 4 * weight_bytes, (
+        f"NVFP4 GPTQ peak {peak / _MIB:.1f} MiB exceeds 4x the "
+        f"{weight_bytes / _MIB:.1f} MiB source weight"
+    )
+
+
+@pytest.mark.parametrize("selector", ("max", "schur_replay"))
+def test_gptq_tiled_scratch_matches_single_tile(monkeypatch, selector):
+    rows, columns = 37, 64
+    generator = torch.Generator().manual_seed(31)
+    weight = torch.randn(rows, columns, generator=generator) * 0.2
+    hessian = _spd_hessian(columns, seed=31)
+    kwargs = {"selector": selector, "half_window": 2, "iterations": 2}
+
+    expected = gptq_nvfp4_quantize(weight, hessian, **kwargs)
+
+    # Force one-row/one-column tiles on every bounded pass.
+    monkeypatch.setattr(nvfp4_module, "_SCALE_TILE_ELEMENTS", 16, raising=False)
+    monkeypatch.setattr(nvfp4_module, "_CODE_TILE_ELEMENTS", 1, raising=False)
+    monkeypatch.setattr(nvfp4_module, "_SCALE_CODE_TILE_ELEMENTS", 1, raising=False)
+    monkeypatch.setattr(nvfp4_module, "_FEEDBACK_TILE_ELEMENTS", 3, raising=False)
+    actual = gptq_nvfp4_quantize(weight, hessian, **kwargs)
+
+    assert torch.equal(actual.weight, expected.weight)
+    assert torch.equal(actual.packed, expected.packed)
+    assert torch.equal(actual.scale_codes, expected.scale_codes)
+    assert torch.equal(actual.global_scale, expected.global_scale)
+    assert actual.stats == expected.stats
+    assert torch.equal(weight, weight.clone())
+
+
+@pytest.mark.parametrize("selector", ("max", "schur_replay"))
+def test_gptq_noncontiguous_weight_matches_contiguous_control(selector):
+    rows, columns = 24, 32
+    generator = torch.Generator().manual_seed(41)
+    source = torch.randn(columns, rows, generator=generator) * 0.2
+    # A Conv1D layer hands over ``weight.t()``, a non-contiguous view.
+    weight = source.t()
+    assert not weight.is_contiguous()
+    hessian = _spd_hessian(columns, seed=41)
+    kwargs = {"selector": selector, "half_window": 1, "iterations": 1}
+
+    actual = gptq_nvfp4_quantize(weight, hessian, **kwargs)
+    expected = gptq_nvfp4_quantize(weight.contiguous(), hessian, **kwargs)
+
+    assert torch.equal(actual.weight, expected.weight)
+    assert torch.equal(actual.packed, expected.packed)
+    assert torch.equal(actual.scale_codes, expected.scale_codes)
+    assert torch.equal(actual.global_scale, expected.global_scale)
+    assert torch.equal(source, weight.t())
+    assert actual.weight.shape == weight.shape
+    assert actual.weight.shape[-1] % NVFP4_BLOCK == 0

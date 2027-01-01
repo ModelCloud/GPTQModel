@@ -26623,3 +26623,113 @@ The benchmark is
 [scripts/bench_awq_processor_residual_scratch.py](../scripts/bench_awq_processor_residual_scratch.py)
 and the per-method notes are in
 [AWQ scale-search memory](awq-scale-search-memory.md#5-residual-quantization-scratch).
+
+## NVFP4 GPTQ solver scratch
+
+`gptq_nvfp4_quantize` solves one `[out, in]` projection against a captured
+`H = X^T X`.  The old solver materialized several full-projection planes in
+addition to the required FP32 reconstructed weight: a second FP32 plane for
+the rounded E2M1 units, a full-width INT64 `searchsorted` plane for the E2M1
+codes, a full-width E4M3 scale-code distance workspace, a full-width rank-1
+GPTQ feedback product for every input column, and a block-maxima plane for the
+scale grid.  The Hessian factorization also kept the symmetrized source, the
+damped working copy, the Cholesky factor and the inverse alive together.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-projection solver scratch"]
+        W0["weight out x in"] --> P0["FP32 work plane out x in"]
+        P0 --> U0["second FP32 units plane out x in"]
+        U0 --> C0["INT64 searchsorted code plane out x in"]
+        P0 --> F0["FP32 feedback product plane for every column"]
+        W0 --> B0["FP32 block-maxima plane out x in/16"]
+        H0["Hessian in x in"] --> S0["symmetric plane, damped copy, Cholesky and inverse live together"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: reused and bounded solver scratch"]
+        W1["weight out x in"] --> P1["one FP32 work plane, later the returned weight"]
+        P1 --> K1["committed column becomes its rounded unit in place"]
+        P1 --> F1["rank-1 feedback in 8M-element column tiles"]
+        P1 --> C1["E2M1 code and E4M3 scale-code passes in 1M and 256K element tiles"]
+        P1 --> B1["block maxima in 4M-element row tiles"]
+        H1["Hessian in x in"] --> S1["symmetric plane rebuilt per attempt; factor released before inverse"]
+    end
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Rounded units and output | Separate full FP32 `units` plane beside `work` | Each committed column overwrites its dead feedback column; the same plane is scaled in place and returned as `weight` |
+| E2M1 codes | Full-width `e2m1_codes` `searchsorted` INT64 plane | `_pack_e2m1_codes_tiled` over 1M-element row tiles into preallocated `packed` |
+| E4M3 scale codes | Full `_scale_codes_on_grid` INT64 distance planes over `rows x groups` | `_scale_codes_on_grid_tiled` over 256K-element flat tiles |
+| GPTQ error feedback | One full-width rank-1 product plane per column | Column tiles bounded to 8M elements; elementwise arithmetic is bitwise identical |
+| Scale grid initialization | Full `block_amax` plane and one full `_nearest_grid_index` pass | `_tiled_scale_grid` over 4M-element row tiles with the same peak and grid |
+| Hessian factorization | Symmetric copy plus clone, Cholesky, inverse and upper transform kept live | `_invert_damped_hessian` rebuilds the symmetric FP32 plane per attempt, then releases work before inverse and inverse before the upper transform |
+| Input contiguity | `work.view` assumed a contiguous plane for the final group rescale | Non-contiguous `Conv1D` transpose is made contiguous once before the commit |
+
+The solver output is bitwise identical to the pre-change path on CPU and
+CUDA for both selectors: `weight`, `packed`, `scale_codes`, `global_scale` and
+the Schur replay diagnostics match exactly.  The arithmetic inside each tile
+is unchanged; only the lifetime and extent of the temporary planes changed.
+
+Measured on a shared host (`load average` 69-172) with an idle RTX 4090 on
+`CUDA_VISIBLE_DEVICES=1`, `torch 2.15.0+cu132`, 2027-01-01, with the
+candidate in the working tree and the baseline loaded from `e787ac4`
+(`HEAD` before commit; `HEAD~1` after this commit).  Peak memory is
+the CUDA allocator peak above the already allocated weight and Hessian after
+an empty-cache reset.  Latency uses the alternating protocol in
+`scripts/bench_ab.py` (six rounds, one iteration, noise floor 3.0-5.7%).  The
+live column is the retained result after the call.
+
+| Shape (out x in) | Selector | Peak before | Peak after | Live after | Latency before | Latency after | Speedup |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2048 x 2048 | `max` | 99.2 MiB | **50.0 MiB** | 18.3 MiB | 121.8 ms | 134.3 ms | 0.91x |
+| 2048 x 2048 | `schur_replay` | 99.2 MiB | **50.5 MiB** | 18.3 MiB | 398.3 ms | 404.3 ms | 0.99x |
+| 4864 x 896 | `max` | 89.6 MiB | **38.4 MiB** | 19.0 MiB | 49.5 ms | 56.1 ms | 0.88x |
+| 4864 x 896 | `schur_replay` | 89.7 MiB | **49.8 MiB** | 19.0 MiB | 180.3 ms | 185.9 ms | 0.97x |
+| 4096 x 4096 | `max` | 396.3 MiB | **196.1 MiB** | 73.0 MiB | 792.5 ms | 732.0 ms | 1.08x |
+| 4096 x 4096 | `schur_replay` | 396.4 MiB | **196.1 MiB** | 73.0 MiB | 1456.4 ms | 1384.4 ms | 1.05x |
+| 14336 x 4096 | `max` | 1227.0 MiB | **366.1 MiB** | 255.5 MiB | 2988.2 ms | 2096.3 ms | 1.43x |
+| 14336 x 4096 | `schur_replay` | 1227.3 MiB | **382.8 MiB** | 255.5 MiB | 3603.8 ms | 2692.5 ms | 1.34x |
+
+The smaller shapes pay a 3-12% Python and launch overhead for tiling the
+scale, code and feedback passes, while the wide square and 14336-row shapes
+become faster because the removed full-plane allocations dominate their
+allocator and kernel cost.  The peak reduction is 2.0-3.4x and scales with
+the projection.  Quantization is weight-only: there is no decode/prefill
+token dimension, and inference kernels are untouched, so decode and prefill
+latency are unchanged.
+
+The regression tests are in
+[tests/test_nvfp4_quant_scratch_memory.py](../tests/test_nvfp4_quant_scratch_memory.py).
+On unmodified base `e787ac4732c234d8bf12895f0b5837a7ea16da26`, the 4096x2048
+peak assertion fails at the intended bound for both selectors (182.3-182.4
+MiB above a 32.0 MiB source weight, over the 4x = 128 MiB gate), while the
+single-tile bitwise control and the non-contiguous control pass.  After the
+change both selectors peak at 84.1-108.9 MiB under the same gate.  The
+existing `tests/test_nvfp4_schur_replay.py`, `tests/test_nvfp4_lifecycle.py`
+and related NVFP4 suites also pass unchanged.
+
+Commands:
+
+```bash
+CUDA_VISIBLE_DEVICES=1 /root/venv/bin/python -m scripts.bench_nvfp4_quant_scratch \
+  --baseline-ref HEAD~1 --shapes 2048x2048,4864x896,4096x4096,14336x4096 \
+  --selectors max,schur_replay --rounds 6 --iters 1
+CUDA_VISIBLE_DEVICES=1 /root/venv/bin/python -m pytest -q \
+  tests/test_nvfp4_quant_scratch_memory.py
+```
+
+The benchmark is
+[scripts/bench_nvfp4_quant_scratch.py](../scripts/bench_nvfp4_quant_scratch.py);
+the per-format notes are in [NVFP4 weight-only quantization](nvfp4.md#quantization-performance).
+
+Limitations: the Schur Replay candidate tensor itself
+`rows x candidates x 16` remains proportional to the projection row count
+(bounded by `half_window <= 32`); this change bounds the surrounding
+projection-wide scratch, not that per-group candidate window.  Measurements
+cover one RTX 4090 on a busy shared host; RTX 5090, ROCm, MPS and CPU memory
+allocator peaks were not measured, though the CPU arithmetic parity tests
+pass.

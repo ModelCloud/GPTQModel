@@ -482,9 +482,17 @@ one CUDA host:
 | 896 x 4864 | `max` | 1894.8 | 444.0 | 4.3x |
 | 896 x 4864 | `schur_replay` | 3556.5 | 1164.4 | 3.1x |
 
-The solver's peak allocation is unchanged on the widest layer tested and grows
-by about 11 MB on an 896 x 896 layer, where the commit loop keeps the rounded
-unit values for the vectorized code pass.
+The GPTQ solver bounds its transient planes without changing a single output
+bit.  It reuses the FP32 work plane for the rounded E2M1 units and the
+returned reconstruction, tiles the rank-1 feedback product, the E2M1 and
+E4M3 code passes and the scale-grid initialization, and rebuilds the
+symmetrized Hessian plane per damping attempt so the Cholesky factor, inverse
+and upper transform never stack.  The old solver peaked at 1227 MiB on a
+14336 x 4096 projection; the bounded solver peaks at 366 MiB (`max`) or
+383 MiB (`schur_replay`) with the same bitwise output.  The 4864 x 896
+decode-shaped projection drops from 89.6 MiB to 38.4 MiB.  See
+[NVFP4 GPTQ solver scratch](kernel-scratch-lifecycle.md#nvfp4-gptq-solver-scratch)
+for the lifetime diagrams, per-shape table and benchmark command.
 
 The remaining cost is the one-step-per-column commit and replay loop. A fused
 GPTQ block kernel can replace those launches later; the checkpoint and the
