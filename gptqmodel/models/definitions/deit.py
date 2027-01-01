@@ -1,11 +1,12 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Quantize DeiT classifier and standalone encoder blocks."""
+"""Quantize DeiT encoder blocks for classification, features and patch reconstruction."""
 
 from dataclasses import replace
 
 from gptqmodel import capabilities as caps
 
+from ...utils.model import MODALITY
 from ..local import DecoderCheckpointLoader, LocalModelLoader
 from ..ports.deit.checkpoint import checkpoint_key, feature_key
 from .vit import ViTQModel
@@ -35,6 +36,15 @@ class DeiTSingleHeadQModel(DeiTQModel):
 
     loader = replace(DeiTQModel.loader, model_class="gptqmodel.models.ports.deit.modeling.DeiTForImageClassification")
     lm_head = "classifier"
+
+
+class DeiTMaskedQModel(DeiTQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(DeiTQModel.loader, model_class="gptqmodel.models.ports.deit.modeling.DeiTForMaskedImageModeling")
+    modality = [MODALITY.MASKED_IMAGE_MODELING]
+    lm_head = "decoder.0"
 
 
 class DeiTFeaturesQModel(ViTMSNQModel):

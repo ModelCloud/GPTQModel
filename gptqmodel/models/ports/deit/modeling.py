@@ -12,6 +12,7 @@ from gptqmodel.capabilities import SDPA
 from ..model_entry import TypedModelBase
 from ..runtime import ModelOutput, can_return_tuple, capture_outputs
 from ..runtime import initialization as init
+from ..vit.masked import reconstruct, reconstruction_decoder, validate_mask
 from ..vit.modeling import ViTAttn, ViTBackbone, ViTLayer
 from ..vit_msn.modeling import ViTMSNModel
 from .checkpoint import feature_key, normalize_checkpoint_state
@@ -36,12 +37,16 @@ class DeiTEmbeddings(nn.Module):
         self.class_embedding = nn.Parameter(torch.empty(1, 1, width))
         self.distillation_embedding = nn.Parameter(torch.empty(1, 1, width))
         self.position_embedding = nn.Parameter(torch.empty(1, self.side**2 + 2, width))
+        self.mask_embedding = None
         self.dropout = nn.Dropout(config.hidden_dropout_prob)
 
-    def forward(self, pixels):
+    def forward(self, pixels, bool_masked_pos=None):
         patches = self.patch_embedding(pixels.to(self.patch_embedding.weight.dtype))
         prefix = torch.cat((self.class_embedding, self.distillation_embedding), dim=1)
-        tokens = torch.cat((prefix.expand(pixels.size(0), -1, -1), patches.flatten(2).transpose(1, 2)), dim=1)
+        tokens = patches.flatten(2).transpose(1, 2)
+        if bool_masked_pos is not None:
+            tokens = torch.where(bool_masked_pos.unsqueeze(-1), self.mask_embedding.to(tokens), tokens)
+        tokens = torch.cat((prefix.expand(pixels.size(0), -1, -1), tokens), dim=1)
         positions = self.position_embedding
         grid = patches.shape[-2:]
         if grid != (self.side, self.side):
@@ -55,6 +60,8 @@ def _init_embeddings(module, config):
     if isinstance(module, DeiTEmbeddings):
         for embedding in (module.class_embedding, module.distillation_embedding, module.position_embedding):
             init.trunc_normal_(embedding, std=config.initializer_range)
+        if module.mask_embedding is not None:
+            init.zeros_(module.mask_embedding)
 
 
 class DeiTModel(ViTMSNModel):
@@ -76,7 +83,7 @@ class DeiTBackbone(ViTBackbone):
     embedder_class = DeiTEmbeddings
 
 
-class _DeiTClassifier(TypedModelBase):
+class _DeiTTask(TypedModelBase):
     config_class = DeiTConfig
     base_model_prefix = "deit"
     main_input_name = "pixel_values"
@@ -97,6 +104,24 @@ class _DeiTClassifier(TypedModelBase):
     def get_input_embeddings(self):
         return None
 
+
+class DeiTForMaskedImageModeling(_DeiTTask):
+    def __init__(self, config):
+        super().__init__(config)
+        self.deit.embedder.mask_embedding = nn.Parameter(torch.empty(1, 1, config.hidden_size))
+        self.decoder = reconstruction_decoder(config)
+        self.post_init()
+
+    @can_return_tuple
+    @capture_outputs
+    def forward(self, pixel_values, bool_masked_pos=None, interpolate_pos_encoding=False, **kwargs):
+        validate_mask(self.config, pixel_values, bool_masked_pos, interpolate_pos_encoding)
+        # Both the class and distillation tokens participate in attention but own no pixels.
+        patches = self.deit(pixel_values, bool_masked_pos=bool_masked_pos)[:, 2:]
+        return reconstruct(self.config, self.decoder, patches, pixel_values, bool_masked_pos)
+
+
+class _DeiTClassifier(_DeiTTask):
     @can_return_tuple
     @capture_outputs
     def forward(self, pixel_values, interpolate_pos_encoding=False, labels=None, **kwargs):
