@@ -278,9 +278,12 @@ class MacheteLinear(GPTQQuantLinear):
                 input_perm = perm
 
         # Only reorder packed rows when the activations will also be reordered.
+        # Produce the column-major prepack input in one allocation; the former
+        # row-major result needed a second full-plane transpose.
         if input_perm is not None:
             qweight_packed = permute_gptq_packed_rows(
-                self.qweight.data, self.weight_type, input_perm
+                self.qweight.data, self.weight_type,
+                input_perm, column_major=True
             )
         else:
             qweight_packed = self.qweight.data.contiguous()
@@ -318,7 +321,21 @@ class MacheteLinear(GPTQQuantLinear):
             self.input_perm = torch.empty(0, dtype=torch.int32, device=device)
 
         # Machete's prepack expects the packed payload in column-major order.
-        qweight_packed = qweight_packed.t().contiguous().t()
+        # Identity activation order validated contiguous checkpoint words
+        # directly; stage that case only now, after validation.
+        if input_perm is None:
+            qweight_packed = qweight_packed.t().contiguous().t()
+        # The checkpoint parameter is no longer needed once the staged plane
+        # exists; release it before prepack allocates the final output so the
+        # two packed planes do not coexist with the old checkpoint plane.
+        replace_parameter(
+            self,
+            "qweight",
+            torch.nn.Parameter(
+                torch.empty(0, dtype=self.pack_dtype, device=device),
+                requires_grad=False,
+            ),
+        )
         prepacked = machete_prepack_B(
             qweight_packed,
             a_type=self.scales.dtype,

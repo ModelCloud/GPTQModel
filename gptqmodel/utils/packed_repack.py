@@ -71,12 +71,15 @@ def permute_gptq_packed_rows(
     perm: torch.Tensor,
     *,
     tile_bytes: int = _PACK_TILE_BYTES,
+    column_major: bool = False,
 ) -> torch.Tensor:
     """Reorder GPTQ-packed rows by ``perm`` without unpacking the matrix.
 
     ``qweight`` is the packed ``[K / pack_factor, N]`` int32 tensor and
-    ``perm`` maps each logical output row to its source row.  The result is a
-    contiguous row-major tensor in the same GPTQ packing.
+    ``perm`` maps each logical output row to its source row.  The result keeps
+    the same GPTQ packing; ``column_major=True`` returns the ``[K / pack_factor,
+    N]`` view whose storage is contiguous along the packed K axis, ready for
+    Machete prepack without a second full-plane transpose copy.
     """
     if qweight.ndim != 2:
         raise ValueError(f"qweight must be 2-D, got shape {tuple(qweight.shape)}")
@@ -94,7 +97,12 @@ def permute_gptq_packed_rows(
     src_nibbles = (perm_i64 % pack_factor).to(torch.int32).view(word_rows, pack_factor)
     mask = (1 << bits) - 1
 
-    out = torch.empty((word_rows, columns), dtype=torch.int32, device=qweight.device)
+    if column_major:
+        out = torch.empty(
+            (columns, word_rows), dtype=torch.int32, device=qweight.device
+        ).t()
+    else:
+        out = torch.empty((word_rows, columns), dtype=torch.int32, device=qweight.device)
     chunk_words = max(1, _tile_rows(columns, tile_bytes))
     for start in range(0, word_rows, chunk_words):
         stop = min(start + chunk_words, word_rows)
@@ -121,6 +129,7 @@ def repack_awq_packed_to_gptq(
     undo_interleave: Sequence[int],
     *,
     tile_bytes: int = _PACK_TILE_BYTES,
+    column_major: bool = False,
 ) -> torch.Tensor:
     """Convert AWQ N-packed weights to contiguous GPTQ K-packed weights.
 
@@ -148,7 +157,13 @@ def repack_awq_packed_to_gptq(
         1,
         _tile_rows(columns, tile_bytes) // pack_factor,
     )
-    out = torch.empty((word_rows, columns), dtype=torch.int32, device=qweight.device)
+    if column_major:
+        out = torch.empty(
+            (columns, word_rows), dtype=torch.int32, device=qweight.device
+        ).t()
+    else:
+        out = torch.empty((word_rows, columns), dtype=torch.int32,
+                          device=qweight.device)
     for start in range(0, word_rows, word_chunk):
         stop = min(start + word_chunk, word_rows)
         source = qweight[start * pack_factor : stop * pack_factor]

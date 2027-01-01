@@ -226,6 +226,7 @@ class AwqMacheteLinear(AWQuantLinear):
             self.qweight.data,
             self.weight_type,
             _awq_undo_interleave_order(self.bits),
+            column_major=True,
         )
         validate_packed_narrow_products(
             qweight_packed,
@@ -236,7 +237,9 @@ class AwqMacheteLinear(AWQuantLinear):
         )
         # Only the narrow runtime table needs to survive the packed weight copies.
         del qzeros_unpacked
-        qweight_packed = qweight_packed.t().contiguous().t()
+        # Release the checkpoint weight before prepack allocates the final
+        # output so the old plane does not coexist with both packed copies.
+        _replace_registered_tensor(self, "qweight", torch.empty(0, dtype=self.pack_dtype, device=device))
         prepacked = machete_prepack_B(
             qweight_packed,
             a_type=self.scales.dtype,

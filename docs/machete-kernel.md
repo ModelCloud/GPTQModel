@@ -67,3 +67,17 @@ flowchart LR
     B -->|No| E[Use contiguous checkpoint words] --> D
     D --> F[Prepare column major input]
 ```
+
+## Post-init prepack staging
+
+`MacheteLinear.post_init` and `AwqMacheteLinear.post_init` validate the packed
+payload in bounded tiles, then hand a column-major packed tensor to
+`machete_prepack_B`. The GPTQ desc-act permutation and AWQ repack helpers now
+write directly into a column-major view, and `post_init` releases the old
+checkpoint `qweight` parameter before prepack allocates its output, so the old
+checkpoint plane does not coexist with the staged plane and the final packed
+weight. On a `4096 x 11008` 4-bit layer the mocked prepack peak fell from
+`43.00 MiB` to `25.64 MiB` (GPTQ), `43.06` to `25.70 MiB` (GPTQ desc_act) and
+`43.67` to `31.60 MiB` (AWQ). The packed values and column-major prepack input
+stride are unchanged. Details and Mermaid diagrams are in
+[kernel scratch lifecycle](kernel-scratch-lifecycle.md#machete-post-init-prepack-staging).

@@ -211,9 +211,11 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Marlin hybrid work schedule](marlin-hybrid-schedule.md)
 - [MDBF native CUDA and HIP kernel contract](mdbf-native-kernel.md)
 - [MDBF Triton kernel contract](mdbf-triton-kernel.md)
-- [Machete kernel contract and forward scratch](machete-kernel.md)
+- [Machete kernel contract, forward scratch and prepack staging](machete-kernel.md)
+- [Machete post-init prepack staging scratch](kernel-scratch-lifecycle.md#machete-post-init-prepack-staging)
 - [Machete asymmetric zero points: one dtype, one rounding step](machete-asymmetric-zero-point.md)
-- [Swordfish kernel contract and wide-bias scratch](swordfish-kernel.md)
+- [Swordfish kernel contract, wide-bias and dense-tier scratch](swordfish-kernel.md)
+- [Swordfish dense-tier column panels](kernel-scratch-lifecycle.md#swordfish-dense-tier-column-panels)
 - [MLX runtime generation and conversion flow](mlx-runtime.md)
 - [NF12 fallback epilogue](nf12-bias-epilogue.md)
 - [NF12 fallback decode tiles](kernel-scratch-lifecycle.md#nf12-linear-fallback-decode-tiles) — 16 MiB output-row tiles for CPU and short-batch CUDA fallbacks

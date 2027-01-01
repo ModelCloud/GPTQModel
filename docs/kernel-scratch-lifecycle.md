@@ -28333,3 +28333,151 @@ Contracts: the rotation, scoring, RMS, refit and loss reductions are
 row-independent; the chunked implementations preserve the legacy arithmetic
 and deterministic ordering.  No inference module, checkpoint layout, kernel
 selection, or native code is changed.
+
+## Machete post-init prepack staging
+
+`MacheteLinear.post_init` and `AwqMacheteLinear.post_init` validate the
+checkpoint-packed payload in bounded tiles, then hand Machete a column-major
+packed tensor for `machete_prepack_B`. Previously the GPTQ desc-act
+permutation and AWQ repack produced a row-major full plane, which was
+transposed into a second full plane, while the old checkpoint `qweight`
+remained registered; the prepacked output then allocated beside all three.
+The permutation and AWQ repack helpers now write directly into a column-major
+view (`column_major=True`); when activation order is identity, validation reads
+the contiguous checkpoint words directly and the column-major prepack staging
+is created only after validation. `post_init` releases the checkpoint `qweight`
+parameter before `machete_prepack_B` allocates the final packed output.
+The replaced staging sites were `gptqmodel/nn_modules/qlinear/machete.py:282-286,321`
+and `gptqmodel/nn_modules/qlinear/machete_awq.py:210,224` at base `91232c987`;
+the shipped paths are `machete.py:283-289,323-338`,
+`machete_awq.py:225-248` and `gptqmodel/utils/packed_repack.py:68,126`.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old Machete post-init staging"]
+        Q0["checkpoint qweight: packed plane"] --> R0["permute or AWQ repack<br/>row-major staging plane"]
+        R0 --> T0["transpose copy<br/>column-major staging plane"]
+        T0 --> P0["machete_prepack_B<br/>prepacked output"]
+        Q0 -.->|"still registered"| P0
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New Machete post-init staging"]
+        Q1["checkpoint qweight: packed plane"] --> R1["permute or AWQ repack<br/>column-major staging view"]
+        R1 --> V1["bounded tile validation"]
+        V1 --> REL["release checkpoint qweight parameter"]
+        REL --> P1["machete_prepack_B<br/>prepacked output"]
+        V1 -.->|"invalid packed product"| F1["raise ValueError<br/>checkpoint qweight unchanged"]
+    end
+    classDef failure fill:#f8d7da,stroke:#b00020,color:#000
+    class F1 failure
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| GPTQ desc_act staging | row-major permute plane then column-major transpose plane | one column-major permute plane |
+| AWQ staging | row-major GPTQ repack plane then column-major transpose plane | one column-major repack plane |
+| Checkpoint plane during prepack | old `qweight` still registered | released before prepack output allocation |
+| Peak at `K=4096, N=11008`, 4-bit GPTQ | 43.00 MiB | 25.64 MiB |
+| Same shape, GPTQ `desc_act=True` | 43.06 MiB | 25.70 MiB |
+| Same shape, AWQ | 43.67 MiB | 31.60 MiB |
+
+Measured with mocked `machete_prepack_B` returning one contiguous packed plane
+on an idle RTX 4090 (SM89, torch 2.15.0+cu132), `CUDA_VISIBLE_DEVICES=3`;
+peak is the `torch.cuda.max_memory_allocated` delta over the resident
+checkpoint module. The native SM90 prepack kernel was not executed here; the
+staging layout, values and strides are pinned by
+[`tests/test_packed_repack_scratch.py`](../tests/test_packed_repack_scratch.py).
+On base `91232c987` the three peak assertions fail at 43.00, 43.06 and
+43.67 MiB against the 33.50 MiB ceiling; the candidate passes all three and
+the prepack input remains bitwise equal to the reference column-major layout.
+
+## Swordfish dense-tier column panels
+
+`swordfish_mm`'s dense tier used to allocate the whole `[K, N]` activation-dtype
+weight before one cuBLAS GEMM. A `4096 x 11008` 4-bit layer therefore added
+86 MiB of transient weight scratch, and a `14336 x 4096` layer added 112 MiB.
+The native dense-tier host now accepts an explicit block-aligned panel width
+from `swordfish_mm` (`dense_panel_cols`), dequantizes one `[K, panel]` weight
+panel at a time, and issues the corresponding cuBLAS GEMM into the output
+column slice. The output tensor remains full size because it is returned to
+the caller.
+The replaced full-width allocation was
+`gptqmodel_ext/swordfish/libtorch_stable/quantization/swordfish/swordfish_mm.cu:364-365`
+and `swordfish_dense_tier.cu:176` at base `91232c987`; the shipped flow is
+`gptqmodel/utils/swordfish.py:356,408`, `swordfish_mm.cu:366-377` and
+`swordfish_dense_tier.cu:184-241`.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old dense tier"]
+        X0["x: M x K"] --> W0["dequant full weight: K x N"]
+        W0 --> G0["one cuBLAS GEMM: M x N"]
+        G0 --> O0["output: M x N"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New dense tier"]
+        A1["swordfish_mm"] --> V1["validate dense_panel_cols"]
+        V1 --> P1["panel loop: K x panel_cols"]
+        V1 -.->|"invalid width"| F1["STD_TORCH_CHECK failure"]
+        X1["x: M x K"] --> G1["cuBLAS GEMM into output column slice"]
+        P1 --> D1["cutlass_swordfish_dequant_dense_kernel<br/>64-column block slice"]
+        D1 --> G1
+        G1 -->|"next panel"| P1
+        G1 --> O1["output: M x N"]
+    end
+    classDef failure fill:#f8d7da,stroke:#b00020,color:#000
+    class F1 failure
+```
+
+The Python planner `_swordfish_dense_panel_plan` keeps the full width for
+square/near-square layers and for 8-bit wide-N layers, where the narrower
+cuBLAS shapes regressed latency in the measured matrix. For K-heavy layers
+(`K >= 2N`) and 4-bit wide-N layers (`N > 2K`), the panel is the largest power
+of two at most the 16 MiB budget and at least 512 columns (or the full `N` when
+narrower), so every panel and the final remainder are 64-column block aligned.
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| `14336 x 4096`, 4-bit FP16, M=1/16 | 112 MiB weight panel | 14 MiB panel (`512` columns) |
+| Same shape, M=4096 | 144 MiB peak (32 MiB output + 112 MiB weight) | 46 MiB peak (32 + 14) |
+| `4096 x 11008`, 4-bit FP16, M=4096 | 172 MiB peak | 102 MiB peak (`2048`-column panels, 768-column tail) |
+| `8192 x 4096`, 4-bit FP16, M=4096 | 96 MiB peak | 48 MiB peak (`1024`-column panels) |
+| Square `4096 x 4096` and `4096 x 8192`, 8-bit wide-N | unchanged | full-width single GEMM control |
+
+Measured on the same idle RTX 4090 (SM89) with standalone SM89 builds of the
+pre-change and post-change `swordfish_dense_tier.cu` sources in one process,
+alternating arms through `scripts/bench_ab.py` (`--self-check` A/A noise floor
+3.0%, rounds 8, 10 iterations per round). Peak is the
+`torch.cuda.max_memory_allocated` delta over the resident inputs, including the
+returned output allocation. The pre-change and post-change arms were compared
+against an independent FP64/FP32 Torch dequantization oracle over the dispatch
+matrix: 4-bit and 8-bit, FP16 and BF16, with and without zero points, boundary
+shapes `K=2N`, `K=2N-64`, `N=2K`, `N=2K+64`, and the final partial panel. All
+oracle and cross-arm differences stayed inside the output-dtype storage plus
+FP32 accumulation bound; the full-width control shapes were bitwise equal.
+
+Representative latency (microseconds, median; full table in the PR):
+
+| Shape (K x N, bits, dtype) | M | Panel | Before | After | Verdict |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 14336 x 4096, 4-bit FP16 | 1 | 512 | 285.9 | 155.2 | faster |
+| 14336 x 4096, 4-bit FP16 | 4096 | 512 | 2882.4 | 2780.6 | faster |
+| 8192 x 4096, 4-bit FP16 | 2048 | 1024 | 826.3 | 611.0 | faster |
+| 4096 x 11008, 4-bit FP16 | 2048 | 2048 | 1344.8 | 1090.3 | faster |
+| 4096 x 11008, 4-bit FP16 | 4096 | 2048 | 2176.7 | 2103.2 | faster |
+| 8192 x 4096, 8-bit BF16 | 2048 | 1024 | 1034.6 | 754.8 | faster |
+| 14336 x 4096, 4-bit FP16, zero points | 4096 | 512 | 2892.3 | 2796.9 | faster |
+
+The native Blackwell extension was compiled for SM100/SM103/SM110 in the
+repository contract but was not executed on this Ada host; the standalone
+SM89 build exercises the same dequant kernel and cuBLAS host code. The native
+Blackwell peak assertion is
+[`tests/kernels/test_swordfish_dense_tier_scratch.py`](../tests/kernels/test_swordfish_dense_tier_scratch.py)
+(skipped on Ada), while the CPU policy table fails on base `91232c987` at the
+native-argument assertion and passes on the candidate.
