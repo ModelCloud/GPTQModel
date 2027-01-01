@@ -157,9 +157,9 @@ def test_explicit_attention_implementation_still_wins_over_the_released_hint():
 
 
 def test_device_map_no_split_covers_wrapped_legacy_layers():
-    # accelerate matches _no_split_modules by class name; the legacy wrappers replace native layers.
+    # the placement planner matches no_split_modules by class name; the legacy wrappers replace native layers.
     model = Phi4MMForCausalLM(_config())
     classes = {type(module).__name__ for module in model.modules()}
     for name in ("Phi4MMDecoderLayer", "Phi4MMAudioLayer", "Phi4MultimodalVisionEncoderLayer"):
-        assert name in classes and name in model._no_split_modules
+        assert name in classes and name in model.no_split_modules
     assert "Phi4MultimodalDecoderLayer" not in classes

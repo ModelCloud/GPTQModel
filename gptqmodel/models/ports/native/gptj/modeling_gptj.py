@@ -5,6 +5,7 @@
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.gptj_ops import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.gptj_ops import create_sinusoidal_positions as create_sinusoidal_positions
@@ -26,6 +27,7 @@ from ...runtime import (
     slice_logits_to_keep,
 )
 from ...runtime import initialization as init
+from ...runtime.parallel_plan import ParallelPlan
 from ..auto import NativeModelBase
 from .configuration_gptj import GPTJConfig
 
@@ -136,12 +138,9 @@ class GPTJModelBase(NativeModelBase):
         if isinstance(module, GPTJRotaryEmbedding):
             init.copy_(module.embed_positions, create_sinusoidal_positions(module.max_positions, module.pos_embd_dim))
 
-    _no_split_modules = ["GPTJBlock"]
-    _supports_flash_attn = True
-    _supports_sdpa = True
-    _supports_flex_attn = True
-    _can_compile_fullgraph = True
-    _supports_attention_backend = True
+    no_split_modules = ["GPTJBlock"]
+    attn_features = SDPA_FLEX | FLASH
+    supports_fullgraph = True
     _can_record_outputs = {"hidden_states": GPTJBlock, "attentions": GPTJAttn}
 
 
@@ -206,8 +205,7 @@ class GPTJModel(GPTJModelBase):
 
 class GPTJForCausalLM(GPTJModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
-    _tp_plan = {"lm_head": "colwise_gather_output"}
-    _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
+    parallel_defaults = ParallelPlan.lm_head(fsdp=False)
 
     def __init__(self, config):
         super().__init__(config)

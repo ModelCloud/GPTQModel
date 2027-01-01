@@ -192,7 +192,7 @@ def test_parameterless_module_gets_no_offload_hook():
 
     rotary = model.model.rotary_emb
     assert not any(True for _ in rotary.parameters())
-    hook = getattr(rotary, "_hf_hook", None)
+    hook = getattr(rotary, "_placement_hook", None)
     # What matters here is that the parameterless module is placed by an
     # alignment hook instead of ``cpu_offload_with_hook`` (which raised on its
     # empty parameter list).

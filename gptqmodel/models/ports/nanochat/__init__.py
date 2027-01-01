@@ -73,7 +73,7 @@ class NanoChatRotaryEmbedding(LlamaRotaryEmbedding):
 
 class NanoChatModel(LlamaModelBase):
     config_class = NanoChatConfig
-    _no_split_modules = ["NanoChatDecoderLayer"]
+    no_split_modules = ["NanoChatDecoderLayer"]
     _can_record_outputs = {"hidden_states": NanoChatDecoderLayer, "attentions": Qwen3Attn}
 
     def __init__(self, config):
@@ -94,7 +94,7 @@ class NanoChatModel(LlamaModelBase):
 
 class NanoChatForCausalLM(LlamaForCausalLM):
     config_class = NanoChatConfig
-    _no_split_modules = NanoChatModel._no_split_modules
+    no_split_modules = NanoChatModel.no_split_modules
     _can_record_outputs = NanoChatModel._can_record_outputs
     forward = Gemma2ForCausalLM.forward
 

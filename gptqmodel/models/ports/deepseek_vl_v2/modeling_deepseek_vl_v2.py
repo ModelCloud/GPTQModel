@@ -8,6 +8,8 @@ import torch.nn.functional as F
 from einops import rearrange, repeat
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
+
 from ..model_entry import TypedModelBase
 from ..runtime import GenerationMixin
 from ..runtime import initialization as init
@@ -99,9 +101,9 @@ class MlpProjector(nn.Module):
 class DeepseekVLV2ModelBase(TypedModelBase):
     config_class = DeepseekVLV2Config
     base_model_prefix = "deepseek_vl_v2"
-    _no_split_modules = []
-    _skip_keys_device_placement = "cache"
-    _supports_sdpa = True  # dispatched to the text decoder; the vision tower has its own attention
+    no_split_modules = []
+    placement_skip_keys = "cache"
+    attn_features = SDPA
 
 
 class DeepseekVLV2ForCausalLM(DeepseekVLV2ModelBase, GenerationMixin):

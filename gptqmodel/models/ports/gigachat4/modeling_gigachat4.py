@@ -16,6 +16,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from gptqmodel.capabilities import SDPA_FLEX
 from gptqmodel_torch.feature_norm import delta_rms_norm
 from gptqmodel_torch.mla import deepseek_v3_topk, scaled_index_scores
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
@@ -45,6 +46,7 @@ from ..runtime import (
     slice_logits_to_keep,
 )
 from ..runtime import initialization as init
+from ..runtime.parallel_plan import ParallelPlan
 from .configuration_gigachat4 import GigaChat4Config
 
 
@@ -839,19 +841,16 @@ class GigaChat4ModelBase(TypedModelBase):
     config: GigaChat4Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["GigaChat4DecoderLayer"]
-    _skip_keys_device_placement = ["cache"]
-    _supports_flash_attn = False
-    _supports_sdpa = True
-    _supports_flex_attn = True
-    _can_compile_fullgraph = False
-    _supports_attention_backend = True
+    no_split_modules = ["GigaChat4DecoderLayer"]
+    placement_skip_keys = ["cache"]
+    attn_features = SDPA_FLEX
+    supports_fullgraph = False
     _can_record_outputs = {
         "hidden_states": GigaChat4DecoderLayer,
         "attentions": GigaChat4Attn,
     }
-    _keep_in_fp32_modules_strict = ["e_score_correction_bias", "router.weight"]
-    _is_stateful = True
+    strict_fp32_patterns = ["e_score_correction_bias", "router.weight"]
+    stateful = True
 
     @torch.no_grad()
     def _init_weights(self, module: nn.Module) -> None:
@@ -973,8 +972,7 @@ class GigaChat4Model(GigaChat4ModelBase):
 
 class GigaChat4ForCausalLM(GigaChat4ModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
-    _tp_plan = {"lm_head": "colwise_gather_output"}
-    _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
+    parallel_defaults = ParallelPlan.lm_head(fsdp=False)
 
     def __init__(self, config: GigaChat4Config):
         super().__init__(config)

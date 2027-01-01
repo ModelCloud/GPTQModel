@@ -54,10 +54,10 @@ class SolarOpenDecoderLayer(MistralDecoderLayer):
 
 
 class SolarOpenModelBase(moe.DeepseekV3ModelBase):
-    _keep_in_fp32_modules_strict = ["e_score_correction_bias", "router.weight"]
+    strict_fp32_patterns = ["e_score_correction_bias", "router.weight"]
 
     config_class = SolarOpenConfig
-    _no_split_modules = ["SolarOpenDecoderLayer"]
+    no_split_modules = ["SolarOpenDecoderLayer"]
     _can_record_outputs = {
         "hidden_states": SolarOpenDecoderLayer,
         "attentions": SolarOpenAttn,

@@ -551,7 +551,7 @@ def install_w4a_llama_replay(model: torch.nn.Module, qcfg) -> None:
             # Replay carries a compute-precision operand, so the linear must
             # compute in FP32 and return the model dtype rather than relying on
             # a matching-dtype `F.linear`.
-            linear._w4a_replay_original_forward = getattr(linear, "_old_forward", linear.forward)
+            linear._w4a_replay_original_forward = getattr(linear, "_placement_forward", linear.forward)
             linear._w4a_replay_custom_forward = (
                 getattr(linear._w4a_replay_original_forward, "__func__", None) is not torch.nn.Linear.forward)
             # Replay falls back to this forward, so a data-parallel replica must

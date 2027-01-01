@@ -34,6 +34,7 @@ from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.weight_loader import UnsafeCheckpointError
+from gptqmodel_torch.init_state import mark_initialized
 from tests.port_assets import read_port_asset
 
 
@@ -528,10 +529,10 @@ def test_extra_vocabulary_source_tokens_roundtrip_and_collision_policy(tmp_path)
 def test_init_weights_uses_tf5_guarded_initializers():
     model = tiny_model()
     loaded = model.transformer.h[0].self_attn.fused_qkv
-    loaded.weight._is_hf_initialized = True
-    loaded.bias._is_hf_initialized = True
+    mark_initialized(loaded.weight)
+    mark_initialized(loaded.bias)
     norm = model.transformer.h[0].input_layernorm
-    norm.weight._is_hf_initialized = True
+    mark_initialized(norm.weight)
     before = [loaded.weight.clone(), loaded.bias.clone(), norm.weight.clone()]
     for module in (loaded, norm):
         model._init_weights(module)

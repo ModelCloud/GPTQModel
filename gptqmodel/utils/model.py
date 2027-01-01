@@ -32,6 +32,7 @@ from packaging import version
 from torch.nn.modules.conv import _ConvNd
 
 from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT
+from gptqmodel.placement_policy import checkpoint_fp32_patterns
 from gptqmodel_torch.conv1d import is_conv1d
 from gptqmodel_torch.model_nodes import inherit_module_node
 from gptqmodel_torch.projection_bias import ProjectionBias
@@ -324,7 +325,7 @@ def _iter_cpu_offload_hooks(model: nn.Module):
     """Yield every ``CpuOffload`` hook on ``model``, including nested ones."""
 
     for module in model.modules():
-        pending = [module.__dict__.get("_hf_hook")]
+        pending = [module.__dict__.get("_placement_hook")]
         while pending:
             hook = pending.pop()
             if hook is None:
@@ -338,7 +339,7 @@ def _iter_cpu_offload_hooks(model: nn.Module):
 def _cpu_offload_hook_of(module: nn.Module):
     """Return the ``CpuOffload`` hook attached to ``module``, if any."""
 
-    pending = [module.__dict__.get("_hf_hook")]
+    pending = [module.__dict__.get("_placement_hook")]
     while pending:
         hook = pending.pop()
         if hook is None:
@@ -2228,7 +2229,7 @@ def _single_resident_device(model: nn.Module, device: torch.device) -> Optional[
     """Return ``device`` when every tensor of ``model`` is already resident there.
 
     ``add_hook_to_module`` rebinds ``module.forward`` to ``partial(new_forward, module)``
-    and keeps the previous bound method on ``module._old_forward``.  Both point back
+    and keeps the previous bound method on ``module._placement_forward``.  Both point back
     at the module, so a hooked model is a reference cycle: a GPU model keeps its VRAM
     allocated after the last user reference is dropped, until a full ``gc.collect()``
     (#4847).  A placement whose entries all name one resident device needs no hooks,
@@ -2326,7 +2327,7 @@ def has_cpu_offload_hooks(model: nn.Module) -> bool:
         return False
 
     for module in model.modules():
-        pending = [getattr(module, "_hf_hook", None)]
+        pending = [getattr(module, "_placement_hook", None)]
         while pending:
             hook = pending.pop()
             if hook is None:
@@ -2598,7 +2599,7 @@ def simple_dispatch_model(model, placement, *, offload_dir: Optional[str] = None
         )
     # The first CPU-offloaded module offloads the last one before it runs.
     if len(cpu_offload_group) > 1:
-        get_module_by_name_suffix(model, cpu_offload_group[0][0])._hf_hook.prev_module_hook = prev_hook
+        get_module_by_name_suffix(model, cpu_offload_group[0][0])._placement_hook.prev_module_hook = prev_hook
 
     # A tensor placement moves the weight but cannot align forward inputs.
     # Give a fully resident linear its own execution hook when its weight
@@ -2990,7 +2991,7 @@ def _layer_offload_hook(module):
     """Return the single layer-level offload hook that owns `module`."""
 
     # An offload hook may be wrapped by other hooks, but it must own this layer.
-    attached = getattr(module, "_hf_hook", None)
+    attached = getattr(module, "_placement_hook", None)
     hooks = attached.hooks if isinstance(attached, _hook_types(SequentialHook)) else (attached,)
     offload_hooks = [
         hook for hook in hooks if isinstance(hook, _hook_types(AlignDevicesHook)) and hook.offload
@@ -5567,7 +5568,7 @@ def _restore_checkpoint_buffers(
 def _load_narrowed(checkpoint_dtype: torch.dtype, loaded_dtype: torch.dtype) -> bool:
     """Whether loading ``checkpoint_dtype`` values as ``loaded_dtype`` can round them.
 
-    A load that widens (for example ``keep_in_fp32_modules`` placing a BF16
+    A load that widens (for example ``fp32_patterns`` placing a BF16
     tensor in FP32) keeps every value; only a narrowing or cross-format cast
     needs the checkpoint tensor restored.
     """
@@ -5596,11 +5597,7 @@ def _native_fp32_checkpoint_names(model, dtype) -> set[str]:
     """
     if isinstance(dtype, str):
         dtype = getattr(torch, dtype.removeprefix("torch."), None)
-    patterns = []
-    if dtype == torch.float16:
-        patterns.extend(getattr(model, "_keep_in_fp32_modules", None) or ())
-    if dtype in (torch.float16, torch.bfloat16):
-        patterns.extend(getattr(model, "_keep_in_fp32_modules_strict", None) or ())
+    patterns = checkpoint_fp32_patterns(model, dtype)
     if not patterns:
         return set()
     try:
@@ -6028,9 +6025,9 @@ def load_weights(
                 for runtime, source in restore_name_map.items()
                 if source in checkpoint_dtypes
             }
-        # transformers pins `_keep_in_fp32_modules_strict` tensors to fp32 for
+        # The native loader pins `strict_fp32_patterns` tensors to fp32 for
         # every half dtype (5.x rule). The checkpoint loader only honors
-        # `keep_in_fp32_modules` for fp16, so a bf16 reload narrowed the
+        # `fp32_patterns` for fp16, so a bf16 reload narrowed the
         # DeepSeek-V3 / GLM-4.x router bias and the ERNIE router weight,
         # silently re-routing 11-36% of tokens per layer (#5151). Restore them
         # from the checkpoint at their stored dtype.

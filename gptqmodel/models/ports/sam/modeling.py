@@ -7,6 +7,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.attention import eager_attn
 
 from ..model_entry import TypedModelBase
@@ -197,7 +198,7 @@ class SamOutput(ModelOutput):
 class _SamImageBase(TypedModelBase):
     main_input_name = "pixel_values"
     input_modalities = ("image",)
-    _supports_sdpa = True
+    attn_features = SDPA
 
     def __init__(self, config, v):
         super().__init__(config)

@@ -11,6 +11,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_gqa_forward
 from gptqmodel_torch.model_nodes import describe_multimodal_model, describe_text_model
@@ -1266,14 +1267,13 @@ class MistralLarge4ModelBase(NativeModelBase):
     base_model_prefix = "model"
     input_modalities = ("image", "text")
     supports_gradient_checkpointing = True
-    _supports_sdpa = True
-    _supports_attention_backend = True
-    _can_compile_fullgraph = False
+    attn_features = SDPA
+    supports_fullgraph = False
     _tied_weights_keys = {}
-    _no_split_modules = []
+    no_split_modules = []
     _can_record_outputs = {}
-    _keep_in_fp32_modules = ("indexer.weights_proj",)
-    _keep_in_fp32_modules_strict = ("rotary_emb", "mlp.router.weight")
+    fp32_patterns = ("indexer.weights_proj",)
+    strict_fp32_patterns = ("rotary_emb", "mlp.router.weight")
     checkpoint_basenames = CHECKPOINT_BASENAMES
 
     def save(self, *args, save_original_format=False, **kwargs):
@@ -2085,7 +2085,7 @@ class MistralLarge4ForConditionalGeneration(
     base_model_prefix = "model"
     _tied_weights_keys = {}
     input_modalities = ("image", "text")
-    _no_split_modules = [
+    no_split_modules = [
         "MistralLarge4DecoderLayer",
         "MistralLarge4VisionLayer",
     ]
@@ -2234,7 +2234,7 @@ class MistralLarge4ForCausalLM(MistralLarge4ModelBase, GenerationMixin):
     base_model_prefix = "model"
     _tied_weights_keys = {}
     input_modalities = ("text",)
-    _no_split_modules = ["MistralLarge4DecoderLayer"]
+    no_split_modules = ["MistralLarge4DecoderLayer"]
 
     def __init__(self, config: MistralLarge4TextConfig):
         super().__init__(config)

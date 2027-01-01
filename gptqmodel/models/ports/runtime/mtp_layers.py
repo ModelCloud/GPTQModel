@@ -19,6 +19,8 @@ import pcre
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import FLASH, SDPA_FLEX
+
 from ....weight_loader import safe_open
 from .cache import Cache, MtpCache
 from .checkpoint import WeightRenaming, convert_and_load_state_dict_in_model
@@ -139,9 +141,7 @@ class MtpLayer(nn.Module):
 class MtpModel(ModelBase):
     # These act as dummy values, properly set on the upstream model (without it, instantiating this model would
     # fail on an existing model's config where the attn is already set to a custom value).
-    _supports_sdpa = True
-    _supports_flex_attn = True
-    _supports_flash_attn = True
+    attn_features = SDPA_FLEX | FLASH
     _input_embed_layer = "embed_tokens"
     # Ignore redundant shared embedding/head weights + vision weights from multimodal checkpoints.
     _keys_to_ignore_on_load_unexpected = ["shared_head.head.weight", "embed_tokens.weight", r"^visual\."]

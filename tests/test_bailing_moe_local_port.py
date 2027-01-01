@@ -8,6 +8,7 @@ import torch
 from safetensors.torch import load_file
 from transformers.cache_utils import DynamicCache
 
+from gptqmodel.capabilities import FEATURE
 from gptqmodel.models.definitions.bailing_moe import BailingMoeQModel
 from gptqmodel.models.ports.bailing_moe.configuration_bailing import BailingConfig
 from gptqmodel.models.ports.bailing_moe.modeling_bailing import (
@@ -94,7 +95,7 @@ def test_real_forward_cache_generation_and_safetensors(layout, dtype, tmp_path):
 
 def test_sdpa_is_opt_in_and_matches_eager():
     model = BailingForCausalLM(tiny_config("dense")).eval()
-    assert model._supports_sdpa
+    assert FEATURE.ATTN_SDPA in model.attn_features
     assert model.config.resolved_attn == "eager"
 
 

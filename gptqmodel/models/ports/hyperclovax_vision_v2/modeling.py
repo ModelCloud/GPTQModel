@@ -5,6 +5,7 @@
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.visual_tokens import validate_media_groups
 
 from ..decoder_variants.modeling import HyperCLOVAXModel
@@ -36,7 +37,7 @@ class HyperCLOVAXVisionV2ModelBase(TypedModelBase):
     config_class = HyperCLOVAXVisionV2Config
     base_model_prefix = "model"
     input_modalities = ("image", "video", "text")
-    _supports_sdpa = True
+    attn_features = SDPA
     supports_gradient_checkpointing = True
     _normalize_checkpoint_state_dict = staticmethod(_checkpoint_state)
 

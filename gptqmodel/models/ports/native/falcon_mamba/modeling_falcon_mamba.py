@@ -10,6 +10,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.init_state import is_initialized
 from gptqmodel_torch.nn import rms_norm
 from gptqmodel_torch.norm import pre_norm_residual, scan_precision
 
@@ -173,8 +174,8 @@ class FalconMambaModelBase(NativeModelBase):
     config_class = FalconMambaConfig
     base_model_prefix = "backbone"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["FalconMambaBlock"]
-    _keep_in_fp32_modules_strict = ["A_log"]
+    no_split_modules = ["FalconMambaBlock"]
+    strict_fp32_patterns = ["A_log"]
     _can_record_outputs = {
         "hidden_states": [
             OutputRecorder(FalconMambaBlock, capture_initial_hidden_state=False),
@@ -185,7 +186,7 @@ class FalconMambaModelBase(NativeModelBase):
     def _init_weights(self, module):
         if isinstance(module, FalconMambaTimeStepProj):
             with torch.no_grad():
-                if module.bias is not None and not getattr(module.bias, "_is_hf_initialized", False):
+                if module.bias is not None and not is_initialized(module.bias):
                     dt = (
                         torch.empty_like(module.bias)
                         .uniform_(math.log(self.config.time_step_min), math.log(self.config.time_step_max))

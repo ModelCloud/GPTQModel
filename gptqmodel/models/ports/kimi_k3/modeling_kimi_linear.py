@@ -28,6 +28,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel.models.dispatch import is_dispatch_cache
 from gptqmodel_torch.activations import ACT2FN
 
@@ -976,13 +977,12 @@ class KimiModelBase(KimiCheckpointMixin, TypedModelBase):
     config_class = KimiLinearConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["KimiDecoderLayer"]
-    _skip_keys_device_placement = "cache"
-    _supports_sdpa = True
-    _supports_flash_attn = False
+    no_split_modules = ["KimiDecoderLayer"]
+    placement_skip_keys = "cache"
+    attn_features = SDPA
 
-    _is_stateful = True
-    _keep_in_fp32_modules_strict = ["A_log", "dt_bias"]
+    stateful = True
+    strict_fp32_patterns = ["A_log", "dt_bias"]
 
     @torch.no_grad()
     def _init_weights(self, module):

@@ -7,6 +7,7 @@ import math
 import torch
 from torch import nn
 
+from gptqmodel_torch.init_state import is_initialized
 from gptqmodel_torch.ssd_config import Zamba2MixerConfig
 
 from ..native.falcon_mamba.configuration_falcon_mamba import FalconMambaConfig
@@ -109,9 +110,9 @@ class MambaModel(FalconMambaModelBase):
     get_input_embeddings = FalconMambaModel.get_input_embeddings
     set_input_embeddings = FalconMambaModel.set_input_embeddings
     config_class = MambaConfig
-    _keep_in_fp32_modules_strict = ["A_log"]
+    strict_fp32_patterns = ["A_log"]
     mixer = MambaMixer
-    _no_split_modules = ["MambaBlock"]
+    no_split_modules = ["MambaBlock"]
     _can_record_outputs = {"hidden_states": [
         OutputRecorder(MambaBlock, capture_initial_hidden_state=False),
         OutputRecorder(FalconMambaRMSNorm, layer_name="final_layernorm", capture_initial_hidden_state=False),
@@ -129,7 +130,7 @@ class MambaModel(FalconMambaModelBase):
         super()._init_weights(module)
         if isinstance(module, (MambaMixer, Mamba2Mixer)):
             bias = module.dt_proj.bias if isinstance(module, MambaMixer) else module.dt_bias
-            if not getattr(bias, "_is_hf_initialized", False):
+            if not is_initialized(bias):
                 dt = torch.empty_like(bias).uniform_(math.log(self.config.time_step_min), math.log(self.config.time_step_max))
                 dt = dt.exp().clamp_min(self.config.time_step_floor)
                 init.copy_(bias, dt + (-dt).expm1().neg().log())
@@ -147,9 +148,9 @@ class MambaForCausalLM(FalconMambaModelBase, GenerationMixin):
     _tied_weights_keys = FalconMambaForCausalLM._tied_weights_keys
     _can_record_outputs = MambaModel._can_record_outputs
     config_class = MambaConfig
-    _keep_in_fp32_modules_strict = ["A_log"]
+    strict_fp32_patterns = ["A_log"]
     backbone_class = MambaModel
-    _no_split_modules = ["MambaBlock"]
+    no_split_modules = ["MambaBlock"]
 
     def __init__(self, config):
         super().__init__(config)

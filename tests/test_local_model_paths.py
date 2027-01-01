@@ -10,6 +10,7 @@ from safetensors.torch import save_file
 from transformers import AutoModelForCausalLM, GenerationConfig, LlamaConfig, LlamaForCausalLM
 
 from gptqmodel import DtypeConfig, HubConfig, OffloadConfig, PlacementConfig, RemoteCodeConfig, SDPAttn
+from gptqmodel.capabilities import FLASH2
 from gptqmodel.models import GPTQModel, auto, loader
 from gptqmodel.quantization import AutoModuleDecoderConfig, EXL3Config, QuantizeConfig
 from gptqmodel.utils import BACKEND, PROFILE
@@ -1215,7 +1216,7 @@ def test_model_loader_source_native_bonsai_fast_auto_enables_fa2_on_cuda(monkeyp
     monkeypatch.setattr(
         loader,
         "_definition_model_class",
-        lambda *_args, **_kwargs: type("FakeModelForCausalLM", (), {"_supports_flash_attn_2": True}),
+        lambda *_args, **_kwargs: type("FakeModelForCausalLM", (), {"attn_features": FLASH2}),
     )
 
     DummyQModel._load_source(
@@ -1317,7 +1318,7 @@ def test_model_loader_source_native_bonsai_fast_keeps_explicit_attn_impl(monkeyp
     monkeypatch.setattr(
         loader,
         "_definition_model_class",
-        lambda *_args, **_kwargs: type("FakeModelForCausalLM", (), {"_supports_flash_attn_2": True}),
+        lambda *_args, **_kwargs: type("FakeModelForCausalLM", (), {"attn_features": FLASH2}),
     )
 
     result = DummyQModel._load_source(

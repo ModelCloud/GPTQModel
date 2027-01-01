@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.attention import eager_attn, image_attn_bias, split_heads
 from gptqmodel_torch.baichuan_layers import RMSNorm
 
@@ -158,9 +159,8 @@ class IdeficsModelBase(TypedModelBase):
     base_model_prefix = "model"
     input_modalities = ("image", "text")
     supports_gradient_checkpointing = True
-    _supports_sdpa = True
-    _supports_attention_backend = True
-    _no_split_modules = ["IdeficsDecoderLayer", "IdeficsPerceiverLayer", "CLIPEncoderLayer"]
+    attn_features = SDPA
+    no_split_modules = ["IdeficsDecoderLayer", "IdeficsPerceiverLayer", "CLIPEncoderLayer"]
 
     def _normalize_checkpoint_state_dict(self, state_dict):
         return normalize_checkpoint_state(state_dict, self.config)

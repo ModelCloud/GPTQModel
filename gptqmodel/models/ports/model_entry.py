@@ -43,7 +43,7 @@ class TypedModelBase(ModelBase):
 
         implementations = {}
         for name in ("attn_implementation", "experts_implementation"):
-            implementation = _config_implementation(config, f"_{name}")
+            implementation = _config_implementation(config, "resolved_attn" if name == "attn_implementation" else "resolved_experts")
             if implementation is not None:
                 implementations[name] = implementation
         return family.from_dict(to_dict(), **implementations)

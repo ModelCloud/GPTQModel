@@ -5,6 +5,8 @@
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
+
 from ..model_entry import TypedModelBase
 from ..runtime import BaseModelOutput, SequenceClassifierOutput, can_return_tuple, capture_outputs
 from ..vit.configuration import ViTConfig
@@ -71,8 +73,8 @@ class VideoMAEBase(TypedModelBase):
     base_model_prefix = "videomae"
     main_input_name = "pixel_values"
     input_modalities = ("video",)
-    _supports_sdpa = True
-    _no_split_modules = ["ViTLayer"]
+    attn_features = SDPA
+    no_split_modules = ["ViTLayer"]
     _can_record_outputs = {"attentions": ViTAttn, "hidden_states": ViTLayer}
     _owns_checkpoint_key_normalization = True
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)

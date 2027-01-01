@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import encoder_eager_attn
 from gptqmodel_torch.llama_layers import TwoProjectionMLP
@@ -199,9 +200,8 @@ class PPOCRV5MobileRecForTextRecognition(TypedModelBase):
     feature_extractor_class = PPLCNetV3Features
     main_input_name = "pixel_values"
     input_modalities = ("image",)
-    _supports_sdpa = True
-    _supports_attention_backend = True
-    _no_split_modules = ["SVTRLayer"]
+    attn_features = SDPA
+    no_split_modules = ["SVTRLayer"]
     _keys_to_ignore_on_load_missing = ["num_batches_tracked"]
 
     def __init__(self, config):

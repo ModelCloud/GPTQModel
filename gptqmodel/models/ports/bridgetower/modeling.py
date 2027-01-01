@@ -8,6 +8,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
+
 from ..model_entry import TypedModelBase
 from ..native.clip.modeling_clip import CLIPMLP, CLIPVisionEmbeddings
 from ..native.roberta.modeling_roberta import RobertaLayer, RobertaModel, RobertaPooler
@@ -66,7 +68,7 @@ class RetrievalOutput(ModelOutput):
 
 class BridgeTowerEncoder(TypedModelBase):
     config_class = BridgeTowerConfig
-    _supports_sdpa = True
+    attn_features = SDPA
 
     @classmethod
     def _normalize_checkpoint_state_dict(cls, state_dict):

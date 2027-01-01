@@ -6,6 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.norm import gated_rms_norm, scan_gate_output, scan_precision
 
@@ -251,10 +252,9 @@ class FalconH1ModelBase(NativeModelBase):
     config_class = FalconH1Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["FalconH1DecoderLayer"]
-    _keep_in_fp32_modules_strict = ["A_log"]
-    _supports_sdpa = True
-    _supports_attention_backend = True
+    no_split_modules = ["FalconH1DecoderLayer"]
+    strict_fp32_patterns = ["A_log"]
+    attn_features = SDPA
     _can_record_outputs = {"hidden_states": FalconH1DecoderLayer, "attentions": FalconH1Attn}
 
     def _init_weights(self, module):

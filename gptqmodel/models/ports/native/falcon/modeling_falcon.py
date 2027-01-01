@@ -6,6 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import alibi_key_padding, eager_gqa
 
@@ -21,6 +22,7 @@ from ...runtime import (
     create_causal_mask,
     merge_with_config_defaults,
 )
+from ...runtime.parallel_plan import ParallelPlan
 from ..auto import NativeModelBase
 from ..causal_lm_forward import TransformerCausalLMForward
 from ..gpt_neox.modeling_gpt_neox import GPTNeoXRotaryEmbedding, apply_rotary_pos_emb
@@ -171,8 +173,8 @@ class FalconModelBase(NativeModelBase):
     config_class = FalconConfig
     base_model_prefix = "transformer"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["FalconDecoderLayer"]
-    _supports_sdpa = True
+    no_split_modules = ["FalconDecoderLayer"]
+    attn_features = SDPA
     _can_record_outputs = {"hidden_states": FalconDecoderLayer, "attentions": FalconAttn}
 
 
@@ -233,9 +235,7 @@ class FalconModel(FalconModelBase):
 
 class FalconForCausalLM(TransformerCausalLMForward, FalconModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
-    _tp_plan = {"lm_head": "colwise_gather_output"}
-    _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
-    _fsdp_plan = {"lm_head": "keep_full_weight"}
+    parallel_defaults = ParallelPlan.lm_head()
 
     def __init__(self, config):
         super().__init__(config)

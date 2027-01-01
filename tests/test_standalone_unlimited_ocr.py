@@ -35,7 +35,7 @@ def packed_model(request, tmp_path_factory):
     source_weights[position] = torch.randn(shape, generator=torch.Generator().manual_seed(830)) * 0.1
     save_file(source_weights, archive, metadata={"format": "pt"})
     config = deepcopy(source_model.config)
-    config._experts_implementation = "eager"
+    config.resolved_experts = "eager"
     oracle = UnlimitedOcrForConditionalGeneration(config).eval()
     packed = root / "packed"
     quantize_checkpoint(source, packed, group_size=16, checkpoint_format=kind)

@@ -33,7 +33,7 @@ class LlavaQwen2Model(Qwen2Model):
 
 class LlavaQwen2ForCausalLM(LlavaMultimodalMixin, Qwen2ForCausalLM):
     config_class = LlavaConfig
-    _can_compile_fullgraph = False
+    supports_fullgraph = False
 
     def __init__(self, config):
         # Keep the original flat model.layers and root lm_head ownership.

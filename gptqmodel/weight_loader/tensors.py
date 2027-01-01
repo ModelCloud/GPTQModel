@@ -10,6 +10,8 @@ from typing import Dict, Iterator, List, Optional, Set, Tuple, Union
 import torch
 from torch import nn
 
+from gptqmodel_torch.init_state import INIT_MARKER, is_initialized, mark_initialized
+
 from .device import DeviceLike, normalize_device, send_to_device
 
 
@@ -144,15 +146,14 @@ def set_module_tensor_to_device(
         elif value is not None or new_value is not old_value:
             current = module._parameters[tensor_name]
             param_cls = type(current)
-            is_hf_initialized = getattr(current, "_is_hf_initialized", None)
             if param_cls.__name__ in _SELF_PLACING_PARAM_CLASSES or "torchao" in getattr(param_cls, "__module__", ""):
                 placed = new_value
             else:
                 # Always a fresh wrapper: reusing a caller's Parameter object
                 # would alias two modules and read as a weight tie.
                 placed = param_cls(new_value, requires_grad=old_value.requires_grad)
-            if is_hf_initialized is not None:
-                placed._is_hf_initialized = is_hf_initialized
+            if is_initialized(current):
+                mark_initialized(placed)
             module._parameters[tensor_name] = placed
             new_value = placed
 
@@ -190,11 +191,11 @@ def init_on_device(device: DeviceLike, include_buffers: bool = False):
         current = self._parameters[name]
         param_cls = type(current)
         extra = dict(current.__dict__)
-        is_hf_initialized = extra.pop("_is_hf_initialized", None)
+        initialized = extra.pop(INIT_MARKER, False)
         extra["requires_grad"] = param.requires_grad
         moved = param_cls(current.to(device), **extra)
-        if is_hf_initialized is not None:
-            moved._is_hf_initialized = is_hf_initialized
+        if initialized:
+            mark_initialized(moved)
         self._parameters[name] = moved
 
     nn.Module.register_parameter = register_parameter

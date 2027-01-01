@@ -9,6 +9,7 @@ from functools import wraps
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.iquestloopcoder_ops import (
     attn_context,
@@ -279,9 +280,8 @@ class IQuestLoopCoderModelBase(TypedModelBase):
     config_class = IQuestLoopCoderConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _supports_sdpa = True
-    _supports_attention_backend = True
-    _no_split_modules = ["IQuestLoopCoderDecoderLayer"]
+    attn_features = SDPA
+    no_split_modules = ["IQuestLoopCoderDecoderLayer"]
     _tied_weights_keys = {}
 
     @property

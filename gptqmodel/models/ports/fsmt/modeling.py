@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import FLASH
 from gptqmodel_torch.trocr_positions import TokenPositions
 
 from ..marian.modeling import MarianDecoderLayer, MarianEncoderLayer
@@ -104,8 +105,8 @@ class FSMTModel(nn.Module):
 
 class FSMTForConditionalGeneration(BartModelBase, GenerationMixin):
     config_class = FSMTConfig
-    _supports_flash_attn = False
-    _no_split_modules = ["MarianEncoderLayer", "MarianDecoderLayer"]
+    attn_features = BartModelBase.attn_features - FLASH
+    no_split_modules = ["MarianEncoderLayer", "MarianDecoderLayer"]
     _tied_weights_keys = TIED_EMBEDDING_KEYS
 
     def __init__(self, config):

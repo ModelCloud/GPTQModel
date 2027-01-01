@@ -60,7 +60,7 @@ class AXK2QModel(BaseQModel):
                 "kv_b_proj:1:k:v:in=kv_a:nosrc",
                 "out:2:nosrc",
                 # The DSA indexer linears are intentionally kept in their
-                # checkpoint dtype (see `_keep_in_fp32_modules`), but they are
+                # checkpoint dtype (see `fp32_patterns`), but they are
                 # still called `nn.Linear` modules. Declare them so the plan
                 # owns them explicitly instead of relying on implicit exclusion.
                 "indexer.wq_b:!:nosrc",

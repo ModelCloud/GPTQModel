@@ -83,7 +83,7 @@ def test_marlin_cpu_offload_refreshes_packed_weights(
     assert layer.qweight.is_meta
     if sequential_hook:
         add_hook_to_module(layer, ModelHook(), append=True)
-    hook = layer._hf_hook.hooks[0] if sequential_hook else layer._hf_hook
+    hook = layer._placement_hook.hooks[0] if sequential_hook else layer._placement_hook
     original_keys = set(hook.weights_map.dataset)
 
     gptqmodel_post_init(model)
@@ -93,14 +93,14 @@ def test_marlin_cpu_offload_refreshes_packed_weights(
     # Two reloads catch both the first-forward shape failure and a stale map
     # after the hook has returned the layer to meta.
     for _ in range(2):
-        layer._hf_hook.pre_forward(layer)
+        layer._placement_hook.pre_forward(layer)
         try:
             for name, want in expected.items():
                 torch.testing.assert_close(
                     layer.state_dict()[name], want, rtol=0, atol=0
                 )
         finally:
-            layer._hf_hook.post_forward(layer, None)
+            layer._placement_hook.post_forward(layer, None)
         assert all(parameter.is_meta for parameter in layer.parameters(recurse=False))
 
     assert all(

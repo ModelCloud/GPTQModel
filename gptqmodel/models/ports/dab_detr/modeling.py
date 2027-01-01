@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import FEATURE
 from gptqmodel_torch.attention import eager_attn
 
 from ..conditional_detr.modeling import ConditionalDetrAttn, ConditionalDetrLayer
@@ -112,7 +113,7 @@ class DabDetrModel(nn.Module):
 
 class DabDetrForObjectDetection(DetrForObjectDetection):
     config_class = DabDetrConfig
-    _supports_sdpa = False
+    attn_features = DetrForObjectDetection.attn_features - {FEATURE.ATTN_SDPA}
 
     def __init__(self, config):
         TypedModelBase.__init__(self, config)

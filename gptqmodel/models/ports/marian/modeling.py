@@ -130,7 +130,7 @@ class MarianModel(BartModelBase):
 
 class MarianMTModel(BartVocabularyMixin, BartModelBase, GenerationMixin):
     config_class = MarianConfig
-    _no_split_modules = ["MarianEncoderLayer", "MarianDecoderLayer"]
+    no_split_modules = ["MarianEncoderLayer", "MarianDecoderLayer"]
 
     def __init__(self, config):
         super().__init__(config)

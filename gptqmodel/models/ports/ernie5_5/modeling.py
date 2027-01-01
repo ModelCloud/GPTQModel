@@ -25,8 +25,8 @@ class ErnieCausalLMOutput(CausalLMOutputWithPast):
 
 class Ernie5_5ForCausalLM(ErnieBackbone, TypedModelBase, GenerationMixin):
     config_class = Ernie5_5Config
-    _no_split_modules = ["ErnieDecoderLayer", "ErnieDraftLayer"]
-    _is_stateful = True
+    no_split_modules = ["ErnieDecoderLayer", "ErnieDraftLayer"]
+    stateful = True
 
     output_type = ErnieCausalLMOutput
 

@@ -1079,7 +1079,7 @@ def test_dense_parent_expert_cache_keeps_moe_dispatch(family, dense, monkeypatch
         reference, local = _classes(family, module, name)
         for base in local.__mro__[1:]:
             if base.__module__.endswith(f".modeling_{dense}"):
-                monkeypatch.setattr(base, "_can_set_experts_implementation_cached_value", False, raising=False)
+                monkeypatch.setattr(base, "supports_experts", False, raising=False)
         assert local._can_set_experts_implementation() == reference._can_set_experts_implementation()
 
 
@@ -1142,7 +1142,7 @@ def test_interleaved_dense_and_moe_cached_decode(families):
 def test_hybrid_qwen3_5_placement_metadata(family, prefix):
     for suffix in ("Model", "ForCausalLM", "ForConditionalGeneration"):
         reference, local = _classes(family, f"modeling_{family}", prefix + suffix)
-        assert set(local._no_split_modules) == set(reference._no_split_modules)
+        assert set(local.no_split_modules) == set(reference._no_split_modules)
 
 
 @pytest.mark.parametrize(("family", "backend"), [("qwen3_5", "experts"), ("qwen3_5_moe", "experts"),

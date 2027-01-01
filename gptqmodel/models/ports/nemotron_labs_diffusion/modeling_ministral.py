@@ -12,6 +12,9 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.init_state import is_initialized
+
 from ..model_entry import TypedModelBase
 from ..native.ministral3.modeling_ministral3 import Ministral3MLP, Ministral3RMSNorm
 from ..rope_parameters import ROPE_INIT_FUNCTIONS, dynamic_rope_update
@@ -181,13 +184,11 @@ class Ministral3ModelBase(TypedModelBase):
     config_class = NemotronLabsDiffusionConfig
     base_model_prefix = "encoder"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["Ministral3DecoderLayer"]
+    no_split_modules = ["Ministral3DecoderLayer"]
     _can_record_outputs = {"hidden_states": Ministral3DecoderLayer, "attentions": Ministral3Attn}
-    _supports_sdpa = True
-    _supports_flash_attn = False
-    _supports_flex_attn = False
-    _can_compile_fullgraph = False
-    _keep_in_fp32_modules_strict = ["rotary_emb"]
+    attn_features = SDPA
+    supports_fullgraph = False
+    strict_fp32_patterns = ["rotary_emb"]
 
     @torch.no_grad()
     def _init_weights(self, module):
@@ -196,7 +197,7 @@ class Ministral3ModelBase(TypedModelBase):
             if (
                 isinstance(module, nn.Embedding)
                 and module.padding_idx is not None
-                and not getattr(module.weight, "_is_hf_initialized", False)
+                and not is_initialized(module.weight)
             ):
                 with torch.no_grad():
                     module.weight[module.padding_idx].zero_()

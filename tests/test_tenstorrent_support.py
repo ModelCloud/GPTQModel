@@ -3966,7 +3966,7 @@ def test_blockfloat_load_follows_the_checkpoint_dtype(tmp_path):
 def test_blockfloat_pinned_fp32_norms_survive_an_fp32_override(tmp_path):
     """Pinned parameters must be converted to fp32, not skipped.
 
-    GPT-OSS declares ``_keep_in_fp32_modules = ["post_attn_layernorm",
+    GPT-OSS declares ``fp32_patterns = ["post_attn_layernorm",
     "input_layernorm", "norm"]``, so ``from_pretrained`` keeps its norms fp32
     inside a bf16 model. The loader initialises them in the checkpoint dtype,
     so an explicit fp32 load has to actively promote them -- skipping the cast
@@ -3991,7 +3991,7 @@ def test_blockfloat_pinned_fp32_norms_survive_an_fp32_override(tmp_path):
     # The precondition: without an explicit promotion the norm starts bf16.
     assert model.model.norm.weight.dtype is torch.bfloat16
 
-    pinned = tuple(GptOssForCausalLM._keep_in_fp32_modules)
+    pinned = tuple(GptOssForCausalLM.fp32_patterns)
     with torch.no_grad():
         # Emulate from_pretrained: pinned tensors are fp32, the rest bf16.
         for name, parameter in model.named_parameters():

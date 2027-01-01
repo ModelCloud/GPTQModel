@@ -758,7 +758,7 @@ def test_tokenizer_backend_selection_and_hostile_auto_map_ignored(tmp_path):
         "StepFun-AI/Step-3.7-Flash",
         "stepfun-ai/step-3.7-flash-preview",
     ):
-        config._name_or_path = name_or_path
+        config.name_or_path = name_or_path
         assert NativeTokenizer.tokenizer_class(source, config=config) is TokenizersBackend
     assert type(load_model_config(str(source), trust_remote_code=True)) is Step3p7Config
 

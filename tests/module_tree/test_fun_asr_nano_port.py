@@ -24,6 +24,7 @@ from gptqmodel import (
     OffloadConfig,
     PlacementConfig,
 )
+from gptqmodel.capabilities import FEATURE
 from gptqmodel.models.definitions.fun_asr_nano import FunAsrNanoQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.fun_asr_nano.checkpoint import checkpoint_key
@@ -147,7 +148,7 @@ def test_attention_backend_matches_reference(implementation, dtype):
     config = FunAsrNanoConfig(**tiny_config(), attn_implementation=implementation)
     model = FunAsrNanoForConditionalGeneration(config).eval().to(dtype)
     model.load_state_dict({checkpoint_key(k): v for k, v in expected.state_dict().items()}, strict=True)
-    assert model._supports_sdpa and model._supports_attention_backend
+    assert FEATURE.ATTN_SDPA in model.attn_features
     assert config.resolved_attn == implementation
     assert config.audio_config.resolved_attn == implementation == config.adaptor_config.resolved_attn
 
@@ -175,7 +176,7 @@ def test_attention_backend_matches_reference(implementation, dtype):
 def test_default_attention_backend_propagates_to_audio_components():
     config = FunAsrNanoConfig(**tiny_config())
     model = FunAsrNanoForConditionalGeneration(config)
-    assert model._supports_sdpa and model._supports_attention_backend
+    assert FEATURE.ATTN_SDPA in model.attn_features
     assert config.resolved_attn == "sdpa"
     assert config.audio_config.resolved_attn == "sdpa"
     assert config.adaptor_config.resolved_attn == "sdpa"

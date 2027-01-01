@@ -8,10 +8,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from torch.nn.modules.utils import _pair
-from ...runtime import initialization as init
-from ...runtime import create_causal_mask
-from ...runtime import ModelOutput
 
+from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_attn as eager_attn_forward
 
@@ -20,9 +18,12 @@ from ...runtime import (
     BaseModelOutputWithPooling,
     GradientCheckpointingLayer,
     ImageClassifierOutput,
+    ModelOutput,
     can_return_tuple,
     capture_outputs,
+    create_causal_mask,
 )
+from ...runtime import initialization as init
 from ..auto import NativeModelBase
 from .configuration_clip import CLIPConfig, CLIPTextConfig, CLIPVisionConfig
 
@@ -201,11 +202,8 @@ class CLIPModelBase(NativeModelBase):
     base_model_prefix = "clip"
     input_modalities = ("image", "text")
     supports_gradient_checkpointing = True
-    _supports_sdpa = True
-    _supports_flash_attn = True
-    _supports_flex_attn = True
-    _supports_attention_backend = True
-    _no_split_modules = ["CLIPEncoderLayer", "CLIPVisionEmbeddings", "CLIPTextEmbeddings"]
+    attn_features = SDPA_FLEX | FLASH
+    no_split_modules = ["CLIPEncoderLayer", "CLIPVisionEmbeddings", "CLIPTextEmbeddings"]
     _can_record_outputs = {"hidden_states": CLIPEncoderLayer, "attentions": CLIPAttn}
 
     def _init_weights(self, module):

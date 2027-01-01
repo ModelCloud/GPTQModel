@@ -119,7 +119,7 @@ def _cpu_offload_hooks(model):
     """Yield every ``CpuOffload`` hook on ``model``, including nested ones."""
 
     for module in model.modules():
-        pending = [getattr(module, "_hf_hook", None)]
+        pending = [getattr(module, "_placement_hook", None)]
         while pending:
             hook = pending.pop()
             if hook is None:
@@ -146,7 +146,7 @@ def _attach_offload_cycle(model, names, execution_device=torch.device("cpu")) ->
     if len(names) > 1:
         # ``simple_dispatch_model`` closes the cycle from the first entry to the
         # last one; the last entry is ``lm_head`` for a tail-on-CPU map.
-        model.model.get_submodule(names[0])._hf_hook.prev_module_hook = prev_hook
+        model.model.get_submodule(names[0])._placement_hook.prev_module_hook = prev_hook
 
 
 def _offloaded_tail(model):

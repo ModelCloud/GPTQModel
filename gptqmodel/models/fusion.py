@@ -259,7 +259,7 @@ def _mutation_guard(parent, modules, names, packed=None, *, fields=_FIELDS, tens
     parent_state = bind(vars(parent))
     children = bind(parent._modules)
     checks.append(f"{parent_state}['_modules'] is {children}")
-    checks.append(f"{parent_state}.get('_hf_hook') is None")
+    checks.append(f"{parent_state}.get('_placement_hook') is None")
     for name, module in zip(names, modules):
         state = bind(vars(module))
         if "_adapter_binding" in vars(module):
@@ -280,7 +280,7 @@ def _mutation_guard(parent, modules, names, packed=None, *, fields=_FIELDS, tens
                 checks.append(f"{state}.get({field!r}) is {bind(value)}")
         checks.extend((f"not {state}['_forward_hooks']", f"not {state}['_forward_pre_hooks']",
                        f"not {state}['_backward_hooks']", f"not {state}['_backward_pre_hooks']",
-                       f"{state}.get('_hf_hook') is None"))
+                       f"{state}.get('_placement_hook') is None"))
         for mapping_name in ("_parameters", "_buffers"):
             checks.append(f"{state}[{mapping_name!r}] is {bind(vars(module)[mapping_name])}")
         for mapping_name in mappings:
@@ -465,7 +465,7 @@ def _incompatible(modules, family=None):
             if not _frozen_lora(adapter):
                 return "LoRA operands must be materialized and frozen"
         if (module._forward_hooks or module._forward_pre_hooks or module._backward_hooks
-                or module._backward_pre_hooks or hasattr(module, "_hf_hook")):
+                or module._backward_pre_hooks or hasattr(module, "_placement_hook")):
             return "projection has runtime hooks"
         if module.out_features * module.bits % module.pack_dtype_bits:
             return "projection output is not packed-word aligned"
@@ -622,11 +622,11 @@ class _FusionGroup:
         return None if state is None else state.input_device
 
     def _key(self):
-        return (id(getattr(self.parent, "_hf_hook", None)), tuple(
+        return (id(getattr(self.parent, "_placement_hook", None)), tuple(
             (tuple(copy.deepcopy(value) if isinstance(value, (dict, list)) else value
                    for value in (getattr(m, field, None) for field in self.fields)), m.training, m.out_features,
              id(vars(m).get("_adapter_binding", vars(m).get("adapter"))), m.online_full_had, m.online_partial_had,
-             tuple(m._forward_hooks), tuple(m._forward_pre_hooks), id(getattr(m, "_hf_hook", None)),
+             tuple(m._forward_hooks), tuple(m._forward_pre_hooks), id(getattr(m, "_placement_hook", None)),
              tuple(tensor_cache_key(getattr(m, name, None)) for name in self.tensors))
             for m in self.modules
         ))
@@ -829,7 +829,7 @@ class _FusionGroup:
                 if "_adapter_binding" in vars(module):
                     if self.decision.family != "expert_gate_up" or not _eligible_selection(self.modules):
                         return "projection has a scoped adapter binding without a supported selection"
-                if module._forward_hooks or module._forward_pre_hooks or hasattr(module, "_hf_hook"):
+                if module._forward_hooks or module._forward_pre_hooks or hasattr(module, "_placement_hook"):
                     return "projection has runtime hooks"
             return None
 
@@ -840,7 +840,7 @@ class _FusionGroup:
                 self._invalidate_locked()
                 return False
             if (any(self.parent._modules.get(name) is not module for name, module in zip(self.names, self.modules))
-                    or any(module.training for module in self.modules) or hasattr(self.parent, "_hf_hook")
+                    or any(module.training for module in self.modules) or hasattr(self.parent, "_placement_hook")
                     or _incompatible(self.modules, self.decision.family)):
                 self._invalidate_locked()
                 return False
@@ -1130,7 +1130,7 @@ class FusionPlanner:
                         configs = [_effective_config(model.quantize_config, f"{layer_name}.{p}") for p in paths]
                         if configs[0] is None or any(c != configs[0] for c in configs[1:]):
                             reason = "effective quantization configurations differ or exclude a projection"
-                        elif hasattr(owner, "_hf_hook"):
+                        elif hasattr(owner, "_placement_hook"):
                             reason = "parent has offload hooks"
                         else:
                             reason = _incompatible(modules, family)

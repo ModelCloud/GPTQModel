@@ -75,7 +75,7 @@ def test_mps_spellings_still_take_the_single_device_shortcut():
     simple_dispatch_model(model, Placement({"0": "mps", "2": "mps:0"}))
 
     assert {parameter.device.type for parameter in model.parameters()} == {"mps"}
-    assert not any(hasattr(module, "_hf_hook") for module in model.modules())
+    assert not any(hasattr(module, "_placement_hook") for module in model.modules())
 
 
 @requires_mps
@@ -85,4 +85,4 @@ def test_all_mps_map_still_takes_the_single_device_shortcut():
     simple_dispatch_model(model, Placement({"0": "mps", "2": "mps"}))
 
     assert {parameter.device.type for parameter in model.parameters()} == {"mps"}
-    assert not any(hasattr(module, "_hf_hook") for module in model.modules())
+    assert not any(hasattr(module, "_placement_hook") for module in model.modules())

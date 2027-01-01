@@ -511,11 +511,11 @@ def _save_dispatch_fot_cache(requests, cache):
 
 class LongLlamaModelBase(TypedModelBase):
     config_class = LongLlamaConfig
-    _keep_in_fp32_modules_strict = ["rotary_emb.inv_freq"]
+    strict_fp32_patterns = ["rotary_emb.inv_freq"]
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["LongLlamaDecoderLayer"]
-    _skip_keys_device_placement = "cache"
+    no_split_modules = ["LongLlamaDecoderLayer"]
+    placement_skip_keys = "cache"
     _keys_to_ignore_on_load_unexpected = ["decoder\\.version"]
     _can_record_outputs = {
         "hidden_states": LongLlamaDecoderLayer,

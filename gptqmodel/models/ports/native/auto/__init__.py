@@ -719,7 +719,7 @@ class NativeTokenizer:
             registered = TokenizersBackend
         default = registered or TokenizersBackend
 
-        name_or_path = getattr(config, "_name_or_path", None)
+        name_or_path = getattr(config, "name_or_path", None)
         name_or_path = name_or_path.lower() if isinstance(name_or_path, str) else ""
         if any(fnmatch.fnmatch(name_or_path, pattern) for pattern in _TOKENIZER_BACKEND_MODEL_IDS):
             return TokenizersBackend

@@ -26,6 +26,8 @@ from typing import Any
 import pcre
 import torch
 
+from gptqmodel_torch.init_state import mark_initialized
+
 from .conversion_ops import ConversionOps
 from .conversion_utils import (
     _ComponentCache,
@@ -656,7 +658,7 @@ def set_param_for_module(model, target_name: str, param_value: torch.Tensor, loa
                 param_value = torch.nn.Parameter(
                     dtensor_param, requires_grad=ref.requires_grad and dtensor_param.is_floating_point()
                 )
-            param_value._is_hf_initialized = True
+            mark_initialized(param_value)
             setattr(module_obj, param_name, param_value)
 
 

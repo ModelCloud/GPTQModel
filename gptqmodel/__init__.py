@@ -488,6 +488,7 @@ from .models.ports.native.auto import NativeConfig as ModelConfig
 from .models.ports.native.auto import NativeProcessor as Processor
 from .models.ports.native.auto import NativeTokenizer as Tokenizer
 from .models.ports.runtime import CompileConfig, ConfigBase, ModelBase, TokenizerBase
+from .models.ports.runtime.moe import EXPERTS  # noqa: E402, F401
 from .packaging import GGUFPackageConfig, PackageConfig, package
 from .quantization import (
     KEEP,

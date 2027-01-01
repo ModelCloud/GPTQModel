@@ -7,6 +7,7 @@ import math
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import softcapped_eager_attn
 from gptqmodel_torch.baichuan_layers import RMSNorm
@@ -206,8 +207,8 @@ class T5Layer(GradientCheckpointingLayer):
 
 
 class T5ModelBase(TypedModelBase):
-    _supports_sdpa = True
-    _no_split_modules = ["T5Layer"]
+    attn_features = SDPA
+    no_split_modules = ["T5Layer"]
 
     def _init_weights(self, module):
         factor = self.config.initializer_factor

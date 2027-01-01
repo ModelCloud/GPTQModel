@@ -6,6 +6,7 @@ from dataclasses import replace
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.ergo_ops import ErgoFP32Linear, ErgoResidualGate, ErgoRMSNorm
 from gptqmodel_torch.nn import rms_norm_with_float32_gain
@@ -222,10 +223,9 @@ class ErgoDecoderLayer(GradientCheckpointingLayer):
 class ErgoModelBase(TypedModelBase):
     config_class = ErgoConfig
     base_model_prefix = "model"
-    _supports_sdpa = True
-    _supports_attention_backend = True
-    _no_split_modules = ["ErgoDecoderLayer"]
-    _keep_in_fp32_modules_strict = [
+    attn_features = SDPA
+    no_split_modules = ["ErgoDecoderLayer"]
+    strict_fp32_patterns = [
         "post_expert_norm", "pre_feedforward_layernorm", "norm", "token_embedding", "input_layernorm",
         "mlp.router.linear.weight", "post_feedforward_layernorm", "q_norm", "attn_residual_gate",
         "k_norm", "e_score_correction_bias", "feedforward_residual_gate", "post_attn_layernorm",

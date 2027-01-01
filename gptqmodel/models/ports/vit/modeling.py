@@ -6,6 +6,8 @@ import math
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
+
 from ..depth_anything.modeling import DinoV2Attn, DinoV2Embeddings
 from ..model_entry import TypedModelBase
 from ..native.clip.modeling_clip import CLIPMLP, CLIPAttn, CLIPEncoder, CLIPEncoderLayer
@@ -96,9 +98,8 @@ class ViTForImageClassification(TypedModelBase):
     base_model_prefix = "vit"
     main_input_name = "pixel_values"
     input_modalities = ("image",)
-    _supports_sdpa = True
-    _supports_attention_backend = True
-    _no_split_modules = ["ViTLayer"]
+    attn_features = SDPA
+    no_split_modules = ["ViTLayer"]
     _can_record_outputs = {"attentions": ViTAttn, "hidden_states": ViTLayer}
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
 

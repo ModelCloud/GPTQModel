@@ -6,6 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import encoder_eager_attn
 
@@ -119,9 +120,9 @@ class EncoderLayer(GradientCheckpointingLayer):
 class OmniASRAudioModel(TypedModelBase):
     config_class = OmniASRAudioConfig
     main_input_name = "input_values"
-    _supports_sdpa = True
+    attn_features = SDPA
     _can_record_outputs = {"hidden_states": EncoderLayer, "attentions": OutputRecorder(AudioAttn, index=1)}
-    _no_split_modules = ["EncoderLayer"]
+    no_split_modules = ["EncoderLayer"]
 
     def __init__(self, config):
         super().__init__(config)

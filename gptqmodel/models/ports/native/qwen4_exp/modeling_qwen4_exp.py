@@ -59,7 +59,7 @@ class Qwen4ExpTextDecoderLayer(Qwen4DecoderLayer):
 class Qwen4ExpTextModel(Qwen4TextModel):
     config_class = Qwen4ExpTextConfig
     layer_class = Qwen4ExpTextDecoderLayer
-    _no_split_modules = ["Qwen4ExpTextDecoderLayer"]
+    no_split_modules = ["Qwen4ExpTextDecoderLayer"]
 
     @classmethod
     def _can_set_experts_implementation(cls):

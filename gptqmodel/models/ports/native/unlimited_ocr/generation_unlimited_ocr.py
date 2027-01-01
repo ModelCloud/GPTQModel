@@ -18,10 +18,14 @@ from typing import Any
 
 import torch
 
-from ...runtime import GenerationConfig
-from ...runtime import LOGITS_PROCESSOR_INPUTS_DOCSTRING, LogitsProcessorList, NoRepeatNGramLogitsProcessor
-from ...runtime import GenerationMixin
-from ...runtime import add_start_docstrings
+from ...runtime import (
+    LOGITS_PROCESSOR_INPUTS_DOCSTRING,
+    GenerationConfig,
+    GenerationMixin,
+    LogitsProcessorList,
+    NoRepeatNGramLogitsProcessor,
+    add_start_docstrings,
+)
 
 
 class UnlimitedOcrSlidingWindowNoRepeatNgramLogitsProcessor(NoRepeatNGramLogitsProcessor):
@@ -100,6 +104,7 @@ class UnlimitedOcrGenerationMixin(GenerationMixin):
         model_kwargs: dict[str, Any] | None = None,
         negative_prompt_ids: torch.Tensor | None = None,
         negative_prompt_attention_mask: torch.Tensor | None = None,
+        generation_state=None,
     ) -> LogitsProcessorList:
         # Save original config value as we'll have to override it temporarily in this method.
         no_repeat_ngram_size = generation_config.no_repeat_ngram_size
@@ -121,6 +126,7 @@ class UnlimitedOcrGenerationMixin(GenerationMixin):
         try:
             # try/finally to make sure we revert temporary config modification
             processors = super()._get_logits_processor(
+                generation_state=generation_state,
                 generation_config=generation_config,
                 input_ids_seq_length=input_ids_seq_length,
                 encoder_input_ids=encoder_input_ids,

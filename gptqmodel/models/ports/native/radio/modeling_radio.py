@@ -6,21 +6,22 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 from torch.nn import functional as F
-from ...runtime import ModelOutput
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 
 from ...runtime import (
     BaseModelOutput,
     GradientCheckpointingLayer,
+    ModelOutput,
     can_return_tuple,
     capture_outputs,
     merge_with_config_defaults,
 )
+from ...runtime import initialization as init
 from ..auto import NativeModelBase
 from ..llama.modeling_llama import eager_attn_forward
 from .configuration_radio import RadioConfig
-from ...runtime import initialization as init
 
 
 @dataclass
@@ -202,8 +203,7 @@ class RadioModelBase(NativeModelBase):
     main_input_name = "pixel_values"
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _supports_sdpa = True
-    _supports_attention_backend = True
+    attn_features = SDPA
     _can_record_outputs = {"hidden_states": RadioLayer, "attentions": RadioAttn}
 
     def _init_weights(self, module):

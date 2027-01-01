@@ -6,6 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.attention import normalize_empty_attn_queries
 from gptqmodel_torch.blt_ops import (
     additive_mask as _additive,
@@ -88,8 +89,8 @@ class _BltBlock(GradientCheckpointingLayer):
 
 class _Backbone(NativeModelBase):
     base_model_prefix = "model"
-    _no_split_modules = ["_BltBlock", "_CrossAttn"]
-    _supports_sdpa = True
+    no_split_modules = ["_BltBlock", "_CrossAttn"]
+    attn_features = SDPA
 
     def __init__(self, config):
         super().__init__(config)
@@ -250,8 +251,8 @@ class BltLocalDecoder(_Backbone):
 class BltModel(NativeModelBase):
     config_class = BltConfig
     base_model_prefix = "model"
-    _no_split_modules = _Backbone._no_split_modules
-    _supports_sdpa = True
+    no_split_modules = _Backbone.no_split_modules
+    attn_features = SDPA
 
     def __init__(self, config):
         super().__init__(config)
@@ -333,8 +334,8 @@ class BltModel(NativeModelBase):
 class BltForCausalLM(NativeModelBase, GenerationMixin):
     config_class = BltConfig
     base_model_prefix = "model"
-    _no_split_modules = _Backbone._no_split_modules
-    _supports_sdpa = True
+    no_split_modules = _Backbone.no_split_modules
+    attn_features = SDPA
     _tied_weights_keys = {"lm_head.weight": "model.local_encoder.token_embedding.weight"}
     forward = LlamaForCausalLM.forward
 

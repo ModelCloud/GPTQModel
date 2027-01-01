@@ -117,7 +117,7 @@ class CohereCompassDecoderLayer(Cohere2DecoderLayer):
 class CohereCompassModelBase(CohereModelBase):
     config_class = CohereCompassConfig
     input_modalities = ("image", "video", "text")
-    _no_split_modules = ["CohereCompassDecoderLayer", "CohereCompassVisionBlock"]
+    no_split_modules = ["CohereCompassDecoderLayer", "CohereCompassVisionBlock"]
     _can_record_outputs = {"hidden_states": CohereCompassDecoderLayer, "attentions": CohereCompassAttn}
 
     def _init_weights(self, module):

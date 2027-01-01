@@ -20,9 +20,9 @@ class Inkling2LoopVisionModel(TypedModelBase):
     config_class = Inkling2LoopVisionConfig
     config: Inkling2LoopVisionConfig
     base_model_prefix = "vision_tower"
-    _can_set_experts_implementation_cached_value = True
+    supports_experts = True
     main_input_name = "pixel_values"
-    _no_split_modules = ["Inkling2LoopVisionLayer"]
+    no_split_modules = ["Inkling2LoopVisionLayer"]
 
     def _init_weights(self, module):
         super()._init_weights(module)

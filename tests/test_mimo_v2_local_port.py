@@ -637,7 +637,7 @@ def test_transformers5_rotary_buffers_default_routing_group_and_split_unit():
     ids = torch.tensor([[1, 5, 9, 11]])
     with torch.inference_mode():
         torch.testing.assert_close(model(ids).logits, grouped(ids).logits, atol=0, rtol=0)
-    assert type(model)._no_split_modules == ["MiMoV2DecoderLayer"]
+    assert type(model).no_split_modules == ["MiMoV2DecoderLayer"]
 
 
 def test_reject_single_expert_groups_before_forward():

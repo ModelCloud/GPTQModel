@@ -5,6 +5,7 @@
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.hunyuan_layers import hunyuan_route
 
@@ -23,6 +24,7 @@ from ...runtime import (
     use_experts_implementation,
 )
 from ...runtime import initialization as init
+from ...runtime.parallel_plan import ParallelPlan
 from ..auto import NativeModelBase
 from ..decoder_forward import PreNormDecoderForward
 from ..expert_forward import GatedExpertsForward
@@ -96,13 +98,10 @@ class HunYuanMoEV1ModelBase(NativeModelBase):
     config_class = HunYuanMoEV1Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["HunYuanMoEV1DecoderLayer"]
-    _supports_flash_attn = True
-    _supports_sdpa = True
-    _supports_flex_attn = True
-    _can_compile_fullgraph = True
-    _supports_attention_backend = True
-    _keep_in_fp32_modules_strict = ["router.wg"]
+    no_split_modules = ["HunYuanMoEV1DecoderLayer"]
+    attn_features = SDPA_FLEX | FLASH
+    supports_fullgraph = True
+    strict_fp32_patterns = ["router.wg"]
 
     def _init_weights(self, module):
         super()._init_weights(module)
@@ -166,9 +165,7 @@ class HunYuanMoEV1Model(HunYuanMoEV1ModelBase):
 
 class HunYuanMoEV1ForCausalLM(HunYuanMoEV1ModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
-    _tp_plan = {"lm_head": "colwise_gather_output"}
-    _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
-    _fsdp_plan = {"lm_head": "keep_full_weight"}
+    parallel_defaults = ParallelPlan.lm_head()
 
     def __init__(self, config):
         super().__init__(config)

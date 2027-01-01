@@ -20,6 +20,7 @@ from gptqmodel import (
     PlacementConfig,
     RemoteCodeConfig,
 )
+from gptqmodel.capabilities import FEATURE
 from gptqmodel.models.definitions.ovis import OvisQModel
 from gptqmodel.models.ports.ovis.configuration_ovis import OvisConfig
 from gptqmodel.models.ports.ovis.modeling_ovis import Ovis
@@ -464,7 +465,7 @@ def test_native_attention_backend_capability_and_numerical_parity(tmp_path, layo
     if source.config.llm_config.model_type == "gemma2":
         with pytest.raises(ValueError, match="does not support"):
             Ovis.load(tmp_path, attn_implementation="sdpa")
-        assert not source._supports_sdpa
+        assert FEATURE.ATTN_SDPA not in source.attn_features
         return
     sdpa = Ovis.load(tmp_path, attn_implementation="sdpa").eval()
     ids, pixels = inputs_for(source)

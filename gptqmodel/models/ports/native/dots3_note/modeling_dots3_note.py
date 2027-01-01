@@ -6,6 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import FEATURE, FLASH
 from gptqmodel_torch.activations import ACT2FN
 
 from ...rotary import PatternRotaryEmbedding
@@ -152,10 +153,9 @@ class Dots3NoteTextDecoderLayer(mla.DeepseekV3DecoderLayer):
 
 
 class Dots3NoteModelBase(mla.DeepseekV3ModelBase):
-    _keep_in_fp32_modules_strict = ["e_score_correction_bias", "router.weight"]
+    strict_fp32_patterns = ["e_score_correction_bias", "router.weight"]
 
-    _supports_flash_attn = False
-    _supports_flex_attn = False
+    attn_features = mla.DeepseekV3ModelBase.attn_features - FLASH - {FEATURE.ATTN_FLEX}
 
     @torch.no_grad()
     def _init_weights(self, module):
@@ -164,7 +164,7 @@ class Dots3NoteModelBase(mla.DeepseekV3ModelBase):
             module.reset_frequencies()
 
     config_class = Dots3NoteConfig
-    _no_split_modules = ["Dots3NoteTextDecoderLayer", "Dots3NoteAudioLayer", "Dots3NoteVisionBlock"]
+    no_split_modules = ["Dots3NoteTextDecoderLayer", "Dots3NoteAudioLayer", "Dots3NoteVisionBlock"]
     _can_record_outputs = {
         "hidden_states": Dots3NoteTextDecoderLayer,
         "attentions": Dots3NoteTextAttn,
@@ -330,8 +330,7 @@ class Dots3NoteAudioAdapter(nn.Module):
 
 class Dots3NoteAudioModelBase(Dots3NoteModelBase):
     input_modalities = "text"
-    _supports_flash_attn = True
-    _supports_flex_attn = True
+    attn_features = Dots3NoteModelBase.attn_features | FLASH | {FEATURE.ATTN_FLEX}
     config_class = Dots3NoteAudioConfig
     _can_record_outputs = {"hidden_states": Dots3NoteAudioLayer, "attentions": Dots3NoteAudioAttn}
 
@@ -488,7 +487,7 @@ class Dots3NoteVisionMerger(nn.Module):
 
 class Dots3NoteVisionModelBase(Dots3NoteModelBase):
     input_modalities = ("image", "video")
-    _supports_flash_attn = True
+    attn_features = Dots3NoteModelBase.attn_features | FLASH
     config_class = Dots3NoteVisionConfig
     _can_record_outputs = None
 

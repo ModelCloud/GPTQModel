@@ -6,6 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.log_mel_encoder import spatial_audio_token_count
 
 from ..model_entry import TypedModelBase
@@ -34,7 +35,7 @@ class Qwen3ASRForConditionalGeneration(TypedModelBase, GenerationMixin):
     config_class = Qwen3ASRConfig
     base_model_prefix = "model"
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
-    _supports_sdpa = True
+    attn_features = SDPA
 
     def __init__(self, config):
         super().__init__(config)

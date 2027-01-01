@@ -14,6 +14,7 @@ import numpy as np
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.openvla_ops import (
     PrismaticProjector,
     action_bounds,
@@ -89,9 +90,9 @@ class PrismaticForConditionalGeneration(TypedModelBase, GenerationMixin):
     config_class = PrismaticConfig
     base_model_prefix = ""
     main_input_name = "input_ids"
-    _supports_sdpa = True
-    _no_split_modules = ["PrismaticProjector", "LlamaDecoderLayer", "MistralDecoderLayer", "PhiDecoderLayer"]
-    _skip_keys_device_placement = ["cache"]
+    attn_features = SDPA
+    no_split_modules = ["PrismaticProjector", "LlamaDecoderLayer", "MistralDecoderLayer", "PhiDecoderLayer"]
+    placement_skip_keys = ["cache"]
 
     def __init__(self, config):
         super().__init__(config)

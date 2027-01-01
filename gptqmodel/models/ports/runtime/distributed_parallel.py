@@ -1049,7 +1049,7 @@ class AllReduceEP(EPImplementation):
 
 def _uses_megamoe(experts) -> bool:
     """Mega MoE experts exchange the tokens inside their kernel, so only ``MegaMoeEP`` can run them."""
-    return getattr(getattr(experts, "config", None), "_experts_implementation", None) == "deepgemm_megamoe"
+    return getattr(getattr(experts, "config", None), "resolved_experts", None) == "deepgemm_megamoe"
 
 
 class AutoEP(EPImplementation):

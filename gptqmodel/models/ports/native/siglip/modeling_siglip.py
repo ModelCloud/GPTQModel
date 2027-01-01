@@ -7,6 +7,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import FLASH, SDPA_FLEX
+
 from ...runtime import (
     BaseModelOutputWithPooling,
     GradientCheckpointingLayer,
@@ -138,11 +140,8 @@ class SiglipModelBase(NativeModelBase):
     base_model_prefix = "siglip"
     input_modalities = ("image", "text")
     supports_gradient_checkpointing = True
-    _supports_sdpa = True
-    _supports_flash_attn = True
-    _supports_flex_attn = True
-    _supports_attention_backend = True
-    _no_split_modules = ["SiglipEncoderLayer", "SiglipTextEmbeddings", "SiglipVisionEmbeddings"]
+    attn_features = SDPA_FLEX | FLASH
+    no_split_modules = ["SiglipEncoderLayer", "SiglipTextEmbeddings", "SiglipVisionEmbeddings"]
     _can_record_outputs = {"hidden_states": SiglipEncoderLayer, "attentions": SiglipAttn}
 
     @classmethod

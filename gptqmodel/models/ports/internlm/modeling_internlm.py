@@ -10,6 +10,7 @@ does not implement that computation.
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.nn import inverse_rms
 
 from ...dispatch import is_dispatch_cache
@@ -204,9 +205,9 @@ class InternLMModelBase(TypedModelBase):
     config_class = InternLMConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _supports_sdpa = True
-    _no_split_modules = ["InternLMDecoderLayer"]
-    _skip_keys_device_placement = ["cache"]
+    attn_features = SDPA
+    no_split_modules = ["InternLMDecoderLayer"]
+    placement_skip_keys = ["cache"]
 
     def _init_weights(self, module):
         if isinstance(module, InternLMRotaryEmbedding):

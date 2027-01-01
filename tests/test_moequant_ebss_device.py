@@ -69,7 +69,7 @@ def _assert_cpu_placement_restored(model: Qwen3MoeForCausalLM) -> None:
     assert all(parameter.device.type == "cpu" for parameter in model.parameters())
     assert all(buffer.device.type == "cpu" for buffer in model.buffers())
     assert not any(
-        getattr(module, "_hf_hook", None) is not None for module in model.modules()
+        getattr(module, "_placement_hook", None) is not None for module in model.modules()
     )
     with torch.inference_mode():
         output = model(input_ids=torch.tensor([[1, 2]]))

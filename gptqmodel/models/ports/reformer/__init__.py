@@ -68,7 +68,7 @@ class ReformerCausalLMOutput(CausalLMOutputWithPast):
 class ReformerModel(ReformerBackbone, NativeModelBase):
     config_class = ReformerConfig
     base_model_prefix = "reformer"
-    _no_split_modules = ["ReformerLayer"]
+    no_split_modules = ["ReformerLayer"]
 
     def __init__(self, config):
         super().__init__(config)
@@ -95,7 +95,7 @@ class ReformerHead(nn.Module):
 class ReformerModelWithLMHead(NativeModelBase, GenerationMixin):
     config_class = ReformerConfig
     base_model_prefix = "reformer"
-    _no_split_modules = ["ReformerLayer"]
+    no_split_modules = ["ReformerLayer"]
     # Older releases serialized constants that the attention code supplies.
     _keys_to_ignore_on_load_unexpected = {
         r"^reformer\.encoder\.layers\.\d+\.attention\.self_attention\.(?:self_)?mask_value_float(?:16|32)$",

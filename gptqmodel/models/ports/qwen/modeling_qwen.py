@@ -12,6 +12,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 
 from ...dispatch import is_dispatch_cache
@@ -172,8 +173,8 @@ class QWenBlock(nn.Module):
 class QWenModelBase(TypedModelBase):
     config_class = QWenConfig
     base_model_prefix = "transformer"
-    _no_split_modules = ["QWenBlock"]
-    _supports_sdpa = True
+    no_split_modules = ["QWenBlock"]
+    attn_features = SDPA
 
     @torch.no_grad()
     def _init_weights(self, module):

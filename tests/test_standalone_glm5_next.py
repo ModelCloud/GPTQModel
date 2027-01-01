@@ -91,7 +91,7 @@ def _reference():
         image_token_id=_IMAGE, video_token_id=_VIDEO,
     )
     config.resolved_attn = "eager"
-    config._experts_implementation = "eager"
+    config.resolved_experts = "eager"
     with torch.random.fork_rng(devices=[]), torch.no_grad():
         torch.manual_seed(290)
         model = Glm5NextForConditionalGeneration(config).eval()

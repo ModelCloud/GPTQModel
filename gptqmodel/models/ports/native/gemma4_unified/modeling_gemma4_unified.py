@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.gemma4_media import Gemma4UnifiedMultimodalEmbedder, Gemma4UnifiedVisionEmbedder
 
 from ...runtime import (
@@ -154,11 +155,11 @@ class Gemma4UnifiedTextDecoderLayer(GradientCheckpointingLayer):
 class Gemma4UnifiedModelBase(NativeModelBase):
     config_class = Gemma4UnifiedConfig
     base_model_prefix = "model"
-    _supports_sdpa = _supports_flash_attn = _supports_flex_attn = True
-    _supports_attention_backend = _can_compile_fullgraph = True
+    attn_features = SDPA_FLEX | FLASH
+    supports_fullgraph = True
     supports_gradient_checkpointing = True
     input_modalities = ("image", "text", "video", "audio")
-    _no_split_modules = ["Gemma4UnifiedTextDecoderLayer"]
+    no_split_modules = ["Gemma4UnifiedTextDecoderLayer"]
 
     @torch.no_grad()
     def _init_weights(self, module):

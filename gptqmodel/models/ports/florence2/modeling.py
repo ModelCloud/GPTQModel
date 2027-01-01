@@ -7,6 +7,7 @@ import math
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import encoder_eager_attn
 from gptqmodel_torch.llama_layers import TwoProjectionMLP
@@ -158,8 +159,8 @@ class Florence2ForConditionalGeneration(TypedModelBase, GenerationMixin):
     config_class = Florence2Config
     input_modalities = ("image", "text")
     supports_gradient_checkpointing = True
-    _supports_sdpa = True
-    _no_split_modules = ["Florence2VisionLayer", "BartEncoderLayer", "BartDecoderLayer"]
+    attn_features = SDPA
+    no_split_modules = ["Florence2VisionLayer", "BartEncoderLayer", "BartDecoderLayer"]
     _tied_weights_keys = {
         "lm_head.weight": "model.language_model.shared.weight",
         "model.language_model.encoder.token_embedding.weight": "model.language_model.shared.weight",

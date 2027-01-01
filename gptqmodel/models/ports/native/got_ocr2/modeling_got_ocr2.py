@@ -141,7 +141,7 @@ class GotOcr2VisionEncoder(GotOcr2ModelBase):
     config_class = GotOcr2VisionConfig
     input_modalities = ("image",)
     _can_record_outputs = {"hidden_states": GotOcr2VisionLayer, "attentions": GotOcr2VisionAttn}
-    _no_split_modules = ["GotOcr2VisionLayer"]
+    no_split_modules = ["GotOcr2VisionLayer"]
 
     def __init__(self, config):
         super().__init__(config)

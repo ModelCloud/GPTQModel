@@ -67,7 +67,7 @@ from gptqmodel_torch import defusing as defuser
 
 from ..adapter.adapter import Adapter, normalize_adapter
 from ..adapter.remote import RemoteAdapter, configure_explicit_remote_adapter, resolve_checkpoint_adapter_path
-from ..capabilities import ATTN, capabilities_for
+from ..capabilities import ATTN, FEATURE, capabilities_for
 from ..load_config import HUB_FIELDS
 from ..nn_modules.exllamav3 import ExllamaV3Linear
 from ..nn_modules.exllamav3_torch import ExllamaV3TorchLinear
@@ -180,16 +180,16 @@ log = setup_logger()
 def _model_keep_in_fp32_strict_names(model) -> Optional[List[str]]:
     """Concrete runtime tensor names the model pins to fp32 for every half dtype.
 
-    transformers 5.x declares these on ``_keep_in_fp32_modules_strict`` and
-    keeps them fp32 for fp16 *and* bf16. The checkpoint loader only honors
-    ``keep_in_fp32_modules`` for fp16, so the quantized-load path restores
+    Native ports declare these on ``strict_fp32_patterns`` and
+    keep them fp32 for fp16 *and* bf16. The checkpoint loader only honors
+    ``fp32_patterns`` for fp16, so the quantized-load path restores
     them explicitly (issue #5151). Buffers are included: the DeepSeek-V3 /
     GLM-4.x routers store ``e_score_correction_bias`` as a buffer, and ERNIE
     declares the ``gate.weight`` parameter.
     """
 
     matcher = _compile_keep_in_fp32_matcher(
-        model, attrs=("_keep_in_fp32_modules_strict",)
+        model, attrs=("strict_fp32_patterns",)
     )
     if matcher is None:
         return None
@@ -2315,16 +2315,6 @@ def _definition_model_class(definition, config: ConfigBase):
     return None
 
 
-def _model_class_supports_flash_attn(model_class) -> bool | None:
-    if model_class is None:
-        return None
-    if hasattr(model_class, "_supports_flash_attn_2"):
-        return bool(getattr(model_class, "_supports_flash_attn_2"))
-    if hasattr(model_class, "_supports_flash_attn"):
-        return bool(getattr(model_class, "_supports_flash_attn"))
-    return None
-
-
 def _validate_attn_target(attn: AttnConfig, config, device, dtype) -> None:
     issue = attn_issue(attn.backend, config, device, dtype, local_only=False)
     if issue:
@@ -2334,7 +2324,7 @@ def _validate_attn_target(attn: AttnConfig, config, device, dtype) -> None:
 def _auto_flash2(definition, config, device, dtype) -> bool:
     return (
         selector_device_family(device) in (DEVICE.CUDA, DEVICE.ROCM)
-        and _supports_flash_attn_2(definition, config)
+        and _definition_supports_flash2(definition, config)
         and is_flash_attn_2_available()
         and attn_issue(ATTN.FLASH2, config, device, dtype, local_only=True) is None
     )
@@ -2351,15 +2341,15 @@ def _quantized_attn_args(definition, config, device, attn: Optional[AttnConfig],
     return {}
 
 
-def _supports_flash_attn_2(definition, config: ConfigBase) -> bool:
+def _definition_supports_flash2(definition, config: ConfigBase) -> bool:
     """Detect whether the class ``definition`` builds exposes FA2 kernels."""
 
     name = getattr(config, "gptqmodel_source_model_type", getattr(config, "model_type", ""))
     caps = capabilities_for(definition, str(name).lower())
     if caps.attention_known:
         return ATTN.FLASH2 in caps.attention
-    # Third-party definitions may predate the capability contract.
-    return bool(_model_class_supports_flash_attn(_definition_model_class(definition, config)))
+    model_class = _definition_model_class(definition, config)
+    return FEATURE.ATTN_FLASH2 in getattr(model_class, "attn_features", ())
 
 
 def _iter_nested_configs(config: ConfigBase):

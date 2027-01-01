@@ -5,6 +5,8 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
+
 from ..ctc import greedy_ctc_output
 from ..model_entry import TypedModelBase
 from ..native.llama.modeling_llama import LlamaModel
@@ -24,7 +26,7 @@ from .configuration import OmniASRConfig, OmniASRCTCConfig
 class OmniASRCTCModel(TypedModelBase):
     config_class = OmniASRCTCConfig
     main_input_name = "input_values"
-    _supports_sdpa = True
+    attn_features = SDPA
 
     def __init__(self, config):
         super().__init__(config)
@@ -38,7 +40,7 @@ class OmniASRCTCModel(TypedModelBase):
 class OmniASRForCTC(TypedModelBase):
     config_class = OmniASRCTCConfig
     main_input_name = "input_values"
-    _supports_sdpa = True
+    attn_features = SDPA
 
     def __init__(self, config):
         super().__init__(config)
@@ -86,7 +88,7 @@ class SpeechDecoderOutput(BaseModelOutputWithPast):
 
 class OmniASRModel(TypedModelBase):
     config_class = OmniASRConfig
-    _supports_sdpa = True
+    attn_features = SDPA
 
     def __init__(self, config):
         super().__init__(config)
@@ -142,7 +144,7 @@ class OmniASRModel(TypedModelBase):
 
 class OmniASRForConditionalGeneration(TypedModelBase, GenerationMixin):
     config_class = OmniASRConfig
-    _supports_sdpa = True
+    attn_features = SDPA
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
 
     def __init__(self, config):

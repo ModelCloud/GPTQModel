@@ -5,6 +5,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import FEATURE
+
 from ..beit.modeling import BeitEmbeddings, BeitEncoder, BeitLayer
 from ..depth_anything.modeling import (
     DepthAnythingOutput,
@@ -162,9 +164,8 @@ class ZoeDepthForDepthEstimation(DinoV2ModelBase):
     base_model_prefix = "backbone"
     main_input_name = "pixel_values"
     input_modalities = ("image",)
-    _supports_sdpa = True
-    _supports_attention_backend = True
-    _no_split_modules = ["ZoeLayer"]
+    attn_features = DinoV2ModelBase.attn_features | {FEATURE.ATTN_SDPA}
+    no_split_modules = ["ZoeLayer"]
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
 
     def __init__(self, config):

@@ -77,7 +77,7 @@ class Qwen3NextDecoderLayer(HybridDecoderLayer):
 
 class Qwen3NextModelBase(HybridModelBase):
     config_class = Qwen3NextConfig
-    _no_split_modules = ["Qwen3NextDecoderLayer", "Qwen3NextVisionBlock"]
+    no_split_modules = ["Qwen3NextDecoderLayer", "Qwen3NextVisionBlock"]
 
 
 class Qwen3NextModel(HybridTextModel, Qwen3NextModelBase):

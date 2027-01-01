@@ -102,7 +102,7 @@ def _assert_file_backed(module, path):
     assert getattr(module, FILE_BACKED_ATTR, None) == str(path)
     assert path.is_file()
     assert not any(t.is_meta for t in list(module.parameters()) + list(module.buffers()))
-    assert getattr(module, "_hf_hook", None) is None
+    assert getattr(module, "_placement_hook", None) is None
     real = os.path.realpath(path)
     ranges = []
     with open("/proc/self/maps") as handle:

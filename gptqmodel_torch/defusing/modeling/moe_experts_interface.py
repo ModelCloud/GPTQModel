@@ -34,6 +34,7 @@ from gptqmodel_torch.defusing.utils.common import (
     matches_module_name_filter,
 )
 from gptqmodel_torch.defusing.utils.device import clear_memory, model_accelerator_devices, to_meta
+from gptqmodel_torch.init_state import mark_initialized
 
 
 logger = LogBar(__name__)
@@ -645,9 +646,9 @@ def _unfuse_experts_weights_inplace(
     # _initialize_weights skips them. Without this, the model's _init_weights
     # tries to access the original fused attributes (e.g., gate_up_proj) which
     # no longer exist after unfusing.
-    module._is_hf_initialized = True
+    mark_initialized(module)
     for child in module.modules():
-        child._is_hf_initialized = True
+        mark_initialized(child)
 
     # Install compact repr to collapse identical expert containers in print output
     _install_compact_expert_repr(module)

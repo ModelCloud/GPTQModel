@@ -49,7 +49,7 @@ class Ministral3DecoderLayer(mistral.MistralDecoderLayer):
 
 class Ministral3ModelBase(mistral.MistralModelBase):
     config_class = Ministral3Config
-    _no_split_modules = ["Ministral3DecoderLayer"]
+    no_split_modules = ["Ministral3DecoderLayer"]
     _can_record_outputs = {"hidden_states": Ministral3DecoderLayer, "attentions": Ministral3Attn}
 
 

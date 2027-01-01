@@ -4,6 +4,8 @@
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import FEATURE
+
 from ..depth_anything.modeling import DinoV2Attn, DinoV2Embeddings, DinoV2Encoder, DinoV2ModelBase
 from ..runtime import BaseModelOutputWithPooling, ImageClassifierOutput, can_return_tuple, capture_outputs
 from ..runtime import initialization as init
@@ -17,9 +19,8 @@ class Dinov2Model(DinoV2ModelBase):
     main_input_name = "pixel_values"
     base_model_prefix = "dinov2"
     input_modalities = ("image",)
-    _supports_sdpa = True
-    _supports_attention_backend = True
-    _no_split_modules = ["DinoV2Layer"]
+    attn_features = DinoV2ModelBase.attn_features | {FEATURE.ATTN_SDPA}
+    no_split_modules = ["DinoV2Layer"]
     _can_record_outputs = {"attentions": DinoV2Attn}
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
 

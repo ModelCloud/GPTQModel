@@ -4,6 +4,7 @@
 """Integrated MoonViT wrapper for LocateAnything."""
 
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.locateanything_vision import (
     MoonViT,
     MoonViTPositionTable,
@@ -21,9 +22,8 @@ class MoonViTModelBase(MoonViT, TypedModelBase):
     config: MoonViTConfig
     base_model_prefix = "vision_model"
     main_input_name = "pixel_values"
-    _supports_sdpa = True
-    _supports_flash_attn = False
-    _no_split_modules = ["MoonViTBlock"]
+    attn_features = SDPA
+    no_split_modules = ["MoonViTBlock"]
 
     def __init__(self, config: MoonViTConfig):
         if config.resolved_attn == "flash_attention_2":

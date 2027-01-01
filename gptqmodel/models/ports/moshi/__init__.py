@@ -77,7 +77,7 @@ class MoshiDecoderLayer(GradientCheckpointingLayer):
 class MoshiModel(LlamaModelBase):
     config_class = MoshiConfig
     output_class = MistralModel.output_class
-    _no_split_modules = ["MoshiDecoderLayer"]
+    no_split_modules = ["MoshiDecoderLayer"]
     _can_record_outputs = {"hidden_states": MoshiDecoderLayer, "attentions": MistralAttn}
     forward = MistralModel.forward
 
@@ -93,7 +93,7 @@ class MoshiModel(LlamaModelBase):
 
 class MoshiForCausalLM(LlamaForCausalLM):
     config_class = MoshiConfig
-    _no_split_modules = MoshiModel._no_split_modules
+    no_split_modules = MoshiModel.no_split_modules
     _can_record_outputs = MoshiModel._can_record_outputs
 
     def __init__(self, config):

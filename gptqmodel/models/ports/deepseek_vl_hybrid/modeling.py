@@ -8,6 +8,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import FEATURE, FLASH
+
 from ..native.deepseek_ocr2.modeling_deepseek_ocr2 import DeepseekOcr2SamVisionProj
 from ..native.deepseek_vl.modeling_deepseek_vl import (
     DeepseekVLBaseModelOutputWithPast,
@@ -35,7 +37,7 @@ class DeepseekVLHybridVisionOutput(BaseModelOutputWithPooling):
 
 class DeepseekVLHybridSamEncoder(GotOcr2VisionEncoder):
     config_class = DeepseekVLHybridSamConfig
-    _supports_sdpa = True
+    attn_features = GotOcr2VisionEncoder.attn_features | {FEATURE.ATTN_SDPA}
 
     @classmethod
     def _can_set_attn_implementation(cls):
@@ -70,7 +72,7 @@ class DeepseekVLHybridAligner(nn.Module):
 
 class DeepseekVLHybridModelBase(DeepseekVLModelBase):
     config_class = DeepseekVLHybridConfig
-    _supports_flash_attn = False
+    attn_features = DeepseekVLModelBase.attn_features - FLASH
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint)
 
     def _init_weights(self, module):

@@ -149,7 +149,7 @@ class _Decoder(BartModelBase):
 
 class DecoderForCausalLM(BartModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.decoder.token_embedding.weight"}
-    _no_split_modules = ["BartDecoderLayer", "XGLMDecoderLayer"]
+    no_split_modules = ["BartDecoderLayer", "XGLMDecoderLayer"]
     head_name = "lm_head"
 
     def __init__(self, config):

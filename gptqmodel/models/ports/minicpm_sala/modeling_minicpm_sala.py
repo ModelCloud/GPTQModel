@@ -10,6 +10,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
 from gptqmodel_torch.lightning import lightning_blocks, lightning_head_rates
@@ -495,9 +496,9 @@ class MiniCPMSALAModelBase(TypedModelBase):
     config_class = MiniCPMSALAConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _supports_sdpa = True
-    _no_split_modules = ["MiniCPMSALADecoderLayer"]
-    _skip_keys_device_placement = ["cache"]
+    attn_features = SDPA
+    no_split_modules = ["MiniCPMSALADecoderLayer"]
+    placement_skip_keys = ["cache"]
     _can_record_outputs = {
         "hidden_states": MiniCPMSALADecoderLayer,
         "attentions": [MiniCPMSALAAttn, MiniCPMSALALightningAttn],

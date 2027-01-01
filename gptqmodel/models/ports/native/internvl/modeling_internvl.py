@@ -6,6 +6,7 @@ from math import isqrt
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import FEATURE
 from gptqmodel_torch.activations import ACT2FN
 
 from ...runtime import (
@@ -157,13 +158,12 @@ class InternVLVisionEncoder(nn.Module):
 
 
 class InternVLVisionModelBase(DeepseekVLModelBase):
-    _supports_flex_attn = True
-    _supports_attention_backend = True
+    attn_features = DeepseekVLModelBase.attn_features | {FEATURE.ATTN_FLEX}
     config_class = InternVLVisionConfig
     input_modalities = ("image",)
     main_input_name = "pixel_values"
     _can_record_outputs = {"attentions": InternVLVisionAttn, "hidden_states": InternVLVisionLayer}
-    _no_split_modules = ["InternVLVisionLayer"]
+    no_split_modules = ["InternVLVisionLayer"]
 
     def _init_weights(self, module):
         super()._init_weights(module)
@@ -199,8 +199,7 @@ class InternVLVisionModel(InternVLVisionModelBase):
 
 
 class InternVLModelBase(DeepseekVLModelBase):
-    _supports_flex_attn = True
-    _supports_attention_backend = True
+    attn_features = DeepseekVLModelBase.attn_features | {FEATURE.ATTN_FLEX}
     config_class = InternVLConfig
 
 

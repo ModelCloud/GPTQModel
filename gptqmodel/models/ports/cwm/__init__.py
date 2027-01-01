@@ -15,6 +15,7 @@ from ..native.llama.modeling_llama import (
 )
 from ..native.qwen2.modeling_qwen2 import Qwen2Attn, Qwen2Model
 from ..runtime import GenerationMixin, GradientCheckpointingLayer
+from ..runtime.parallel_plan import ParallelPlan
 
 
 class CwmConfig(LlamaConfig):
@@ -67,7 +68,7 @@ class _CwmLayer(GradientCheckpointingLayer):
 class CwmModel(LlamaModelBase):
     config_class = CwmConfig
     forward = Qwen2Model.forward
-    _no_split_modules = ["_CwmLayer"]
+    no_split_modules = ["_CwmLayer"]
     _can_record_outputs = {"hidden_states": _CwmLayer, "attentions": _CwmAttn}
 
     def __init__(self, config):
@@ -84,9 +85,8 @@ class CwmModel(LlamaModelBase):
 class CwmForCausalLM(LlamaModelBase, GenerationMixin):
     forward = LlamaForCausalLM.forward
     _tied_weights_keys = LlamaForCausalLM._tied_weights_keys
-    _tp_plan = LlamaForCausalLM._tp_plan
-    _pp_plan = LlamaForCausalLM._pp_plan
-    _no_split_modules = CwmModel._no_split_modules
+    parallel_defaults = ParallelPlan.lm_head(fsdp=False)
+    no_split_modules = CwmModel.no_split_modules
     _can_record_outputs = CwmModel._can_record_outputs
     config_class = CwmConfig
 

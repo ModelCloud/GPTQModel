@@ -6,6 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import dbrx_activation
 from gptqmodel_torch.nn import dbrx_topk
 
@@ -159,12 +160,9 @@ class DbrxBlock(GradientCheckpointingLayer):
 class DbrxModelBase(NativeModelBase):
     config_class = DbrxConfig
     base_model_prefix = "transformer"
-    _no_split_modules = ["DbrxBlock"]
+    no_split_modules = ["DbrxBlock"]
     supports_gradient_checkpointing = True
-    _supports_sdpa = True
-    _supports_flash_attn = True
-    _supports_flex_attn = True
-    _supports_attention_backend = True
+    attn_features = SDPA_FLEX | FLASH
     _can_record_outputs = {"hidden_states": DbrxBlock, "attentions": DbrxAttn,
                            "router_logits": OutputRecorder(DbrxRouter, index=0)}
 

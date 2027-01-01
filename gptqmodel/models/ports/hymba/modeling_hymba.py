@@ -15,6 +15,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel.models.dispatch import is_dispatch_cache
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
@@ -425,14 +426,14 @@ class HymbaModelBase(TypedModelBase):
     config_class = HymbaConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["HymbaDecoderLayer"]
+    no_split_modules = ["HymbaDecoderLayer"]
     # The mixer builds `A_log` from an explicit fp32 `A` and reads it back as
     # fp32; keep it fp32 under every half dtype so the loaded model is exactly
     # what the constructor intended (#4888).
-    _keep_in_fp32_modules_strict = ["A_log"]
-    _skip_keys_device_placement = ["cache"]
-    _supports_sdpa = True
-    _is_stateful = True
+    strict_fp32_patterns = ["A_log"]
+    placement_skip_keys = ["cache"]
+    attn_features = SDPA
+    stateful = True
     _can_record_outputs = {
         "hidden_states": HymbaDecoderLayer,
         "router_logits": OutputRecorder(HymbaSparseMoeBlock, index=1),

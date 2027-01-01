@@ -5,6 +5,8 @@
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
+
 from ..model_entry import TypedModelBase
 from ..native.clip.modeling_clip import CLIPAttn, CLIPEncoder, CLIPEncoderLayer
 from ..runtime import BaseModelOutputWithPooling, SequenceClassifierOutput, can_return_tuple, capture_outputs
@@ -54,7 +56,7 @@ class ASTModel(TypedModelBase):
     config_class = ASTConfig
     base_model_prefix = ""
     main_input_name = "input_values"
-    _supports_sdpa = True
+    attn_features = SDPA
     _owns_checkpoint_key_normalization = True
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
     _can_record_outputs = {"hidden_states": ASTLayer, "attentions": ASTAttn}

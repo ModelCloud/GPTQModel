@@ -37,6 +37,7 @@ def test_defaults_and_serialization_match_framework(tmp_path):
     theirs = FrameworkGenerationConfig()
 
     expected = theirs.to_dict()
+    expected.pop("_from_model_config", None)
     assert expected.pop("continuous_batching_config", None) is None
     assert ours.to_dict() == expected
     assert ours.to_json_string() == theirs.to_json_string()
@@ -74,6 +75,7 @@ def test_from_model_config_and_update_match_framework():
     theirs = FrameworkGenerationConfig.from_model_config(model_config)
 
     expected = theirs.to_dict()
+    expected.pop("_from_model_config", None)
     assert expected.pop("continuous_batching_config", None) is None
     assert ours.to_dict() == expected
 
@@ -216,3 +218,29 @@ def test_batch_scheduler_rejects_unimplemented_kv_modes():
                    KVCacheConfig(backend="paged", attn="gather")):
         with pytest.raises(ValueError, match="native paged"):
             ContinuousBatchingConfig(kv=policy)
+
+
+def test_native_provenance_is_local_and_tracks_generation_edits(tmp_path):
+    from gptqmodel.models.ports.runtime import ConfigBase
+
+    model = ConfigBase(name_or_path=tmp_path, _name_or_path="stale")
+    assert model.name_or_path == str(tmp_path)
+    assert not hasattr(model, "_name_or_path")
+    assert {"name_or_path", "_name_or_path"}.isdisjoint(model.to_dict())
+
+    settings = {"eos_token_id": 2, "_from_model_config": False, "hidden_size": 64}
+    generated = GenerationConfig.from_model_config(settings)
+    assert settings["_from_model_config"] is False
+    assert generated.origin.model_defaults
+    assert not hasattr(generated, "hidden_size")
+    assert {"origin", "_from_model_config", "_original_object_hash"}.isdisjoint(generated.to_dict())
+    generated.save(tmp_path)
+    loaded = GenerationConfig.load(tmp_path)
+    assert not loaded.origin.model_defaults
+    assert loaded.origin.loaded_hash == hash(loaded)
+    loaded.max_new_tokens = 5
+    assert loaded.origin.loaded_hash != hash(loaded)
+
+    sidecar = GenerationConfig.from_dict({"origin": {}, "model_defaults": True, "custom_setting": 4})
+    assert not sidecar.origin.model_defaults
+    assert sidecar.custom_setting == 4

@@ -185,4 +185,4 @@ def test_shared_expert_implementation_supports_grouped_mm(model_class):
     config = model_class.config_class(num_hidden_layers=1, experts_implementation="grouped_mm")
     with torch.device("meta"):
         model = model_class(config)
-    assert model.model.config._experts_implementation == "grouped_mm"
+    assert model.model.config.resolved_experts == "grouped_mm"

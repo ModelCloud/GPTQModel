@@ -206,10 +206,9 @@ class BrumbyDecoderLayer(GradientCheckpointingLayer):
 class BrumbyModelBase(TypedModelBase):
     config_class = BrumbyConfig
     base_model_prefix = "model"
-    _no_split_modules = ["BrumbyDecoderLayer"]
-    _skip_keys_device_placement = ["cache"]
-    _supports_attention_backend = False
-    _can_compile_fullgraph = False
+    no_split_modules = ["BrumbyDecoderLayer"]
+    placement_skip_keys = ["cache"]
+    supports_fullgraph = False
     supports_gradient_checkpointing = True
     _can_record_outputs = {"hidden_states": BrumbyDecoderLayer}
 

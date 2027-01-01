@@ -50,7 +50,7 @@ def _reduce_isolated_module(module, protocol):
     cls = type(module)
     state = module.__getstate__().copy()
     forwards = {}
-    for name in ("forward", "_old_forward"):
+    for name in ("forward", "_placement_forward"):
         method = state.get(name)
         if isinstance(method, MethodType) and method.__self__ is module:
             forwards[name] = state.pop(name).__func__

@@ -9,6 +9,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.attention import encoder_eager_attn
 
 from ..d_fine.decoder import RegressionHead
@@ -211,7 +212,7 @@ class DetrForObjectDetection(TypedModelBase):
     background_classes = 1
     config_class = DetrConfig
     main_input_name = "pixel_values"
-    _supports_sdpa = True
+    attn_features = SDPA
 
     def __init__(self, config):
         super().__init__(config)

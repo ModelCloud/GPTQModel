@@ -262,7 +262,7 @@ def restore_offloaded_modules(
 def _owns_offload_hook(module: nn.Module) -> bool:
     """Whether ``module`` itself carries a disk-offload hook."""
 
-    pending = [getattr(module, "_hf_hook", None)]
+    pending = [getattr(module, "_placement_hook", None)]
     while pending:
         hook = pending.pop()
         if hook is None:
@@ -339,7 +339,7 @@ def restore_disk_offloaded_modules(
     # once its subtree is fully materialized.
     if not unresolved:
         for name, module in model.named_modules():
-            hook = module.__dict__.get("_hf_hook")
+            hook = module.__dict__.get("_placement_hook")
             if (
                 isinstance(hook, AlignDevicesHook)
                 and not getattr(hook, "offload", False)
@@ -1177,7 +1177,7 @@ def _possible_offload_dirs_from_hook(mod: nn.Module) -> Set[str]:
     We *feature-detect* known attributes but never rely on them for correctness.
     """
     dirs: Set[str] = set()
-    hook = getattr(mod, "_hf_hook", None)
+    hook = getattr(mod, "_placement_hook", None)
     wm = getattr(hook, "weights_map", None) if hook is not None else None
 
     for attr in ("save_folder", "folder", "base_folder", "offload_dir"):
@@ -1201,7 +1201,7 @@ def _restore_leaves_from_weights_map(mod: nn.Module, device: torch.device, dtype
     Returns True if handled, False to fall back to align+clone.
     """
     wm = None
-    for hook in iter_hooks(getattr(mod, "_hf_hook", None)):
+    for hook in iter_hooks(getattr(mod, "_placement_hook", None)):
         if isinstance(hook, AlignDevicesHook) and hook.offload and hook.weights_map is not None:
             wm = hook.weights_map
     if wm is None:
@@ -1245,7 +1245,7 @@ def _drop_restored_class_forward(module: nn.Module) -> None:
     """Return ``forward`` dispatch to the module's class after hook removal.
 
     ``remove_hook_from_module`` restores the pre-hook forward by assigning the
-    bound method to the instance (``module.forward = module._old_forward``).
+    bound method to the instance (``module.forward = module._placement_forward``).
     That pins the class the module had when it was offloaded: a later
     in-place kernel switch (``rehome_quantized_kernel`` swapping AWQ GEMM for
     the portable Torch kernel) would keep running the old class's forward.

@@ -35,8 +35,8 @@ class V41CausalLMOutput(CausalLMOutputWithPast):
 
 class DeepSeekV41FlashForCausalLM(V41Backbone, TypedModelBase, GenerationMixin):
     config_class = DeepSeekV41FlashConfig
-    _no_split_modules = ["V41DecoderLayer", "V41DraftLayer", "V41VisionTower", "V41Aligner"]
-    _is_stateful = True
+    no_split_modules = ["V41DecoderLayer", "V41DraftLayer", "V41VisionTower", "V41Aligner"]
+    stateful = True
 
     backbone_output = V41CausalLMOutput
 

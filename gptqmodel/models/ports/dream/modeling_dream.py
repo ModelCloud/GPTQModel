@@ -26,6 +26,8 @@ from typing import Optional, Tuple, Union
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
+
 from ..model_entry import TypedModelBase
 from ..native.qwen2.modeling_qwen2 import (
     Qwen2MLP as DreamMLP,
@@ -186,10 +188,10 @@ class DreamModelBase(TypedModelBase):
     config_class = DreamConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["DreamDecoderLayer"]
-    _skip_keys_device_placement = ["cache"]
+    no_split_modules = ["DreamDecoderLayer"]
+    placement_skip_keys = ["cache"]
     generation_config_class = DreamGenerationConfig
-    _supports_sdpa = True
+    attn_features = SDPA
     _can_record_outputs = {"hidden_states": DreamDecoderLayer, "attentions": DreamAttn}
     # Weight and RoPE buffer init is the native ModelBase._init_weights.
 

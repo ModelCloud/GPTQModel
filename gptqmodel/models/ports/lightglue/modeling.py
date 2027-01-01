@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.attention import eager_gqa_forward
 
 from ..model_entry import TypedModelBase
@@ -115,8 +116,7 @@ class LightGlueForKeypointMatching(TypedModelBase):
     config_class = LightGlueConfig
     main_input_name = "pixel_values"
     input_modalities = ("image",)
-    _supports_sdpa = True
-    _supports_attention_backend = True
+    attn_features = SDPA
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
 
     def __init__(self, config):

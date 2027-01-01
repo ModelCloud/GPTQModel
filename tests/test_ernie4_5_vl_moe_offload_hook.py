@@ -146,7 +146,7 @@ def test_hook_end_with_disk_offload_keeps_modules_registered(tmp_path):
     for module in released:
         assert is_file_backed(module), module
         assert not module.weight.is_meta and module.weight.device.type == "cpu"
-        assert not hasattr(module, "_hf_hook")
+        assert not hasattr(module, "_placement_hook")
         assert str(tmp_path) in getattr(module, FILE_BACKED_ATTR)
 
 
@@ -707,7 +707,7 @@ def test_release_module_skips_never_materialized_meta_module():
 
     assert core_model.vision_tower is vision_tower
     assert core_model.vision_tower.weight.is_meta
-    assert not hasattr(core_model.vision_tower, "_hf_hook")
+    assert not hasattr(core_model.vision_tower, "_placement_hook")
 
 
 @pytest.mark.parametrize("offload_to_disk", [True, False])

@@ -9,6 +9,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel.models.ports.model_entry import TypedModelBase
 from gptqmodel.models.ports.ricursive.configuration_ricursive import RicursiveConfig
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
@@ -291,9 +292,9 @@ class RicursiveModelBase(TypedModelBase):
     config_class = RicursiveConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["RicursiveDecoderLayer"]
-    _skip_keys_device_placement = ["cache"]
-    _supports_sdpa = True
+    no_split_modules = ["RicursiveDecoderLayer"]
+    placement_skip_keys = ["cache"]
+    attn_features = SDPA
     _can_record_outputs = {"hidden_states": RicursiveDecoderLayer, "attentions": RicursiveAttn}
 
 

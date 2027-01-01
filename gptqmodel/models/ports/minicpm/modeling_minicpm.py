@@ -14,7 +14,9 @@ from collections.abc import Callable
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.attention import eager_gqa_forward as eager_attn_forward
+from gptqmodel_torch.init_state import is_initialized
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.minicpm_layers import (
     MiniCPMMLP,
@@ -111,9 +113,9 @@ class MiniCPMModelBase(TypedModelBase):
     config_class = MiniCPMConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["MiniCPMDecoderLayer"]
-    _skip_keys_device_placement = ["cache"]
-    _supports_sdpa = True
+    no_split_modules = ["MiniCPMDecoderLayer"]
+    placement_skip_keys = ["cache"]
+    attn_features = SDPA
     _can_record_outputs = {
         "hidden_states": MiniCPMDecoderLayer,
         "attentions": MiniCPMAttn,
@@ -126,7 +128,7 @@ class MiniCPMModelBase(TypedModelBase):
             if isinstance(module, nn.Linear) and module.bias is not None:
                 init.zeros_(module.bias)
             if isinstance(module, nn.Embedding) and module.padding_idx is not None:
-                if not getattr(module.weight, "_is_hf_initialized", False):
+                if not is_initialized(module.weight):
                     init.zeros_(module.weight[module.padding_idx])
         elif isinstance(module, MiniCPMRMSNorm):
             init.ones_(module.weight)

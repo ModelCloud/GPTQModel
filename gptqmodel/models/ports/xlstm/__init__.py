@@ -64,7 +64,7 @@ class xLSTMCache:
 class xLSTMModel(NativeModelBase):
     config_class = xLSTMConfig
     base_model_prefix = "backbone"
-    _no_split_modules = ["xLSTMBlock"]
+    no_split_modules = ["xLSTMBlock"]
 
     def __init__(self, config):
         super().__init__(config)
@@ -94,7 +94,7 @@ class xLSTMModel(NativeModelBase):
 class xLSTMForCausalLM(NativeModelBase, GenerationMixin):
     config_class = xLSTMConfig
     base_model_prefix = "backbone"
-    _no_split_modules = ["xLSTMBlock"]
+    no_split_modules = ["xLSTMBlock"]
     _tied_weights_keys = {"lm_head.weight": "backbone.embeddings.weight"}
 
     def __init__(self, config):

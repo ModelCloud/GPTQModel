@@ -6,6 +6,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
+
 from ..d_fine.decoder import RegressionHead
 from ..d_fine.modeling import DFineDetectionOutput
 from ..model_entry import TypedModelBase
@@ -73,7 +75,7 @@ class YolosForObjectDetection(YolosInitialization, TypedModelBase):
     base_model_prefix = "vit"
     input_modalities = ("image",)
     main_input_name = "pixel_values"
-    _supports_sdpa = True
+    attn_features = SDPA
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
 
     def __init__(self, config):

@@ -668,3 +668,24 @@ def test_apply_fully_sharded_data_parallelism_cpu(tmp_path):
         with torch.no_grad():
             actual = model(inputs)
         torch.testing.assert_close(actual, expected, atol=1e-6, rtol=1e-6)
+
+
+def test_native_parallel_plan_reload_and_child_rules():
+    from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+    from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
+
+    model = LlamaForCausalLM(LlamaConfig(
+        vocab_size=32, hidden_size=16, intermediate_size=32, num_hidden_layers=1,
+        num_attention_heads=2, num_key_value_heads=2,
+    ))
+    assert model.tp_plan["lm_head"] == "colwise_gather_output"
+    assert model.fsdp_plan["lm_head"] == "keep_full_weight"
+    model.pp_plan["lm_head"][0].append("extra")
+    model.tp_plan = None
+    assert model.parallel_plan.tp == {}
+    model.model.ep_plan = {"experts": "expert_parallel"}
+    model.init_parallel_plans()
+    assert model.pp_plan["lm_head"] == (["hidden_states"], ["logits"])
+    assert model.tp_plan["lm_head"] == "colwise_gather_output"
+    assert model.parallel_plan.ep["model.experts"] == "expert_parallel"
+    assert "model.experts" not in model.parallel_defaults.ep

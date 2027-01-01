@@ -207,7 +207,7 @@ def get_all_layer_size(
     return layer_sizes
 
 def get_vram(model):
-    no_split_modules = getattr(model, "_no_split_modules", None)
+    no_split_modules = getattr(model, "no_split_modules", None)
     if no_split_modules is None:
         no_split_modules = []
     modules_to_treat = (

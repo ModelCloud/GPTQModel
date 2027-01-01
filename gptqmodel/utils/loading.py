@@ -183,7 +183,7 @@ def normalize_dtype(value: torch.dtype | str | None) -> torch.dtype | str | None
     raise ValueError(f"dtype must be torch.dtype, str, None, or 'auto', got {value!r}")
 
 
-_KEEP_IN_FP32_ATTRS = ("_keep_in_fp32_modules", "_keep_in_fp32_modules_strict")
+_KEEP_IN_FP32_ATTRS = ("fp32_patterns", "strict_fp32_patterns")
 
 
 def _iter_keep_in_fp32_declarations(model, attrs=_KEEP_IN_FP32_ATTRS):
@@ -215,8 +215,8 @@ def _iter_keep_in_fp32_declarations(model, attrs=_KEEP_IN_FP32_ATTRS):
 def _compile_keep_in_fp32_matcher(model, attrs=_KEEP_IN_FP32_ATTRS):
     """Compile the model's fp32-pinned parameter patterns, transformers-style.
 
-    transformers 5.22 matches every ``_keep_in_fp32_modules`` and
-    ``_keep_in_fp32_modules_strict`` entry with ``pcre.search`` against the full
+    The native matcher checks every ``fp32_patterns`` and
+    ``strict_fp32_patterns`` entry with ``pcre.search`` against the full
     parameter key, expanding ``*`` to ``.*``
     (``core_model_loading.build_glob_alternation``). In practice those entries
     are module substrings such as ``gate.weight`` or ``wo``; the regex/glob
@@ -275,8 +275,8 @@ def assert_loaded_model_state(
     ``named_parameters`` (the MLX runtime model) only get the default-dtype
     check.
 
-    transformers deliberately keeps the modules listed in
-    ``_keep_in_fp32_modules`` / ``_keep_in_fp32_modules_strict`` in float32
+    The native loader keeps the modules listed in
+    ``fp32_patterns`` / ``strict_fp32_patterns`` in float32
     inside a half-precision model, so parameters matched by those declarations
     are excluded from both dtype checks *while they are float32*: that is the
     dtype transformers' ``_get_dtype_plan`` pins them to. A declared module left
@@ -284,7 +284,7 @@ def assert_loaded_model_state(
     for materialization, and undeclared mixed dtypes still fail (issue #4170).
 
     A model whose constructor allocates a parameter in fp32 on purpose (the
-    Hymba port's ``mamba.A_log``) declares it in ``_keep_in_fp32_modules_strict``
+    Hymba port's ``mamba.A_log``) declares it in ``strict_fp32_patterns``
     so transformers keeps it fp32 and this guard exempts it through the same
     declaration (issue #4888).
 
@@ -1562,8 +1562,8 @@ def sanitize_generation_config_file(path: str) -> bool:
 def _shell_fp32_pin_attrs(dtype: Optional[torch.dtype]) -> tuple[str, ...]:
     """Declarations the shell must honor for a ``dtype`` build.
 
-    ``_keep_in_fp32_modules_strict`` is the only declaration transformers pins
-    for both fp16 and bf16. The non-strict ``_keep_in_fp32_modules`` list is
+    ``strict_fp32_patterns`` is the only declaration the shell pins
+    for both fp16 and bf16. The non-strict ``fp32_patterns`` list is
     fp16-only, and several families use it as a "skip from FP8 conversion"
     marker rather than a dtype contract (DeepseekV4 lists bf16 compressor
     projections there). Widening those in the shell would change the fp16
@@ -1572,7 +1572,7 @@ def _shell_fp32_pin_attrs(dtype: Optional[torch.dtype]) -> tuple[str, ...]:
     """
 
     if dtype in (torch.float16, torch.bfloat16):
-        return ("_keep_in_fp32_modules_strict",)
+        return ("strict_fp32_patterns",)
     return ()
 
 

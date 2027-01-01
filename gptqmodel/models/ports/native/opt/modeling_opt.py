@@ -6,6 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 
 from ...runtime import (
@@ -104,9 +105,8 @@ class OPTModelBase(NativeModelBase):
     config_class = OPTConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _supports_sdpa = True
-    _supports_attention_backend = True
-    _no_split_modules = ["OPTDecoderLayer"]
+    attn_features = SDPA
+    no_split_modules = ["OPTDecoderLayer"]
 
 
 class OPTLearnedPositionalEmbedding(nn.Embedding):

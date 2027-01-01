@@ -23,6 +23,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from gptqmodel.capabilities import FEATURE
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
@@ -55,6 +56,7 @@ from ..runtime import (
     merge_with_config_defaults,
 )
 from ..runtime import initialization as init
+from ..runtime.parallel_plan import ParallelPlan
 from .configuration_mimo_v2 import MiMoV2Config
 
 
@@ -926,7 +928,7 @@ class MiMoAudioEncoder(nn.Module):
 
 
 class MiMoV2ModelBase(TypedModelBase):
-    _no_split_modules = ["MiMoV2DecoderLayer"]
+    no_split_modules = ["MiMoV2DecoderLayer"]
     _can_record_outputs = {
         "hidden_states": MiMoV2DecoderLayer,
         "attentions": MiMoV2Attn,
@@ -954,7 +956,7 @@ class MiMoV2ModelBase(TypedModelBase):
 
 class MiMoV2Model(MiMoV2ModelBase):
     base_model_prefix = "model"
-    _supports_sdpa = True
+    attn_features = MiMoV2ModelBase.attn_features | {FEATURE.ATTN_SDPA}
     config_class = MiMoV2Config
 
     def __init__(self, config):
@@ -1056,12 +1058,11 @@ class MiMoV2Model(MiMoV2ModelBase):
 
 class MiMoV2ForCausalLM(MiMoV2ModelBase, GenerationMixin):
     base_model_prefix = "model"
-    _supports_sdpa = True
+    attn_features = MiMoV2ModelBase.attn_features | {FEATURE.ATTN_SDPA}
     config_class = MiMoV2Config
     model_class = MiMoV2Model
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
-    _tp_plan = {"lm_head": "colwise_rep"}
-    _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
+    parallel_defaults = ParallelPlan.lm_head(fsdp=False, tensor_style="colwise_rep")
     _keys_to_ignore_on_load_unexpected = [
         r"model\.(swa_)?rotary_emb\.inv_freq",
         r"model\.layers\.\d+\.self_attn\.rotary_emb\.inv_freq",

@@ -5,6 +5,8 @@
 
 import torch
 
+from gptqmodel.capabilities import SDPA
+
 from ..model_entry import TypedModelBase
 from ..native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeForCausalLM
 from ..native.qwen3_next.modeling_qwen3_next import Qwen3NextForCausalLM
@@ -18,10 +20,9 @@ class Ovis2_6_MoeForCausalLM(TypedModelBase, GenerationMixin):
     config_class = Ovis2_6_Moe_Config
     base_model_prefix = "ovis2_6_moe"
     decoder_class = Qwen3MoeForCausalLM
-    _supports_sdpa = True
-    _supports_flash_attn = False
+    attn_features = SDPA
     _keys_to_ignore_on_load_missing = [r"visual_tokenizer.vit.vision_model.final_layernorm\.(weight|bias)"]
-    _no_split_modules = ["Siglip2EncoderLayer", "Qwen3MoeDecoderLayer", "Qwen3NextDecoderLayer"]
+    no_split_modules = ["Siglip2EncoderLayer", "Qwen3MoeDecoderLayer", "Qwen3NextDecoderLayer"]
 
     def __init__(self, config):
         super().__init__(config)

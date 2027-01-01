@@ -137,7 +137,7 @@ class ModernBertRotaryEmbedding(Gemma3RotaryEmbedding):
 class ModernBertDecoderModel(Gemma3ModelBase):
     input_modalities = ("text",)
     config_class = ModernBertDecoderConfig
-    _no_split_modules = ["ModernBertDecoderLayer"]
+    no_split_modules = ["ModernBertDecoderLayer"]
     _can_record_outputs = {"hidden_states": ModernBertDecoderLayer, "attentions": ModernBertDecoderAttn}
 
     def __init__(self, config):
@@ -178,7 +178,7 @@ class ModernBertPredictionHead(nn.Module):
 class ModernBertDecoderForCausalLM(Gemma3ModelBase, GenerationMixin):
     input_modalities = ("text",)
     config_class = ModernBertDecoderConfig
-    _no_split_modules = ModernBertDecoderModel._no_split_modules
+    no_split_modules = ModernBertDecoderModel.no_split_modules
     _can_record_outputs = ModernBertDecoderModel._can_record_outputs
     _tied_weights_keys = {"decoder.weight": "model.embeddings.token_embedding.weight"}
 

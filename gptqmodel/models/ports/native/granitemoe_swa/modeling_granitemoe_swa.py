@@ -96,7 +96,7 @@ class GraniteMoeSWAModelBase(GraniteSWAModelBase, GraniteMoeModelBase):
         return True
 
     config_class = GraniteMoeSWAConfig
-    _no_split_modules = ["GraniteMoeSWADecoderLayer"]
+    no_split_modules = ["GraniteMoeSWADecoderLayer"]
     _can_record_outputs = {
         "router_logits": OutputRecorder(GraniteMoeSWATopKRouter, index=0),
         "hidden_states": GraniteMoeSWADecoderLayer,

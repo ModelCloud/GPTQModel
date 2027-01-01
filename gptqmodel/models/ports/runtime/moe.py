@@ -3,7 +3,7 @@
 """Expert dispatch shared by the mixture-of-experts ports.
 
 `use_experts_implementation` decorates an experts module so its forward runs
-whichever implementation `config._experts_implementation` selects: the eager
+whichever implementation `config.resolved_experts` selects: the eager
 per-expert loop, `batched_mm`, `grouped_mm`, or a fused kernel backend
 (`deepgemm`, `sonicmoe`).
 
@@ -17,6 +17,10 @@ kernel bridges live in `moe_kernels` and load their CUDA kernels lazily.
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+from enum import Enum
 from functools import wraps
 
 from . import logging
@@ -188,6 +192,9 @@ def batched_mm_experts_forward(
         selected_hidden_states, selected_weights, bias=selected_biases, is_transposed=self.is_transposed
     )  # (S, 2 * intermediate_dim) or  (S, intermediate_dim) depending on whether we have gating
 
+    # Drop the per-route copies before gathering the down projection.
+    del selected_weights, selected_biases, selected_hidden_states
+
     # Apply gating or activation
     if self.has_gate:
         # for gated experts we apply the custom/default gating mechanism
@@ -204,6 +211,7 @@ def batched_mm_experts_forward(
     proj_out = _batched_linear(
         proj_out, selected_weights, bias=selected_biases, is_transposed=self.is_transposed
     )  # (S, hidden_dim)
+    del selected_weights, selected_biases
 
     # Apply optional post expert norm
     if self.has_post_expert_norm:
@@ -581,9 +589,9 @@ class ExpertsInterface(GeneralInterface):
         """Return the requested `experts_implementation`. Also strictly check its validity, and raise if invalid."""
         if experts_implementation is None:
             logger.warning_once(
-                "You tried to access the `ExpertsInterface` with a `config._experts_implementation` set to `None`. This "
+                "You tried to access the `ExpertsInterface` with a `config.resolved_experts` set to `None`. This "
                 "is expected if you use an Expert Module as a standalone Module. If this is not the case, something went "
-                "wrong with the dispatch of `config._experts_implementation`"
+                "wrong with the dispatch of `config.resolved_experts`"
             )
         elif experts_implementation != "eager" and experts_implementation not in self:
             raise KeyError(
@@ -593,6 +601,51 @@ class ExpertsInterface(GeneralInterface):
 
 
 ALL_EXPERTS_FUNCTIONS = ExpertsInterface()
+
+
+class EXPERTS(str, Enum):
+    EAGER = "eager"
+    GROUPED_MM = "grouped_mm"
+    BATCHED_MM = "batched_mm"
+    DEEPGEMM = "deepgemm"
+    SONICMOE = "sonicmoe"
+
+
+@dataclass(frozen=True, slots=True)
+class ExpertsPlan:
+    backend: EXPERTS | str | None
+    kernel: Callable | None
+    decode_kernel: Callable | None
+    interface: ExpertsInterface
+
+    def __deepcopy__(self, memo):
+        # A copied config must still dispatch through its port's shared registry.
+        return self
+
+
+def resolve_experts(name, interface=ALL_EXPERTS_FUNCTIONS) -> ExpertsPlan:
+    # Registered extensions can have names outside the built-in enum.
+    kernel = interface.get_interface(name, None) if name is not None else None
+    backend = EXPERTS(name) if name in EXPERTS._value2member_map_ else name
+    decode = interface.get("batched_mm", kernel) if backend == EXPERTS.GROUPED_MM else kernel
+    return ExpertsPlan(backend, kernel, decode, interface)
+
+
+# The decorator records capability at import time, including in frozen packages.
+EXPERTS_MODULES: set[str] = set()
+_DECODE_CONFIGS = ContextVar("experts_decode_configs", default=frozenset())
+
+
+@contextmanager
+def decode_experts(config):
+    grouped = frozenset(
+        id(cfg) for _, cfg in config.iter_experts_configs() if cfg.resolved_experts == "grouped_mm"
+    )
+    token = _DECODE_CONFIGS.set(grouped)
+    try:
+        yield
+    finally:
+        _DECODE_CONFIGS.reset(token)
 
 
 def _default_apply_gate(self, gate_up_out: torch.Tensor) -> torch.Tensor:
@@ -645,6 +698,7 @@ def use_experts_implementation(
     """
 
     def wrapper(experts_class: type[torch.nn.Module]) -> type[torch.nn.Module]:
+        EXPERTS_MODULES.add(experts_class.__module__)
         original_init = experts_class.__init__
         original_forward = experts_class.forward
 
@@ -652,6 +706,9 @@ def use_experts_implementation(
         def __init__(self, config, *args, **kwargs):
             original_init(self, config, *args, **kwargs)
             self.config = config
+            plan = config.experts_plan
+            if plan.interface is not experts_interface:
+                config.experts_plan = resolve_experts(plan.backend, experts_interface)
             self.has_gate = has_gate
             self.has_bias = has_bias
             self.has_post_expert_norm = has_post_expert_norm
@@ -661,8 +718,11 @@ def use_experts_implementation(
 
         @wraps(original_forward)
         def forward(self, *args, **kwargs):
-            experts_forward = experts_interface.get_interface(self.config._experts_implementation, original_forward)
-            return experts_forward(self, *args, **kwargs)
+            plan = self.config.experts_plan
+            kernel = plan.kernel
+            if plan.backend == EXPERTS.GROUPED_MM and id(self.config) in _DECODE_CONFIGS.get():
+                kernel = plan.decode_kernel
+            return (kernel or original_forward)(self, *args, **kwargs)
 
         if not hasattr(experts_class, "_apply_gate"):
             experts_class._apply_gate = _default_apply_gate

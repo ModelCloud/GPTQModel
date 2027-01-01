@@ -7,6 +7,7 @@ from functools import partial
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.attention import eager_attn
 
 from ..depth_anything.modeling import DinoV2Embeddings
@@ -94,8 +95,8 @@ class TimesformerBase(TypedModelBase):
     base_model_prefix = "timesformer"
     main_input_name = "pixel_values"
     input_modalities = ("video",)
-    _supports_sdpa = True
-    _no_split_modules = ["TimesformerLayer"]
+    attn_features = SDPA
+    no_split_modules = ["TimesformerLayer"]
     _can_record_outputs = {"attentions": TimesformerSpatialAttn, "hidden_states": TimesformerLayer}
     _owns_checkpoint_key_normalization = True
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)

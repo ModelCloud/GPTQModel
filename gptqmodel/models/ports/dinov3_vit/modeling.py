@@ -4,6 +4,7 @@
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import FEATURE
 from gptqmodel_torch.attention import eager_attn
 
 from ..depth_anything.modeling import DinoV2Attn, DinoV2Layer, DinoV2ModelBase
@@ -81,9 +82,8 @@ class DINOv3ViTModel(DinoV2ModelBase):
     main_input_name = "pixel_values"
     base_model_prefix = "dinov3_vit"
     input_modalities = ("image",)
-    _supports_sdpa = True
-    _supports_attention_backend = True
-    _no_split_modules = ["DINOv3Layer"]
+    attn_features = DinoV2ModelBase.attn_features | {FEATURE.ATTN_SDPA}
+    no_split_modules = ["DINOv3Layer"]
     _can_record_outputs = {"attentions": DINOv3Attn}
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
 

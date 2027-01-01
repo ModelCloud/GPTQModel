@@ -130,7 +130,7 @@ class MiniCPM5DecoderLayer(Glm4MoeDecoderLayer):
 class MiniCPM5MoeModel(Glm4MoeModel):
     _keys_to_ignore_on_load_unexpected = []
     config_class = MiniCPM5MoeConfig
-    _no_split_modules = ["MiniCPM5DecoderLayer"]
+    no_split_modules = ["MiniCPM5DecoderLayer"]
     _can_record_outputs = {
         "hidden_states": MiniCPM5DecoderLayer,
         "attentions": MiniCPM5Attn,
@@ -149,7 +149,7 @@ class MiniCPM5MoeModel(Glm4MoeModel):
 
 class MiniCPM5MoeForCausalLM(Glm4MoeForCausalLM):
     config_class = MiniCPM5MoeConfig
-    _no_split_modules = MiniCPM5MoeModel._no_split_modules
+    no_split_modules = MiniCPM5MoeModel.no_split_modules
     _can_record_outputs = MiniCPM5MoeModel._can_record_outputs
     _keys_to_ignore_on_load_unexpected = []
 

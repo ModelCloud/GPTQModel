@@ -21,6 +21,7 @@ from gptqmodel import (
     OffloadConfig,
     PlacementConfig,
 )
+from gptqmodel.capabilities import FEATURE
 from gptqmodel.models.definitions.pvt_v2 import PvtV2QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.pvt_v2.checkpoint import checkpoint_key
@@ -147,7 +148,7 @@ def test_pvt_v2_unsupported_attention(kwargs):
 def test_pvt_v2_defaults_to_eager_and_rejects_sdpa():
     with torch.device("meta"):
         model = PvtV2ForImageClassification(PvtV2Config(**_TINY))
-    assert model._supports_sdpa is False
+    assert FEATURE.ATTN_SDPA not in model.attn_features
     assert model.config.resolved_attn == "eager"
     with pytest.raises(ValueError, match="scaled_dot_product_attention"):
         PvtV2ForImageClassification(

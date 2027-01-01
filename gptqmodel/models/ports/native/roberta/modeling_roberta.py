@@ -6,6 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import encoder_eager_attn as eager_attn_forward
 from gptqmodel_torch.nn import positions_from_nonpadding_ids
@@ -258,10 +259,9 @@ class RobertaModelBase(NativeModelBase):
     }
     config_class = RobertaConfig
     base_model_prefix = "roberta"
-    _supports_sdpa = True
-    _supports_attention_backend = True
+    attn_features = SDPA
     supports_gradient_checkpointing = True
-    _no_split_modules = ["RobertaLayer"]
+    no_split_modules = ["RobertaLayer"]
 
 
 class RobertaModel(RobertaModelBase):

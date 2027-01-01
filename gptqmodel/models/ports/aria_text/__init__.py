@@ -100,7 +100,7 @@ class AriaTextDecoderLayer(GradientCheckpointingLayer):
 
 class AriaTextModel(LlamaModelBase):
     config_class = AriaTextConfig
-    _no_split_modules = ["AriaTextDecoderLayer"]
+    no_split_modules = ["AriaTextDecoderLayer"]
     _can_record_outputs = {"hidden_states": AriaTextDecoderLayer, "attentions": LlamaAttn}
     forward = LlamaModel.forward
 
@@ -122,7 +122,7 @@ class AriaTextModel(LlamaModelBase):
 
 class AriaTextForCausalLM(LlamaForCausalLM):
     config_class = AriaTextConfig
-    _no_split_modules = AriaTextModel._no_split_modules
+    no_split_modules = AriaTextModel.no_split_modules
     _can_record_outputs = AriaTextModel._can_record_outputs
 
     def __init__(self, config):

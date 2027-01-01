@@ -9,6 +9,8 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
+
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
 from ..native.qwen2.modeling_qwen2 import (
@@ -152,9 +154,9 @@ class OuroModelBase(TypedModelBase):
     config_class = OuroConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["OuroDecoderLayer"]
-    _skip_keys_device_placement = ["cache"]
-    _supports_sdpa = True
+    no_split_modules = ["OuroDecoderLayer"]
+    placement_skip_keys = ["cache"]
+    attn_features = SDPA
     _can_record_outputs = {"hidden_states": OuroDecoderLayer, "attentions": OuroAttn}
 
 

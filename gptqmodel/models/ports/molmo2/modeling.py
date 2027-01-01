@@ -6,6 +6,8 @@ from dataclasses import dataclass, replace
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
+
 from ..model_entry import TypedModelBase
 from ..molmo3.modeling_molmo3 import Molmo3TextModel, Molmo3VisionModel, VisionAttn, VisionProjection
 from ..runtime import (
@@ -72,9 +74,9 @@ class Molmo2ModelBase(TypedModelBase):
     config_class = Molmo2Config
     base_model_prefix = "model"
     input_modalities = ("text", "image", "video")
-    _supports_sdpa = True
+    attn_features = SDPA
     supports_gradient_checkpointing = True
-    _no_split_modules = ["Qwen3DecoderLayer", "MolmoVisionBlock"]
+    no_split_modules = ["Qwen3DecoderLayer", "MolmoVisionBlock"]
     accepts_loss_kwargs = False
     _checkpoint_conversion_mapping = checkpoint_mapping()
 

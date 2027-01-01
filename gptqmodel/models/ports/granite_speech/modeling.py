@@ -7,6 +7,8 @@ from contextvars import ContextVar
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
+
 from ..model_entry import TypedModelBase
 from ..native.granite.modeling_granite import GraniteAttn, GraniteDecoderLayer, GraniteModel
 from ..runtime import BaseModelOutputWithPooling, CausalLMOutputWithPast, GenerationMixin, slice_logits_to_keep
@@ -74,7 +76,7 @@ class GraniteSpeechForConditionalGeneration(TypedModelBase, GenerationMixin):
     model_class = GraniteSpeechModel
     base_model_prefix = "model"
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
-    _supports_sdpa = True
+    attn_features = SDPA
 
     def __init__(self, config):
         super().__init__(config)

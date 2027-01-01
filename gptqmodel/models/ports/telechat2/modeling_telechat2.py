@@ -11,6 +11,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary as _rotate
 from gptqmodel_torch.telechat import telechat_rotary
@@ -127,9 +128,9 @@ class TelechatModelBase(TypedModelBase):
     config_class = Telechat2Config
     base_model_prefix = "transformer"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["TelechatBlock"]
-    _skip_keys_device_placement = ["cache"]
-    _supports_sdpa = True
+    no_split_modules = ["TelechatBlock"]
+    placement_skip_keys = ["cache"]
+    attn_features = SDPA
     _can_record_outputs = {"hidden_states": TelechatBlock, "attentions": TelechatAttn}
 
     def _init_weights(self, module):

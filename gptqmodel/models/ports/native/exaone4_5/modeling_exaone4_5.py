@@ -118,7 +118,7 @@ class Exaone4_5_DecoderLayer(Exaone4DecoderLayer):
 class Exaone4_5_ModelBase(Exaone4ModelBase):
     config_class = Exaone4_5_Config
     input_modalities = ("image", "video", "text")
-    _no_split_modules = ["Exaone4_5_VisionBlock", "Exaone4DecoderLayer"]
+    no_split_modules = ["Exaone4_5_VisionBlock", "Exaone4DecoderLayer"]
 
 
 class Exaone4_5_VisionModel(PackedVisionModel, Exaone4_5_ModelBase):

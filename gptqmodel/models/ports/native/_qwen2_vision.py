@@ -142,7 +142,7 @@ class PackedVisionModel(Qwen2ModelBase):
     input_modalities = ("image", "video")
     windowed = True
     _can_record_outputs = {"hidden_states": VisionBlock, "attentions": VisionAttn}
-    _no_split_modules = ["VisionBlock"]
+    no_split_modules = ["VisionBlock"]
 
     def __init__(self, config):
         super().__init__(config)

@@ -24,6 +24,6 @@ class SeamlessM4Tv2QModel(SeamlessM4TQModel):
 
     def after_model_load(self, model, load_quantized_model=False):
         model = super().after_model_load(model, load_quantized_model=load_quantized_model)
-        if self.model_local_path and model.generation_config._from_model_config:
+        if self.model_local_path and model.generation_config.origin.model_defaults:
             model.configure_generation(None, self.model_local_path, download_kwargs={"local_files_only": True})
         return model

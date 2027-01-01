@@ -17,6 +17,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.norm import l2_norm
 
 from ..model_entry import TypedModelBase
@@ -51,6 +52,7 @@ from ..runtime import (
     slice_logits_to_keep,
 )
 from ..runtime import initialization as init
+from ..runtime.parallel_plan import ParallelPlan
 from .configuration_solar_open2 import SolarOpen2Config
 
 
@@ -480,20 +482,17 @@ class SolarOpen2ModelBase(TypedModelBase):
     config: SolarOpen2Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["SolarOpen2DecoderLayer"]
-    _skip_keys_device_placement = ["cache"]
-    _supports_flash_attn = False
-    _supports_sdpa = True
-    _supports_flex_attn = False
-    _can_compile_fullgraph = False
-    _supports_attention_backend = True
+    no_split_modules = ["SolarOpen2DecoderLayer"]
+    placement_skip_keys = ["cache"]
+    attn_features = SDPA
+    supports_fullgraph = False
     _can_record_outputs = {
         "hidden_states": SolarOpen2DecoderLayer,
         "attentions": SolarOpen2Attn,
     }
-    _keep_in_fp32_modules_strict = ["e_score_correction_bias", "router.weight"]
+    strict_fp32_patterns = ["e_score_correction_bias", "router.weight"]
     _keys_to_ignore_on_load_unexpected = None
-    _is_stateful = True
+    stateful = True
 
     @torch.no_grad()
     def _init_weights(self, module):
@@ -641,8 +640,7 @@ class SolarOpen2ForCausalLM(SolarOpen2ModelBase, GenerationMixin):
         return False
 
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
-    _tp_plan = {"lm_head": "colwise_gather_output"}
-    _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
+    parallel_defaults = ParallelPlan.lm_head(fsdp=False)
 
     def __init__(self, config):
         super().__init__(config)

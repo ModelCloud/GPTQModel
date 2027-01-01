@@ -23,9 +23,11 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
 from gptqmodel_torch.attention import expanded_eager_attn as eager_attn_forward
+from gptqmodel_torch.init_state import is_initialized
 from gptqmodel_torch.nn import rms_norm
 
 from ...dispatch import is_dispatch_cache
@@ -453,9 +455,9 @@ class BailingCausalLMOutput(MoeCausalLMOutputWithPast):
 class BailingModelBase(TypedModelBase):
     config_class = BailingConfig
     base_model_prefix = "model"
-    _no_split_modules = ["DecoderLayer", "MTPLayer"]
-    _supports_sdpa = True
-    _is_stateful = True
+    no_split_modules = ["DecoderLayer", "MTPLayer"]
+    attn_features = SDPA
+    stateful = True
     supports_gradient_checkpointing = True
     _can_record_outputs = {
         "hidden_states": DecoderLayer,
@@ -473,7 +475,7 @@ class BailingModelBase(TypedModelBase):
             if bias is not None:
                 init.zeros_(bias)
             if isinstance(module, nn.Embedding) and module.padding_idx is not None:
-                if not getattr(module.weight, "_is_hf_initialized", False):
+                if not is_initialized(module.weight):
                     with torch.no_grad():
                         module.weight[module.padding_idx].zero_()
             # `expert_bias` is registered only by the non-legacy routing variant.

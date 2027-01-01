@@ -75,7 +75,7 @@ def _tiny_model():
     model = InklingMMQModel.loader.build(_tiny_config(), dtype=torch.float32)
     # The optimized grouped-mm backend is CUDA-only; use the model's native
     # eager expert loop for the CPU equivalence assertion.
-    model.config.text_config._experts_implementation = "eager"
+    model.config.text_config.resolved_experts = "eager"
     model.eval()
     return model
 

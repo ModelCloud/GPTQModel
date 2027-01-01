@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.nn import apply_rotary_pos_emb
 
@@ -238,8 +239,7 @@ class Granite4VisionTextModel(GraniteModel):
 
 class Granite4VisionModel(TypedModelBase):
     config_class = Granite4VisionConfig
-    _supports_sdpa = True
-    _supports_attention_backend = True
+    attn_features = SDPA
 
     def __init__(self, config):
         super().__init__(config)
@@ -372,9 +372,8 @@ class Granite4VisionForConditionalGeneration(TypedModelBase, GenerationMixin):
     config_class = Granite4VisionConfig
     base_model_prefix = "model"
     input_modalities = ("text", "image")
-    _supports_sdpa = True
-    _supports_attention_backend = True
-    _no_split_modules = ["Granite4VisionDecoderLayer"]
+    attn_features = SDPA
+    no_split_modules = ["Granite4VisionDecoderLayer"]
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
 
     def __init__(self, config):

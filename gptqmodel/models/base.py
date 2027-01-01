@@ -1440,11 +1440,11 @@ def _switch_quant_linear_class(module: BaseQuantLinear, target_cls, *, post_init
     for name in checkpoint_markers:
         setattr(module, name, True)
     # An offload hook captures the previous class's bound ``forward``
-    # in ``_old_forward`` and calls it from its wrapper, so a class swap alone
+    # in ``_placement_forward`` and calls it from its wrapper, so a class swap alone
     # would keep executing the accelerator-only kernel (#4947). Rebind the
     # captured forward to the target class.
-    if getattr(module, "_hf_hook", None) is not None and hasattr(module, "_old_forward"):
-        module._old_forward = types.MethodType(target_cls.forward, module)
+    if getattr(module, "_placement_hook", None) is not None and hasattr(module, "_placement_forward"):
+        module._placement_forward = types.MethodType(target_cls.forward, module)
     # ``__class__`` assignment never runs the target kernel's ``__init__``, so a
     # kernel that keeps runtime state on the instance has to install it here
     # (#4940; this path previously broke on #4451 and #4856).
@@ -1871,7 +1871,7 @@ def _generate_prompt_device(model: nn.Module) -> torch.device:
 
     get_input_embeddings = getattr(model, "get_input_embeddings", None)
     embedding = get_input_embeddings() if callable(get_input_embeddings) else None
-    pending = [getattr(embedding, "_hf_hook", None)]
+    pending = [getattr(embedding, "_placement_hook", None)]
     while pending:
         hook = pending.pop()
         if hook is None:

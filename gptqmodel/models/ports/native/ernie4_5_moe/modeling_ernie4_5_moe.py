@@ -5,6 +5,7 @@
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.ernie45_layers import Ernie4_5_MoeStatics, Ernie4_5_MoeTopKRouter
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
@@ -23,6 +24,7 @@ from ...runtime import (
     use_experts_implementation,
 )
 from ...runtime import initialization as init
+from ...runtime.parallel_plan import ParallelPlan
 from ..auto import NativeModelBase
 from ..causal_lm_forward import RoutedCausalLMForward
 from ..decoder_forward import PreNormDecoderForward
@@ -111,10 +113,10 @@ class Ernie4_5_MoeModelBase(NativeModelBase):
     config_class = Ernie4_5_MoeConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["Ernie4_5_MoeDecoderLayer"]
-    _supports_flash_attn = _supports_sdpa = _supports_flex_attn = True
-    _can_compile_fullgraph = _supports_attention_backend = True
-    _keep_in_fp32_modules_strict = ["router.weight", "e_score_correction_bias"]
+    no_split_modules = ["Ernie4_5_MoeDecoderLayer"]
+    attn_features = SDPA_FLEX | FLASH
+    supports_fullgraph = True
+    strict_fp32_patterns = ["router.weight", "e_score_correction_bias"]
     _keys_to_ignore_on_load_unexpected = ["mtp"]
     _keys_shared_with_mtp = [r"^model\.norm\.weight$"]
 
@@ -165,9 +167,7 @@ class Ernie4_5_MoeModel(Ernie4_5_MoeModelBase):
 
 class Ernie4_5_MoeForCausalLM(RoutedCausalLMForward, Ernie4_5_MoeModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
-    _tp_plan = {"lm_head": "colwise_gather_output"}
-    _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
-    _fsdp_plan = {"lm_head": "keep_full_weight"}
+    parallel_defaults = ParallelPlan.lm_head()
 
     def __init__(self, config):
         super().__init__(config)

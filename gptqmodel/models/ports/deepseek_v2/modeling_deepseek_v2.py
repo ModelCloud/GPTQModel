@@ -160,9 +160,9 @@ class DeepseekV2DecoderLayer(NativeDeepseekV2DecoderLayer):
 class _NativeCheckpointLayout:
     # Cache rollback uses eager Python metadata snapshots; do not inherit the
     # native fullgraph/static-cache generation capability advertisement.
-    _can_compile_fullgraph = False
+    supports_fullgraph = False
     # Legacy V2 checkpoints keep router weights in the requested checkpoint dtype.
-    _keep_in_fp32_modules_strict = []
+    strict_fp32_patterns = []
 
     def _init_weights(self, module):
         super()._init_weights(module)

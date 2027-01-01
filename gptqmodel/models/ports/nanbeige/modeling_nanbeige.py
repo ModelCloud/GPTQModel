@@ -17,7 +17,9 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
+from gptqmodel_torch.init_state import is_initialized
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_midpoint_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half  # noqa: F401
@@ -1063,11 +1065,9 @@ class NanbeigeModelBase(TypedModelBase):
     config_class = NanbeigeConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["NanbeigeDecoderLayer"]
-    _skip_keys_device_placement = ["cache"]
-    _supports_flash_attn = False
-    _supports_sdpa = True
-    _supports_attention_backend = False
+    no_split_modules = ["NanbeigeDecoderLayer"]
+    placement_skip_keys = ["cache"]
+    attn_features = SDPA
     _can_record_outputs = {
         "hidden_states": OutputRecorder(NanbeigeHiddenStateTap, capture_initial_hidden_state=False),
         "attentions": OutputRecorder(NanbeigeAttn, index=1),
@@ -1088,7 +1088,7 @@ class NanbeigeModelBase(TypedModelBase):
                 init.zeros_(module.bias)
         elif isinstance(module, nn.Embedding):
             init.normal_(module.weight, mean=0.0, std=std)
-            if module.padding_idx is not None and not getattr(module.weight, "_is_hf_initialized", False):
+            if module.padding_idx is not None and not is_initialized(module.weight):
                 module.weight[module.padding_idx].zero_()
         elif isinstance(module, NanbeigeRMSNorm):
             init.ones_(module.weight)

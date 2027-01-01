@@ -3,14 +3,19 @@
 """Native PyTorch decoder and prediction heads for Helium."""
 
 from torch import nn
-from ...runtime import GenerationMixin
-from ...runtime import GenericForSequenceClassification, GenericForTokenClassification
 
+from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.attention import repeat_kv
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 from gptqmodel_torch.nn import rotate_adjacent_pairs as rotate_half
 
-from ...runtime import GradientCheckpointingLayer
+from ...runtime import (
+    GenerationMixin,
+    GenericForSequenceClassification,
+    GenericForTokenClassification,
+    GradientCheckpointingLayer,
+)
+from ...runtime.parallel_plan import ParallelPlan
 from ..auto import NativeModelBase
 from ..causal_lm_forward import SlicedCausalLMForward
 from ..decoder_forward import CausalMaskDecoderForward
@@ -83,9 +88,9 @@ class HeliumModelBase(NativeModelBase):
     config_class = HeliumConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["HeliumDecoderLayer"]
-    _supports_flash_attn = _supports_sdpa = _supports_flex_attn = True
-    _supports_attention_backend = _can_compile_fullgraph = True
+    no_split_modules = ["HeliumDecoderLayer"]
+    attn_features = SDPA_FLEX | FLASH
+    supports_fullgraph = True
     _can_record_outputs = {"hidden_states": HeliumDecoderLayer, "attentions": HeliumAttn}
 
 
@@ -104,9 +109,7 @@ class HeliumModel(CausalMaskDecoderForward, HeliumModelBase):
 
 class HeliumForCausalLM(SlicedCausalLMForward, HeliumModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
-    _tp_plan = {"lm_head": "colwise_gather_output"}
-    _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
-    _fsdp_plan = {"lm_head": "keep_full_weight"}
+    parallel_defaults = ParallelPlan.lm_head()
 
     def __init__(self, config):
         super().__init__(config)

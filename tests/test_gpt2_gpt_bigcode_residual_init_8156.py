@@ -18,6 +18,7 @@ from gptqmodel.models.ports.native.gpt_bigcode.modeling_gpt_bigcode import (
 )
 from gptqmodel.models.ports.runtime import initialization as runtime_init
 from gptqmodel.utils.load_policy import PlacementConfig
+from gptqmodel_torch.init_state import is_initialized
 
 
 @pytest.mark.parametrize(
@@ -192,7 +193,7 @@ def test_missing_residual_projection_is_scaled_without_overwriting_loaded_peers(
     real_runtime_normal_ = runtime_init.normal_
 
     def spy_runtime_normal_(tensor, mean=0.0, std=1.0, generator=None):
-        if not getattr(tensor, "_is_hf_initialized", False):
+        if not is_initialized(tensor):
             initialized.append((tensor.data_ptr(), float(std)))
         return real_runtime_normal_(tensor, mean=mean, std=std, generator=generator)
 

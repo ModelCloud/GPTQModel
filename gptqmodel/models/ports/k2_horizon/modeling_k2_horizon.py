@@ -20,6 +20,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
 from gptqmodel_torch.attention import sliced_mask_eager_attn as eager_attn_forward
 from gptqmodel_torch.k2_horizon import calc_router_weights
@@ -588,13 +589,10 @@ class K2HorizonModelBase(TypedModelBase):
     config: K2HorizonConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["K2HorizonDecoderLayer"]
-    _skip_keys_device_placement = ["cache"]
-    _supports_flash_attn = True
-    _supports_sdpa = True
-    _supports_flex_attn = True
-    _can_compile_fullgraph = False  # MoE models don't work with torch.compile (`torch.where(condition)` not supported)
-    _supports_attention_backend = True
+    no_split_modules = ["K2HorizonDecoderLayer"]
+    placement_skip_keys = ["cache"]
+    attn_features = SDPA_FLEX | FLASH
+    supports_fullgraph = False  # MoE models don't work with torch.compile (`torch.where(condition)` not supported)
     _can_record_outputs = {
         "router_logits": OutputRecorder(K2HorizonSparseMoeBlock, index=1),
         "hidden_states": K2HorizonDecoderLayer,

@@ -11,6 +11,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import tiled_eager_grouped_attn
 from gptqmodel_torch.llama_layers import GatedMLP, TwoProjectionMLP
@@ -679,12 +680,9 @@ class PaddleOCRVLModelBase(TypedModelBase):
     base_model_prefix = ""
     main_input_name = "input_ids"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["PaddleOCRVLDecoderLayer"]
-    _skip_keys_device_placement = "cache"
-    _supports_sdpa = True
-    _supports_flash_attn = False
-    _supports_flex_attn = False
-    _supports_attention_backend = True
+    no_split_modules = ["PaddleOCRVLDecoderLayer"]
+    placement_skip_keys = "cache"
+    attn_features = SDPA
 
 
 class PaddleOCRVLForConditionalGeneration(PaddleOCRVLModelBase, GenerationMixin):

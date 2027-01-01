@@ -39,7 +39,7 @@ def test_rehome_repairs_attached_stale_hook(
     with pytest.raises(RuntimeError):
         module(inputs)
     rehome_module_to_device(module, target, move_parameters=True, root_module=module)
-    assert module._hf_hook is attached
+    assert module._placement_hook is attached
     assert hook.execution_device == torch.device("cpu")
     torch.testing.assert_close(module(inputs), expected)
 
@@ -48,7 +48,7 @@ def test_rehome_repairs_attached_stale_hook(
 def test_hook_target_forms(execution_device: object) -> None:
     module = torch.nn.Linear(4, 4)
     hook = AlignDevicesHook(execution_device=execution_device)
-    module._hf_hook = hook
+    module._placement_hook = hook
     rehome_module_to_device(
         module, torch.device("cpu"), move_parameters=True, root_module=module
     )
@@ -71,7 +71,7 @@ def test_partial_or_managed_placement_preserves_owned_hooks(exclusion: str) -> N
     module = torch.nn.Sequential(torch.nn.Linear(4, 4), torch.nn.Linear(4, 4))
     hooks = [AlignDevicesHook(execution_device="cuda:1") for _ in module]
     for sub, hook in zip(module, hooks):
-        sub._hf_hook = hook
+        sub._placement_hook = hook
     kwargs = {"move_parameters": True}
     if exclusion == "buffer-only":
         kwargs["move_parameters"] = False
@@ -85,7 +85,7 @@ def test_partial_or_managed_placement_preserves_owned_hooks(exclusion: str) -> N
     elif exclusion == "replica":
         module[1]._is_replica = True
     elif exclusion == "cpu-offload":
-        module[1]._hf_hook = SequentialHook(
+        module[1]._placement_hook = SequentialHook(
             hooks[1], CpuOffload(execution_device=torch.device("cpu"))
         )
     else:
@@ -135,7 +135,7 @@ def test_real_offload_mapping_is_untouched(tmp_path: Path) -> None:
     disk_offload(
         module, str(tmp_path / "offload"), execution_device=torch.device("cpu")
     )
-    hook = module._hf_hook.hooks[-1]
+    hook = module._placement_hook.hooks[-1]
     mapping = hook.weights_map
     rehome_module_to_device(
         module, torch.device("cpu"), move_parameters=True, root_module=module
@@ -151,7 +151,7 @@ def test_unrelated_hook_is_untouched() -> None:
     module = torch.nn.Linear(4, 4)
     hook = ModelHook()
     hook.execution_device = "meta"
-    module._hf_hook = hook
+    module._placement_hook = hook
     rehome_module_to_device(
         module, torch.device("cpu"), move_parameters=True, root_module=module
     )
@@ -163,7 +163,7 @@ def test_rehome_without_hook() -> None:
     rehome_module_to_device(
         module, torch.device("cpu"), move_parameters=True, root_module=module
     )
-    assert not hasattr(module, "_hf_hook")
+    assert not hasattr(module, "_placement_hook")
 
 
 @pytest.mark.skipif(torch.cuda.device_count() < 2, reason="requires two CUDA devices")
@@ -241,7 +241,7 @@ def test_cpu_offload_parent_preserves_child_execution_device(
 def test_unknown_ownership_preserves_hooks(wrong_root: bool) -> None:
     module = torch.nn.Linear(4, 4)
     hook = AlignDevicesHook(execution_device="meta")
-    module._hf_hook = hook
+    module._placement_hook = hook
     rehome_module_to_device(
         module,
         torch.device("cpu"),
@@ -264,13 +264,13 @@ def test_shared_child_preserves_offload_ownership(
         [managed, resident] if managed_first else [resident, managed]
     )
     hook = AlignDevicesHook(execution_device="cuda:0")
-    child._hf_hook = hook
+    child._placement_hook = hook
     offload = (
         CpuOffload(execution_device="cuda:0")
         if cpu_offload
         else AlignDevicesHook(execution_device="cuda:0", offload=True)
     )
-    managed._hf_hook = SequentialHook(ModelHook(), SequentialHook(offload))
+    managed._placement_hook = SequentialHook(ModelHook(), SequentialHook(offload))
     rehome_module_to_device(
         resident,
         torch.device("cpu"),
@@ -283,8 +283,8 @@ def test_shared_child_preserves_offload_ownership(
 def test_offloaded_sibling_does_not_block_resident_realign() -> None:
     root = torch.nn.Sequential(torch.nn.Linear(4, 4), torch.nn.Linear(4, 4))
     hook = AlignDevicesHook(execution_device="meta")
-    root[0]._hf_hook = hook
-    root[1]._hf_hook = CpuOffload(execution_device="cuda:0")
+    root[0]._placement_hook = hook
+    root[1]._placement_hook = CpuOffload(execution_device="cuda:0")
     rehome_module_to_device(
         root[0],
         torch.device("cpu"),
@@ -293,7 +293,7 @@ def test_offloaded_sibling_does_not_block_resident_realign() -> None:
     )
     assert hook.execution_device == torch.device("cpu")
     # CpuOffload normalizes its device; rehoming must leave it untouched.
-    assert root[1]._hf_hook.execution_device == torch.device("cuda:0")
+    assert root[1]._placement_hook.execution_device == torch.device("cuda:0")
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
@@ -356,5 +356,5 @@ def test_detached_deepcopies_realign_their_own_hooks() -> None:
     detached = clones[torch.device("cpu:0")]
     assert detached is not module
     # `_realign_materialized_hooks` canonicalizes indexless CPU targets.
-    assert detached._hf_hook.execution_device == torch.device("cpu")
+    assert detached._placement_hook.execution_device == torch.device("cpu")
     torch.testing.assert_close(detached(inputs), expected)

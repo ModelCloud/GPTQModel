@@ -3,6 +3,8 @@
 import torch
 from torch import nn
 
+from gptqmodel_torch.init_state import mark_initialized
+
 from ..native.roberta.modeling_roberta import RobertaSelfAttn, eager_attn_forward
 
 
@@ -13,7 +15,7 @@ def sinusoidal_positions(config):
     result = nn.Embedding.from_pretrained(
         torch.cat((angles.sin(), angles.cos()), dim=-1).to(torch.get_default_dtype())
     )
-    result._is_hf_initialized = True
+    mark_initialized(result)
     return result
 
 

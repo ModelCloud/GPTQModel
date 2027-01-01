@@ -7,6 +7,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import EAGER
+
 from ..donut.modeling import DonutPatchEmbedding
 from ..model_entry import TypedModelBase
 from ..native.roberta.modeling_roberta import RobertaModel
@@ -71,10 +73,7 @@ class FusedPatchEmbedding(DonutPatchEmbedding):
 
 
 class ClapAudioEncoder(SwinEncoder):
-    _supports_sdpa = False
-    _supports_flash_attn = False
-    _supports_flex_attn = False
-    _supports_attention_backend = False
+    attn_features = EAGER
 
     def _stage_kwargs(self, config, index):
         return {"divide_scaling": True, "model_dtype_softmax": True}
@@ -83,17 +82,11 @@ class ClapAudioEncoder(SwinEncoder):
 class ClapTextModel(RobertaModel):
     config_class = ClapTextConfig
     base_model_prefix = ""
-    _supports_sdpa = False
-    _supports_flash_attn = False
-    _supports_flex_attn = False
-    _supports_attention_backend = False
+    attn_features = EAGER
 
 
 class ClapBase(TypedModelBase):
-    _supports_sdpa = False
-    _supports_flash_attn = False
-    _supports_flex_attn = False
-    _supports_attention_backend = False
+    attn_features = EAGER
     def _build_audio(self, config):
         self.encoder = ClapAudioEncoder(config)
         if config.enable_fusion:

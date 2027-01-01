@@ -13,6 +13,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from gptqmodel.capabilities import SDPA_FLEX
 from gptqmodel.utils.deterministic_order import deterministic_topk
 from gptqmodel_torch.attention import eager_gqa_forward
 from gptqmodel_torch.model_nodes import describe_multimodal_model, describe_text_model, inherit_module_node
@@ -562,14 +563,11 @@ class Step3p7TextModelBase(TypedModelBase):
     config_class = Step3p7TextConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["Step3p7DecoderLayer"]
-    _skip_keys_device_placement = ["cache"]
-    _supports_flash_attn = False
-    _supports_sdpa = True
-    _supports_flex_attn = True
-    _supports_attention_backend = True
-    _can_compile_fullgraph = False
-    _keep_in_fp32_modules_strict = ["router_bias"]
+    no_split_modules = ["Step3p7DecoderLayer"]
+    placement_skip_keys = ["cache"]
+    attn_features = SDPA_FLEX
+    supports_fullgraph = False
+    strict_fp32_patterns = ["router_bias"]
     _can_record_outputs = {
         "hidden_states": Step3p7DecoderLayer,
         "attentions": Step3p7Attn,
@@ -842,7 +840,7 @@ class Step3p7VisionModelBase(TypedModelBase):
     config_class = Step3p7VisionConfig
     base_model_prefix = "vision_model"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["Step3p7VisionBlock"]
+    no_split_modules = ["Step3p7VisionBlock"]
 
     def _init_weights(self, module):
         super()._init_weights(module)
@@ -969,7 +967,7 @@ class Step3p7VisionModel(Step3p7VisionModelBase):
 class Step3p7Model(TypedModelBase):
     config_class = Step3p7Config
     base_model_prefix = "model"
-    _no_split_modules = ["Step3p7DecoderLayer", "Step3p7VisionBlock"]
+    no_split_modules = ["Step3p7DecoderLayer", "Step3p7VisionBlock"]
 
     def __init__(self, config: Step3p7Config):
         super().__init__(config)
@@ -1164,7 +1162,7 @@ class Step3p7ForConditionalGeneration(TypedModelBase, GenerationMixin):
     _tied_weights_keys = {
         "lm_head.weight": "model.language_model.token_embedding.weight"
     }
-    _no_split_modules = ["Step3p7DecoderLayer", "Step3p7VisionBlock"]
+    no_split_modules = ["Step3p7DecoderLayer", "Step3p7VisionBlock"]
 
     def __init__(self, config: Step3p7Config):
         super().__init__(config)

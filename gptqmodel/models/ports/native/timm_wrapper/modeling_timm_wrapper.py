@@ -5,10 +5,10 @@
 from dataclasses import dataclass
 
 import torch
-from ...runtime import requires_backends
-from ...runtime import ModelOutput
 
-from ...runtime import ImageClassifierOutput, can_return_tuple
+from gptqmodel.capabilities import SDPA
+
+from ...runtime import ImageClassifierOutput, ModelOutput, can_return_tuple, requires_backends
 from ..auto import NativeModelBase
 from .configuration_timm_wrapper import TimmWrapperConfig
 
@@ -27,8 +27,8 @@ class TimmWrapperModelBase(NativeModelBase):
     main_input_name = "pixel_values"
     input_modalities = ("image",)
     model_tags = ["timm"]
-    _no_split_modules = ["TimmWrapperModel"]
-    _supports_sdpa = True
+    no_split_modules = ["TimmWrapperModel"]
+    attn_features = SDPA
     accepts_loss_kwargs = False
 
     def _build_backbone(self, num_classes):

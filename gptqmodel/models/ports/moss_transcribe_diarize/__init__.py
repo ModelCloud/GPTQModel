@@ -6,6 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import FEATURE
 from gptqmodel_torch.activations import ACT2FN
 
 from ..configuration import ModelingConfig
@@ -105,8 +106,8 @@ class _MossModelBase(NativeModelBase):
 class MossTranscribeDiarizeModel(_MossModelBase):
     config_class = MossTranscribeDiarizeConfig
     base_model_prefix = "model"
-    _supports_sdpa = True
-    _no_split_modules = ["WhisperEncoderLayer", "Qwen3DecoderLayer"]
+    attn_features = _MossModelBase.attn_features | {FEATURE.ATTN_SDPA}
+    no_split_modules = ["WhisperEncoderLayer", "Qwen3DecoderLayer"]
 
     def __init__(self, config):
         super().__init__(config)
@@ -152,9 +153,9 @@ class MossTranscribeDiarizeModel(_MossModelBase):
 class MossTranscribeDiarizeForConditionalGeneration(_MossModelBase, GenerationMixin):
     config_class = MossTranscribeDiarizeConfig
     base_model_prefix = "model"
-    _supports_sdpa = True
+    attn_features = _MossModelBase.attn_features | {FEATURE.ATTN_SDPA}
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
-    _no_split_modules = MossTranscribeDiarizeModel._no_split_modules
+    no_split_modules = MossTranscribeDiarizeModel.no_split_modules
 
     def __init__(self, config):
         super().__init__(config)

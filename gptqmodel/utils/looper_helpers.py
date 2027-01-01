@@ -373,7 +373,7 @@ def _realign_materialized_hooks(
         # PyTorch replicas share hook objects with their source module.
         if getattr(sub, "_is_replica", False):
             return
-        pending = [getattr(sub, "_hf_hook", None)]
+        pending = [getattr(sub, "_placement_hook", None)]
         while pending:
             hook = pending.pop()
             if isinstance(hook, SequentialHook):
@@ -402,7 +402,7 @@ def _realign_materialized_hooks(
     for ancestor in root_modules:
         if ancestor in submodules:
             continue
-        pending = [getattr(ancestor, "_hf_hook", None)]
+        pending = [getattr(ancestor, "_placement_hook", None)]
         while pending:
             hook = pending.pop()
             if isinstance(hook, SequentialHook):

@@ -38,7 +38,7 @@ class SenseNovaLoopQModel(LoopedLayerCaptureMixin, Qwen3_5QModel):
       are not `nn.Linear`: each holds a raw FP32 `weight` (`[2*streams +
       streams**2, streams*hidden]`) plus `bias`, the router forward raises if
       they are not FP32, and the checkpoint stores them as FP32
-      (`_keep_in_fp32_modules[_strict] = ["mhc_attn", "mhc_ffn"]`). They are absent from
+      (`fp32_patterns[_strict] = ["mhc_attn", "mhc_ffn"]`). They are absent from
       the module tree so they are never quantized, and `should_quantize_module`
       keeps them dense even if a future checkpoint ships them as `nn.Linear`.
 

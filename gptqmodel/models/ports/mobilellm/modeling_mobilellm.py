@@ -19,6 +19,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
+
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
 from ..native.llama.modeling_llama import (
@@ -259,11 +261,10 @@ class MobileLLMModelBase(TypedModelBase):
     config: MobileLLMConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["MobileLLMDecoderLayer"]
-    _skip_keys_device_placement = ["cache"]
-    _supports_sdpa = True
-    _supports_attention_backend = True
-    _keep_in_fp32_modules_strict = ["inv_freq"]
+    no_split_modules = ["MobileLLMDecoderLayer"]
+    placement_skip_keys = ["cache"]
+    attn_features = SDPA
+    strict_fp32_patterns = ["inv_freq"]
     _can_record_outputs = {
         "hidden_states": MobileLLMDecoderLayer,
         "attentions": MobileLLMAttn,

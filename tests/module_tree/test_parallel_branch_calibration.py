@@ -127,7 +127,7 @@ class TinyParallelCalibrationModel(ModelBase):
     config_class = TinyParallelCalibrationConfig
     base_model_prefix = "model"
     main_input_name = "input_ids"
-    _no_split_modules = []
+    no_split_modules = []
 
     def __init__(self, config: TinyParallelCalibrationConfig):
         super().__init__(config)

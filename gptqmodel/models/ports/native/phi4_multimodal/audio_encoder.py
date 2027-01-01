@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
 
 from ...dbrx_ops import eager_attn_forward
@@ -186,10 +187,8 @@ class Phi4MultimodalAudioMeanVarianceNormLayer(nn.Module):
 
 class Phi4MultimodalAudioModelBase(NativeModelBase):
     config_class = Phi4MultimodalAudioConfig
-    _supports_sdpa = True
-    _supports_flash_attn = True
-    _supports_flex_attn = True
-    _no_split_modules = ["Phi4MultimodalAudioConformerEncoderLayer"]
+    attn_features = SDPA_FLEX | FLASH
+    no_split_modules = ["Phi4MultimodalAudioConformerEncoderLayer"]
     supports_gradient_checkpointing = True
 
 

@@ -493,6 +493,7 @@ portable dense fallbacks keep bounded
 
 ## Model Support 🤖
 Compare [architecture capabilities](docs/model-capabilities.md) and [attention selection](docs/attention-support.md).
+See [native inference state](docs/native-runtime.md) for expert dispatch, request state and placement.
 Compare [QuantLinear kernels](docs/kernel-capabilities.md) or [check compatibility before loading](docs/kernel-contract.md).
 Use [quantization and attention preflight](docs/kernel-contract.md#quantization-and-attention-preflight) to check a recipe before loading weights.
 

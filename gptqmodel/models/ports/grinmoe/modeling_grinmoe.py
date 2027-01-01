@@ -19,6 +19,7 @@
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
 from gptqmodel_torch.attention import expanded_eager_attn as eager_attn_forward
@@ -189,10 +190,9 @@ class GRINMoEDecoderLayer(GradientCheckpointingLayer):
 class GRINMoEModelBase(TypedModelBase):
     config_class = GRINMoEConfig
     base_model_prefix = "model"
-    _no_split_modules = ["GRINMoEDecoderLayer"]
-    _skip_keys_device_placement = ["cache"]
-    _supports_sdpa = True
-    _supports_attention_backend = True
+    no_split_modules = ["GRINMoEDecoderLayer"]
+    placement_skip_keys = ["cache"]
+    attn_features = SDPA
     _can_record_outputs = {
         "router_logits": OutputRecorder(GRINMoESparseMoeBlock, index=1),
         "hidden_states": GRINMoEDecoderLayer,

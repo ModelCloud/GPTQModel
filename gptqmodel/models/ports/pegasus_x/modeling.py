@@ -8,6 +8,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import FEATURE, FLASH, SDPA
+
 from ..model_entry import TypedModelBase
 from ..native.bart.modeling_bart import BartModel, BartScaledWordEmbedding, shift_tokens_right
 from ..runtime import (
@@ -74,7 +76,7 @@ def _token_table(config):
 
 class PegasusXEncoder(TypedModelBase):
     config_class = PegasusXConfig
-    _supports_sdpa = True
+    attn_features = SDPA
     _can_record_outputs = {
         "hidden_states": OutputRecorder(PegasusXEncoderLayer, index=0),
         "attentions": OutputRecorder(PegasusXGlobalLocalAttn, index=2),
@@ -161,9 +163,8 @@ class PegasusXDecoder(Speech2TextDecoder):
 
 class PegasusXModel(BartModel):
     config_class = PegasusXConfig
-    _supports_flash_attn = False
-    _supports_flex_attn = False
-    _no_split_modules = ["PegasusXEncoderLayer", "PegasusXDecoderLayer"]
+    attn_features = BartModel.attn_features - FLASH - {FEATURE.ATTN_FLEX}
+    no_split_modules = ["PegasusXEncoderLayer", "PegasusXDecoderLayer"]
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
 
     def __init__(self, config):
@@ -178,9 +179,9 @@ class PegasusXModel(BartModel):
 class PegasusXForConditionalGeneration(TypedModelBase, GenerationMixin):
     config_class = PegasusXConfig
     base_model_prefix = "model"
-    _supports_sdpa = True
+    attn_features = SDPA
     supports_gradient_checkpointing = True
-    _no_split_modules = PegasusXModel._no_split_modules
+    no_split_modules = PegasusXModel.no_split_modules
     _tied_weights_keys = {"lm_head.weight": "model.shared.weight"}
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
 

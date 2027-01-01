@@ -4,9 +4,9 @@
 
 from torch import nn
 
+from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.attention import eager_masked_grouped_attn as eager_attn_forward
-from gptqmodel_torch.attention import repeat_kv
-from gptqmodel_torch.attention import split_heads
+from gptqmodel_torch.attention import repeat_kv, split_heads
 from gptqmodel_torch.llama_layers import LlamaRMSNorm as TorchLlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
@@ -20,6 +20,7 @@ from ...runtime import (
     GenericForTokenClassification,
     GradientCheckpointingLayer,
 )
+from ...runtime.parallel_plan import ParallelPlan
 from ..auto import NativeModelBase
 from ..causal_lm_forward import IndexedCausalLMForward
 from ..decoder_forward import DenseDecoderForward, PreNormDecoderForward
@@ -79,12 +80,9 @@ class LlamaModelBase(NativeModelBase):
     config_class = LlamaConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["LlamaDecoderLayer"]
-    _supports_flash_attn = True
-    _supports_sdpa = True
-    _supports_flex_attn = True
-    _can_compile_fullgraph = True
-    _supports_attention_backend = True
+    no_split_modules = ["LlamaDecoderLayer"]
+    attn_features = SDPA_FLEX | FLASH
+    supports_fullgraph = True
     _can_record_outputs = {"hidden_states": LlamaDecoderLayer, "attentions": LlamaAttn}
 
 
@@ -103,9 +101,7 @@ class LlamaModel(DenseDecoderForward, LlamaModelBase):
 
 class LlamaForCausalLM(IndexedCausalLMForward, LlamaModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
-    _tp_plan = {"lm_head": "colwise_gather_output"}
-    _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
-    _fsdp_plan = {"lm_head": "keep_full_weight"}
+    parallel_defaults = ParallelPlan.lm_head()
 
     def __init__(self, config):
         super().__init__(config)

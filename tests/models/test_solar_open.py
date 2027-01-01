@@ -53,7 +53,7 @@ def _tiny_model():
         num_experts_per_tok=2,
         max_position_embeddings=32,
     )
-    config._experts_implementation = "eager"
+    config.resolved_experts = "eager"
     return SolarOpenForCausalLM(config).eval()
 
 

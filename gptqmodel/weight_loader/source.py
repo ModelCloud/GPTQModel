@@ -261,8 +261,8 @@ class CheckpointSource:
 
         names = self._native_fp32_names.get(target_model)
         if names is None:
-            if not (getattr(target_model, "_keep_in_fp32_modules", None)
-                    or getattr(target_model, "_keep_in_fp32_modules_strict", None)):
+            if not (getattr(target_model, "fp32_patterns", None)
+                    or getattr(target_model, "strict_fp32_patterns", None)):
                 self._native_fp32_names[target_model] = frozenset()
                 return
             dtype = self._dtype

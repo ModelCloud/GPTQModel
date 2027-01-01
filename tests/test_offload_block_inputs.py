@@ -30,9 +30,9 @@ def test_offloaded_container_block_gets_an_input_hook():
     model = _tiny_llama()
     WeightLoader(Placement({"": "cpu", "model.layers.[2:]": "cpu>cuda:0"})).place(model)
     block = model.model.layers[2]
-    assert isinstance(getattr(block, "_hf_hook", None), AlignDevicesHook)
-    assert not block._hf_hook.offload  # moves inputs only; the leaves offload
-    assert model.model.layers[2].self_attn.q_proj._hf_hook.offload
+    assert isinstance(getattr(block, "_placement_hook", None), AlignDevicesHook)
+    assert not block._placement_hook.offload  # moves inputs only; the leaves offload
+    assert model.model.layers[2].self_attn.q_proj._placement_hook.offload
 
 
 @pytest.mark.skipif(torch.cuda.device_count() < 2, reason="needs two accelerators")

@@ -444,7 +444,7 @@ def test_quantized_tensors_equal_after_resume(tmp_path, monkeypatch, family, g2p
         # view equals the artifact exactly -- read independently here.
         for name, path in artifacts.items():
             module = adapter.model.model.get_submodule(name)
-            assert getattr(module, "_hf_hook", None) is None
+            assert getattr(module, "_placement_hook", None) is None
             expected = load_file(str(path))
             state = module.state_dict()
             assert set(state) == set(expected)

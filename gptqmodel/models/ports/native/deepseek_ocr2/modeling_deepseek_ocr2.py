@@ -6,12 +6,13 @@ from dataclasses import dataclass
 
 import torch
 from torch import nn
-from ...runtime import initialization as init
-from ...runtime import GenerationMixin
+
+from gptqmodel.capabilities import SDPA
 
 from ...runtime import (
     BaseModelOutput,
     BaseModelOutputWithPooling,
+    GenerationMixin,
     MultimodalMoeBaseModelOutputWithPast,
     MultimodalMoeCausalLMOutputWithPast,
     OutputRecorder,
@@ -20,6 +21,7 @@ from ...runtime import (
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
+from ...runtime import initialization as init
 from ..auto import NativeModelBase
 from ..deepseek_v2.modeling_deepseek_v2 import DeepseekV2Moe, DeepseekV2TopkRouter
 from ..deepseek_v3.modeling_deepseek_v3 import DeepseekV3DecoderLayer, DeepseekV3Model, DeepseekV3ModelBase
@@ -93,7 +95,7 @@ class DeepseekOcr2VisionEncoder(NativeModelBase):
         return True
 
     config_class = DeepseekOcr2VisionEncoderConfig
-    _supports_sdpa = True
+    attn_features = SDPA
     _can_record_outputs = {"hidden_states": Qwen2DecoderLayer, "attentions": Qwen2Attn}
 
     def __init__(self, config):
@@ -129,7 +131,7 @@ class DeepseekOcr2VisionModel(NativeModelBase):
         return True
 
     config_class = DeepseekOcr2VisionConfig
-    _supports_sdpa = True
+    attn_features = SDPA
 
     def __init__(self, config):
         super().__init__(config)
@@ -161,10 +163,10 @@ class DeepseekOcr2TextDecoderLayer(DeepseekV3DecoderLayer):
 
 
 class DeepseekOcr2TextModelBase(DeepseekV3ModelBase):
-    _keep_in_fp32_modules_strict = ["router.weight"]
+    strict_fp32_patterns = ["router.weight"]
 
     config_class = DeepseekOcr2TextConfig
-    _no_split_modules = ["DeepseekOcr2TextDecoderLayer"]
+    no_split_modules = ["DeepseekOcr2TextDecoderLayer"]
     _can_record_outputs = {
         "hidden_states": DeepseekOcr2TextDecoderLayer,
         "attentions": LlamaAttn,
@@ -187,7 +189,7 @@ class DeepseekOcr2ModelBase(NativeModelBase):
     input_modalities = ("image", "text")
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _supports_sdpa = True
+    attn_features = SDPA
 
 
 class DeepseekOcr2Model(ImageTokenDecoder, DeepseekOcr2ModelBase):

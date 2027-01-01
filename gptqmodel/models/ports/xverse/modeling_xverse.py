@@ -7,8 +7,10 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
+from gptqmodel_torch.init_state import is_initialized
 from gptqmodel_torch.nn import inverse_rms
 
 from ...dispatch import is_dispatch_cache
@@ -232,16 +234,15 @@ class XverseDecoderLayer(GradientCheckpointingLayer):
 class XverseModelBase(TypedModelBase):
     config_class = XverseConfig
     base_model_prefix = "model"
-    _no_split_modules = ["XverseDecoderLayer"]
-    _supports_sdpa = True
-    _supports_attention_backend = True
-    _skip_keys_device_placement = ["cache"]
+    no_split_modules = ["XverseDecoderLayer"]
+    attn_features = SDPA
+    placement_skip_keys = ["cache"]
     _can_record_outputs = {
         "router_logits": OutputRecorder(XverseMoEMLP, index=1),
         "hidden_states": XverseDecoderLayer,
         "attentions": XverseAttn,
     }
-    _keep_in_fp32_modules_strict = ["router", "inv_freq"]
+    strict_fp32_patterns = ["router", "inv_freq"]
 
     def _init_weights(self, module):
         if isinstance(module, nn.Linear):
@@ -250,7 +251,7 @@ class XverseModelBase(TypedModelBase):
                 init.zeros_(module.bias)
         elif isinstance(module, nn.Embedding):
             init.normal_(module.weight, mean=0.0, std=self.config.initializer_range)
-            if module.padding_idx is not None and not getattr(module.weight, "_is_hf_initialized", False):
+            if module.padding_idx is not None and not is_initialized(module.weight):
                 with torch.no_grad():
                     module.weight[module.padding_idx].zero_()
         elif isinstance(module, XverseRMSNorm):

@@ -95,12 +95,12 @@ def test_late_target_model_and_auto_dtype_use_native_policy_not_checkpoint_dtype
 def test_real_storage_slots_and_invalid_policy_repaired_retry(tmp_path, dtype):
     _, values = write_checkpoint(tmp_path)
     shell = PolicyModel().to(dtype=dtype)
-    shell._keep_in_fp32_modules_strict = ["["]
+    shell.strict_fp32_patterns = ["["]
     turtle = CheckpointSource(session=CheckpointSession(str(tmp_path)), config=SimpleNamespace(),
                         dtype=dtype)
     with pytest.raises(ValueError, match="invalid native FP32"):
         materialize(turtle, shell, "recursive")
-    shell._keep_in_fp32_modules_strict = PolicyModel._keep_in_fp32_modules_strict
+    shell.strict_fp32_patterns = PolicyModel.strict_fp32_patterns
     materialize(turtle, shell, "recursive")
     for name, value in values.items():
         if name.startswith("block."):

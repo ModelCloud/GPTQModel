@@ -16,6 +16,8 @@ from collections.abc import Callable
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
+
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
 from ..native.llama.modeling_llama import LlamaRMSNorm, apply_rotary_pos_emb, repeat_kv
@@ -208,10 +210,9 @@ class InstellaModelBase(TypedModelBase):
     config_class = InstellaConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["InstellaDecoderLayer"]
-    _skip_keys_device_placement = ["cache"]
-    _supports_sdpa = True
-    _supports_attention_backend = True
+    no_split_modules = ["InstellaDecoderLayer"]
+    placement_skip_keys = ["cache"]
+    attn_features = SDPA
     _can_record_outputs = {
         "hidden_states": InstellaDecoderLayer,
         "attentions": InstellaAttn,

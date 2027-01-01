@@ -54,7 +54,7 @@ DeviceLike = Union[str, torch.device]
 
 
 def _block_classes(model: nn.Module) -> set:
-    names = getattr(model, "_no_split_modules", None) or ()
+    names = getattr(model, "no_split_modules", None) or ()
     return {str(name) for name in names}
 
 
@@ -109,7 +109,7 @@ def _largest_module_list(model: nn.Module) -> str:
 def placement_units(model: nn.Module) -> List[Tuple[str, bool]]:
     """Ordered ``(module name, is_block)`` units that cover every tensor once.
 
-    A *block* is a module whose class is in ``model._no_split_modules`` or,
+    A *block* is a module whose class is in ``model.no_split_modules`` or,
     when the model declares none, a child of its largest ``ModuleList``.
     Every other unit is the smallest subtree that holds no block.
     """

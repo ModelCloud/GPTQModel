@@ -8,6 +8,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import EAGER, SDPA
+
 from ..model_entry import TypedModelBase
 from ..native.clip.modeling_clip import CLIPVisionModel
 from ..native.gemma2.modeling_gemma2 import Gemma2ForCausalLM
@@ -145,13 +147,13 @@ class Ovis(TypedModelBase, GenerationMixin):
     config_class = OvisConfig
     base_model_prefix = "ovis"
     main_input_name = "input_ids"
-    _no_split_modules = ["LlamaDecoderLayer", "Qwen2DecoderLayer", "Gemma2DecoderLayer", "SiglipEncoderLayer", "CLIPEncoderLayer"]
-    _skip_keys_device_placement = ["cache"]
+    no_split_modules = ["LlamaDecoderLayer", "Qwen2DecoderLayer", "Gemma2DecoderLayer", "SiglipEncoderLayer", "CLIPEncoderLayer"]
+    placement_skip_keys = ["cache"]
     _tied_weights_keys = {"llm.lm_head.weight": "llm.model.token_embedding.weight"}
 
     @property
-    def _supports_sdpa(self):
-        return self.config.llm_config.model_type != "gemma2"
+    def attn_features(self):
+        return EAGER if self.config.llm_config.model_type == "gemma2" else SDPA
 
     def __init__(self, config, **kwargs):
         super().__init__(config)

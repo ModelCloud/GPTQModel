@@ -10,7 +10,10 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import FEATURE, FLASH
+
 from ..native.phi4_multimodal import modeling_phi4_multimodal as native
+from ..runtime.parallel_plan import ParallelPlan
 from .configuration_phi4 import Phi4MMConfig
 
 
@@ -337,12 +340,10 @@ class FeatureEmbedding(native.Phi4MultimodalFeatureEmbedding):
 class Phi4MMForCausalLM(native.Phi4MultimodalForCausalLM):
     config_class = Phi4MMConfig
     # Device-map splitting matches class names; the wrapped legacy layers replace the native ones.
-    _no_split_modules = ["Phi4MMDecoderLayer", "Phi4MMAudioLayer", "Phi4MultimodalVisionEncoderLayer"]
-    _supports_flash_attn = False
-    _supports_flex_attn = False
-    _can_compile_fullgraph = False
-    _tp_plan = {}
-    _pp_plan = {}
+    no_split_modules = ["Phi4MMDecoderLayer", "Phi4MMAudioLayer", "Phi4MultimodalVisionEncoderLayer"]
+    attn_features = native.Phi4MultimodalForCausalLM.attn_features - FLASH - {FEATURE.ATTN_FLEX}
+    supports_fullgraph = False
+    parallel_defaults = ParallelPlan()
 
     def __init__(self, config):
         super().__init__(config)

@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.trocr_positions import TokenPositions
 
@@ -76,7 +77,7 @@ class Kosmos2TextLayer(GradientCheckpointingLayer):
 
 class Kosmos2TextModel(TypedModelBase):
     config_class = Kosmos2TextConfig
-    _supports_sdpa = True
+    attn_features = SDPA
     layer_class = Kosmos2TextLayer
     _can_record_outputs = {
         "hidden_states": Kosmos2TextLayer,
@@ -173,9 +174,9 @@ class Kosmos2CausalLMOutput(CausalLMOutputWithPast):
 class Kosmos2ForConditionalGeneration(TypedModelBase, GenerationMixin):
     config_class = Kosmos2Config
     input_modalities = ("image", "text")
-    _supports_sdpa = True
+    attn_features = SDPA
     supports_gradient_checkpointing = True
-    _no_split_modules = ["CLIPEncoderLayer", "Kosmos2TextLayer"]
+    no_split_modules = ["CLIPEncoderLayer", "Kosmos2TextLayer"]
     _tied_weights_keys = {"lm_head.weight": "text_model.token_embedding.weight"}
 
     def __init__(self, config):

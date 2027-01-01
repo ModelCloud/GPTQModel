@@ -38,7 +38,7 @@ class InternVLChatModel(TypedModelBase, GenerationMixin):
     main_input_name = "input_ids"
     base_model_prefix = ""
     supports_gradient_checkpointing = True
-    _no_split_modules = ["InternVisionEncoderLayer"]
+    no_split_modules = ["InternVisionEncoderLayer"]
     _tied_weights_keys = {"language_model.lm_head.weight": "language_model.model.token_embedding.weight"}
 
     def __init__(self, config, vision_model=None, language_model=None):

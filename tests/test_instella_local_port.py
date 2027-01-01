@@ -59,7 +59,7 @@ def test_public_surface_and_layer_layout():
     assert [key for key, value in MODEL_MAP.items() if value is InstellaQModel] == ["instella"]
     model = tiny_model()
     assert isinstance(model.model, InstellaModel)
-    assert InstellaForCausalLM._no_split_modules == ["InstellaDecoderLayer"]
+    assert InstellaForCausalLM.no_split_modules == ["InstellaDecoderLayer"]
     assert model.config.resolved_attn == "eager"
     assert InstellaForCausalLM(tiny_config()).config.resolved_attn == "sdpa"
     layer = model.model.layers[0]

@@ -65,7 +65,7 @@ class SmolVLMVisionTransformer(Idefics2VisionTransformer):
     embeddings_type=SmolVLMVisionEmbeddings
     encoder_type=SmolVLMEncoder
     _can_record_outputs={"hidden_states":SmolVLMEncoderLayer,"attentions":SmolVLMVisionAttn}
-    _no_split_modules=["SmolVLMEncoderLayer"]
+    no_split_modules=["SmolVLMEncoderLayer"]
     config_class = SmolVLMVisionConfig
 
 

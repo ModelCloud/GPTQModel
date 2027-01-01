@@ -6,7 +6,7 @@ import pytest
 import torch
 
 from gptqmodel import ATTN, GPTQModel
-from gptqmodel.capabilities import capabilities_for
+from gptqmodel.capabilities import FEATURE, capabilities_for
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.ports.runtime import ALL_ATTN_FUNCTIONS
 from tests.module_tree.test_registry_leaf_coverage import CONFIG_OVERRIDES, _auto_config, _definition_for
@@ -72,9 +72,9 @@ def test_attn_routes_are_accepted_by_the_implementation(model_type):
     definition = KimiLinearNativeQModel if model_type == "kimi_linear" else MODEL_MAP[model_type]
     port = _port(model_type)
     caps = capabilities_for(definition, model_type)
-    # A port flag is an upper bound. Specialized definitions can narrow it,
+    # Port features are an upper bound. Specialized definitions can narrow it,
     # as HY-V4 does for its indexed attention and GPT-Neo does for FA2.
-    if caps.attention.intersection({ATTN.FLASH2, ATTN.FLASH3, ATTN.FLASH4}):
-        assert port._supports_flash_attn
+    for backend in caps.attention.intersection({ATTN.FLASH2, ATTN.FLASH3, ATTN.FLASH4}):
+        assert FEATURE(backend.value) in port.attn_features
     for backend in caps.attention:
         assert port._check_and_adjust_attn_implementation(backend.value) == backend.value

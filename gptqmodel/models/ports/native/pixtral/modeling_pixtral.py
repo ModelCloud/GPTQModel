@@ -3,20 +3,21 @@
 
 import torch
 from torch import nn
-from ...runtime import create_bidirectional_mask
 
+from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.pixtral_layers import PixtralMLP, PixtralVisionRotaryEmbedding
 
 from ...runtime import (
     BaseModelOutputWithPooling,
     GradientCheckpointingLayer,
     capture_outputs,
+    create_bidirectional_mask,
     merge_with_config_defaults,
 )
+from ...runtime import initialization as init
 from ..auto import NativeModelBase
 from ..llama.modeling_llama import LlamaRMSNorm, eager_attn_forward
 from .configuration_pixtral import PixtralVisionConfig
-from ...runtime import initialization as init
 
 
 class PixtralAttn(nn.Module):
@@ -87,11 +88,8 @@ class PixtralModelBase(NativeModelBase):
     input_modalities = ("image",)
     base_model_prefix = "vision_encoder"
     supports_gradient_checkpointing = True
-    _supports_flash_attn = True
-    _supports_flex_attn = True
-    _supports_attention_backend = True
-    _supports_sdpa = True
-    _no_split_modules = ["PixtralAttnLayer"]
+    attn_features = SDPA_FLEX | FLASH
+    no_split_modules = ["PixtralAttnLayer"]
     _can_record_outputs = {"hidden_states": PixtralAttnLayer, "attentions": PixtralAttn}
 
     def _init_weights(self, module):

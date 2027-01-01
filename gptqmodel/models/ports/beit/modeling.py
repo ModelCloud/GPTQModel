@@ -4,6 +4,8 @@
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import FEATURE
+
 from ..depth_anything.modeling import DinoV2Attn, DinoV2Layer, DinoV2ModelBase
 from ..native.clip.modeling_clip import CLIPEncoder
 from ..runtime import BaseModelOutputWithPooling, ImageClassifierOutput, can_return_tuple, capture_outputs
@@ -106,9 +108,8 @@ class BeitModelBase(DinoV2ModelBase):
     base_model_prefix = "beit"
     main_input_name = "pixel_values"
     input_modalities = ("image",)
-    _supports_sdpa = True
-    _supports_attention_backend = True
-    _no_split_modules = ["BeitLayer"]
+    attn_features = DinoV2ModelBase.attn_features | {FEATURE.ATTN_SDPA}
+    no_split_modules = ["BeitLayer"]
     _can_record_outputs = {"attentions": BeitAttn, "hidden_states": BeitLayer}
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
 

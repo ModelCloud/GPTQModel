@@ -5,6 +5,7 @@
 import pytest
 import torch
 
+from gptqmodel.capabilities import EAGER, FEATURE, SDPA
 from gptqmodel.models.ports.instella import InstellaConfig, InstellaForCausalLM
 from gptqmodel.models.ports.native.gemma3.configuration_gemma3 import Gemma3Config
 from gptqmodel.models.ports.native.gemma3.modeling_gemma3 import Gemma3ForConditionalGeneration
@@ -56,7 +57,7 @@ def test_unknown_attention_backend_is_rejected(implementation):
 
 @pytest.mark.parametrize("implementation", ["sdpa", "paged|sdpa"])
 def test_unsupported_sdpa_is_rejected_at_construction(implementation):
-    assert not GPTPanguForCausalLM._supports_sdpa
+    assert FEATURE.ATTN_SDPA not in GPTPanguForCausalLM.attn_features
     with pytest.raises(ValueError, match="does not support scaled_dot_product_attention"):
         GPTPanguForCausalLM.build(_pangu_config(), attn_implementation=implementation)
 
@@ -387,17 +388,17 @@ def test_composite_shared_config_conflict_and_nested_layer_setter():
         model_type = "dummy_attn"
 
     class _EagerOnly(ModelBase):
-        _supports_sdpa = False
+        attn_features = EAGER
 
     class _SdpaCapable(ModelBase):
-        _supports_sdpa = True
+        attn_features = SDPA
 
     shared = _DummyCfg(attn_implementation="eager")
     sibling_cfg = _DummyCfg(attn_implementation="sdpa")
     sam_cfg = SamConfig(**_SAM_TINY)
 
     class _Composite(ModelBase):
-        _supports_sdpa = True
+        attn_features = SDPA
 
         def __init__(self):
             super().__init__(_DummyCfg(attn_implementation="sdpa"))
@@ -499,10 +500,10 @@ def test_sam_and_sam2_reject_paged_backends_without_mutating():
         model_type = "dummy_sam_wrap"
 
     class _SdpaSibling(ModelBase):
-        _supports_sdpa = True
+        attn_features = SDPA
 
     class _Wrap(ModelBase):
-        _supports_sdpa = True
+        attn_features = SDPA
 
         def __init__(self):
             super().__init__(_DummyCfg(attn_implementation="sdpa"))
@@ -603,17 +604,17 @@ def test_nested_shared_parent_derived_subconfig_and_musicgen_local_setter():
             super().__init__(**kwargs)
 
     class _Leaf(ModelBase):
-        _supports_sdpa = True
+        attn_features = SDPA
 
     class _Mid(ModelBase):
-        _supports_sdpa = True
+        attn_features = SDPA
 
         def __init__(self, cfg):
             super().__init__(cfg)
             self.decoder = _Leaf(_SubCfg(attn_implementation=cfg.decoder.resolved_attn))
 
     class _Outer(ModelBase):
-        _supports_sdpa = True
+        attn_features = SDPA
         base_model_prefix = ""
 
         def __init__(self, cfg):
@@ -651,17 +652,17 @@ def test_nested_shared_parent_derived_subconfig_and_musicgen_local_setter():
     assert outer.get_attn_implementation()["decoder"] == "sdpa"
 
     class _EagerLeaf(ModelBase):
-        _supports_sdpa = False
+        attn_features = EAGER
 
     class _EagerMid(ModelBase):
-        _supports_sdpa = True
+        attn_features = SDPA
 
         def __init__(self, cfg):
             super().__init__(cfg)
             self.decoder = _EagerLeaf(_SubCfg(attn_implementation="eager"))
 
     class _EagerOuter(ModelBase):
-        _supports_sdpa = True
+        attn_features = SDPA
         base_model_prefix = ""
 
         def __init__(self, cfg):
@@ -736,3 +737,17 @@ def test_bound_attention_fullgraph(backend):
     expected = layer(inputs)[0]
     compiled = torch.compile(layer, backend="eager", fullgraph=True)
     torch.testing.assert_close(compiled(inputs)[0], expected)
+
+
+@torch.inference_mode()
+def test_ovis_packed_vision_eager_matches_independent_sdpa_windows():
+    from gptqmodel.models.ports.ovis2_6_moe.configuration_ovis2_6 import Siglip2NavitConfig
+    from gptqmodel.models.ports.ovis2_6_moe.vision import Siglip2Attn
+
+    config = Siglip2NavitConfig(hidden_size=16, num_attention_heads=2, use_rope=False, attn_implementation="eager")
+    layer = Siglip2Attn(config).eval()
+    inputs = torch.randn(5, 16)
+    packed = layer(inputs, torch.tensor([0, 2, 5]))
+    config.resolved_attn = "sdpa"
+    separate = [layer(part, torch.tensor([0, len(part)])) for part in inputs.split([2, 3])]
+    torch.testing.assert_close(packed, torch.cat(separate))

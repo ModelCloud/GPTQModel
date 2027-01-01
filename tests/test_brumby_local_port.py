@@ -26,6 +26,7 @@ from gptqmodel.quantization.config import AWQConfig
 from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
+from gptqmodel_torch.init_state import mark_initialized
 
 
 def tiny_config(**kwargs):
@@ -412,7 +413,7 @@ def test_native_modules_and_init_preserve_partially_loaded_tensors():
     proj = layer.self_attn.q
     proj.weight.fill_(0.5)
     proj.bias.fill_(7.0)
-    proj.weight._is_hf_initialized = True
+    mark_initialized(proj.weight)
     model._init_weights(proj)
     assert torch.all(proj.weight == 0.5)
     assert torch.all(proj.bias == 0)

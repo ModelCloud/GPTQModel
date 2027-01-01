@@ -27,6 +27,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel.models.dispatch import is_dispatch_cache
 from gptqmodel_torch.mx import decode_mxfp8_rows as dequantize_mxfp8
 from gptqmodel_torch.raon1_mini_ops import (
@@ -212,22 +213,21 @@ class Raon1MiniModelBase(TypedModelBase):
     config_class = Raon1MiniConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = False
-    _no_split_modules: ClassVar[list[str]] = ["Raon1MiniDecoderLayer"]
-    _skip_keys_device_placement = ["cache"]
-    _supports_sdpa = True
-    _supports_flash_attn = False
-    _is_stateful = True
+    no_split_modules: ClassVar[list[str]] = ["Raon1MiniDecoderLayer"]
+    placement_skip_keys = ["cache"]
+    attn_features = SDPA
+    stateful = True
     _can_record_outputs: ClassVar[dict] = {
         "hidden_states": OutputRecorder(Raon1MiniStreamReadout, capture_initial_hidden_state=False),
     }
     # The checkpoint stores these in fp32 and the math reads them in fp32; never downcast them on load.
-    _keep_in_fp32_modules: ClassVar[list[str]] = [
+    fp32_patterns: ClassVar[list[str]] = [
         "A_log",
         "dt_bias",
         "e_score_correction_bias",
         "eta",
     ]
-    _keep_in_fp32_modules_strict: ClassVar[list[str]] = [
+    strict_fp32_patterns: ClassVar[list[str]] = [
         "A_log",
         "dt_bias",
         "e_score_correction_bias",

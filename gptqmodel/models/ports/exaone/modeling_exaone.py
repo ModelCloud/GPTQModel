@@ -12,6 +12,7 @@ from functools import wraps
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expanded_eager_attn as eager_attn_forward
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
@@ -214,10 +215,9 @@ class ExaoneModelBase(TypedModelBase):
     config_class = ExaoneConfig
     base_model_prefix = "transformer"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["ExaoneBlock"]
-    _skip_keys_device_placement = ["cache"]
-    _supports_sdpa = True
-    _supports_attention_backend = True
+    no_split_modules = ["ExaoneBlock"]
+    placement_skip_keys = ["cache"]
+    attn_features = SDPA
     _can_record_outputs = {"hidden_states": ExaoneBlock, "attentions": ExaoneSelfAttn}
 
     @classmethod

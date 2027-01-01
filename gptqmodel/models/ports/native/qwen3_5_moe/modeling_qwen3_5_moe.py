@@ -107,7 +107,7 @@ class Qwen3_5MoeDecoderLayer(HybridDecoderLayer):
 
 class Qwen3_5MoeModelBase(HybridModelBase):
     config_class = Qwen3_5MoeConfig
-    _no_split_modules = ["Qwen3_5MoeDecoderLayer", "Qwen3_5MoeVisionBlock"]
+    no_split_modules = ["Qwen3_5MoeDecoderLayer", "Qwen3_5MoeVisionBlock"]
 
 
 class Qwen3_5MoeTextModel(HybridTextModel, Qwen3_5MoeModelBase):
@@ -176,14 +176,14 @@ class Qwen3_5MoeVisionModel(Qwen3VLVisionModel, Qwen3_5MoeModelBase):
     rotary_class = Qwen3_5MoeVisionRotaryEmbedding
     patch_class = Qwen3_5MoeVisionPatchEmbed
     block_class = Qwen3_5MoeVisionBlock
-    _no_split_modules = ["Qwen3_5MoeVisionBlock"]
+    no_split_modules = ["Qwen3_5MoeVisionBlock"]
 
     vision_output_class = BaseModelOutputWithPooling
 
 
 class Qwen3_5MoeModel(Qwen3VLModel, Qwen3_5MoeModelBase):
     config_class = Qwen3_5MoeConfig
-    _no_split_modules = Qwen3_5MoeModelBase._no_split_modules
+    no_split_modules = Qwen3_5MoeModelBase.no_split_modules
     vision_class = Qwen3_5MoeVisionModel
     text_class = Qwen3_5MoeTextModel
     output_class = Qwen3_5MoeBaseModelOutputWithPast
@@ -191,7 +191,7 @@ class Qwen3_5MoeModel(Qwen3VLModel, Qwen3_5MoeModelBase):
 
 class Qwen3_5MoeForConditionalGeneration(LeapQuantGenerationMixin, Qwen3VLForConditionalGeneration, Qwen3_5MoeModelBase):
     config_class = Qwen3_5MoeConfig
-    _no_split_modules = Qwen3_5MoeModelBase._no_split_modules
+    no_split_modules = Qwen3_5MoeModelBase.no_split_modules
     composite_class = Qwen3_5MoeModel
     output_class = Qwen3_5MoeCausalLMOutputWithPast
 

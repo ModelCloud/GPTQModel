@@ -8,6 +8,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
+
 from ..model_entry import TypedModelBase
 from ..native._qwen2_vision import apply_rotary_pos_emb_vision
 from ..native.clip.modeling_clip import CLIPMLP
@@ -107,7 +109,7 @@ class VideoLlama3VisionModel(TypedModelBase):
     main_input_name = "pixel_values"
     input_modalities = ("image", "video")
     supports_gradient_checkpointing = True
-    _supports_sdpa = True
+    attn_features = SDPA
     _can_record_outputs = {
         "hidden_states": VideoLlama3VisionLayer,
         "attentions": OutputRecorder(VideoLlama3VisionAttn, index=1),

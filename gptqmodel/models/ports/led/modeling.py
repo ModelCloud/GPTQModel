@@ -8,6 +8,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import FEATURE, FLASH, SDPA
+
 from ..model_entry import TypedModelBase
 from ..native.bart.modeling_bart import (
     BartAttn,
@@ -92,8 +94,7 @@ class LEDLayer(BartDecoderLayer):
 
 class LEDStack(BartDecoder):
     config_class = LEDStackConfig
-    _supports_flash_attn = False
-    _supports_flex_attn = False
+    attn_features = BartDecoder.attn_features - FLASH - {FEATURE.ATTN_FLEX}
     _can_record_outputs = {
         "hidden_states": LEDLayer,
         "attentions": OutputRecorder(BartAttn, index=1, layer_name="self_attn"),
@@ -162,8 +163,8 @@ class LEDModelBase(TypedModelBase):
     config_class = LEDConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _supports_sdpa = True
-    _no_split_modules = ["LEDLayer"]
+    attn_features = SDPA
+    no_split_modules = ["LEDLayer"]
 
 
 class LEDModel(LEDModelBase):

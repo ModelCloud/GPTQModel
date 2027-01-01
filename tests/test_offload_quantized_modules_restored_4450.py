@@ -102,7 +102,7 @@ def _offload_like_the_looper(model, names, disk_path):
     # Trigger check: every packed module really went through the offload.
     assert all(is_file_backed(model.get_submodule(name)) for name in names)
     assert not any(is_meta_module(model.get_submodule(name)) for name in names)
-    assert not any(hasattr(model.get_submodule(name), "_hf_hook") for name in names)
+    assert not any(hasattr(model.get_submodule(name), "_placement_hook") for name in names)
 
 
 def _logits(model, device="cpu"):
@@ -112,7 +112,7 @@ def _logits(model, device="cpu"):
 
 
 def _assert_plain_cpu_model(model):
-    assert not any(hasattr(module, "_hf_hook") for module in model.modules())
+    assert not any(hasattr(module, "_placement_hook") for module in model.modules())
     tensors = list(model.parameters()) + list(model.buffers())
     assert not [t for t in tensors if t.device.type != "cpu"]
 
@@ -622,7 +622,7 @@ def test_llava_offload_hook_round_trip_leaves_no_accelerator_tensors(tmp_path):
         if tensor.device.type != "cpu"
     }
     assert non_cpu == {}
-    assert not any(hasattr(module, "_hf_hook") for module in model.modules())
+    assert not any(hasattr(module, "_placement_hook") for module in model.modules())
 
     ids = torch.tensor([[1, 3, 3, 3, 3, 4]])
     pixel_values = torch.rand(1, 3, 16, 16)

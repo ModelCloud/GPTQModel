@@ -5,6 +5,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import EAGER
+
 from ..depth_anything.modeling import DinoV2Embeddings
 from ..model_entry import TypedModelBase
 from ..runtime import BaseModelOutputWithPooling, ImageClassifierOutput
@@ -53,10 +55,7 @@ class _ViltInputs(TypedModelBase):
     image_count = 1
     config_class = ViltConfig
     base_model_prefix = "vilt"
-    _supports_sdpa = False
-    _supports_flash_attn = False
-    _supports_flex_attn = False
-    _supports_attention_backend = False
+    attn_features = EAGER
     main_input_name = "pixel_values"
     input_modalities = ("image", "text")
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)

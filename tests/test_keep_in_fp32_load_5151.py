@@ -3,7 +3,7 @@
 
 """A quantized reload must keep the router tensors pinned to fp32 (#5151).
 
-transformers 5.x declares ``_keep_in_fp32_modules_strict`` on the DeepSeek-V3 /
+The native loader honors ``strict_fp32_patterns`` on the DeepSeek-V3 /
 GLM-4.x / ERNIE-4.5-MoE families. Those tensors (``e_score_correction_bias`` is
 a buffer, ERNIE's ``gate.weight`` is a parameter) must stay fp32 for every half
 dtype. The quantized-load path cast them to the requested bf16, which erased

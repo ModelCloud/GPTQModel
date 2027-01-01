@@ -14,6 +14,7 @@ from ..native.olmoe.modeling_olmoe import (
     OlmoeTopKRouter,
 )
 from ..runtime import GenerationMixin, GradientCheckpointingLayer, OutputRecorder, capture_outputs
+from ..runtime.parallel_plan import ParallelPlan
 
 
 class FlexOlmoConfig(OlmoeConfig):
@@ -44,7 +45,7 @@ class FlexOlmoDecoderLayer(GradientCheckpointingLayer):
 
 class FlexOlmoModel(OlmoeModelBase):
     config_class = FlexOlmoConfig
-    _no_split_modules = ["FlexOlmoDecoderLayer"]
+    no_split_modules = ["FlexOlmoDecoderLayer"]
     _can_record_outputs = {
         "router_logits": OutputRecorder(OlmoeTopKRouter, index=0),
         "hidden_states": FlexOlmoDecoderLayer,
@@ -65,11 +66,9 @@ class FlexOlmoModel(OlmoeModelBase):
 class FlexOlmoForCausalLM(OlmoeModelBase, GenerationMixin):
     forward = OlmoeForCausalLM.forward
     _tied_weights_keys = OlmoeForCausalLM._tied_weights_keys
-    _tp_plan = OlmoeForCausalLM._tp_plan
-    _pp_plan = OlmoeForCausalLM._pp_plan
-    _fsdp_plan = OlmoeForCausalLM._fsdp_plan
+    parallel_defaults = ParallelPlan.lm_head()
     config_class = FlexOlmoConfig
-    _no_split_modules = FlexOlmoModel._no_split_modules
+    no_split_modules = FlexOlmoModel.no_split_modules
     _can_record_outputs = FlexOlmoModel._can_record_outputs
 
     def __init__(self, config):

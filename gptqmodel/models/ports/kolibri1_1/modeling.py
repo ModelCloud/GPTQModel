@@ -4,6 +4,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
+
 from ..native.auto import NativeModelBase
 from ..native.deepseek_v3.modeling_deepseek_v3 import DeepseekV3Experts, DeepseekV3MLP
 from ..native.qwen3.modeling_qwen3 import (
@@ -199,11 +201,11 @@ class Layer(GradientCheckpointingLayer):
 class KolibriModelBase(NativeModelBase):
     config_class = Kolibri1_1Config
     base_model_prefix = "model"
-    _supports_sdpa = True
-    _keep_in_fp32_modules_strict = ["e_score_correction_bias"]
-    _no_split_modules = ["Layer"]
+    attn_features = SDPA
+    strict_fp32_patterns = ["e_score_correction_bias"]
+    no_split_modules = ["Layer"]
     # Experts come from DeepseekV3Experts, decorated in modeling_deepseek_v3.
-    _can_set_experts_implementation_cached_value = True
+    supports_experts = True
     _can_record_outputs = {
         "hidden_states": Layer,
         "attentions": OutputRecorder(Attn, index=1),

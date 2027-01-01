@@ -5,6 +5,7 @@
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.attention import eager_grouped_attn as eager_attn_forward
 from gptqmodel_torch.attention import repeat_kv
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
@@ -28,6 +29,7 @@ from ...runtime import (
     create_sliding_window_causal_mask,
     merge_with_config_defaults,
 )
+from ...runtime.parallel_plan import ParallelPlan
 from ..auto import NativeModelBase
 from ..dense_mlp import ActivatedGatedMLP
 from .configuration_mistral import MistralConfig
@@ -115,12 +117,9 @@ class MistralModelBase(NativeModelBase):
     config_class = MistralConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["MistralDecoderLayer"]
-    _supports_flash_attn = True
-    _supports_sdpa = True
-    _supports_flex_attn = True
-    _can_compile_fullgraph = True
-    _supports_attention_backend = True
+    no_split_modules = ["MistralDecoderLayer"]
+    attn_features = SDPA_FLEX | FLASH
+    supports_fullgraph = True
     _can_record_outputs = {"hidden_states": MistralDecoderLayer, "attentions": MistralAttn}
 
 
@@ -166,9 +165,7 @@ class MistralForCausalLM(MistralModelBase, GenerationMixin):
     decoder_class = MistralModel
 
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
-    _tp_plan = {"lm_head": "colwise_gather_output"}
-    _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
-    _fsdp_plan = {"lm_head": "keep_full_weight"}
+    parallel_defaults = ParallelPlan.lm_head()
 
     def __init__(self, config):
         super().__init__(config)

@@ -14,6 +14,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import FEATURE, FLASH
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
 from gptqmodel_torch.attention import expanded_eager_attn as eager_attn_forward
@@ -212,13 +213,11 @@ class NemotronHPuzzleBlock(GradientCheckpointingLayer):
 
 class NemotronHPuzzleModelBase(NemotronHModelBase):
     config_class = NemotronHPuzzleConfig
-    _keep_in_fp32_modules_strict = ["e_score_correction_bias"]
-    _no_split_modules = ["NemotronHPuzzleBlock"]
-    _supports_flash_attn = False
-    _supports_flex_attn = False
+    strict_fp32_patterns = ["e_score_correction_bias"]
+    no_split_modules = ["NemotronHPuzzleBlock"]
+    attn_features = NemotronHModelBase.attn_features - FLASH - {FEATURE.ATTN_FLEX}
     supports_gradient_checkpointing = False
-    _can_compile_fullgraph = False
-    _supports_attention_backend = True
+    supports_fullgraph = False
     _can_record_outputs = {"hidden_states": NemotronHPuzzleBlock}
     _checkpoint_conversion_mapping = {}
     _keys_to_ignore_on_load_unexpected = [r"^mtp\."]

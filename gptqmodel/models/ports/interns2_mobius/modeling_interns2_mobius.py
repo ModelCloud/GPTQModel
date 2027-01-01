@@ -224,7 +224,7 @@ class InternS2MobiusModelBase(HybridModelBase):
     config_class = InternS2MobiusConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["InternS2MobiusDecoderLayer", "InternS2MobiusVisionBlock"]
+    no_split_modules = ["InternS2MobiusDecoderLayer", "InternS2MobiusVisionBlock"]
 
     def save(self, *args, **kwargs):
         # Canonical runtime exports are part of the port contract.  The load

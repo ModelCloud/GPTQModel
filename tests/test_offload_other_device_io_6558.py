@@ -75,7 +75,7 @@ def test_cpu_offload_on_other_device_returns_outputs(offloaded):
     # The trigger: the offloaded layers execute on cuda:1 while their
     # neighbours stay on cuda:0 behind the root rule (no hook of their own).
     assert model.hf_device_map[offloaded[0]] == "cpu"
-    assert getattr(model.model.layers[3], "_hf_hook", None) is None
+    assert getattr(model.model.layers[3], "_placement_hook", None) is None
 
     seen = {}
 

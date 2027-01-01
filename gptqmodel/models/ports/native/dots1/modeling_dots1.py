@@ -83,10 +83,10 @@ class Dots1DecoderLayer(mla.DeepseekV3DecoderLayer):
 
 
 class Dots1ModelBase(mla.DeepseekV3ModelBase):
-    _keep_in_fp32_modules_strict = ["e_score_correction_bias", "router.weight"]
+    strict_fp32_patterns = ["e_score_correction_bias", "router.weight"]
 
     config_class = Dots1Config
-    _no_split_modules = ["Dots1DecoderLayer"]
+    no_split_modules = ["Dots1DecoderLayer"]
     _can_record_outputs = {
         "hidden_states": Dots1DecoderLayer,
         "attentions": Dots1Attn,

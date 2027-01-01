@@ -5,6 +5,8 @@
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
+
 from ..configuration import ModelingConfig
 from ..model_entry import TypedModelBase
 from ..runtime import GenerationMixin, SubConfigSpec
@@ -58,7 +60,7 @@ class MusicgenForConditionalGeneration(TypedModelBase, GenerationMixin):
     config_class = MusicgenConfig
     decoder_class = MusicgenForCausalLM
     melody = False
-    _supports_sdpa = True
+    attn_features = SDPA
     base_model_prefix = ""
     _tied_weights_keys = {}
     _keys_to_ignore_on_load_unexpected = [r"^decoder\.model\.decoder\.embed_positions\.weights$"]

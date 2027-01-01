@@ -4,6 +4,7 @@
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.vision_patches import patch_position_ids
 
@@ -66,10 +67,7 @@ class Idefics2ModelBase(NativeModelBase):
     config_class = Idefics2Config
     base_model_prefix = "model"
     input_modalities = ("image", "text")
-    _supports_flex_attn = True
-    _supports_attention_backend = True
-    _supports_flash_attn = True
-    _supports_sdpa = True
+    attn_features = SDPA_FLEX | FLASH
     supports_gradient_checkpointing = True
 
 
@@ -80,7 +78,7 @@ class Idefics2VisionTransformer(Idefics2ModelBase):
     _can_record_outputs = {"hidden_states": Idefics2EncoderLayer, "attentions": CLIPAttn}
     embeddings_type = Idefics2VisionEmbeddings
     encoder_type = Idefics2Encoder
-    _no_split_modules = ["Idefics2EncoderLayer"]
+    no_split_modules = ["Idefics2EncoderLayer"]
 
     def __init__(self, config):
         super().__init__(config)

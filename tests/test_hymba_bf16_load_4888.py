@@ -13,7 +13,7 @@ Two independent generic defects:
 * ``assert_loaded_model_state`` rejected a valid bf16 load because Hymba's
   constructor allocates ``mamba.A_log`` in fp32 from an explicit fp32 ``A``.
   The package-owned port declares ``A_log`` in
-  ``_keep_in_fp32_modules_strict``, so transformers keeps it fp32 and the guard
+  ``strict_fp32_patterns``, so the native loader keeps it fp32 and the guard
   exempts it through that declaration, without GPT-QModel hooking
   ``ModelBase.post_init``.
 
@@ -91,7 +91,7 @@ class _GuardModel(ModelBase):
     """One parameter constructed bf16 and one the constructor allocates in fp32."""
 
     config_class = _GuardConfig
-    _keep_in_fp32_modules_strict = ["construction_fp32"]
+    strict_fp32_patterns = ["construction_fp32"]
 
     def __init__(self, config):
         super().__init__(config)
@@ -179,7 +179,7 @@ class _TinyHymbaLikeModel(ModelBase):
     """A real ``load`` load with one construction-time fp32 param."""
 
     config_class = _TinyConfig
-    _keep_in_fp32_modules_strict = ["A_log"]
+    strict_fp32_patterns = ["A_log"]
 
     def __init__(self, config):
         super().__init__(config)
@@ -216,7 +216,7 @@ def test_real_bf16_load_keeps_the_construction_fp32_parameter(tmp_path):
 def test_hymba_port_pins_a_log_to_fp32():
     from gptqmodel.models.ports.hymba.modeling_hymba import HymbaModelBase
 
-    assert "A_log" in HymbaModelBase._keep_in_fp32_modules_strict
+    assert "A_log" in HymbaModelBase.strict_fp32_patterns
 
 
 def test_load_never_wraps_model_base_post_init():

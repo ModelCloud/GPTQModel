@@ -38,7 +38,7 @@ class Data2VecVisionModel(BeitModelBase):
     config_class = Data2VecVisionConfig
     base_model_prefix = "data2vec_vision"
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
-    _no_split_modules = ["Data2VecVisionLayer"]
+    no_split_modules = ["Data2VecVisionLayer"]
     _can_record_outputs = {"attentions": BeitQvAttn, "hidden_states": Data2VecVisionLayer}
 
     def __init__(self, config):

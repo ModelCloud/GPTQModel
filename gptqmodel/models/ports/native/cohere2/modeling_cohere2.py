@@ -80,7 +80,7 @@ class Cohere2DecoderLayer(GradientCheckpointingLayer):
 
 class Cohere2ModelBase(CohereModelBase):
     config_class = Cohere2Config
-    _no_split_modules = ["Cohere2DecoderLayer"]
+    no_split_modules = ["Cohere2DecoderLayer"]
     _can_record_outputs = {"hidden_states": Cohere2DecoderLayer, "attentions": Cohere2Attn}
 
 

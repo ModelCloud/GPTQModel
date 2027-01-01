@@ -23,6 +23,7 @@ from typing import Any
 import torch
 import torch.nn as nn
 
+from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
 
 from ..model_entry import TypedModelBase
@@ -69,7 +70,7 @@ class InternS2PreviewModelBase(Qwen3_5MoeModelBase):
     """Native Qwen3.5-MoE init, hybrid-cache and output-capture contract plus the time-series encoder."""
 
     config: InternS2PreviewConfig
-    _no_split_modules = [
+    no_split_modules = [
         "Qwen3_5MoeDecoderLayer",
         "Qwen3_5MoeVisionBlock",
         "InternS2PreviewTimeSeriesEncoderLayer",
@@ -195,12 +196,10 @@ class InternS2PreviewTimeSeriesEncoder(TypedModelBase):
     main_input_name = "input_features"
     input_modalities = ("audio", "text")
     supports_gradient_checkpointing = True
-    _no_split_modules = ["InternS2PreviewTimeSeriesEncoderLayer", "WhisperDecoderLayer"]
-    _supports_flash_attn = True
-    _supports_sdpa = True
-    _supports_flex_attn = True
+    no_split_modules = ["InternS2PreviewTimeSeriesEncoderLayer", "WhisperDecoderLayer"]
+    attn_features = SDPA_FLEX | FLASH
 
-    _can_compile_fullgraph = True
+    supports_fullgraph = True
 
     def __init__(self, config: InternS2PreviewTimeSeriesConfig):
         super().__init__(config)
@@ -451,7 +450,7 @@ class InternS2PreviewTimeSeriesProjector(nn.Module):
 class InternS2PreviewTimeSeriesModel(TypedModelBase):
     main_input_name = "time_series_signals"
     config_class = InternS2PreviewTimeSeriesConfig
-    _no_split_modules = ["InternS2PreviewTimeSeriesEncoderLayer"]
+    no_split_modules = ["InternS2PreviewTimeSeriesEncoderLayer"]
 
     def __init__(self, config: InternS2PreviewTimeSeriesConfig):
         super().__init__(config)

@@ -5,6 +5,7 @@
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import FEATURE
 from gptqmodel_torch.attention import eager_gqa
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 from gptqmodel_torch.mixtral import select_expert_scores
@@ -126,11 +127,11 @@ class FlintDecoderLayer(mixtral.MixtralDecoderLayer):
 
 
 class FlintModelBase(mixtral.MixtralModelBase):
-    _keep_in_fp32_modules_strict = ["router.weight", "sinks"]
+    strict_fp32_patterns = ["router.weight", "sinks"]
 
     config_class = FlintConfig
-    _supports_sdpa = False
-    _no_split_modules = ["FlintDecoderLayer"]
+    attn_features = mixtral.MixtralModelBase.attn_features - {FEATURE.ATTN_SDPA}
+    no_split_modules = ["FlintDecoderLayer"]
     _can_record_outputs = {
         "router_logits": OutputRecorder(FlintTopKRouter, index=0),
         "hidden_states": FlintDecoderLayer,

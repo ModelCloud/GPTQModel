@@ -8,6 +8,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
+
 from ....utils.hub import cached_file
 from ..configuration import ModelingConfig
 from ..native.auto import NativeConfig, NativeModel, NativeModelBase, NativeProcessor
@@ -129,7 +131,7 @@ def legacy_config(path, payload, selection):
 class JevForDecision(DecisionMixin, NativeModelBase):
     config_class = JevConfig
     base_model_prefix = "model"
-    _supports_sdpa = True
+    attn_features = SDPA
 
     def __init__(self, config):
         super().__init__(config)

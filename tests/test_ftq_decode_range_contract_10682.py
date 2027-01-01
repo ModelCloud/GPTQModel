@@ -247,7 +247,7 @@ def test_ftq_model_pack_meta_and_offloaded_post_init(monkeypatch):
                 module.register_buffer(name, torch.empty_like(resident_buffers[name], device="meta"))
             return output
 
-    meta_target._hf_hook = _StubHook()
+    meta_target._placement_hook = _StubHook()
     monkeypatch.setattr(FTQModelLinear, "SUPPORTS", FTQModelLinear.SUPPORTS | {KERNEL_FEATURE.CPU_OFFLOAD})
     with pytest.raises(ValueError, match=match):
         _post_init_offloaded(meta_target)

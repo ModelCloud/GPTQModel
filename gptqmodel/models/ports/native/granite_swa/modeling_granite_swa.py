@@ -6,13 +6,23 @@ from copy import deepcopy
 
 import torch
 from torch import nn
-from ...runtime import create_masks_for_generate
 
+from gptqmodel.capabilities import FEATURE
 from gptqmodel_torch.attention import eager_gqa
 
+from ...runtime import create_masks_for_generate
 from ..granite.modeling_granite import (
-    GraniteAttn, GraniteDecoderLayer, GraniteForCausalLM, GraniteMLP, GraniteModel,
-    GraniteModelBase, GraniteRMSNorm, GraniteRotaryEmbedding, apply_rotary_pos_emb, repeat_kv, rotate_half,
+    GraniteAttn,
+    GraniteDecoderLayer,
+    GraniteForCausalLM,
+    GraniteMLP,
+    GraniteModel,
+    GraniteModelBase,
+    GraniteRMSNorm,
+    GraniteRotaryEmbedding,
+    apply_rotary_pos_emb,
+    repeat_kv,
+    rotate_half,
 )
 from .configuration_granite_swa import GraniteSWAConfig
 
@@ -54,8 +64,8 @@ class GraniteSWADecoderLayer(GraniteDecoderLayer):
 
 class GraniteSWAModelBase(GraniteModelBase):
     config_class = GraniteSWAConfig
-    _supports_sdpa = False
-    _no_split_modules = ["GraniteSWADecoderLayer"]
+    attn_features = GraniteModelBase.attn_features - {FEATURE.ATTN_SDPA}
+    no_split_modules = ["GraniteSWADecoderLayer"]
     _can_record_outputs = {"hidden_states": GraniteSWADecoderLayer, "attentions": GraniteSWAAttn}
     _compatible_flash_implementations = ["kernels-community/vllm-flash-attn3", "flash_attention_4",
                                          "kernels-community/aiter-flash-attn"]

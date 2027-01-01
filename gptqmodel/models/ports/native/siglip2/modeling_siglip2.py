@@ -69,7 +69,7 @@ class Siglip2MultiheadAttnPoolingHead(SiglipMultiheadAttnPoolingHead):
 class Siglip2ModelBase(SiglipModelBase):
     config_class = Siglip2Config
     base_model_prefix = "siglip2"
-    _no_split_modules = ["Siglip2EncoderLayer", "Siglip2TextEmbeddings", "Siglip2VisionEmbeddings"]
+    no_split_modules = ["Siglip2EncoderLayer", "Siglip2TextEmbeddings", "Siglip2VisionEmbeddings"]
 
 
 class Siglip2TextModel(SiglipTextModel, Siglip2ModelBase):

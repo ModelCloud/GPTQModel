@@ -11,6 +11,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import FEATURE, FLASH, SDPA
 from gptqmodel_torch.attention import eager_attn
 
 from ..native.auto import NativeModelBase
@@ -154,11 +155,8 @@ class DotsVisionMerger(nn.Module):
 class DotsVisionTower(NativeModelBase):
     config_class = DotsVisionConfig
     base_model_prefix = "vision_tower"
-    _supports_sdpa = True
-    _supports_flash_attn = False
-    _supports_flex_attn = False
-    _supports_attention_backend = True
-    _no_split_modules = ["DotsVisionBlock"]
+    attn_features = SDPA
+    no_split_modules = ["DotsVisionBlock"]
     _can_record_outputs = {}
 
     def __init__(self, config: DotsVisionConfig):
@@ -276,9 +274,8 @@ class DotsOCRForCausalLM(Qwen2ModelBase, GenerationMixin):
     config_class = DotsOCRConfig
     base_model_prefix = "model"
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
-    _supports_flash_attn = False
-    _supports_flex_attn = False
-    _no_split_modules = ["Qwen2DecoderLayer", "DotsVisionBlock"]
+    attn_features = Qwen2ModelBase.attn_features - FLASH - {FEATURE.ATTN_FLEX}
+    no_split_modules = ["Qwen2DecoderLayer", "DotsVisionBlock"]
     _can_record_outputs = {}
 
     def __init__(self, config: DotsOCRConfig):

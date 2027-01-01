@@ -8,6 +8,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.mixtral import apply_experts, biased_sigmoid_route
 
 from ...dispatch import is_dispatch_cache
@@ -112,12 +113,11 @@ class KlearModelBase(TypedModelBase):
     config_class = KlearConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["KlearDecoderLayer"]
-    _skip_keys_device_placement = ["cache"]
-    _keep_in_fp32_modules_strict = ["expert_bias"]
-    _supports_sdpa = True
-    _supports_attention_backend = True
-    _can_compile_fullgraph = False
+    no_split_modules = ["KlearDecoderLayer"]
+    placement_skip_keys = ["cache"]
+    strict_fp32_patterns = ["expert_bias"]
+    attn_features = SDPA
+    supports_fullgraph = False
     _can_record_outputs = {
         "router_logits": OutputRecorder(KlearSparseMoeBlock, index=1),
         "hidden_states": KlearDecoderLayer,

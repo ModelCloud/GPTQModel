@@ -10,6 +10,9 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.init_state import is_initialized
+
 from ..model_entry import TypedModelBase
 from ..runtime import CausalLMOutputWithPast, can_return_tuple
 from ..runtime import initialization as init
@@ -88,9 +91,8 @@ class LocateAnythingModelBase(TypedModelBase):
     base_model_prefix = "model"
     main_input_name = "input_ids"
     supports_gradient_checkpointing = True
-    _supports_sdpa = True
-    _supports_flash_attn = False
-    _skip_keys_device_placement = "cache"
+    attn_features = SDPA
+    placement_skip_keys = "cache"
 
     def _check_and_adjust_attn_implementation(self, attn_implementation, is_init_check=False, allow_all_kernels=False):
         attn_implementation = normalize_attn_implementation(attn_implementation)
@@ -106,7 +108,7 @@ class LocateAnythingModelBase(TypedModelBase):
                 init.zeros_(module.bias)
         elif isinstance(module, nn.Embedding):
             init.normal_(module.weight, mean=0.0, std=std)
-            if module.padding_idx is not None and not getattr(module.weight, "_is_hf_initialized", False):
+            if module.padding_idx is not None and not is_initialized(module.weight):
                 init.zeros_(module.weight[module.padding_idx])
         elif isinstance(module, MoonViTPositionTable):
             init.normal_(module.weight, mean=0.0, std=std)
@@ -121,7 +123,7 @@ class LocateAnythingForConditionalGeneration(LocateAnythingModelBase):
         config.resolved_attn = normalize_attn_implementation(config.resolved_attn)
         super().__init__(config)
         architecture = config.text_config.architectures[0]
-        self._no_split_modules = ["Qwen3DecoderLayer"] if "Qwen3" in architecture else ["Qwen2DecoderLayer"]
+        self.no_split_modules = ["Qwen3DecoderLayer"] if "Qwen3" in architecture else ["Qwen2DecoderLayer"]
         self.template = config.template
         self.mlp_checkpoint = config.mlp_checkpoint
         self.image_token_index = config.image_token_index

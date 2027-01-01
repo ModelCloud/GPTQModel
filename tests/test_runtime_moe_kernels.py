@@ -253,8 +253,10 @@ def test_step3p7_fused_experts_preserve_batched_shape(monkeypatch, implementatio
     kernel = deepgemm if implementation == "deepgemm" else sonicmoe
     monkeypatch.setattr(moe_kernels, "_load_hub_kernel", lambda repo, version: kernel)
 
-    config = SimpleNamespace(
-        experts=2, hidden_size=4, moe_intermediate_size=3, _experts_implementation="eager"
+    from gptqmodel.models.ports.runtime.configuration import ConfigBase
+
+    config = ConfigBase(
+        experts=2, hidden_size=4, moe_intermediate_size=3, experts_implementation="eager"
     )
     experts = Step3p7Experts(config).to(dtype=torch.bfloat16)
     torch.manual_seed(19)
@@ -265,7 +267,7 @@ def test_step3p7_fused_experts_preserve_batched_shape(monkeypatch, implementatio
     weights = torch.rand(2, 2, 2, dtype=torch.bfloat16)
     expected = experts(hidden, indices, weights)
 
-    config._experts_implementation = implementation
+    config.resolved_experts = implementation
     actual = experts(hidden, indices, weights)
 
     if implementation == "deepgemm":

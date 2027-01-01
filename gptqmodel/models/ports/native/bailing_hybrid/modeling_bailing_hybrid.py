@@ -198,7 +198,7 @@ class BailingHybridDecoderLayer(mla.DeepseekV3DecoderLayer):
 
 
 class BailingHybridModelBase(mla.DeepseekV3ModelBase):
-    _keep_in_fp32_modules_strict = [
+    strict_fp32_patterns = [
         "e_score_correction_bias",
         "router.weight",
         "conv1d",

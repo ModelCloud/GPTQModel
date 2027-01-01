@@ -6,8 +6,10 @@ from dataclasses import dataclass
 
 import torch
 from torch import nn
-from ...runtime import ModelOutput
 
+from gptqmodel.capabilities import SDPA
+
+from ...runtime import ModelOutput
 from ..auto import NativeModelBase
 from ..gpt2.modeling_gpt2 import GPT2Model, GPT2ModelBase
 from .configuration_decision_transformer import DecisionTransformerConfig
@@ -35,7 +37,7 @@ class DecisionTransformerModelBase(NativeModelBase):
     config_class = DecisionTransformerConfig
     base_model_prefix = "decision_transformer"
     supports_gradient_checkpointing = True
-    _supports_sdpa = True
+    attn_features = SDPA
 
 
 class DecisionTransformerModel(DecisionTransformerModelBase):

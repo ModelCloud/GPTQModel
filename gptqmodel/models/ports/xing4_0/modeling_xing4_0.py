@@ -9,6 +9,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 from gptqmodel_torch.mixtral import apply_experts
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_split_rotary
@@ -41,6 +42,7 @@ from ..runtime import (
     slice_logits_to_keep,
 )
 from ..runtime import initialization as init
+from ..runtime.parallel_plan import ParallelPlan
 from .configuration_xing4_0 import Xing4_0Config
 
 
@@ -391,14 +393,14 @@ class Xing4_0ModelBase(TypedModelBase):
     config: Xing4_0Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["Xing4_0DecoderLayer"]
-    _skip_keys_device_placement = ["cache"]
-    _supports_sdpa = True
+    no_split_modules = ["Xing4_0DecoderLayer"]
+    placement_skip_keys = ["cache"]
+    attn_features = SDPA
     _can_record_outputs = {
         "hidden_states": Xing4_0DecoderLayer,
         "attentions": Xing4_0Attn,
     }
-    _keep_in_fp32_modules_strict = [
+    strict_fp32_patterns = [
         "e_score_correction_bias",
     ]
     _keys_to_ignore_on_load_unexpected = [r"model\.layers\.40.*"]
@@ -487,9 +489,7 @@ class Xing4_0Model(Xing4_0ModelBase):
 
 class Xing4_0ForCausalLM(Xing4_0ModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
-    _tp_plan = {"lm_head": "colwise_gather_output"}
-    _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
-    _fsdp_plan = {"lm_head": "keep_full_weight"}
+    parallel_defaults = ParallelPlan.lm_head()
 
     def __init__(self, config):
         super().__init__(config)

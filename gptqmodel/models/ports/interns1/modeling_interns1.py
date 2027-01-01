@@ -22,6 +22,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 
+from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.llama_layers import LlamaRMSNorm, TwoProjectionMLP
 from gptqmodel_torch.router_loss import masked_load_balancing_loss as load_balancing_loss_func
@@ -155,11 +156,8 @@ class InternS1VisionModelBase(TypedModelBase):
     base_model_prefix = "interns1_vision"
     main_input_name = "pixel_values"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["InternS1VisionLayer"]
-    _supports_sdpa = True
-    _supports_flash_attn = True
-    _supports_flex_attn = True
-    _supports_attention_backend = True
+    no_split_modules = ["InternS1VisionLayer"]
+    attn_features = SDPA_FLEX | FLASH
 
     @torch.no_grad()
     def _init_weights(self, module):
@@ -453,12 +451,9 @@ class InternS1ModelBase(TypedModelBase):
     config_class = InternS1Config
     base_model_prefix = ""
     supports_gradient_checkpointing = True
-    _skip_keys_device_placement = "cache"
+    placement_skip_keys = "cache"
 
-    _supports_flash_attn = True
-    _supports_sdpa = True
-    _supports_flex_attn = True
-    _supports_attention_backend = True
+    attn_features = SDPA_FLEX | FLASH
 
 
 class InternS1MultiModalProjector(nn.Module):

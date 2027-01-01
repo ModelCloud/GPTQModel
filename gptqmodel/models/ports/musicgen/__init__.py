@@ -5,6 +5,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.musicgen_inputs import MusicgenInputPreparation, musicgen_positions
 
@@ -106,8 +107,8 @@ class MusicgenDecoder(nn.Module):
 class MusicgenModel(NativeModelBase):
     config_class = MusicgenDecoderConfig
     base_model_prefix = "model"
-    _no_split_modules = ["MusicgenDecoderLayer"]
-    _supports_sdpa = True
+    no_split_modules = ["MusicgenDecoderLayer"]
+    attn_features = SDPA
     _can_record_outputs = {"hidden_states": MusicgenDecoderLayer}
 
     def __init__(self, config):
@@ -162,8 +163,8 @@ class MusicgenMelodyModel(MusicgenModel):
 class MusicgenForCausalLM(MusicgenInputPreparation, NativeModelBase, GenerationMixin):
     config_class = MusicgenDecoderConfig
     base_model_prefix = "model"
-    _no_split_modules = MusicgenModel._no_split_modules
-    _supports_sdpa = True
+    no_split_modules = MusicgenModel.no_split_modules
+    attn_features = SDPA
     _can_record_outputs = MusicgenModel._can_record_outputs
     backbone = MusicgenModel
 

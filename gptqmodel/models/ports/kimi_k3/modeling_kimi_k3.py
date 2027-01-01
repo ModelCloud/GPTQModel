@@ -32,6 +32,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from gptqmodel.capabilities import EAGER, SDPA
 from gptqmodel_torch.activations import GELUTanh as PytorchGELUTanh
 
 from ..configuration import ModelingConfig
@@ -590,9 +591,8 @@ def tpool_patch_merger(
 class MoonViT3dModel(TypedModelBase):
     config_class = None
     model_type = "moonvit3d"
-    _no_split_modules = ["MoonViTEncoderLayer"]
-    _supports_flash_attn = False
-    _supports_sdpa = True
+    no_split_modules = ["MoonViTEncoderLayer"]
+    attn_features = SDPA
 
     @torch.no_grad()
     def _init_weights(self, module):
@@ -750,16 +750,15 @@ class PatchMergerMLPV2(nn.Module):
 class KimiK3ModelBase(KimiCheckpointMixin, TypedModelBase):
     config_class = KimiK3Config
     base_model_prefix = "model"
-    _no_split_modules = [
+    no_split_modules = [
         "MoonViT3dModel",
         "MoonViTEncoderLayer",
         "KimiDecoderLayer",
         "PatchMergerMLP",
         "PatchMergerMLPV2",
     ]
-    _skip_keys_device_placement = "cache"
-    _supports_flash_attn = False
-    _supports_sdpa = False
+    placement_skip_keys = "cache"
+    attn_features = EAGER
 
 
 

@@ -6,6 +6,8 @@ from dataclasses import dataclass
 
 import torch
 
+from gptqmodel.capabilities import SDPA
+
 from ..model_entry import TypedModelBase
 from ..runtime import ModelOutput, can_return_tuple
 from .configuration import Deimv2Config
@@ -31,7 +33,7 @@ class Deimv2Features(ModelOutput):
 class Deimv2Model(TypedModelBase):
     config_class = Deimv2Config
     main_input_name = "pixel_values"
-    _supports_sdpa = True
+    attn_features = SDPA
 
     def __init__(self, config):
         super().__init__(config)

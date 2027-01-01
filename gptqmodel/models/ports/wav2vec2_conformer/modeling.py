@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import FEATURE
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import encoder_eager_attn
 from gptqmodel_torch.nn import apply_rotary
@@ -160,8 +161,7 @@ class Wav2Vec2ConformerEncoderLayer(GradientCheckpointingLayer):
 class Wav2Vec2ConformerEncoder(Wav2Vec2Encoder):
     config_class = Wav2Vec2ConformerConfig
     layer_class = Wav2Vec2ConformerEncoderLayer
-    _supports_sdpa = True
-    _supports_attention_backend = True
+    attn_features = Wav2Vec2Encoder.attn_features | {FEATURE.ATTN_SDPA}
     _can_record_outputs = {
         "hidden_states": Wav2Vec2ConformerEncoderLayer,
         "attentions": OutputRecorder(Wav2Vec2ConformerAttn, index=1, layer_name="self_attn"),
@@ -202,21 +202,19 @@ class Wav2Vec2ConformerEncoder(Wav2Vec2Encoder):
 
 
 class Wav2Vec2ConformerModel(Wav2Vec2Model):
-    _no_split_modules = ["Wav2Vec2ConformerEncoderLayer"]
-    _keep_in_fp32_modules_strict = ["rotary_emb"]
+    no_split_modules = ["Wav2Vec2ConformerEncoderLayer"]
+    strict_fp32_patterns = ["rotary_emb"]
     _keys_to_ignore_on_load_missing = [r"^encoder\.rotary_emb\.inv_freq$"]
     config_class = Wav2Vec2ConformerConfig
     encoder_class = Wav2Vec2ConformerEncoder
-    _supports_sdpa = True
-    _supports_attention_backend = True
+    attn_features = Wav2Vec2Model.attn_features | {FEATURE.ATTN_SDPA}
 
 
 class Wav2Vec2ConformerForCTC(Wav2Vec2ForCTC):
     config_class = Wav2Vec2ConformerConfig
     base_model_prefix = "wav2vec2_conformer"
     acoustic_model_class = Wav2Vec2ConformerModel
-    _supports_sdpa = True
-    _supports_attention_backend = True
-    _no_split_modules = ["Wav2Vec2ConformerEncoderLayer"]
-    _keep_in_fp32_modules_strict = ["rotary_emb"]
+    attn_features = Wav2Vec2ForCTC.attn_features | {FEATURE.ATTN_SDPA}
+    no_split_modules = ["Wav2Vec2ConformerEncoderLayer"]
+    strict_fp32_patterns = ["rotary_emb"]
     _keys_to_ignore_on_load_missing = [r"^wav2vec2_conformer\.encoder\.rotary_emb\.inv_freq$"]

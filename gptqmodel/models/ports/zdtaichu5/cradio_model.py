@@ -32,6 +32,8 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
+
 from ....utils.dependency import require_timm_version
 from ..model_entry import TypedModelBase
 from .cradio_config import RADIOConfig
@@ -571,7 +573,7 @@ def create_vit_from_config(config: RADIOConfig) -> Tuple[VisionTransformer, bool
 class RADIOModel(TypedModelBase):
     """Inference-only HuggingFace wrapper for the ZDTaichu C-RADIO ViT tower."""
 
-    _supports_sdpa = True
+    attn_features = SDPA
     config_class = RADIOConfig
     base_model_prefix = "radio_model"
     main_input_name = "pixel_values"

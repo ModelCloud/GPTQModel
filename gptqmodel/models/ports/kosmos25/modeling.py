@@ -79,7 +79,7 @@ class Kosmos25TextModel(Kosmos2TextModel):
 
 class Kosmos25ForConditionalGeneration(Kosmos2ForConditionalGeneration):
     config_class = Kosmos25Config
-    _no_split_modules = ["Kosmos25VisionLayer", "Kosmos25TextLayer"]
+    no_split_modules = ["Kosmos25VisionLayer", "Kosmos25TextLayer"]
 
     def __init__(self, config):
         TypedModelBase.__init__(self, config)

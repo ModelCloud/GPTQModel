@@ -8,6 +8,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.init_state import is_initialized
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 from gptqmodel_torch.norm import pre_norm_residual
 from gptqmodel_torch.ssd_config import Zamba2MixerConfig
@@ -152,11 +153,11 @@ class NemotronHBlock(GradientCheckpointingLayer):
 
 
 class NemotronHModelBase(deepseek.DeepseekV3ModelBase):
-    _keep_in_fp32_modules_strict = ["e_score_correction_bias", "router.weight"]
+    strict_fp32_patterns = ["e_score_correction_bias", "router.weight"]
     _keys_to_ignore_on_load_unexpected = [r"^mtp\."]
 
     config_class = NemotronHConfig
-    _no_split_modules = ["NemotronHBlock"]
+    no_split_modules = ["NemotronHBlock"]
     _can_record_outputs = {
         "hidden_states": NemotronHBlock,
         "attentions": NemotronHAttn,
@@ -168,16 +169,16 @@ class NemotronHModelBase(deepseek.DeepseekV3ModelBase):
         super()._init_weights(module)
         if isinstance(module, NemotronHMamba2Mixer):
             # Only re-initialise params that were NOT loaded from a checkpoint.
-            # `_is_hf_initialized` is set by `from_pretrained` on each loaded
+            # `from_pretrained` calls `mark_initialized()` on each loaded
             # parameter; without this guard a post-load safety pass of
             # `_init_weights` would overwrite checkpoint values of
             # A_log / D / dt_bias with fresh random draws.
-            if not getattr(module.A_log, "_is_hf_initialized", False):
+            if not is_initialized(module.A_log):
                 A = torch.arange(1, self.config.mamba_num_heads + 1)
                 init.copy_(module.A_log, torch.log(A))
-            if not getattr(module.D, "_is_hf_initialized", False):
+            if not is_initialized(module.D):
                 init.ones_(module.D)
-            if not getattr(module.dt_bias, "_is_hf_initialized", False):
+            if not is_initialized(module.dt_bias):
                 dt = torch.exp(
                     torch.rand(self.config.mamba_num_heads)
                     * (math.log(self.config.time_step_max) - math.log(self.config.time_step_min))
@@ -194,7 +195,7 @@ class NemotronHModelBase(deepseek.DeepseekV3ModelBase):
 
         if isinstance(module, nn.Linear):
             if module.bias is not None:
-                if not getattr(module.bias, "_is_hf_initialized", False):
+                if not is_initialized(module.bias):
                     init.zeros_(module.bias)
         elif isinstance(module, nn.Embedding):
             init.normal_(module.weight, std=self.config.initializer_range)
@@ -206,7 +207,7 @@ class NemotronHModelBase(deepseek.DeepseekV3ModelBase):
             # residual layers.
             for name, parameter in module.named_parameters():
                 if name == "out_proj.weight":
-                    if getattr(parameter, "_is_hf_initialized", False):
+                    if is_initialized(parameter):
                         continue
                     init.kaiming_uniform_(parameter, a=math.sqrt(5))
                     with torch.no_grad():

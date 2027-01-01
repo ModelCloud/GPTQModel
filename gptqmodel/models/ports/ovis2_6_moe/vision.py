@@ -11,13 +11,15 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.attention import eager_attn
 from gptqmodel_torch.visual_tokens import OVIS2_INDICATOR_IDS as INDICATOR_IDS
 from gptqmodel_torch.visual_tokens import OVIS2_VISUAL_ATOM_ID as VISUAL_ATOM_ID  # noqa: F401
 
 from ..model_entry import TypedModelBase
 from ..native.qwen2_5_vl.modeling_qwen2_5_vl import apply_rotary_pos_emb_vision
 from ..native.siglip.image_processing_siglip import SiglipImageProcessor
-from ..native.siglip2.modeling_siglip2 import Siglip2MLP, eager_attn_forward
+from ..native.siglip2.modeling_siglip2 import Siglip2MLP
 from ..ovis2_5.vision_ovis2_5 import PackedVisionEncoder, Siglip2VisionEmbeddings
 from ..rotary import VisionRotaryEmbedding
 from ..runtime import (
@@ -67,7 +69,7 @@ class Siglip2Attn(nn.Module):
         if self.use_rope:
             cos, sin = position_embeddings
             queries, keys = apply_rotary_pos_emb_vision(queries, keys, cos, sin)
-        attn_interface = self.config.attention_plan.kernel or eager_attn_forward
+        attn_interface = self.config.attention_plan.kernel or eager_attn
         lengths = (cu_seqlens[1:] - cu_seqlens[:-1]).tolist()
         outputs = [
             attn_interface(
@@ -196,14 +198,11 @@ class Siglip2ModelBase(TypedModelBase):
     base_model_prefix = "siglip2_navit"
     supports_gradient_checkpointing = True
 
-    _no_split_modules = [
+    no_split_modules = [
         "Siglip2VisionEmbeddings",
         "Siglip2EncoderLayer",
     ]
-    _supports_flash_attn = False
-    _supports_sdpa = True
-    _supports_flex_attn = False
-    _supports_attention_backend = False
+    attn_features = SDPA
 
     def _init_weights(self, module):
         super()._init_weights(module)

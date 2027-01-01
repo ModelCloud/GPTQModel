@@ -13,6 +13,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import FLASH, SDPA
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb_cast, rms_norm
 
@@ -451,11 +452,9 @@ class JetNemotronDecoderLayer(GradientCheckpointingLayer):
 class JetNemotronPreTrainedModel(TypedModelBase):
     config_class = JetNemotronConfig
     base_model_prefix = "model"
-    _supports_sdpa = True
-    _supports_flash_attn = True
-    _supports_attention_backend = True
-    _no_split_modules = ["JetNemotronDecoderLayer"]
-    _keep_in_fp32_modules_strict = ["A_log", "dt_bias"]
+    attn_features = SDPA | FLASH
+    no_split_modules = ["JetNemotronDecoderLayer"]
+    strict_fp32_patterns = ["A_log", "dt_bias"]
     _can_record_outputs = {
         "hidden_states": JetNemotronDecoderLayer,
         "attentions": OutputRecorder(JetNemotronAttn, index=1),

@@ -3,6 +3,8 @@ from dataclasses import replace
 
 from torch import nn
 
+from gptqmodel.capabilities import FEATURE
+
 from ..hy_v4_vl.checkpoint import checkpoint_mapping
 from ..hy_v4_vl.configuration import HYV4VLTextConfig
 from ..hy_v4_vl.modeling import HYV4VLTextModel, language_head_output
@@ -44,9 +46,9 @@ class HYV4Model(HYV4VLTextModel):
 class HYV4ForCausalLM(DeepseekV32ForCausalLM):
     _can_set_experts_implementation = HYV4VLTextModel._can_set_experts_implementation
     config_class = HYV4Config
-    _keep_in_fp32_modules_strict = [*HYV4Model._keep_in_fp32_modules_strict, "lm_head"]
-    _supports_sdpa = False
-    _no_split_modules = HYV4Model._no_split_modules
+    strict_fp32_patterns = [*HYV4Model.strict_fp32_patterns, "lm_head"]
+    attn_features = DeepseekV32ForCausalLM.attn_features - {FEATURE.ATTN_SDPA}
+    no_split_modules = HYV4Model.no_split_modules
     _can_record_outputs = {}
     _keys_to_ignore_on_load_unexpected = []
 

@@ -5,6 +5,7 @@
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import FLASH, SDPA
 from gptqmodel_torch.activations import ACT2FN
 
 from ...runtime import (
@@ -38,9 +39,7 @@ class NemotronH_Omni_Reasoning_V3MultiModalProjector(nn.Module):
 
 class NemotronH_Omni_Reasoning_V3(NativeModelBase, GenerationMixin):
     config_class = NemotronH_Omni_Reasoning_V3_Config
-    _supports_sdpa = True
-    _supports_flash_attn = True
-    _supports_attention_backend = True
+    attn_features = SDPA | FLASH
     supports_gradient_checkpointing = True
     input_modalities = ("image", "video", "audio", "text")
     # The processor normalizes images and extracts mel features, so the

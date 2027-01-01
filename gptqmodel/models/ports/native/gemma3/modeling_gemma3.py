@@ -5,6 +5,7 @@
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.attention import repeat_kv
 from gptqmodel_torch.attention import softcapped_eager_attn as eager_attn_forward
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
@@ -29,6 +30,7 @@ from ...runtime import (
     slice_logits_to_keep,
 )
 from ...runtime import initialization as init
+from ...runtime.parallel_plan import ParallelPlan
 from ..auto import NativeModel, NativeModelBase
 from ..dense_attention import DenseGqaAttn
 from ..dense_mlp import ActivatedGatedMLP
@@ -107,11 +109,10 @@ class Gemma3ModelBase(NativeModelBase):
     config_class = Gemma3Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["Gemma3DecoderLayer"]
-    _supports_flash_attn = _supports_flex_attn = True
-    _supports_sdpa = True
+    no_split_modules = ["Gemma3DecoderLayer"]
+    attn_features = SDPA_FLEX | FLASH
     input_modalities = ("image", "text")
-    _supports_attention_backend = _can_compile_fullgraph = True
+    supports_fullgraph = True
     _can_record_outputs = {"hidden_states": Gemma3DecoderLayer, "attentions": Gemma3Attn}
 
 
@@ -172,9 +173,7 @@ class Gemma3TextModel(Gemma3ModelBase):
 class Gemma3ForCausalLM(Gemma3ModelBase, GenerationMixin):
     config_class = Gemma3TextConfig
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
-    _tp_plan = {"lm_head": "colwise_gather_output"}
-    _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
-    _fsdp_plan = {"lm_head": "keep_full_weight"}
+    parallel_defaults = ParallelPlan.lm_head()
 
     def __init__(self, config):
         super().__init__(config)
@@ -242,7 +241,7 @@ def create_masks_for_vision_model(config, inputs_embeds, attention_mask, cache, 
 
 class Gemma3Model(Gemma3ModelBase):
     accepts_loss_kwargs = False
-    _supports_flash_attn = False
+    attn_features = Gemma3ModelBase.attn_features - FLASH
 
     def __init__(self, config):
         super().__init__(config)
@@ -297,8 +296,8 @@ class Gemma3Model(Gemma3ModelBase):
 
 class Gemma3ForConditionalGeneration(Gemma3ModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
-    _tp_plan = {"lm_head": "colwise_gather_output"}
-    _supports_flash_attn = False
+    parallel_defaults = ParallelPlan.lm_head(pipeline=False, fsdp=False)
+    attn_features = Gemma3ModelBase.attn_features - FLASH
 
     def __init__(self, config):
         super().__init__(config)

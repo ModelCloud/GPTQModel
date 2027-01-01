@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import FLASH, SDPA
 from gptqmodel_torch.activations import ACT2FN
 
 from ...runtime import (
@@ -264,8 +265,8 @@ class MiniMaxM3VLModelBase(NativeModelBase):
     config_class = MiniMaxM3VLConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _supports_flash_attn = _supports_sdpa = _supports_attention_backend = True
-    _can_set_experts_implementation_cached_value = True
+    attn_features = SDPA | FLASH
+    supports_experts = True
     _can_record_outputs = {
         "hidden_states": MiniMaxM3VLDecoderLayer,
         "attentions": MiniMaxM3VLAttn,
@@ -283,6 +284,7 @@ class MiniMaxM3VLModelBase(NativeModelBase):
 
 
 class MiniMaxM3VLTextModel(MiniMaxM3VLModelBase, mistral.MistralModel):
+    attn_features = mistral.MistralModel.attn_features
     config_class = MiniMaxM3VLTextConfig
     layer_class, rotary_class, norm_class = MiniMaxM3VLDecoderLayer, MiniMaxM3VLRotaryEmbedding, MiniMaxM3VLRMSNorm
 
@@ -329,6 +331,7 @@ class MiniMaxM3VLTextModel(MiniMaxM3VLModelBase, mistral.MistralModel):
 
 
 class MiniMaxM3VLForCausalLM(MiniMaxM3VLModelBase, mistral.MistralForCausalLM):
+    attn_features = MiniMaxM3VLTextModel.attn_features
     config_class = MiniMaxM3VLTextConfig
     decoder_class = MiniMaxM3VLTextModel
 

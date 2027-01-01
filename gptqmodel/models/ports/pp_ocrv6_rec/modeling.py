@@ -8,6 +8,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import FEATURE
+
 from ..model_entry import TypedModelBase
 from ..pp_ocrv5_mobile_rec.modeling import ConvNorm, ScalarAffine, SqueezeExcitation, SVTRLayer
 from ..runtime import BaseModelOutputWithNoAttention, can_return_tuple
@@ -193,9 +195,8 @@ class _PPOCRV6RecForTextRecognition(TypedModelBase):
 class PPOCRV6SmallRecForTextRecognition(_PPOCRV6RecForTextRecognition):
     config_class = PPOCRV6SmallRecConfig
     encoder_class = SVTRResidualNeck
-    _supports_sdpa = True
-    _supports_attention_backend = True
-    _no_split_modules = ["SVTRLayer"]
+    attn_features = _PPOCRV6RecForTextRecognition.attn_features | {FEATURE.ATTN_SDPA}
+    no_split_modules = ["SVTRLayer"]
 
     def _recognition_output(self, probabilities, visual_states, encoder_states):
         return PPOCRV6SmallRecOutput(
@@ -206,4 +207,4 @@ class PPOCRV6SmallRecForTextRecognition(_PPOCRV6RecForTextRecognition):
 class PPOCRV6TinyRecForTextRecognition(_PPOCRV6RecForTextRecognition):
     config_class = PPOCRV6TinyRecConfig
     encoder_class = TemporalNeck
-    _no_split_modules = ["TemporalProjection"]
+    no_split_modules = ["TemporalProjection"]

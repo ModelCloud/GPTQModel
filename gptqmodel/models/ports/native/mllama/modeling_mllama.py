@@ -3,11 +3,8 @@
 
 import torch
 from torch import nn
-from ...runtime import initialization as init
-from ...runtime import DynamicCache
-from ...runtime import GenerationMixin
-from ...runtime import create_causal_mask
 
+from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.mllama_layers import cross_qkv, gated_cross_residual, image_visibility
 from gptqmodel_torch.mllama_vision import (
@@ -30,14 +27,18 @@ from gptqmodel_torch.mllama_vision import (
 from ...runtime import (
     BaseModelOutput,
     BaseModelOutputWithPast,
+    DynamicCache,
+    GenerationMixin,
     GradientCheckpointingLayer,
     MultimodalBaseModelOutputWithPast,
     MultimodalCausalLMOutputWithPast,
     can_return_tuple,
     capture_outputs,
+    create_causal_mask,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
+from ...runtime import initialization as init
 from ..auto import NativeModelBase
 from ..clip.modeling_clip import CLIPMLP
 from ..llama.modeling_llama import (
@@ -56,11 +57,9 @@ class MllamaModelBase(NativeModelBase):
     config_class = MllamaConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _supports_sdpa = True
-    _supports_flex_attn = True
-    _supports_attention_backend = True
+    attn_features = SDPA_FLEX
     input_modalities = ("image", "text")
-    _no_split_modules = [
+    no_split_modules = [
         "MllamaVisionEncoderLayer",
         "MllamaSelfAttnDecoderLayer",
         "MllamaCrossAttnDecoderLayer",
@@ -248,7 +247,7 @@ class MllamaForCausalLM(LlamaForCausalLM):
     base_model_prefix = "language_model"
     input_modalities = ("image", "text")
     _tied_weights_keys = None
-    _supports_flash_attn = False
+    attn_features = LlamaForCausalLM.attn_features - FLASH
 
     def __init__(self, config):
         NativeModelBase.__init__(self, config)

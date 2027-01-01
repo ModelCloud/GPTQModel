@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.model_nodes import describe_multimodal_model, inherit_module_node
 
 from ..model_entry import TypedModelBase
@@ -39,7 +40,7 @@ class VibeVoiceAsrModel(nn.Module):
 class VibeVoiceAsrForConditionalGeneration(TypedModelBase, GenerationMixin):
     config_class = VibeVoiceAsrConfig
     base_model_prefix = "model"
-    _supports_sdpa = True
+    attn_features = SDPA
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
 
     def __init__(self, config):

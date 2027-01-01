@@ -232,7 +232,7 @@ class ZayaModel(MellumModelBase):
     # The expert dispatcher is defined in the module that provides the reused expert bank.
     _can_set_experts_implementation = Qwen3MoeForCausalLM._can_set_experts_implementation
     config_class = ZayaConfig
-    _no_split_modules = ["ZayaDecoderLayer"]
+    no_split_modules = ["ZayaDecoderLayer"]
     _can_record_outputs = {
         "router_logits": OutputRecorder(ZayaRouter, index=0),
         "hidden_states": ZayaDecoderLayer,
@@ -280,7 +280,7 @@ class ZayaModel(MellumModelBase):
 class ZayaForCausalLM(Qwen3MoeForCausalLM, MellumModelBase):
     _can_set_experts_implementation = Qwen3MoeForCausalLM._can_set_experts_implementation
     config_class = ZayaConfig
-    _no_split_modules = ZayaModel._no_split_modules
+    no_split_modules = ZayaModel.no_split_modules
     _can_record_outputs = ZayaModel._can_record_outputs
 
     def __init__(self, config):

@@ -18,6 +18,7 @@ from collections.abc import Callable
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
 from gptqmodel_torch.attention import expanded_eager_attn as eager_attn_forward
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
@@ -303,15 +304,12 @@ class Lfm3VlModelBase(TypedModelBase):
     base_model_prefix = "model"
     input_modalities = ("image", "video", "text")
     supports_gradient_checkpointing = True
-    _skip_keys_device_placement = ["cache"]
+    placement_skip_keys = ["cache"]
 
-    _supports_flash_attn = True
-    _supports_sdpa = True
+    attn_features = SDPA_FLEX | FLASH
     # the cached decode step traces without graph breaks, like the text model
-    _can_compile_fullgraph = True
-    _supports_flex_attn = True
-    _supports_attention_backend = True
-    _no_split_modules = ["Lfm3VlVisionLayer"]
+    supports_fullgraph = True
+    no_split_modules = ["Lfm3VlVisionLayer"]
 
     @staticmethod
     def create_masks_for_generate(

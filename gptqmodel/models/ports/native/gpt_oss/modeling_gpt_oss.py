@@ -6,6 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import FEATURE
 from gptqmodel_torch.nn import rms_norm_with_float32_gain, topk_softmax
 
 from ...runtime import (
@@ -179,9 +180,9 @@ class GptOssDecoderLayer(mixtral.MixtralDecoderLayer):
 
 class GptOssModelBase(mixtral.MixtralModelBase):
     config_class = GptOssConfig
-    _keep_in_fp32_modules = ["input_layernorm", "post_attn_layernorm", "norm"]
-    _no_split_modules = ["GptOssDecoderLayer"]
-    _supports_sdpa = False
+    fp32_patterns = ["input_layernorm", "post_attn_layernorm", "norm"]
+    no_split_modules = ["GptOssDecoderLayer"]
+    attn_features = mixtral.MixtralModelBase.attn_features - {FEATURE.ATTN_SDPA}
     _can_record_outputs = {
         "router_logits": OutputRecorder(GptOssTopKRouter, index=0),
         "hidden_states": GptOssDecoderLayer,

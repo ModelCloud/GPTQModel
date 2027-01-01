@@ -9,6 +9,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import apply_rotary
@@ -539,11 +540,9 @@ class Phi3SmallModelBase(TypedModelBase):
     config_class = Phi3SmallConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
-    _supports_sdpa = True
-    _supports_flash_attn = False
-    _supports_flex_attn = False
-    _no_split_modules = ["Phi3SmallDecoderLayer"]
-    _skip_keys_device_placement = ["cache"]
+    attn_features = SDPA
+    no_split_modules = ["Phi3SmallDecoderLayer"]
+    placement_skip_keys = ["cache"]
     _keys_to_ignore_on_load_unexpected = [r"\.self_attn\.rotary_emb\.inv_freq$"]
     _can_record_outputs = {
         "hidden_states": Phi3SmallDecoderLayer,

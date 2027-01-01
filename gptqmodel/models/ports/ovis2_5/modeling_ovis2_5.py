@@ -7,6 +7,8 @@ from typing import Optional, Union
 
 import torch
 
+from gptqmodel.capabilities import SDPA
+
 from ..model_entry import TypedModelBase
 from ..native.qwen3.modeling_qwen3 import Qwen3ForCausalLM
 from ..runtime import GenerateOutput, GenerationMixin
@@ -23,8 +25,8 @@ from .vision_ovis2_5 import (
 class Ovis2_5(TypedModelBase, GenerationMixin):
     config_class = Ovis2_5_Config
     base_model_prefix = "ovis2_5"
-    _supports_sdpa = True
-    _no_split_modules = ["Qwen3DecoderLayer", "Siglip2EncoderLayer"]
+    attn_features = SDPA
+    no_split_modules = ["Qwen3DecoderLayer", "Siglip2EncoderLayer"]
     _tied_weights_keys = {"llm.lm_head.weight": "llm.model.token_embedding.weight"}
 
     def __init__(self, config):

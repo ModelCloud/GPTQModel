@@ -28,7 +28,7 @@ class MaskedBeitBackbone(nn.Module):
 
 
 class BeitForMaskedImageModeling(BeitModelBase):
-    _no_split_modules = ["Data2VecVisionLayer"]
+    no_split_modules = ["Data2VecVisionLayer"]
     _can_record_outputs = {"attentions": BeitQvAttn, "hidden_states": Data2VecVisionLayer}
 
     def __init__(self, config):

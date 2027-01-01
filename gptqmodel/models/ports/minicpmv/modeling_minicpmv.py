@@ -12,6 +12,8 @@ from copy import deepcopy
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
+
 from ....utils.dependency import require_timm_version
 from ..model_entry import TypedModelBase
 from ..native.llama.modeling_llama import LlamaForCausalLM
@@ -29,9 +31,8 @@ class MiniCPMV(TypedModelBase, GenerationMixin):
     config_class = MiniCPMVConfig
     base_model_prefix = ""
     main_input_name = "input_ids"
-    _supports_sdpa = True
-    _supports_attention_backend = True
-    _no_split_modules = ["Idefics2EncoderLayer", "LlamaDecoderLayer", "Qwen2DecoderLayer", "Qwen3DecoderLayer"]
+    attn_features = SDPA
+    no_split_modules = ["Idefics2EncoderLayer", "LlamaDecoderLayer", "Qwen2DecoderLayer", "Qwen3DecoderLayer"]
     _tied_weights_keys = {"llm.lm_head.weight": "llm.model.token_embedding.weight"}
 
     def __init__(self, config):
@@ -234,7 +235,7 @@ class MiniCPMV(TypedModelBase, GenerationMixin):
         tokenizer = tokenizer or getattr(self, "tokenizer", None)
         processor = processor or self.processor
         if processor is None:
-            processor = MiniCPMVProcessor.load(self.config._name_or_path, config=self.config, tokenizer=tokenizer)
+            processor = MiniCPMVProcessor.load(self.config.name_or_path, config=self.config, tokenizer=tokenizer)
         batched = isinstance(msgs[0], list)
         rows = msgs if batched else [msgs]
         if batched and image is not None:

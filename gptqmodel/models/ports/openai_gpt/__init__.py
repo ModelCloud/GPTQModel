@@ -3,6 +3,7 @@
 """Original OpenAI GPT decoder using post-residual layer normalization."""
 from torch import nn
 
+from gptqmodel.capabilities import FEATURE, FLASH
 from gptqmodel_torch.activations import ACT2FN
 
 from ..absolute_decoder import AbsoluteDecoder
@@ -39,13 +40,11 @@ class OpenAIGPTBlock(GradientCheckpointingLayer):
 
 class OpenAIGPTModel(AbsoluteDecoder, GPT2ModelBase):
     config_class = OpenAIGPTConfig
-    _no_split_modules = ["OpenAIGPTBlock"]
+    no_split_modules = ["OpenAIGPTBlock"]
     _can_record_outputs = {"hidden_states": OpenAIGPTBlock, "attentions": GPT2Attn}
     # The reference OpenAI GPT decoder computes attention internally and
     # rejects SDPA and Flash Attention backends.
-    _supports_sdpa = False
-    _supports_flash_attn = False
-    _supports_attention_backend = False
+    attn_features = GPT2ModelBase.attn_features - {FEATURE.ATTN_SDPA} - FLASH
     embed_scale = 1.0
 
     def __init__(self, config):
@@ -67,11 +66,9 @@ class OpenAIGPTModel(AbsoluteDecoder, GPT2ModelBase):
 
 class OpenAIGPTLMHeadModel(GPT2ModelBase, GenerationMixin):
     config_class = OpenAIGPTConfig
-    _no_split_modules = OpenAIGPTModel._no_split_modules
+    no_split_modules = OpenAIGPTModel.no_split_modules
     _can_record_outputs = OpenAIGPTModel._can_record_outputs
-    _supports_sdpa = False
-    _supports_flash_attn = False
-    _supports_attention_backend = False
+    attn_features = GPT2ModelBase.attn_features - {FEATURE.ATTN_SDPA} - FLASH
     _tied_weights_keys = {"lm_head.weight": "transformer.tokens_embed.weight"}
     forward = GPT2LMHeadModel.forward
 

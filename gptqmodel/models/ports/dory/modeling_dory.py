@@ -7,6 +7,7 @@ from dataclasses import replace
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.dory import DoryL2Norm, dory_ffn_input, dory_gate, dory_interpolate
 
@@ -121,9 +122,8 @@ class DoryDecoderLayer(GradientCheckpointingLayer):
 class DoryModelBase(TypedModelBase):
     config_class = DoryConfig
     base_model_prefix = "model"
-    _supports_sdpa = True
-    _supports_attention_backend = True
-    _no_split_modules = ["DoryDecoderLayer"]
+    attn_features = SDPA
+    no_split_modules = ["DoryDecoderLayer"]
     _can_record_outputs = {"hidden_states": DoryDecoderLayer, "attentions": OutputRecorder(DoryAttn, index=1)}
 
 
