@@ -145,7 +145,7 @@ def test_sign_only_numpy_decode_peak_is_bounded():
 @pytest.mark.cuda
 @pytest.mark.parametrize(
     ("dtype", "limit_extra"),
-    [(torch.float32, 40), (torch.float16, 40)],
+    [(torch.float32, 18), (torch.float16, 21), (torch.bfloat16, 21)],
 )
 def test_sign_only_cuda_decode_peak_is_bounded(dtype, limit_extra):
     if not torch.cuda.is_available():
@@ -166,6 +166,7 @@ def test_sign_only_cuda_decode_peak_is_bounded(dtype, limit_extra):
     assert output.shape == (rows, columns)
     assert output.dtype == dtype
     assert output.is_contiguous()
+    assert torch.equal(output.cpu(), _sign_only_oracle(packed.cpu().numpy(), dtype))
     assert peak <= limit, f"sign-only CUDA {dtype} decode peaked at {peak / MIB:.2f} MiB (limit {limit / MIB:.2f} MiB)"
 
 
