@@ -448,7 +448,7 @@ from .definitions.visual_bert import (  # noqa: E402
     VisualBertReasoningQModel,
 )
 from .definitions.layoutlmv3 import LayoutLMv3QAModel, LayoutLMv3QModel, LayoutLMv3TokenQModel  # noqa: E402
-from .definitions.bridgetower import BridgeTowerMaskedQModel, BridgeTowerQModel  # noqa: E402
+from .definitions.bridgetower import BridgeTowerQModel, bridgetower_definition  # noqa: E402
 from .definitions.vilt import ViltFeaturesQModel, ViltPairQModel, ViltQModel, ViltRetrievalQModel  # noqa: E402
 from .definitions.groupvit import GroupViTQModel, GroupViTTextQModel, GroupViTVisionQModel  # noqa: E402
 from .definitions.clipseg import CLIPSegQModel, CLIPSegTextQModel, CLIPSegVisionQModel  # noqa: E402
@@ -1403,10 +1403,10 @@ def select_model_definition(model_type: str, config) -> type:
         return LayoutLMQuestionAnsweringQModel
     if model_type == "layoutlm" and getattr(config, "architectures", None) == ["LayoutLMForTokenClassification"]:
         return LayoutLMTokenQModel
-    if model_type == "bridgetower" and getattr(config, "architectures", None) == ["BridgeTowerForMaskedLM"]:
-        return BridgeTowerMaskedQModel
     if model_type == "visual_bert" and getattr(config, "architectures", None) == ["VisualBertModel"]:
         return VisualBertFeaturesQModel
+    if model_type == "bridgetower":
+        return bridgetower_definition(getattr(config, "architectures", None))
     if model_type == "visual_bert" and getattr(config, "architectures", None) == ["VisualBertForMultipleChoice"]:
         return VisualBertMultipleChoiceQModel
     if model_type == "visual_bert" and getattr(config, "architectures", None) == ["VisualBertForVisualReasoning"]:
