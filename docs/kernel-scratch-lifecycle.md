@@ -27000,6 +27000,121 @@ not copy.  The rotation backward recomputes earlier stages, trading extra
 elementwise passes for memory; on the measured shapes it remained faster than
 the clone-based graph.
 
+## Paro rotation autograd fallback scratch
+
+`apply_paro_rotation_autograd` falls back to Torch whenever the fused CUDA
+rotation cannot serve the call: CPU tensors, a group size other than 128, a
+`krot` outside 1/8, or an unloaded native extension. That fallback previously
+called `apply_paro_rotation_reference`, whose autograd graph clones the full
+work plane at every Givens stage and retains each stage's operands for the
+angle gradient. Peak scratch therefore scaled with `krot` times the activation
+plane: a 2048x4096 FP32 `krot=8` step peaked at 512.8 MiB on CUDA and 543.4
+MiB on CPU. This is the path `ParoLinear` training takes on CPU and
+`optimize_paro_linear` takes with its default `fused_rotation=True` when the
+native kernel is unavailable.
+
+`_ParoRotationFallbackFunction` keeps the forward on the row-tiled vectorized
+path. When the angle needs a gradient, backward builds the `krot + 1` stage
+planes for one row tile whose retained planes fit a 16 MiB budget, sweeps the
+gradient in place through the same stage expressions, and accumulates the
+angle gradient. When only the input needs a gradient, backward skips the stage
+rebuild and only sweeps the gradient. The scale product is reduced over the
+full row axis once so the scale gradient stays bitwise equal to the reference.
+`dynamo_is_compiling()` keeps the reference path so traced graphs do not see
+the Python tile loop.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Old: reference autograd graph"]
+        A1["apply_paro_rotation_autograd"] --> R1["apply_paro_rotation_reference"]
+        R1 --> S1["full work plane"]
+        S1 --> C1["clone full plane per Givens stage"]
+        C1 --> G1["gather xi and xj full planes"]
+        G1 --> N1["next full plane"]
+        N1 --> C1
+        C1 -.->|"retained for backward"| B1["krot full stage planes"]
+        B1 --> T1["sum saved operands for theta grad"]
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW["New: bounded fallback autograd node"]
+        A2["apply_paro_rotation_autograd"] --> K2{"fused kernel ready?"}
+        K2 -- "Yes" --> F2["fused native op"]
+        K2 -- "No" --> C2{"dynamo compiling?"}
+        C2 -- "Yes" --> R2["reference path"]
+        C2 -- "No" --> T2["row-tiled vectorized forward"]
+        T2 --> B2["backward per row tile"]
+        B2 --> S2{"theta needs grad?"}
+        S2 -- "No" --> W2["in-place gradient sweep only"]
+        S2 -- "Yes" --> P2["build krot+1 stage tile planes"]
+        P2 --> W2
+        W2 --> G2["theta grad accumulator"]
+        W2 --> X2["grad_x tile and full-row scale product"]
+    end
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Forward fallback | Reference graph clones a full work plane per Givens stage | Row-tiled vectorized forward with reusable stage planes |
+| Angle-gradient storage | `krot` full stage planes retained in the autograd graph | `krot + 1` stage planes of one row tile inside a 16 MiB budget |
+| Input-only gradient | Reference graph still built and retained stage clones | Backward skips stage rebuild and sweeps the gradient in place |
+| Scale gradient | Full `x * grad` product plane | One preallocated full-row product reduced once, preserving the reference summation order |
+| Forward values | Reference per-group loop | Bitwise identical tiled vectorized result |
+| Compiled path | Reference graph | Unchanged; `dynamo_is_compiling()` keeps the reference |
+
+Measured with `scripts/bench_paro_rotation_autograd_scratch.py` through the
+alternating `scripts/bench_ab.py` protocol. The shared host ran GPU 4 (RTX
+4090, SM 8.9, torch 2.15.0+cu132) while other agents used other GPUs; the
+CUDA A/A self-check reported a 3.0% noise floor and the CPU self-check 3.0%.
+CPU runs used the same shared host with no GPU pin. Baseline arms call
+`apply_paro_rotation_reference`; candidate arms call the shipped
+`apply_paro_rotation_autograd`. Peaks are `torch.cuda.max_memory_allocated()`
+deltas on CUDA and live-storage peaks under `TorchDispatchMode` on CPU.
+
+| Case | Shape | Peak before | Peak after | Median before | Median after | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| Full-gradient rotation, FP32, krot 8, gs 64, CUDA | 2048x4096 | 512.76 MiB | 161.16 MiB | 186.697 ms | 36.129 ms | 5.17x faster; 4.7% noise |
+| Input-only rotation gradient, FP32, krot 8, gs 64, CUDA | 2048x4096 | 129.75 MiB | 112.64 MiB | 132.116 ms | 5.406 ms | 24.44x faster; 3.0% noise |
+| `optimize_paro_linear`, one rotation epoch, gs 64, CUDA | 2048x4096 | 533.23 MiB | 161.77 MiB | 396.339 ms | 76.147 ms | 5.20x faster; 18.0% noise |
+| Full-gradient rotation, FP32, krot 8, gs 128, CPU | 512x4096 | 136.12 MiB | 49.44 MiB | 535.990 ms | 111.133 ms | 4.82x faster; 4.7% noise |
+| Input-only rotation gradient, FP32, krot 8, gs 128, CPU | 512x4096 | 40.62 MiB | 40.64 MiB | 372.108 ms | 14.016 ms | 26.55x faster; 5.2% noise |
+| `optimize_paro_linear`, one rotation epoch, gs 128, CPU | 1024x2048 | 154.66 MiB | 57.54 MiB | 481.374 ms | 186.791 ms | 2.58x faster; 3.0% noise |
+
+Commands:
+
+```bash
+CUDA_VISIBLE_DEVICES=4 PYTHONPATH=. /root/venv/bin/python scripts/bench_paro_rotation_autograd_scratch.py \
+  --device cuda:0 --shapes 2048x4096 --modes grad,xgrad --group-size 64 --rounds 6 --iters 4 --warmup 1
+CUDA_VISIBLE_DEVICES=4 PYTHONPATH=. /root/venv/bin/python scripts/bench_paro_rotation_autograd_scratch.py \
+  --device cuda:0 --shapes 2048x4096 --modes opt --group-size 64 --rounds 6 --iters 4 --warmup 1
+PYTHONPATH=. /root/venv/bin/python scripts/bench_paro_rotation_autograd_scratch.py \
+  --device cpu --shapes 512x4096 --modes grad,xgrad --rounds 4 --iters 2 --warmup 1
+PYTHONPATH=. /root/venv/bin/python scripts/bench_paro_rotation_autograd_scratch.py \
+  --device cpu --shapes 1024x2048 --modes opt --rounds 4 --iters 2 --warmup 1
+```
+
+The regressions live in
+[`tests/kernels/test_paro_rotation_fallback_scratch.py`](../tests/kernels/test_paro_rotation_fallback_scratch.py).
+`test_paro_rotation_autograd_fallback_matches_reference_cpu` checks
+bitwise forward equality and gradient agreement for FP64, FP32, FP16 and BF16,
+group sizes, scale presence and gradient flag subsets.
+`test_paro_rotation_autograd_fallback_padded_pairs_and_empty_rows` and
+`test_paro_rotation_autograd_fallback_noncontiguous_and_zero_pairs`
+cover padded rotation rows, empty row batches, non-contiguous inputs and
+empty pair schedules. On base `91232c987` the new peak assertions fail at
+67.8 and 69.9 MiB CPU and 64.4 and 66.5 MiB CUDA against the 48 MiB bound,
+while the reference-parity controls pass. On the change all 102 new nodes pass.
+
+Limitations: measured on an RTX 4090 and CPU only; RTX 5090, ROCm, MPS and
+accelerator-backed CPU builds were not run. The scale gradient keeps one
+full-row product plane to preserve the reference reduction order bit for bit,
+so the full-gradient peak is one plane above the stage-tile-only scratch. The
+angle gradient sums rows per tile, so its rounding can differ from the
+reference by a few FP32 ULP (FP64 measurements differ by about 5e-8 relative);
+the existing fused CUDA path and compiled traces are unchanged.
+
 ## Tetra solver and rotation scratch
 
 `Tetra.quantize` previously widened the layer weight to FP32 in
