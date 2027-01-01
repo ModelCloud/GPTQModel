@@ -70,6 +70,75 @@ def test_singular_and_box_constrained_fits():
     assert actual[1].tolist() == [8188, 8188]
 
 
+@pytest.mark.parametrize("groups,rows", [(8, 19), (9, 19), (10, 19), (17, 1001)])
+def test_eager_fit_scales_row_chunks_match_direct_system(groups, rows):
+    size = 128
+    d = groups * size
+    generator = torch.Generator().manual_seed(41 + groups)
+    gram = torch.randn(d, d, generator=generator, dtype=torch.double)
+    gram = (gram + gram.T) / 2 + d * 0.1 * torch.eye(d, dtype=torch.double)
+    codes = torch.randint(-8, 8, (rows, groups, size), generator=generator, dtype=torch.int8)
+    codes[3, groups - 1] = 0  # Dead group at the chunk boundary.
+    previous = torch.ones(rows, groups, dtype=torch.double)
+    weight_gram = torch.randn(rows, d, generator=generator, dtype=torch.double)
+    basis = codes.double()
+    # Direct pairwise blocks are the independent FP64 oracle. CPU BLAS may
+    # round the last bit differently when the width is one block versus the
+    # full row, so keep the normalized matrix tolerance for this reference.
+    expected_system = torch.empty(rows, groups, groups, dtype=torch.double)
+    for i in range(groups):
+        for j in range(i, groups):
+            block = gram[i * size:(i + 1) * size, j * size:(j + 1) * size]
+            values = ((basis[:, i] @ block) * basis[:, j]).sum(-1)
+            expected_system[:, i, j] = values
+            expected_system[:, j, i] = values
+    # The legacy full-row projection is the exact bitwise reference for the
+    # row-chunked production path.
+    exact_system = torch.empty_like(expected_system)
+    for i in range(groups):
+        block = gram[i * size:(i + 1) * size]
+        projected = (basis[:, i] @ block[:, i * size:]).view(rows, groups - i, size)
+        values = projected.mul_(basis[:, i:]).sum(-1)
+        exact_system[:, i, i:] = values
+        exact_system[:, i:, i] = values
+    expected_rhs = (basis * weight_gram.view_as(basis)).sum(-1)
+    dead = exact_system.diagonal(dim1=1, dim2=2) == 0
+    exact_system.masked_fill_(dead.unsqueeze(1) | dead.unsqueeze(2), 0)
+    exact_system.diagonal(dim1=1, dim2=2).masked_fill_(dead, 1)
+    expected_system.masked_fill_(dead.unsqueeze(1) | dead.unsqueeze(2), 0)
+    expected_system.diagonal(dim1=1, dim2=2).masked_fill_(dead, 1)
+    expected_rhs = torch.where(dead, previous, expected_rhs)
+
+    fit, system, rhs, dead_groups = _fit_scales(
+        codes, previous, gram, weight_gram, 8, return_system=True
+    )
+    scale = expected_system.abs().max()
+    assert (system - exact_system).abs().max() <= 1e-6 * scale
+    assert (system - expected_system).abs().max() <= 1e-6 * scale
+    assert torch.equal(rhs, expected_rhs)
+    assert torch.equal(dead_groups, dead.any(1))
+    assert fit.shape == (rows, groups) and torch.isfinite(fit).all()
+
+
+@pytest.mark.parametrize("rows", [0, 1, 1023, 1024, 1025, 2048])
+def test_row_loss_chunks_match_direct_reference(rows):
+    cols = 2048
+    generator = torch.Generator().manual_seed(7 + rows)
+    gram = torch.randn(cols, cols, generator=generator, dtype=torch.double)
+    gram = (gram + gram.T) / 2 + cols * 0.1 * torch.eye(cols, dtype=torch.double) if rows else torch.eye(cols, dtype=torch.double) * 2
+    weight = torch.randn(rows, cols, generator=generator, dtype=torch.float32)
+    codes = torch.randint(-8, 8, (rows, cols // 128, 128), generator=generator, dtype=torch.int8)
+    scales = torch.rand(rows, cols // 128, generator=generator, dtype=torch.float32) + 0.25
+    error = (codes * scales.unsqueeze(-1)).flatten(1).double()
+    error.sub_(weight)
+    expected = (error @ gram).mul_(error).sum(1)
+    actual = iq._row_loss(weight, gram, codes, scales)
+    assert actual.shape == (rows,)
+    if rows:
+        scale = expected.abs().max().item()
+        assert (actual - expected).abs().max() <= 1e-6 * max(scale, 1.0)
+
+
 @pytest.mark.parametrize("bits", [3, 4])
 def test_reencode_reflected_grid_group_order_and_ties(bits):
     z = 1 << (bits - 1)

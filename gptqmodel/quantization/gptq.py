@@ -3662,8 +3662,11 @@ class GPTQ:
             # overwrite it in place instead of allocating a second FP32 plane.
             Q = W
         else:
+            # The caller supplies a prepared working copy, so the quantized
+            # columns overwrite it in place instead of allocating a second
+            # FP32 output plane beside it.
             W = safe_move_to(weight, target_device, dtype=torch.float32)
-            Q = torch.empty_like(W)
+            Q = W
         scale_chunks = []
         zero_chunks = []
         # The fallback narrows ``Q`` to the module dtype below, so a strategy

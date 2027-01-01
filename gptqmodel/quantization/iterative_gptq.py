@@ -24,6 +24,20 @@ _GROUP = 128
 _CPU_ROWS = 256
 _FIT_COLUMN_CHUNK = 1024
 _REENC_CODE_ROWS = 1024
+_ROW_CHUNK_ELEMENTS = 2 * 1024 * 1024
+_FIT_ROW_CHUNK_ELEMENTS = 4 * 1024 * 1024
+_FIT_ROW_CHUNK_ROWS = 1024
+
+
+def _row_chunk_rows(rows, columns, *, elements=_ROW_CHUNK_ELEMENTS, max_rows=None):
+    """Split rows evenly so a small tail does not change BLAS blocking."""
+    if rows <= 0:
+        return 1
+    step = max(1, elements // max(1, columns))
+    if max_rows is not None:
+        step = min(step, max_rows)
+    count = max(1, (rows + step - 1) // step)
+    return (rows + count - 1) // count
 
 
 def _cuda_workspace_bytes(device):
@@ -100,8 +114,9 @@ def _fit_scales(codes, previous, gram, weight_gram, midpoint, active=None, *, re
     system = rhs.new_empty(rows, groups, groups)
     # The calibration Gram is symmetric. Project only the remaining
     # group pairs and mirror each result, reusing the GEMM scratch.
-    for index, block in enumerate(gram.split(size)):
-        if dot is not None:
+    blocks = gram.split(size)
+    if dot is not None:
+        for index, block in enumerate(blocks):
             # The native contraction reads the projected columns independently,
             # so a bounded column window is bitwise identical to the full row
             # matrix and avoids materializing rows x width FP64 scratch.
@@ -116,13 +131,27 @@ def _fit_scales(codes, previous, gram, weight_gram, midpoint, active=None, *, re
                 system[:, first:last, index] = values
                 del projected
             del left
-        else:
-            left = codes[:, index].double()
-            projected = (left @ block[:, index * size:]).view_as(codes[:, index:])
-            values = projected.mul_(codes[:, index:]).sum(-1)
-            system[:, index, index:] = values
-            system[:, index:, index] = values
-            del projected, left
+    else:
+        # Row chunks keep the column width fixed, so each dot product sees the
+        # same reduction order as the full rows x width projection. A column
+        # split changes BLAS blocking on CPU and can round the last bit
+        # differently.
+        step = _row_chunk_rows(
+            rows, groups * size,
+            elements=_FIT_ROW_CHUNK_ELEMENTS, max_rows=_FIT_ROW_CHUNK_ROWS,
+        )
+        for row_start in range(0, rows, step):
+            row_end = min(rows, row_start + step)
+            chunk_codes = codes[row_start:row_end]
+            for index, block in enumerate(blocks):
+                left = chunk_codes[:, index].double()
+                projected = (left @ block[:, index * size:]).view(
+                    row_end - row_start, groups - index, size
+                )
+                values = projected.mul_(chunk_codes[:, index:]).sum(-1)
+                system[row_start:row_end, index, index:] = values
+                system[row_start:row_end, index:, index] = values
+                del projected, left
     # A zero projected column leaves its step unconstrained.
     dead = system.diagonal(dim1=1, dim2=2) == 0
     system.masked_fill_(dead.unsqueeze(1) | dead.unsqueeze(2), 0)
@@ -190,12 +219,23 @@ def _export_grid(codes, steps, midpoint, *, signed=False):
 
 
 def _row_loss(weight, gram, codes, scales):
-    if isinstance(weight, PackedRows):
-        error = weight.read(codes, scales)
-    else:
-        error = (codes * scales.unsqueeze(-1)).flatten(1).double()
-        error.sub_(weight)
-    return (error @ gram).mul_(error).sum(1)
+    rows = len(weight)
+    columns = gram.size(0)
+    if rows == 0:
+        return gram.new_empty(0)
+    step = _row_chunk_rows(rows, columns)
+    result = gram.new_empty(rows)
+    for start in range(0, rows, step):
+        end = min(rows, start + step)
+        chunk_codes = codes[start:end]
+        if isinstance(weight, PackedRows):
+            error = weight[start:end].read(chunk_codes, scales[start:end])
+        else:
+            error = (chunk_codes * scales[start:end].unsqueeze(-1)).flatten(1).double()
+            error.sub_(weight[start:end])
+        result[start:end] = (error @ gram).mul_(error).sum(1)
+        del error
+    return result
 
 
 def _initial_codes(initial, scales, rows_per_chunk=512):
@@ -433,11 +473,20 @@ def _refine_rows(
     # subtract the original weights from FP64 reconstructions.
     symmetric = config.iterative.mode == "symmetric"
     compact = tolerance is not None
-    wide = weight.read(widen=True) if isinstance(weight, PackedRows) else weight.double()
-    if compact:
-        weight_norm = torch.linalg.vector_norm(wide, dim=1).square_()
-    product = wide @ gram
-    del wide
+    rows, columns = len(weight), gram.size(0)
+    step = _row_chunk_rows(rows, columns)
+    product = torch.empty((rows, columns), dtype=torch.float64, device=weight.device)
+    weight_norm = torch.empty(rows, dtype=torch.float64, device=weight.device) if compact else None
+    for start in range(0, rows, step):
+        end = min(rows, start + step)
+        wide = (
+            weight[start:end].read(widen=True)
+            if isinstance(weight, PackedRows) else weight[start:end].double()
+        )
+        if compact:
+            weight_norm[start:end] = torch.linalg.vector_norm(wide, dim=1).square_()
+        torch.matmul(wide, gram, out=product[start:end])
+        del wide
     weight_gram = pack_rows(product, diagnostics.get("nf57"))
     del product
     if not compact:

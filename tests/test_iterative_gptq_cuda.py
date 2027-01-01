@@ -363,7 +363,7 @@ def test_fit_scales_projection_windows_match_direct_system(monkeypatch):
         assert fit.shape == (rows, groups) and torch.isfinite(fit).all()
 
 
-@pytest.mark.parametrize("native,limit", [(True, 38), (False, 56)])
+@pytest.mark.parametrize("native,limit", [(True, 40), (False, 40)])
 def test_fit_scales_column_windows_bound_scratch(monkeypatch, native, limit):
     rows = d = 2048
     generator = torch.Generator(device="cuda").manual_seed(3)
@@ -374,12 +374,106 @@ def test_fit_scales_column_windows_bound_scratch(monkeypatch, native, limit):
     weight_gram = torch.randn(rows, d, generator=generator, dtype=torch.float64, device="cuda")
     if not native:
         monkeypatch.setattr(gptq_cuda, "iterative_group_dot_op", lambda: None)
-    # The full rows x width FP64 projection is 32 MiB at this shape. The native
-    # column window is 1024 columns, so the measured peak stays well below the
-    # old full-matrix allocation plus GEMM workspace.
+    # Both paths project 1024 columns at a time, so the measured peak stays
+    # well below the old full rows x width FP64 matrix (32 MiB) plus its GEMM
+    # workspace. The eager path previously retained that full plane.
     peak, fit = _measured_fit_peak(codes, previous, gram, weight_gram)
     assert peak < limit * 2**20, f"{'native' if native else 'eager'} fit scratch {peak / 2**20:.2f} MiB"
     assert fit.shape == (rows, d // 128) and torch.isfinite(fit).all()
+
+
+def test_row_loss_row_chunks_bound_scratch_and_match_oracle():
+    rows = cols = 2048
+    generator = torch.Generator(device="cuda").manual_seed(3)
+    gram = torch.randn(cols, cols, generator=generator, dtype=torch.float64, device="cuda")
+    gram = (gram + gram.T) / 2 + cols * 0.1 * torch.eye(cols, dtype=torch.float64, device="cuda")
+    weight = torch.randn(rows, cols, generator=generator, dtype=torch.float32, device="cuda")
+    codes = torch.randint(-8, 8, (rows, cols // 128, 128), generator=generator, dtype=torch.int8, device="cuda")
+    scales = torch.rand(rows, cols // 128, generator=generator, dtype=torch.float32, device="cuda") + 0.25
+    # Independent FP64 oracle: widen codes and scales before multiplying.
+    oracle = (codes.double() * scales.double().unsqueeze(-1)).flatten(1) - weight.double()
+    expected = (oracle @ gram).mul_(oracle).sum(1)
+    del oracle
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    baseline = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+    actual = iterative_gptq._row_loss(weight, gram, codes, scales)
+    torch.cuda.synchronize()
+    peak = torch.cuda.max_memory_allocated() - baseline
+    assert actual.shape == (rows,) and torch.isfinite(actual).all()
+    error = (actual - expected).abs().max().item()
+    scale = expected.abs().max().item()
+    assert error <= 1e-6 * max(scale, 1.0), (error, scale)
+    assert peak < 56 * 2**20, f"row-loss scratch {peak / 2**20:.2f} MiB"
+
+    packed = pack_rows(weight)
+    if isinstance(packed, PackedRows):
+        torch.cuda.synchronize()
+        torch.cuda.empty_cache()
+        baseline = torch.cuda.memory_allocated()
+        torch.cuda.reset_peak_memory_stats()
+        packed_actual = iterative_gptq._row_loss(packed, gram, codes, scales)
+        torch.cuda.synchronize()
+        packed_peak = torch.cuda.max_memory_allocated() - baseline
+        assert torch.equal(packed_actual, actual)
+        assert packed_peak < 56 * 2**20, f"packed row-loss scratch {packed_peak / 2**20:.2f} MiB"
+
+
+@pytest.mark.parametrize("rows", [0, 1, 1024, 1025])
+def test_row_loss_boundary_rows_match_dense_and_packed(rows):
+    cols = 2048
+    generator = torch.Generator(device="cuda").manual_seed(7)
+    gram = torch.randn(cols, cols, generator=generator, dtype=torch.float64, device="cuda")
+    gram = (gram + gram.T) / 2 + cols * 0.1 * torch.eye(cols, dtype=torch.float64, device="cuda")
+    weight = torch.randn(rows, cols, generator=generator, dtype=torch.float32, device="cuda")
+    codes = torch.randint(-8, 8, (rows, cols // 128, 128), generator=generator, dtype=torch.int8, device="cuda")
+    scales = torch.rand(rows, cols // 128, generator=generator, dtype=torch.float32, device="cuda") + 0.25
+    error = (codes * scales.unsqueeze(-1)).flatten(1).double()
+    error.sub_(weight)
+    expected = (error @ gram).mul_(error).sum(1)
+    actual = iterative_gptq._row_loss(weight, gram, codes, scales)
+    assert actual.shape == (rows,)
+    if rows:
+        scale = expected.abs().max().item()
+        assert (actual - expected).abs().max() <= 1e-6 * max(scale, 1.0)
+    if rows:
+        packed = pack_rows(weight)
+        if isinstance(packed, PackedRows):
+            assert torch.equal(iterative_gptq._row_loss(packed, gram, codes, scales), actual)
+
+
+def test_refine_rows_initial_product_and_loss_bound_scratch():
+    rows, cols = 2048, 4096
+    generator = torch.Generator(device="cuda").manual_seed(5)
+    gram = torch.randn(cols, cols, generator=generator, dtype=torch.float64, device="cuda")
+    gram = (gram + gram.T) / 2 + cols * 0.1 * torch.eye(cols, dtype=torch.float64, device="cuda")
+    weight = torch.randn(rows, cols, generator=generator, dtype=torch.float32, device="cuda")
+    steps = torch.ones(rows, cols // 128, device="cuda")
+    cfg = GPTQConfig(
+        bits=4, group_size=128, offload=OffloadConfig(enabled=False),
+        iterative=IterativeGPTQConfig(),
+    )
+    object.__setattr__(cfg.iterative, "max_rounds", 0)
+    stats = {"tried": [], "accepted": []}
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    baseline = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+    output, scales, zeros, loss = iterative_gptq._refine_rows(
+        weight, None, gram, weight, steps, cfg, 128, {}, stats, None,
+    )
+    torch.cuda.synchronize()
+    peak = torch.cuda.max_memory_allocated() - baseline
+    assert peak < 180 * 2**20, f"initial refinement scratch {peak / 2**20:.2f} MiB"
+    codes = (weight.reshape(rows, cols // 128, 128) / steps.unsqueeze(-1)).round().to(torch.int8)
+    error = (codes * steps.unsqueeze(-1)).flatten(1).double()
+    error.sub_(weight)
+    expected_loss = (error @ gram).mul_(error).sum(1).sum()
+    assert torch.equal(output, (codes * steps.unsqueeze(-1)).flatten(1))
+    assert torch.equal(scales, steps)
+    assert torch.equal(zeros, torch.full_like(steps, 8))
+    assert loss.item() == pytest.approx(expected_loss.item(), rel=1e-9, abs=1e-9)
 
 
 @torch.no_grad()

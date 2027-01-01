@@ -290,7 +290,10 @@ windows (eight G128 groups). The native group-dot kernel reads each projected
 column block independently, so the windowed result is bitwise identical to the
 full projection while the transient FP64 scratch is bounded by
 `rows x 1024 x 8` bytes. The eager fallback widens one group at a time and
-subtracts the original weight in place.
+projects it over a bounded row window while keeping the full column width, so
+each dot product preserves the full-row reduction order. The weight–Gram
+product and the direct row loss also process bounded row windows, and subtract
+the original weight in place.
 
 The cached re-encode path reconstructs the permuted FP32 Hessian in 512-row
 slices, computes the damped inverse factor once per projection on the first
@@ -299,7 +302,8 @@ directly. The factor is released before the final row-loss pass. This avoids
 holding a full FP32 decoded weight and a second full permuted copy while the
 packed weight and FP64 Gram remain live. The full scratch flow and measured
 peak-memory comparison are in
-[kernel scratch lifecycle](kernel-scratch-lifecycle.md#iterative-gptq-refinement-scratch).
+[kernel scratch lifecycle](kernel-scratch-lifecycle.md#iterative-gptq-refinement-scratch)
+and [residual row scratch](kernel-scratch-lifecycle.md#residual-gptq-fallback-and-iterative-gptq-row-scratch).
 
 ## Verification
 
