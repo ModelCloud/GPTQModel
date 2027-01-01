@@ -1505,12 +1505,15 @@ class BitsAndBytesLinear(WeightOnlyQuantLinear):
         self._cpu_packing_disabled = False
         self._bnb4_weight_bound = None
         bnb = import_bitsandbytes()
-        weight = _apply_optional_smoother(
-            to_cpu(_weight_to_matrix(linear)).clone(),
-            smooth=smooth,
-            group_size=self.smooth_block_size(),
-            maxq=2 ** int(self.bits) - 1,
-        ).contiguous()
+        weight = to_cpu(_weight_to_matrix(linear))
+        if self.is_4bit or smooth is not None:
+            weight = _apply_optional_smoother(
+                weight.clone(),
+                smooth=smooth,
+                group_size=self.smooth_block_size(),
+                maxq=2 ** int(self.bits) - 1,
+            )
+        weight = weight.contiguous()
 
         if self.is_4bit:
             weight = weight.to(torch.float32 if self.compute_dtype == torch.float32 else self.compute_dtype)
@@ -1538,13 +1541,15 @@ class BitsAndBytesLinear(WeightOnlyQuantLinear):
                 self._buffers[_packed_state_key_to_buffer_name(key)] = tensor.contiguous()
             self._refresh_quant_state(force=True)
         else:
-            # Keep the INT8 weight scale in FP32: narrowing the source to FP16
-            # first overflows any weight magnitude above 65504.
-            weight = weight.to(torch.float32).contiguous()
             if _mlx_quantization_available() and weight.numel() >= _MLX_INT8_MIN_ELEMENTS:
-                qweight, scales = _quantize_int8_weight_mlx_to_torch(weight.to(torch.float16))
+                qweight, scales = _quantize_int8_weight_mlx_to_torch(weight.float().to(torch.float16))
                 outlier_cols = None
             else:
+                # The row quantizer reads its input and widens each tile to FP32.
+                # Avoid a full FP32 matrix while preserving the original cast
+                # for dtypes outside the quantizer's exact absmax contract.
+                if weight.dtype not in (torch.float16, torch.bfloat16, torch.float32):
+                    weight = weight.float()
                 qweight, scales, outlier_cols = _int8_vectorwise_quant_fp32(weight)
             if outlier_cols is not None and outlier_cols.numel() > 0:
                 raise NotImplementedError(
