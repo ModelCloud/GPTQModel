@@ -18,7 +18,8 @@ from gptqmodel import (
     OffloadConfig,
     PlacementConfig,
 )
-from gptqmodel.models.definitions.layoutlmv3 import LayoutLMv3QModel
+from gptqmodel.models.auto import select_model_definition
+from gptqmodel.models.definitions.layoutlmv3 import LayoutLMv3QModel, LayoutLMv3SequenceQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.layoutlmv3.configuration import LayoutLMv3Config
 from gptqmodel.models.ports.layoutlmv3.modeling import (
@@ -34,13 +35,24 @@ TARGETS = {"attention.self.q", "attention.self.k", "attention.self.v", "attentio
            "intermediate.up", "output.down"}
 
 
-def test_layoutlmv3_release():
+@pytest.mark.parametrize("task", [LayoutLMv3Model, LayoutLMv3ForSequenceClassification])
+def test_layoutlmv3_release(task):
     config = LayoutLMv3Config.load(Path(__file__).parents[1] / "fixtures/ports/layoutlmv3")
+    config.architectures = [task.__name__]
+    config.num_labels = 16
+    definition = select_model_definition(config.model_type, config)
     with torch.device("meta"):
-        model = LayoutLMv3Model(config)
+        model = task(config)
+    if task is LayoutLMv3ForSequenceClassification:
+        assert definition is LayoutLMv3SequenceQModel
+        assert len(model.state_dict()) == 216
+        assert model.classifier.dense.weight.shape == (768, 768)
+        assert model.classifier.out_proj.weight.shape == (16, 768)
+    else:
+        assert definition is LayoutLMv3QModel
     assert model.layoutlmv3.pos_embed.shape == (1, 197, 768)
     assert len(model.layoutlmv3.encoder.layer) == 12
-    plan = ModulePlan.from_tree(LayoutLMv3QModel.module_tree)
+    plan = ModulePlan.from_tree(definition.module_tree)
     for layer in model.layoutlmv3.encoder.layer:
         owners = {k.rpartition(".")[0] for k in layer.state_dict()}
         assert {k for k in owners if plan.find(k).quantize} == TARGETS
@@ -79,7 +91,8 @@ def test_layoutlmv3_reload(tmp_path, recipe, task):
     row = rows[0]
     with torch.inference_mode():
         changed = dict(row, input_ids=torch.tensor([[0, 8, 2, 7]]))
-        torch.testing.assert_close(native(**row)[field][:, :3], native(**changed)[field][:, :3])
+        width = config.num_labels if sequence else 3
+        torch.testing.assert_close(native(**row)[field][:, :width], native(**changed)[field][:, :width])
         assert native(input_ids=row["input_ids"])[field].size(1) == (16 if sequence else 4)
         if task is LayoutLMv3Model:
             assert native(pixel_values=row["pixel_values"]).last_hidden_state.size(1) == 5
@@ -88,7 +101,6 @@ def test_layoutlmv3_reload(tmp_path, recipe, task):
                 first = LayoutLMv3Model.forward(native, **inputs).last_hidden_state[:, 0]
                 expected = native.classifier.out_proj(native.classifier.dense(first).tanh())
                 torch.testing.assert_close(native(**inputs).logits, expected)
-            torch.testing.assert_close(native(**row).logits, native(**changed).logits)
         elif qa:
             encoded = LayoutLMv3Model.forward(native, **row).last_hidden_state
             scores = native.qa_outputs.out_proj(native.qa_outputs.dense(encoded).tanh())
