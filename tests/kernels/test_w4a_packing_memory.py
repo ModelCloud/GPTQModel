@@ -132,8 +132,8 @@ def test_nvfp4_post_init_packing_peak_is_bounded(monkeypatch):
     module.activation_global_scale.fill_(0.03125)
     peak = _peak_bytes(module.post_init)
     # The unfixed whole-layer conversion peaked at 360 MiB (21.5 B/weight).
-    # Allow 16 MiB retained planes plus less than 28 MiB of digit scratch.
-    assert peak < 44 * _MIB, f"NVFP4 post_init peaked at {peak / _MIB:.2f} MiB"
+    # Allow 16 MiB retained planes plus less than 18 MiB of digit scratch.
+    assert peak < 34 * _MIB, f"NVFP4 post_init peaked at {peak / _MIB:.2f} MiB"
 
 
 @_CUDA
