@@ -1385,12 +1385,27 @@ class LinearAttnCacheLayerMixin(ABC):
 
     def reorder_cache(self, beam_idx: torch.LongTensor):
         """Reorders the cache for beam search, given the selected beam indices."""
+        def select(state):
+            return state.index_select(0, beam_idx.to(state.device))
+
         for i in range(self.number_of_states):
             if self.is_conv_states_initialized[i]:
-                self.conv_states[i] = self.conv_states[i].index_select(0, beam_idx.to(self.device))
-            # recurrent_states can stay empty sometimes, see e.g. lfm2 which only uses the conv_states
+                self.conv_states[i] = select(self.conv_states[i])
             if self.is_recurrent_states_initialized[i]:
-                self.recurrent_states[i] = self.recurrent_states[i].index_select(0, beam_idx.to(self.device))
+                self.recurrent_states[i] = select(self.recurrent_states[i])
+            if self.record_past:
+                self.recurrent_states_history[i] = [select(state) for state in self.recurrent_states_history[i]]
+
+    def batch_select_indices(self, indices: torch.Tensor) -> None:
+        # Hybrid layers also reorder their attention keys and values.
+        self.reorder_cache(indices)
+
+    def batch_repeat_interleave(self, repeats: int) -> None:
+        for state in (*self.conv_states.values(), *self.recurrent_states.values(), getattr(self, "keys", None)):
+            if state is not None and state.ndim > 1:
+                rows = torch.arange(state.size(0), device=state.device)
+                self.reorder_cache(rows.repeat_interleave(repeats))
+                return
 
     @property
     def is_compileable(self) -> bool:
