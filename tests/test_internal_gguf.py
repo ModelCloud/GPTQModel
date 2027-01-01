@@ -467,3 +467,24 @@ def test_dequantize_to_torch_keeps_same_dtype_bits_and_owns_them():
     )
     raw[...] = 0
     assert torch.equal(owned, torch.ones(1, 2, dtype=torch.bfloat16))
+
+
+def test_gguf_mxfp4_pack_bounds_candidate_scratch():
+    blocks = np.random.default_rng(42).standard_normal((8193, 32), dtype=np.float32)
+    blocks[::257] = 0
+    blocks[1::257] *= np.float32(1e-37)
+    blocks.flags.writeable = False
+    expected = np.concatenate([gguf_qlinear._gguf_quantize_mxfp4(part) for part in np.array_split(blocks, 13)])
+
+    tracemalloc.start()
+    try:
+        baseline, _ = tracemalloc.get_traced_memory()
+        tracemalloc.reset_peak()
+        actual = gguf_qlinear._gguf_quantize_mxfp4(blocks)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    # Even one unchunked distance array would exceed 16 MiB.
+    assert peak - baseline < 8 * 1024 * 1024
+    np.testing.assert_array_equal(actual, expected)

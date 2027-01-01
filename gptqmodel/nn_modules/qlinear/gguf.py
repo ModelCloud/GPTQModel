@@ -618,16 +618,29 @@ def _gguf_e8m0_to_fp32_half(values: np.ndarray) -> np.ndarray:
 
 
 def _gguf_quantize_mxfp4(blocks: np.ndarray) -> np.ndarray:
+    # Each FP32 block compares 32 values against 16 levels. Keep that
+    # temporary within 4 MiB while preserving argmin's first-match tie rule.
+    chunk = 2048
+    if len(blocks) <= chunk:
+        return _quantize_mxfp4_chunk(blocks)
+    packed = np.empty((len(blocks), _GGUF_TYPE_INFO["MXFP4"]["type_size"]), dtype=np.uint8)
+    for start in range(0, len(blocks), chunk):
+        packed[start:start + chunk] = _quantize_mxfp4_chunk(blocks[start:start + chunk])
+    return packed
+
+
+def _quantize_mxfp4_chunk(blocks: np.ndarray) -> np.ndarray:
     d = np.abs(blocks).max(axis=-1, keepdims=True)
     with np.errstate(divide="ignore"):
         # Negative exponents must saturate at the smallest E8M0 scale, not
         # wrap to a large unsigned exponent (255 is reserved for NaN).
         e = np.clip(np.where(d > 0, np.floor(np.log2(d)) - 2 + 127, 0), 0, 254).astype(np.uint8)
     scales = _gguf_e8m0_to_fp32_half(e)
-    errors = np.abs(
+    errors = (
         scales.reshape(blocks.shape[0], 1, 1) * _GGUF_FP4_VALUES.astype(np.float32).reshape(1, 1, 16)
         - blocks.reshape(blocks.shape[0], 32, 1)
     )
+    np.abs(errors, out=errors)
     best = np.argmin(errors, axis=-1).reshape(blocks.shape[0], 2, 16).astype(np.uint8)
     packed = best[:, 0] | (best[:, 1] << 4)
     return np.concatenate([e, packed], axis=-1)
