@@ -284,11 +284,12 @@ def test_standalone_bert_attention_capabilities():
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 @torch.no_grad()
-def test_bert_sequence_classifier(tmp_path, method):
+@pytest.mark.parametrize("architecture", ["Wav2Vec2BertForSequenceClassification", "Wav2Vec2BertForAudioFrameClassification"])
+def test_bert_classifier(tmp_path, method, architecture):
     transformers = pytest.importorskip("transformers")
-    options = settings(architectures=["Wav2Vec2BertForSequenceClassification"], add_adapter=False,
+    options = settings(architectures=[architecture], add_adapter=False,
                        classifier_proj_size=12, num_labels=3, use_weighted_layer_sum=method is AWQConfig)
-    reference = transformers.Wav2Vec2BertForSequenceClassification(transformers.Wav2Vec2BertConfig(**options)).eval()
+    reference = getattr(transformers, architecture)(transformers.Wav2Vec2BertConfig(**options)).eval()
     reference.save_pretrained(tmp_path)
     SeamlessM4TFeatureExtractor(feature_size=8, num_mel_bins=8).save(tmp_path)
     dense = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH,
@@ -307,3 +308,16 @@ def test_bert_sequence_classifier(tmp_path, method):
     assert packed.tokenizer is None
     batch.input_features = batch.input_features.bfloat16()
     torch.testing.assert_close(packed(**batch).logits, wrapped(**batch).logits, atol=0, rtol=0)
+
+    for key in ("layer_weights", "classifier.weight", "classifier.bias"):
+        if key == "layer_weights" and not options["use_weighted_layer_sum"]:
+            continue
+        actual = packed.model.state_dict()[key]
+        torch.testing.assert_close(actual, reference.state_dict()[key].to(actual), atol=0, rtol=0)
+
+
+def test_bert_frame_classifier_rejects_adapter():
+    from gptqmodel.models.ports.wav2vec2_bert.modeling import Wav2Vec2BertForAudioFrameClassification
+
+    with pytest.raises(ValueError, match="add_adapter=False"):
+        Wav2Vec2BertForAudioFrameClassification(Wav2Vec2BertConfig(**settings(add_adapter=True)))
