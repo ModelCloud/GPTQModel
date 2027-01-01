@@ -360,6 +360,115 @@ def test_astro_large_hessian_spectral_scratch_bounded_cuda():
     assert peak < 96 * 1024 * 1024, f"CUDA peak was {peak / 1048576:.1f} MiB"
 
 
+@pytest.mark.parametrize(
+    "hessian_dtype",
+    [torch.float16, torch.bfloat16, torch.float32, torch.float64],
+    ids=["fp16", "bf16", "fp32", "fp64"],
+)
+@pytest.mark.parametrize("work_dtype", [torch.float32, torch.float64], ids=["fp32", "fp64"])
+@pytest.mark.parametrize("device", ["cpu"] + (["cuda"] if torch.cuda.is_available() else []))
+def test_normalized_work_hessian_matches_full_plane(
+    hessian_dtype, work_dtype, device
+):
+    columns = 37
+    generator = torch.Generator().manual_seed(61)
+    source = torch.randn(
+        (columns, columns), generator=generator, dtype=torch.float32
+    ).to(device=device, dtype=hessian_dtype)
+    source_before = source.clone()
+    lambda_max = 3.75
+
+    actual = astro._normalized_work_hessian(
+        source, lambda_max, work_dtype, torch.device(device)
+    )
+    expected = (source.to(dtype=torch.float64) / lambda_max).to(dtype=work_dtype)
+
+    assert actual.shape == (columns, columns)
+    assert actual.dtype is work_dtype
+    assert torch.equal(actual, expected)
+    assert torch.equal(source, source_before)
+
+
+def test_normalized_work_hessian_accepts_strided_hessian():
+    columns = 29
+    storage = torch.randn((columns * 2, columns * 2), dtype=torch.float64)
+    hessian = storage[::2, ::2]
+    assert not hessian.is_contiguous()
+    before = hessian.clone()
+
+    actual = astro._normalized_work_hessian(
+        hessian, 2.5, torch.float32, torch.device("cpu")
+    )
+    expected = (hessian / 2.5).to(dtype=torch.float32)
+
+    assert torch.equal(actual, expected)
+    assert torch.equal(hessian, before)
+
+
+def test_astro_normalized_staging_peak_bounded_cpu(monkeypatch):
+    rows, columns = 4, 4096
+    generator = torch.Generator().manual_seed(67)
+    weight = torch.randn((rows, columns), generator=generator, dtype=torch.float32)
+    hessian = torch.eye(columns, dtype=torch.float32)
+    # Keep the test focused on the normalized-Hessian staging after the
+    # spectral step instead of paying for a full Lanczos recurrence.
+    monkeypatch.setattr(astro, "_lanczos_lambda_max", lambda _hessian, _tol: 1.0)
+
+    probe = _LiveBytesProbe(ignore=(weight, hessian))
+    with probe:
+        result = astro_preprocess(
+            weight,
+            hessian,
+            beta=1e-3,
+            iterations=1,
+            group_size=128,
+            work_dtype=torch.float32,
+            device="cpu",
+        )
+    assert torch.isfinite(result).all()
+    # The full FP64 copy alone is 128 MiB; keeping it beside the 64 MiB FP32
+    # working plane peaks at 192 MiB, while the chunked build stays near 128 MiB.
+    assert probe.peak < 160 * 1024 * 1024, (
+        f"normalized Hessian staging peak was {probe.peak / 1048576:.1f} MiB"
+    )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires an accelerator")
+def test_astro_normalized_staging_peak_bounded_cuda():
+    rows, columns = 512, 4096
+    torch.manual_seed(71)
+    device = torch.device("cuda", torch.cuda.current_device())
+    weight = torch.randn((rows, columns), dtype=torch.float16, device=device)
+    factor = torch.randn((columns, columns), dtype=torch.float32, device=device)
+    hessian = factor.T @ factor + torch.eye(columns, device=device)
+    del factor
+    weight_before = weight.clone()
+    hessian_before = hessian.clone()
+    warm = astro_preprocess(
+        weight, hessian, beta=1e-3, iterations=1, group_size=128, device=device
+    )
+    del warm
+    torch.cuda.synchronize(device)
+    torch.cuda.empty_cache()
+    torch.cuda.reset_peak_memory_stats(device)
+    before = torch.cuda.memory_allocated(device)
+
+    result = astro_preprocess(
+        weight, hessian, beta=1e-3, iterations=1, group_size=128, device=device
+    )
+    torch.cuda.synchronize(device)
+    peak = torch.cuda.max_memory_allocated(device) - before
+    assert torch.isfinite(result).all()
+    assert torch.equal(weight, weight_before)
+    assert torch.equal(hessian, hessian_before)
+    # Before the staging change the FP64 Hessian and FP32 working copy
+    # coexisted, so this shape peaked at 192 MiB. The chunked build peaks
+    # near 142 MiB.
+    assert peak < 160 * 1024 * 1024, (
+        f"normalized Hessian staging peak was {peak / 1048576:.1f} MiB"
+    )
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires an accelerator")
 def test_astro_projection_scratch_bounded_cuda():
     rows, columns, group_size = 4096, 1024, 128

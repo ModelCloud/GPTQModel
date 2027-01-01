@@ -148,9 +148,9 @@ The projection releases its sorted copy, prefix sum and active-set planes as
 soon as they are consumed, and the final chunk copy narrows directly into the
 result when the solver and weight share a device.
 
-The full FP64 Hessian remains full-size because every row consumes it, and the
-normalized working copy is allocated beside it. The largest-eigenvalue solve no
-longer materializes a full FP64 eigendecomposition: above 512 input columns,
+The full FP64 Hessian remains full-size during the spectral solve because every
+row consumes it. The largest-eigenvalue solve no longer materializes a full
+FP64 eigendecomposition: above 512 input columns,
 `_lanczos_lambda_max` uses a deterministic, fully reorthogonalized Lanczos
 recurrence whose basis is a bounded `min(columns, 192) x columns` FP64 plane.
 It accepts the largest Ritz value only when the residual meets the working
@@ -159,9 +159,14 @@ columns, on a non-positive or non-finite Ritz value, or when the residual gate
 is not reached, `astro_preprocess` falls back to the exact
 `torch_linalg_eigvalsh` path, which keeps the previous small-matrix behavior.
 
-The peak now comes from the FP64 Hessian and the normalized working copy
-coexisting during the dtype conversion, not from the eigensolver workspace.
-See [Astro preprocessing scratch](kernel-scratch-lifecycle.md#astro-preprocessing-scratch)
+After the spectral radius is known, the FP64 copy is released and the
+normalized working Hessian is built in bounded row chunks directly from the
+source Hessian. The two full `n x n` planes no longer coexist; the peak is the
+FP64 spectral plane itself (plus the bounded chunk and the working plane during
+staging). The chunked build keeps the exact per-element FP64 division and
+narrowing order, so outputs are bitwise unchanged. See
+[normalized Hessian staging](kernel-scratch-lifecycle.md#normalized-hessian-staging)
+and [Astro preprocessing scratch](kernel-scratch-lifecycle.md#astro-preprocessing-scratch)
 for the old and new flows, measurements and regression tests. Astro adds no
 persistent inference state.
 

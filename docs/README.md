@@ -187,6 +187,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [EXL3 runtime weight lifecycle](exl3-runtime-weights.md)
 - [FTQ GB10 split partials](kernel-scratch-lifecycle.md#ftq-gb10-split-partials)
 - [Astro preprocessing scratch](kernel-scratch-lifecycle.md#astro-preprocessing-scratch)
+- [Astro normalized Hessian staging](kernel-scratch-lifecycle.md#normalized-hessian-staging)
 - [EXL3 wide activation dispatch](exl3-wide-activation-dispatch.md)
 - [EXL3 Hessian conditioning, output-channel scaling and proxy error](exl3-numerical-diagnostics.md)
 - [External runtime device mapping](external-runtime-device-mapping.md)
