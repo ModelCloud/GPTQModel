@@ -21,6 +21,8 @@ from gptqmodel import (
 from gptqmodel.models.definitions.siglip import checkpoint_key
 from gptqmodel.models.ports.native.siglip.configuration_siglip import SiglipConfig
 from gptqmodel.models.ports.native.siglip.modeling_siglip import SiglipModel
+from gptqmodel.models.ports.native.siglip2.configuration_siglip2 import Siglip2TextConfig
+from gptqmodel.models.ports.native.siglip2.modeling_siglip2 import Siglip2TextModel
 from gptqmodel.weight_loader import safe_open
 
 
@@ -125,9 +127,14 @@ def test_siglip_vision_reload(tmp_path, recipe):
 
 
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-def test_siglip_text_reload_without_tokenizer(tmp_path, recipe):
+@pytest.mark.parametrize("generation", [1, 2])
+def test_siglip_text_reload_without_tokenizer(tmp_path, recipe, generation):
     source = tmp_path / "text"
-    dense = SiglipModel(SiglipConfig(**_config())).text_model.eval().bfloat16()
+    if generation == 1:
+        dense = SiglipModel(SiglipConfig(**_config())).text_model
+    else:
+        dense = Siglip2TextModel(Siglip2TextConfig(**_config()["text_config"], pad_token_id=0))
+    dense = dense.eval().bfloat16()
     state = dense.state_dict()
     if recipe is GPTQConfig:
         state = {f"text_model.{key}": value for key, value in state.items()}
@@ -138,7 +145,8 @@ def test_siglip_text_reload_without_tokenizer(tmp_path, recipe):
     working = GPTQModel.load(source, quantization=quant, **options)
     assert working.tokenizer is None
     ids = torch.tensor([[4, 6, 2, 1], [7, 8, 9, 2]])
-    mask = ids.ne(1).long()
+    ids[0, -1] = dense.config.pad_token_id
+    mask = ids.ne(dense.config.pad_token_id).long()
     rows = [{"input_ids": x[None], "attention_mask": m[None]} for x, m in zip(ids, mask)]
     working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     target = tmp_path / "packed"

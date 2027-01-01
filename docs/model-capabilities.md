@@ -453,6 +453,7 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | sew-d | audio | Y | - | - | - | - | - | - | - | - |
 | siglip | vision | Y | Y | Y | Y | Y | Y | - | - | - |
 | siglip2 | vision | Y | Y | Y | Y | Y | Y | - | - | - |
+| siglip2_text_model | dense, text | Y | Y | Y | Y | Y | Y | - | - | - |
 | siglip2_vision_model | vision | Y | Y | Y | Y | Y | Y | - | - | - |
 | siglip_text_model | dense, text | Y | Y | Y | Y | Y | Y | - | - | - |
 | siglip_vision_model | vision | Y | Y | Y | Y | Y | Y | - | - | - |

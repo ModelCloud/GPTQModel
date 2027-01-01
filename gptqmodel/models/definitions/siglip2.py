@@ -5,7 +5,14 @@
 from gptqmodel import capabilities as caps
 
 from ..local import LocalModelLoader
-from .siglip import SiglipQModel, SiglipVisionQModel, checkpoint_key, vision_checkpoint_key
+from .siglip import (
+    SiglipQModel,
+    SiglipTextQModel,
+    SiglipVisionQModel,
+    checkpoint_key,
+    text_checkpoint_key,
+    vision_checkpoint_key,
+)
 
 
 class Siglip2QModel(SiglipQModel):
@@ -36,4 +43,15 @@ class Siglip2VisionQModel(SiglipVisionQModel):
         model_class="gptqmodel.models.ports.native.siglip2.modeling_siglip2.Siglip2VisionModel",
         processor_class="gptqmodel.models.ports.native.siglip2.image_processing_siglip2.Siglip2ImageProcessor",
         checkpoint_key_for_load=vision_checkpoint_key,
+    )
+
+
+class Siglip2TextQModel(SiglipTextQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT, caps.TRAIT.DENSE})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.siglip2.configuration_siglip2.Siglip2TextConfig",
+        model_class="gptqmodel.models.ports.native.siglip2.modeling_siglip2.Siglip2TextModel",
+        checkpoint_key_for_load=text_checkpoint_key,
     )

@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **527 registered model types**: **75 qualified** and **452 not
+accounts for all **528 registered model types**: **75 qualified** and **453 not
 qualified for the standard dense executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. The standard matrix
@@ -563,6 +563,7 @@ layout alone does not authorize it.
 | `sew-d` | `SEWDCTCQModel` | SEW-D attention projects both acoustic states and relative position embeddings through shared query and key weights. |
 | `siglip` | `SiglipQModel` | Siglip has no qualified fusion profile for the bidirectional vision encoder. |
 | `siglip2` | `Siglip2QModel` | SigLIP2 has no qualified fusion profile for the bidirectional vision encoder. |
+| `siglip2_text_model` | `Siglip2TextQModel` | Standalone SigLIP2 text blocks have no qualified fusion profile. |
 | `siglip2_vision_model` | `Siglip2VisionQModel` | Standalone SigLIP2 vision blocks have no qualified fusion profile. |
 | `siglip_text_model` | `SiglipTextQModel` | Standalone SigLIP text blocks have no qualified fusion profile. |
 | `siglip_vision_model` | `SiglipVisionQModel` | Standalone SigLIP vision blocks have no qualified fusion profile. |

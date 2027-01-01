@@ -215,6 +215,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [X-CLIP Base](#x-clip-base) | `xclip` |
 | [SigLIP Base](#siglip-base) | `siglip` |
 | [SigLIP text encoder](#siglip-text-encoder) | `siglip_text_model` |
+| [SigLIP2 text encoder](#siglip2-text-encoder) | `siglip2_text_model` |
 | [SigLIP vision encoder](#siglip-vision-encoder) | `siglip_vision_model` |
 | [SigLIP2 vision encoder](#siglip2-vision-encoder) | `siglip2_vision_model` |
 | [FLAVA](#flava) | `flava` |
@@ -5553,6 +5554,15 @@ flowchart LR
     C --> D["VitsLatentFlow"]
     D --> E["VitsVocoder waveform"]
 ```
+
+### SigLIP2 text encoder
+
+Use the `text_config` object from [SigLIP2 Base NaFlex](#siglip2-base-naflex)
+as a local `config.json` with `architectures` set to `["Siglip2TextModel"]`.
+Supply the text weights with or without the `text_model.` prefix. Pass
+pretokenized `input_ids` and `attention_mask` tensors from Tokenicer, preserving
+the final position used for pooling. GPTQ and plain AWQ keep the output
+projection and token embeddings dense.
 
 ### SigLIP2 vision encoder
 
