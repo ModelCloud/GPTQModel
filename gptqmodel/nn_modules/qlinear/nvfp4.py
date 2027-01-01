@@ -295,6 +295,7 @@ class NVFP4Linear(WeightOnlyQuantLinear):
                     f"NVFP4Linear `{self.name}`: packed weights decode to "
                     "non-finite values."
                 )
+            del decoded
 
     # ------------------------------------------------------------------
     # packing
