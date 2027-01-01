@@ -594,7 +594,9 @@ def test_fp8_prescale_cuda_peak_is_bounded():
     x = torch.randn((4096, 4096), dtype=torch.bfloat16, device="cuda")
     with torch.inference_mode():
         peak = _peak_cuda_bytes(lambda: module._prescale_lean_activations(x))
-    assert peak < 128 * _MIB, f"CUDA prescale peaked at {peak / _MIB:.1f} MiB"
+    # 64 MiB of output, one 8 MiB magnitude + comparison tile, and row data.
+    # Retaining the previous tile across iterations exceeds this bound.
+    assert peak < 74 * _MIB, f"CUDA prescale peaked at {peak / _MIB:.1f} MiB"
 
 
 # ---------------------------------------------------------------------------

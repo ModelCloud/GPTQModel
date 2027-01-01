@@ -416,7 +416,7 @@ from .definitions.swiftformer import SwiftFormerFeaturesQModel, SwiftFormerQMode
 from .definitions.convnext import ConvNextFeaturesQModel, ConvNextQModel, ConvNextV2FeaturesQModel, ConvNextV2QModel  # noqa: E402
 from .definitions.hiera import HieraQModel, hiera_definition  # noqa: E402
 from .definitions.sam import SamHQQModel, SamQModel  # noqa: E402
-from .definitions.sam2 import Sam2QModel  # noqa: E402
+from .definitions.sam2 import Sam2QModel, Sam2VisionQModel  # noqa: E402
 from .definitions.seggpt import SegGptQModel  # noqa: E402
 from .definitions.vitmatte import VitMatteQModel  # noqa: E402
 from .definitions.vitpose import VitPoseQModel  # noqa: E402
@@ -441,9 +441,14 @@ from .definitions.chinese_clip import ChineseCLIPQModel, ChineseCLIPTextQModel, 
 from .definitions.clap import ClapAudioQModel, ClapQModel, ClapTextQModel  # noqa: E402
 from .definitions.layoutlm import LayoutLMQModel, LayoutLMQuestionAnsweringQModel, LayoutLMTokenQModel  # noqa: E402
 from .definitions.lxmert import LxmertQModel  # noqa: E402
-from .definitions.visual_bert import VisualBertMultipleChoiceQModel, VisualBertQModel, VisualBertReasoningQModel  # noqa: E402
+from .definitions.visual_bert import (  # noqa: E402
+    VisualBertFeaturesQModel,
+    VisualBertMultipleChoiceQModel,
+    VisualBertQModel,
+    VisualBertReasoningQModel,
+)
 from .definitions.layoutlmv3 import LayoutLMv3QAModel, LayoutLMv3QModel, LayoutLMv3TokenQModel  # noqa: E402
-from .definitions.bridgetower import BridgeTowerMaskedQModel, BridgeTowerQModel  # noqa: E402
+from .definitions.bridgetower import BridgeTowerQModel, bridgetower_definition  # noqa: E402
 from .definitions.vilt import ViltFeaturesQModel, ViltPairQModel, ViltQModel, ViltRetrievalQModel  # noqa: E402
 from .definitions.groupvit import GroupViTQModel, GroupViTTextQModel, GroupViTVisionQModel  # noqa: E402
 from .definitions.clipseg import CLIPSegQModel, CLIPSegTextQModel, CLIPSegVisionQModel  # noqa: E402
@@ -522,7 +527,7 @@ from .definitions.dab_detr import DabDetrQModel  # noqa: E402
 from .definitions.detr import DetrQModel, TableTransformerQModel, detr_definition  # noqa: E402
 from .definitions.pp_doclayout_v2 import PPDocLayoutV2FeaturesQModel, PPDocLayoutV2QModel  # noqa: E402
 from .definitions.pp_doclayout_v3 import PPDocLayoutV3FeaturesQModel, PPDocLayoutV3QModel  # noqa: E402
-from .definitions.pp_doclayout_v4 import PPDocLayoutV4QModel  # noqa: E402
+from .definitions.pp_doclayout_v4 import PPDocLayoutV4FeaturesQModel, PPDocLayoutV4QModel  # noqa: E402
 from .definitions.rt_detr_v2 import RTDetrQModel, RTDetrV2QModel  # noqa: E402
 from .definitions.owlvit import OwlViTQModel, OwlViTTextQModel, OwlViTVisionQModel  # noqa: E402
 from .definitions.owlv2 import Owlv2QModel, Owlv2TextQModel, Owlv2VisionQModel  # noqa: E402
@@ -633,6 +638,7 @@ MODEL_MAP = {
     "sam": SamQModel,
     "sam_hq": SamHQQModel,
     "sam2_video": Sam2QModel,
+    "sam2_vision_model": Sam2VisionQModel,
     "seggpt": SegGptQModel,
     "vitmatte": VitMatteQModel,
     "vitpose": VitPoseQModel,
@@ -1398,8 +1404,10 @@ def select_model_definition(model_type: str, config) -> type:
         return LayoutLMQuestionAnsweringQModel
     if model_type == "layoutlm" and getattr(config, "architectures", None) == ["LayoutLMForTokenClassification"]:
         return LayoutLMTokenQModel
-    if model_type == "bridgetower" and getattr(config, "architectures", None) == ["BridgeTowerForMaskedLM"]:
-        return BridgeTowerMaskedQModel
+    if model_type == "visual_bert" and getattr(config, "architectures", None) == ["VisualBertModel"]:
+        return VisualBertFeaturesQModel
+    if model_type == "bridgetower":
+        return bridgetower_definition(getattr(config, "architectures", None))
     if model_type == "visual_bert" and getattr(config, "architectures", None) == ["VisualBertForMultipleChoice"]:
         return VisualBertMultipleChoiceQModel
     if model_type == "visual_bert" and getattr(config, "architectures", None) == ["VisualBertForVisualReasoning"]:
@@ -1465,6 +1473,9 @@ def select_model_definition(model_type: str, config) -> type:
         return glpn_definition(getattr(config, "architectures", None))
     if model_type == "segformer":
         return segformer_definition(getattr(config, "architectures", None))
+
+    if model_type == "pp_doclayout_v4" and getattr(config, "architectures", None) == ["PPDocLayoutV4Model"]:
+        return PPDocLayoutV4FeaturesQModel
 
     if model_type == "rf_detr":
         return rf_detr_definition(getattr(config, "architectures", None))

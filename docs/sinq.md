@@ -308,19 +308,45 @@ rejected when the config is constructed.
 
 #### Packing fitted codebook indices
 
-Before this change, the packer allocated and randomly initialized a temporary
-linear weight, then copied the fitted codes over all of its values.
+The packer preserves fitted indices and the source bias without drawing random
+numbers.  The earlier shared-packer route exposed the whole code matrix as an
+FP32 source weight; the external-replay route widened the whole source weight
+to FP32 and allocated a full int32 code matrix beside it.  The packer now
+consumes one bounded input-column block of uint8 indices at a time.
 
 ```mermaid
 flowchart LR
-    A[Fitted NF3 or NF4 indices] --> B[Expose indices as FP32 tensor to shared packer]
-    C[Source bias] --> B
-    B --> D[Pack indices into checkpoint words]
-    E[Fitted affine scale and zero] --> F[Store SINQ affine buffers]
+    subgraph OLD["Before: full codebook planes"]
+        A0["Replay weight or explicit indices"] --> W0["full FP32 weight copy"]
+        A0 --> C0["full int32 code matrix"]
+        W0 --> P0["shared packer recovers codes"]
+        C0 --> P0
+        P0 --> Q0["qweight"]
+    end
+    style W0 fill:#ffccc7,stroke:#cf1322
+    style C0 fill:#ffccc7,stroke:#cf1322
 ```
 
-The packer preserves fitted indices and the source bias without drawing random
-numbers.
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded streaming pack"]
+        A1["Source weight or explicit uint8 codes"] --> B1["per input-column block"]
+        B1 --> C1["bounded FP32 distance plane<br/>CODEBOOK_DISTANCE_VALUES"]
+        C1 --> D1["uint8 code block"]
+        D1 --> E1["_pack_codes_to_words or _pack_rows_3"]
+        E1 --> F1["qweight rows"]
+        G1["Fitted scales and sinq_zero"] --> H1["store SINQ affine buffers"]
+    end
+```
+
+For external affine operands, `_codebook_codes` widens only one input-column
+chunk to FP32 at a time and computes nearest-level distances in place under
+`CODEBOOK_DISTANCE_VALUES` (with a minimum 24-column floor for wide layers).
+For explicit indices, each packing block slices the caller's uint8 tensor and
+moves only that block to host when the codes are device-resident.  Both paths
+write packed words directly with the shared word helpers, so the packed bytes
+and the affine buffers stay bit-identical to the previous implementation.  See
+[SINQ codebook packing scratch](kernel-scratch-lifecycle.md#sinq-codebook-packing-scratch).
 
 ### 4. Kurtosis gate
 

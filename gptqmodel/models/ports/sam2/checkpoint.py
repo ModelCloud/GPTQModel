@@ -22,3 +22,9 @@ def checkpoint_key(name):
     if ".mlp." in name:
         name = name.replace(".mlp.proj_in.", ".mlp.up.").replace(".mlp.proj_out.", ".mlp.down.")
     return sam_key(name.replace(".o_proj.", ".out."))
+
+
+def vision_checkpoint_key(name):
+    if name.startswith("backbone."):
+        name = "vision_encoder." + name
+    return checkpoint_key(name)

@@ -141,6 +141,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "sam": {"default": _released("sam/config.json")},
     "sam_hq": {"default": _released("sam_hq/config.json")},
     "sam2_video": {"default": _released("sam2_video/config.json")},
+    "sam2_vision_model": {"default": _released("sam2_vision_model/config.json")},
     "seggpt": {"default": _released("seggpt/config.json")},
     "vitmatte": {"default": _released("vitmatte/config.json")},
     "vitpose": {"default": _released("vitpose/config.json")},

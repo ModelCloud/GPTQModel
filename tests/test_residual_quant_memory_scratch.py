@@ -257,6 +257,15 @@ def test_mdbf_decode_and_pack_chunked_match_reference(device, monkeypatch):
     assert torch.equal(actual_packed, expected_packed)
 
 
+def test_mdbf_pack_all_sign_bytes_and_partial_tail(device, monkeypatch):
+    monkeypatch.setattr(mdbf, "_PACK_CHUNK_BITS", 72)
+    bits = [bool(value & (1 << bit)) for value in range(256) for bit in range(8)]
+    for tail in range(8):
+        mask = torch.tensor(bits + [True] * tail, device=device)
+        expected = list(range(256)) + ([(1 << tail) - 1] if tail else [])
+        assert mdbf._pack_signs(mask).tolist() == expected
+
+
 def test_mdbf_projection_negative_mask_chunked_matches_reference(device, monkeypatch):
     generator = torch.Generator(device=device).manual_seed(104)
     matrix = torch.randn(37, 29, generator=generator, device=device)
@@ -308,7 +317,7 @@ def test_mdbf_decode_and_pack_bounds_peak(device):
             lambda: mdbf._pack_signs(negative),
             device=device,
         )
-        pack.assert_within(22 * MIB, label="MDBF pack")
+        pack.assert_within(4 * MIB, label="MDBF pack")
     else:
         decode_peak = _peak_mib(
             device,

@@ -128,6 +128,28 @@ class BridgeTowerEncoder(TypedModelBase):
             image = self.cross_modal_image_layers[j](b, None, a, mask)
         return lang, image
 
+    def pool(self, lang, image):
+        return torch.cat([self.cross_modal_text_pooler(lang), self.cross_modal_image_pooler(image)], -1)
+
+
+@dataclass
+class BridgeTowerFeatures(ModelOutput):
+    text_features: torch.Tensor | None = None
+    image_features: torch.Tensor | None = None
+    pooler_output: torch.Tensor | None = None
+
+
+class BridgeTowerModel(BridgeTowerEncoder):
+    unused_head = ("mlm_score.", "itm_score.")
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.post_init()
+
+    def forward(self, pixel_values, input_ids, attention_mask=None, pixel_mask=None):
+        lang, image = self.encode(pixel_values, input_ids, attention_mask, pixel_mask)
+        return BridgeTowerFeatures(text_features=lang, image_features=image, pooler_output=self.pool(lang, image))
+
 
 class BridgeTowerForImageAndTextRetrieval(BridgeTowerEncoder):
     unused_head = "mlm_score."
@@ -139,8 +161,7 @@ class BridgeTowerForImageAndTextRetrieval(BridgeTowerEncoder):
 
     def forward(self, pixel_values, input_ids, attention_mask=None, pixel_mask=None):
         lang, image = self.encode(pixel_values, input_ids, attention_mask, pixel_mask)
-        pooled = torch.cat([self.cross_modal_text_pooler(lang), self.cross_modal_image_pooler(image)], -1)
-        return RetrievalOutput(logits=self.itm_score(pooled))
+        return RetrievalOutput(logits=self.itm_score(self.pool(lang, image)))
 
 
 @dataclass

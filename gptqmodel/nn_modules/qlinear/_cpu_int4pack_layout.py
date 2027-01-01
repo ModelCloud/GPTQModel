@@ -71,22 +71,41 @@ def pack_awq_int4_cpu(module) -> tuple[torch.Tensor, torch.Tensor]:
 
 
 def pack_gptq_int4_cpu(module) -> torch.Tensor:
-    """Decode into the CPU packer's int32 [out, in] operand without a byte plane."""
+    """Pack complete ATen output blocks at a time to bound the int32 scratch."""
     words = module.qweight.t()
     shifts = module.wf_unsqueeze_neg_one.flatten()
     order = module._build_ret_idx()
-    if module._ret_idx_is_identity():
-        codes = torch.empty((*words.shape, module.pack_factor), device=words.device, dtype=torch.int32)
-        torch.bitwise_right_shift(words.unsqueeze(-1), shifts, out=codes)
-        codes = codes.flatten(1)
-    else:
-        # Each original input channel selects a packed word and a nibble.
-        # Gather the words directly in group order before extracting the codes.
+    identity = module._ret_idx_is_identity()
+    if not identity:
         word_ids = (order // module.pack_factor).long()
-        codes = torch.gather(words, 1, word_ids.expand(words.size(0), -1))
-        codes.bitwise_right_shift_(shifts[order % module.pack_factor])
-    codes.bitwise_and_(module.maxq)
-    return torch.ops.aten._convert_weight_to_int4pack_for_cpu(codes, 1).contiguous()
+        shifts = shifts[order % module.pack_factor]
+
+    def pack(rows):
+        if identity:
+            codes = torch.empty((*rows.shape, module.pack_factor), device=words.device, dtype=torch.int32)
+            torch.bitwise_right_shift(rows.unsqueeze(-1), shifts, out=codes)
+            codes = codes.flatten(1)
+        else:
+            codes = torch.gather(rows, 1, word_ids.expand(rows.size(0), -1))
+            codes.bitwise_right_shift_(shifts)
+        codes.bitwise_and_(module.maxq)
+        return torch.ops.aten._convert_weight_to_int4pack_for_cpu(codes, 1).contiguous()
+
+    n, k = words.size(0), words.size(1) * module.pack_factor
+    budget = 8 * 1024 * 1024
+    if n * k * 4 <= budget:
+        return pack(words)
+    # Splitting a vector block changes the nibble pairing. Keep the original
+    # single call on builds whose layout the runtime probe cannot identify.
+    block = int4pack_block_size()
+    if block is None:
+        return pack(words)
+    block = max(16, block)  # ATen requires multiples of 16 output channels.
+    tile = max(1, budget // (4 * k * block)) * block
+    packed = words.new_empty((n, k // 2), dtype=torch.uint8)
+    for start in range(0, n, tile):
+        packed[start : start + tile].copy_(pack(words[start : start + tile]))
+    return packed
 
 
 def dense_decode_rows_per_tile(out_features: int, dtype: torch.dtype) -> int:
@@ -502,34 +521,38 @@ def rebuild_gptq_qweight(module) -> torch.Tensor:
     exact inverse (#5013).
     """
 
-    codes = int4pack_to_codes(module.qweight)  # [out_features, in_features]
+    packed = module.qweight
+    out_features, half = packed.shape
+    in_features = half * 2
+    ret_idx = None
     identity = getattr(module, "_ret_idx_is_identity", None)
-    # A ``meta`` move (offload, ``to_empty``) carries no values: the inverse
-    # permutation cannot be decided from ``g_idx`` and would not change the
-    # shape-only result, so only the checkpoint layout is rebuilt.
-    if callable(identity) and not codes.is_meta and not identity():
-        ret_idx = module._build_ret_idx().to(
-            device=codes.device, dtype=torch.long
-        )
-        if ret_idx.numel() != codes.shape[1]:
+    # Meta moves rebuild only the shape and cannot decide the permutation.
+    if callable(identity) and not packed.is_meta and not identity():
+        ret_idx = module._build_ret_idx().to(device=packed.device, dtype=torch.long)
+        if ret_idx.numel() != in_features:
             raise RuntimeError(
                 "CPU int4pack ret_idx does not describe the packed input rows"
             )
-        restored = torch.empty_like(codes)
-        restored.index_copy_(1, ret_idx, codes)
-        codes = restored
+
+    # Start on whole int4pack blocks for every supported CPU layout. Bound
+    # each byte code plane to 2 MiB or one block for very wide projections.
+    align = max(_CANDIDATE_BLOCK_SIZES)
+    tile_rows = align * max(1, (2 << 20) // (align * max(1, in_features)))
     pack_factor = module.pack_factor
-    out_features = module.out_features
-    # Widen just one nibble lane at a time while rebuilding checkpoint words.
-    grouped = codes.t().reshape(-1, pack_factor, out_features)
-    packed = torch.zeros(
-        (grouped.shape[0], out_features), dtype=torch.int32, device=codes.device
-    )
-    for index in range(pack_factor):
-        lane = grouped[:, index, :].to(torch.int32)
-        packed.bitwise_or_(lane.bitwise_left_shift_(index * module.bits))
-        del lane
-    return packed
+    words = packed.new_zeros((in_features // pack_factor, out_features), dtype=torch.int32)
+    for start in range(0, out_features, tile_rows):
+        stop = min(start + tile_rows, out_features)
+        codes = int4pack_to_codes(packed[start:stop])
+        if ret_idx is not None:
+            codes = torch.empty_like(codes).index_copy_(1, ret_idx, codes)
+        grouped = codes.t().reshape(-1, pack_factor, stop - start)
+        target = words[:, start:stop]
+        for index in range(pack_factor):
+            lane = grouped[:, index, :].to(torch.int32)
+            target.bitwise_or_(lane.bitwise_left_shift_(index * module.bits))
+            del lane
+        del grouped, codes
+    return words
 
 
 def rebuild_avx512_awq_qweight(module) -> torch.Tensor:

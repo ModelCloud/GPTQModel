@@ -237,13 +237,14 @@ def test_generic_awq_unpack_allocates_the_requested_code_tile(device, bits):
         stream = sum((word & 0xFFFFFFFF) << (32 * index) for index, word in enumerate(row))
         scalar_codes.append([(stream >> (bits * column)) & mask for column in range(width)])
     expected = torch.tensor(scalar_codes, dtype=torch.int32)
+    tile_shape = (*words.shape, 32 // bits) if bits in (2, 8) else (3, blocks, 32)
 
     class CodeTiles(TorchDispatchMode):
         def __init__(self):
             self.dtypes = []
 
         def __torch_dispatch__(self, func, types, args=(), kwargs=None):
-            if func == torch.ops.aten.empty.memory_format and tuple(args[0]) == (3, blocks, 32):
+            if func == torch.ops.aten.empty.memory_format and tuple(args[0]) == tile_shape:
                 self.dtypes.append(kwargs["dtype"])
             return func(*args, **(kwargs or {}))
 

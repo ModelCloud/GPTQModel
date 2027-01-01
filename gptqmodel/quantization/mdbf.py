@@ -105,6 +105,9 @@ def _pack_signs(negative):
     if total == 0:
         return packed
     shifts = torch.arange(8, dtype=torch.uint8, device=flat.device)
+    # Eight distinct bit positions sum to at most 255. Avoid widening the
+    # shifted tile to int32 on CPU and CUDA, keeping other backends unchanged.
+    sum_dtype = torch.uint8 if flat.device.type in ("cpu", "cuda") else torch.int32
     chunk_bits = max(8, _PACK_CHUNK_BITS - _PACK_CHUNK_BITS % 8)
     for start in range(0, total, chunk_bits):
         stop = min(start + chunk_bits, total)
@@ -113,7 +116,7 @@ def _pack_signs(negative):
             bits = F.pad(bits, (0, 8 - bits.numel() % 8))
         out_start = start // 8
         packed[out_start : out_start + bits.numel() // 8] = (
-            (bits.reshape(-1, 8) << shifts).sum(dim=1, dtype=torch.int32).to(torch.uint8)
+            (bits.reshape(-1, 8) << shifts).sum(dim=1, dtype=sum_dtype).to(torch.uint8)
         )
     return packed
 

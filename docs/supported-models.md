@@ -228,9 +228,9 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Chinese CLIP](#chinese-clip) | `chinese_clip` |
 | [LayoutLM Base, document QA and token classification](#layoutlm-base) | `layoutlm` |
 | [LXMERT VQA](#lxmert-vqa) | `lxmert` |
-| [VisualBERT VQA](#visualbert-vqa), [VisualBERT NLVR2](#visualbert-nlvr2), [VisualBERT VCR](#visualbert-vcr) | `visual_bert` |
+| [VisualBERT encoder](#visualbert-encoder), [VisualBERT VQA](#visualbert-vqa), [VisualBERT NLVR2](#visualbert-nlvr2), [VisualBERT VCR](#visualbert-vcr) | `visual_bert` |
 | [LayoutLMv3 Base](#layoutlmv3-base), [FUNSD token classification](#layoutlmv3-funsd), [document QA](#layoutlmv3-document-qa) | `layoutlmv3` |
-| [BridgeTower retrieval and masked tokens](#bridgetower-retrieval) | `bridgetower` |
+| [BridgeTower retrieval, masked tokens and joint features](#bridgetower-retrieval) | `bridgetower` |
 | [ViLT encoder](#vilt-encoder), [ViLT VQA](#vilt-vqa), [ViLT NLVR2](#vilt-nlvr2), [ViLT retrieval](#vilt-retrieval) | `vilt` |
 | [GroupViT text](#groupvit-text) | `groupvit_text_model` |
 | [GroupViT vision](#groupvit-vision) | `groupvit_vision_model` |
@@ -257,6 +257,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SAM ViT-B](#sam-vit-b) | `sam` |
 | [SAM HQ ViT-B](#sam-hq-vit-b) | `sam_hq` |
 | [SAM 2.1 Hiera Tiny](#sam-21-hiera-tiny) | `sam2_video` |
+| [SAM 2.1 vision](#sam-21-vision) | `sam2_vision_model` |
 | [SegGPT ViT Large](#seggpt-vit-large) | `seggpt` |
 | [ViTMatte Small](#vitmatte-small) | `vitmatte` |
 | [DPT encoder](#dpt-encoder), [DPT Large](#dpt-large), [DPT Large ADE20K](#dpt-large-ade20k) | `dpt` |
@@ -286,7 +287,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [DETR ResNet-50](#detr-resnet-50), [DETR panoptic](#detr-panoptic), [DETR features](#detr-features) | `detr` |
 | [PP-DocLayoutV2](#pp-doclayoutv2), [features](#pp-doclayoutv2-features) | `pp_doclayout_v2` |
 | [PP-DocLayoutV3 detection and features](#pp-doclayoutv3) | `pp_doclayout_v3` |
-| [PP-DocLayoutV4](#pp-doclayoutv4) | `pp_doclayout_v4` |
+| [PP-DocLayoutV4 detection and features](#pp-doclayoutv4) | `pp_doclayout_v4` |
 | [RT-DETR R18](#rt-detr-r18) | `rt_detr` |
 | [RT-DETRv2 R18](#rt-detrv2-r18) | `rt_detr_v2` |
 | [PP-OCRv5 mobile recognition](#pp-ocrv5-mobile-recognition) | `pp_ocrv5_mobile_rec` |
@@ -2318,6 +2319,19 @@ Use the same inputs for calibration. GPTQ and plain AWQ pack 54 projections
 in the nine language blocks. Region projections, region and cross-modal
 layers, pooling and the answer head stay dense.
 
+### VisualBERT encoder
+
+Set `architectures` to `["VisualBertModel"]` in a local copy of the
+[VQA checkpoint](#visualbert-vqa), or load a standalone encoder. Both
+`visual_bert.`-prefixed and bare weights work. Pass precomputed region
+features alongside text IDs, using `attention_mask` for text and
+`visual_attention_mask` for regions. The regions must be unaligned.
+
+`model.model(input_ids=ids, visual_embeds=regions)` returns
+`last_hidden_state` in text-then-region order and `pooler_output`
+from the first token. GPTQ and plain AWQ pack six projections per
+encoder layer. The region projection, embeddings and pooler stay dense.
+
 ### VisualBERT VQA
 
 Load the [VisualBERT VQA safetensors revision](https://huggingface.co/uclanlp/visualbert-vqa/tree/6ffa1c08c38f4ef95a63570cb3480003b128640d)
@@ -2426,9 +2440,18 @@ as `"a photo of a <mask>"` to the processor. The model returns
 position to rank replacements. Each exported checkpoint keeps its selected
 head. Reload the original release to switch tasks.
 
-Calibrate with image rows from `dict(model.processor(images=image))`.
+For joint features, set `"model_type": "bridgetower"` and
+`"architectures": ["BridgeTowerModel"]` in a local copy. Load the original
+task weights or a standalone checkpoint with the `bridgetower.` prefix
+removed. Pass `input_ids`, `attention_mask` and `pixel_values` directly to
+`model.model`. The encoder returns `text_features` and `image_features` after
+fusion. The `pooler_output` concatenates the pooled text and image vectors
+in that order. This route accepts preprocessed inputs without tokenizer
+files and omits both task heads.
+
+Calibrate with image rows containing `pixel_values`.
 GPTQ and plain AWQ pack 48 projections across the 12 vision blocks.
-The text encoder, bridges, fusion layers and selected head stay dense.
+The text encoder, bridges, fusion layers, poolers and any selected head stay dense.
 AWQ applies no scale folds.
 
 ### GroupViT text
@@ -2912,6 +2935,22 @@ the original size before thresholding at zero.
 Calibrate with batches of `pixel_values`. GPTQ and plain AWQ pack eight
 projections across the final two Hiera blocks. The first ten blocks,
 transition shortcut, pyramid neck, prompt encoder and mask decoder stay dense.
+
+### SAM 2.1 vision
+
+For a standalone Hiera Tiny encoder, use the `vision_config` object from
+[SAM 2.1 Tiny](https://huggingface.co/facebook/sam2.1-hiera-tiny) as
+`config.json` with `architectures` set to `["Sam2VisionModel"]`. Copy the
+image processor configuration and save the `vision_encoder.` weights as
+`model.safetensors`, removing that prefix. The model type is
+`sam2_vision_model`.
+
+Pass RGB `pixel_values` with height and width divisible by 32. The encoder
+returns channel-last `last_hidden_state` at stride 32, plus channel-first
+`fpn_hidden_states` and `fpn_position_encoding` at strides 4, 8 and 16.
+These features precede prompt conditioning and memory addition.
+GPTQ and plain AWQ quantize the eight attention and MLP projections in the
+last two blocks. The transition shortcut and pyramid convolutions stay dense.
 
 ### SegGPT ViT Large
 
@@ -3591,6 +3630,15 @@ includes `polygon_points` in pixels, enclosing boxes, scores, labels,
 `order_seq` and five `warp_params`. To inspect individual links, read
 `successor_order_logits` and `relative_order_logits` from the model output
 before thresholding.
+
+For standalone page features set `"architectures": ["PPDocLayoutV4Model"]`
+in a local copy of the checkpoint's `config.json`. Load it with
+`GPTQModel.load` and pass the same processed pages. Both standalone keys and
+the release's `model.` prefix are supported. The first output is
+`last_hidden_state`, with one row per query. Use `encoder_last_hidden_state`
+for the three spatial maps and `intermediate_reference_points[:, -1]`
+for the final ten-coordinate regions. The standalone model also returns
+class logits, reading-order scores and page warp parameters.
 
 Calibrate on pages with representative layouts. GPTQ and plain AWQ pack
 the intra-scale encoder's six attention and feed-forward projections.

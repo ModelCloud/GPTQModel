@@ -13562,6 +13562,128 @@ PyTorch CUDA schedule property observed on this torch build, not a public
 contract; a future reduction schedule change would be caught by the bitwise
 test rather than assumed.
 
+## SINQ codebook packing scratch
+
+This section covers the portable Torch packing path for SINQ NF4/NF3
+checkpoints (`SinqLinear._codebook_source`, `_codebook_codes` and
+`_pack_codebook`).  The tiled forward already bounds its decoded weight,
+activation and output planes in
+[Paro and SINQ wide row-chunked reductions](#paro-and-sinq-wide-row-chunked-reductions);
+this change leaves the inference forward unchanged.
+
+`SinqLinear._codebook_codes` previously widened the whole source weight to
+FP32 and allocated a full `[out_features, in_features]` int32 code matrix.
+`SinqLinear._pack_codebook` then copied those codes into another full FP32
+`packed_source.weight` and asked the shared GPTQ packer to re-encode the
+integer grid.  On a 4096x4096 NF4 layer those three full planes dominated the
+packing call, and each grew with the layer width.
+
+The replacement prepares only the small affine metadata once, then recovers
+codebook indices and packs them one input-column block at a time.  A distance
+chunk holds at most `CODEBOOK_DISTANCE_VALUES` (2^20) FP32 elements, with a
+24-column floor for wide output layers so the chunk stays vectorized; the
+absolute difference is taken in place, so only one distance plane is live.  The
+resulting uint8 block is passed straight to `_pack_codes_to_words` (NF4) or
+`_pack_rows_3` (NF3), the same word helpers the shared packer uses.  Explicit
+caller indices are sliced and moved to host per block, with the codebook-range
+check applied per block before any module buffer is registered.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full codebook packing planes"]
+        direction TB
+        W0["source weight"] --> W1["full FP32 weight copy"]
+        W1 --> C0["full int32 code matrix"]
+        C0 --> P0["full FP32 packed_source.weight"]
+        P0 --> P1["shared packer re-encodes FP32 codes"]
+        P1 --> Q0["qweight"]
+        S0["scales and sinq_zero"] --> B0["affine buffers"]
+    end
+    style W1 fill:#ffccc7,stroke:#cf1322
+    style C0 fill:#ffccc7,stroke:#cf1322
+    style P0 fill:#ffccc7,stroke:#cf1322
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded streaming codebook packing"]
+        direction TB
+        W2["source weight"] --> B2["input-column block"]
+        B2 --> C2["bounded FP32 chunk"]
+        C2 --> D2["in-place abs distance plane"]
+        D2 --> E2["uint8 code block"]
+        E2 --> F2["_pack_codes_to_words or _pack_rows_3"]
+        F2 --> Q2["qweight"]
+        X2["explicit uint8 codes"] --> B3["per-block slice and range check"]
+        B3 --> F2
+        S2["scales and sinq_zero"] --> A2["affine buffers"]
+    end
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Replay weight widening | Whole weight converted to FP32 | One input-column chunk converted per step |
+| Recovered indices | Full int32 `[out, in]` matrix | One uint8 input-column block, then packed and released |
+| Codebook distance plane | `[chunk, out, levels]` sub plus abs copy, 4M-element budget | In-place abs on one plane, 2^20-element target with a 24-column floor |
+| Shared packer input | Full FP32 `packed_source.weight` | Direct uint8 block through the shared word helpers |
+| Explicit codes | Full host copy plus full FP32 code plane | Per-block host slice, range check and pack |
+| Affine metadata | Stored after the shared packer | Validated and stored once; `qzeros` allocated as the zero shape |
+
+### Measured impact
+
+Measured on the shared host CPU with `torch.set_num_threads(4)` and the
+[`scripts/bench_sinq_codebook_pack.py`](../scripts/bench_sinq_codebook_pack.py)
+harness.  Peak is live storage bytes produced by Torch ops during one
+`SinqLinear.pack` call, excluding prepared inputs (Torch dispatch probe); latency
+is the median of three pack calls per arm.  Arms ran in separate processes on
+the same host with alternating order for four rounds per shape; the host was
+shared with other workers.  The measured per-round spread (IQR/median) reached
+25.9% on the slowest shape, so latency deltas below are reported against that
+noise floor; peak deltas were deterministic to the byte across rounds.
+
+| Case | Before peak | After peak | Peak change | Before median | After median | Latency change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| NF4 replay, `4096 x 4096`, g128 | 147.25 MiB | **20.19 MiB** | -127.06 MiB (-86.3%) | 769.7 ms | **504.0 ms** | -34.5% |
+| NF4 explicit, `4096 x 4096`, g128 | 83.25 MiB | **18.04 MiB** | -65.22 MiB (-78.3%) | 63.1 ms | **51.3 ms** | -18.7% |
+| NF4 replay, `4096 x 11008`, g128 | 378.60 MiB | **49.11 MiB** | -329.49 MiB (-87.0%) | 1218.0 ms | **1079.4 ms** | -11.4% |
+| NF3 replay, `4096 x 4096`, g128 | 144.75 MiB | **16.94 MiB** | -127.81 MiB (-88.3%) | 453.2 ms | **272.2 ms** | -39.9% |
+| NF4 replay, `1024 x 512`, g128 | 37.00 MiB | **6.55 MiB** | -30.46 MiB (-82.3%) | 21.5 ms | **12.5 ms** | -41.6% |
+
+Every shape is faster in median after the change; no shape regressed beyond the
+noise floor.  The `4096 x 11008` row keeps a bounded 24-column distance chunk
+so the wide output does not degrade into tiny per-column launches.
+
+The regression suite is
+[`tests/test_sinq_codebook_pack_scratch.py`](../tests/test_sinq_codebook_pack_scratch.py).
+It checks NF4/NF3 packed words against an independent LSB-first bit-stream
+oracle for aligned and unaligned widths, replay and explicit uint8 codes, and
+pins the CPU live-storage bounds and worker-count parity.  On the unmodified
+base `750c3552e`, 2 of its 19 tests fail at the peak assertions: NF4 replay
+`1024 x 512` peaked at 37.00 MiB against the 12 MiB bound, and NF4 explicit
+`2048 x 2048` peaked at 27.19 MiB against the 18 MiB bound; the other 17 pass.
+All 19 pass after the change.
+An independent cross-tree dump over 8 fixture cases (16 packed modules: NF4/NF3,
+aligned/unaligned, replay and explicit, CPU and CUDA source weight) compared `qweight`, `qzeros`,
+`scales`, `g_idx`, `bias`, `sinq_zero` and `qzero_format` bitwise with zero
+mismatches.
+
+```bash
+# Packing peak and latency (run in the base and branch trees):
+CUDA_VISIBLE_DEVICES=1 PYTHONPATH=$PWD /root/venv/bin/python \
+  scripts/bench_sinq_codebook_pack.py \
+  --in-features 4096 --out-features 4096 --group-size 128 --codebook nf4 --repeats 3
+
+# Regression suite:
+CUDA_VISIBLE_DEVICES=1 /root/venv/bin/python -m pytest -q \
+  tests/test_sinq_codebook_pack_scratch.py
+```
+
+Limitations: packing runs on CPU, so the measurements cover CPU host memory and
+latency only; CUDA/ROCm device peak is unchanged because the codebook packer
+never stages a full plane on the device.  The forward tiled decoder was audited
+and unchanged; its existing parity and scratch tests remain in
+`tests/kernels/test_sinq_tiled_scratch.py` and `tests/test_sinq.py`.
+
 ## AQLM quantization scratch
 
 This section covers transient allocations made while fitting and decoding AQLM
@@ -25167,3 +25289,96 @@ Limitations: the benchmark exercises the grouped best-state snapshot path on
 one RTX 4090; RTX 5090, ROCm, MPS and full-model quantization runs were not
 executed.  The other transient copies in the processor (`original_weight`,
 finalization payload clones and replay staging) are unchanged by this patch.
+
+## Tetra solver and rotation scratch
+
+`Tetra.quantize` previously widened the layer weight to FP32 in
+`_layer_weight`, then `quantize_weight` copied it again as the owned working
+plane. It also widened the FP64 Hessian, cloned it again for borrowed callers,
+scanned the entire Hessian for finiteness, rotated the full Hessian through two
+full-matrix `apply_rows` calls whose butterfly stages each allocated full-size
+`sum`, `diff` and `stack` planes, and finally unrotated the working weight into
+a second full FP32 output while the working plane stayed live. LLVQ inherits
+the same path.
+
+```mermaid
+flowchart TD
+    A["Old: Tetra.quantize"] --> B["_layer_weight().float()<br/>full FP32 cast"]
+    B --> C["quantize_weight: to float32 copy<br/>second full FP32 plane"]
+    C --> D["hessian.to(float32)<br/>then clone when borrowed"]
+    D --> E["_hessian_is_usable: isfinite over full matrix"]
+    E --> F["_prepare_rotation: full copy and stack butterfly"]
+    F --> G["rotate_hessian: first plane, result plane"]
+    G --> H["recover factor: rotated Hessian and factor both live"]
+    H --> I["block loop keeps rotated Hessian"]
+    I --> J["unrotate_rows: full output beside working plane"]
+```
+
+```mermaid
+flowchart TD
+    A["Now: Tetra.quantize"] --> B["_layer_weight(): native dtype view"]
+    B --> C["quantize: widen Hessian once, release FP64"]
+    C --> D["quantize_weight: one contiguous FP32 working copy"]
+    D --> E["_hessian_is_usable: 4 MiB row slices"]
+    E --> F["_prepare_rotation(inplace=True): 16 MiB row chunks"]
+    F --> G["rotate_hessian_: rows then columns in place"]
+    G --> H["recover factor: rotated Hessian released after"]
+    H --> I["block loop, factor released before replay"]
+    I --> J["tail copied, unrotate_rows_ in place"]
+    J --> K["FP64 loss panels unchanged"]
+```
+
+The butterfly ping-pong path replaces `torch.stack` with two `torch.add` /
+`torch.sub` outputs into an owned second plane. Row chunks keep the butterfly
+scratch at 16 MiB or less, while the odd-factor batched matrix multiply stays
+over the full row batch so the original GEMM reduction order is preserved.
+`rotate_hessian_` rotates rows and then columns in place; the public
+`rotate_hessian` still returns a new rotated matrix but reuses its first plane
+for the second pass. The finite scan is sliced to 4 MiB. LLVQ scales into its
+own buffer before the same in-place rotation.
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Layer weight | `_layer_weight().float()` full FP32 cast, then another copy in `quantize_weight` | Native dtype view handed to solver; one contiguous FP32 working copy |
+| Hessian conversion | `to(float32)` then `clone()` for borrowed callers | Clone only when the conversion returned the original tensor |
+| Hessian finiteness | `torch.isfinite` over the whole matrix, transient full-plane kernel workspace | 4 MiB row slices with early non-finite exit |
+| Rotation butterfly | Full `sum`, `diff` and `stack` planes at every stage | Owned ping-pong plane in bounded row chunks |
+| Hessian rotation | Two full `apply_rows` calls with an extra first plane | In-place row and column passes; public API reuses first plane |
+| Lifetime | Rotated Hessian and working weight kept through replay | Rotated Hessian released after factor; factor before replay; tail copied before in-place unrotation |
+| Final replay | New full FP32 output beside working weight | In-place unrotation of the working weight |
+
+Measured on an idle NVIDIA GeForce RTX 4090 (`CUDA_VISIBLE_DEVICES=0`,
+driver 615.71.10, torch 2.15.0+cu132) on a shared host. GPU peak is the
+allocator peak above the already-allocated inputs and layer; latency is one
+call, alternating base/candidate processes. Six rounds for the rotation row,
+four for the 128-row quantizer rows, and two for the square and LLVQ rows.
+Fast search was used throughout. The host was busy with other agents during
+these runs, so the latency spread is reported rather than treated as a speedup
+claim.
+
+| Case | Peak before | Peak after | Latency before | Latency after | Notes |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `rotate_hessian`, 4096-square FP32 | 320.0 MiB | **80.0 MiB** | 10.03 ms | **5.10 ms** | 1.97x faster, 6 rounds, 0.5-3.0% spread per arm |
+| `quantize_weight`, 128x4096 FP32, fast | 388.1 MiB | **130.1 MiB** | 2.40 s | 2.45 s | +1.8%, within shared-host spread |
+| `Tetra.quantize`, 128x4096 FP32, FP64 Hessian | 388.1 MiB | **145.8 MiB** | 2.28 s | 2.38 s | +4.2%, within shared-host spread |
+| `quantize_weight`, 4096-square FP32, fast | 592.6 MiB | **400.6 MiB** | 2.96 s | 2.69 s | Codec encode scratch now dominates; 2 rounds |
+| LLVQ `quantize_weight`, 128x4096 FP32, fast | 388.1 MiB | **130.1 MiB** | 0.370 s | 0.370 s | Same path, 2 rounds |
+
+The 4096-square row still includes the unchanged codec search scratch, which
+dominates once the solver and rotation planes are bounded. The 128-row rows
+show the solver reduction directly: the rotated Hessian, factor and weight
+planes no longer stack with a duplicate FP32 cast and a second output plane.
+
+Parity was checked against the pre-change module over 142 cases spanning
+CPU/CUDA, Tetra/LLVQ, fallback on/off, FP16/FP32/FP64 weights, widths 24, 48,
+120, 125, 576 and 1024, and the full `quantize()` calibration path. Codes,
+row scales, gain centroids, tails, rotation metadata, quantized weights and
+loss are bitwise equal; `tests/test_tetra.py` also pins the chunked rotation to
+the original `torch.stack` arithmetic on CPU and CUDA and bounds the full-plane
+allocation count. The finite scan and the FP64 reconstruction loss remain
+chunked as before.
+
+Limitations: measured on one RTX 4090 only; RTX 5090, ROCm, MPS and TT hardware
+were not run. The codec encode/decode budgets were left unchanged, so large
+row counts still show the existing codec peak. The shared host made latency
+noisy; the peak measurements were stable across rounds.

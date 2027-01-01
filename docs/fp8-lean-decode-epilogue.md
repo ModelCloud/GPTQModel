@@ -96,6 +96,21 @@ each contribution in the epilogue. That flow serves compile traces, input
 widths beyond 32768, unavailable CUDA kernels, and bias gradients. CPU
 uses the portable dequantize-then-matmul path.
 
+The Torch fallback writes both parts directly into the operand in row tiles.
+Previously each magnitude tile and its mask stayed live into the next iteration.
+The comparison now releases the magnitude tile before combining masks, and
+the last masked write releases the mask before the next tile.
+
+```mermaid
+flowchart LR
+    A["BF16 row tile"] --> B["Compute magnitude and restore factor"]
+    B --> C["Compare and release magnitude"]
+    C --> D["Combine masks and write both parts"]
+    D --> E["Release mask"]
+    E -->|more rows| A
+    E -->|done| F["Return operand and restore factors"]
+```
+
 Block scales vary per `(block_row, block_col)` and cannot be factored out of
 the reduction. Those cast the exact codes to the activation dtype and divide
 them in place with the scale kept in FP32; the mixed-dtype op promotes to FP32,

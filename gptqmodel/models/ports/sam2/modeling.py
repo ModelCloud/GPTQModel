@@ -14,7 +14,7 @@ from ..hiera.modeling import HieraMLP
 from ..model_entry import TypedModelBase
 from ..runtime import ModelOutput, can_return_tuple
 from ..sam.modeling import MaskDecoder, MaskHead, Prompts, validate_prompts
-from .configuration import Sam2Config
+from .configuration import Sam2Config, Sam2VisionConfig
 
 
 def pool(x):
@@ -165,34 +165,21 @@ class ImageDecoder(MaskDecoder):
         )
 
 
-class Sam2Model(TypedModelBase):
-    config_class = Sam2Config
+class _HieraTiny(TypedModelBase):
     attn_features = SDPA
     main_input_name = "pixel_values"
     input_modalities = ("image",)
-    _keys_to_ignore_on_load_unexpected = [
-        r"^(memory_|no_object_pointer|no_memory_positional_encoding|temporal_positional_encoding|object_pointer_proj|occlusion_spatial_embedding|mask_downsample)"
-    ]
 
     def __init__(self, config):
         super().__init__(config)
-        self.size = config.image_size
         self.embeddings = Pyramid()
         self.encoder = nn.Module()
         self.encoder.layers = nn.ModuleList([Block(384, 768, 14), Block(768, 768, 7)])
         self.neck = nn.Module()
         self.neck.convs = nn.ModuleList(nn.Conv2d(d, 256, 1) for d in (768, 384, 192, 96))
-        self.no_memory_embedding = nn.Parameter(torch.zeros(1, 1, 256))
-        self.shared_image_embedding = nn.Module()
-        self.shared_image_embedding.register_buffer("positional_embedding", torch.randn(2, 128))
-        self.prompt_encoder = ImagePrompts()
-        self.mask_decoder = ImageDecoder(config.mask_decoder_config)
-        self._configure_attn()
-        self.post_init()
 
     def _configure_attn(self, implementation: str | None = None):
         implementation = self.config.resolved_attn if implementation is None else implementation
-        self.mask_decoder.set_attn_implementation(implementation)
         for block in (*self.embeddings.blocks, *self.encoder.layers):
             block.self_attn.attn_implementation = implementation
 
@@ -214,18 +201,84 @@ class Sam2Model(TypedModelBase):
     def get_input_embeddings(self):
         return self.embeddings.projection
 
-    def get_image_embeddings(self, pixel_values):
-        if pixel_values.shape[1:] != (3, self.size, self.size):
-            raise ValueError("Expected square RGB input at the configured resolution")
+    def _features(self, pixel_values):
         a, b, c = self.embeddings(pixel_values)
         x = c.movedim(1, -1)
         for layer in self.encoder.layers:
             x = layer(x)
         neck = self.neck.convs
         low = neck[1](c) + F.interpolate(neck[0](x.movedim(-1, 1)), scale_factor=2, mode="nearest")
+        return x, (neck[3](a), neck[2](b), low)
+
+
+@dataclass
+class VisionFeatures(ModelOutput):
+    last_hidden_state: torch.Tensor | None = None
+    fpn_hidden_states: tuple[torch.Tensor, ...] | None = None
+    fpn_position_encoding: tuple[torch.Tensor, ...] | None = None
+
+
+def _position_grid(level):
+    batch, channels, height, width = level.shape
+    frequencies = 10000 ** (torch.arange(channels // 4, device=level.device, dtype=torch.float32) / (channels // 4))
+
+    def encode(length):
+        phase = torch.arange(1, length + 1, device=level.device, dtype=torch.float32) / (length + 1e-6)
+        phase = phase[:, None] * (2 * torch.pi) / frequencies
+        return torch.stack((phase.sin(), phase.cos()), dim=-1).flatten(1).T
+
+    rows = encode(height)[:, :, None].expand(-1, -1, width)
+    cols = encode(width)[:, None, :].expand(-1, height, -1)
+    return torch.cat((rows, cols)).to(level.dtype).expand(batch, -1, -1, -1)
+
+
+class Sam2VisionModel(_HieraTiny):
+    config_class = Sam2VisionConfig
+
+    def __init__(self, config):
+        super().__init__(config)
+        self._configure_attn()
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, pixel_values, **kwargs):
+        if pixel_values.ndim != 4 or pixel_values.size(1) != 3 or any(
+            d < 32 or d % 32 for d in pixel_values.shape[-2:]
+        ):
+            raise ValueError("Expected RGB images with height and width divisible by 32")
+        states, levels = self._features(pixel_values)
+        return VisionFeatures(states, levels, tuple(_position_grid(level) for level in levels))
+
+
+class Sam2Model(_HieraTiny):
+    config_class = Sam2Config
+    _keys_to_ignore_on_load_unexpected = [
+        r"^(memory_|no_object_pointer|no_memory_positional_encoding|temporal_positional_encoding|object_pointer_proj|occlusion_spatial_embedding|mask_downsample)"
+    ]
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.size = config.image_size
+        self.no_memory_embedding = nn.Parameter(torch.zeros(1, 1, 256))
+        self.shared_image_embedding = nn.Module()
+        self.shared_image_embedding.register_buffer("positional_embedding", torch.randn(2, 128))
+        self.prompt_encoder = ImagePrompts()
+        self.mask_decoder = ImageDecoder(config.mask_decoder_config)
+        self._configure_attn()
+        self.post_init()
+
+    def _configure_attn(self, implementation: str | None = None):
+        implementation = self.config.resolved_attn if implementation is None else implementation
+        self.mask_decoder.set_attn_implementation(implementation)
+        super()._configure_attn(implementation)
+
+    def get_image_embeddings(self, pixel_values):
+        if pixel_values.shape[1:] != (3, self.size, self.size):
+            raise ValueError("Expected square RGB input at the configured resolution")
+        _, (high, middle, low) = self._features(pixel_values)
         return (
-            self.mask_decoder.conv_s0(neck[3](a)),
-            self.mask_decoder.conv_s1(neck[2](b)),
+            self.mask_decoder.conv_s0(high),
+            self.mask_decoder.conv_s1(middle),
             low + self.no_memory_embedding.reshape(1, 256, 1, 1),
         )
 

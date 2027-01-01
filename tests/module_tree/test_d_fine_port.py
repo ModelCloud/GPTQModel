@@ -19,12 +19,13 @@ from gptqmodel import (
     HubConfig,
     OffloadConfig,
     PlacementConfig,
+    SDPAttn,
 )
 from gptqmodel.models.definitions.d_fine import DFineQModel
 from gptqmodel.models.definitions.deimv2 import Deimv2FeaturesQModel, Deimv2QModel
 from gptqmodel.models.definitions.pp_doclayout_v2 import PPDocLayoutV2QModel
 from gptqmodel.models.definitions.pp_doclayout_v3 import PPDocLayoutV3QModel
-from gptqmodel.models.definitions.pp_doclayout_v4 import PPDocLayoutV4QModel
+from gptqmodel.models.definitions.pp_doclayout_v4 import PPDocLayoutV4FeaturesQModel, PPDocLayoutV4QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.d_fine.checkpoint import checkpoint_key
 from gptqmodel.models.ports.d_fine.modeling import DFineForObjectDetection
@@ -36,7 +37,8 @@ from gptqmodel.models.ports.pp_doclayout_v2.modeling import PPDocLayoutV2ForObje
 from gptqmodel.models.ports.pp_doclayout_v3.checkpoint import checkpoint_key as page_key
 from gptqmodel.models.ports.pp_doclayout_v3.modeling import PPDocLayoutV3ForObjectDetection
 from gptqmodel.models.ports.pp_doclayout_v4.checkpoint import checkpoint_key as polygon_key
-from gptqmodel.models.ports.pp_doclayout_v4.modeling import PPDocLayoutV4ForObjectDetection
+from gptqmodel.models.ports.pp_doclayout_v4.checkpoint import feature_key as polygon_feature_key
+from gptqmodel.models.ports.pp_doclayout_v4.modeling import PPDocLayoutV4ForObjectDetection, PPDocLayoutV4Model
 from gptqmodel.models.ports.runtime.vision import deformable_bilinear_sample
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
@@ -46,6 +48,7 @@ DETECTORS = pytest.mark.parametrize("definition, detector, translate", [
     (PPDocLayoutV2QModel, PPDocLayoutV2ForObjectDetection, layout_key),
     (PPDocLayoutV3QModel, PPDocLayoutV3ForObjectDetection, page_key),
     (PPDocLayoutV4QModel, PPDocLayoutV4ForObjectDetection, polygon_key),
+    (PPDocLayoutV4FeaturesQModel, PPDocLayoutV4Model, polygon_feature_key),
     (DFineQModel, DFineForObjectDetection, checkpoint_key),
     (Deimv2QModel, Deimv2ForObjectDetection, deim_key),
 ])
@@ -68,7 +71,7 @@ def test_d_fine_released_tensor_inventory_and_projection_plan(definition, detect
     elif definition is PPDocLayoutV3QModel:
         assert len(owners) == 907
         assert digest == "2492cef07264d9d16e6d6532e630e671b17dfeb59f52b8ae1fce87e16b1639c7"
-    elif definition is PPDocLayoutV4QModel:
+    elif issubclass(definition, PPDocLayoutV4QModel):
         assert len(owners) == 931
         assert digest == "c9eb1d48b1ae997a03c4b6eaf6b197e7408e68f398b38792231aca291916b488"
     elif definition is Deimv2QModel:
@@ -131,10 +134,14 @@ def test_d_fine_rectangular_logits_and_boxes_match_reference(definition, detecto
     if definition is PPDocLayoutV3QModel:
         torch.testing.assert_close(actual.out_masks, expected.out_masks, atol=2e-4, rtol=1e-4)
         torch.testing.assert_close(actual.init_reference_points, expected.init_reference_points)
-    if definition is PPDocLayoutV4QModel:
+    if issubclass(definition, PPDocLayoutV4QModel):
         for key in ("warp_params", "relative_order_logits", "successor_order_logits", "init_reference_points"):
             torch.testing.assert_close(actual[key], expected[key], atol=2e-4, rtol=1e-4)
     torch.testing.assert_close(actual.logits, expected.logits, atol=2e-4, rtol=1e-4)
+    if detector is PPDocLayoutV4Model:
+        assert tuple(actual) == tuple(expected)
+        torch.testing.assert_close(actual.to_tuple(), expected.to_tuple(), atol=2e-4, rtol=1e-4)
+        return
     torch.testing.assert_close(actual.pred_boxes, expected.pred_boxes, atol=1e-5, rtol=1e-5)
 
 
@@ -184,19 +191,24 @@ def _round_trip(tmp_path, method, definition, detector, translate):
         )
     if definition is PPDocLayoutV3QModel:
         released_aliases["model.decoder_global_pointer.dense.weight"] = "model.fused_qk.weight"
-    if definition is PPDocLayoutV4QModel:
+    if issubclass(definition, PPDocLayoutV4QModel):
         released_aliases["model.decoder_roor_global_pointer.q_proj.weight"] = "model.successor.q.weight"
         released_aliases["model.decoder_order_head.5.bias"] = "model.relative.proj.5.bias"
     state = native.state_dict()
     for released, owner in released_aliases.items():
         assert translate(released) == owner
         state[released] = state.pop(owner)
-    if definition is Deimv2FeaturesQModel:
+    if definition in (Deimv2FeaturesQModel, PPDocLayoutV4FeaturesQModel):
         state = {key.removeprefix("model."): value for key, value in state.items()}
     native.save(source, state_dict=state)
     DFineProcessor(DFineImageProcessor(size={"height": 192, "width": 224})).save(source)
     quant = method(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=method is GPTQConfig))
     options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH, "attn": EagerAttn()}
+    if detector is PPDocLayoutV4Model:
+        from gptqmodel.models.local import local_model_loader_for_config
+
+        assert local_model_loader_for_config(json.loads((source / "config.json").read_text())) is definition.loader
+        options["attn"] = SDPAttn()
     working = GPTQModel.load(tmp_path, quantization=quant, hub=HubConfig(subfolder="variants/nano", offline=True), **options)
     assert working.tokenizer is None
     generator = torch.Generator().manual_seed(55)
@@ -212,7 +224,7 @@ def _round_trip(tmp_path, method, definition, detector, translate):
     }
     assert packed.tokenizer is None
     assert packed.processor.image_processor.size == {"height": 192, "width": 224}
-    channels = 32 if definition in (PPDocLayoutV2QModel, PPDocLayoutV3QModel, PPDocLayoutV4QModel) else 16
+    channels = 32 if issubclass(definition, (PPDocLayoutV2QModel, PPDocLayoutV3QModel, PPDocLayoutV4QModel)) else 16
     assert packed.model.model.backbone.stem.layers[0].conv.weight.shape == (channels, 3, 3, 3)
     encoded = packed.processor(images[0]).to(torch.bfloat16)
     with torch.inference_mode():
@@ -221,12 +233,19 @@ def _round_trip(tmp_path, method, definition, detector, translate):
         torch.testing.assert_close(after.order_logits, before.order_logits, atol=0, rtol=0)
     if definition is PPDocLayoutV3QModel:
         torch.testing.assert_close(after.out_masks, before.out_masks, atol=0, rtol=0)
-    if definition is PPDocLayoutV4QModel:
+    if issubclass(definition, PPDocLayoutV4QModel):
         for key in ("warp_params", "relative_order_logits", "successor_order_logits"):
             assert torch.isfinite(after[key]).all()
             torch.testing.assert_close(before[key], after[key], atol=0, rtol=0)
-        assert after.pred_boxes.shape == (1, 12, 10)
         assert after.warp_params.shape == (1, 5)
+        if detector is PPDocLayoutV4Model:
+            assert type(working) is type(packed) is definition
+            assert after[0].shape == (1, 12, native.config.hidden_size)
+            assert after.intermediate_reference_points.shape == (1, 6, 12, 10)
+            assert "pred_boxes" not in after
+            torch.testing.assert_close(before.to_tuple(), after.to_tuple(), atol=0, rtol=0)
+            return
+        assert after.pred_boxes.shape == (1, 12, 10)
     if definition is Deimv2FeaturesQModel:
         assert isinstance(packed, Deimv2FeaturesQModel)
         assert not hasattr(packed.model.model.decoder, "class_embed")

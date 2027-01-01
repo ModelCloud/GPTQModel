@@ -1337,3 +1337,26 @@ def test_ftq_forward_keeps_extreme_finite_activation_finite(device, dtype):
     assert torch.isfinite(actual).all()
     rel = ((actual.double() - expected).norm() / expected.norm()).item()
     assert rel < (1e-4 if dtype == torch.float32 else 2e-2), rel
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device unavailable")
+        ),
+    ],
+)
+def test_ftq_export_streams_decoded_rows(device):
+    layer = _portable_ftq_layer(4096, 1024, device=device)
+    expected = torch.cat(tuple(layer._stored_rows()))
+    if device == "cuda":
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
+        baseline = torch.cuda.memory_allocated()
+    actual = layer.dequantize_weight()
+    if device == "cuda":
+        # The result occupies 16 MiB. Retaining all chunks for cat needs 32 MiB.
+        assert torch.cuda.max_memory_allocated() - baseline < 28 * MIB
+    assert torch.equal(actual, expected)

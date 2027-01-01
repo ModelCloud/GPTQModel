@@ -766,8 +766,8 @@ def test_bitblas_gptq_repack_fallback_peak_memory_bounded():
     module.repack_from_gptq(source)
     torch.cuda.synchronize()
     peak = torch.cuda.max_memory_allocated() - base
-    # Allow the 16 MiB code plane plus the 8 MiB packed transpose and rounding.
-    assert peak <= 25 * MiB, f"GPTQ fallback peak {peak / MiB:.2f} MiB exceeds 25 MiB"
+    # Allow the code plane, one bounded transpose tile and metadata.
+    assert peak <= 17 * MiB, f"GPTQ fallback peak {peak / MiB:.2f} MiB exceeds 17 MiB"
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")
@@ -813,3 +813,14 @@ def test_bitblas_awq_pack_transformed_weights_receive_uncompressed_codes():
     module.pack(linear, torch.ones(16, 1), torch.full((16, 1), 8))
     assert module.qweight.dtype == torch.int8
     assert torch.equal(module.qweight, codes)
+
+
+@pytest.mark.parametrize("bits", [2, 4, 8])
+def test_bitblas_transform_unpack_single_word_owns_result(bits):
+    words = torch.full((1, 16), -2, dtype=torch.int32)
+    codes = unpack_gptq_qweight(words.t(), bits)
+    expected = torch.full((16, 32 // bits), (1 << bits) - 1, dtype=torch.uint8)
+    expected[:, 0] -= 1
+    assert torch.equal(codes.view(torch.uint8), expected)
+    codes.zero_()
+    assert (words == -2).all()

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Page quadrilaterals, successor links, pairwise order and geometric correction."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 
 import torch
 from torch import nn
@@ -10,6 +10,7 @@ from torch import nn
 from ..d_fine.modeling import encoder_anchors
 from ..pp_doclayout_v2.modeling import LayoutDetector
 from ..rt_detr_v2.modeling import RTDetrV2Decoder, RTDetrV2DetectionOutput, RTDetrV2ForObjectDetection
+from ..runtime import ModelOutput, can_return_tuple
 from .configuration import PPDocLayoutV4Config
 
 
@@ -134,3 +135,31 @@ class PPDocLayoutV4ForObjectDetection(RTDetrV2ForObjectDetection):
 
     def _build_model(self, config):
         self.model = PageDetector(config)
+
+
+@dataclass
+class PageFeatures(ModelOutput):
+    last_hidden_state: torch.Tensor | None = None
+    intermediate_hidden_states: torch.Tensor | None = None
+    intermediate_reference_points: torch.Tensor | None = None
+    encoder_last_hidden_state: list[torch.Tensor] | None = None
+    init_reference_points: torch.Tensor | None = None
+    enc_topk_logits: torch.Tensor | None = None
+    enc_topk_bboxes: torch.Tensor | None = None
+    enc_outputs_class: torch.Tensor | None = None
+    enc_outputs_coord_logits: torch.Tensor | None = None
+    warp_params: torch.Tensor | None = None
+    logits: torch.Tensor | None = None
+    relative_order_logits: torch.Tensor | None = None
+    successor_order_logits: torch.Tensor | None = None
+
+
+class PPDocLayoutV4Model(PPDocLayoutV4ForObjectDetection):
+    """Expose all decoder stages and page features in standalone output order."""
+
+    @can_return_tuple
+    def forward(self, pixel_values, pixel_mask=None, **kwargs):
+        output = super().forward(pixel_values, pixel_mask=pixel_mask, return_dict=True, **kwargs)
+        features = {field.name: output[field.name] for field in fields(PageFeatures)}
+        features["encoder_last_hidden_state"] = list(output.encoder_last_hidden_state)
+        return PageFeatures(**features)

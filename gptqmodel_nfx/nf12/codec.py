@@ -125,16 +125,14 @@ def _pack_group_bytes(
     offset = (gbits >> 7).bitwise_and_(0xFF).sub_(2 * exp_base)
     in_window = ((offset >= 0) & (offset <= 15)).all(1)
     offset_hi = offset.bitwise_right_shift_(1).bitwise_and_(7)
-    # Signed right shift extends the sign. Keep one bit per slot before pairing.
-    sign = (gbits >> 15).bitwise_and_(1)
-    meta = (
-        (sign[:, 0::2] << 7)
-        | (sign[:, 1::2] << 6)
-        | (offset_hi[:, 1::2] << 3)
-        | offset_hi[:, 0::2]
-    )
+    # Gather signs straight into their metadata positions. Mask out the
+    # signed shift extension before merging the other three fields.
+    meta = (gbits[:, 0::2] >> 8).bitwise_and_(0x80)
+    meta.bitwise_or_((gbits[:, 1::2] >> 9).bitwise_and_(0x40))
+    meta.bitwise_or_(offset_hi[:, 1::2] << 3)
+    meta.bitwise_or_(offset_hi[:, 0::2])
     escaped = ~in_window | (meta == 0).all(1)
-    del offset, offset_hi, sign
+    del offset, offset_hi
     # Narrow directly into the byte stream. Integer copy retains the low byte.
     out = torch.empty((gbits.shape[0], 12), dtype=torch.uint8, device=gbits.device)
     out[:, :4].copy_(meta)
@@ -177,6 +175,7 @@ def encode(
     if exp_base is None:
         exp_base = _choose_base_from_bits(gbits)
     groups, escapes = _pack_group_bytes(gbits, exp_base)
+    del gbits
     super_atom = groups.view(-1, 4, 32, 12)  # [super-atom, atom j, lane, 12]
     # Plane 0: lane l holds M of atoms 0..3 at 16l + 4j.
     plane0 = super_atom[..., :4].permute(0, 2, 1, 3).reshape(-1, 1, 512)

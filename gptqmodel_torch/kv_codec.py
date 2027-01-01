@@ -115,6 +115,8 @@ def _unpack_codes(packed: torch.Tensor, bits: int, width: int) -> torch.Tensor:
     grouped = packed.reshape(*packed.shape[:-1], num_groups, bits).to(torch.int64)
     byte_shifts = torch.arange(bits, dtype=torch.int64, device=packed.device) * 8
     packed_words = torch.bitwise_left_shift(grouped, byte_shifts).sum(dim=-1)
+    # Drop widened bytes before allocating the dense index plane.
+    del grouped
     shifts = torch.arange(8, dtype=torch.int64, device=packed.device) * bits
     # Write the shifted codes directly into their final int64 buffer and mask
     # in place, instead of materializing a second full-size int64 tensor.
@@ -216,7 +218,11 @@ def replay_rows(codes, packed_mean, step, scale, bits, book, signs, dtype):
     symbols = _unpack_codes(codes, bits, signs.numel())
     index = symbols.clone()
     for offset in range(1, (10 + bits - 1) // bits):
-        index |= symbols.roll(-offset, -1) << (offset * bits)
-    mean = _unpack_codes(packed_mean, 4, signs.numel()) - 8
-    rotated = book[index & 1023] * scale + mean * step.float()
+        # Shift the private roll result without allocating another index plane.
+        index |= symbols.roll(-offset, -1).bitwise_left_shift_(offset * bits)
+    del symbols
+    index.bitwise_and_(1023)
+    mean = _unpack_codes(packed_mean, 4, signs.numel()).sub_(8)
+    rotated = book[index] * scale + mean * step.float()
+    del index, mean
     return _rotate(rotated, signs).to(dtype)

@@ -23,7 +23,11 @@ from gptqmodel.models.definitions.bridgetower import BridgeTowerQModel
 from gptqmodel.models.local import local_model_loader_for_config
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.bridgetower.configuration import BridgeTowerConfig
-from gptqmodel.models.ports.bridgetower.modeling import BridgeTowerForImageAndTextRetrieval, BridgeTowerForMaskedLM
+from gptqmodel.models.ports.bridgetower.modeling import (
+    BridgeTowerForImageAndTextRetrieval,
+    BridgeTowerForMaskedLM,
+    BridgeTowerModel,
+)
 from gptqmodel.models.ports.bridgetower.processing import BridgeTowerImageProcessor
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
@@ -74,7 +78,7 @@ def test_bridgetower_release():
 
 
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-@pytest.mark.parametrize("architecture", [BridgeTowerForImageAndTextRetrieval, BridgeTowerForMaskedLM])
+@pytest.mark.parametrize("architecture", [BridgeTowerForImageAndTextRetrieval, BridgeTowerForMaskedLM, BridgeTowerModel])
 def test_bridgetower_reload(tmp_path, recipe, architecture):
     config = BridgeTowerConfig(
         hidden_size=64,
@@ -83,17 +87,20 @@ def test_bridgetower_reload(tmp_path, recipe, architecture):
         vision_config=TINY["vision_config"],
     )
     native = architecture(config).eval()
-    state = native.state_dict()
-    if architecture is BridgeTowerForMaskedLM:
+    features = architecture is BridgeTowerModel
+    prefix = "" if features and recipe is GPTQConfig else "bridgetower."
+    state = {prefix + key: value for key, value in native.state_dict().items()}
+    if prefix and architecture is not BridgeTowerForImageAndTextRetrieval:
         state["itm_score.fc.weight"] = torch.zeros(2, 128)
-    else:
+    if prefix and architecture is not BridgeTowerForMaskedLM:
         state["mlm_score.bias"] = torch.zeros(config.text_config.vocab)
-    state["bridgetower.vision_model.visual.transformer.resblocks.0.attn.in_proj_weight"] = state.pop(
-        "vision_model.layers.0.self_attn.fused_qkv.weight"
+    state[prefix + "vision_model.visual.transformer.resblocks.0.attn.in_proj_weight"] = state.pop(
+        prefix + "vision_model.layers.0.self_attn.fused_qkv.weight"
     )
     native.save(tmp_path, state_dict=state)
-    BridgeTowerImageProcessor(size={"shortest_edge": 64}, crop_size={"height": 64, "width": 64}).save(tmp_path)
-    write_clip_tokenizer(tmp_path)
+    if not features:
+        BridgeTowerImageProcessor(size={"shortest_edge": 64}, crop_size={"height": 64, "width": 64}).save(tmp_path)
+        write_clip_tokenizer(tmp_path)
     options = {
         "dtypes": DtypeConfig(compute=torch.bfloat16),
         "attn": EagerAttn(),
@@ -103,7 +110,16 @@ def test_bridgetower_reload(tmp_path, recipe, architecture):
     quant = recipe(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=recipe is GPTQConfig))
     loaded = GPTQModel.load(tmp_path, quantization=quant, **options)
     images = torch.randint(0, 256, (3, 3, 72, 80), dtype=torch.uint8, generator=torch.Generator().manual_seed(9))
-    rows = [dict(loaded.processor(image, return_tensors="pt")) for image in images]
+    assert isinstance(loaded.model, architecture)
+    if features:
+        payload = json.loads((tmp_path / "config.json").read_text())
+        assert local_model_loader_for_config(payload).model_class.endswith(".BridgeTowerModel")
+        dense_options = {**options, "dtypes": DtypeConfig(compute=torch.float32)}
+        dense = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), **dense_options)
+        torch.testing.assert_close(dense.model.state_dict(), native.state_dict(), rtol=0, atol=0)
+        rows = [{"pixel_values": torch.randn(1, 3, 64, 64, dtype=torch.bfloat16)} for _ in range(3)]
+    else:
+        rows = [dict(loaded.processor(image, return_tensors="pt")) for image in images]
     loaded.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dst = tmp_path / "packed"
     loaded.save(dst)
@@ -112,6 +128,23 @@ def test_bridgetower_reload(tmp_path, recipe, architecture):
         f"vision_model.layers.{i}.{path}" for i in range(2) for path in TARGETS
     }
     with torch.inference_mode():
+        if features:
+            ids = torch.tensor([[0, 4, 2, 1], [0, 7, 6, 2]])
+            args = {
+                "input_ids": ids,
+                "attention_mask": ids.ne(1).long(),
+                "pixel_values": torch.cat([r["pixel_values"] for r in rows[:2]]),
+            }
+            actual = packed.model(**args)
+            expected = loaded.model(**args)
+            assert actual.text_features.shape == (2, 4, 64)
+            assert actual.image_features.shape == (2, 65, 64)
+            text = packed.model.cross_modal_text_pooler(actual.text_features)
+            image = packed.model.cross_modal_image_pooler(actual.image_features)
+            torch.testing.assert_close(actual.pooler_output, torch.cat((text, image), -1), rtol=0, atol=0)
+            for key in ("text_features", "image_features", "pooler_output"):
+                torch.testing.assert_close(actual[key], expected[key], rtol=0, atol=0)
+            return
         args = packed.processor(images, text=["a", "a b", "b"], return_tensors="pt")
         args["pixel_values"] = args["pixel_values"].bfloat16()
         result = packed.model(**args).logits

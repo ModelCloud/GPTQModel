@@ -5,6 +5,7 @@
 
 import math
 import sys
+import weakref
 
 import pytest
 import torch
@@ -282,6 +283,61 @@ class _LargestFloat64Allocation(TorchDispatchMode):
         return output
 
 
+class _FullPlaneAllocationCounter(TorchDispatchMode):
+    def __init__(self, elements: int):
+        self.elements = elements
+        self.count = 0
+        self.seen_storages = set()
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        output = func(*args, **(kwargs or {}))
+        for tensor in _iter_tensors(output):
+            storage = tensor.untyped_storage()
+            ptr = storage.data_ptr()
+            if ptr in self.seen_storages:
+                continue
+            self.seen_storages.add(ptr)
+            if storage.nbytes() >= self.elements * tensor.element_size():
+                self.count += 1
+        return output
+
+
+def _reference_butterfly(x):
+    n = x.shape[-1]
+    width = 1
+    while width < n:
+        x = x.reshape(*x.shape[:-1], n // (2 * width), 2, width)
+        left = x[..., 0, :]
+        right = x[..., 1, :]
+        x = torch.stack((left + right, left - right), dim=-2)
+        x = x.reshape(*x.shape[:-3], n)
+        width *= 2
+    return x / math.sqrt(n)
+
+
+def _reference_apply_rows(rotation, weight):
+    shape = weight.shape
+    x = weight.reshape(-1, rotation.n) * rotation.signs
+    x = x.reshape(x.shape[0], rotation.k, rotation.m)
+    x = _reference_butterfly(x)
+    if rotation.k > 1:
+        x = x.transpose(1, 2) @ rotation.small.t()
+        x = x.transpose(1, 2)
+    return x.reshape(shape)
+
+
+def _reference_unrotate_rows(rotation, weight):
+    shape = weight.shape
+    x = weight.reshape(-1, rotation.n)
+    x = x.reshape(x.shape[0], rotation.k, rotation.m)
+    if rotation.k > 1:
+        x = x.transpose(1, 2) @ rotation.small
+        x = x.transpose(1, 2)
+    x = _reference_butterfly(x)
+    x = x.reshape(x.shape[0], rotation.n) * rotation.signs
+    return x.reshape(shape)
+
+
 def test_gain_centroid_fit_does_not_stage_the_whole_layer_in_float64():
     rows, columns = 512, 24000
     torch.manual_seed(17)
@@ -493,6 +549,104 @@ def test_quantize_weight_keeps_a_remainder_exact():
         quantized_rotated[:, width - 5 :], result.tail, rtol=0, atol=1e-5
     )
     assert not torch.equal(result.tail, rotation.apply_rows(layer.weight.data.float())[:, width - 5 :])
+
+
+def test_tetra_quantize_hands_native_layer_weight_to_solver(monkeypatch):
+    layer = nn.Linear(48, 8, bias=False, dtype=torch.float16)
+    task = Tetra(
+        layer,
+        TetraConfig(search_effort="fast", offload=OffloadConfig(enabled=False)),
+    )
+    task.nsamples = 64
+    task.add_batch(torch.randn(64, 48))
+    seen = []
+    original = task.quantize_weight
+
+    def record(weight, hessian, **kwargs):
+        seen.append((weight.dtype, weight.data_ptr(), layer.weight.data.data_ptr()))
+        return original(weight, hessian, **kwargs)
+
+    monkeypatch.setattr(task, "quantize_weight", record)
+    task.quantize()
+
+    assert seen[0][0] == torch.float16
+    # The solver receives a view of the layer weight and creates the single
+    # owned FP32 working copy itself.
+    assert seen[0][1] == seen[0][2]
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize(
+    ("width", "dtype"),
+    [
+        (120, torch.float32),
+        (576, torch.float32),
+        (1024, torch.float32),
+        (1024, torch.float64),
+    ],
+)
+def test_tetra_rotation_chunking_matches_stack_reference(device, width, dtype, monkeypatch):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    torch.manual_seed(width)
+    rotation = TetraRotation(width, seed=7).to(torch.device(device))
+    # Force several row chunks for both dtypes.
+    monkeypatch.setattr(
+        "gptqmodel.quantization.tetra._ROTATION_SCRATCH_BYTES",
+        2 * width * 8 * 4,
+    )
+    weight = torch.randn(17, width, device=device, dtype=dtype)
+    expected_forward = _reference_apply_rows(rotation, weight)
+    expected_inverse = _reference_unrotate_rows(rotation, weight)
+    assert torch.equal(rotation.apply_rows(weight), expected_forward)
+    assert torch.equal(rotation.unrotate_rows(weight), expected_inverse)
+    forward = rotation.apply_rows_(weight.clone())
+    inverse = rotation.unrotate_rows_(weight.clone())
+    assert torch.equal(forward, expected_forward)
+    assert torch.equal(inverse, expected_inverse)
+
+    hessian = torch.randn(width, width, device=device, dtype=dtype)
+    hessian = (hessian + hessian.t()) / 2
+    expected_hessian = _reference_apply_rows(
+        rotation, _reference_apply_rows(rotation, hessian).t()
+    ).t()
+    assert torch.equal(rotation.rotate_hessian(hessian), expected_hessian)
+    inplace = hessian.clone()
+    assert torch.equal(rotation.rotate_hessian_(inplace), expected_hessian)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_tetra_rotation_bounds_full_matrix_scratch(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    torch.manual_seed(7)
+    width = 2048
+    rotation = TetraRotation(width, seed=3).to(torch.device(device))
+    hessian = torch.randn(width, width, device=device)
+    hessian = (hessian + hessian.t()) / 2
+    counter = _FullPlaneAllocationCounter(width * width)
+    with counter:
+        rotated = rotation.rotate_hessian(hessian)
+    assert rotated.shape == hessian.shape
+    # Only the returned rotated Hessian may be a full-size plane; the two
+    # passes and the butterfly stages stay inside the row-chunk budget.
+    assert counter.count <= 2
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_tetra_hessian_finiteness_scan_checks_every_chunk(device, monkeypatch):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    monkeypatch.setattr("gptqmodel.quantization.tetra._HESSIAN_CHECK_CHUNK_BYTES", 4 * 64 * 4)
+    hessian = torch.eye(64, device=device)
+    assert Tetra._hessian_is_usable(hessian)
+    hessian[-1, -1] = float("nan")
+    assert not Tetra._hessian_is_usable(hessian)
+    hessian[-1, -1] = float("inf")
+    assert not Tetra._hessian_is_usable(hessian)
+    hessian[-1, -1] = 1.0
+    hessian.zero_()
+    assert not Tetra._hessian_is_usable(hessian)
 
 
 @pytest.mark.parametrize("width", [48, 50])
@@ -837,8 +991,8 @@ def test_pack_feedback_uses_the_owned_rotated_weights(device, method, monkeypatc
     encode = task.encode_blocks
     first_block_storage = []
 
-    def record_rotation(source):
-        rotated, rotation = prepare(source)
+    def record_rotation(source, **kwargs):
+        rotated, rotation = prepare(source, **kwargs)
         owned_storage.add(rotated.untyped_storage().data_ptr())
         return rotated, rotation
 
@@ -898,9 +1052,10 @@ def test_tetra_quantize_keeps_fp32_rotation_and_codes_under_autocast(device, wid
     inputs = inputs.to(device)
     config = TetraConfig(search_effort="fast", rotation_seed=5, offload=OffloadConfig(enabled=False))
     records = []
-    original = TetraRotation.rotate_hessian
+    original = TetraRotation.rotate_hessian_
 
     def validate_rotated_hessian(rotation, hessian):
+        source = hessian.clone()
         result = original(rotation, hessian)
         walsh = torch.tensor(
             [[(-1) ** ((i & j).bit_count()) for j in range(rotation.m)] for i in range(rotation.m)],
@@ -910,12 +1065,12 @@ def test_tetra_quantize_keeps_fp32_rotation_and_codes_under_autocast(device, wid
             rotation.small.cpu().double().contiguous(),
             walsh / math.sqrt(rotation.m),
         ) * rotation.signs.cpu().double()
-        expected = basis @ hessian.cpu().double() @ basis.T
+        expected = basis @ source.cpu().double() @ basis.T
         error = (result.cpu().double() - expected).norm() / expected.norm()
         records.append((result.dtype, float(error)))
         return result
 
-    monkeypatch.setattr(TetraRotation, "rotate_hessian", validate_rotated_hessian)
+    monkeypatch.setattr(TetraRotation, "rotate_hessian_", validate_rotated_hessian)
 
     def run(autocast):
         solver = Tetra(layer, config)
@@ -953,3 +1108,25 @@ def test_tetra_reconstruction_loss_widens_only_bounded_panels(device):
     expected = (result.quantized_weight.double() - source).square().sum() / source.square().sum()
     assert loss == pytest.approx(expected.item(), rel=1e-14)
     assert counter.largest < weight.numel()
+
+
+@pytest.mark.parametrize("width", [192, 256])
+def test_tetra_dequantize_releases_previous_tile(width, monkeypatch):
+    from gptqmodel.nn_modules.qlinear.tetra_torch import TetraLinear
+
+    module = TetraLinear(bits=2, in_features=width, out_features=5, dtype=torch.float32)
+    module.codes.random_(256, generator=torch.Generator().manual_seed(43))
+    expected = module.dequantize_weight()
+    module.DECODE_TILE_VALUES = 2 * width
+    decode = module.decode_words
+    previous = []
+
+    def tracked_decode(*args, **kwargs):
+        assert all(ref() is None for ref in previous)
+        blocks, points = decode(*args, **kwargs)
+        previous.extend((weakref.ref(blocks), weakref.ref(points)))
+        return blocks, points
+
+    monkeypatch.setattr(module, "decode_words", tracked_decode)
+    assert torch.equal(module.dequantize_weight(), expected)
+    assert len(previous) == 6

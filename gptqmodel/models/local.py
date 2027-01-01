@@ -265,6 +265,11 @@ def local_model_loader_for_config(payload):
     package-declared loader; partial matches and conflicting declarations fail
     before either trust handling or a Transformers dynamic-module lookup.
     """
+    if payload.get("model_type") == "bridgetower":
+        from .definitions.bridgetower import bridgetower_definition
+
+        return bridgetower_definition(payload.get("architectures")).loader
+
     # The original BridgeTower ITM checkpoint identifies only its two encoders.
     if (
         "model_type" not in payload and "architectures" not in payload
@@ -313,6 +318,11 @@ def local_model_loader_for_config(payload):
 
         return wav2vec2_conformer_definition(payload.get("architectures")).loader
 
+    if payload.get("model_type") == "visual_bert" and payload.get("architectures") == ["VisualBertModel"]:
+        from .definitions.visual_bert import VisualBertFeaturesQModel
+
+        return VisualBertFeaturesQModel.loader
+
     if payload.get("model_type") == "wav2vec2":
         from .definitions.wav2vec2 import wav2vec2_definition
 
@@ -347,6 +357,11 @@ def local_model_loader_for_config(payload):
         from .definitions.pp_doclayout_v3 import PPDocLayoutV3FeaturesQModel
 
         return PPDocLayoutV3FeaturesQModel.loader
+
+    if payload.get("model_type") == "pp_doclayout_v4" and payload.get("architectures") == ["PPDocLayoutV4Model"]:
+        from .definitions.pp_doclayout_v4 import PPDocLayoutV4FeaturesQModel
+
+        return PPDocLayoutV4FeaturesQModel.loader
 
     if payload.get("model_type") == "deformable_detr" and payload.get("architectures") == ["DeformableDetrModel"]:
         from .definitions.deformable_detr import DeformableDetrFeaturesQModel

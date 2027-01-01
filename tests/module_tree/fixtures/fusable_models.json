@@ -193,6 +193,10 @@
       "definition": "Sam2QModel",
       "reason": "Sam2 uses hierarchical windows and native fused QKV. Fusion remains unqualified."
     },
+    "sam2_vision_model": {
+      "definition": "Sam2VisionQModel",
+      "reason": "Sam2 uses hierarchical windows and native fused QKV. Fusion remains unqualified."
+    },
     "seggpt": {
       "definition": "SegGptQModel",
       "reason": "SegGpt uses relative position biases and native fused QKV. Fusion remains unqualified."
