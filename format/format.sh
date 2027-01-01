@@ -16,7 +16,7 @@ pip install --disable-pip-version-check --quiet ruff==0.14.2
 # PyPcre source builds target the host CPU by default. CI shares pip's wheel
 # cache across runners with different CPU features, so request a portable
 # build and bypass any cached host-specific wheel.
-PYPCRE_DISABLE_NATIVE_FLAGS=1 pip install --no-cache-dir --disable-pip-version-check --quiet 'pypcre>=0.9.2'
+PYPCRE_DISABLE_NATIVE_FLAGS=1 pip install --no-cache-dir --disable-pip-version-check --quiet 'pypcre==0.9.3'
 
 # Keep the native and standalone GPU entry names aligned with the package JIT.
 python scripts/prefix_kernels.py --write

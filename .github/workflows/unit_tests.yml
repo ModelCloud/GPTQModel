@@ -64,6 +64,7 @@ on:
 
 env:
   PYTHON_GIL: '0'
+  PYPCRE_DISABLE_NATIVE_FLAGS: '1'
   CUDA_DEVICE_ORDER: PCI_BUS_ID
   CUDA_VISIBLE_DEVICES: 0
   # Force fresh torch.ops JIT builds in CI so heterogeneous GPUs never reuse
@@ -155,7 +156,7 @@ jobs:
       - name: List files
         id: files
         run: |
-          uv pip install pyyaml pypcre
+          uv pip install --no-cache pyyaml pypcre
           plan_file="$RUNNER_TEMP/unit-test-plan.json"
           python .github/scripts/ci_workflow.py list-tests \
             --ignored-test-files "$IGNORED_TEST_FILES" \
@@ -186,7 +187,7 @@ jobs:
       # allocated, instead of at the install step of every affected job (#5420).
       - name: Check resolved wheel tags
         run: |
-          uv pip install pyyaml packaging pypcre
+          uv pip install --no-cache pyyaml packaging pypcre
           python .github/scripts/ci_deps.py check-tags \
             --plan "$RUNNER_TEMP/unit-test-plan.json" \
             --python-version '3.14.10t'
@@ -340,10 +341,10 @@ jobs:
           torch_index=https://download.pytorch.org/whl/cu132
           if [[ "$USE_PIP" == 'true' ]]; then
             uv pip install pip
-            python -m pip install --extra-index-url "$torch_index" \
+            python -m pip install --no-cache-dir --extra-index-url "$torch_index" \
               --constraint "$constraint" torch "$INSTALL_TARGET"
           else
-            uv pip install --torch-backend cu132 \
+            uv pip install --no-cache --torch-backend cu132 \
               --constraint "$constraint" torch "$INSTALL_TARGET"
           fi
           python -I -X gil=0 .github/scripts/ci_assert_free_threaded.py --installed

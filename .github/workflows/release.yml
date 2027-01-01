@@ -46,6 +46,7 @@ on:
 
 env:
   PYTHON_GIL: '0'
+  PYPCRE_DISABLE_NATIVE_FLAGS: '1'
   RUNNER: 10.0.13.31
   repo: ${{ github.event.inputs.repo || github.repository }}
   ref: ${{ github.event.inputs.ref || github.ref }}

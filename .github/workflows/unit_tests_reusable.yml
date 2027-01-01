@@ -49,6 +49,7 @@ permissions:
 
 env:
   PYTHON_GIL: '0'
+  PYPCRE_DISABLE_NATIVE_FLAGS: '1'
   UV_CACHE_DIR: /opt/gptqmodel/uv-cache
   CUDA_DEVICE_ORDER: PCI_BUS_ID
   CUDA_VISIBLE_DEVICES: 0
@@ -136,12 +137,12 @@ jobs:
           UV_CONSTRAINT: ${{ github.workspace }}/.github/ci/torch-cu132.txt
         run: |
           uv pip install --torch-backend cu132 -r "$UV_CONSTRAINT"
-          uv pip install build pytest pyyaml pypcre
+          uv pip install --no-cache build pytest pyyaml pypcre
           python .github/scripts/ci_deps.py install "${{ matrix.test_script }}"
           python .github/scripts/ci_deps.py uninstall "${{ matrix.test_script }}"
-          uv pip install --torch-backend cu132 -r requirements.txt -r requirements/test.txt --index https://pypi.org/simple --default-index "http://$RUNNER/simple/" --allow-insecure-host "$RUNNER"
+          uv pip install --no-cache --torch-backend cu132 -r requirements.txt -r requirements/test.txt --index https://pypi.org/simple --default-index "http://$RUNNER/simple/" --allow-insecure-host "$RUNNER"
           python -m build --sdist
-          uv pip install --torch-backend cu132 dist/*.tar.gz --index https://pypi.org/simple --default-index "http://$RUNNER/simple/" --allow-insecure-host "$RUNNER"
+          uv pip install --no-cache --torch-backend cu132 dist/*.tar.gz --index https://pypi.org/simple --default-index "http://$RUNNER/simple/" --allow-insecure-host "$RUNNER"
           bash .github/scripts/ci_install_modelcloud_git_deps.sh
 
       - name: Print uv env
