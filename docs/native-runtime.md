@@ -131,12 +131,16 @@ previous phase settings and clears cached generation callables.
 ```python
 from gptqmodel import OptimizationConfig
 
-model.optimize(OptimizationConfig(fusion=True, compile_prefill=True))
-print(model.execution_plan().routes)
+policy = OptimizationConfig(fusion=True, compile_prefill=True, compile_decode=True)
+
+
+def configure_inference(model):
+    model.optimize(policy)
+    return model.execution_plan().routes
 ```
 
-This example requests compiled prefill and eager decode with eligible QKV and
-gate/up groups. Set `compile_decode=True` to request decode compilation too.
+Call `configure_inference(model)` on the loaded model to request separate
+prefill and decode graphs. Set `compile_decode=False` for eager decode.
 The route report distinguishes requested compilation, installed callables and
 fallback. The fused call counter measures eager execution only. Each kernel
 declares its own packed layout. Unsupported layouts use ordinary projections.
