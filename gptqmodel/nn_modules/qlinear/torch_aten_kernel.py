@@ -25,6 +25,7 @@ from ._compile_support import COMPILE_LEVEL
 from ._cpu_int4pack_layout import (
     bounded_checkpoint_gptq_weight,
     int4pack_decode_dtype,
+    pack_gptq_int4_cpu,
     runtime_int4pack_dense_weight,
 )
 from ._dequantize_model import dequantize_quantized_model
@@ -489,19 +490,7 @@ class TorchAtenLinear(PackableQuantLinear):
         # scale (the same defect class as issue #4178).
         compute_scales = self.scales.to(compute_dtype).contiguous()
 
-        weight = torch.bitwise_and(
-            torch.bitwise_right_shift(
-                torch.unsqueeze(self.qweight, 1).expand(-1, self.pack_factor, -1),
-                self.wf_unsqueeze_neg_one,
-            ).to(torch.uint8),
-            self.maxq,
-        )
-        ret_idx = self._build_ret_idx()
-        weight = weight.reshape(weight.shape[0] * weight.shape[1], weight.shape[2])
-        if not self._ret_idx_is_identity():
-            weight = weight.index_select(0, ret_idx)
-        weight = weight.t().contiguous()
-        self.qweight = torch.ops.aten._convert_weight_to_int4pack_for_cpu(weight.int(), 1).contiguous()
+        self.qweight = pack_gptq_int4_cpu(self)
 
         # Keep the checkpoint zero codes: the affine offsets installed below
         # are derived from ``scales`` and must be rebuilt if the caller changes
