@@ -576,3 +576,18 @@ def test_astro_lanczos_gpu_repeats_are_bitwise_deterministic():
     first = astro_preprocess(weight, hessian, **kwargs)
     second = astro_preprocess(weight, hessian, **kwargs)
     assert torch.equal(first, second)
+
+
+@pytest.mark.parametrize("work_dtype", [torch.float32, torch.float64])
+def test_astro_small_hessian_preserves_step_size(four_threads, work_dtype):
+    # The single active coordinate has curvature 16 and threshold 0.5.
+    # Scaling the whole objective cannot change its minimizer 1 - 0.5 / 16.
+    diagonal = torch.ones(512, dtype=torch.float64)
+    diagonal[0] = 16
+    weight = torch.zeros(1, 512, dtype=work_dtype)
+    weight[0, 0] = 1
+    expected = weight * (1 - 0.5 / 16)
+    actual = astro_preprocess(
+        weight, torch.diag(diagonal * 1e-20), beta=0.5e-20, iterations=5, work_dtype=work_dtype,
+    )
+    torch.testing.assert_close(actual, expected)
