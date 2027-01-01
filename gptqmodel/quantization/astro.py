@@ -132,6 +132,17 @@ def _lanczos_lambda_max(hessian: torch.Tensor, tolerance: float) -> Optional[flo
             if not math.isfinite(lam):
                 return None
             residual = float(beta) * abs(float(eigenvectors[-1, -1]))
+            if invariant or residual <= tolerance * lam:
+                # A converged Ritz pair can miss a larger eigenspace orthogonal
+                # to the fixed start. Every diagonal entry is a Rayleigh quotient.
+                if lam < float(hessian.diagonal().amax()) - tolerance * abs(lam):
+                    return None
+                if invariant and count == 1:
+                    # The first vector alone gives no evidence about the other
+                    # directions. Certify with an upper bound or solve exactly.
+                    upper = float(torch.linalg.vector_norm(hessian, ord=1, dim=1).amax())
+                    if upper > lam + tolerance * abs(lam):
+                        return None
             if lam > 0.0 and residual <= tolerance * lam:
                 return lam
             if invariant:
