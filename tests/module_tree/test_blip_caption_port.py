@@ -292,6 +292,8 @@ def test_retrieval_and_vqa_packed_reload(checkpoint, tmp_path, quantizer, vqa):
     config = quantizer(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=quantizer is GPTQConfig))
     wrapper = GPTQModel.load(source, quantization=config, **options)
     rows = [{"pixel_values": torch.randn(1, 3, 16, 16)} for _ in range(2)]
+    if quantizer is GPTQConfig:
+        rows[1] = {"pixel_values": torch.randn(1, 3, 24, 16), "interpolate_pos_encoding": torch.tensor([True])}
     wrapper.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     wrapper.save(tmp_path / "packed")
     loaded = GPTQModel.load(tmp_path / "packed", placement=PlacementConfig(device="cpu"), **options)
