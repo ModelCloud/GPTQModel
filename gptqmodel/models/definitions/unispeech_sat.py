@@ -49,6 +49,16 @@ class UniSpeechSatFrameClassificationQModel(UniSpeechSatXVectorQModel):
     )
 
 
+class UniSpeechSatSequenceClassificationQModel(UniSpeechSatXVectorQModel):
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        UniSpeechSatXVectorQModel.loader,
+        model_class="gptqmodel.models.ports.unispeech_sat.modeling.UniSpeechSatForSequenceClassification",
+    )
+
+
 def _encoder_key(name):
     return encoder_checkpoint_key(name, prefix="unispeech_sat")
 
@@ -71,6 +81,8 @@ def unispeech_sat_definition(architectures):
     names = tuple(architectures or ())
     if names == ("UniSpeechSatModel",):
         return UniSpeechSatEncoderQModel
+    if names == ("UniSpeechSatForSequenceClassification",):
+        return UniSpeechSatSequenceClassificationQModel
     if names == ("UniSpeechSatForAudioFrameClassification",):
         return UniSpeechSatFrameClassificationQModel
     if names == ("UniSpeechSatForXVector",):

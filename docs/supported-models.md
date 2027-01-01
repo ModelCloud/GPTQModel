@@ -171,7 +171,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Wav2Vec2-Conformer CTC | `wav2vec2-conformer` |
 | [Data2Vec Audio encoder and CTC](#data2vec-audio-ctc) | `data2vec-audio` |
 | [UniSpeech CTC](#unispeech-ctc), [encoder](#unispeech-encoder) | `unispeech` |
-| [UniSpeech-SAT CTC](#unispeech-sat-ctc), [encoder](#unispeech-sat-encoder), [UniSpeech-SAT XVector](#unispeech-sat-xvector), [diarization](#unispeech-sat-diarization) | `unispeech-sat` |
+| [UniSpeech-SAT CTC](#unispeech-sat-ctc), [encoder](#unispeech-sat-encoder), [UniSpeech-SAT XVector](#unispeech-sat-xvector), [diarization](#unispeech-sat-diarization), [classification](#unispeech-sat-classification) | `unispeech-sat` |
 | MPT | `mpt` |
 | Muse Glimmer | `muse_glimmer` |
 | MusicGen and MusicGen Melody | `musicgen`, `musicgen_melody`, `musicgen_decoder`, `musicgen_melody_decoder` |
@@ -5145,6 +5145,15 @@ original waveform. The two speaker slots are local to the recording.
 GPTQ and plain AWQ pack 72 encoder projections. The frontend, learned layer
 mixture and frame classifier stay dense.
 
+### UniSpeech-SAT classification
+
+Load [Russian speech emotion recognition](https://huggingface.co/Aniemore/unispeech-sat-emotion-russian-resd/tree/2d35506076e1f431ab103135e62f19793807b09a)
+with `GPTQModel.load("Aniemore/unispeech-sat-emotion-russian-resd")`. Pass
+16 kHz mono waveforms through the audio processor. The classifier averages
+projected frames over valid audio and returns seven logits per clip. GPTQ and
+plain AWQ pack the six attention and MLP projections per encoder layer and
+keep the projector and classifier dense.
+
 ### UniSpeech-SAT encoder
 
 To extract features from [Base Plus SV](https://huggingface.co/microsoft/unispeech-sat-base-plus-sv/tree/a492b4bf41b1bd2fa6e6d07c6eae573b3f711b66),
@@ -5160,13 +5169,15 @@ The original configuration still loads the XVector head.
 <summary>How UniSpeech-SAT selects an encoder or task head</summary>
 
 Dense and packed loads use the same architecture selector. Previously,
-a standalone encoder reached the CTC architecture check and failed.
+a standalone encoder or sequence classifier reached the CTC architecture check and failed.
 
 ```mermaid
 flowchart TD
     A["local_model_loader_for_config and select_model_definition"] --> B{"Single architecture in unispeech_sat_definition"}
     B -->|UniSpeechSatModel| K["UniSpeechSatEncoderQModel"]
     K --> L["Wav2Vec2AudioProcessor and UniSpeechSatModel"]
+    B -->|UniSpeechSatForSequenceClassification| M["UniSpeechSatSequenceClassificationQModel"]
+    M --> N["Wav2Vec2AudioProcessor and UniSpeechSatForSequenceClassification"]
     B -->|UniSpeechSatForAudioFrameClassification| I["UniSpeechSatFrameClassificationQModel"]
     I --> J["Wav2Vec2AudioProcessor and UniSpeechSatForAudioFrameClassification"]
     B -->|UniSpeechSatForXVector| C["UniSpeechSatXVectorQModel"]

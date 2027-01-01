@@ -4,7 +4,12 @@
 
 from gptqmodel.capabilities import FEATURE
 
-from ..wav2vec2.modeling import Wav2Vec2ForAudioFrameClassification, Wav2Vec2ForCTC, Wav2Vec2Model
+from ..wav2vec2.modeling import (
+    Wav2Vec2ForAudioFrameClassification,
+    Wav2Vec2ForCTC,
+    Wav2Vec2ForSequenceClassification,
+    Wav2Vec2Model,
+)
 from ..wav2vec2.xvector import XVectorModel
 from .configuration import UniSpeechSatConfig
 
@@ -28,6 +33,12 @@ class UniSpeechSatForXVector(XVectorModel):
 
 
 class UniSpeechSatForAudioFrameClassification(Wav2Vec2ForAudioFrameClassification):
+    config_class = UniSpeechSatConfig
+    base_model_prefix = "unispeech_sat"
+    acoustic_model_class = UniSpeechSatModel
+
+
+class UniSpeechSatForSequenceClassification(Wav2Vec2ForSequenceClassification):
     config_class = UniSpeechSatConfig
     base_model_prefix = "unispeech_sat"
     acoustic_model_class = UniSpeechSatModel
