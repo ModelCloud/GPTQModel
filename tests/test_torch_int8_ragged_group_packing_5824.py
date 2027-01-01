@@ -247,6 +247,8 @@ def test_short_last_group_with_one_common_width_stays_dense():
     assert getattr(layer, "int8_group_offsets", None) is None
     _assert_forward(layer, in_features)
     _assert_round_trip(layer, words, in_features)
+    exported = layer.dequantize_weight()
+    assert exported.untyped_storage().nbytes() == exported.nbytes
 
 
 def test_flat_decode_uses_output_storage_for_large_group():
@@ -268,17 +270,26 @@ def test_flat_decode_uses_output_storage_for_large_group():
                 storages.add(result.untyped_storage().data_ptr())
             return result
 
-    with TrackPanels():
-        actual = _dequantize_group_layout(
+    permutation = torch.arange(144)
+
+    def decode():
+        return _dequantize_group_layout(
             int8_weight=codes,
             group_scale=scales,
             group_offset=offsets,
-            input_perm=None,
+            input_perm=permutation,
             group_lengths=(127, 0, 17),
             in_features=144,
             group_offsets=torch.tensor([0, 8192, 8192, 10240]),
             group_widths=(128, 0, 32),
             out_features=64,
         )
+
+    with TrackPanels():
+        actual = decode()
     assert torch.equal(actual, expected)
     assert storages == {actual.data_ptr()}
+
+    # The same metadata buffer can be edited after an identity export.
+    permutation.copy_(torch.arange(144).roll(7))
+    assert torch.equal(decode(), expected.roll(-7, dims=0))
