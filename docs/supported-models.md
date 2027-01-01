@@ -285,7 +285,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [DAB-DETR ResNet-50](#dab-detr-resnet-50) | `dab-detr` |
 | [DETR ResNet-50](#detr-resnet-50), [DETR panoptic](#detr-panoptic), [DETR features](#detr-features) | `detr` |
 | [PP-DocLayoutV2](#pp-doclayoutv2), [features](#pp-doclayoutv2-features) | `pp_doclayout_v2` |
-| [PP-DocLayoutV3](#pp-doclayoutv3) | `pp_doclayout_v3` |
+| [PP-DocLayoutV3 detection and features](#pp-doclayoutv3) | `pp_doclayout_v3` |
 | [PP-DocLayoutV4](#pp-doclayoutv4) | `pp_doclayout_v4` |
 | [RT-DETR R18](#rt-detr-r18) | `rt_detr` |
 | [RT-DETRv2 R18](#rt-detrv2-r18) | `rt_detr_v2` |
@@ -3542,6 +3542,15 @@ GPTQ and plain AWQ pack six intra-scale encoder projections. The backbone,
 proposal heads and decoder stay dense.
 
 ### PP-DocLayoutV3
+
+For all six decoder stages, set `architectures` to `["PPDocLayoutV3Model"]`
+in a local copy of the release configuration. Keep the image processor
+and either the original weights or standalone weights without the `model.`
+prefix. Load with `GPTQModel.load` and pass `pixel_values`. The standalone
+output includes three encoder feature maps, query states, reference boxes,
+`out_order_logits` of shape `[batch, stages, queries, queries]` and
+`out_masks` of shape `[batch, stages, queries, height/4, width/4]`.
+Returning all masks uses more memory than returning the last stage alone.
 
 Use the [RT-DETRv2 example](#rt-detrv2-r18) with
 [PaddlePaddle/PP-DocLayoutV3_safetensors](https://huggingface.co/PaddlePaddle/PP-DocLayoutV3_safetensors/tree/e4f489dc536556fc1be02b973ba06756e0d4a2ac)

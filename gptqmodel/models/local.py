@@ -343,6 +343,11 @@ def local_model_loader_for_config(payload):
 
         return PPDocLayoutV2FeaturesQModel.loader
 
+    if payload.get("model_type") == "pp_doclayout_v3" and payload.get("architectures") == ["PPDocLayoutV3Model"]:
+        from .definitions.pp_doclayout_v3 import PPDocLayoutV3FeaturesQModel
+
+        return PPDocLayoutV3FeaturesQModel.loader
+
     if payload.get("model_type") == "deformable_detr" and payload.get("architectures") == ["DeformableDetrModel"]:
         from .definitions.deformable_detr import DeformableDetrFeaturesQModel
 

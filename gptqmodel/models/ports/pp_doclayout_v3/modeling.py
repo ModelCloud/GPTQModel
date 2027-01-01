@@ -12,6 +12,7 @@ from ..d_fine.decoder import RegressionHead
 from ..d_fine.encoder import DFineConv
 from ..pp_doclayout_v2.modeling import LayoutDetector
 from ..rt_detr_v2.modeling import BoxRefinement, RTDetrV2DetectionOutput, RTDetrV2ForObjectDetection, inverse_sigmoid
+from ..runtime import ModelOutput
 from .configuration import PPDocLayoutV3Config
 
 
@@ -84,6 +85,7 @@ def mask_boxes(mask, dtype=torch.float32):
 
 
 class PageDetector(LayoutDetector):
+    all_stages = False
     decoder_class = BoxRefinement
 
     def __init__(self, config):
@@ -98,7 +100,12 @@ class PageDetector(LayoutDetector):
         self.fused_qk = nn.Linear(width, 2 * config.global_pointer_head_size)
 
     def masks(self, queries, features):
-        return (self.mask_query_head(queries) @ features.flatten(2)).unflatten(-1, features.shape[-2:])
+        return (self.mask_query_head(queries) @ features.flatten(-2)).unflatten(-1, features.shape[-2:])
+
+    def order(self, features):
+        q, k = self.fused_qk(features).chunk(2, dim=-1)
+        order = (q @ k.transpose(1, 2)) * self.config.global_pointer_head_size ** -0.5
+        return order.masked_fill(torch.ones_like(order, dtype=torch.bool).tril(), -10000.0)
 
     def forward(self, pixels):
         detail, *features = self.backbone(pixels)
@@ -113,18 +120,25 @@ class PageDetector(LayoutDetector):
         regressors = [self.enc_bbox_head] * len(self.decoder.layers)
         steps = self.decoder.refine(queries, references.sigmoid(), memory, shapes, regressors)
         states, predicted = zip(*steps)
-        normalized = self.decoder_norm(torch.stack(states, dim=1))
+        hidden = torch.stack(states, dim=1)
+        normalized = self.decoder_norm(hidden)
         logits = self.enc_score_head(normalized)
+        outputs = {
+            "last_hidden_state": states[-1], "intermediate_hidden_states": hidden,
+            "intermediate_logits": logits, "intermediate_reference_points": torch.stack(predicted, dim=1),
+            "encoder_last_hidden_state": tuple(encoded), "init_reference_points": references, "enc_topk_logits": scores,
+            "enc_topk_bboxes": boxes, "enc_outputs_class": classes, "enc_outputs_coord_logits": coordinates,
+        }
+        if self.all_stages:
+            orders = torch.stack([
+                self.order(head(state)) for head, state in zip(self.decoder_order_head, normalized.unbind(1), strict=True)
+            ], dim=1)
+            return PageFeatures(out_order_logits=orders, out_masks=self.masks(normalized, masks[:, None]), **outputs)
         last = normalized[:, -1]
-        q, k = self.fused_qk(self.decoder_order_head[-1](last)).chunk(2, dim=-1)
-        order = (q @ k.transpose(1, 2)) * self.config.global_pointer_head_size ** -0.5
-        order = order.masked_fill(torch.ones_like(order, dtype=torch.bool).tril(), -10000.0)
+        order = self.order(self.decoder_order_head[-1](last))
         return PPDocLayoutV3DetectionOutput(
             logits=logits[:, -1], pred_boxes=predicted[-1], out_masks=self.masks(last, masks), order_logits=order,
-            last_hidden_state=states[-1], intermediate_hidden_states=torch.stack(states, dim=1),
-            intermediate_logits=logits, intermediate_reference_points=torch.stack(predicted, dim=1),
-            encoder_last_hidden_state=tuple(encoded), init_reference_points=references, enc_topk_logits=scores,
-            enc_topk_bboxes=boxes, enc_outputs_class=classes, enc_outputs_coord_logits=coordinates,
+            **outputs,
         )
 
 
@@ -133,3 +147,23 @@ class PPDocLayoutV3ForObjectDetection(RTDetrV2ForObjectDetection):
 
     def _build_model(self, config):
         self.model = PageDetector(config)
+
+
+@dataclass
+class PageFeatures(ModelOutput):
+    last_hidden_state: torch.Tensor | None = None
+    intermediate_hidden_states: torch.Tensor | None = None
+    intermediate_logits: torch.Tensor | None = None
+    intermediate_reference_points: torch.Tensor | None = None
+    encoder_last_hidden_state: tuple[torch.Tensor, ...] | None = None
+    init_reference_points: torch.Tensor | None = None
+    enc_outputs_class: torch.Tensor | None = None
+    enc_outputs_coord_logits: torch.Tensor | None = None
+    out_order_logits: torch.Tensor | None = None
+    out_masks: torch.Tensor | None = None
+
+
+class PPDocLayoutV3Model(PPDocLayoutV3ForObjectDetection):
+    def _build_model(self, config):
+        super()._build_model(config)
+        self.model.all_stages = True

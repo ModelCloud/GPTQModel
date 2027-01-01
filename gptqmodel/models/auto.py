@@ -521,7 +521,7 @@ from .definitions.lw_detr import LwDetrQModel  # noqa: E402
 from .definitions.dab_detr import DabDetrQModel  # noqa: E402
 from .definitions.detr import DetrQModel, TableTransformerQModel, detr_definition  # noqa: E402
 from .definitions.pp_doclayout_v2 import PPDocLayoutV2FeaturesQModel, PPDocLayoutV2QModel  # noqa: E402
-from .definitions.pp_doclayout_v3 import PPDocLayoutV3QModel  # noqa: E402
+from .definitions.pp_doclayout_v3 import PPDocLayoutV3FeaturesQModel, PPDocLayoutV3QModel  # noqa: E402
 from .definitions.pp_doclayout_v4 import PPDocLayoutV4QModel  # noqa: E402
 from .definitions.rt_detr_v2 import RTDetrQModel, RTDetrV2QModel  # noqa: E402
 from .definitions.owlvit import OwlViTQModel, OwlViTTextQModel, OwlViTVisionQModel  # noqa: E402
@@ -1378,6 +1378,8 @@ def select_model_definition(model_type: str, config) -> type:
 
     if model_type == "pp_doclayout_v2" and getattr(config, "architectures", None) == ["PPDocLayoutV2Model"]:
         return PPDocLayoutV2FeaturesQModel
+    if model_type == "pp_doclayout_v3" and getattr(config, "architectures", None) == ["PPDocLayoutV3Model"]:
+        return PPDocLayoutV3FeaturesQModel
     if model_type == "deformable_detr" and getattr(config, "architectures", None) == ["DeformableDetrModel"]:
         return DeformableDetrFeaturesQModel
     if model_type == "clip_text_model":

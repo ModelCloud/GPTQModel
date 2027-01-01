@@ -542,3 +542,44 @@ def test_layout_v4_order_scores_dropout_matches_reference():
         torch.manual_seed(7)
         expected = reference(features)
     torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
+def test_page_v3_standalone_stage_outputs(tmp_path, method):
+    from gptqmodel.models.definitions.pp_doclayout_v3 import feature_key
+    from gptqmodel.models.ports.pp_doclayout_v3.modeling import PPDocLayoutV3Model
+    from gptqmodel.models.ports.pp_doclayout_v3.processing import PPDocLayoutV3ImageProcessor, PPDocLayoutV3Processor
+
+    detector = PPDocLayoutV3ForObjectDetection
+    config = detector.config_class.from_dict({**_release_config(detector), "num_queries": 12})
+    with torch.random.fork_rng():
+        torch.manual_seed(12)
+        model = PPDocLayoutV3Model(config).eval()
+        full = detector(config).eval()
+        full.load_state_dict(model.state_dict())
+        pixels = torch.randn(2, 3, 96, 128)
+    with torch.inference_mode():
+        expected = full(pixel_values=pixels)
+        actual = model(pixel_values=pixels)
+    assert actual.out_masks.shape == (2, 6, 12, 24, 32)
+    assert actual.out_order_logits.shape == (2, 6, 12, 12)
+    torch.testing.assert_close(actual.out_masks[:, -1], expected.out_masks)
+    torch.testing.assert_close(actual.out_order_logits[:, -1], expected.order_logits)
+    torch.testing.assert_close(actual.intermediate_logits[:, -1], expected.logits)
+    assert feature_key("decoder_global_pointer.dense.weight") == "model.fused_qk.weight"
+    source = tmp_path / "features"
+    model.save(source, state_dict={k.removeprefix("model."): v for k, v in model.state_dict().items()})
+    PPDocLayoutV3Processor(PPDocLayoutV3ImageProcessor()).save(source)
+    cpu = PlacementConfig(device="cpu")
+    quant = method(bits=4, group_size=32, placement=cpu, fallback=None, offload=OffloadConfig(enabled=False))
+    options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH, "attn": EagerAttn(),
+               "hub": HubConfig(offline=True)}
+    working = GPTQModel.load(source, quantization=quant, **options)
+    rows = [{"pixel_values": image} for image in pixels.bfloat16().split(1)]
+    working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    destination = tmp_path / "packed"
+    working.save(destination)
+    packed = GPTQModel.load(destination, placement=cpu, **options)
+    assert sum(isinstance(layer, BaseQuantLinear) for layer in packed.model.modules()) == 6
+    with torch.inference_mode():
+        torch.testing.assert_close(dict(packed(**rows[0])), dict(working(**rows[0])), atol=0, rtol=0)
