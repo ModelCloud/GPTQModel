@@ -206,6 +206,21 @@ flowchart LR
 
 ### Readout scratch
 
+| Temporary QJL storage | Before | After |
+| --- | --- | --- |
+| Expanded byte sketch | Held through key reconstruction | Released after conversion to FP32 |
+
+```mermaid
+flowchart LR
+    A["TurboQuantLayer.materialize"] --> B["_unpack_qjl"]
+    B --> C["_dequantize_prod copies signs to FP32"]
+    C --> D["Release byte sketch"]
+    D --> E["_qjl_inverse allocates butterfly scratch"]
+```
+
+The packed sketch remains in the cache. Releasing its temporary expansion
+saves one byte per key coordinate during the inverse transform.
+
 | TurboQuant replay | Before | After |
 | --- | --- | --- |
 | CUDA key and value indices | INT64 with advanced indexing | INT32 with `index_select` |

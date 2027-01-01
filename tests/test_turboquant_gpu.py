@@ -238,9 +238,9 @@ def test_replay_cuda_index_scratch(bits, use_qjl):
     baseline = torch.cuda.memory_allocated()
     actual = layer.materialize()
     peak = torch.cuda.max_memory_allocated() - baseline
-    # QJL replay holds three FP32 buffers and a byte sketch. Without
-    # QJL, allow final keys and two four-byte planes plus row metadata.
-    assert peak <= (13.5 if use_qjl else 11) * key.numel(), peak
+    # QJL replay must release the byte sketch before the third FP32
+    # buffer. Otherwise allow final keys, two planes and row metadata.
+    assert peak <= (12.5 if use_qjl else 11) * key.numel(), peak
     for got, want in zip(actual, expected):
         assert torch.equal(got, want)
 
