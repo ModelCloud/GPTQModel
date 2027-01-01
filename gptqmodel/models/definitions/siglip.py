@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Quantize the image encoder of a paired SigLIP checkpoint."""
+"""Quantize SigLIP encoders and image classifiers."""
 
 import torch
 
@@ -96,3 +96,18 @@ class SiglipTextQModel(ViTQModel):
     calibration_device_modules = ("embeddings",)
     lm_head = "head"
     module_tree = ViTQModel.module_tree[1:]
+
+
+class SiglipClassificationQModel(SiglipQModel):
+    TRAITS = SiglipQModel.TRAITS
+    SUPPORTS = SiglipQModel.SUPPORTS
+
+    loader = LocalModelLoader(
+        config_class=SiglipQModel.loader.config_class,
+        model_class="gptqmodel.models.ports.native.siglip.modeling_siglip.SiglipForImageClassification",
+        processor_class=SiglipVisionQModel.loader.processor_class,
+        checkpoint_key_for_load=checkpoint_key,
+    )
+    require_load_tokenizer = False
+    modality = ViTQModel.modality
+    lm_head = "classifier"

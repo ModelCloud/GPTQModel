@@ -287,6 +287,9 @@ class SiglipForImageClassification(SiglipModelBase):
         self.classifier = nn.Linear(config.vision_config.hidden_size, self.num_labels) if self.num_labels else nn.Identity()
         self.post_init()
 
+    def get_input_embeddings(self):
+        return self.vision_model.get_input_embeddings()
+
     def _classify(self, features, pooled, labels):
         logits = self.classifier(pooled)
         loss = self.loss_function(labels=labels, pooled_logits=logits, config=self.config) if labels is not None else None

@@ -217,3 +217,17 @@ def test_xclip_text_capabilities():
     from gptqmodel import capabilities as caps
 
     assert "xclip_text_model" in GPTQModel.list_models(traits=[caps.TRAIT.TEXT], supports=caps.SDPA)
+
+
+def test_siglip_classifier_capabilities():
+    from gptqmodel import capabilities as caps
+    from gptqmodel.models.auto import select_model_definition
+    from gptqmodel.models.ports.native.siglip.configuration_siglip import SiglipConfig
+
+    config = SiglipConfig(architectures=["SiglipForImageClassification"])
+    definition = select_model_definition("siglip", config)
+    assert definition.loader.model_class.endswith(".SiglipForImageClassification")
+    capabilities = caps.capabilities_for(definition, "siglip")
+    assert capabilities.traits == {caps.TRAIT.VISION}
+    assert capabilities.permits(ATTN.SDPA)
+    assert capabilities.supports.isdisjoint(caps.TRANSFORMS)
