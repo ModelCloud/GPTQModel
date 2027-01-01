@@ -869,3 +869,27 @@ def test_fused_boundary_step_peak_is_bounded():
         f"boundary step peaked at {peak_mib:.3f} MiB for a {state_mib:.3f} MiB "
         f"state and {matmul_peak_mib:.3f} MiB matmul floor"
     )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("operand", ["query", "key", "value", "alpha", "beta"])
+def test_cuda_step_respects_logical_token_signs(operand):
+    if not _cuda_ready("cuda"):
+        pytest.skip("native CUDA is unavailable")
+    names = ("query", "key", "value", "alpha", "beta")
+    tokens = dict(zip(names, _fixture("cuda", tokens=2), strict=True))
+
+    def run(negative):
+        state = LeapQuantState(
+            2, 2, 8, 8, LeapQuantConfig(bits=8, window=4, rank=2), gate_dim=1, device="cuda",
+        )
+        # Seed nonzero history so the second step exercises the decay gate.
+        state.step(*(token[:, 0] for token in tokens.values()))
+        args = {name: token[:, 1].float().contiguous() for name, token in tokens.items()}
+        if negative:
+            args[operand] = torch._neg_view(-args[operand])
+        output = state.step(**args)
+        assert state._step_backend == "cuda"
+        return output, state.buffer_keys[:, :, :2], state.buffer_updates[:, :, :2]
+
+    torch.testing.assert_close(run(True), run(False), rtol=0, atol=0)
