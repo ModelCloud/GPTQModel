@@ -2898,3 +2898,20 @@ def test_engram_native_pack_does_not_import_fused_cache(monkeypatch, chunk_rows)
     indices = torch.arange(chunk_rows + 1, device=rows.device) % len(rows)
     table.pack(rows[indices], chunk_rows, rows.device)
     assert torch.equal(table.codes, expected[indices])
+
+
+@pytest.mark.parametrize("tokens", [1, 96])
+def test_sealkv_sink_extension_owns_rows_without_staging_clones(tokens):
+    config = LlamaConfig(hidden_size=256, head_dim=128, num_attention_heads=2, num_hidden_layers=1)
+    layer = make_kv_quant_cache(config, SealKVConfig(bits=KVBitsConfig(4, 2))).layers[0]
+    # Interleaved heads give the append a noncontiguous token layout.
+    key, value = torch.randn(2, 2, 32 + tokens, 2, 128, dtype=torch.bfloat16).transpose(2, 3)
+    expected = key.clone(), value.clone()
+    layer.update(key[..., :32, :], value[..., :32, :])
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU], profile_memory=True) as profile:
+        output = layer.update(key[..., 32:, :], value[..., 32:, :])
+    key.zero_()
+    value.zero_()
+    for result in (output, layer.materialize()):
+        torch.testing.assert_close(result, expected, rtol=0, atol=0)
+    assert sum(event.cpu_memory_usage for event in profile.key_averages() if event.key == "aten::clone") == 0
