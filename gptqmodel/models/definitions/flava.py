@@ -5,7 +5,7 @@
 from gptqmodel import capabilities as caps
 
 from ..local import LocalModelLoader
-from ..ports.flava.checkpoint import checkpoint_key, image_key, text_checkpoint_key
+from ..ports.flava.checkpoint import checkpoint_key, image_key, multimodal_checkpoint_key, text_checkpoint_key
 from .vit import ViTQModel
 from .vit_msn import ViTMSNQModel
 
@@ -63,5 +63,24 @@ class FlavaTextQModel(ViTQModel):
     require_load_tokenizer = False
     modality = []
     calibration_device_modules = ("embeddings",)
+    lm_head = "pooler.dense"
+    module_tree = ViTQModel.module_tree[1:]
+
+
+class FlavaMultimodalQModel(ViTQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT, caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.flava.configuration.FlavaMultimodalConfig",
+        model_class="gptqmodel.models.ports.flava.modeling.FlavaMultimodalModel",
+        checkpoint_key_for_load=multimodal_checkpoint_key,
+    )
+    checkpoint_key_for_load = staticmethod(multimodal_checkpoint_key)
+    checkpoint_key_for_lazy_load = checkpoint_key_for_load
+    require_load_processor = False
+    require_load_tokenizer = False
+    modality = []
+    calibration_device_modules = ("embedder",)
     lm_head = "pooler.dense"
     module_tree = ViTQModel.module_tree[1:]

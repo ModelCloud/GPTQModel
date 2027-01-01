@@ -57,6 +57,7 @@
     "flava": "FlavaQModel",
     "flava_image_model": "FlavaImageQModel",
     "flava_text_model": "FlavaTextQModel",
+    "flava_multimodal_model": "FlavaMultimodalQModel",
     "altclip": "AltCLIPQModel",
     "altclip_text_model": "AltCLIPTextQModel",
     "altclip_vision_model": "AltCLIPVisionQModel",
@@ -2283,6 +2284,17 @@
       ]
     },
     "FlavaTextQModel/gptq": {
+      "layers": ["encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "FlavaMultimodalQModel/gptq": {
       "layers": ["encoder.layers"],
       "blocks": [
         ["input_layernorm:!"],

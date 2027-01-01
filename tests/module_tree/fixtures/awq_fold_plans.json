@@ -1326,6 +1326,16 @@
       }
     }
   },
+  "flava_multimodal_model": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/flava/config.json", "key": ["multimodal_config"]},
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-5", "groups": []}
+        ]
+      }
+    }
+  },
   "altclip": {
     "default": {
       "spec": {"fixture": "fixtures/ports/altclip/config.json"},
