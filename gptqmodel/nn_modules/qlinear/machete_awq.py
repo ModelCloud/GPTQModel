@@ -24,7 +24,7 @@ from ...utils.machete import (
     machete_prepack_B,
     machete_runtime_error,
 )
-from ...utils.marlin import replace_parameter, replace_tensor, unpack_cols
+from ...utils.marlin import replace_parameter, replace_tensor
 from ...utils.marlin_scalar_type import scalar_types
 from ...utils.packed_repack import (
     repack_awq_packed_to_gptq,
@@ -60,6 +60,22 @@ def _undo_awq_interleave(values: torch.Tensor, num_bits: int) -> torch.Tensor:
         .reshape(values.shape)
         .contiguous()
     )
+
+
+def _unpack_awq_zeros(
+    packed: torch.Tensor, bits: int, groups: int, columns: int, device: torch.device,
+) -> torch.Tensor:
+    """Extract logical zero points directly into the validation table."""
+    order = _awq_undo_interleave_order(bits)
+    lanes = len(order)
+    assert columns % lanes == 0
+    assert packed.shape == (groups, columns // lanes)
+    words = packed.detach().to(device=device, dtype=torch.int32)
+    shifts = torch.tensor([lane * bits for lane in order], dtype=torch.int32, device=device)
+    # Explicit output keeps logical columns contiguous even for strided words.
+    zeros = torch.empty((groups, columns), dtype=torch.int32, device=device)
+    torch.bitwise_right_shift(words.unsqueeze(-1), shifts, out=zeros.view(groups, columns // lanes, lanes))
+    return zeros.bitwise_and_((1 << bits) - 1)
 
 
 def _replace_registered_tensor(
@@ -196,8 +212,7 @@ class AwqMacheteLinear(AWQuantLinear):
 
         effective_group_size = self.in_features if self.group_size == -1 else self.group_size
         num_groups = self.in_features // effective_group_size
-        qzeros_unpacked = unpack_cols(self.qzeros, self.bits, num_groups, self.out_features).to(device=device)
-        qzeros_unpacked = _undo_awq_interleave(qzeros_unpacked, self.bits)
+        qzeros_unpacked = _unpack_awq_zeros(self.qzeros, self.bits, num_groups, self.out_features, device)
         # Keep the logical zero point: the native mainloop subtracts it from the
         # upcast integer code before scaling, so the dequantized weight rounds
         # once from `(code - zero) * scale`. Validate before overwriting the

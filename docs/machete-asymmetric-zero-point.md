@@ -183,3 +183,25 @@ flowchart LR
     C --> E[Check scaled maxima]
     D --> E
 ```
+
+## AWQ zero point unpacking
+
+Machete prepares one contiguous INT32 table for validation. It extracts each field in logical output order on the weight device and masks the shifted values in place. A signed top field therefore decodes as an unsigned code. The packed checkpoint stays unchanged.
+
+| Format | Before | After |
+|---|---|---|
+| AWQ 4-bit | Expand on CPU, transfer, then gather a second table | Extract lanes 0, 4, 1, 5, 2, 6, 3, 7 directly |
+| AWQ 8-bit | Expand on CPU, then transfer | Extract lanes 0, 1, 2, 3 directly |
+
+```mermaid
+flowchart LR
+    A[Packed zeros] --> B[Expand on CPU] --> C[Transfer table]
+    C -->|4-bit| D[Gather logical columns] --> E[Validate]
+    C -->|8-bit| E
+```
+
+```mermaid
+flowchart LR
+    A[Packed zeros] --> B[Place packed words on weight device]
+    B --> C[Shift into logical columns] --> D[Mask in place] --> E[Validate]
+```
