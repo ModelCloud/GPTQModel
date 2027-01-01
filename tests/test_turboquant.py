@@ -257,6 +257,21 @@ def test_hadamard_reuses_two_fp32_buffers():
     assert tracker.peak <= 2 * output_bytes
 
 
+@pytest.mark.parametrize("width", [64, 128])
+def test_rotate_reuses_private_signed_product(width):
+    x = torch.randn(1, 2, 256, width)
+    signs = torch.randn(width).sign()
+    original = x.clone(), signs.clone()
+    expected = _hadamard(x * signs) / math.sqrt(width)
+    tracker = _LiveStorageBytes()
+    with tracker:
+        actual = _rotate(x, signs)
+    assert tracker.peak <= 2 * actual.nbytes
+    assert torch.equal(actual, expected)
+    assert torch.equal(x, original[0])
+    assert torch.equal(signs, original[1])
+
+
 def test_hadamard_keeps_autograd_path():
     x = torch.randn(2, 8, requires_grad=True)
     y = _hadamard(x)
