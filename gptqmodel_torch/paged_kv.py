@@ -146,10 +146,16 @@ def _merge_pages(query, spans, scale, single_page):
     result = peak = mass = None
     for key, value, mask in spans:
         q = query.reshape(1, key.size(0), -1, query.size(-1))
-        if single_page and mask is None:
+        if single_page and mask is None and q.dtype == torch.float16:
             return torch.nn.functional.scaled_dot_product_attention(
                 q, key.unsqueeze(0), value.unsqueeze(0), scale=scale,
             ).reshape_as(query)
+        if single_page and mask is None:
+            # Flash attention can overflow its unnormalized FP32 value
+            # accumulator even for a constant finite BF16 or FP32 page.
+            scores = torch.bmm(q[0].float(), key.float().transpose(-2, -1))
+            scores.mul_(q.size(-1) ** -0.5 if scale is None else scale)
+            return torch.bmm(scores.softmax(-1), value.float()).reshape_as(query).to(query.dtype)
         out, page_peak, page_mass = _page_attn(q, key.unsqueeze(0), value.unsqueeze(0), mask, scale)
         out = out.float()
         if result is None:

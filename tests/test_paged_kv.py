@@ -398,3 +398,20 @@ def test_paged_attention_autocast_preserves_finite_scores(device, masked):
     with torch.autocast(device, dtype=torch.float16):
         actual = paged_attn(query, spans, None)
     torch.testing.assert_close(actual, torch.full_like(query, 1 / (16 if masked else 17)))
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA required",
+))])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_single_page_finite_constant_values(device, dtype):
+    page = _Page()
+    keys = torch.zeros(1, 16, 64, device=device, dtype=dtype)
+    values = torch.full_like(keys, 2.0 ** 125)
+    page.layers[0, 0], page.layers[0, 1] = keys, values
+    cache = _BatchCache([_Request([], 1, frozenset(), pages=[page], position=15)], 16, 1)
+    cache.native = True
+    query = keys[:, :1].unsqueeze(0)
+    value = values[:, :1].unsqueeze(0)
+    actual = cache.attend(query, query, value, 0, None, None)
+    torch.testing.assert_close(actual, value, rtol=0, atol=0)
