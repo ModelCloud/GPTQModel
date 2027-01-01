@@ -245,6 +245,38 @@ def test_cdquant_solver_owc_cd_scratch_bounded(device):
     assert result.stats["owc_cd_updates"] > 0
 
 
+@pytest.mark.parametrize("device", DEVICES)
+def test_cdquant_solver_small_row_damped_scratch_bounded(device):
+    torch.manual_seed(4)
+    rows, columns = 32, 2048
+    weight = torch.randn(rows, columns, dtype=torch.float32, device=device) * 0.5
+    calibration = torch.randn(8, columns, dtype=torch.float32, device=device)
+    hessian = calibration.T @ calibration + torch.eye(
+        columns, dtype=torch.float32, device=device
+    ) * 0.1
+    probe = _LiveBytesProbe(ignore=(weight, hessian))
+    with probe:
+        result = solve_cdquant_weight(
+            weight,
+            hessian,
+            bits=2,
+            group_size=columns,
+            damping=0.01,
+            owc_cd=True,
+            cd_steps=0,
+            bcd_steps=0,
+            work_dtype=torch.float32,
+        )
+    # Holding the shared damped Hessian across OWC-CD refinement added a full
+    # FP32 Hessian clone to the 32x2048 candidate/product planes (86.8 MiB
+    # before this regression bound; base held 74.0 MiB).
+    assert probe.peak < 76_000_000, (
+        f"CDQuant small-row OWC-CD held {probe.peak / (1 << 20):.2f} MiB "
+        "of live scratch"
+    )
+    assert result.quantized_weight.shape == weight.shape
+
+
 def _fallback_groups(groups):
     return [
         {key: value for key, value in group.items() if key != "_stack"}
