@@ -261,7 +261,7 @@ AQLM reuses captured FP64 Hessian partials, tiles owned Hessian symmetrization, 
 
 AAAC calibration, scale encoding, solver and linear forward stream through bounded row chunks and output-row tiles, pack final codes straight into uint8 nibbles, and write the activation-dtype output directly; see [AAAC solver, capture and linear scratch](docs/kernel-scratch-lifecycle.md#aaac-solver-capture-and-linear-scratch).
 
-RPTQ packs and unpacks codes, decodes linear weight tiles, fake-quantizes owned activation planes, and stages solver permutation, decode and FP64 scoring in bounded row chunks; see [RPTQ scratch lifecycle](docs/kernel-scratch-lifecycle.md#rptq-scratch-lifecycle).
+RPTQ packs and unpacks codes, decodes linear weight tiles, fake-quantizes owned activation planes, stages the EoRA FP32 weight diff and replay buffers in bounded row chunks, releases its permuted Hessian before the GPTQ loop, and stages solver permutation, decode and FP64 scoring in bounded row chunks; see [RPTQ scratch lifecycle](docs/kernel-scratch-lifecycle.md#rptq-scratch-lifecycle) and [residual processor, decode and solver scratch](docs/kernel-scratch-lifecycle.md#rptq-processor-decode-and-solver-residual-scratch).
 
 TesseraQ quantization broadcasts per-group scale and zero metadata over bounded group chunks, recomputes backward chunks from saved tensor references, uses CPU order statistics for hardening, and backpropagates processor training one sampled batch at a time; see [TesseraQ quantization scratch](docs/kernel-scratch-lifecycle.md#tesseraq-quantization-scratch).
 

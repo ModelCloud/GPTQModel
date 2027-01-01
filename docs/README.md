@@ -332,6 +332,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [W4A native strided operand scratch](kernel-scratch-lifecycle.md#w4a-native-strided-operand-scratch)
 - [W4A NVFP4 portable fallback scratch](kernel-scratch-lifecycle.md#w4a-nvfp4-portable-fallback-scratch)
 - [W4A replay linear weight staging](kernel-scratch-lifecycle.md#w4a-replay-linear-weight-staging)
+- [RPTQ processor, decode and solver residual scratch](kernel-scratch-lifecycle.md#rptq-processor-decode-and-solver-residual-scratch)
 - [CPTC and FITQ CPU and Python residual scratch](kernel-scratch-lifecycle.md#cptc-and-fitq-cpu-and-python-residual-scratch)
 - [CPTC native MMA split-K partial](kernel-scratch-lifecycle.md#cptc-native-mma-split-k-partial)
 - [CPTC YAQA Hessian sketch scratch](kernel-scratch-lifecycle.md#cptc-yaqa-hessian-sketch-scratch)

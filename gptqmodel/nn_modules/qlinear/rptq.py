@@ -390,16 +390,17 @@ class RPTQLinear(WeightOnlyQuantLinear):
         if not hasattr(self, "rptq_codes"):
             self._allocate_buffers(bias=bias is not None)
         self._packed_validated = False
-        device = self.rptq_codes.device
-        self.rptq_codes.data.copy_(rptq_result.codes.to(device=device))
-        self.rptq_scales.data.copy_(rptq_result.scales.to(device=device))
-        self.rptq_zeros.data.copy_(rptq_result.zeros.to(device=device))
-        self.rptq_perm.data.copy_(rptq_result.perm.to(device=device))
-        self.rptq_bounds.data.copy_(rptq_result.bounds.to(device=device))
-        self.rptq_act_scales.data.copy_(rptq_result.act_scales.to(device=device))
-        self.rptq_act_zeros.data.copy_(rptq_result.act_zeros.to(device=device))
+        # Copy directly into the destination buffers so cross-device pack does
+        # not stage a second full payload copy on the target device.
+        self.rptq_codes.data.copy_(rptq_result.codes)
+        self.rptq_scales.data.copy_(rptq_result.scales)
+        self.rptq_zeros.data.copy_(rptq_result.zeros)
+        self.rptq_perm.data.copy_(rptq_result.perm)
+        self.rptq_bounds.data.copy_(rptq_result.bounds)
+        self.rptq_act_scales.data.copy_(rptq_result.act_scales)
+        self.rptq_act_zeros.data.copy_(rptq_result.act_zeros)
         if stored_bias is not None:
-            self.bias.data.copy_(stored_bias.to(device=device))
+            self.bias.data.copy_(stored_bias)
         self._packed_validated = True
         self.clear_weight_cache()
 
@@ -486,12 +487,17 @@ class RPTQLinear(WeightOnlyQuantLinear):
             )
             scales = self.rptq_scales[start + offset : start + chunk_stop].to(device=signed.device, dtype=dtype)
             zeros = self.rptq_zeros[start + offset : start + chunk_stop].to(device=signed.device, dtype=dtype)
-            scale_cols = scales[:, cluster_columns]
-            zero_cols = zeros[:, cluster_columns]
             decoded_chunk = decoded[offset:chunk_stop]
             decoded_chunk.copy_(signed)
+            del signed
+            # Reuse one broadcast plane at a time instead of holding both
+            # full-tile zero and scale column planes together.
+            zero_cols = zeros[:, cluster_columns]
             decoded_chunk.sub_(zero_cols)
+            del zero_cols
+            scale_cols = scales[:, cluster_columns]
             decoded_chunk.mul_(scale_cols)
+            del scale_cols
         return decoded
 
     def dequantize_weight(self, dtype: Optional[torch.dtype] = None) -> torch.Tensor:
@@ -534,12 +540,16 @@ class RPTQLinear(WeightOnlyQuantLinear):
             start = bounds_list[index]
             stop = bounds_list[index + 1]
             segment = values[:, start:stop]
-            codes = torch.round(segment / scales[index]) + zeros[index]
-            codes = codes.clamp(
+            codes = segment / scales[index]
+            codes.round_()
+            codes.add_(zeros[index])
+            codes.clamp_(
                 min=-(1 << (self.activation_bits - 1)),
                 max=(1 << (self.activation_bits - 1)) - 1,
             )
-            values[:, start:stop] = scales[index] * (codes - zeros[index])
+            codes.sub_(zeros[index])
+            codes.mul_(scales[index])
+            segment.copy_(codes)
         return values
 
     @torch.no_grad()
