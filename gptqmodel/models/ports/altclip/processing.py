@@ -4,7 +4,8 @@
 from tokenicer.compat.tokenization.legacy_xlm_roberta import XLMRobertaTokenizer
 
 from ..chinese_clip.processing import ChineseCLIPProcessor
-from .configuration import AltCLIPConfig
+from ..clip_processor import ProjectedVisionProcessor
+from .configuration import AltCLIPConfig, AltCLIPVisionConfig
 
 
 class AltCLIPProcessor(ChineseCLIPProcessor):
@@ -18,3 +19,11 @@ class AltCLIPProcessor(ChineseCLIPProcessor):
 
 
 __all__ = ["AltCLIPProcessor", "XLMRobertaTokenizer"]
+
+
+class AltCLIPVisionProcessor(ProjectedVisionProcessor):
+    @classmethod
+    def load(cls, src, config=None, **kwargs):
+        if config is None:
+            config = AltCLIPVisionConfig.load(src, **kwargs)
+        return super().load(src, config=config, **kwargs)

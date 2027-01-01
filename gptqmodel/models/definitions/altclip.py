@@ -39,7 +39,7 @@ class AltCLIPVisionQModel(AltCLIPQModel):
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.altclip.configuration.AltCLIPVisionConfig",
         model_class="gptqmodel.models.ports.altclip.modeling.AltCLIPVisionModel",
-        processor_class="gptqmodel.models.ports.clip_processor.ProjectedVisionProcessor",
+        processor_class="gptqmodel.models.ports.altclip.processing.AltCLIPVisionProcessor",
         checkpoint_key_for_load=vision_checkpoint_key,
     )
     checkpoint_key_for_load = staticmethod(vision_checkpoint_key)

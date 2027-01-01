@@ -145,7 +145,7 @@ def test_altclip_vision_only(tmp_path, recipe):
     from gptqmodel.models.ports.altclip.configuration import AltCLIPVisionConfig
     from gptqmodel.models.ports.altclip.modeling import AltCLIPVisionModel
 
-    config = AltCLIPVisionConfig(**_options()["vision_config"])
+    config = AltCLIPVisionConfig(attn_implementation="eager", **_options()["vision_config"])
     model = AltCLIPVisionModel(config).eval().bfloat16()
     source = tmp_path / "vision"
     state = model.state_dict()
@@ -157,8 +157,11 @@ def test_altclip_vision_only(tmp_path, recipe):
                "hub": HubConfig(offline=True)}
     cpu = PlacementConfig(device="cpu")
     assert isinstance(NativeConfig.load(source, local_files_only=True), AltCLIPVisionConfig)
+    processor = NativeProcessor.load(source, local_files_only=True)
+    assert processor(torch.zeros(3, 32, 48, dtype=torch.uint8)).pixel_values.shape == (1, 3, 48, 48)
     images = torch.randn(5, 3, 48, 48, generator=torch.Generator().manual_seed(45)).bfloat16()
     dense = GPTQModel.load(source, placement=cpu, **options)
+    torch.testing.assert_close(dense.model.state_dict(), model.state_dict(), atol=0, rtol=0)
     with torch.inference_mode():
         reference = model(pixel_values=images)
         actual = dense.model(pixel_values=images)
