@@ -210,11 +210,17 @@ def _dequantize_group_layout(
         if len(lengths) != num_groups:
             raise ValueError(f"Group length metadata has {len(lengths)} entries for {num_groups} groups")
 
-        weight = int8_weight.to(torch.float32) * scale.unsqueeze(-1)
+        # Cast directly into checkpoint row order. The new FP32 plane can
+        # carry both affine operations without another dense copy.
+        weight = int8_weight.permute(0, 2, 1).to(
+            dtype=torch.float32, memory_format=torch.contiguous_format, copy=True
+        )
+        weight.mul_(scale.unsqueeze(1))
         if offset is not None:
-            weight = weight + offset.unsqueeze(-1)
+            weight.add_(offset.unsqueeze(1))
 
-        rows = weight.permute(0, 2, 1).reshape(num_groups * group_width, dense_out_features)
+        rows = weight.view(num_groups * group_width, dense_out_features)
+        del weight
         if any(length != group_width for length in lengths[:-1]):
             # A short/empty non-trailing group leaves padding rows inside the
             # dense layout. Gathering each group's exact rows is required;

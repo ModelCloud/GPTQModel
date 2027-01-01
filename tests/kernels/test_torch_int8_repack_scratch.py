@@ -384,3 +384,29 @@ def test_int8_source_decode_bounds_affine_scratch(monkeypatch, ragged):
     expected = module.scales.float()[groups] * (codes - zeros[groups])
     assert torch.equal(actual, expected)
     assert peak < 2 * actual.nbytes, peak
+
+
+@pytest.mark.parametrize("sym", [False, True])
+def test_int8_dense_export_uses_one_fp32_plane(sym):
+    from gptqmodel.nn_modules.qlinear.torch_int8 import _dequantize_group_layout
+
+    generator = torch.Generator().manual_seed(2)
+    codes = torch.randint(-128, 128, (8, 512, 128), dtype=torch.int8, generator=generator)
+    scales = torch.rand(8, 512, generator=generator)
+    offsets = None if sym else torch.rand(8, 512, generator=generator)
+    expected = codes.float() * scales.unsqueeze(-1)
+    if offsets is not None:
+        expected += offsets.unsqueeze(-1)
+    expected = expected.permute(0, 2, 1).reshape(1024, 512)
+
+    def decode():
+        return _dequantize_group_layout(
+            int8_weight=codes, group_scale=scales, group_offset=offsets,
+            input_perm=None, group_lengths=None, in_features=1024,
+        )
+
+    inputs = [codes, scales] if sym else [codes, scales, offsets]
+    peak, actual = _peak_bytes(decode, ignore=inputs)
+    assert torch.equal(actual, expected)
+    assert actual.is_contiguous()
+    assert peak <= expected.nbytes, peak
