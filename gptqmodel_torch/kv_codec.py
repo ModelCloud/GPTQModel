@@ -237,6 +237,9 @@ def seal_rows(rows, mean, bits, book, mlx_backend=None):
 
 
 def replay_rows(codes, packed_mean, step, scale, bits, book, signs, dtype):
+    # Preserve the lower launch overhead of the original path for small reads.
+    if codes.numel() * 8 >= 65536 * bits and codes.device.type in ("cpu", "cuda"):
+        return _replay_rows_int32(codes, packed_mean, step, scale, bits, book, signs, dtype)
     symbols = _unpack_codes(codes, bits, signs.numel())
     index = symbols.clone()
     for offset in range(1, (10 + bits - 1) // bits):
@@ -247,4 +250,25 @@ def replay_rows(codes, packed_mean, step, scale, bits, book, signs, dtype):
     mean = _unpack_codes(packed_mean, 4, signs.numel()).sub_(8)
     rotated = book[index] * scale + mean * step.float()
     del index, mean
+    return _rotate(rotated, signs).to(dtype)
+
+
+def _replay_rows_int32(codes, packed_mean, step, scale, bits, book, signs, dtype):
+    # A ten-bit window uses at most twelve bits before the final mask.
+    symbols = _unpack_codes(codes, bits, signs.numel(), out_int32=True)
+    # Reuse the first rolled plane as the accumulator.
+    index = symbols.roll(-1, -1).bitwise_left_shift_(bits).bitwise_or_(symbols)
+    for offset in range(2, (10 + bits - 1) // bits):
+        # Shift the private roll result without allocating another index plane.
+        index |= symbols.roll(-offset, -1).bitwise_left_shift_(offset * bits)
+    del symbols
+    index.bitwise_and_(1023)
+    # Advanced indexing widens INT32 windows back to INT64.
+    gathered = book.index_select(0, index.flatten()).view_as(index)
+    del index
+    scaled = gathered * scale
+    del gathered
+    mean = _unpack_codes(packed_mean, 4, signs.numel(), out_int32=True).sub_(8)
+    rotated = scaled + mean * step.float()
+    del scaled, mean
     return _rotate(rotated, signs).to(dtype)
