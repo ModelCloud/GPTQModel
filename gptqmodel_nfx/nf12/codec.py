@@ -232,7 +232,11 @@ def decode(
     high = torch.empty_like(low)
     high[:, 0::2] = (meta16 & 0x87) + exp_base
     high[:, 1::2] = (((meta16 << 1) & 0x80) | ((meta16 >> 3) & 0x07)) + exp_base
-    values = (high.to(torch.int16) << 8) | low.to(torch.int16)
+    # Reuse the widened high bytes as the result. The uint8 low plane
+    # promotes to int16 inside the OR without a second widened buffer.
+    del meta16
+    values = high.to(torch.int16).bitwise_left_shift_(8).bitwise_or_(low)
+    del high
 
     escaped = (meta == 0).all(1)
     if escapes.dim() != 2 or escapes.shape[1] != 8 or escapes.dtype != torch.int16:
