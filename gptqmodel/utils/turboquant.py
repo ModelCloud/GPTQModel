@@ -205,9 +205,10 @@ def _quantize_mse(
     unit = scaled / scaled_norm.clamp_min(1.0)
     # RMS stays within the input's range even when the L2 norm overflows.
     rms = (scaled_norm.squeeze(-1) / math.sqrt(x.shape[-1])) * maximum.squeeze(-1)
-    # Release both FP32 planes before allocating rotation scratch and int64 codes.
+    # Release both FP32 planes before allocating rotation scratch and codes.
     del xf, scaled
-    indices = torch.bucketize(_rotate(unit, signs), bounds)
+    # CUDA packs these small codebook indices directly from INT32.
+    indices = torch.bucketize(_rotate(unit, signs), bounds, out_int32=x.device.type == "cuda")
     return indices, rms, unit
 
 
@@ -222,7 +223,11 @@ def _quantize_prod(
 
     indices, rms, unit = _quantize_mse(x, bounds, signs)
     # The gather and signed projection are private butterfly buffers.
-    residual = unit - _unrotate(centroids[indices], signs, consume=True)
+    if indices.dtype == torch.int32:
+        # Advanced indexing would widen the entire index plane back to INT64.
+        residual = unit - _unrotate(centroids.index_select(0, indices.flatten()).view_as(unit), signs, consume=True)
+    else:
+        residual = unit - _unrotate(centroids[indices], signs, consume=True)
     del unit
     residual_norm = residual.square().sum(dim=-1).sqrt()
     residual_norm = residual_norm.masked_fill(rms == 0.0, 0.0)
