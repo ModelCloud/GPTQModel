@@ -21057,6 +21057,96 @@ commit the four memory tests fail (`fit` full-size planes, SQC row scratch, and
 the CPU/CUDA prefill forward plane checks); the six parity/oracle tests pass
 both before and after, pinning bitwise selection, packing and forward outputs.
 
+## SliM-LLM processor, replay and codec scratch
+
+The solver and forward bounds above left the processor replay and codec paths
+unchanged.  On a real projection the processor still staged a second full
+replay dtype plane beside the solver's FP32 plane, built `w - wq` from two full
+FP32 widening casts, and copied the replay weight to CPU for EoRA.  The task's
+loss calculation also materialized separate difference and squared-difference
+planes beside the dense target, and `pack_codes` held full `int64` code and
+`int32` bit-plane copies for every output row.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old processor and codec scratch"]
+        W0["solver FP32 replay plane"] --> C0["full replay dtype copy"]
+        W0 --> D0["two full FP32 widening casts"]
+        D0 --> D1["full FP32 w - wq plane"]
+        C0 --> H0["full CPU replay copy for EoRA"]
+        T0["SlimLLM.quantize loss"] --> L0["full target, fitted, diff and square planes"]
+        P0["pack_codes"] --> B0["full int64 codes, int32 plane and masked product"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New bounded processor, replay and codec scratch"]
+        W1["solver FP32 replay plane"] --> C1{"cast or transpose?"}
+        C1 -- no --> Z1["adopt contiguous FP32 plane"]
+        C1 -- yes --> R1["bounded row chunks into module weight storage"]
+        R1 --> V1["validate overflow before writing"]
+        V1 -. nonfinite .-> E1["ValueError; weight untouched"]
+        R1 --> D1["one owned FP32 w - wq plane"]
+        R1 --> H1["EoRA aliases device replay; moves to CPU later"]
+        T1["SlimLLM.quantize loss"] --> L1["in-place sub and square on target or diff"]
+        T1 --> A1["activation filled directly on device"]
+        P1["pack_codes"] --> B1["2M-code row chunks; uint8 code, plane and work"]
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class E1 failure
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Replay dtype staging | `weight.to(target_dtype)` allocated a full second dtype plane beside the FP32 solver plane | Bounded 2M-element row chunks cast or transpose directly into the module's existing weight storage; contiguous same-dtype replay remains zero-copy |
+| Replay finiteness | Full `isfinite().all()` materialized an absolute-value plane and several full boolean masks | Per-chunk `amin`/`amax` bounds are checked before any module weight write, so overflow still raises before mutating the parameter |
+| `w - wq` difference | Two full FP32 widening casts plus the result plane | One owned FP32 plane filled in bounded row chunks with mixed-dtype in-place subtraction |
+| EoRA replay snapshot | Full CPU copy of the replay weight while the GPU copy stayed live | `module.state["wq"]` aliases the device replay tensor; EoRA or `submodule_finalize` moves the final copy to CPU |
+| Quantize loss | Separate target, fitted, difference and squared-difference planes; CPU activation concatenation before the device copy | Activation is filled directly into one device tensor from per-batch slices; loss subtracts and squares in place, bitwise identical |
+| Code packing | Full `int64` codes, `int32` bit plane and masked product per group | 2M-code row chunks with `uint8` codes, planes and packed work; internal group code buffers are `uint8` |
+
+The processor and quantize changes preserve the solver payload and replay
+weight bit-for-bit on CPU and CUDA, including Conv1D transposition, FP16, BF16
+and FP32 module dtypes, empty rows and overflow rejection.  `pack_codes`
+preserves every packed byte for widths 1–8 across row-chunk boundaries; only
+the internal group-code dtype changes, and the solver consumes the same packed
+`uint8` payload.  No environment switch, monkeypatch, regular-expression
+dependency or persistent dense cache is added.
+
+Measured with [`scripts/bench_slim_llm_memory.py`](../scripts/bench_slim_llm_memory.py)
+using `--alternating-rounds 5` on a shared host.  The script runs candidate and
+baseline subprocesses alternating and reports the IQR/median spread per arm.
+CUDA reported an NVIDIA GeForce RTX 5090 (SM120), torch 2.15.0+cu132, CUDA 13.2;
+the host was shared and other agents ran on other GPUs (GPU 0/1/3/4 showed 1–4
+MiB and 0% utilization before the run).  Observed noise was up to 12.2% for the
+solver, 20.4% for forward and 16.9% for the processor baseline, so small
+latency changes are not treated as effects.
+
+| Workload | Peak before (MiB) | Peak after (MiB) | Median before (ms) | Median after (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Processor replay + `w_wq_diff`, 2048x4096 FP16 | 112.0 | 40.0 | 2.150 | 0.848 |
+| Quantize loss, 2048x4096, 4096 tokens | 227.2 | 195.2 | 41.120 | 28.574 |
+| `pack_codes`, 11008x128, 3 bits | 28.9 | 5.0 | 0.209 | 0.231 |
+| Solver 2048x4096, tau 8 | 288.0 | 288.0 | 568.781 | 525.884 |
+| Forward 4096x4096 g128, M=1 | 36.0 | 36.0 | 85.967 | 88.860 |
+| Forward 4096x4096 g128, M=16 | 36.4 | 36.4 | 86.291 | 85.209 |
+| Forward 4096x4096 g128, M=512 | 44.5 | 44.5 | 87.429 | 85.213 |
+| Forward 4096x4096 g128, M=2048 | 58.0 | 58.0 | 46.189 | 41.817 |
+
+The processor replay path drops 72 MiB (64%) and runs about 2.5x faster; the
+quantize loss path drops 32 MiB and about 30% latency at the measured shape.
+The micro `pack_codes` benchmark is 0.022 ms slower (within the solver's 1–3%
+share of pack time); solver and forward peaks are unchanged and their latency
+differences sit inside the measured shared-host spread.  No inference forward
+code changed in this pass.
+
+The new regressions are in
+[`tests/test_slim_llm_memory.py`](../tests/test_slim_llm_memory.py).  On the
+base commit they fail at the replay alias, 28 MiB replay scratch, 40.2 MiB loss
+scratch and 28.9 MiB packing scratch assertions; on the change they pass for
+CPU and CUDA, with parity and overflow controls.
+
 ## AffineQuant codec, forward and trainer scratch
 
 AffineQuant's packed codec, portable inference forward and block trainer each

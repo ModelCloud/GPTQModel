@@ -146,8 +146,20 @@ The solver reuses its owned FP32 working plane for the quantized replay weight,
 keeps one mutable SBA candidate plane, packs each group into a preallocated
 `uint8` payload, chunks SQC tau candidates by output rows (4M FP32 elements),
 checks finiteness in 256K-element row chunks, and releases the damped Hessian
-before the Cholesky inverse.  The processor releases the solver's FP32 plane
-after the replay dtype cast.
+before the Cholesky inverse.  Group code buffers use `uint8` and `pack_codes`
+bounds its code and bit-plane scratch with 2M-code row chunks, so packing
+preserves the packed payload while avoiding full `int64`/`int32` planes.
+
+`SlimLLMProcessor` stages the replay dtype cast or Conv1D transpose in bounded
+row chunks directly into the module's existing weight storage (contiguous
+same-dtype replay remains zero-copy), validates overflow before mutating the
+parameter, and builds the optional EoRA FP32 `w - wq` plane in one owned buffer
+with mixed-dtype in-place subtraction.  When EoRA is requested, `module.state`
+aliases the device replay tensor instead of materializing a second full CPU
+copy; EoRA or `submodule_finalize` moves the final copy to CPU.  `SlimLLM`
+fills its bounded activation tensor directly on the device and computes the
+quantization loss in place (`sub_`/`square_`), preserving bitwise loss values
+without extra difference and square planes.
 
 `SlimLLMLinear.forward` keeps the original full-width FP32 staging for decode
 batches of at most 16 rows.  Larger prefill batches chunk activations at 4M FP32
@@ -156,6 +168,7 @@ across activation chunks, add the canonical FP32 bias per tile, and write the
 activation-dtype output directly.  No dense weight cache or environment switch
 is introduced.  See
 [Kernel scratch lifecycle](kernel-scratch-lifecycle.md#slim-llm-solver-and-inference-scratch)
+and [processor, replay and codec scratch](kernel-scratch-lifecycle.md#slim-llm-processor-replay-and-codec-scratch)
 for the old/new flow diagrams, bounds, and measured impact.
 
 ## Configuration
@@ -185,7 +198,10 @@ ablations. `dynamic` overrides may set `bits` per layer. Load checkpoints with
 Unit coverage is in `tests/test_slim_llm_codec.py`,
 `tests/test_slim_llm_solver.py`, `tests/test_slim_llm_config.py`,
 `tests/test_slim_llm_linear.py`, `tests/test_slim_llm_memory.py`, and
-`tests/test_slim_llm_e2e.py`.  `scripts/benchmark_slim_llm_ppl.py` compares
+`tests/test_slim_llm_e2e.py`.  `tests/test_slim_llm_memory.py` also pins the
+bounded processor replay, `w - wq` difference, in-place loss and bit-plane
+packing scratch on CPU and CUDA, including overflow, Conv1D and empty-row
+controls.  `scripts/benchmark_slim_llm_ppl.py` compares
 dense, RTN, GPTQ, SliM-LLM, and SBA/SQC ablations on the same calibration and
 evaluation windows and reports WikiText-2 perplexity, stored BPW, and
 checkpoint size. Calibration consumes the original token ID windows.

@@ -21,12 +21,30 @@ from ..models import BaseQModel
 from ..nn_modules.qlinear.slim_llm import SlimLLMLinear
 from ..quantization.config import FORMAT, METHOD
 from ..quantization.slim_llm import SlimLLM
+from ..quantization.slim_llm import _all_finite as _slim_all_finite
 from ..utils.logger import log_time_block, setup_logger
 from ..utils.model import move_to
 from ..utils.torch import CPU
 
 
 log = setup_logger()
+
+#: FP32 elements per row chunk while staging or differencing a replay weight.
+_REPLAY_CHUNK_ELEMENTS = 2 << 20
+
+
+def _row_chunk(shape: tuple[int, ...], budget: int = _REPLAY_CHUNK_ELEMENTS) -> int:
+    """Rows whose one-row plane stays within ``budget`` elements."""
+
+    if not shape:
+        return 1
+    rows = int(shape[0])
+    if rows <= 0:
+        return 1
+    row_elements = 1
+    for size in shape[1:]:
+        row_elements *= max(1, int(size))
+    return max(1, min(rows, int(budget) // row_elements))
 
 
 class SlimLLMProcessor(GPTQProcessor):
@@ -94,11 +112,123 @@ class SlimLLMProcessor(GPTQProcessor):
         target_dtype = getattr(module, "module_dtype", None)
         if target_dtype is not None and weight.dtype != target_dtype:
             weight = weight.to(dtype=target_dtype)
-            if not bool(weight.isfinite().all()):
+            if not _slim_all_finite(weight):
                 raise ValueError(f"SliM-LLM decoded weights overflow the source dtype {target_dtype}.")
         if is_transformers_conv1d(module.module):
             return weight.t().contiguous()
         return weight.contiguous()
+
+    @staticmethod
+    def _w_wq_diff(weight: torch.Tensor, replay_wq: torch.Tensor) -> torch.Tensor:
+        """Build the FP32 ``w - wq`` plane in bounded widening row chunks."""
+
+        if tuple(weight.shape) != tuple(replay_wq.shape) or weight.ndim == 0:
+            return weight.to(dtype=torch.float32) - replay_wq.to(dtype=torch.float32)
+        diff = torch.empty(weight.shape, dtype=torch.float32, device=weight.device)
+        if weight.numel() == 0:
+            return diff
+        rows = int(weight.shape[0])
+        rows_per_chunk = _row_chunk(tuple(weight.shape))
+        for start in range(0, rows, rows_per_chunk):
+            stop = min(start + rows_per_chunk, rows)
+            destination = diff[start:stop]
+            destination.copy_(weight[start:stop])
+            destination.sub_(replay_wq[start:stop])
+        return diff
+
+    def _stage_replay_weight(
+        self,
+        module: NamedModule,
+        weight: torch.Tensor,
+        *,
+        need_diff: bool,
+    ) -> tuple[torch.Tensor, Optional[torch.Tensor]]:
+        """Cast/transpose the solver plane into the module's weight storage.
+
+        The module weight already owns the source dtype storage that the
+        replay weight replaces.  Casting and transposing in bounded row chunks
+        into that storage avoids a second full-size dtype plane beside the
+        solver's FP32 plane.  The difference, when requested, is accumulated
+        in the same pass so the source values are read before being replaced.
+        """
+
+        target_dtype = getattr(module, "module_dtype", None)
+        conv1d = is_transformers_conv1d(module.module)
+        desired_dtype = weight.dtype if target_dtype is None else target_dtype
+        current = module.weight.data
+        expected_shape = (weight.shape[1], weight.shape[0]) if conv1d else tuple(weight.shape)
+        reusable = (
+            weight.ndim == 2
+            and current.device == weight.device
+            and current.dtype == desired_dtype
+            and tuple(current.shape) == expected_shape
+        )
+        if not reusable:
+            replay = self._replay_weight(module, weight)
+            diff = self._w_wq_diff(current, replay) if need_diff else None
+            return replay, diff
+        if not conv1d and desired_dtype == weight.dtype and weight.is_contiguous():
+            diff = self._w_wq_diff(current, weight) if need_diff else None
+            return weight, diff
+
+        diff = (
+            torch.empty(current.shape, dtype=torch.float32, device=current.device)
+            if need_diff
+            else None
+        )
+        rows, columns = int(weight.shape[0]), int(weight.shape[1])
+        rows_per_chunk = max(1, _REPLAY_CHUNK_ELEMENTS // max(1, columns))
+        check_finite = target_dtype is not None and weight.dtype != target_dtype
+        starts = range(0, rows, rows_per_chunk)
+
+        def _cast_chunk(start: int) -> tuple[int, torch.Tensor]:
+            stop = min(start + rows_per_chunk, rows)
+            source = weight[start:stop]
+            target = source if source.dtype == desired_dtype else source.to(dtype=desired_dtype)
+            if check_finite and target.numel():
+                bounds = torch.stack((target.amin(), target.amax()))
+                limit = torch.finfo(target.dtype).max
+                if not bool(torch.isfinite(bounds).all()) or bool((bounds.abs() > limit).any()):
+                    raise ValueError(f"SliM-LLM decoded weights overflow the source dtype {target_dtype}.")
+            return stop, target
+
+        def _diff_chunk(start: int, stop: int, target: torch.Tensor) -> None:
+            if conv1d:
+                write = current[:, start:stop]
+                destination = diff[:, start:stop]
+                destination.copy_(write)
+                destination.sub_(target.t())
+            else:
+                write = current[start:stop]
+                destination = diff[start:stop]
+                destination.copy_(write)
+                destination.sub_(target)
+
+        def _write_chunk(start: int, stop: int, target: torch.Tensor) -> None:
+            if conv1d:
+                current[:, start:stop].copy_(target.t())
+            else:
+                current[start:stop].copy_(target)
+
+        if check_finite:
+            # Validate every cast chunk before touching the module weight so an
+            # overflow leaves the original parameter storage untouched.
+            for start in starts:
+                stop, target = _cast_chunk(start)
+                if diff is not None:
+                    _diff_chunk(start, stop, target)
+            for start in starts:
+                stop = min(start + rows_per_chunk, rows)
+                source = weight[start:stop]
+                target = source if source.dtype == desired_dtype else source.to(dtype=desired_dtype)
+                _write_chunk(start, stop, target)
+        else:
+            for start in starts:
+                stop, target = _cast_chunk(start)
+                if diff is not None:
+                    _diff_chunk(start, stop, target)
+                _write_chunk(start, stop, target)
+        return current, diff
 
     def process(
         self,
@@ -118,13 +248,15 @@ class SlimLLMProcessor(GPTQProcessor):
         finally:
             task.free()
 
-        replay_wq = self._replay_weight(module, result.quantized_weight)
+        replay_wq, w_wq_diff = self._stage_replay_weight(
+            module,
+            result.quantized_weight,
+            need_diff=self.calculate_w_wq_diff,
+        )
         # The replay weight now owns the values; release the solver's FP32
-        # working plane before any optional difference plane is built.
+        # working plane before the payload moves to CPU.
         result.quantized_weight = None
-        if self.calculate_w_wq_diff:
-            w_wq_diff = module.weight.data.to(dtype=torch.float32) - replay_wq.to(dtype=torch.float32)
-        else:
+        if not self.calculate_w_wq_diff:
             w_wq_diff = None
 
         result = self._result_to_cpu(result)
@@ -132,7 +264,11 @@ class SlimLLMProcessor(GPTQProcessor):
             module.state["slim_result"] = result
             if self.calculate_w_wq_diff:
                 module.state["w_wq_diff"] = w_wq_diff
-                module.state["wq"] = replay_wq.detach().to(device=CPU, copy=True)
+                # EoRA consumes this tensor before the layer leaves the device
+                # and moves its final copy to CPU itself.  Keep the replay
+                # tensor's storage instead of materializing a second full CPU
+                # weight while the GPU replay copy is still live.
+                module.state["wq"] = replay_wq.detach()
 
         self.record_stat_row(
             module,
