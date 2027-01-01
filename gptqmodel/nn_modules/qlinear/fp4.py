@@ -194,7 +194,11 @@ class TorchFP4Linear(ForwardDtypeLockMixin, nn.Module):
         if not dtype.is_floating_point or dtype in (torch.float32, torch.float64):
             return True
         magnitudes = scale.to(torch.float32).abs()
+        # Only the values matter here. Flatten before boolean indexing so
+        # each active scale needs one INT64 index instead of a coordinate pair.
+        magnitudes = magnitudes.flatten()
         nonzero = magnitudes[magnitudes > 0]
+        del magnitudes
         if nonzero.numel() == 0:
             return True
         for code in (0.5, 1.0, 1.5, 3.0):
