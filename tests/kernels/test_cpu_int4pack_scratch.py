@@ -31,3 +31,22 @@ def test_cpu_int4pack_scratch(cls, reorder):
         module.transform_cpu(torch.bfloat16)
     assert torch.equal(module.qweight, expected)
     assert probe.peak < 5 * codes.numel()
+
+
+@pytest.mark.skipif(not _aten_available(), reason="ATen CPU int4pack ops are unavailable")
+@pytest.mark.parametrize("cls", [TorchAtenLinear, TorchFusedLinear])
+@pytest.mark.parametrize("reorder", [False, True])
+def test_cpu_int4pack_checkpoint_scratch(cls, reorder):
+    from gptqmodel.nn_modules.qlinear._cpu_int4pack_layout import rebuild_gptq_qweight
+
+    module = _packed_module(cls)
+    if reorder:
+        module.g_idx = module.g_idx.flip(0)
+    original = module.qweight.clone()
+    module.transform_cpu(torch.bfloat16)
+    probe = _LiveBytesProbe(ignore=module.buffers())
+    with probe:
+        rebuilt = rebuild_gptq_qweight(module)
+    assert torch.equal(rebuilt, original)
+    # Include the result, inverse permutation and a single widened lane.
+    assert probe.peak < 3 * module.in_features * module.out_features, probe.peak
