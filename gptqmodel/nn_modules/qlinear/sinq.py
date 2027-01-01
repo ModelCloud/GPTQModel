@@ -108,6 +108,11 @@ class SinqLinear(TorchLinear):
 
     # At most 2^20 FP32 values (~4 MiB) of decoded weight per forward tile.
     DECODE_TILE_VALUES = 1 << 20
+    # Codebook distance chunks target at most 2^20 FP32 values (~4 MiB), but
+    # keep at least 24 input columns so wide output layers do not degrade into
+    # tiny per-column launches.  The floor bounds the plane by 24 * out * levels.
+    CODEBOOK_DISTANCE_VALUES = 1 << 20
+    CODEBOOK_DISTANCE_MIN_COLS = 24
     # At most 8 MiB of FP32 activation scratch per row chunk in tiled forward.
     DECODE_ACT_CHUNK_BYTES = 8 * 1024 * 1024
     # CPU GEMM loses more to repeated launch overhead, so chunk twice as wide.
@@ -376,50 +381,79 @@ class SinqLinear(TorchLinear):
 
         self.register_buffer("sinq_scale", scale.clone(), persistent=True)
 
-    def _codebook_codes(
+    def _codebook_source(
         self,
         linear,
         scales: torch.Tensor,
         zeros: torch.Tensor,
         g_idx: torch.Tensor,
-    ) -> torch.Tensor:
-        """Recover the NF4/NF3 level index from the quantizer's replay weight."""
+    ):
+        """Prepare bounded metadata for recovering codebook indices."""
 
         weight = linear.weight.detach()
         if isinstance(linear, _ConvNd):
             weight = weight.flatten(1)
         if is_transformers_conv1d(linear):
             weight = weight.T
-        # Keep replay weights in their source dtype until each tile is consumed.
-        weight = weight.to(device=scales.device)
-        scales = scales.detach().to(device=scales.device, dtype=torch.float32)
-        zeros = zeros.detach().to(device=scales.device, dtype=torch.float32).T
-        scales = scales.T
-        g_idx = g_idx.detach().to(device=scales.device, dtype=g_idx.dtype)
-        levels = codebook_tensor(
-            self.codebook,
-            device=scales.device,
-            dtype=torch.float32,
+        device = torch.device("cpu")
+        scales_g = (
+            scales.detach().to(device=device, dtype=torch.float32).T.contiguous()
         )
-        out_features, in_features = weight.shape
-        # NF3 and NF4 indices fit the same byte storage as supplied codes.
+        zeros_g = (
+            zeros.detach().to(device=device, dtype=torch.float32).T.contiguous()
+        )
+        g_idx = g_idx.detach().to(device=device, dtype=torch.int64)
+        levels = codebook_tensor(self.codebook, device=device, dtype=torch.float32)
+        return weight, scales_g, zeros_g, g_idx, levels
+
+    def _codebook_codes(
+        self,
+        weight: torch.Tensor,
+        scales_g: torch.Tensor,
+        zeros_g: torch.Tensor,
+        g_idx: torch.Tensor,
+        levels: torch.Tensor,
+        start: int,
+        stop: int,
+    ) -> torch.Tensor:
+        """Recover NF4/NF3 level indices for input columns ``[start, stop)``.
+
+        The source weight is widened to FP32 and compared with every codebook
+        level one input-column chunk at a time.  The distance plane is bounded
+        by :data:`CODEBOOK_DISTANCE_VALUES` (or one minimum-width column chunk
+        for wide outputs), and only the requested input columns are returned
+        as one-byte indices.
+        """
+
+        out_features = int(weight.shape[0])
         codes = torch.empty(
-            (out_features, in_features),
+            (out_features, stop - start),
             dtype=torch.uint8,
-            device=scales.device,
+            device="cpu",
         )
-        chunk = max(1, (4 << 20) // max(out_features * levels.numel(), 1))
-        for start in range(0, in_features, chunk):
-            stop = min(start + chunk, in_features)
-            group = g_idx[start:stop].long()
-            step = scales[group]
-            zero = zeros[group]
-            normalized = weight[:, start:stop].T.float() / step + zero
-            del step, zero, group
-            # Reuse the private distance tile and narrow on assignment.
-            codes[:, start:stop] = (
-                normalized.unsqueeze(-1).sub(levels).abs_().argmin(dim=-1)
-            ).T
+        chunk = max(
+            1,
+            self.CODEBOOK_DISTANCE_VALUES
+            // max(out_features * levels.numel(), 1),
+        )
+        chunk = max(chunk, min(self.CODEBOOK_DISTANCE_MIN_COLS, stop - start))
+        for col_start in range(start, stop, chunk):
+            col_stop = min(col_start + chunk, stop)
+            group = g_idx[col_start:col_stop].long()
+            step = scales_g[group]
+            zero = zeros_g[group]
+            chunk_weight = weight[:, col_start:col_stop].T.to(
+                device="cpu", dtype=torch.float32
+            )
+            normalized = chunk_weight / step + zero
+            del chunk_weight
+            distances = normalized.unsqueeze(-1).sub(levels)
+            distances.abs_()
+            nearest = distances.argmin(dim=-1)
+            del distances
+            codes[:, col_start - start : col_stop - start] = nearest.T.to(
+                torch.uint8
+            )
         return codes
 
     def _pack_codebook(
@@ -433,53 +467,204 @@ class SinqLinear(TorchLinear):
         workers: int,
         codes: torch.Tensor | None,
     ) -> None:
-        """Pack explicit codebook indices instead of re-deriving an affine grid."""
+        """Pack explicit codebook indices without a full FP32 weight copy.
 
-        if codes is None:
-            codes = self._codebook_codes(linear, scales, zeros, g_idx)
-        else:
+        The shared packers only accept explicit integer codes as an int32
+        matrix or quantize a dense FP32 source weight.  The codebook path
+        therefore packs its uint8 indices in input-axis blocks with the same
+        word packers the shared packers use, so the packed ``qweight`` bytes
+        are unchanged while the full FP32 source and int32 code planes are
+        gone.
+        """
+
+        if codes is not None:
             shape = (self.out_features, self.in_features)
             if codes.shape != shape or codes.dtype != torch.uint8:
-                raise ValueError(f"SinqLinear.pack codes must have shape {shape} and dtype uint8.")
-            codes = codes.detach().to(device="cpu")
-            if torch.any(codes >= 1 << self.bits):
-                raise ValueError(f"SinqLinear.pack codes exceed the {self.bits}-bit codebook range.")
-        # The shared packers consume only the source tensors. Creating a
-        # Linear would allocate and randomize a second full weight matrix.
-        packed_source = torch.nn.Module()
-        # Both packers copy each input block into private FP32 scratch.
-        # Keep the source in bytes until that copy.
-        packed_source.weight = codes
-        bias = getattr(linear, "bias", None)
-        packed_source.bias = bias.detach().clone() if bias is not None else None
+                raise ValueError(
+                    f"SinqLinear.pack codes must have shape {shape} and dtype uint8."
+                )
+            codes = codes.detach()
+        else:
+            codes = None
 
-        ones = torch.ones_like(scales, dtype=torch.float32, device="cpu")
-        zero_codes = torch.zeros_like(ones, dtype=torch.int32)
-        if self.in_features % 32 == 0 and self.out_features % 32 == 0:
-            super().pack(
-                linear=packed_source,
-                scales=ones,
-                zeros=zero_codes,
-                g_idx=g_idx,
-                block_in=block_in,
-                workers=workers,
+        from . import (
+            _pack_block_block_in,
+            _pack_codes_to_words,
+            _pack_original_block_rows,
+            _pack_rows_3,
+            _pack_shifts,
+            _scales_for_storage,
+        )
+
+        in_features = int(self.in_features)
+        out_features = int(self.out_features)
+        bits = int(self.bits)
+        word_bits = int(self.pack_dtype_bits)
+        group_size = int(self.group_size or in_features)
+        if group_size <= 0:
+            group_size = in_features
+        num_groups = (in_features + group_size - 1) // group_size
+        expected_table = (out_features, num_groups)
+        if tuple(scales.shape) != expected_table:
+            raise ValueError(
+                f"scales must have shape {expected_table} in [out, groups] order, "
+                f"got {tuple(scales.shape)}"
+            )
+        if tuple(zeros.shape) != expected_table:
+            raise ValueError(
+                f"zeros must have shape {expected_table} in [out, groups] order, "
+                f"got {tuple(zeros.shape)}"
+            )
+        if g_idx.ndim != 1 or g_idx.numel() != in_features:
+            raise ValueError(
+                f"g_idx must be one-dimensional with length {in_features}, "
+                f"got shape {tuple(g_idx.shape)}"
+            )
+        g_long = g_idx.detach().to(device="cpu", dtype=torch.int64)
+        g_neg = g_long < 0
+        if bool(g_neg.any()):
+            g_long = g_long.clone()
+            g_long[g_neg] += num_groups
+        if g_long.numel() and (
+            int(g_long.min()) < 0 or int(g_long.max()) >= num_groups
+        ):
+            raise IndexError(
+                "pack_block: g_idx values out of range after normalization "
+                f"(min={int(g_long.min())}, max={int(g_long.max())}, groups={num_groups})."
+            )
+
+        if bits == 3:
+            if in_features % 32 != 0:
+                raise ValueError(
+                    "3-bit packing expects a 32-aligned input width, "
+                    f"got in_features={in_features}"
+                )
+            if out_features % 32 != 0:
+                raise ValueError(
+                    "3-bit packing requires out_features to be divisible by 32, "
+                    f"got out_features={out_features}"
+                )
+        elif bits != 4:
+            raise NotImplementedError(f"SINQ codebook packing does not support bits={bits}")
+
+        # Reproduce the shared packer's output exactly, but consume one uint8
+        # input-column block at a time.
+        if codes is None:
+            weight, scales_g, zeros_g, g_idx_cpu, levels = self._codebook_source(
+                linear, scales, zeros, g_idx
             )
         else:
-            self.pack_original(
-                linear=packed_source,
-                scales=ones,
-                zeros=zero_codes,
-                g_idx=g_idx,
+            weight = scales_g = zeros_g = g_idx_cpu = levels = None
+        code_limit = 1 << bits
+
+        def _get_codes(start: int, stop: int) -> torch.Tensor:
+            if codes is not None:
+                block = codes[:, start:stop]
+                if block.device.type != "cpu":
+                    block = block.to(device="cpu")
+                if block.numel() and bool((block >= code_limit).any()):
+                    raise ValueError(
+                        f"SinqLinear.pack codes exceed the {bits}-bit codebook range."
+                    )
+                return block
+            return self._codebook_codes(
+                weight, scales_g, zeros_g, g_idx_cpu, levels, start, stop
             )
 
-        from . import _scales_for_storage
+        qweight_rows = math.ceil(in_features * bits / word_bits)
+        qweight = torch.empty((qweight_rows, out_features), dtype=torch.int32)
+        aligned = in_features % 32 == 0 and out_features % 32 == 0
+        def _run_blocks(ranges, pack_block):
+            workers_eff = max(1, min(int(workers or 1), len(ranges)))
+            if workers_eff == 1:
+                for i0, i1 in ranges:
+                    pack_block(i0, i1)
+                return
+            from concurrent.futures import ThreadPoolExecutor
 
-        real_scales = scales.detach().to(device="cpu", dtype=torch.float32).T.contiguous()
-        real_zero = zeros.detach().to(device="cpu", dtype=torch.float32).T.contiguous()
-        self.register_buffer(
-            "scales",
-            _scales_for_storage(real_scales, name=f"{self.name}.scales"),
+            with ThreadPoolExecutor(
+                max_workers=workers_eff, thread_name_prefix="pack codebook"
+            ) as ex:
+                futures = [ex.submit(pack_block, i0, i1) for i0, i1 in ranges]
+                for future in futures:
+                    future.result()
+
+        if bits == 4:
+            pack_factor = word_bits // bits
+            shifts = _pack_shifts(bits, pack_factor)
+            aligned_in = (in_features // pack_factor) * pack_factor
+            block = (
+                _pack_block_block_in(out_features, block_in, word_bits)
+                if aligned
+                else _pack_original_block_rows(out_features, pack_factor)
+            )
+            block = max(pack_factor, (block // pack_factor) * pack_factor)
+            ranges = [
+                (i0, min(i0 + block, aligned_in))
+                for i0 in range(0, aligned_in, block)
+            ]
+
+            def pack_block(i0, i1):
+                chunk = _get_codes(i0, i1).T.contiguous()
+                packed = _pack_codes_to_words(
+                    chunk, pack_factor, word_bits, shifts
+                )
+                dst = i0 // pack_factor
+                qweight[dst:dst + packed.shape[0]] = packed
+
+            _run_blocks(ranges, pack_block)
+            if aligned_in < in_features:
+                first_row = aligned_in // pack_factor
+                qweight[first_row:qweight_rows] = 0
+                tail = _get_codes(aligned_in, in_features).T.to(torch.int32).contiguous()
+                for lane in range(in_features - aligned_in):
+                    qweight[first_row] |= tail[lane] << (bits * lane)
+        else:
+            block = (
+                _pack_block_block_in(out_features, block_in, word_bits)
+                if aligned
+                else _pack_original_block_rows(out_features, 32)
+            )
+            block = max(32, (block // 32) * 32)
+            ranges = [
+                (i0, min(i0 + block, in_features))
+                for i0 in range(0, in_features, block)
+            ]
+
+            def pack_block(i0, i1):
+                chunk = _get_codes(i0, i1).T.contiguous()
+                packed = _pack_rows_3(chunk)
+                dst = (i0 // 32) * 3
+                qweight[dst:dst + packed.shape[0]] = packed
+
+            _run_blocks(ranges, pack_block)
+
+        qzeros = torch.zeros(
+            (num_groups, math.ceil(out_features * bits / word_bits)),
+            dtype=torch.int32,
         )
+        real_scales = (
+            scales.detach().to(device="cpu", dtype=torch.float32).T.contiguous()
+        )
+        real_zero = (
+            zeros.detach().to(device="cpu", dtype=torch.float32).T.contiguous()
+        )
+        stored_scales = _scales_for_storage(
+            real_scales, name=f"{self.name}.scales"
+        )
+
+        bias = getattr(linear, "bias", None)
+        self._register_pack_g_idx(g_idx)
+        self.register_buffer("scales", stored_scales)
+        if bias is not None:
+            self.register_buffer(
+                "bias", bias.detach().to(device="cpu").clone()
+            )
+        elif not hasattr(self, "bias"):
+            self.bias = None
+        self.register_buffer("qweight", qweight.to(dtype=self.pack_dtype))
+        self.register_buffer("qzeros", qzeros.to(dtype=self.pack_dtype))
+        self.qzero_format(format=2)
         self.register_buffer("sinq_zero", real_zero)
 
     def post_init(self):

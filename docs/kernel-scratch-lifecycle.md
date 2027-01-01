@@ -13562,6 +13562,128 @@ PyTorch CUDA schedule property observed on this torch build, not a public
 contract; a future reduction schedule change would be caught by the bitwise
 test rather than assumed.
 
+## SINQ codebook packing scratch
+
+This section covers the portable Torch packing path for SINQ NF4/NF3
+checkpoints (`SinqLinear._codebook_source`, `_codebook_codes` and
+`_pack_codebook`).  The tiled forward already bounds its decoded weight,
+activation and output planes in
+[Paro and SINQ wide row-chunked reductions](#paro-and-sinq-wide-row-chunked-reductions);
+this change leaves the inference forward unchanged.
+
+`SinqLinear._codebook_codes` previously widened the whole source weight to
+FP32 and allocated a full `[out_features, in_features]` int32 code matrix.
+`SinqLinear._pack_codebook` then copied those codes into another full FP32
+`packed_source.weight` and asked the shared GPTQ packer to re-encode the
+integer grid.  On a 4096x4096 NF4 layer those three full planes dominated the
+packing call, and each grew with the layer width.
+
+The replacement prepares only the small affine metadata once, then recovers
+codebook indices and packs them one input-column block at a time.  A distance
+chunk holds at most `CODEBOOK_DISTANCE_VALUES` (2^20) FP32 elements, with a
+24-column floor for wide output layers so the chunk stays vectorized; the
+absolute difference is taken in place, so only one distance plane is live.  The
+resulting uint8 block is passed straight to `_pack_codes_to_words` (NF4) or
+`_pack_rows_3` (NF3), the same word helpers the shared packer uses.  Explicit
+caller indices are sliced and moved to host per block, with the codebook-range
+check applied per block before any module buffer is registered.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full codebook packing planes"]
+        direction TB
+        W0["source weight"] --> W1["full FP32 weight copy"]
+        W1 --> C0["full int32 code matrix"]
+        C0 --> P0["full FP32 packed_source.weight"]
+        P0 --> P1["shared packer re-encodes FP32 codes"]
+        P1 --> Q0["qweight"]
+        S0["scales and sinq_zero"] --> B0["affine buffers"]
+    end
+    style W1 fill:#ffccc7,stroke:#cf1322
+    style C0 fill:#ffccc7,stroke:#cf1322
+    style P0 fill:#ffccc7,stroke:#cf1322
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded streaming codebook packing"]
+        direction TB
+        W2["source weight"] --> B2["input-column block"]
+        B2 --> C2["bounded FP32 chunk"]
+        C2 --> D2["in-place abs distance plane"]
+        D2 --> E2["uint8 code block"]
+        E2 --> F2["_pack_codes_to_words or _pack_rows_3"]
+        F2 --> Q2["qweight"]
+        X2["explicit uint8 codes"] --> B3["per-block slice and range check"]
+        B3 --> F2
+        S2["scales and sinq_zero"] --> A2["affine buffers"]
+    end
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Replay weight widening | Whole weight converted to FP32 | One input-column chunk converted per step |
+| Recovered indices | Full int32 `[out, in]` matrix | One uint8 input-column block, then packed and released |
+| Codebook distance plane | `[chunk, out, levels]` sub plus abs copy, 4M-element budget | In-place abs on one plane, 2^20-element target with a 24-column floor |
+| Shared packer input | Full FP32 `packed_source.weight` | Direct uint8 block through the shared word helpers |
+| Explicit codes | Full host copy plus full FP32 code plane | Per-block host slice, range check and pack |
+| Affine metadata | Stored after the shared packer | Validated and stored once; `qzeros` allocated as the zero shape |
+
+### Measured impact
+
+Measured on the shared host CPU with `torch.set_num_threads(4)` and the
+[`scripts/bench_sinq_codebook_pack.py`](../scripts/bench_sinq_codebook_pack.py)
+harness.  Peak is live storage bytes produced by Torch ops during one
+`SinqLinear.pack` call, excluding prepared inputs (Torch dispatch probe); latency
+is the median of three pack calls per arm.  Arms ran in separate processes on
+the same host with alternating order for four rounds per shape; the host was
+shared with other workers.  The measured per-round spread (IQR/median) reached
+25.9% on the slowest shape, so latency deltas below are reported against that
+noise floor; peak deltas were deterministic to the byte across rounds.
+
+| Case | Before peak | After peak | Peak change | Before median | After median | Latency change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| NF4 replay, `4096 x 4096`, g128 | 147.25 MiB | **20.19 MiB** | -127.06 MiB (-86.3%) | 769.7 ms | **504.0 ms** | -34.5% |
+| NF4 explicit, `4096 x 4096`, g128 | 83.25 MiB | **18.04 MiB** | -65.22 MiB (-78.3%) | 63.1 ms | **51.3 ms** | -18.7% |
+| NF4 replay, `4096 x 11008`, g128 | 378.60 MiB | **49.11 MiB** | -329.49 MiB (-87.0%) | 1218.0 ms | **1079.4 ms** | -11.4% |
+| NF3 replay, `4096 x 4096`, g128 | 144.75 MiB | **16.94 MiB** | -127.81 MiB (-88.3%) | 453.2 ms | **272.2 ms** | -39.9% |
+| NF4 replay, `1024 x 512`, g128 | 37.00 MiB | **6.55 MiB** | -30.46 MiB (-82.3%) | 21.5 ms | **12.5 ms** | -41.6% |
+
+Every shape is faster in median after the change; no shape regressed beyond the
+noise floor.  The `4096 x 11008` row keeps a bounded 24-column distance chunk
+so the wide output does not degrade into tiny per-column launches.
+
+The regression suite is
+[`tests/test_sinq_codebook_pack_scratch.py`](../tests/test_sinq_codebook_pack_scratch.py).
+It checks NF4/NF3 packed words against an independent LSB-first bit-stream
+oracle for aligned and unaligned widths, replay and explicit uint8 codes, and
+pins the CPU live-storage bounds and worker-count parity.  On the unmodified
+base `750c3552e`, 2 of its 19 tests fail at the peak assertions: NF4 replay
+`1024 x 512` peaked at 37.00 MiB against the 12 MiB bound, and NF4 explicit
+`2048 x 2048` peaked at 27.19 MiB against the 18 MiB bound; the other 17 pass.
+All 19 pass after the change.
+An independent cross-tree dump over 8 fixture cases (16 packed modules: NF4/NF3,
+aligned/unaligned, replay and explicit, CPU and CUDA source weight) compared `qweight`, `qzeros`,
+`scales`, `g_idx`, `bias`, `sinq_zero` and `qzero_format` bitwise with zero
+mismatches.
+
+```bash
+# Packing peak and latency (run in the base and branch trees):
+CUDA_VISIBLE_DEVICES=1 PYTHONPATH=$PWD /root/venv/bin/python \
+  scripts/bench_sinq_codebook_pack.py \
+  --in-features 4096 --out-features 4096 --group-size 128 --codebook nf4 --repeats 3
+
+# Regression suite:
+CUDA_VISIBLE_DEVICES=1 /root/venv/bin/python -m pytest -q \
+  tests/test_sinq_codebook_pack_scratch.py
+```
+
+Limitations: packing runs on CPU, so the measurements cover CPU host memory and
+latency only; CUDA/ROCm device peak is unchanged because the codebook packer
+never stages a full plane on the device.  The forward tiled decoder was audited
+and unchanged; its existing parity and scratch tests remain in
+`tests/kernels/test_sinq_tiled_scratch.py` and `tests/test_sinq.py`.
+
 ## AQLM quantization scratch
 
 This section covers transient allocations made while fitting and decoding AQLM
