@@ -234,3 +234,24 @@ def test_groupvit_vision_matches_joint_tower():
         output = standalone(pixel_values=pixels)
         torch.testing.assert_close(output.last_hidden_state, joint.vision_model(pixels, routes=[]), atol=0, rtol=0)
         torch.testing.assert_close(output.pooler_output, joint.vision_model(pixels), atol=0, rtol=0)
+
+
+def test_groupvit_vision_mixer_activation():
+    pytest.importorskip("transformers")
+    from transformers import GroupViTVisionConfig as ReferenceConfig
+    from transformers import GroupViTVisionModel as ReferenceModel
+
+    from gptqmodel.models.ports.groupvit.configuration import GroupViTVisionConfig
+
+    config = {**_PARITY_CONFIG["vision_config"], "hidden_act": "relu"}
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(77)
+        reference = ReferenceModel(ReferenceConfig(**config)).eval()
+        model = GroupViTVisionModel(GroupViTVisionConfig(**config)).eval()
+        pixels = torch.randn(2, 3, 8, 8)
+    model.load_state_dict({checkpoint_key(name): value for name, value in reference.state_dict().items()})
+    with torch.inference_mode():
+        expected = reference(pixel_values=pixels)
+        actual = model(pixel_values=pixels)
+    torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state)
+    torch.testing.assert_close(actual.pooler_output, expected.pooler_output)
