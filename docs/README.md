@@ -383,6 +383,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Tetra CUDA deep-rank and small-batch staging scratch](kernel-scratch-lifecycle.md#tetra-cuda-deep-rank-and-small-batch-staging-scratch)
 - [TWLA column-feedback scratch](kernel-scratch-lifecycle.md#twla-column-feedback-scratch)
 - [TWLA quantization scratch](kernel-scratch-lifecycle.md#twla-quantization-scratch)
+- [TWLA ILA-AMP validation search scratch](kernel-scratch-lifecycle.md#twla-ila-amp-validation-search-scratch)
 - [Portable AWQ GEMV and GEMV_FAST decode scratch](kernel-scratch-lifecycle.md#portable-awq-gemv-and-gemv_fast-decode-scratch)
 - [GEMV_FAST decode intermediate-plane tiling](kernel-scratch-lifecycle.md#gemv_fast-decode-intermediate-plane-tiling)
 - [Legacy AWQ GEMM dequantize-then-GEMM scratch](kernel-scratch-lifecycle.md#legacy-awq-gemm-dequantize-then-gemm-scratch) — Ada output-column tiles, Ada/Blackwell full-weight row chunks and fused bias rounding
