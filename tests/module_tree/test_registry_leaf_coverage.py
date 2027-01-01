@@ -257,6 +257,7 @@ CONFIG_PAYLOADS = {
         ("seggpt", "ports/seggpt"),
         ("vitmatte", "ports/vitmatte"),
         ("vitpose", "ports/vitpose"),
+        ("xclip", "ports/xclip"),
     )},
     "instructblipvideo": {"video_token_index": 19},
 }

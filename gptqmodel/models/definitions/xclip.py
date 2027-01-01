@@ -33,7 +33,11 @@ class XCLIPQModel(ViTQModel):
     modality = []
     calibration_device_modules = ("vision_model.embeddings", "vision_model.pre_layrnorm")
     lm_head = "visual_projection"
-    module_tree = ["vision_model", *ViTQModel.module_tree[1:]]
+    module_tree = ["vision_model", *ViTQModel.module_tree[1:-1], {
+        "message_fc:!": (),
+        "message_attn:!": (),
+        **ViTQModel.module_tree[-1],
+    }]
 
     def get_input_embeddings(self):
         return self.model.text_model.embeddings.token_embedding
@@ -59,6 +63,7 @@ class XCLIPVisionQModel(ViTMSNQModel):
     checkpoint_key_for_load = staticmethod(vision_checkpoint_key)
     checkpoint_key_for_lazy_load = staticmethod(vision_checkpoint_key)
     calibration_device_modules = ("embeddings", "pre_layrnorm")
+    module_tree = XCLIPQModel.module_tree[1:]
 
     def run_input_capture(self, example, use_cache, data_device):
         flags = example.get("interpolate_pos_encoding")

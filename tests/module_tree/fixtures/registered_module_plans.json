@@ -2144,6 +2144,8 @@
     "XCLIPQModel/gptq": {
       "layers": ["vision_model.encoder.layers"],
       "blocks": [
+        ["message_fc:!"],
+        ["message_attn:!"],
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
@@ -2155,6 +2157,8 @@
     "XCLIPVisionQModel/gptq": {
       "layers": ["encoder.layers"],
       "blocks": [
+        ["message_fc:!"],
+        ["message_attn:!"],
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
