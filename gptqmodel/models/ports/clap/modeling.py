@@ -10,9 +10,9 @@ from torch.nn import functional as F
 from ..donut.modeling import DonutPatchEmbedding
 from ..model_entry import TypedModelBase
 from ..native.roberta.modeling_roberta import RobertaModel
-from ..runtime import ModelOutput, can_return_tuple
+from ..runtime import BaseModelOutputWithPooling, ModelOutput, can_return_tuple
 from ..swin.modeling import SwinEncoder
-from .configuration import ClapConfig
+from .configuration import ClapAudioConfig, ClapConfig
 
 
 @dataclass
@@ -86,34 +86,19 @@ class ClapTextModel(RobertaModel):
     _supports_attention_backend = False
 
 
-class ClapModel(TypedModelBase):
+class ClapBase(TypedModelBase):
     _supports_sdpa = False
     _supports_flash_attn = False
     _supports_flex_attn = False
     _supports_attention_backend = False
-    config_class = ClapConfig
-    main_input_name = "input_features"
-    input_modalities = ("audio", "text")
-
-    def __init__(self, config):
-        super().__init__(config)
-        self.encoder = ClapAudioEncoder(config.audio_config)
-        if config.audio_config.enable_fusion:
-            self.encoder.patch_embedding = FusedPatchEmbedding(config.audio_config)
-        self.final_layernorm = nn.LayerNorm(config.audio_config.hidden_size, eps=config.audio_config.layer_norm_eps)
+    def _build_audio(self, config):
+        self.encoder = ClapAudioEncoder(config)
+        if config.enable_fusion:
+            self.encoder.patch_embedding = FusedPatchEmbedding(config)
+        self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.batch_norm = nn.BatchNorm2d(64)
-        self.text_model = ClapTextModel(config.text_config)
-        self.audio_projection = Projection(config.audio_config.hidden_size, config.projection_dim)
-        self.text_projection = Projection(config.text_config.hidden_size, config.projection_dim)
-        self.logit_scale_a = nn.Parameter(torch.zeros(()))
-        self.logit_scale_t = nn.Parameter(torch.zeros(()))
-        self.post_init()
 
-    def get_input_embeddings(self):
-        return self.text_model.get_input_embeddings()
-
-    def get_audio_features(self, input_features, is_longer=None):
-        fused = self.config.audio_config.enable_fusion
+    def _audio_states(self, input_features, is_longer, fused):
         views = 4 if fused else 1
         if input_features.ndim != 4 or input_features.shape[1:] != (views, 1001, 64):
             raise ValueError(f"Expected CLAP features [batch, {views}, 1001, 64]")
@@ -128,7 +113,53 @@ class ClapModel(TypedModelBase):
                 hidden, height, width, _ = stage(hidden, height, width)
         else:
             hidden = self.encoder(grid, return_dict=True).last_hidden_state
-        return F.normalize(self.audio_projection(self.final_layernorm(hidden).mean(1)), dim=-1)
+        return self.final_layernorm(hidden)
+
+
+class ClapAudioModel(ClapBase):
+    config_class = ClapAudioConfig
+    main_input_name = "input_features"
+    input_modalities = ("audio",)
+
+    def __init__(self, config):
+        super().__init__(config)
+        self._build_audio(config)
+        self.post_init()
+
+    def get_input_embeddings(self):
+        return self.encoder.patch_embedding.proj
+
+    @can_return_tuple
+    def forward(self, input_features, is_longer=None, **kwargs):
+        hidden = self._audio_states(input_features, is_longer, self.config.enable_fusion)
+        # Rejoin the four consecutive time ranges stacked along the mel axis.
+        side = self.config.image_size // self.config.patch_size[0] // 8
+        bands = hidden.transpose(1, 2).reshape(hidden.shape[0], hidden.shape[2], 4, side // 4, -1)
+        features = bands.transpose(2, 3).flatten(3)
+        return BaseModelOutputWithPooling(last_hidden_state=features, pooler_output=features.mean((2, 3)))
+
+
+class ClapModel(ClapBase):
+    config_class = ClapConfig
+    main_input_name = "input_features"
+    input_modalities = ("audio", "text")
+
+    def __init__(self, config):
+        super().__init__(config)
+        self._build_audio(config.audio_config)
+        self.text_model = ClapTextModel(config.text_config)
+        self.audio_projection = Projection(config.audio_config.hidden_size, config.projection_dim)
+        self.text_projection = Projection(config.text_config.hidden_size, config.projection_dim)
+        self.logit_scale_a = nn.Parameter(torch.zeros(()))
+        self.logit_scale_t = nn.Parameter(torch.zeros(()))
+        self.post_init()
+
+    def get_input_embeddings(self):
+        return self.text_model.get_input_embeddings()
+
+    def get_audio_features(self, input_features, is_longer=None):
+        hidden = self._audio_states(input_features, is_longer, self.config.audio_config.enable_fusion)
+        return F.normalize(self.audio_projection(hidden.mean(1)), dim=-1)
 
     def get_text_features(self, input_ids, attention_mask=None, **kwargs):
         output = self.text_model(input_ids, attention_mask=attention_mask, return_dict=True, **kwargs)

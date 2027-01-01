@@ -14,3 +14,9 @@ def checkpoint_key(name):
             return "final_layernorm." + key.removeprefix("norm.")
         return key.replace("patch_embed.", "encoder.patch_embedding.")
     return text_key(name)
+
+
+def audio_checkpoint_key(name):
+    if name.startswith("audio_encoder."):
+        name = "audio_model." + name
+    return checkpoint_key(name)

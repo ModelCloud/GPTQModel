@@ -16,6 +16,21 @@ class ClapAudioConfig(SwinConfig):
     num_mel_bins: int = 64
     patch_stride: list | tuple = (4, 4)
 
+    @classmethod
+    def _normalize_subconfigs(cls, options):
+        for old, new in (("spec_size", "image_size"), ("patch_embeds_hidden_size", "embed_dim"),
+                         ("patch_embed_input_channels", "num_channels"), ("num_attention_heads", "num_heads")):
+            if old in options:
+                options[new] = options.pop(old)
+        super()._normalize_subconfigs(options)
+
+    def __post_init__(self, **kwargs):
+        super().__post_init__(**kwargs)
+        if self.channels != 1 or self.image_size != 256 or self.num_mel_bins != 64:
+            raise ValueError("CLAP requires the 256-square HTSAT encoder with 64 mel bins")
+        if tuple(self.patch_stride) != self.patch_size:
+            raise ValueError("CLAP requires non-overlapping audio patches")
+
 
 class ClapTextConfig(RobertaConfig):
     model_type = "clap_text_model"
@@ -31,24 +46,7 @@ class ClapConfig(ModelingConfig):
     text_config: dict | ClapTextConfig | None = None
     projection_dim: int = 512
 
-    @classmethod
-    def _normalize_subconfigs(cls, options):
-        audio = options.get("audio_config")
-        if isinstance(audio, dict):
-            audio = audio.copy()
-            for old, new in (("spec_size", "image_size"), ("patch_embeds_hidden_size", "embed_dim"),
-                             ("patch_embed_input_channels", "num_channels"), ("num_attention_heads", "num_heads")):
-                if old in audio:
-                    audio[new] = audio.pop(old)
-            options["audio_config"] = audio
-        super()._normalize_subconfigs(options)
-
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
-        audio = self.audio_config
-        if audio.channels != 1 or audio.image_size != 256 or audio.num_mel_bins != 64:
-            raise ValueError("CLAP requires the 256-square HTSAT encoder with 64 mel bins")
-        if tuple(audio.patch_stride) != audio.patch_size:
-            raise ValueError("CLAP requires non-overlapping audio patches")
         if self.text_config.is_decoder or self.text_config.add_cross_attention:
             raise ValueError("CLAP requires bidirectional text encoding")
