@@ -244,9 +244,8 @@ class AllSparkAwqLinear(AWQuantLinear):
         along N. Uses the shared ``pack_awq`` helper so a checkpoint written
         here is byte-compatible with the other AWQ backends.
         """
-        from gptqmodel_torch.awq import awq_affine_codes
-
-        from ...quantization.awq.utils.packing_utils import pack_awq, source_weight_out_in
+        from ...quantization.awq.utils.packing_utils import source_weight_out_in
+        from ._awq_pack import pack_affine_awq
 
         del g_idx
         assert scales is not None and zeros is not None
@@ -257,10 +256,10 @@ class AllSparkAwqLinear(AWQuantLinear):
         weight = source_weight_out_in(linear)
         # Use the stored scale grid (#5605) and keep the source weight's
         # historical promotion with the FP32 affine offset.
-        intweight = awq_affine_codes(
-            weight, stored_scales, zeros, self.group_size, self.maxq, weight_dtype=weight.dtype,
-        ).t().to(torch.int32).contiguous()
-        qweight, qzeros = pack_awq(intweight, zeros.t().contiguous().to(torch.int32), self.bits)
+        qweight, qzeros = pack_affine_awq(
+            weight, stored_scales, zeros, self.group_size, self.bits,
+            context="AllSpark AWQ", weight_dtype=weight.dtype,
+        )
 
         self.register_buffer("scales", stored_scales.t().contiguous().clone())
         if linear.bias is not None:

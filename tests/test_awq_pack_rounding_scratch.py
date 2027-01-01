@@ -811,3 +811,47 @@ def test_torch_awq_pack_bounds_affine_scratch(device, bits):
     assert torch.equal(module.qzeros, expected[1])
     assert torch.equal(module.scales, scales.T)
     assert probe.peak_bytes <= (13 << 20) + module.qweight.nbytes, probe.peak_bytes
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA unavailable",
+))])
+def test_allspark_pack_bounds_affine_scratch(device):
+    from gptqmodel.nn_modules.qlinear.allspark_awq import AllSparkAwqLinear
+
+    n, k, group = 4224, 1024, 128
+    linear = torch.nn.Linear(k, n, bias=False, dtype=torch.float16, device=device)
+    with torch.no_grad():
+        linear.weight.uniform_(-64, 64)
+    scales = torch.rand(n, k // group, device=device) + 0.25
+    zeros = torch.randint(0, 256, scales.shape, device=device, dtype=torch.int32)
+    module = AllSparkAwqLinear(
+        bits=8, group_size=group, sym=False, desc_act=False, in_features=k, out_features=n,
+    )
+    with _AllocationProbe((linear.weight, scales, zeros)) as probe:
+        module.pack(linear, scales, zeros)
+    quotient = linear.weight.detach().double().reshape(n, -1, group) / scales.half().double().unsqueeze(-1)
+    codes = (quotient.round() + zeros.unsqueeze(-1)).clamp(0, 255).int().reshape(n, k)
+    for source, packed in ((codes, module.qweight), (zeros, module.qzeros)):
+        words = (source.T.reshape(-1, n // 4, 4).long() << torch.arange(0, 32, 8, device=device)).sum(-1)
+        assert torch.equal(words.int(), packed)
+    assert torch.equal(module.scales, scales.half().T)
+    assert probe.peak_bytes < 16 << 20
+
+
+@pytest.mark.parametrize("field", ["scales", "zeros"])
+def test_allspark_pack_rejects_broadcast_grid(field):
+    from gptqmodel.nn_modules.qlinear.allspark_awq import AllSparkAwqLinear
+
+    module = AllSparkAwqLinear(
+        bits=8, group_size=128, sym=False, desc_act=False, in_features=256, out_features=128,
+    )
+    linear = torch.nn.Linear(256, 128, bias=False, dtype=torch.float16)
+    grid = {"scales": torch.ones(128, 2), "zeros": torch.zeros(128, 2, dtype=torch.int32)}
+    module.pack(linear, **grid)
+    original = dict(module.named_buffers())
+    grid[field] = grid[field][:1]
+    with pytest.raises(ValueError, match=rf"{field}.*shape"):
+        module.pack(linear, **grid)
+    for name, tensor in original.items():
+        assert getattr(module, name) is tensor
