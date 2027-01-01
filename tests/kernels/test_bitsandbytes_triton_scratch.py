@@ -365,3 +365,21 @@ def test_portable_compressed_scale_expansion_is_chunked_and_bitwise_exact():
         + state.offset
     )
     assert torch.equal(actual, expected)
+
+
+@requires_gpu
+@pytest.mark.parametrize("rows", [1, 128])
+@pytest.mark.parametrize("field", ["activation", "bias", "code", "absmax", "offset"])
+def test_logical_negative_operands(rows, field):
+    packed, state = _state(64, 128, compressed=field != "absmax")
+    x = torch.ones((rows, 128), device="cuda", dtype=torch.float16)
+    bias = torch.ones(64, device="cuda", dtype=torch.float16)
+    expected = bt.matmul_4bit(x, packed, state, bias)
+    if field == "activation":
+        x = torch._neg_view(-x)
+    elif field == "bias":
+        bias = torch._neg_view(-bias)
+    else:
+        setattr(state, field, torch._neg_view(-getattr(state, field)))
+    actual = bt.matmul_4bit(x, packed, state, bias)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)

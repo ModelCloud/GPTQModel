@@ -138,6 +138,7 @@ def _uniform_flat_stride(tensor: torch.Tensor) -> Optional[int]:
 def _flat_operand(tensor: torch.Tensor):
     """Pass a flat operand and its element stride without copying when possible."""
 
+    tensor = tensor.resolve_neg()
     stride = _uniform_flat_stride(tensor)
     if stride is None:
         return tensor.reshape(-1).contiguous(), 1
@@ -147,6 +148,7 @@ def _flat_operand(tensor: torch.Tensor):
 def _activation_view(x: torch.Tensor, in_features: int):
     """Return a two-dimensional activation view and its row/column strides."""
 
+    x = x.resolve_neg()
     if x.ndim == 2 and x.shape[1] == in_features:
         view = x
     else:
@@ -376,6 +378,7 @@ def matmul_4bit(
             absmax_arg, absmax_stride = _flat_operand(absmax)
             nested_code, nested_code_stride = _flat_operand(code)
             nested_scale, nested_scale_stride = _flat_operand(nested)
+            offset = offset.resolve_neg()
         else:
             # Preserve the portable fallback for non-standard compressed state.
             absmax_arg = _absmax_fp32(quant_state)
