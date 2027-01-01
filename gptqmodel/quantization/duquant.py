@@ -112,8 +112,8 @@ def _validate_finite_2d(
         raise ValueError(f"DuQuant {name} must be non-empty.")
     if not tensor.is_floating_point():
         raise ValueError(f"DuQuant {name} must be floating point.")
-    rows, columns = int(tensor.shape[0]), int(tensor.shape[1])
-    rows_per_chunk = max(1, _VALIDATE_CHUNK_VALUES // max(1, columns))
+    rows, width = int(tensor.shape[0]), int(tensor.shape[1])
+    rows_per_chunk = max(1, _VALIDATE_CHUNK_VALUES // max(1, width))
     for start in range(0, rows, rows_per_chunk):
         if not bool(torch.isfinite(tensor[start : min(start + rows_per_chunk, rows)]).all()):
             raise ValueError(f"DuQuant {name} must contain only finite values.")
