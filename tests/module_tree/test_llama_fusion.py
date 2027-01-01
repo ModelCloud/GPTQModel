@@ -30,7 +30,7 @@ from gptqmodel.utils.marlin import marlin_runtime_available, marlin_runtime_erro
 
 
 def _wrapper(method="gptq", dtype=torch.float16, device="cpu", *, quantized=True, automatic=None, dynamic=None,
-             kv_heads=2, bits=4, native=False, canonical=False, definition=LlamaQModel, native_port=False):
+             kv_heads=2, bits=4, native=False, canonical=False, definition=LlamaQModel, native_port=False, hidden_size=None):
     if native and CUDA_HOME is None and not marlin_runtime_available(dtype):
         reason = marlin_runtime_error(dtype).partition(" | ")[0]
         pytest.skip(f"Native Marlin extension unavailable for {dtype}: {reason}")
@@ -41,7 +41,7 @@ def _wrapper(method="gptq", dtype=torch.float16, device="cpu", *, quantized=True
     # Llama port instead of the legacy stock Transformer module names.
     from tests.test_llama_local_port import local_model
 
-    hidden_size = 128 if aligned else 64
+    hidden_size = hidden_size or (128 if aligned else 64)
     model = local_model(
         "llama", hidden_size=hidden_size, intermediate_size=256 if aligned else 128,
         num_hidden_layers=2, num_attention_heads=4, num_key_value_heads=kv_heads,
@@ -858,9 +858,9 @@ def test_fuse_then_optimize_keeps_dynamo_resume_helpers(monkeypatch):
     """
     execute = fusion._FusionGroup.execute
 
-    def breaking_execute(group, x):
+    def breaking_execute(group, x, **kwargs):
         torch._dynamo.graph_break()
-        return execute(group, x)
+        return execute(group, x, **kwargs)
 
     monkeypatch.setattr(fusion._FusionGroup, "execute", breaking_execute)
     model, _ = _wrapper("gptq")

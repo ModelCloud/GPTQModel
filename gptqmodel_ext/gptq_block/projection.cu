@@ -205,3 +205,13 @@ extern "C" __global__ void cutlass_project_stage(
         }
     }
 }
+
+// Preserve the activation rounding boundary before the gated product.
+extern "C" __global__ void cutlass_project_silu(const scalar* pair, scalar* out, int width, int size) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= size) return;
+    int j = i + (i / width) * width;
+    float gate = wide(pair[j]);
+    scalar activation = narrow(gate / (1.0f + expf(-gate)));
+    out[i] = narrow(wide(activation) * wide(pair[j + width]));
+}

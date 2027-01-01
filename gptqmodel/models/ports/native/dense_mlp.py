@@ -15,6 +15,8 @@ class ActivatedGatedMLP(GatedMLP):
     def forward(self, x):
         return self.down(self.act_fn(self.gate(x)) * self.up(x))
 
+    forward.gated_projection_tail = ("gate", "up", "act_fn", "down")
+
 
 class DenseDecoderMLP(ActivatedGatedMLP):
     """Bias-free decoder MLP with the standard hidden_act configuration."""

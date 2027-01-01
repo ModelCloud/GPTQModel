@@ -21,11 +21,12 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import lru_cache, update_wrapper
 from types import CellType, FunctionType, MethodType
+from weakref import WeakKeyDictionary
 
 import torch
 
 from ..nn_modules.qlinear import _check_forward_dtype
-from ..nn_modules.qlinear._projection_op import COMPILED_PROJECTIONS, HAS_NATIVE_PROJECTION
+from ..nn_modules.qlinear._projection_op import COMPILED_PROJECTIONS, HAS_NATIVE_PROJECTION, StripeLaunch
 from ..nn_modules.qlinear._runtime_cache import tensor_cache_key
 from ..utils.marlin import marlin_pad_dim, replace_parameter
 from ..utils.model import get_layers_with_prefixes
@@ -55,6 +56,49 @@ class ContinuousProjections:
     def __init__(self, policy):
         self.policy = policy
         self.graphs = {}
+        self.native_calls = 0
+        self.captures = 0
+        self.replays = 0
+        self.regions = WeakKeyDictionary()
+        self.capture_stream = None
+        self.scratch = {}
+
+    def native(self, launch, x, prefill):
+        self.native_calls += 1
+        if self.policy.mode != "reduce-overhead" or torch.cuda.is_current_stream_capturing():
+            return launch(x)
+        # Native dispatch serializes steps on one stream. Copy results out before
+        # the next layer reuses these buffers, including across phase boundaries.
+        stream = torch.cuda.current_stream(x.device)
+        buckets = self.regions.setdefault(launch, {})
+        key = (prefill, x.shape)
+        entry = buckets.get(key)
+        if entry is None:
+            if self.capture_stream is None:
+                self.capture_stream = torch.cuda.Stream(device=x.device)
+
+            # NVRTC and CUDA module loading must finish before stream capture.
+            shape = (x.shape, x.device, x.dtype, launch.n, launch.down.n if launch.down else None)
+            if shape not in self.scratch:
+                self.scratch[shape] = (torch.empty_like(x), launch.buffers(x))
+            static, buffers = self.scratch[shape]
+            launch(x, buffers)
+            graph = torch.cuda.CUDAGraph()
+            self.capture_stream.wait_stream(stream)
+            with torch.cuda.stream(self.capture_stream):
+                graph.capture_begin(capture_error_mode="thread_local")
+                try:
+                    output = launch(static, buffers)
+                finally:
+                    graph.capture_end()
+            stream.wait_stream(self.capture_stream)
+            self.captures += 1
+            buckets[key] = entry = (static, graph, output)
+        static, graph, output = entry
+        static.copy_(x)
+        graph.replay()
+        self.replays += 1
+        return output.clone()
 
     @contextmanager
     def __call__(self, prefill, max_rows):
@@ -275,6 +319,9 @@ def _parent_template(forward, names):
     # entire original forward here would run its side effects twice.
     prelude[1].body = original_continuation
     prelude[1].orelse = node.body[first_statement:]
+    if getattr(original, "gated_projection_tail", ())[:2] == names:
+        prelude[0].value.keywords.append(ast.keyword(arg="region", value=ast.Constant(True)))
+        prelude.insert(1, ast.parse("if __gptq_is_tensor(__gptq_outputs): return __gptq_outputs").body[0])
     node.body = [entry, *node.body[:first_statement], *prelude]
     node.name = "__gptq_direct_forward"
     node.decorator_list = []
@@ -288,7 +335,7 @@ def _parent_template(forward, names):
 
 
 def _mutation_guard(parent, modules, names, packed=None, *, fields=_FIELDS, tensors=_TENSORS,
-                    axes=_SHARED_OPERANDS, mappings=()):
+                    axes=_SHARED_OPERANDS, mappings=(), native=False):
     """Compile direct dictionary bindings and tensor version/storage checks.
 
     The guard creates no metadata tuples and performs no nn.Module attribute
@@ -357,6 +404,8 @@ def _mutation_guard(parent, modules, names, packed=None, *, fields=_FIELDS, tens
                            f"{ref}.dtype is {bind(tensor.dtype)}",
                            f"{ref}.device == {bind(tensor.device)}",
                            f"{ref}.shape == {tuple(tensor.shape)!r}"))
+            if native:
+                checks.extend((f"{ref}.stride() == {tensor.stride()!r}", f"not {ref}.is_neg()"))
             if tensor.is_floating_point():
                 checks.append(f"not {ref}.requires_grad")
     # Native scratch is written by kernels, so its version is deliberately not
@@ -564,6 +613,7 @@ class _FusionGroup:
         self.installed_clears = []
         self.calls = 0
         self.trace_fusion = False
+        self._stripe = None
 
     # The published record is the execution contract. These properties keep the
     # historical attribute surface for tests, benchmarks and callers that read
@@ -772,6 +822,7 @@ class _FusionGroup:
             gc.collect()
 
     def _invalidate_locked(self):
+        self._stripe = None
         state = self._published
         if state is None:
             return
@@ -870,28 +921,35 @@ class _FusionGroup:
             )
             return True
 
-    def _trace_projection(self, x, continuous=None):
+    def _trace_projection(self, x, continuous=None, *, bind=False, down_name=None):
         spec = self.kernel
-        bits = self.modules[0].bits
-        if not self.trace_fusion or bits not in spec.compiled_projection_bits:
+        modules, names, widths = self.modules, self.names, self.widths
+        if down_name is not None:
+            down = getattr(self.parent, down_name)
+            if kernel_spec(down) is not spec or down.in_features != x.shape[-1]:
+                return None
+            down._ensure_decode_caches()
+            modules, names, widths = (down,), (down_name,), (down.out_features,)
+        bits = modules[0].bits
+        if not self.trace_fusion or bits not in spec.compiled_projection_bits or (bind and bits != 4):
             return None
         lanes = 32 // bits
         if (torch.is_grad_enabled()
                 or x.dtype not in (torch.float16, torch.bfloat16) or not x.is_cuda
                 or not HAS_NATIVE_PROJECTION or torch.cuda.get_device_capability(x.device)[0] < 8
-                or not x.is_contiguous() or len(self.modules) not in (2, 3)
+                or not x.is_contiguous() or (down_name is None and len(modules) not in (2, 3))
                 or x.numel() == 0 or x.shape[-1] % lanes or x.numel() >= 2**31
                 or x.numel() // x.shape[-1] > 65535 * 16
-                or max(x.shape[-1], x.numel() // x.shape[-1]) * sum(self.widths) >= 2**31):
+                or max(x.shape[-1], x.numel() // x.shape[-1]) * sum(widths) >= 2**31):
             return None
         operands = []
-        scale_dtype = getattr(self.modules[0], spec.scale_name).dtype
+        scale_dtype = getattr(modules[0], spec.scale_name).dtype
         if scale_dtype not in (torch.float16, torch.bfloat16):
             return None
         # A zero-length operand preserves the graph signature without allocating
         # an output-width vector or executing a bias addition.
-        no_bias = x.new_empty(0) if self.modules[0].bias is None else None
-        for name, module in zip(self.names, self.modules):
+        no_bias = x.new_empty(0) if modules[0].bias is None else None
+        for name, module in zip(names, modules):
             index = getattr(module, spec.shared_input_index, None)
             weight = getattr(module, spec.weight_name)
             zeros = getattr(module, spec.zero_name)
@@ -904,7 +962,7 @@ class _FusionGroup:
                     or module._backward_pre_hooks or module.online_full_had or module.online_partial_had
                     or module._streaming_enabled or module.gptq_signed_scales
                     or "forward" in module.__dict__
-                    or module.out_features != self.widths[len(operands) // 5]
+                    or module.out_features != widths[len(operands) // 5]
                     or weight.shape != (module.in_features // lanes, module.out_features)
                     or zeros.shape != (scales.shape[0], module.out_features // lanes)
                     or scales.shape[1] != module.out_features
@@ -921,16 +979,47 @@ class _FusionGroup:
                 return None
             if any(t.stride(1) != 1 or t.stride(0) * t.shape[0] >= 2**31 for t in tensors[:3]):
                 return None
+            if bind and any(t.is_neg() for t in tensors):
+                return None
             operands.extend(tensors)
-        for module in self.modules:
+        for module in modules:
             _check_forward_dtype(module, (x,), {})
+        if bind:
+            guard = _mutation_guard(
+                self.parent, modules, names, fields=(*self.fields, "_streaming_enabled",
+                    "_gptq_signed_scales", "_decode_fit_cache", "_forward_dtype_lock"),
+                tensors=tuple(dict.fromkeys((*self.tensors, spec.shared_input_index))),
+                mappings=self.kernel.private_mappings, native=True,
+            )
+            return StripeLaunch(x, operands, guard)
         op = COMPILED_PROJECTIONS[bits]
         if continuous is not None:
             runner, prefill, max_rows = continuous
-            return runner.project(op, x, operands, prefill, max_rows).split(self.widths, dim=-1)
-        return op(x, operands).split(self.widths, dim=-1)
+            return runner.project(op, x, operands, prefill, max_rows).split(widths, dim=-1)
+        return op(x, operands).split(widths, dim=-1)
 
-    def execute(self, x):
+    def _bind_region(self, x, region):
+        launch = self._trace_projection(x, bind=True)
+        if launch is None or not region or self.widths[0] != self.widths[1]:
+            return launch
+        _, _, activation, down = self.native_forward.gated_projection_tail
+        act = getattr(self.parent, activation)
+        if (type(act) is not torch.nn.SiLU or act.inplace or "forward" in vars(act)
+                or act._forward_hooks or act._forward_pre_hooks or act._backward_hooks or act._backward_pre_hooks):
+            return launch
+        tail = self._trace_projection(x.new_empty((1, self.widths[0])), bind=True, down_name=down)
+        if tail is not None:
+            launch.bind_down(tail)
+            guard = launch.guard
+            children = self.parent._modules
+            launch.guard = lambda: (
+                guard() and tail.guard() and children.get(activation) is act and not act.inplace
+                and "forward" not in vars(act) and not act._forward_hooks and not act._forward_pre_hooks
+                and not act._backward_hooks and not act._backward_pre_hooks
+            )
+        return launch
+
+    def execute(self, x, *, region=False):
         if (not self.active or self.parent_state["training"] or x.requires_grad
                 or self.parent_forward is not self.native_forward
                 or torch.nn.modules.module._global_forward_pre_hooks
@@ -939,7 +1028,22 @@ class _FusionGroup:
         if dynamo_is_compiling():
             return self._trace_projection(x)
         if self.trace_fusion and (continuous := _continuous_projection.get()) is not None:
-            result = self._trace_projection(x, continuous)
+            runner, prefill, limit = continuous
+            if (runner.policy.backend == "inductor" and runner.policy.mode in (None, "default", "reduce-overhead")
+                    and x.is_cuda and x.is_contiguous() and not x.is_neg() and not torch.is_grad_enabled()
+                    and x.shape[-1] >= 512 and 0 < x.numel() // x.shape[-1] <= min(2, limit)):
+                with self._lock:
+                    launch = self._stripe
+                    # A local reference leases all pointer owners through the launch.
+                    if launch is None or (not region and launch.down is not None) or not launch.guard():
+                        launch = self._stripe = self._bind_region(x, region)
+                if launch is not None and (x.device, x.dtype, x.shape[-1]) == (launch.device, launch.dtype, launch.k):
+                    with torch.cuda.device(x.device):
+                        output = runner.native(launch, x, prefill)
+                        return output if launch.down is not None else output.split(self.widths, dim=-1)
+                result = None
+            else:
+                result = self._trace_projection(x, continuous)
             if result is not None:
                 return result
         # Base, partial and segmented requests take the native path. Never
@@ -996,7 +1100,7 @@ class _FusionGroup:
             return False
         original, code, wrappers = template
         namespace = original.__globals__.copy()
-        namespace.update(__gptq_execute=self.execute, __gptq_fallback=self._fallback,
+        namespace.update(__gptq_execute=self.execute, __gptq_is_tensor=torch.is_tensor, __gptq_fallback=self._fallback,
                          __gptq_group_state=vars(self), __gptq_native_forward=self.native_forward)
         # Dynamo caches transformed bytecode per code object and, on a graph
         # break, writes its resume helpers into the frame's globals. Every
