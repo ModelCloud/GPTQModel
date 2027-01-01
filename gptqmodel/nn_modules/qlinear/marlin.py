@@ -53,9 +53,8 @@ from ...utils.marlin import (
     marlin_sort_g_idx,
     marlin_stream_workspace,
     marlin_validate_runtime_device,
-    marlin_zero_points,
+    packed_to_marlin_zero_points,
     replace_parameter,
-    unpack_cols,
 )
 from ...utils.marlin_scalar_type import scalar_types
 from ...utils.rocm import IS_ROCM
@@ -660,12 +659,8 @@ class MarlinLinear(GPTQQuantLinear):
                             padded_k: int) -> torch.Tensor:
         """Permute GPTQ packed zero points into Marlin's runtime layout.
 
-        GPTQ packs consecutive output lanes into each int32 word (the same
-        natural order ``unpack_qzero_lanes`` reads), so ``unpack_cols`` already
-        yields the column order ``marlin_zero_points`` permutes. Unlike AWQ
-        there is no dequantizer interleave to undo first. Padded columns and
-        groups carry a zero zero point and stay inert because their weights and
-        scales are zero too.
+        GPTQ words use natural column order. Gather their lanes directly in
+        Marlin order without staging a full logical plane on CPU or GPU.
         """
 
         padded_groups = 1 if marlin_group_size == -1 else padded_k // marlin_group_size
@@ -679,8 +674,7 @@ class MarlinLinear(GPTQQuantLinear):
             self.bits,
             layout="GPTQ",
         )
-        logical = unpack_cols(padded, self.bits, padded_groups, padded_n)
-        return marlin_zero_points(logical, padded_groups, padded_n, self.bits)
+        return packed_to_marlin_zero_points(padded, padded_groups, padded_n, self.bits, awq=False)
 
     def _save_to_state_dict(self, destination, prefix, keep_vars):
         if getattr(self, "_marlin_repacked", False):

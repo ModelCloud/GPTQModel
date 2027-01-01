@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from functools import partial
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -878,3 +879,29 @@ def test_marlin_zero_points_single_scratch_tile(bits, awq):
     assert torch.equal(result.cpu(), expected)
     # One expanded tile and the column maps, including allocator rounding.
     assert peak - result.nbytes <= 320 * 1024, peak - result.nbytes
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=[
+    pytest.mark.cuda, pytest.mark.skipif(not requires_nvidia_cuda(), reason="NVIDIA CUDA required")
+])])
+def test_gptq_marlin_packed_zero_points(bits, device):
+    groups, size_n = 129, 1024
+    zeros = torch.randint(0, 1 << bits, (groups, size_n), dtype=torch.int32)
+    packed = _pack_gptq_n(zeros, bits)
+    layer = SimpleNamespace(bits=bits, qzeros=packed.to(device), out_features=size_n,
+                            in_features=groups * GROUP_SIZE)
+    for extra in (0, 1):
+        padded_n = size_n + extra * 64
+        padded_k = (groups + extra) * GROUP_SIZE
+        prepare = partial(MarlinLinear._marlin_zero_points, layer, GROUP_SIZE, padded_n, padded_k)
+        if device == "cuda":
+            peak, result = _peak_delta(layer.qzeros.device, prepare)
+            if not extra:
+                # The natural-order GPTQ codes must never expand beyond one tile and the column maps.
+                assert peak - result.nbytes <= 320 * 1024, peak - result.nbytes
+        else:
+            result = prepare()
+        logical = torch.nn.functional.pad(zeros, (0, padded_n - size_n, 0, extra))
+        assert torch.equal(result.cpu(), _marlin_zero_points_reference(logical, padded_n, bits))
+        assert torch.equal(layer.qzeros.cpu(), packed)
