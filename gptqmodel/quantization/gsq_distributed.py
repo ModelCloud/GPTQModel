@@ -57,6 +57,14 @@ def _compact_empty(shape, dtype, device, expanded):
     return storage.expand(shape) if expanded else storage
 
 
+def _byte_view(tensor):
+    # A one-element slice is contiguous even when its final stride is
+    # non-unit. dtype reinterpretation still requires a unit stride.
+    if tensor.numel() == 1:
+        return tensor.as_strided((1,), (1,)).view(torch.uint8)
+    return tensor.reshape(-1).view(torch.uint8)
+
+
 class GSQDistributed:
     """Coordinate an already initialized Gloo or NCCL process group.
 
@@ -141,7 +149,7 @@ class GSQDistributed:
         if target.numel() == 0:
             return
         if target.is_contiguous():
-            flat = target.reshape(-1).view(torch.uint8)
+            flat = _byte_view(target)
             for start in range(0, flat.numel(), _BROADCAST_CHUNK_BYTES):
                 destination = flat[start:start + _BROADCAST_CHUNK_BYTES]
                 payload = destination.to(self._collective_device)
@@ -158,7 +166,7 @@ class GSQDistributed:
             direct = view.is_contiguous() and view.device == self._collective_device
             if self.is_primary:
                 if direct:
-                    payload = view.reshape(-1).view(torch.uint8)
+                    payload = _byte_view(view)
                 else:
                     buffer = torch.empty(view.shape, dtype=view.dtype,
                                          device=self._collective_device)
@@ -169,7 +177,7 @@ class GSQDistributed:
                     del payload, buffer
             else:
                 if direct:
-                    payload = view.reshape(-1).view(torch.uint8)
+                    payload = _byte_view(view)
                 else:
                     buffer = torch.empty(view.shape, dtype=view.dtype,
                                          device=self._collective_device)

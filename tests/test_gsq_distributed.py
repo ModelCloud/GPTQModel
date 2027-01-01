@@ -345,7 +345,19 @@ def _failures(context):
     assert context.mean_loss(2., 3) == 2.
 
 
+def _singleton(context):
+    expected = torch.arange(15.).reshape(5, 3).t()
+    module = torch.nn.Module()
+    module.register_buffer('bank', expected.clone() if context.is_primary else torch.zeros_like(expected))
+    with patch.object(gsq_distributed, '_BROADCAST_CHUNK_BYTES', 16):
+        context.sync_quantizers({'q': module})
+    torch.testing.assert_close(module.bank, expected)
+    scalar = torch.arange(10.)[3:4:3]
+    assert context.primary_call(lambda: scalar).item() == 3
+
+
 def _compact_primary(context):
+    _singleton(context)
     shape = (4, 1024, 1024)
 
     def bank():
