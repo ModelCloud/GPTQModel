@@ -142,11 +142,12 @@ def test_macaq_weight_quantizer_lifetime_fix_preserves_packed_bytes():
 
 
 def test_macaq_weight_quantizer_releases_rotation_scratch_before_flip():
-    """Pre-scaled weight/Hessian and rotated Hessian are dead by the sweep.
+    """Pre-scaled weight/Hessian are dead and the sweep reuses the rotated Hessian.
 
     Without the explicit releases all three stay referenced for the whole flip
     sweep: two extra C^2 fp32 Hessian copies and a C^2 weight copy per module,
-    while every module of a layer runs concurrently.
+    while every module of a layer runs concurrently.  The rotated Hessian is
+    now the metric directly instead of a clone of a second copy.
     """
 
     torch.manual_seed(0)
@@ -156,12 +157,14 @@ def test_macaq_weight_quantizer_releases_rotation_scratch_before_flip():
 
     real_rotate = macaq.rotate_blocks
     rotations = []
+    rotate_storage = []
 
     def tracked_rotate(x, bh):
         # Detach from rotate_blocks' internal reshape view chain so the weakref
         # to the returned tensor follows the object `rotated_hessian` views.
         out = real_rotate(x, bh).clone()
         rotations.append((weakref.ref(x), weakref.ref(out)))
+        rotate_storage.append(out.untyped_storage().data_ptr())
         return out
 
     real_flip = macaq.flip_refine_levels
@@ -169,9 +172,12 @@ def test_macaq_weight_quantizer_releases_rotation_scratch_before_flip():
 
     def probe_flip(*args, **kwargs):
         gc.collect()
-        alive_at_flip["pre_scaled_weight"] = rotations[0][0]() is not None
-        alive_at_flip["pre_scaled_hessian"] = rotations[1][0]() is not None
-        alive_at_flip["rotated_hessian"] = rotations[2][1]() is not None
+        alive_at_flip["pre_scaled_hessian"] = rotations[0][0]() is not None
+        alive_at_flip["rotated_hessian_is_flip_metric"] = (
+            args[3].untyped_storage().data_ptr() == rotate_storage[1]
+        )
+        alive_at_flip["pre_scaled_weight"] = rotations[2][0]() is not None
+        alive_at_flip["rotated_weight"] = rotations[2][1]() is not None
         return real_flip(*args, **kwargs)
 
     with patch.object(macaq, "rotate_blocks", tracked_rotate), patch.object(
@@ -181,9 +187,10 @@ def test_macaq_weight_quantizer_releases_rotation_scratch_before_flip():
 
     assert len(rotations) == 3
     assert alive_at_flip == {
-        "pre_scaled_weight": False,
         "pre_scaled_hessian": False,
-        "rotated_hessian": False,
+        "rotated_hessian_is_flip_metric": True,
+        "pre_scaled_weight": False,
+        "rotated_weight": True,
     }
 
 

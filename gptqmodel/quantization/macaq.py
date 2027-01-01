@@ -105,10 +105,7 @@ def _build_e2m1_pair_table() -> torch.Tensor:
         sign = -1.0 if nibble & 8 else 1.0
         magnitude = E2M1_MAGNITUDE_VALUES[nibble & 7]
         nibble_values.append(sign * magnitude)
-    rows = [
-        (nibble_values[byte & 0x0F], nibble_values[byte >> 4])
-        for byte in range(256)
-    ]
+    rows = [(nibble_values[byte & 0x0F], nibble_values[byte >> 4]) for byte in range(256)]
     return torch.tensor(rows, dtype=torch.float32, device="cpu")
 
 
@@ -127,6 +124,17 @@ _MACAQ_TILE_ELEMENTS = 1 << 22
 _MACAQ_SCREEN_TILE_ELEMENTS = 1 << 21
 _MACAQ_SWEEP_TILE_ELEMENTS = 1 << 21
 _MACAQ_LOSS_CHUNK_BYTES = 8 * 1024 * 1024
+#: ``torch.std(dim=0)`` reserves an O(numel) reduction workspace on CUDA.  A
+#: wide weight is measured in 512-column chunks so that workspace stays
+#: bounded while avoiding the extra launches of narrower chunks; the
+#: per-column reduction is unchanged and the stored BF16 pre-scale is
+#: preserved (only last-bit FP32 std noise differs above 2048 rows).
+_MACAQ_STD_CHUNK_COLUMNS = 512
+_MACAQ_STD_CHUNK_MIN_ELEMENTS = 1 << 20
+#: The second block-Hadamard pass on the Hessian is separable by column.  A
+#: 512-column chunk bounds the contiguous transpose to 8 MiB for a 4096-wide
+#: layer while reproducing the full-width matmul bitwise on CPU and CUDA.
+_MACAQ_HESSIAN_TILE_COLUMNS = 512
 
 #: Nibble code for every signed-grid index: ``(sign << 3) | magnitude``.
 E2M1_NIBBLE_TABLE = torch.tensor(
@@ -148,11 +156,35 @@ def rotate_blocks(x: torch.Tensor, bh: torch.Tensor) -> torch.Tensor:
 
     block = bh.shape[0]
     if x.shape[-1] % block:
-        raise ValueError(
-            f"MACaQ: last dimension {x.shape[-1]} is not divisible by the Hadamard block {block}."
-        )
+        raise ValueError(f"MACaQ: last dimension {x.shape[-1]} is not divisible by the Hadamard block {block}.")
     lead = x.shape[:-1]
     return (x.reshape(*lead, x.shape[-1] // block, block) @ bh.to(x.dtype)).reshape(*lead, x.shape[-1])
+
+
+def _rotate_hessian_columns(rotated_inner: torch.Tensor, bh: torch.Tensor) -> torch.Tensor:
+    """Second Hessian rotation, tiled by columns of ``rotated_inner``.
+
+    The original sequence is ``rotate_blocks(rotate_blocks(H, bh).T, bh).T``.
+    Its second pass transforms each column of ``rotate_blocks(H, bh)``
+    independently.  For wide Hessians the full-width transposed copy and the
+    full-width output are both O(C^2) planes; processing column chunks keeps
+    only one chunk of each, while writing into the same transposed layout the
+    full call produced.  The 512-column chunk matches the full-width matmul
+    bitwise on CPU and on the validated CUDA GPUs.
+    """
+
+    columns = rotated_inner.shape[-1]
+    if rotated_inner.shape[0] != columns:
+        raise ValueError(f"MACaQ: Hessian rotation expects a square matrix, got {tuple(rotated_inner.shape)}.")
+    if columns <= _MACAQ_HESSIAN_TILE_COLUMNS:
+        return rotate_blocks(rotated_inner.T, bh).T
+    rotated = torch.empty_like(rotated_inner)
+    for start in range(0, columns, _MACAQ_HESSIAN_TILE_COLUMNS):
+        stop = min(start + _MACAQ_HESSIAN_TILE_COLUMNS, columns)
+        chunk = rotate_blocks(rotated_inner[:, start:stop].T, bh)
+        rotated[start:stop].copy_(chunk)
+        del chunk
+    return rotated.T
 
 
 def restore_weight_frame(
@@ -195,27 +227,36 @@ def balance_pre_scale_from_diag(
     clamped into a plausible-looking scale.
     """
 
-    weight = weight.float()
     if weight.ndim != 2:
         raise ValueError(f"MACaQ: balance pre-scale expects a 2-D weight, got shape {tuple(weight.shape)}.")
-    if weight.shape[0] == 0:
+    weight_rows, weight_columns = weight.shape
+    if weight_rows == 0:
         raise ValueError("MACaQ: balance pre-scale needs at least one output row.")
-    if weight.shape[0] == 1:
-        # `torch.std` defaults to the unbiased estimate (correction=1), which
-        # is 0/0 for one sample.  The population standard deviation is well
-        # defined here and is exactly zero; the floor below keeps the result
-        # finite instead of clamping NaN into a plausible-looking scale.
-        w_std = weight.std(dim=0, correction=0)
+    # ``torch.std`` defaults to the unbiased estimate (correction=1), which is
+    # 0/0 for one sample.  The population standard deviation is well defined
+    # there and is exactly zero; the floor below keeps the result finite.
+    correction = int(weight_rows > 1)
+    if weight_columns > _MACAQ_STD_CHUNK_COLUMNS and weight.numel() > _MACAQ_STD_CHUNK_MIN_ELEMENTS:
+        # A single ``torch.std(dim=0)`` call reserves an O(numel) CUDA
+        # reduction workspace.  Each column reduces independently, so a
+        # column chunk bounds that workspace while keeping the same values.
+        std_parts = []
+        for start in range(0, weight_columns, _MACAQ_STD_CHUNK_COLUMNS):
+            stop = min(start + _MACAQ_STD_CHUNK_COLUMNS, weight_columns)
+            std_parts.append(weight[:, start:stop].float().std(dim=0, correction=correction))
+        w_std = torch.cat(std_parts)
+        del std_parts
+        columns_source = weight
     else:
-        w_std = weight.std(dim=0)
+        columns_source = weight.float()
+        w_std = columns_source.std(dim=0, correction=correction)
     invalid = ~torch.isfinite(w_std)
     if bool(invalid.any()):
         # The CUDA FP32 variance can overflow before taking its square root.
         # Recompute only those columns and keep the recovered range through
         # the balance formula and clamp.
-        columns = weight[:, invalid]
-        correction = int(weight.shape[0] > 1)
-        if weight.device.type in ("cpu", "cuda"):
+        columns = columns_source[:, invalid].float()
+        if columns.device.type in ("cpu", "cuda"):
             recovered = columns.double().std(dim=0, correction=correction)
             w_std = w_std.double()
         else:
@@ -273,9 +314,7 @@ def _e2m1_code_from_scaled(
     """
 
     if rounding not in MACAQ_ROUNDING_MODES:
-        raise ValueError(
-            f"MACaQ: `rounding` must be one of {MACAQ_ROUNDING_MODES}, got {rounding!r}."
-        )
+        raise ValueError(f"MACaQ: `rounding` must be one of {MACAQ_ROUNDING_MODES}, got {rounding!r}.")
     code = torch.zeros(abs_scaled.shape, dtype=torch.uint8, device=abs_scaled.device)
     if rounding == "rne":
         # Exact midpoints select the even encoded magnitude code. The thresholds
@@ -291,36 +330,19 @@ def _e2m1_code_from_scaled(
     return code
 
 
-@torch.no_grad()
-def mxfp4_rtn_signed_index(
+def _mxfp4_rtn_signed_index_tile(
     weight: torch.Tensor,
-    block_size: int = MXFP4_BLOCK,
-    exp_offset: int = 0,
+    block_size: int,
+    exp_offset: int,
     *,
-    tie_high: bool = False,
-    rounding: str = "reference",
-    return_scale_element: bool = True,
-) -> Tuple[torch.Tensor, torch.Tensor, Optional[torch.Tensor]]:
-    """RTN a ``[out, in]`` matrix to OCP MXFP4 signed-grid indices.
+    tie_high: bool,
+    rounding: str,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """RTN one row tile, returning ``(index, log2_scale, scale_block)``."""
 
-    Returns ``(signed_index, log2_scale, scale_element)`` where
-    ``signed_index`` indexes :data:`E2M1_VALUES`, ``log2_scale`` is
-    ``[out, in // block]`` and ``scale_element`` is the broadcast
-    ``[out, in]`` power-of-two scale.  The E8M0 exponent is
-    ``floor(log2(amax)) - 2 + exp_offset`` (``-2`` is the exponent of the
-    largest E2M1 magnitude, ``6 = 1.5 * 2^2``). ``rounding`` selects the
-    MACaQ reference tie behavior (default) or OCP round-to-nearest-even.
-    Callers that only pack the result can pass ``return_scale_element=False``
-    to skip materializing the full ``[out, in]`` FP32 scale plane.
-    """
-
-    out_features, in_features = weight.shape
-    if in_features % block_size:
-        raise ValueError(
-            f"MACaQ: in_features {in_features} must be divisible by the MXFP4 block {block_size}."
-        )
+    rows, in_features = weight.shape
     groups = in_features // block_size
-    grouped = weight.float().view(out_features, groups, block_size)
+    grouped = weight.float().view(rows, groups, block_size)
     amax = grouped.abs().amax(dim=-1, keepdim=True)
     # An exact-zero block keeps the historical zero-preserving floor so its
     # packed scale byte does not move.  A nonzero peak must not take that
@@ -365,16 +387,77 @@ def mxfp4_rtn_signed_index(
     )
     del code
     del negative
-    signed_index = signed.to(torch.int32).view(out_features, in_features)
+    signed_index = signed.to(torch.int32).view(rows, in_features)
     del signed
+    return signed_index, log2_scale.squeeze(-1), scale
+
+
+@torch.no_grad()
+def mxfp4_rtn_signed_index(
+    weight: torch.Tensor,
+    block_size: int = MXFP4_BLOCK,
+    exp_offset: int = 0,
+    *,
+    tie_high: bool = False,
+    rounding: str = "reference",
+    return_scale_element: bool = True,
+) -> Tuple[torch.Tensor, torch.Tensor, Optional[torch.Tensor]]:
+    """RTN a ``[out, in]`` matrix to OCP MXFP4 signed-grid indices.
+
+    Returns ``(signed_index, log2_scale, scale_element)`` where
+    ``signed_index`` indexes :data:`E2M1_VALUES`, ``log2_scale`` is
+    ``[out, in // block]`` and ``scale_element`` is the broadcast
+    ``[out, in]`` power-of-two scale.  The E8M0 exponent is
+    ``floor(log2(amax)) - 2 + exp_offset`` (``-2`` is the exponent of the
+    largest E2M1 magnitude, ``6 = 1.5 * 2^2``). ``rounding`` selects the
+    MACaQ reference tie behavior (default) or OCP round-to-nearest-even.
+    Callers that only pack the result can pass ``return_scale_element=False``
+    to skip materializing the full ``[out, in]`` FP32 scale plane.
+    """
+
+    out_features, in_features = weight.shape
+    if in_features % block_size:
+        raise ValueError(f"MACaQ: in_features {in_features} must be divisible by the MXFP4 block {block_size}.")
+    groups = in_features // block_size
+    tile_rows = max(1, _MACAQ_TILE_ELEMENTS // max(1, in_features))
+    if out_features <= tile_rows:
+        signed_index, log2_scale, scale = _mxfp4_rtn_signed_index_tile(
+            weight,
+            block_size,
+            exp_offset,
+            tie_high=tie_high,
+            rounding=rounding,
+        )
+        scale_element = (
+            scale.expand(out_features, groups, block_size).reshape(out_features, in_features).contiguous()
+            if return_scale_element
+            else None
+        )
+        return signed_index, log2_scale, scale_element
+
+    signed_index = torch.empty((out_features, in_features), dtype=torch.int32, device=weight.device)
+    log2_scale = torch.empty((out_features, groups), dtype=torch.float32, device=weight.device)
     scale_element = (
-        scale.expand(out_features, groups, block_size)
-        .reshape(out_features, in_features)
-        .contiguous()
+        torch.empty((out_features, in_features), dtype=torch.float32, device=weight.device)
         if return_scale_element
         else None
     )
-    return signed_index, log2_scale.squeeze(-1), scale_element
+    for start in range(0, out_features, tile_rows):
+        stop = min(start + tile_rows, out_features)
+        rows = stop - start
+        index_tile, log2_tile, scale = _mxfp4_rtn_signed_index_tile(
+            weight[start:stop],
+            block_size,
+            exp_offset,
+            tie_high=tie_high,
+            rounding=rounding,
+        )
+        signed_index[start:stop].copy_(index_tile)
+        log2_scale[start:stop].copy_(log2_tile)
+        if scale_element is not None:
+            scale_element[start:stop].view(rows, groups, block_size).copy_(scale)
+        del index_tile, log2_tile, scale
+    return signed_index, log2_scale, scale_element
 
 
 @torch.no_grad()
@@ -399,7 +482,8 @@ def screen_block_exponents(
     offsets: Tuple[int, ...] = (1, 0, -1),
     *,
     rounding: str = "reference",
-) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    return_scale_element: bool = True,
+) -> Tuple[torch.Tensor, torch.Tensor, Optional[torch.Tensor]]:
     """Pick the H-weighted best E8M0 exponent per ``(row, block)``.
 
     Each candidate offset is a different power-of-two base for the block.  The
@@ -445,12 +529,8 @@ def screen_block_exponents(
     # linear registry, which must not load while this module is imported.
     from ..nn_modules.qlinear._numerics import tensor_device_context
 
-    best_index = torch.empty(
-        (out_features, in_features), dtype=torch.int32, device=device
-    )
-    best_log2 = torch.empty(
-        (out_features, groups), dtype=torch.float32, device=device
-    )
+    best_index = torch.empty((out_features, in_features), dtype=torch.int32, device=device)
+    best_log2 = torch.empty((out_features, groups), dtype=torch.float32, device=device)
     tile_rows = max(1, _MACAQ_SCREEN_TILE_ELEMENTS // max(1, in_features))
     with tensor_device_context(weight):
         for start in range(0, out_features, tile_rows):
@@ -464,9 +544,7 @@ def screen_block_exponents(
             # operands of the subtraction at the block's own magnitude: the residual
             # is at most a few multiples of the scale, so its square can neither
             # underflow nor overflow while the unnormalized one could.
-            residual_exp = _finite_frexp_exponent(
-                work.abs().amax(dim=-1, keepdim=True)
-            ) - 3
+            residual_exp = _finite_frexp_exponent(work.abs().amax(dim=-1, keepdim=True)) - 3
 
             best_error = best_index_tile = best_log2_tile = None
             for offset in offsets:
@@ -505,18 +583,20 @@ def screen_block_exponents(
             best_log2[start:stop].copy_(best_log2_tile)
             del work, residual, error, best_error, best_index_tile, best_log2_tile
 
+    if not return_scale_element:
+        # The selected scale is a broadcast of the winning exponent.  Callers
+        # that only need the exponent (the full quantizer expands it per row
+        # tile) skip this full ``[out, in]`` FP32 plane.
+        return best_index, best_log2, None
+
     # Materialize the selected scale from the winning exponent once, instead of
     # carrying one full FP32 scale plane per candidate offset.
-    best_scale = torch.empty(
-        (out_features, in_features), dtype=torch.float32, device=device
-    )
+    best_scale = torch.empty((out_features, in_features), dtype=torch.float32, device=device)
     selected_scale = torch.pow(2.0, best_log2).unsqueeze(-1)
     for start in range(0, out_features, tile_rows):
         stop = min(start + tile_rows, out_features)
         rows = stop - start
-        best_scale[start:stop].view(rows, groups, block_size).copy_(
-            selected_scale[start:stop]
-        )
+        best_scale[start:stop].view(rows, groups, block_size).copy_(selected_scale[start:stop])
     return best_index, best_log2, best_scale
 
 
@@ -538,8 +618,14 @@ def pack_mxfp4_from_signed_index(
     out_features, in_features = signed_index.shape
     groups = in_features // block_size
     device = signed_index.device
-    nibbles = _device_const(E2M1_NIBBLE_TABLE, device)[signed_index]
-    packed = (nibbles[:, 1::2] << 4) | nibbles[:, 0::2]
+    table = _device_const(E2M1_NIBBLE_TABLE, device)
+    packed = torch.empty((out_features, in_features // 2), dtype=torch.uint8, device=device)
+    tile_rows = max(1, _MACAQ_TILE_ELEMENTS // max(1, in_features))
+    for start in range(0, out_features, tile_rows):
+        stop = min(start + tile_rows, out_features)
+        nibbles = table[signed_index[start:stop]]
+        packed[start:stop].copy_((nibbles[:, 1::2] << 4) | nibbles[:, 0::2])
+        del nibbles
     biased = (log2_scale + 127).clamp(0, 254)
     # A block holding a NaN/Inf value has no finite E8M0 exponent. Casting the
     # non-finite exponent to int folds it into a plausible one (0 on CUDA), so
@@ -547,18 +633,14 @@ def pack_mxfp4_from_signed_index(
     # Weight quantization rejects non-finite source weights before this point
     # (#6822); this branch remains for activation blocks, which intentionally
     # propagate a NaN/Inf block through the MXFP4 round trip (#4344).
-    biased = torch.where(
-        torch.isfinite(log2_scale), biased, torch.full_like(biased, 255.0)
-    )
+    biased = torch.where(torch.isfinite(log2_scale), biased, torch.full_like(biased, 255.0))
     scales = biased.to(torch.int32).to(torch.uint8).contiguous().view(torch.float8_e8m0fnu)
     if scales.shape != (out_features, groups):
         raise AssertionError("MACaQ: packed scale shape mismatch")
-    return packed.contiguous(), scales
+    return packed, scales
 
 
-def decode_mxfp4_scales(
-    scales: torch.Tensor, out_features: int, groups: int
-) -> torch.Tensor:
+def decode_mxfp4_scales(scales: torch.Tensor, out_features: int, groups: int) -> torch.Tensor:
     """Decode E8M0 scale bytes to FP32 powers of two.
 
     ``scales`` may be an ``E8M0`` tensor or its ``uint8`` view and may carry
@@ -599,9 +681,7 @@ def dequantize_mxfp4(
     if packed.shape[1] * 2 < in_features:
         raise ValueError("MACaQ: `packed` holds fewer than `in_features` values.")
     scale = decode_mxfp4_scales(scales, out_features, groups)
-    result = torch.empty(
-        (out_features, in_features), dtype=dtype, device=packed.device
-    )
+    result = torch.empty((out_features, in_features), dtype=dtype, device=packed.device)
     if out_features == 0 or in_features == 0:
         return result
     table = _device_const(E2M1_PAIR_TABLE, packed.device)
@@ -697,21 +777,46 @@ def _flip_sweep(
     if active:
         selected_index = signed_index[rows]
         selected_scale = scale_element[rows]
-        gradient = (hessian_weight_target[:, rows] - hessian_weight_current[:, rows]).T
+        gradient = hessian_weight_target[:, rows]
+        gradient.sub_(hessian_weight_current[:, rows])
+        gradient = gradient.T
     else:
         selected_index = signed_index
         selected_scale = scale_element
         gradient = (hessian_weight_target - hessian_weight_current).T
 
     up_ok = selected_index < 14
-    c_up = (grid[torch.where(up_ok, selected_index + 1, selected_index)] - grid[selected_index]) * selected_scale
-    delta_up = torch.where(up_ok, c_up * c_up * hessian_diagonal - 2 * c_up * gradient, inf)
     down_ok = selected_index > 0
-    c_down = (grid[torch.where(down_ok, selected_index - 1, selected_index)] - grid[selected_index]) * selected_scale
-    delta_down = torch.where(down_ok, c_down * c_down * hessian_diagonal - 2 * c_down * gradient, inf)
+    base = grid[selected_index]
+    next_index = selected_index + up_ok
+    c_up = grid[next_index]
+    c_up.sub_(base)
+    c_up.mul_(selected_scale)
+    del next_index
+    delta_up = c_up * c_up
+    delta_up.mul_(hessian_diagonal)
+    term = c_up * 2.0
+    term.mul_(gradient)
+    delta_up.sub_(term)
+    del term, c_up
+    delta_up.masked_fill_(~up_ok, float("inf"))
+
+    next_index = torch.where(down_ok, selected_index - 1, selected_index)
+    c_down = grid[next_index]
+    c_down.sub_(base)
+    c_down.mul_(selected_scale)
+    del next_index, base
+    delta_down = c_down * c_down
+    delta_down.mul_(hessian_diagonal)
+    term = c_down * 2.0
+    term.mul_(gradient)
+    delta_down.sub_(term)
+    del term, c_down, gradient
+    delta_down.masked_fill_(~down_ok, float("inf"))
 
     up_better = delta_up <= delta_down
     delta = torch.where(up_better, delta_up, delta_down)
+    del delta_up, delta_down
     best_delta, best_column = delta.min(dim=1)
     improving = best_delta < -1e-12
     # No data-dependent early return here: ``if not improving.any(): return``
@@ -723,7 +828,14 @@ def _flip_sweep(
     # refined codes are bit-identical.
     local_rows = torch.arange(rows.shape[0], device=signed_index.device)
     up_selected = up_better[local_rows, best_column]
-    delta_selected = torch.where(up_selected, c_up[local_rows, best_column], c_down[local_rows, best_column])
+    base_index = selected_index[local_rows, best_column]
+    selected_scale_column = selected_scale[local_rows, best_column]
+    base_value = grid[base_index]
+    up_index = torch.where(base_index < 14, base_index + 1, base_index)
+    down_index = torch.where(base_index > 0, base_index - 1, base_index)
+    c_up_selected = (grid[up_index] - base_value) * selected_scale_column
+    c_down_selected = (grid[down_index] - base_value) * selected_scale_column
+    delta_selected = torch.where(up_selected, c_up_selected, c_down_selected)
 
     if active:
         # Compact the active set with the shared ``improving`` predicate
@@ -741,10 +853,9 @@ def _flip_sweep(
         improved_delta = delta_selected[improving]
         sign = torch.where(improved_delta > 0, 1, -1).to(signed_index.dtype)
         signed_index[improved_rows, improved_columns] += sign
-        hessian_weight_current[:, improved_rows] = (
-            hessian_weight_current[:, improved_rows]
-            + hessian.index_select(1, improved_columns) * improved_delta.unsqueeze(0)
-        )
+        hessian_weight_current[:, improved_rows] = hessian_weight_current[:, improved_rows] + hessian.index_select(
+            1, improved_columns
+        ) * improved_delta.unsqueeze(0)
         return improved_rows
 
     up_mask = up_selected & improving
@@ -773,11 +884,7 @@ def _compiled_flip_sweep(*args, **kwargs):
 
     global _COMPILED_FLIP_SWEEP, _COMPILED_FLIP_WARMED
     compiled = _COMPILED_FLIP_SWEEP
-    if (
-        compiled is not None
-        and _COMPILED_FLIP_WARMED is compiled
-        and not is_free_threading_build()
-    ):
+    if compiled is not None and _COMPILED_FLIP_WARMED is compiled and not is_free_threading_build():
         return compiled(*args, **kwargs)
 
     with _COMPILED_FLIP_LOCK:
@@ -790,9 +897,7 @@ def _compiled_flip_sweep(*args, **kwargs):
             # written without data-dependent control flow so the whole call
             # traces into one graph, and a future break fails loudly here
             # instead of silently pinning the Hessian until ``gc.collect()``.
-            compiled = torch.compile(
-                _flip_sweep, dynamic=True, fullgraph=True
-            )
+            compiled = torch.compile(_flip_sweep, dynamic=True, fullgraph=True)
             _COMPILED_FLIP_SWEEP = compiled
         if _COMPILED_FLIP_WARMED is not compiled:
             result = compiled(*args, **kwargs)
@@ -818,13 +923,14 @@ def _compiled_flip_supported(device: torch.device) -> bool:
 @torch.no_grad()
 def flip_refine_levels(
     signed_index: torch.Tensor,
-    scale_element: torch.Tensor,
+    scale_element: Optional[torch.Tensor],
     weight_target: torch.Tensor,
     hessian: torch.Tensor,
     n_iters: int,
     *,
     fast: bool = True,
     compile_flip: bool = True,
+    scale_log2: Optional[torch.Tensor] = None,
 ) -> None:
     """Greedy fixed-Hessian refinement of the E2M1 level codes, in place.
 
@@ -838,9 +944,27 @@ def flip_refine_levels(
     NVIDIA CUDA with a GIL-enabled build and on ROCm gfx1201. Other devices
     and free-threaded NVIDIA Python use the eager sweep. The first compiled
     call is serialized because concurrent Inductor autotuning is not qualified.
+    ``scale_log2`` may supply the ``[out, in // block]`` exponent plane instead
+    of a pre-expanded full ``scale_element``; each row tile expands its own
+    broadcast scale, so the full ``[out, in]`` plane is never required.
     """
 
     out_features, in_features = signed_index.shape
+    if scale_element is None and scale_log2 is None:
+        raise ValueError("MACaQ: flip_refine_levels needs scale_element or scale_log2.")
+    if scale_element is None:
+        groups = scale_log2.shape[1]
+        if groups == 0 and in_features != 0:
+            raise ValueError(
+                f"MACaQ: scale_log2 shape {tuple(scale_log2.shape)} does not match in_features {in_features}."
+            )
+        if groups > 0 and in_features % groups:
+            raise ValueError(
+                f"MACaQ: scale_log2 shape {tuple(scale_log2.shape)} does not match in_features {in_features}."
+            )
+        block_size = in_features // groups if groups else 1
+        if scale_log2.shape[0] != out_features:
+            raise ValueError(f"MACaQ: scale_log2 rows {scale_log2.shape[0]} do not match out_features {out_features}.")
     device = signed_index.device
     grid = _device_const(E2M1_VALUES, device)
     hessian_diagonal = hessian.diagonal()
@@ -856,7 +980,11 @@ def flip_refine_levels(
         stop = min(start + tile_rows, out_features)
         rows = stop - start
         signed_tile = signed_index[start:stop]
-        scale_tile = scale_element[start:stop]
+        if scale_element is not None:
+            scale_tile = scale_element[start:stop]
+        else:
+            scale_tile = torch.pow(2.0, scale_log2[start:stop]).unsqueeze(-1)
+            scale_tile = scale_tile.expand(rows, groups, block_size).reshape(rows, in_features)
         weight_current = grid[signed_tile] * scale_tile
         hessian_weight_target = hessian @ weight_target[start:stop].T
         hessian_weight_current = hessian @ weight_current.T
@@ -865,8 +993,16 @@ def flip_refine_levels(
             local_rows = torch.arange(rows, device=device)
             for _ in range(n_iters):
                 improving = sweep(
-                    signed_tile, scale_tile, hessian_weight_target, hessian_weight_current,
-                    local_rows, grid, inf, hessian_diagonal, hessian, active=False,
+                    signed_tile,
+                    scale_tile,
+                    hessian_weight_target,
+                    hessian_weight_current,
+                    local_rows,
+                    grid,
+                    inf,
+                    hessian_diagonal,
+                    hessian,
+                    active=False,
                 )
                 if not improving.any():
                     break
@@ -874,8 +1010,16 @@ def flip_refine_levels(
             active_rows = torch.arange(rows, device=device)
             for _ in range(n_iters):
                 active_rows = sweep(
-                    signed_tile, scale_tile, hessian_weight_target, hessian_weight_current,
-                    active_rows, grid, inf, hessian_diagonal, hessian, active=True,
+                    signed_tile,
+                    scale_tile,
+                    hessian_weight_target,
+                    hessian_weight_current,
+                    active_rows,
+                    grid,
+                    inf,
+                    hessian_diagonal,
+                    hessian,
+                    active=True,
                 )
                 if active_rows.numel() == 0:
                     break
@@ -940,24 +1084,24 @@ def macaq_quantize_weight(
     if not bool(torch.isfinite(weight).all()):
         raise ValueError("MACaQ: source weight contains non-finite values")
     if rounding not in MACAQ_ROUNDING_MODES:
-        raise ValueError(
-            f"MACaQ: `rounding` must be one of {MACAQ_ROUNDING_MODES}, got {rounding!r}."
-        )
+        raise ValueError(f"MACaQ: `rounding` must be one of {MACAQ_ROUNDING_MODES}, got {rounding!r}.")
 
     device = weight.device
-    weight = weight.float()
-    hessian = hessian.float()
+    weight_cast = weight.dtype != torch.float32
+    hessian_cast = hessian.dtype != torch.float32
+    if hessian_cast:
+        hessian = hessian.float()
     out_features, in_features = weight.shape
     if in_features % block_size or in_features % had_block:
         raise ValueError(
-            f"MACaQ: in_features {in_features} must be divisible by block_size={block_size} "
-            f"and had_block={had_block}."
+            f"MACaQ: in_features {in_features} must be divisible by block_size={block_size} and had_block={had_block}."
         )
 
     if rotation not in ("hadamard", "none"):
         raise ValueError(f"MACaQ: `rotation` must be `hadamard` or `none`, got `{rotation}`.")
 
     pre_scale = None
+    hessian_mutable = hessian_cast
     if pre_mode != "none":
         # Round once to the stored BF16 pre-scale before building the
         # transformed weight and Hessian. Inference applies the stored BF16
@@ -966,20 +1110,42 @@ def macaq_quantize_weight(
         # with (#5840).
         pre_scale = balance_pre_scale(weight, hessian, n_tokens, alpha=pre_alpha).to(torch.bfloat16)
         pre_scale_work = pre_scale.float()
-        weight = weight / pre_scale_work.unsqueeze(0)
-        hessian = hessian * pre_scale_work.unsqueeze(0) * pre_scale_work.unsqueeze(1)
+        if hessian_cast:
+            hessian.mul_(pre_scale_work.unsqueeze(0))
+            hessian.mul_(pre_scale_work.unsqueeze(1))
+        else:
+            hessian = hessian * pre_scale_work.unsqueeze(0)
+            hessian.mul_(pre_scale_work.unsqueeze(1))
+        hessian_mutable = True
 
     if rotation == "hadamard":
         bh_bf16 = make_hadamard(had_block, device=device, dtype=torch.float32).to(torch.bfloat16)
         with torch.autocast(device_type=device.type, enabled=False):
-            rotated_weight = rotate_blocks(weight, bh_bf16)
-            del weight
+            # Rotate the Hessian before widening the weight: the weight plane
+            # is not live while the two Hessian rotation passes run.
             rotated_inner = rotate_blocks(hessian, bh_bf16)
             del hessian
-            rotated_hessian = rotate_blocks(rotated_inner.T, bh_bf16).T
+            rotated_hessian = _rotate_hessian_columns(rotated_inner, bh_bf16)
             del rotated_inner
+            if weight_cast:
+                weight = weight.float()
+            if pre_mode != "none":
+                if weight_cast:
+                    weight.div_(pre_scale_work.unsqueeze(0))
+                else:
+                    weight = weight / pre_scale_work.unsqueeze(0)
+            rotated_weight = rotate_blocks(weight, bh_bf16)
+            del weight
+        hessian_mutable = True
     else:
         bh_bf16 = torch.eye(had_block, device=device, dtype=torch.bfloat16)
+        if weight_cast:
+            weight = weight.float()
+        if pre_mode != "none":
+            if weight_cast:
+                weight.div_(pre_scale_work.unsqueeze(0))
+            else:
+                weight = weight / pre_scale_work.unsqueeze(0)
         rotated_weight = weight
         rotated_hessian = hessian
         del weight, hessian
@@ -988,13 +1154,13 @@ def macaq_quantize_weight(
     # or the Hadamard sums near the float max. Reject it here too, so no
     # non-finite block reaches the packer and becomes an E8M0 0xFF scale.
     if not bool(torch.isfinite(rotated_weight).all()):
-        raise ValueError(
-            "MACaQ: transformed weight contains non-finite values (pre-scale or rotation overflow)"
-        )
+        raise ValueError("MACaQ: transformed weight contains non-finite values (pre-scale or rotation overflow)")
 
     flip_hessian = None
     if do_flip or exp_screen:
-        flip_hessian = rotated_hessian.clone()
+        # The rotated Hessian is already a private copy unless the caller's
+        # FP32 Hessian was used in place (pre_mode="none", rotation="none").
+        flip_hessian = rotated_hessian if hessian_mutable else rotated_hessian.clone()
         if ridge > 0:
             diagonal = flip_hessian.diagonal()
             damping = ridge * diagonal.mean()
@@ -1007,29 +1173,45 @@ def macaq_quantize_weight(
                 divisor = torch.where(torch.isfinite(peak) & (peak > 0), peak, 1.0)
                 recovered = (diagonal / divisor).mean() * ridge * divisor
             diagonal.add_(torch.where(torch.isfinite(damping), damping, recovered))
-    # `rotated_hessian` only seeds the flip metric; release it after the clone
-    # so the sweep holds a single C^2 Hessian copy.
     del rotated_hessian
 
     if exp_screen and flip_hessian is not None and len(exp_offsets) > 1:
-        signed_index, log2_scale, scale_element = screen_block_exponents(
-            rotated_weight, flip_hessian.diagonal(), block_size, exp_offsets,
+        signed_index, log2_scale, _ = screen_block_exponents(
+            rotated_weight,
+            flip_hessian.diagonal(),
+            block_size,
+            exp_offsets,
             rounding=rounding,
+            return_scale_element=False,
         )
     else:
         # A single configured offset is still an exponent choice; passing the
         # one-element tuple through here silently used offset 0 instead.
         single_offset = exp_offsets[0] if len(exp_offsets) == 1 else 0
-        signed_index, log2_scale, scale_element = mxfp4_rtn_signed_index(
-            rotated_weight, block_size, single_offset, rounding=rounding
+        signed_index, log2_scale, _ = mxfp4_rtn_signed_index(
+            rotated_weight,
+            block_size,
+            single_offset,
+            rounding=rounding,
+            return_scale_element=False,
         )
 
     if do_flip:
         flip_refine_levels(
-            signed_index, scale_element, rotated_weight, flip_hessian, n_flip_iters,
-            fast=fast_flip, compile_flip=compile_flip,
+            signed_index,
+            None,
+            rotated_weight,
+            flip_hessian,
+            n_flip_iters,
+            fast=fast_flip,
+            compile_flip=compile_flip,
+            scale_log2=log2_scale,
         )
     packed, scales = pack_mxfp4_from_signed_index(signed_index, log2_scale, block_size)
+    # The sweep and pack are done with the transformed weight and Hessian;
+    # release them before the optional dequantized reference plane is built.
+    del rotated_weight
+    del flip_hessian
     result = MacaqQuantResult(
         W_packed=packed,
         W_scales=scales,
@@ -1040,8 +1222,20 @@ def macaq_quantize_weight(
         pre_scale=pre_scale,
     )
     if return_dequantized:
-        grid = _device_const(E2M1_VALUES, device)
-        result.dequantized_weight = (grid[signed_index] * scale_element).contiguous()
+        dequantized = torch.empty((out_features, in_features), dtype=torch.float32, device=device)
+        if out_features and in_features:
+            grid = _device_const(E2M1_VALUES, device)
+            groups = in_features // block_size
+            tile_rows = max(1, _MACAQ_TILE_ELEMENTS // max(1, in_features))
+            for start in range(0, out_features, tile_rows):
+                stop = min(start + tile_rows, out_features)
+                rows = stop - start
+                values = grid[signed_index[start:stop]].view(rows, groups, block_size)
+                scale = torch.pow(2.0, log2_scale[start:stop]).unsqueeze(-1)
+                values.mul_(scale)
+                dequantized[start:stop].copy_(values.view(rows, in_features))
+                del values, scale
+        result.dequantized_weight = dequantized
     return result
 
 
@@ -1063,9 +1257,7 @@ def macaq_quantize_activations(
     """
 
     if rounding not in MACAQ_ROUNDING_MODES:
-        raise ValueError(
-            f"MACaQ: `rounding` must be one of {MACAQ_ROUNDING_MODES}, got {rounding!r}."
-        )
+        raise ValueError(f"MACaQ: `rounding` must be one of {MACAQ_ROUNDING_MODES}, got {rounding!r}.")
     lead = x.shape[:-1]
     k = x.shape[-1]
     flat = x.reshape(-1, k)
@@ -1080,9 +1272,7 @@ def macaq_quantize_activations(
     tile_rows = max(1, _MACAQ_TILE_ELEMENTS // k)
     for start in range(0, rows, tile_rows):
         stop = min(rows, start + tile_rows)
-        result[start:stop] = _quantize_activation_tile(
-            flat[start:stop], scale, rotation, block_size, rounding
-        )
+        result[start:stop] = _quantize_activation_tile(flat[start:stop], scale, rotation, block_size, rounding)
     return result.reshape(*lead, k)
 
 
@@ -1149,9 +1339,7 @@ class Macaq:
         if inp.dim() == 0:
             raise ValueError("Macaq.add_batch expects an input with at least one dimension.")
         if inp.shape[-1] != self.columns:
-            raise ValueError(
-                f"Macaq.add_batch expected {self.columns} input features, got {inp.shape[-1]}."
-            )
+            raise ValueError(f"Macaq.add_batch expected {self.columns} input features, got {inp.shape[-1]}.")
         inp = inp.reshape(-1, self.columns).t()
         device = inp.device
         tokens = inp.shape[1]
@@ -1232,7 +1420,10 @@ class Macaq:
         weight = self.layer.weight.data
         if is_conv1d(self.layer):
             weight = weight.t()
-        return weight.float()
+        # Hand over the live dtype instead of materializing a second FP32
+        # projection; ``macaq_quantize_weight`` casts once into its own owned
+        # working plane and the FP64 metric widens each row chunk.
+        return weight
 
     @torch.no_grad()
     def quantize(self) -> Tuple[MacaqQuantResult, float, float]:
@@ -1250,15 +1441,10 @@ class Macaq:
             raise ValueError("MACaQ: source weight contains non-finite values")
         if hessian.shape != (self.columns, self.columns):
             raise ValueError(
-                f"MACaQ: Hessian shape {tuple(hessian.shape)} does not match "
-                f"{self.columns} input features."
+                f"MACaQ: Hessian shape {tuple(hessian.shape)} does not match {self.columns} input features."
             )
-        hessian_usable = bool(torch.isfinite(hessian).all()) and bool(
-            hessian.diagonal().abs().sum() != 0
-        )
-        fallback_requested = should_use_fallback(
-            self.fallback, float(self.nsamples), self.expected_nsamples
-        )
+        hessian_usable = bool(torch.isfinite(hessian).all()) and bool(hessian.diagonal().abs().sum() != 0)
+        fallback_requested = should_use_fallback(self.fallback, float(self.nsamples), self.expected_nsamples)
         if not hessian_usable and not fallback_requested:
             raise ValueError(
                 f"MACaQ: Hessian for `{self.name}` has no usable calibration signal; "
@@ -1338,22 +1524,16 @@ class Macaq:
         # there; CPU and CUDA keep the device float64 path.
         metric = wide_float64(hessian)
         out_features, in_features = weight_original.shape
-        chunk_rows = max(
-            1, _MACAQ_LOSS_CHUNK_BYTES // max(1, in_features * 8)
-        )
+        chunk_rows = max(1, _MACAQ_LOSS_CHUNK_BYTES // max(1, in_features * 8))
         error_energy = torch.zeros((), dtype=torch.float64, device=metric.device)
         reference_energy = torch.zeros((), dtype=torch.float64, device=metric.device)
         for start in range(0, out_features, chunk_rows):
             stop = min(start + chunk_rows, out_features)
             weight_chunk = wide_float64(weight_original[start:stop].float())
-            restored_chunk = restore_weight_frame(
-                dequantized[start:stop], bh, pre_scale
-            )
+            restored_chunk = restore_weight_frame(dequantized[start:stop], bh, pre_scale)
             delta_chunk = wide_float64(restored_chunk) - weight_chunk
             error_energy.add_((delta_chunk @ metric * delta_chunk).sum())
-            reference_energy.add_(
-                (weight_chunk @ metric * weight_chunk).sum()
-            )
+            reference_energy.add_((weight_chunk @ metric * weight_chunk).sum())
             del weight_chunk, restored_chunk, delta_chunk
         # Divide by the reference energy itself: an absolute floor turned
         # total signal loss on a small reference into a near-zero error (#5635).

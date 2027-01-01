@@ -222,16 +222,28 @@ before the final checkpoint module is created.
 
 ## Quantization-time scratch
 
-`macaq_quantize_weight` releases the pre-scaled weight before rotating the
-Hessian and releases the intermediate rotated Hessian before the second
-rotation. The exponent screen walks bounded output-row tiles, keeps only the
-winning index/exponent and materializes the selected scale once from the
-winning exponent. The greedy flip sweep processes independent output-row
-tiles, so each tile owns its Hessian products and sweep planes. The FP64
-reconstruction metric accumulates error and reference energies in bounded row
-chunks. Per-row arithmetic, candidate tie order and packed bytes are
-unchanged; measurements and limits are in [Residual quantizer encode and
+`macaq_quantize_weight` measures the D1 balance pre-scale in bounded column
+chunks so the CUDA `torch.std` reduction workspace no longer scales with the
+full weight. It rotates the Hessian in column chunks before widening the
+weight, releases the pre-scaled weight before the weight rotation, and reuses
+the rotated Hessian as the flip metric instead of cloning it. The exponent
+screen and single-offset RTN skip the full FP32 scale plane; the greedy flip
+sweep expands only its own row-tile exponents; packing walks row tiles; and
+the optional dequantized reference plane is built row by row. The exponent
+screen, greedy flip sweep, FP64 reconstruction metric and A-SINQ helpers
+already run in bounded row tiles, described in [Residual quantizer encode and
 solver scratch](kernel-scratch-lifecycle.md#residual-quantizer-encode-and-solver-scratch).
+
+`MacaqProcessor` streams the restored replay weight and the optional FP32
+`w - wq` difference from 1M-element row chunks instead of materializing the
+full effective weight, its replay cast and two FP32 comparison casts.
+Per-row arithmetic, candidate tie order, packed bytes and stored BF16
+pre-scales match the pre-change path on the tested fixtures; the FP32 `std`
+can differ in its last bits for large row counts, and a partial CUDA row tile
+can change cuBLAS's batched-matmul reduction by the last FP32 bit (within one
+BF16 ulp after the replay cast). Measurements, old/new diagrams and the
+limitations are in [MACaQ quantizer and processor staging
+scratch](kernel-scratch-lifecycle.md#macaq-quantizer-and-processor-staging-scratch).
 
 ## Runtime and edge-case contracts
 
