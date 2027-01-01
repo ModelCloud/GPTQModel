@@ -20891,6 +20891,105 @@ fusion-vs-effective-layer controls pass on both. All 67 nodes in
 [tests/test_ostquant_memory.py](../tests/test_ostquant_memory.py) pass after
 the change.
 
+### Residual trainer projection and straight-through scratch
+
+Two full-plane temporaries survived the row-tiled projection pass on the
+training path:
+
+- `_iter_layer_weight_tensors` without `destinations` accumulated each
+  storage-dtype tile in a `parts` list and concatenated them with
+  `torch.cat`, holding the tile list and the concatenated projection at once.
+  The training tuple also computed `q/k/v/o/gate/up/down` in canonical order,
+  so the largest `up`, `gate` and `down` projections were transformed while
+  most of the layer's other outputs were already resident.
+- `fake_quantize_weight` added the straight-through residual with
+  `grid.add_(weight - detached)`, allocating a full-size difference plane
+  beside the grid and source weight. For a 4096x11008 FP16 projection this was
+  an 86 MiB transient on top of the fake-quantized grid.
+
+Training now preallocates one storage-dtype output plane and copies each
+cast tile into its slice. When `destinations` is supplied, fusion keeps its
+existing path and writes each tile directly into the live parameter. When
+`destinations` is absent, the largest projections are transformed first and
+the results are yielded in canonical order, so the smaller outputs accumulate
+after the large working planes have been released. `fake_quantize_weight` adds
+the residual in bounded row chunks sized by `_FAKE_QUANT_CHUNK_ELEMENTS`;
+each chunk computes `weight[start:end] - detached[start:end]` and adds it into
+the matching grid slice, preserving the exact forward values, the identity
+straight-through gradient and strided inputs.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full projection and STE difference planes"]
+        L0["_iter_layer_weight_tensors without destinations"] --> L1["parts tile list plus torch.cat<br/>tile list and projection both live"]
+        L1 --> L2["canonical order: large projections last"]
+        F0["fake_quantize_weight"] --> F1["grid.add_(weight - detached)<br/>full-size difference plane"]
+    end
+    style L1 fill:#ffccc7,stroke:#cf1322
+    style F1 fill:#ffccc7,stroke:#cf1322
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: preallocated output and chunked STE"]
+        L3["_iter_layer_weight_tensors"] --> L4{"destinations supplied?"}
+        L4 -- "yes" --> L5["fusion writes each cast tile into the live parameter"]
+        L4 -- "no" --> L6["preallocate one storage-dtype plane"]
+        L6 --> L7["transform largest projections first<br/>fill tile slices and yield canonical order"]
+        F2["fake_quantize_weight"] --> F3["row chunks up to 4M elements"]
+        F3 --> F4["delta chunk added into grid slice"]
+        F4 --> F5["same grid values and identity gradient"]
+    end
+    style L7 fill:#d9f7be,stroke:#237804
+    style F4 fill:#d9f7be,stroke:#237804
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Training projection fill | `parts` list accumulated all tiles, then `torch.cat` allocated the full storage-dtype projection beside the list | One preallocated storage-dtype plane is filled tile by tile; only one bounded tile is live beside it |
+| Training projection order | Canonical `q/k/v/o/gate/up/down` order left the largest `up`, `gate` and `down` planes until most outputs were resident | Largest projections are transformed first and stored by canonical index; results are yielded in canonical order |
+| Straight-through residual | `grid.add_(weight - detached)` allocated a full-size difference plane | `weight[start:end] - detached[start:end]` is added in 4M-element row chunks |
+| Fusion path | `destinations` wrote each tile straight into the live parameter | Unchanged |
+| Output values and gradients | Full-size subtraction | Bitwise-identical grid values and identity gradient, including strided inputs |
+
+Measured with
+[scripts/bench_ostquant_memory.py](../scripts/bench_ostquant_memory.py)
+against base `91232c987` on an RTX 4090 (GPU 1, nvidia-smi index 1, 1 MiB used
+and 0% utilization before the run), shared AMD Eng Sample host (load average
+29.8), Torch 2.15.0+cu132, Python 3.14.4. The alternating A/B harness was run
+with `--rounds 4 --iters 2`; `bench_ab` reported a 3.0% noise floor on most
+cases and 3.9% on the fake-quant layer case. Peak live is the
+`TorchDispatchMode` storage probe excluding resident inputs; CUDA peak is the
+`torch.cuda.max_memory_allocated` delta.
+
+| Case | Live peak before -> after (MiB) | CUDA peak before -> after (MiB) | Latency before -> after |
+| --- | ---: | ---: | ---: |
+| `fake_quantize_weight` 4096x11008 FP16, `group_size=-1` | 172.0 -> **134.0** | 172.0 -> **134.0** | 3.86 -> 3.70 ms (1.04x faster, 3.0% noise) |
+| `fake_quantize_weight` 2048x8192 FP16, group 128, `mse=2.4` (control) | 127.0 -> 127.0 | 127.0 -> 127.0 | 47.37 -> 47.79 ms (within 3.0% noise) |
+| `_layer_weight_tensors` 4096/11008 FP16, plain | 426.0 -> **364.0** | 426.0 -> **372.2** | 27.8 -> 38.0 ms (within 58.4% noise) |
+| `_layer_weight_tensors` 4096/11008 FP16, fake-quant | 512.0 -> **404.9** | 512.0 -> **404.9** | 44.7 -> 44.1 ms (within 3.9% noise) |
+| `effective_outer_parameters` 32768x2048 FP16 (control) | 288.0 -> 288.0 | 296.1 -> 296.1 | 11.43 -> 11.09 ms (within 5.6% noise) |
+| `fuse_state` one 4096/11008 layer FP16 (control) | 380.1 -> 380.1 | 42.2 -> 42.2 | 174.1 -> 182.1 ms (within 17.8% noise) |
+| `train_ost_transforms` one uncached step, 4 layers FP16 (control) | 483.7 -> 483.7 | 483.7 -> 483.7 | 67.1 -> 68.0 ms (within 3.0% noise) |
+
+An earlier run on GPU 4 (also idle at start, 0% utilization, 1 MiB used)
+reported the same peaks (172 -> 134, 426 -> 364, 512 -> 405 MiB) with latency
+within its 3-9% noise floors. CPU live peaks measured with the same
+`TorchDispatchMode` probe are 172.0 -> 134.0 MiB for the 4096x11008 plain
+fake-quant case, 54.5 -> 48.5 MiB for the 1024/4096 plain layer, and
+70.5 -> 64.5 MiB for the 1024/4096 fake-quant layer; the host was shared
+(load average 29.8), so CPU latency is not reported.
+
+The regression is
+[tests/test_ostquant_memory.py](../tests/test_ostquant_memory.py):
+`test_fake_quant_ste_scratch_is_bounded` and
+`test_layer_weight_ordered_tiling_scratch_is_bounded`. On base `91232c987` the
+two scratch tests fail at their peak assertions (fake-quant 172.0 > 140 MiB;
+layer plain CPU 54.5 > 52 MiB and CUDA 426.0 > 400 MiB), while
+`test_fake_quant_ste_chunking_matches_reference_and_gradient` passes on both
+base and the change as the parity/control. The bitwise layer and optimizer
+parity checks also pass on both; all six added nodes pass after the change.
+
 ## Vendored Mamba and causal-conv1d reference scratch
 
 The Torch reference implementations in `gptqmodel/hf_kernels/` used to
@@ -24406,11 +24505,15 @@ passes, and the benchmark harness measures `38.03 MiB` on the same shape.
 - OSTQuant fake quantization tiles contiguous weights at 4M elements with a
   32 MiB default MSE candidate workspace; selected grids, quantized weights
   and straight-through gradients stay bitwise identical to the previous
-  full-width path on large weights and explicit budgets.
+  full-width path on large weights and explicit budgets, and the
+  straight-through residual is added in bounded row chunks instead of a
+  full-size difference plane.
 - OSTQuant effective layer projections are widened, folded, rotated, cast and
-  fake-quantized one at a time; outer embedding and head transforms tile rows
-  at 4M elements, and fusion rotates rows in place. No effective weight copy
-  survives the training or fusion step.
+  fake-quantized one at a time; training fills one preallocated storage-dtype
+  plane tile by tile in largest-projection-first order, outer embedding and
+  head transforms tile rows at 4M elements, and fusion writes tiles straight
+  into the live parameter. No concatenated projection copy survives the
+  training or fusion step.
 - OSTQuant training compacts the teacher top-k before the student forward and
   releases the full teacher logits; cached and uncached KL share the chunked
   loss and no full-vocabulary teacher plane survives a micro-batch.

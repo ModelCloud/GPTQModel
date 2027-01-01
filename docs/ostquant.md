@@ -340,10 +340,15 @@ learned transforms or the exported GPTQ checkpoint:
   single-pass layout. The default MSE candidate workspace is capped at 32 MiB
   when `grid_budget` is unset. Candidate order, tie breaking and selected
   scale/zero are unchanged, and large-weight outputs match the previous
-  full-width path bitwise. Strided inputs retain the column-major path.
+  full-width path bitwise. The straight-through residual is added in bounded
+  row chunks rather than as a full-size difference plane. Strided inputs
+  retain the column-major path.
 - `_layer_weight_tensors` widens, folds, scales, rotates, casts and
   fake-quantizes one projection at a time, so only one FP32 working plane
-  survives beside the stored projections.
+  survives beside the stored projections. Training fills one preallocated
+  storage-dtype plane tile by tile and transforms the largest projections
+  first, then returns the projections in canonical q/k/v/o/gate/up/down order;
+  no tile list or concatenated copy is held.
 - `_iter_layer_weight_tensors` yields one projection at a time for fusion;
   `fuse_state` copies each into its parameter and releases it before the next,
   letting the parameter copy perform the storage-dtype cast.
@@ -397,6 +402,18 @@ one 1M-element chunk back at a time for the neutrality error; its peak drops
 from 72.0 to 56.0 MiB CUDA on a vocab-32768, hidden-64 model. The full table
 and diagrams are in
 [kernel scratch lifecycle](kernel-scratch-lifecycle.md#row-tiled-projection-fusion-and-verification-logits).
+
+A residual pass removes the two remaining full-plane training temporaries.
+Training projection tiles now fill one preallocated storage-dtype plane instead
+of a tile list plus `torch.cat`, and the largest projections are transformed
+first while the returned tuple stays in canonical order. The fake-quant
+straight-through residual is added in bounded row chunks instead of a full-size
+difference plane. On a 4096/11008 FP16 layer the plain peak drops from 426.0
+to 364.0 MiB live and the fake-quant peak from 512.0 to 404.9 MiB; a
+4096x11008 plain fake-quant call drops from 172.0 to 134.0 MiB. Fusion, outer
+transforms, optimizer scratch and the uncached training-step peak are
+unchanged. The full table, conditions and red/green evidence are in
+[kernel scratch lifecycle](kernel-scratch-lifecycle.md#residual-trainer-projection-and-straight-through-scratch).
 
 ## Flow
 
