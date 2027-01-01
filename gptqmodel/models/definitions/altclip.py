@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize the visual encoder independently of the text queries."""
 
+import torch
+
 from gptqmodel import capabilities as caps
 
 from ..local import LocalModelLoader
@@ -29,7 +31,12 @@ class AltCLIPQModel(ViTQModel):
     module_tree = ["vision_model", *ViTQModel.module_tree[1:]]
 
     def run_input_capture(self, example, use_cache, data_device):
-        return self.model.vision_model(example["pixel_values"])
+        interpolate = example.get("interpolate_pos_encoding", False)
+        if isinstance(interpolate, torch.Tensor):
+            if interpolate.any() != interpolate.all():
+                raise ValueError("AltCLIP requires one interpolation setting per calibration batch")
+            interpolate = bool(interpolate.all())
+        return self.model.vision_model(example["pixel_values"], interpolate_pos_encoding=interpolate)
 
 
 class AltCLIPVisionQModel(AltCLIPQModel):

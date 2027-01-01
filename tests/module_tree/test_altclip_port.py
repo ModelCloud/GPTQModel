@@ -170,6 +170,9 @@ def test_altclip_vision_only(tmp_path, recipe):
     quant = recipe(bits=4, group_size=16, placement=cpu, fallback=None)
     working = GPTQModel.load(source, quantization=quant, **options)
     rows = [{"pixel_values": image.unsqueeze(0)} for image in images[:4]]
+    if recipe is GPTQConfig:
+        rows = [{"pixel_values": torch.cat((image, image[:, :16]), dim=1).unsqueeze(0),
+                 "interpolate_pos_encoding": torch.tensor([True])} for image in images[:4]]
     working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     target = tmp_path / "packed"
     working.save(target)
