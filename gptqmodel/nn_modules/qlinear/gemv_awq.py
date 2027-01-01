@@ -9,7 +9,7 @@ import torch
 from torch import nn
 
 from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
-from gptqmodel_torch.awq import awq_affine_codes
+from gptqmodel_torch.awq import _AWQ_AFFINE_TILE_ELEMENTS, awq_affine_codes
 
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
@@ -24,6 +24,7 @@ from ...utils.packing_math import scale_to_storage_dtype
 from ._adapter_output import adapter_base_dtype, finish_adapter, finish_awq_output
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_bias_operand, fp32_epilogue_context
+from ._pack_validation import validate_pack_tensor
 
 
 _AWQ_GEMV_TILE_BYTES = 4 * 1024 * 1024
@@ -278,6 +279,12 @@ class AwqGEMVLinear(AWQuantLinear):
         # need scales and zeros info for real quantization
         assert scales is not None and zeros is not None
 
+        weight = source_weight_out_in(linear)
+        n, k = weight.shape
+        shape = (n, (k + self.group_size - 1) // self.group_size)
+        for field, value in (("scales", scales), ("zeros", zeros)):
+            validate_pack_tensor(value, context="AWQ GEMV", field=field, shape=shape, dtype=None)
+
         pack_num = 32 // self.bits
         qscales = torch.zeros(
             (
@@ -300,11 +307,23 @@ class AwqGEMVLinear(AWQuantLinear):
         else:
             self.bias = None
 
-        weight = source_weight_out_in(linear)
-        intweight = awq_affine_codes(
-            weight, stored_scales, zeros, self.group_size, (1 << self.bits) - 1,
-        ).to(torch.int32)
-        self.register_buffer("qweight", pack_awq_columns(intweight, self.bits))
+        def pack_rows(rows: slice) -> torch.Tensor:
+            codes = awq_affine_codes(
+                weight[rows], stored_scales[rows], zeros[rows], self.group_size, (1 << self.bits) - 1,
+            )
+            # The lane buffer in pack_awq_columns already converts each field to INT32.
+            return pack_awq_columns(codes, self.bits)
+
+        # GEMV words span input channels, so output rows are independent.
+        tile_rows = max(1, _AWQ_AFFINE_TILE_ELEMENTS // max(k, 1))
+        if n <= tile_rows:
+            qweight = pack_rows(slice(None))
+        else:
+            qweight = torch.empty((n, k // pack_num), device=weight.device, dtype=torch.int32)
+            for start in range(0, n, tile_rows):
+                rows = slice(start, start + tile_rows)
+                qweight[rows].copy_(pack_rows(rows))
+        self.register_buffer("qweight", qweight)
 
         zeros = zeros.to(dtype=torch.int32)
         # Pad the group axis up to the packed width so the vectorized packer
