@@ -280,3 +280,35 @@ def test_standalone_bert_attention_capabilities():
     assert declared.attention == {ATTN.EAGER, ATTN.SDPA}
     with pytest.raises(ValueError, match="does not support"):
         declared.validate("wav2vec2-bert", ATTN.FLASH2)
+
+
+@pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
+def test_bert_frame_classifier_round_trip(tmp_path, method):
+    from gptqmodel.models.ports.wav2vec2_bert.modeling import Wav2Vec2BertForAudioFrameClassification
+
+    SeamlessM4TFeatureExtractor(feature_size=8, num_mel_bins=8).save(tmp_path)
+    config = Wav2Vec2BertConfig(**settings(
+        architectures=["Wav2Vec2BertForAudioFrameClassification"], add_adapter=False,
+        num_labels=4, use_weighted_layer_sum=True,
+    ))
+    baseline = Wav2Vec2BertForAudioFrameClassification(config).eval()
+    baseline.save(tmp_path)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None)
+    options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH, "attn": SDPAttn()}
+    wrapped = GPTQModel.load(tmp_path, quantization=quant, **options)
+    rows = [dict(wrapped.processor(signal, sampling_rate=16000)) for signal in waveforms()]
+    wrapped.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    output = tmp_path / "packed"
+    wrapped.save(output)
+    packed = GPTQModel.load(output, placement=PlacementConfig(device="cpu"), **options)
+    assert packed.tokenizer is None
+    for block in packed.model.base_model.encoder.layers:
+        assert sum(hasattr(module, "qweight") for module in block.modules()) == 8
+    for key in ("layer_weights", "classifier.weight", "classifier.bias"):
+        actual = packed.model.state_dict()[key]
+        torch.testing.assert_close(actual, baseline.state_dict()[key].to(actual), atol=0, rtol=0)
+    batch = packed.processor(waveforms(), sampling_rate=16000)
+    with torch.no_grad():
+        logits = packed(**batch).logits
+        assert logits.shape == (*batch.input_features.shape[:2], 4)
+        torch.testing.assert_close(logits, wrapped(**batch).logits, atol=0, rtol=0)

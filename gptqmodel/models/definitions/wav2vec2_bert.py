@@ -57,7 +57,24 @@ class Wav2Vec2BertEncoderQModel(Wav2Vec2EncoderQModel):
     run_input_capture = Wav2Vec2BertCTCQModel.run_input_capture
 
 
+class Wav2Vec2BertFrameClassificationQModel(Wav2Vec2BertCTCQModel):
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
+    SUPPORTS = caps.SDPA
+
+    loader = LocalModelLoader(
+        config_class=Wav2Vec2BertCTCQModel.loader.config_class,
+        model_class="gptqmodel.models.ports.wav2vec2_bert.modeling.Wav2Vec2BertForAudioFrameClassification",
+        processor_class=Wav2Vec2BertEncoderQModel.loader.processor_class,
+        checkpoint_key_for_load=checkpoint_key,
+    )
+    require_load_tokenizer = False
+    modality = []
+    lm_head = "classifier"
+
+
 def wav2vec2_bert_definition(architectures):
+    if tuple(architectures or ()) == ("Wav2Vec2BertForAudioFrameClassification",):
+        return Wav2Vec2BertFrameClassificationQModel
     if tuple(architectures or ()) == ("Wav2Vec2BertModel",):
         return Wav2Vec2BertEncoderQModel
     return Wav2Vec2BertCTCQModel

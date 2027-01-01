@@ -23,6 +23,7 @@ class Wav2Vec2BertConfig(ModelingConfig):
         "pre_subsampler_mlp": "use_intermediate_ffn_before_adapter",
     }
 
+    use_weighted_layer_sum: bool = False
     hidden_size: int = 1024
     intermediate_size: int = 4096
     num_hidden_layers: int = 24
