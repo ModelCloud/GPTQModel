@@ -257,6 +257,11 @@ class CLIPTextModel(CLIPModelBase):
         self.eos_token_id = config.eos_token_id
         self.post_init()
 
+    def _pool_indices(self, ids):
+        if self.eos_token_id == 2:
+            return ids.int().argmax(-1)
+        return (ids == self.eos_token_id).int().argmax(-1)
+
     @capture_outputs(tie_last_hidden_states=False)
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, **kwargs):
         if input_ids is None:
@@ -266,10 +271,7 @@ class CLIPTextModel(CLIPModelBase):
         mask = create_causal_mask(self.config, embedded, attention_mask, cache=None)
         encoded = self.encoder(embedded, mask, is_causal=True, **kwargs)
         hidden = self.final_layernorm(encoded.last_hidden_state)
-        if self.eos_token_id == 2:
-            indices = ids.int().argmax(-1)
-        else:
-            indices = (ids == self.eos_token_id).int().argmax(-1)
+        indices = self._pool_indices(ids)
         pooled = hidden[torch.arange(hidden.shape[0], device=hidden.device), indices]
         return BaseModelOutputWithPooling(last_hidden_state=hidden, pooler_output=pooled)
 

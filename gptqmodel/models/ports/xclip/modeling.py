@@ -8,8 +8,15 @@ from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
 
-from ..native.clip.configuration_clip import CLIPConfig, CLIPVisionConfig
-from ..native.clip.modeling_clip import CLIPAttn, CLIPEncoder, CLIPEncoderLayer, CLIPModel, CLIPVisionModel
+from ..native.clip.configuration_clip import CLIPConfig, CLIPTextConfig, CLIPVisionConfig
+from ..native.clip.modeling_clip import (
+    CLIPAttn,
+    CLIPEncoder,
+    CLIPEncoderLayer,
+    CLIPModel,
+    CLIPTextModel,
+    CLIPVisionModel,
+)
 from ..runtime import ModelOutput
 
 
@@ -152,3 +159,20 @@ class XCLIPVisionModel(CLIPVisionModel):
         if not pixel_values.shape[0] or pixel_values.shape[0] % frames:
             raise ValueError("Expected complete clips of the configured number of frames")
         return super().forward(pixel_values, **kwargs)
+
+
+class XCLIPTextConfig(CLIPTextConfig):
+    model_type = "xclip_text_model"
+    bos_token_id: int = 0
+    eos_token_id: int = 2
+
+
+class XCLIPTextModel(CLIPTextModel):
+    config_class = XCLIPTextConfig
+
+    def get_input_embeddings(self):
+        return self.embeddings.token_embedding
+
+    def _pool_indices(self, ids):
+        # X-CLIP pools the first maximum token even with a custom EOS ID.
+        return ids.int().argmax(-1)

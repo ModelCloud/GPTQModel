@@ -211,6 +211,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [CLIP ViT-B/32](#clip-vit-b32) | `clip` |
 | [CLIP text features](#clip-text-features) | `clip_text_model` |
 | [CLIP image features](#clip-image-features), [CLIP ViT-H/14 image projection](#clip-vit-h14-image-projection) | `clip_vision_model` |
+| [X-CLIP text encoder](#x-clip-text-encoder) | `xclip_text_model` |
 | [X-CLIP vision encoder](#x-clip-vision-encoder) | `xclip_vision_model` |
 | [X-CLIP Base](#x-clip-base) | `xclip` |
 | [SigLIP Base](#siglip-base) | `siglip` |
@@ -1876,6 +1877,19 @@ values to retain all 196 patches in image order.
 `output.mask` is one for each hidden patch. Encoder-only exports omit the
 reconstruction decoder. Use explicit noise for reproducible comparisons
 before and after quantization.
+
+### X-CLIP text encoder
+
+For text features before projection or video conditioning, load a standalone
+`XCLIPTextModel` directory with `GPTQModel.load(path)`. A local copy of
+X-CLIP Base can use its nested `text_config` as `config.json` with
+`model_type` set to `xclip_text_model` and `architectures` set to
+`["XCLIPTextModel"]`. The loader accepts bare and `text_model.` weights.
+
+Supply `input_ids` and optional `attention_mask` from Tokenicer for calibration
+and inference. The outputs are `last_hidden_state` and `pooler_output`.
+GPTQ and plain AWQ pack six projections per block and leave the embeddings
+and normalization weights dense.
 
 ### X-CLIP vision encoder
 

@@ -18,10 +18,18 @@ from gptqmodel import (
     OffloadConfig,
     PlacementConfig,
 )
+from gptqmodel.models.definitions.clip import text_checkpoint_key
 from gptqmodel.models.definitions.xclip import XCLIPQModel, vision_checkpoint_key
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.native.clip.image_processing_pil_clip import CLIPImageProcessorPil
-from gptqmodel.models.ports.xclip.modeling import XCLIPConfig, XCLIPModel, XCLIPVisionConfig, XCLIPVisionModel
+from gptqmodel.models.ports.xclip.modeling import (
+    XCLIPConfig,
+    XCLIPModel,
+    XCLIPTextConfig,
+    XCLIPTextModel,
+    XCLIPVisionConfig,
+    XCLIPVisionModel,
+)
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
 from .owl_fixtures import TARGETS, TINY, write_clip_tokenizer
@@ -179,3 +187,48 @@ def test_xclip_vision_interpolated_calibration(tmp_path):
     row = {"pixel_values": torch.randn(2, 2, 3, 72, 80), "interpolate_pos_encoding": torch.tensor([True, True])}
     loaded.quantize(CalibrationConfig(dataset=[row], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     assert any(isinstance(layer, BaseQuantLinear) for layer in loaded.model.modules())
+
+
+@pytest.mark.parametrize("attention", ["eager", "sdpa"])
+@torch.inference_mode()
+def test_xclip_text_matches_reference(attention):
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    options = dict(TINY["text_config"], eos_token_id=4)
+    reference = oracle.XCLIPTextModel(oracle.XCLIPTextConfig(**options)).eval()
+    native = XCLIPTextModel(XCLIPTextConfig(**options, attn_implementation=attention)).eval()
+    native.load_state_dict({text_checkpoint_key("text_model." + k): v for k, v in reference.state_dict().items()})
+    ids = torch.tensor([[62, 4, 63, 63], [62, 7, 8, 63]])
+    mask = torch.tensor([[1, 1, 1, 0], [1, 1, 1, 1]])
+    expected = reference(input_ids=ids, attention_mask=mask)
+    actual = native(input_ids=ids, attention_mask=mask)
+    torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state)
+    torch.testing.assert_close(actual.pooler_output, expected.pooler_output)
+
+
+@pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
+def test_xclip_text_only_reload(tmp_path, recipe):
+    dense = XCLIPTextModel(XCLIPTextConfig(**TINY["text_config"])).eval().bfloat16()
+    state = dense.state_dict()
+    state["final_layer_norm.weight"] = state.pop("final_layernorm.weight")
+    dense.save(tmp_path / "source", state_dict=state)
+    placement = PlacementConfig(device="cpu")
+    options = {
+        "backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16), "hub": HubConfig(offline=True),
+    }
+    quant = recipe(bits=4, group_size=16, placement=placement, fallback=None)
+    working = GPTQModel.load(tmp_path / "source", quantization=quant, **options)
+    generator = torch.Generator().manual_seed(814)
+    rows = [{"input_ids": torch.randint(0, 64, (1, 8), generator=generator)} for _ in range(8)]
+    working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    working.save(tmp_path / "packed")
+    packed = GPTQModel.load(tmp_path / "packed", placement=placement, **options)
+    assert packed.tokenizer is None
+    assert {k for k, module in packed.model.named_modules() if isinstance(module, BaseQuantLinear)} == {
+        f"encoder.layers.0.{path}" for path in TARGETS
+    }
+    torch.testing.assert_close(packed.model.embeddings.token_embedding.weight, dense.embeddings.token_embedding.weight)
+    with torch.inference_mode():
+        ids = torch.tensor([[62, 14, 63, 63]])
+        actual = packed.model(input_ids=ids)
+        torch.testing.assert_close(actual, working.model(input_ids=ids), atol=0, rtol=0)
+        torch.testing.assert_close(actual.pooler_output, actual.last_hidden_state[:, 2])

@@ -1260,6 +1260,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.xclip.modeling.XCLIPConfig": [
         "xclip"
     ],
+    "gptqmodel.models.ports.xclip.modeling.XCLIPTextConfig": [
+        "xclip_text_model"
+    ],
     "gptqmodel.models.ports.xclip.modeling.XCLIPVisionConfig": [
         "xclip_vision_model"
     ],
