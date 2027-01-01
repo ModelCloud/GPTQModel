@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import replace
+
 from gptqmodel import capabilities as caps
 
 from ..local import LocalModelLoader
@@ -49,6 +51,17 @@ class ClapAudioQModel(ClapQModel):
 
     def run_input_capture(self, example, use_cache, data_device):
         return self.model(example["input_features"], example.get("is_longer"))
+
+
+class ClapAudioProjectionQModel(ClapAudioQModel):
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
+    SUPPORTS = caps.EAGER
+
+    loader = replace(
+        ClapAudioQModel.loader,
+        model_class="gptqmodel.models.ports.clap.modeling.ClapAudioModelWithProjection",
+    )
+    lm_head = "audio_projection.linear2"
 
 
 class ClapTextQModel(ChineseCLIPTextQModel):

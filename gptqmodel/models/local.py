@@ -392,6 +392,11 @@ def local_model_loader_for_config(payload):
         from .definitions.detr import detr_definition
 
         return detr_definition(payload.get("architectures")).loader
+    if payload.get("model_type") == "clap_audio_model" and payload.get("architectures") == ["ClapAudioModelWithProjection"]:
+        from .definitions.clap import ClapAudioProjectionQModel
+
+        return ClapAudioProjectionQModel.loader
+
     if payload.get("model_type") == "clip_text_model" and payload.get("architectures") == ["CLIPTextModelWithProjection"]:
         from .definitions.clip import CLIPTextProjectionQModel
 

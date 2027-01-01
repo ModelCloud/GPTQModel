@@ -8,6 +8,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import EAGER
+from gptqmodel_torch.activations import ACT2FN
 
 from ..donut.modeling import DonutPatchEmbedding
 from ..model_entry import TypedModelBase
@@ -26,13 +27,14 @@ class ClapOutput(ModelOutput):
 
 
 class Projection(nn.Module):
-    def __init__(self, width, dim):
+    def __init__(self, width, dim, activation="relu"):
         super().__init__()
         self.linear1 = nn.Linear(width, dim)
+        self.activation = ACT2FN[activation]
         self.linear2 = nn.Linear(dim, dim)
 
     def forward(self, hidden):
-        return self.linear2(F.relu(self.linear1(hidden)))
+        return self.linear2(self.activation(self.linear1(hidden)))
 
 
 class AudioFusion(nn.Module):
@@ -133,6 +135,24 @@ class ClapAudioModel(ClapBase):
         bands = hidden.transpose(1, 2).reshape(hidden.shape[0], hidden.shape[2], 4, side // 4, -1)
         features = bands.transpose(2, 3).flatten(3)
         return BaseModelOutputWithPooling(last_hidden_state=features, pooler_output=features.mean((2, 3)))
+
+
+@dataclass
+class ClapAudioOutput(ModelOutput):
+    audio_embeds: torch.Tensor | None = None
+    last_hidden_state: torch.Tensor | None = None
+
+
+class ClapAudioModelWithProjection(ClapAudioModel):
+    def __init__(self, config):
+        super().__init__(config)
+        self.audio_projection = Projection(config.hidden_size, config.projection_dim, config.projection_hidden_act)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_features, is_longer=None, **kwargs):
+        output = super().forward(input_features, is_longer, return_dict=True)
+        return ClapAudioOutput(self.audio_projection(output.pooler_output), output.last_hidden_state)
 
 
 class ClapModel(ClapBase):

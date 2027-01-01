@@ -22,7 +22,7 @@ from gptqmodel import (
 from gptqmodel.models.definitions.clap import ClapQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.clap.configuration import ClapConfig
-from gptqmodel.models.ports.clap.modeling import ClapAudioModel, ClapModel
+from gptqmodel.models.ports.clap.modeling import ClapAudioModel, ClapAudioModelWithProjection, ClapModel
 from gptqmodel.models.ports.clap.processing import ClapFeatureExtractor
 from gptqmodel.models.ports.native.auto import NativeProcessor
 from gptqmodel.weight_loader import safe_open
@@ -59,22 +59,23 @@ def test_clap_rejects_unsupported_inputs():
 
 @pytest.mark.parametrize("fused", [False, True])
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-@pytest.mark.parametrize("standalone", [False, True])
-def test_clap_reload(tmp_path, recipe, fused, standalone):
+@pytest.mark.parametrize("model_cls", [ClapModel, ClapAudioModel, ClapAudioModelWithProjection])
+def test_clap_reload(tmp_path, recipe, fused, model_cls):
+    standalone = model_cls is not ClapModel
     root = tmp_path
     tmp_path = root / "nested" / "clap"
     config = ClapConfig(
-        audio_config={"enable_fusion": fused, "patch_embeds_hidden_size": 8, "num_attention_heads": [1, 2, 4, 8], "depths": [1, 1, 1, 1]},
+        audio_config={"enable_fusion": fused, "projection_dim": 16, "patch_embeds_hidden_size": 8, "num_attention_heads": [1, 2, 4, 8], "depths": [1, 1, 1, 1]},
         text_config={"vocab_size": 8, "num_hidden_layers": 1, "hidden_size": 32, "intermediate_size": 64,
                      "num_attention_heads": 4},
         projection_dim=16,
     )
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(234)
-        dense = (ClapAudioModel(config.audio_config) if standalone else ClapModel(config)).eval().bfloat16()
+        dense = model_cls(config.audio_config if standalone else config).eval().bfloat16()
     state = dense.state_dict()
     legacy = "audio_model.audio_encoder.layers.3.blocks.0.attention.self.query.weight"
-    if standalone:
+    if model_cls is ClapAudioModel:
         legacy = legacy.removeprefix("audio_model.")
     state[legacy] = state.pop("encoder.stages.3.layers.0.self_attn.q.weight")
     dense.save(tmp_path, state_dict=state)
@@ -111,7 +112,13 @@ def test_clap_reload(tmp_path, recipe, fused, standalone):
         with torch.inference_mode():
             result = loaded.model(**inputs)
             assert result.last_hidden_state.shape == (1, 64, 2, 32)
-            torch.testing.assert_close(result.pooler_output, result.last_hidden_state.mean((2, 3)))
+            pooled = result.last_hidden_state.mean((2, 3))
+            if model_cls is ClapAudioModelWithProjection:
+                assert result.audio_embeds.shape == (1, 16)
+                torch.testing.assert_close(result.audio_embeds, dense.audio_projection(pooled), atol=0, rtol=0)
+                torch.testing.assert_close(result.audio_embeds, working.model(**inputs).audio_embeds, atol=0, rtol=0)
+            else:
+                torch.testing.assert_close(result.pooler_output, pooled)
             torch.testing.assert_close(result.last_hidden_state, working.model(**inputs).last_hidden_state, atol=0, rtol=0)
         return
     inputs = loaded.processor(audio=torch.sin(torch.arange(24000) * 0.1), text=["a", "b"])
@@ -160,6 +167,11 @@ def test_clap_reference(fused, patch):
         features = standalone(**audio_inputs)
         for field in ("last_hidden_state", "pooler_output"):
             torch.testing.assert_close(features[field], reference_features[field], atol=1e-5, rtol=1e-5)
+        projected = ClapAudioModelWithProjection(model.config.audio_config).eval()
+        projected.load_state_dict({key: mapped[key] for key in projected.state_dict()}, strict=True)
+        embeddings, feature_map = projected(**audio_inputs, return_dict=False)
+        torch.testing.assert_close(embeddings, ref.audio_projection(reference_features.pooler_output), atol=1e-5, rtol=1e-5)
+        torch.testing.assert_close(feature_map, reference_features.last_hidden_state, atol=1e-5, rtol=1e-5)
         expected = ref(**inputs)
         actual = model(**inputs)
     for name in ("audio_embeds", "text_embeds", "logits_per_audio", "logits_per_text"):

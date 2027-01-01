@@ -13,6 +13,8 @@ class ClapAudioConfig(SwinConfig):
     num_heads: list | tuple = (4, 8, 16, 32)
     window_size: int = 8
     enable_fusion: bool = False
+    projection_dim: int = 512
+    projection_hidden_act: str = "relu"
     num_mel_bins: int = 64
     patch_stride: list | tuple = (4, 4)
 
