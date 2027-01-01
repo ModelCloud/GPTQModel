@@ -26198,3 +26198,108 @@ removing those would require changing the training math or checkpoint
 semantics and is out of scope. The standalone `_TesseraQLinear` fallback no
 longer clones an FP32 source weight; the processor always supplies its own
 owned buffer.
+
+## OWQ, QQQ and SqueezeLLM processor EoRA staging
+
+`OWQProcessor.process`, `QQQProcessor.process` and
+`SqueezeLLMProcessor.process` build the FP32 `w - wq` residual that EoRA
+consumes.  They previously evaluated
+`module.weight.data.to(dtype=torch.float32) - replay_wq.to(dtype=torch.float32)`,
+holding two full FP32 operand casts beside the full FP32 result: three full
+weight planes live at once.  SqueezeLLM's replay staging was worse for Conv1D:
+`_replay_weight` cast the decoded FP32 weight into the module dtype, transposed
+it, then materialized a second contiguous copy before the diff.  Its Fisher
+preflight also allocated full-size boolean masks from `isfinite` and `< 0`, and
+widened an FP16/BF16 Fisher to a full FP32 copy before the solver's own
+already-chunked widening.  QQQ keeps its existing FP16 diff branch unchanged.
+
+Each processor now owns the FP32 result and fills it in bounded row chunks
+(`1 << 20` values, 4 MiB in FP32); only the replay chunk is widened when its
+dtype is not already FP32, and the all-FP32 case keeps the single expression
+that already allocated only the result.  SqueezeLLM stages the replay weight
+into one destination buffer that performs the Conv1D transpose and dtype cast
+together, releases the decoded FP32 plane before the diff, and validates the
+Fisher diagonal with per-chunk `amin`/`amax` finite and non-negative checks so
+no full-size boolean plane is allocated.  FP16/BF16 Fisher tensors stay in
+their stored dtype for the solver's chunked widening; wider inputs keep the
+old FP32 narrowing.  The CPU replay snapshot `state["wq"]` remains an
+independent copy: QQQ, OWQ and SqueezeLLM run with disk offload enabled by
+default, and EoRA's sequential pass can rematerialize the dense checkpoint into
+the live parameter storage.  Aliasing that snapshot to the live replay weight
+would let the rematerialization overwrite EoRA's reconstructed base.
+
+```mermaid
+flowchart TD
+    A["Old: process()"] --> B["_replay_weight: cast, then contiguous copy"]
+    B --> C["weight.to(float32)<br/>full FP32 cast"]
+    B --> D["replay.to(float32)<br/>full FP32 cast"]
+    C --> E["subtract<br/>full FP32 result"]
+    D --> E
+    E --> F["state wq CPU snapshot"]
+    G["Old: _take_fisher"] --> H["isfinite over full Fisher"]
+    H --> I["(Fisher < 0) over full Fisher"]
+    I --> J["Fisher.to(float32)<br/>full FP32 copy"]
+```
+
+```mermaid
+flowchart TD
+    A["Now: process()"] --> B["_replay_weight: one destination buffer"]
+    B --> C["release decoded FP32 plane"]
+    C --> D["row chunks of 1M values"]
+    D --> E["copy_ chunk into FP32 diff"]
+    E --> F{"Replay chunk already FP32?"}
+    F -- Yes --> G["sub_ replay chunk"]
+    F -- No --> H["widen replay chunk, then sub_"]
+    G --> I["owned FP32 diff"]
+    H --> I
+    I --> J["state wq CPU snapshot unchanged"]
+    K["Now: _take_fisher"] --> L["row chunks of 2M values"]
+    L --> M["amin / amax finite and >= 0"]
+    M --> N["keep FP16/BF16; narrow wider inputs once"]
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| EoRA weight diff | Two full FP32 casts plus the full FP32 result (3 planes) | Owned FP32 result filled by 4 MiB row chunks; all-FP32 inputs keep one expression |
+| QQQ FP16 diff | `weight - wq` in FP16 | unchanged |
+| SqueezeLLM replay | dtype cast copy, then transposed contiguous copy | one destination buffer performs transpose and cast together |
+| SqueezeLLM decoded plane | held until `_result_to_cpu` | released immediately after the replay buffer is built |
+| SqueezeLLM Fisher validation | full `isfinite` and `< 0` boolean planes | per-chunk `amin`/`amax` scalar checks |
+| SqueezeLLM Fisher dtype | always a full FP32 copy | FP16/BF16 kept in stored dtype; wider inputs narrowed once |
+| `state["wq"]` | independent CPU snapshot | unchanged; required for offload rematerialization |
+
+Measured on an idle NVIDIA GeForce RTX 4090 (`CUDA_VISIBLE_DEVICES=4`, GPU 4,
+driver 615.71.10, torch 2.15.0+cu132) on a shared host, with
+`scripts/bench_processor_eora_scratch.py --rounds 5 --iters 10` alternating
+base and candidate processes.  Peak memory is the median dispatch-probe live
+storage and the median CUDA allocator peak above resident inputs; latency is
+the median of per-round medians.  Every case is 2048 x 2048 weights; base
+latency spread was 3-9% and candidate spread 4-9%, so the measured noise floor
+is 3-9.3% per row.
+
+| Case | Peak before (MiB) | Peak after (MiB) | CUDA before (MiB) | CUDA after (MiB) | Latency before (ms) | Latency after (ms) | Noise floor |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| OWQ diff, FP16 | 48.5 | **24.5** | 48.5 | **20.5** | 0.834 | 0.928 | 9.1% |
+| QQQ diff, BF16 | 48.0 | **24.0** | 48.0 | **20.0** | 0.726 | 0.835 | 9.3% |
+| SqueezeLLM diff, BF16 | 56.6 | **32.6** | 56.6 | **28.6** | 0.888 | 1.036 | 4.6% |
+| SqueezeLLM diff, Conv1D BF16 | 56.6 | **32.6** | 56.6 | **28.6** | 0.894 | 1.050 | 9.3% |
+| SqueezeLLM Fisher validation, BF16 | 20.0 | **0.0** | 20.0 | **0.0** | 0.077 | 0.160 | 3.0% |
+
+The chunked diff saves 24-28 MiB per 2048 x 2048 layer on both host and GPU
+storage and adds 0.09-0.16 ms of chunked kernel-launch latency, all sub-ms and
+a trade-off for the eliminated full-size casts.  The Fisher preflight saves
+20 MiB at this shape and adds 0.08 ms.  The CPU replay snapshot is retained
+unchanged; aliasing it would save a further 8 MiB of host memory here but is
+unsafe under offload rematerialization.
+
+The regressions live in
+[`tests/test_owq_memory.py`](../tests/test_owq_memory.py),
+[`tests/test_squeezellm_memory.py`](../tests/test_squeezellm_memory.py) and
+[`tests/test_specialized_eora_lifecycle.py`](../tests/test_specialized_eora_lifecycle.py).
+They compare every processor diff bitwise against the explicit FP32 expression
+across FP16/BF16/FP32/FP64 and Conv1D layouts, cover zero-row and odd-width
+boundaries, assert the CPU replay snapshot stays independent after a parameter
+mutation, and bound the dispatch-probe peaks.  On the pre-change tree the peak-bound
+assertions fail at 48.0-56.6 MiB (and 20.0 MiB for Fisher validation) against
+bounds of 32-40 MiB and 1 MiB.  CPU and CUDA (RTX 4090) were exercised;
+RTX 5090, ROCm, MPS and TT hardware were not run.

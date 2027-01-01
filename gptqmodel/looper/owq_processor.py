@@ -22,6 +22,8 @@ from ..utils.torch import CPU
 
 log = setup_logger()
 
+_OWQ_DIFF_CHUNK_VALUES = 1 << 20
+
 
 class OWQProcessor(GPTQProcessor):
     """Captures calibrated activations and packs OWQ mixed-precision layers.
@@ -81,6 +83,25 @@ class OWQProcessor(GPTQProcessor):
             return weight.t()
         return weight
 
+    @staticmethod
+    def _w_wq_diff(weight: torch.Tensor, replay_wq: torch.Tensor) -> torch.Tensor:
+        """Build the FP32 ``w - wq`` difference with bounded row staging."""
+
+        if weight.dtype == torch.float32 and replay_wq.dtype == torch.float32:
+            return weight - replay_wq
+        rows, columns = int(weight.shape[0]), int(weight.shape[1])
+        diff = torch.empty((rows, columns), dtype=torch.float32, device=weight.device)
+        rows_per_chunk = max(1, _OWQ_DIFF_CHUNK_VALUES // max(1, columns))
+        for start in range(0, rows, rows_per_chunk):
+            stop = min(start + rows_per_chunk, rows)
+            chunk = diff[start:stop]
+            chunk.copy_(weight[start:stop])
+            replay_chunk = replay_wq[start:stop]
+            if replay_chunk.dtype != torch.float32:
+                replay_chunk = replay_chunk.to(dtype=torch.float32)
+            chunk.sub_(replay_chunk)
+        return diff
+
     def process(
         self,
         module: NamedModule,
@@ -103,10 +124,7 @@ class OWQProcessor(GPTQProcessor):
 
         replay_wq = self._replay_weight(module, result.quantized_weight)
         if self.calculate_w_wq_diff:
-            w_wq_diff = (
-                module.weight.data.to(dtype=torch.float32)
-                - replay_wq.to(dtype=torch.float32)
-            )
+            w_wq_diff = self._w_wq_diff(module.weight.data, replay_wq)
         else:
             w_wq_diff = None
 

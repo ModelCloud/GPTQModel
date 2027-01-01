@@ -94,6 +94,12 @@ for the before/after flow and measurements.
 Code packing, unpacking and payload validation use bounded output-row chunks;
 see [Tetra, LLVQ and SqueezeLLM codec scratch](kernel-scratch-lifecycle.md#tetra-llvq-and-squeezellm-codec-scratch).
 
+The processor also validates the Fisher diagonal in bounded row chunks and
+stages the EoRA `w - wq` residual in bounded FP32 row chunks. Its replay weight
+is built in one destination buffer that performs the Conv1D transpose and dtype
+cast together, and the decoded FP32 plane is released before the diff. See
+[OWQ, QQQ and SqueezeLLM processor EoRA staging](kernel-scratch-lifecycle.md#owq-qqq-and-squeezellm-processor-eora-staging).
+
 ## Checkpoint layout
 
 The persisted layout is `squeezellm-v1`:
