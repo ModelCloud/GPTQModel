@@ -5995,3 +5995,14 @@ Keep `pixel_values`, `pixel_attention_mask` and `spatial_shapes` together so tha
 each image retains its patch grid and padding. The 12 vision blocks pack 72
 attention and MLP projections. Patch embeddings, attention pooling, text
 encoding and scoring stay dense. AWQ uses no scale folds.
+
+#### SigLIP2 NaFlex image classification
+
+For a `Siglip2ForImageClassification` checkpoint such as
+[Minachist's SO400M detector](https://huggingface.co/Minachist/ai-illust-detector-siglip2-so400m-patch16-naflex/tree/2b7cd127469b4a943e9b35d25d89bbc578706659),
+pass images alone to `model.processor(images=image, return_tensors="pt")`.
+Read `model.model(**inputs).logits` for one score per label. The classifier
+averages valid patches and needs no tokenizer. Keep the same three NaFlex
+inputs for calibration. Use group size 16 for the 4304-wide MLP. GPTQ and
+plain AWQ pack 162 projections across the 27 encoder blocks and keep the
+classifier dense.

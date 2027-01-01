@@ -55,3 +55,19 @@ class Siglip2TextQModel(SiglipTextQModel):
         model_class="gptqmodel.models.ports.native.siglip2.modeling_siglip2.Siglip2TextModel",
         checkpoint_key_for_load=text_checkpoint_key,
     )
+
+
+class Siglip2ClassificationQModel(Siglip2QModel):
+    """Reuse NaFlex capture and encoder AWQ groups, keeping the classification head dense."""
+
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.siglip2.configuration_siglip2.Siglip2Config",
+        model_class="gptqmodel.models.ports.native.siglip2.modeling_siglip2.Siglip2ForImageClassification",
+        processor_class="gptqmodel.models.ports.native.siglip2.image_processing_siglip2.Siglip2ImageProcessor",
+        checkpoint_key_for_load=checkpoint_key,
+    )
+    require_load_tokenizer = False
+    lm_head = "classifier"

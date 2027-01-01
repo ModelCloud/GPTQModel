@@ -458,7 +458,7 @@ from .definitions.vilt import ViltFeaturesQModel, ViltPairQModel, ViltQModel, Vi
 from .definitions.groupvit import GroupViTQModel, GroupViTTextQModel, GroupViTVisionQModel  # noqa: E402
 from .definitions.clipseg import CLIPSegQModel, CLIPSegTextQModel, CLIPSegVisionQModel  # noqa: E402
 from .definitions.siglip import SiglipClassificationQModel, SiglipQModel, SiglipTextQModel, SiglipVisionQModel  # noqa: E402
-from .definitions.siglip2 import Siglip2QModel, Siglip2TextQModel, Siglip2VisionQModel  # noqa: E402
+from .definitions.siglip2 import Siglip2ClassificationQModel, Siglip2QModel, Siglip2TextQModel, Siglip2VisionQModel  # noqa: E402
 from .definitions.vit import ViTQModel  # noqa: E402
 from .definitions.vit_hybrid import ViTHybridFeaturesQModel, ViTHybridQModel  # noqa: E402
 from .definitions.ijepa import IJepaQModel  # noqa: E402
@@ -1558,6 +1558,8 @@ def select_model_definition(model_type: str, config) -> type:
         return DeiTFeaturesQModel
     if model_type == "deit" and getattr(config, "architectures", None) == ["DeiTForImageClassification"]:
         return DeiTSingleHeadQModel
+    if model_type == "siglip2" and getattr(config, "architectures", None) == ["Siglip2ForImageClassification"]:
+        return Siglip2ClassificationQModel
     if model_type == "data2vec-audio":
         return data2vec_audio_definition(getattr(config, "architectures", None))
     if model_type == "data2vec-vision":
