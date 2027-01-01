@@ -396,11 +396,11 @@ def unpack_vptq_indices(
         next_offsets = (word_offsets + 1).clamp_max(words - 1)
         if rows * num_elements <= _UNPACK_BLOCK_ELEMENT_CAP:
             shifts = bit_offsets % 32
-            # Build the two-word window in place. The caller's packed tensor may
-            # be an int64 view, so copy before masking to keep it immutable.
-            merged = packed[..., word_offsets].to(dtype=torch.int64, copy=True)
+            # Advanced indexing returns private storage, so even INT64 words
+            # can be masked in place without changing the packed input.
+            merged = packed[..., word_offsets].to(dtype=torch.int64)
             merged.bitwise_and_(0xFFFFFFFF)
-            upper = packed[..., next_offsets].to(dtype=torch.int64, copy=True)
+            upper = packed[..., next_offsets].to(dtype=torch.int64)
             upper.bitwise_and_(0xFFFFFFFF)
             upper.bitwise_left_shift_(32)
             merged.bitwise_or_(upper)
@@ -409,7 +409,7 @@ def unpack_vptq_indices(
             index_mask = (1 << index_bits) - 1
             if res_bits > 0:
                 res_mask = (1 << res_bits) - 1
-                res_indices = (merged >> index_bits) & res_mask
+                res_indices = (merged >> index_bits).bitwise_and_(res_mask)
             else:
                 res_indices = None
             merged.bitwise_and_(index_mask)
@@ -473,7 +473,7 @@ def unpack_vptq_indices(
     index_mask = (1 << index_bits) - 1
     if res_bits > 0:
         res_mask = (1 << res_bits) - 1
-        res_indices = (merged >> index_bits) & res_mask
+        res_indices = (merged >> index_bits).bitwise_and_(res_mask)
     else:
         res_indices = None
     # Reuse the merged buffer for the main field instead of allocating a third
