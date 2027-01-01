@@ -23,11 +23,12 @@ FP8_BLOCK_FORMATS = frozenset({"float8_e4m3fn", "float8_e5m2"})
 
 
 @functools.cache
-def _kernel(device, e4m3, dtype, h, w, inverse, vec):
+def _kernel(device, e4m3, dtype, h, w, inverse, vec, negate):
     major, minor = torch.cuda.get_device_capability(device)
     return compile_cuda(_SOURCE, b"cutlass_fp8_block_decode", [
         f"-arch=sm_{major}{minor}", f"-DE4M3={int(e4m3)}", f"-DOUTPUT={_OUTPUTS.index(dtype)}",
         f"-DHEIGHT={h}", f"-DWIDTH={w}", f"-DINVERSE={int(inverse)}", f"-DVEC={vec}",
+        f"-DFP8_NEGATE_SCALE={int(negate)}",
     ])
 
 
@@ -62,7 +63,9 @@ def fp8_block_decode(codes, scale, *, block_size, inverse, dtype):
         tiles = (cols + threads * vec - 1) // (threads * vec)
         args = (codes.data_ptr(), scale.data_ptr(), out.data_ptr(), cols, *codes.stride(), *scale.stride())
         with torch.cuda.device(codes.device):
-            _, kernel = _kernel(codes.device, codes.dtype == torch.float8_e4m3fn, dtype, h, w, inverse, vec)
+            # Multiplication and division both combine the logical signs by parity.
+            negate = codes.is_neg() != scale.is_neg()
+            _, kernel = _kernel(codes.device, codes.dtype == torch.float8_e4m3fn, dtype, h, w, inverse, vec, negate)
             stream = torch.cuda.current_stream(codes.device).cuda_stream
             _check(driver.cuLaunchKernel(kernel, rows, min(tiles, 65535), (tiles + 65534) // 65535,
                                          threads, 1, 1, 0, stream, (args, _TYPES), 0))
