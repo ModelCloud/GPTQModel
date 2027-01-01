@@ -20,6 +20,7 @@ from gptqmodel.nn_modules.qlinear.torch_int8 import (
     INT8_WEIGHT_BUFFER_NAME,
     TorchInt8Linear,
     _align_int8_group_width,
+    _dequantize_group_layout,
 )
 from gptqmodel.quantization import FORMAT
 
@@ -246,3 +247,38 @@ def test_short_last_group_with_one_common_width_stays_dense():
     assert getattr(layer, "int8_group_offsets", None) is None
     _assert_forward(layer, in_features)
     _assert_round_trip(layer, words, in_features)
+
+
+def test_flat_decode_uses_output_storage_for_large_group():
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    codes = torch.arange(64 * 160, dtype=torch.int8)
+    scales = torch.linspace(0.01, 0.5, 192).view(3, 64)
+    offsets = scales.flip(0)
+    expected = torch.cat([
+        codes[:8192].view(64, 128)[:, :127].T.float() * scales[0] + offsets[0],
+        codes[8192:].view(64, 32)[:, :17].T.float() * scales[2] + offsets[2],
+    ])
+    storages = set()
+
+    class TrackPanels(TorchDispatchMode):
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            result = func(*args, **(kwargs or {}))
+            if isinstance(result, torch.Tensor) and result.dtype == torch.float32 and result.numel() >= 127 * 64:
+                storages.add(result.untyped_storage().data_ptr())
+            return result
+
+    with TrackPanels():
+        actual = _dequantize_group_layout(
+            int8_weight=codes,
+            group_scale=scales,
+            group_offset=offsets,
+            input_perm=None,
+            group_lengths=(127, 0, 17),
+            in_features=144,
+            group_offsets=torch.tensor([0, 8192, 8192, 10240]),
+            group_widths=(128, 0, 32),
+            out_features=64,
+        )
+    assert torch.equal(actual, expected)
+    assert storages == {actual.data_ptr()}

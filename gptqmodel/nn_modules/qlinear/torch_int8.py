@@ -248,11 +248,13 @@ def _dequantize_group_layout(
         keep = sum(length for _, _, length, _, _ in panels)
         rows = scale.new_empty((keep, int(out_features)))
         for group, start, length, _, panel in panels:
-            decoded = panel[:, :length].float() * scale[group].unsqueeze(-1)
+            # Cast while transposing into the destination so even a single
+            # dominant group needs no panel-sized FP32 scratch.
+            decoded = rows[start:start + length]
+            decoded.copy_(panel[:, :length].t())
+            decoded.mul_(scale[group])
             if offset is not None:
-                decoded.add_(offset[group].unsqueeze(-1))
-            rows[start:start + length].copy_(decoded.t())
-            del decoded
+                decoded.add_(offset[group])
     else:
         raise ValueError(f"Expected flat or 3D group codes, got shape={tuple(int8_weight.shape)}")
 
