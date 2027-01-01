@@ -18,6 +18,7 @@ class FuyuImageProcessor(TorchvisionBackend):
     patch_size = {"height": 30, "width": 30}
     padding_value = 1.0
     resample = PILImageResampling.BILINEAR
+    do_resize = True
     do_convert_rgb = True
     do_rescale = True
     do_normalize = True
@@ -33,16 +34,17 @@ class FuyuImageProcessor(TorchvisionBackend):
         self.patch_size = patch_size or type(self).patch_size
 
     def patch_grid(self, image, **kwargs):
+        options = self._merge_and_standardize_kwargs(**kwargs)
         pixels = self.process_image(image, do_convert_rgb=True)
         channels, height, width = pixels.shape
-        ratio = min(self.size["height"] / height, self.size["width"] / width)
+        size = options["size"]
+        ratio = min(size.height / height, size.width / width) if options["do_resize"] else 1
         if ratio < 1:
             height, width = max(1, int(height * ratio)), max(1, int(width * ratio))
-            pixels = self.resize(pixels, SizeDict(height=height, width=width), resample=self.resample)
+            pixels = self.resize(pixels, SizeDict(height=height, width=width), resample=options["resample"])
         ph, pw = self.patch_size["height"], self.patch_size["width"]
         pixels = F.pad(pixels, (0, -width % pw, 0, -height % ph), value=self.padding_value)
         rows, cols = pixels.shape[-2] // ph, pixels.shape[-1] // pw
-        options = self._merge_and_standardize_kwargs(**kwargs)
         pixels = self.rescale_and_normalize(
             pixels, options["do_rescale"], options["rescale_factor"], options["do_normalize"],
             options["image_mean"], options["image_std"],
