@@ -30,7 +30,7 @@ class FrameLayer(CLIPEncoderLayer):
         super().__init__(config)
         self.frames = config.num_frames
         self.message_fc = nn.Linear(config.hidden_size, config.hidden_size)
-        self.message_ln = nn.LayerNorm(config.hidden_size)
+        self.message_ln = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.message_attn = CLIPAttn(config)
 
     def forward(self, hidden_states, attention_mask=None, **kwargs):

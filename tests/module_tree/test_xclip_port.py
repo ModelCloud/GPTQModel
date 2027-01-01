@@ -151,11 +151,11 @@ def test_frame_messages_stay_inside_each_clip():
         torch.testing.assert_close(output[2:], changed[2:])
 
 
-@pytest.mark.parametrize("attention", ["eager", "sdpa"])
+@pytest.mark.parametrize(("attention", "epsilon"), [("eager", 1e-5), ("sdpa", 1e-5), ("eager", 1e-2)])
 @torch.inference_mode()
-def test_xclip_vision_frame_features(attention):
-    oracle = pytest.importorskip("transformers", minversion="5.26.0")
-    options = dict(TINY["vision_config"], num_frames=2)
+def test_xclip_vision_frame_features(attention, epsilon):
+    oracle = pytest.importorskip("transformers")
+    options = dict(TINY["vision_config"], num_frames=2, layer_norm_eps=epsilon)
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(209)
         reference = oracle.XCLIPVisionModel(oracle.XCLIPVisionConfig(**options)).eval()
