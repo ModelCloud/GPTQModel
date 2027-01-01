@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-from ..owlvit.configuration import OwlViTConfig
+from ..owlvit.configuration import OwlViTConfig, OwlViTVisionConfig
 
 
 class Owlv2Config(OwlViTConfig):
@@ -15,3 +15,8 @@ class Owlv2Config(OwlViTConfig):
         if self.vision_config is None or isinstance(self.vision_config, dict):
             self.vision_config = {"patch_size": 16, **(self.vision_config or {})}
         super().__post_init__(**kwargs)
+
+
+class Owlv2VisionConfig(OwlViTVisionConfig):
+    model_type = "owlv2_vision_model"
+    patch_size: int = 16

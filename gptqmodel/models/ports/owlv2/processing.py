@@ -7,7 +7,7 @@ from math import ceil
 import torch
 from torch.nn import functional as F
 
-from ..owlvit.processing import OwlViTImageProcessor, OwlViTProcessor
+from ..owlvit.processing import OwlViTImageProcessor, OwlViTProcessor, OwlViTVisionProcessor
 from ..runtime import BatchFeature
 from ..runtime.image_utils import PILImageResampling
 from .configuration import Owlv2Config
@@ -59,3 +59,9 @@ class Owlv2ImageProcessor(OwlViTImageProcessor):
 class Owlv2Processor(OwlViTProcessor):
     image_processor_class = Owlv2ImageProcessor
     config_class = Owlv2Config
+
+
+class Owlv2VisionProcessor(OwlViTVisionProcessor):
+    @classmethod
+    def load(cls, src, config=None, tokenizer=None, **kwargs):
+        return cls(Owlv2ImageProcessor.load(src, **kwargs))

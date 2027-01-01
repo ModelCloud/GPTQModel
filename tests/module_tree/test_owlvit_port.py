@@ -262,24 +262,33 @@ def test_image_query_suppression_and_display_scores(square):
 
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-def test_owlvit_standalone_vision(tmp_path, method):
+@pytest.mark.parametrize("detector_cls", [OwlViTForObjectDetection, Owlv2ForObjectDetection])
+def test_owl_standalone_vision(tmp_path, method, detector_cls):
     pytest.importorskip("torchvision")
+    from gptqmodel.models.ports.owlv2.modeling import Owlv2VisionModel
+    from gptqmodel.models.ports.owlv2.processing import Owlv2ImageProcessor
     from gptqmodel.models.ports.owlvit.modeling import OwlViTVisionModel
     from gptqmodel.models.ports.owlvit.processing import OwlViTImageProcessor
 
+    v2 = detector_cls is Owlv2ForObjectDetection
+    vision_cls = Owlv2VisionModel if v2 else OwlViTVisionModel
+    processor = Owlv2ImageProcessor if v2 else OwlViTImageProcessor
     source = tmp_path / "vision"
-    detector = OwlViTForObjectDetection(OwlViTForObjectDetection.config_class(**TINY)).eval()
+    detector = detector_cls(detector_cls.config_class(**TINY)).eval()
     state = detector.state_dict()
-    for released, owner in _RELEASED.items():
+    for released, owner in (_V2_RELEASED if v2 else _RELEASED).items():
         state[released] = state.pop(owner)
+    if v2:
+        state = {key.replace("owlvit.", "owlv2."): value for key, value in state.items()}
     detector.save(source, state_dict=state)
-    config = source / "config.json"
-    config.write_text(json.dumps({**TINY["vision_config"], "model_type": "owlvit_vision_model", "architectures": ["OwlViTVisionModel"]}))
-    OwlViTImageProcessor(size={"height": 64, "width": 64}).save(source)
+    config = {**TINY["vision_config"], "model_type": vision_cls.config_class.model_type,
+              "architectures": [vision_cls.__name__]}
+    (source / "config.json").write_text(json.dumps(config))
+    processor(size={"height": 64, "width": 64}).save(source)
     cpu = PlacementConfig(device="cpu")
     options = {"hub": HubConfig(offline=True), "attn": EagerAttn(), "backend": BACKEND.TORCH}
     dense = GPTQModel.load(source, placement=cpu, dtypes=DtypeConfig(compute=torch.float32), **options)
-    assert isinstance(dense.model, OwlViTVisionModel)
+    assert type(dense.model) is vision_cls
     assert dense.tokenizer is None
     images = torch.randint(256, (4, 3, 64, 64), dtype=torch.uint8, generator=torch.Generator().manual_seed(17))
     pixels = dense.processor(images=images).pixel_values

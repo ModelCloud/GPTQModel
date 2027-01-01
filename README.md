@@ -800,6 +800,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [OWL-ViT Base Patch32](docs/supported-models.md#owl-vit-base-patch32) | `owlvit` |
 | [OWL-ViT vision encoder](docs/supported-models.md#owl-vit-vision-encoder) | `owlvit_vision_model` |
 | [OWLv2 Base Patch16 Ensemble](docs/supported-models.md#owlv2-base-patch16-ensemble) | `owlv2` |
+| [OWLv2 vision encoder](docs/supported-models.md#owlv2-vision-encoder) | `owlv2_vision_model` |
 | [YOLOS Tiny](docs/supported-models.md#yolos-tiny) | `yolos` |
 | [D-FINE Nano](docs/supported-models.md#d-fine-nano) | `d_fine` |
 | [DEIMv2 Nano](docs/supported-models.md#deimv2-nano) | `deimv2` |
