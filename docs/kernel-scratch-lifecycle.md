@@ -11577,14 +11577,129 @@ Contracts:
   returned weight, codes, scales and zeros keep their original dtypes and
   values.
 - No persistent dense weight, dequantized copy or per-call cache is added;
-  `gsq_distributed.py` already chunks broadcast and reduction payloads at
-  16M-element / 16 MiB byte chunks and is unchanged.
+  distributed collective scratch is covered by
+  [GSQ distributed collectives scratch](#gsq-distributed-collectives-scratch).
 
 Contracts:
 
 - GSQ Paro basis, cross-moment and replay-grid scratch are bounded to row chunks; no full-size rotation clone, clean-feature plane or packed-grid plane survives a call, and outputs stay bitwise identical.
 - GSQ affine export and candidate adjustment fill their required full output planes row-chunk-wise; no full offset plane or replacement candidate bank survives a call.
-- `gsq_distributed.py` already bounds broadcast and reduction payloads to 16M-element / 16 MiB chunks; it needs no change.
+- `gsq_distributed.py` bounds reduction chunks to 4M elements and broadcast
+  tiles to 16 MiB bytes; see
+  [GSQ distributed collectives scratch](#gsq-distributed-collectives-scratch).
+
+## GSQ distributed collectives scratch
+
+`GSQDistributed` in `gptqmodel/quantization/gsq_distributed.py` synchronizes
+staged GSQ quantizers, reduces weighted optimizer gradients and distributes
+primary-rank results.  The old paths materialized full-size intermediates in
+three places: `reduce_update` promoted each up-to-16M-element chunk to FP32
+(64 MiB), materialized a full-size rounded cast tensor and two full-size
+`isfinite` boolean masks, and copied strided gradients into a full contiguous
+native-dtype tensor before reduction; `_broadcast_tensor` made a full
+contiguous copy of every strided buffer; and `primary_call` materialized
+zero-stride W2 candidate banks into full dense tensors on every rank.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Old: full-size distributed scratch"]
+        G0["strided gradient"] --> C0["reshape(-1): full native copy"]
+        C0 --> R0["FP32 chunk up to 16M elements (64 MiB)"]
+        R0 --> M0["full-size isfinite masks"]
+        R0 --> A0["all_reduce"]
+        A0 --> O0["full-size rounded cast tensor"]
+        O0 --> W0["write back to gradient"]
+        E0["expanded W2 candidate bank"] --> P0["primary_call contiguous()<br/>full dense bank"]
+        P0 --> B0["byte broadcast"]
+        N0["strided buffer"] --> K0["target.contiguous()<br/>full copy"]
+        K0 --> B0
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW["New: bounded tiles and compact storage"]
+        G1["contiguous gradient"] --> R1["4M-element FP32 chunk<br/>16 MiB workspace"]
+        S1["strided gradient"] --> T1["row-major native tiles<br/>at most 4M elements"]
+        T1 --> R1
+        R1 --> A1["all_reduce"]
+        A1 --> D1["copy_ directly into destination slice"]
+        D1 --> F1["isfinite(destination) scalar"]
+        D1 --> X1["release chunk before next tile"]
+        E1["expanded W2 candidate bank"] --> P1["compact zero-stride view"]
+        P1 --> B1["compact-storage broadcast"]
+        N1["strided buffer"] --> K1["row-major byte tiles<br/>at most 16 MiB"]
+        K1 --> B1
+        B1 --> L1["receiver tile copy into target"]
+    end
+```
+
+`reduce_update` reduces in 4M-element chunks (16 MiB of FP32 workspace),
+writes the reduced chunk directly into the destination gradient slice with
+`copy_`, checks finiteness on the destination scalar and releases each chunk
+before the next.  Strided gradients stream bounded native-dtype row-major
+tiles instead of one full contiguous copy, preserving both values and stride
+layout.  `_broadcast_tensor` streams strided tensors in bounded row-major byte
+tiles while keeping the existing contiguous fast path and compact zero-stride
+storage.  `primary_call` keeps zero-stride expansions compact on the sender and
+allocates compact base storage on each receiver, and it no longer forces
+non-contiguous results into a full contiguous copy.
+
+Measured with synchronized repeated runs on GPU 3, NVIDIA GeForce RTX 4090
+(SM 89), torch 2.15.0+cu132, Python 3.14.4.  The host was shared with other
+jobs; no CUDA compute process was visible on GPU 3 when the runs started.
+Baseline and candidate ran in the same process from the clean base commit
+`bfd17f4` and the candidate tree, alternating arm order through
+`scripts/bench_ab.py`.  Peak is the delta of
+`torch.cuda.max_memory_allocated()` around one call excluding its preallocated
+inputs; latency is the interleaved median.  The A/A self-check reported a 3.0%
+noise floor; per-row noise was 3.0-4.0%.  This harness uses a world-size-one
+NCCL group, so peak is the rank-local scratch independent of world size and
+latency is the local collective cost without inter-rank network transfer.
+
+```bash
+CUDA_VISIBLE_DEVICES=3 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_gsq_distributed_scratch.py \
+  --baseline-root /root/gptqmodel-agents/r18/gsq_distributed_base \
+  --device cuda:0 --rounds 6 --iters 5 --warmup 2
+```
+
+| Path | Shape | Peak before | Peak after | Saved | Latency before | Latency after | Parity |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `reduce_update` | 20M BF16 elements | 176.0 MiB | 36.0 MiB | 140.0 MiB | 1.1136 ms | 0.4888 ms | equal |
+| `reduce_update` | 20M FP32 elements | 176.0 MiB | 44.0 MiB | 132.0 MiB | 1.3766 ms | 0.6091 ms | equal |
+| `reduce_update` | 8M FP32 elements, transposed | 114.4 MiB | 60.0 MiB | 54.4 MiB | 0.5439 ms | 0.4467 ms | equal |
+| `sync_quantizers` | 4096x2048 FP32, transposed | 32.0 MiB | 16.0 MiB | 16.0 MiB | 0.1386 ms | 0.1265 ms | equal |
+| `primary_call` | 4x2048x4096 expanded W2 bank | 128.0 MiB | 0.0 MiB | 128.0 MiB | 0.8280 ms | 0.2406 ms | equal |
+| `primary_call` control | 8M contiguous FP32 | 0.0 MiB | 0.0 MiB | 0.0 MiB | 0.2063 ms | 0.2106 ms | within noise |
+
+The regression tests live in
+[tests/test_gsq_distributed.py](../tests/test_gsq_distributed.py) as
+`test_gloo_bounded_scratch[compact|broadcast|reduction|strided|parity]` and
+the extended `test_gloo_primitives[sync]` compact-storage checks.  On the
+unmodified base `bfd17f4`, the four peak/lifetime cases fail with exact
+assertions: compact storage is 16,777,216 bytes instead of 16 bytes,
+broadcast peak is 32.0 MiB over the 24 MiB ceiling, contiguous reduction peak
+is 83.9 MiB over the 48 MiB ceiling, and strided reduction peak is 114.4 MiB
+over the 80 MiB ceiling.  The FP64-oracle parity case and contiguous control
+pass on both trees.  On the candidate tree all 12 nodes in
+`tests/test_gsq_distributed.py` pass, including the two-GPU NCCL primitive
+suite; `test_gloo_bounded_scratch[parity]` also exercises FP16, BF16, FP32 and
+FP64 over contiguous and transposed chunk boundaries and a nonfinite-gradient
+failure control.
+
+Contracts:
+
+- `reduce_update` allocates at most a 4M-element FP32 reduction workspace and
+  a chunk-sized finiteness mask; no full-size cast tensor or full-size strided
+  gradient copy survives a call.
+- Strided gradients and broadcasts stream bounded row-major tiles; values,
+  per-element weighted reduction order, casts and caller gradient strides stay
+  unchanged.
+- `primary_call` and `sync_quantizers` preserve compact zero-stride storage on
+  both sender and receiver; contiguous dense results keep their existing
+  transport path and peak.
+- No persistent dense cache, public API change or environment switch is added.
 
 ## Paro STE calibration scratch
 
