@@ -9,6 +9,17 @@ from dataclasses import dataclass, replace
 import torch
 
 
+#: Bounded FP32 working set for row-chunked W4A stream operations.
+_W4A_ROW_SCRATCH_BYTES = 16 * 1024 * 1024
+#: Largest full-plane W4A conversion the single-plane path may allocate.
+_W4A_FULL_PLANE_BYTES = 32 * 1024 * 1024
+
+
+def _row_chunk_size(width: int) -> int:
+    """Rows per chunk that keep one FP32 row plane within the scratch budget."""
+    return max(1, _W4A_ROW_SCRATCH_BYTES // max(1, width * 4))
+
+
 @dataclass(frozen=True)
 class W4AActivation:
     mode: str
@@ -43,14 +54,45 @@ class W4AActivation:
         reference = self.reference
         if reference is not None:
             width = self.shape[-1]
-            reference = reference.reshape(rows, width)
-            if reference.dtype == torch.float32:
-                # Do not mutate a caller-visible FP32 reference in place.
-                reference = reference * factor[:, None]
+            flat = reference.reshape(rows, width)
+            needs_grad = (
+                torch.is_grad_enabled()
+                and (flat.requires_grad or factor.requires_grad)
+            )
+            if needs_grad or rows * width * 4 <= _W4A_FULL_PLANE_BYTES:
+                if flat.dtype == torch.float32:
+                    # Do not mutate a caller-visible FP32 reference in place.
+                    reference = flat * factor[:, None]
+                else:
+                    reference = flat.float()
+                    reference.mul_(factor[:, None])
+                reference = reference.to(self.model_dtype).reshape(self.shape)
             else:
-                reference = reference.float()
-                reference.mul_(factor[:, None])
-            reference = reference.to(self.model_dtype).reshape(self.shape)
+                # Multiply and narrow in bounded row chunks. A fused
+                # mixed-dtype multiply writes the FP32 work buffer directly,
+                # so the model-dtype result and one bounded chunk are the only
+                # live planes instead of a full FP32 copy plus its cast.
+                out = torch.empty(self.shape, device=flat.device, dtype=self.model_dtype)
+                if rows:
+                    out_flat = out.reshape(rows, width)
+                    chunk = _row_chunk_size(width)
+                    work = torch.empty(
+                        (min(rows, chunk), width),
+                        device=flat.device,
+                        dtype=torch.float32,
+                    )
+                    fused = flat.dtype in (torch.float16, torch.bfloat16, torch.float32)
+                    for start in range(0, rows, chunk):
+                        stop = min(rows, start + chunk)
+                        work_view = work[: stop - start]
+                        part = flat[start:stop]
+                        if fused:
+                            torch.mul(part, factor[start:stop, None], out=work_view)
+                        else:
+                            work_view.copy_(part.float())
+                            work_view.mul_(factor[start:stop, None])
+                        out_flat[start:stop].copy_(work_view)
+                reference = out
         return replace(self, token_scale=combined.contiguous(), reference=reference)
 
     def to(self, device: torch.device | str | int, non_blocking: bool = False) -> "W4AActivation":
@@ -96,6 +138,33 @@ class W4AActivation:
         if self.mode == "w4afp8":
             if self.codes.dtype != torch.float8_e4m3fn or self.scales.shape != (rows,):
                 raise ValueError("Malformed FP8 activation operand.")
+            needs_grad = (
+                torch.is_grad_enabled()
+                and (self.codes.requires_grad or self.scales.requires_grad)
+            )
+            if (
+                out_dtype != torch.float32
+                and not needs_grad
+                and rows * width * 4 > _W4A_FULL_PLANE_BYTES
+            ):
+                # The result is narrower than the FP32 product. Decode bounded
+                # row chunks straight into the result instead of keeping a
+                # full-size FP32 plane alive while casting.
+                out = torch.empty((rows, width), device=self.codes.device, dtype=out_dtype)
+                if rows:
+                    chunk = _row_chunk_size(width)
+                    work = torch.empty(
+                        (min(rows, chunk), width),
+                        device=self.codes.device,
+                        dtype=torch.float32,
+                    )
+                    for start in range(0, rows, chunk):
+                        stop = min(rows, start + chunk)
+                        work_view = work[: stop - start]
+                        work_view.copy_(self.codes[start:stop])
+                        work_view.mul_(self.scales[start:stop, None])
+                        out[start:stop].copy_(work_view)
+                return out.reshape(self.shape)
             # Multiply the FP8-to-FP32 cast in place; the out-of-place form kept
             # a second full FP32 plane alive for the broadcast multiply.
             result = self.codes.float()
