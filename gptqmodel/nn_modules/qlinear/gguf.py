@@ -560,7 +560,15 @@ def _pad_sign_only_tail(
 def _gguf_roundf(values: np.ndarray) -> np.ndarray:
     absolute = np.abs(values)
     floored = np.floor(absolute)
-    return np.sign(values) * (floored + np.floor(2 * (absolute - floored)))
+    # Reuse the two private planes for the half-away-from-zero adjustment
+    # and sign. Keep the subtraction before doubling for near-tie inputs.
+    absolute -= floored
+    absolute *= 2
+    np.floor(absolute, out=absolute)
+    floored += absolute
+    np.sign(values, out=absolute)
+    floored *= absolute
+    return floored
 
 
 def _gguf_quantize_q2_0(blocks: np.ndarray) -> np.ndarray:

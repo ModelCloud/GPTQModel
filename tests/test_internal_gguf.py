@@ -488,3 +488,24 @@ def test_gguf_mxfp4_pack_bounds_candidate_scratch():
     # Even one unchunked distance array would exceed 16 MiB.
     assert peak - baseline < 8 * 1024 * 1024
     np.testing.assert_array_equal(actual, expected)
+
+
+def test_gguf_roundf_bounds_scratch_and_preserves_ties():
+    values = np.arange(-524288, 524288, dtype=np.float32).reshape(-1, 32)[:, ::-1] / 8
+    values[:, 0] = np.nextafter(values[:, 3], np.float32(0))
+    values.flags.writeable = False
+    # The FP64 reference keeps adjacent FP32 values distinct at half ties.
+    expected = np.sign(values) * np.floor(np.abs(values.astype(np.float64)) + 0.5)
+
+    tracemalloc.start()
+    try:
+        baseline, _ = tracemalloc.get_traced_memory()
+        tracemalloc.reset_peak()
+        actual = gguf_qlinear._gguf_roundf(values)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert peak - baseline < 2.5 * values.nbytes
+    assert actual.dtype == values.dtype
+    np.testing.assert_array_equal(actual, expected)
