@@ -32,9 +32,9 @@ def walk(data, cosets, tables):
     shape = (n,) if encode else (n, 24)
     output = torch.empty(shape, device=data.device, dtype=torch.int64 if encode else torch.float32)
     if n:
-        data = data.to(torch.float32 if encode else torch.int64).contiguous()
+        data = data.to(torch.float32 if encode else torch.int64).contiguous().resolve_neg()
         if encode:
-            cosets = cosets.long().contiguous()
+            cosets = cosets.long().contiguous().resolve_neg()
         with torch.cuda.device(data.device):
             _, fn = _kernel(data.device, "walk", f"-DENCODE={int(encode)}")
             args = (
@@ -52,7 +52,7 @@ def walk(data, cosets, tables):
 
 def shortlist(costs, k):
     rows = costs.shape[0]
-    costs = costs.float().contiguous()
+    costs = costs.float().contiguous().resolve_neg()
     result = torch.empty((rows, k), dtype=torch.int64, device=costs.device)
     if rows:
         with torch.cuda.device(costs.device):
