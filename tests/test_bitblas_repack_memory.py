@@ -785,3 +785,18 @@ def test_bitblas_unpack_reuses_scratch(zeros):
     assert torch.equal(result, expected)
     # One INT32 zero tile plus shifts, or a direct write to the weight output.
     assert scratch <= (MiB // 4 if zeros else 0) + 4096, scratch
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")
+def test_bitblas_awq_direct_pack_scratch():
+    from gptqmodel.nn_modules.qlinear.bitblas_awq import _pack_awq_weight_direct
+
+    # Two full tiles followed by a short tail, including negative packed words.
+    source = _make_awq_source(in_features=2176, out_features=2048, group_size=128, device="cuda")
+    torch.cuda.reset_peak_memory_stats()
+    base = torch.cuda.memory_allocated()
+    packed = _pack_awq_weight_direct(source.qweight, 4)
+    scratch = torch.cuda.max_memory_allocated() - base - packed.nbytes
+    expected, _ = _oracle_awq_weight(source.qweight, source.qzeros, 4)
+    assert torch.equal(packed.cpu(), expected)
+    assert scratch <= MiB, scratch
