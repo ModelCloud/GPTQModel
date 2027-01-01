@@ -227,6 +227,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [GroupViT scoring and segmentation](#groupvit-image-text-scoring) | `groupvit` |
 | [CLAP fused and unfused](#clap) | `clap` |
 | [CLIPSeg vision encoder](#clipseg-vision-encoder) | `clipseg_vision_model` |
+| [CLAP Audio](#clap-audio) | `clap_audio_model` |
 | [CLIPSeg RD64 refined](#clipseg-rd64-refined) | `clipseg` |
 | [SigLIP2 Base NaFlex](#siglip2-base-naflex) | `siglip2` |
 | [ViT Base](#vit-image-classification), [ViT Base features](#vit-base-features) | `vit` |
@@ -1968,6 +1969,17 @@ Calibrate with audio-only rows from `dict(model.processor(audio=clip, sampling_r
 GPTQ and plain AWQ pack 12 attention and feed-forward projections in the
 last audio stage. The earlier stages, text encoder, projection heads and
 normalization layers stay dense. AWQ folds no scales.
+
+### CLAP Audio
+
+To extract standalone features, use a local copy of either CLAP release
+above. Keep the weights and preprocessor settings. Replace the copy's
+`config.json` with its `audio_config` object and set `model_type` to
+`clap_audio_model` and `architectures` to `["ClapAudioModel"]`.
+Load the directory with `GPTQModel.load` and use the same audio-only rows
+for calibration and inference. The model returns the unprojected feature map
+in `last_hidden_state` and its spatial mean in `pooler_output`. It requires
+no tokenizer and packs the same 12 final-stage projections.
 
 ### FLAVA
 

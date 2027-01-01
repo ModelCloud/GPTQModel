@@ -281,6 +281,10 @@
       "definition": "ClapQModel",
       "reason": "CLAP has no qualified fusion profile for the windowed audio encoder."
     },
+    "clap_audio_model": {
+      "definition": "ClapAudioQModel",
+      "reason": "CLAP Audio has no qualified fusion profile for the windowed audio encoder."
+    },
     "flava": {
       "definition": "FlavaQModel",
       "reason": "Flava has no qualified fusion profile for the bidirectional vision encoder."
