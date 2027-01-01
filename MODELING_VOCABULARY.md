@@ -479,7 +479,7 @@ canonical term.
 | `k.weight` | `k_proj.weight`, `key.weight`, `wk.weight`, `k_lin.weight`, `linear_k.weight`, `to_k.weight` |
 | `v.weight` | `v_proj.weight`, `value.weight`, `wv.weight`, `v_lin.weight`, `linear_v.weight`, `to_v.weight` |
 | `fused_qkv.weight` | `qkv.weight`, `qkv_proj.weight`, `query_key_value.weight`, `wqkv.weight`, `c_attn.weight`, and `in_proj.weight` when the projection is one fused QKV block |
-| `out.weight` | `o_proj.weight`, `out_proj.weight`, `wo.weight`, `out_lin.weight`, and `to_out.weight` inside attention |
+| `out.weight` | `o_proj.weight`, `out_proj.weight`, `wo.weight`, `out_lin.weight`, `linear_out.weight`, and `to_out.weight` inside attention |
 | `vision_model.encoder.layers.N.self_attn.out.weight` | BLIP vision attention's released `projection.weight` after fused QKV attention |
 | `high_res_vision_alpha` | DeepSeek-VL Hybrid's learned scalar multiplying the projected features from SAM's first global attention layer before adding them to the projected final features. |
 | `qformer.query_tokens` | BLIP-2 and InstructBLIP's released root `query_tokens` learned table with shape `[1, num_query_tokens, qformer_hidden_size]` |

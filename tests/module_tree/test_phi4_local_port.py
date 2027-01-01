@@ -17,6 +17,7 @@ from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.phi4.configuration_phi4 import Phi4MMConfig
 from gptqmodel.models.ports.phi4.modeling_phi4 import Phi4MMForCausalLM
+from gptqmodel_torch.checkpoint_keys import native_checkpoint_key_mapping
 from tests.test_phi4_local_port import _config, _model
 
 
@@ -111,15 +112,16 @@ def _released_key(name):
             name.replace(".self_attn.fused_qkv.", ".self_attn.qkv_proj.")
             .replace(".self_attn.out.", ".self_attn.o_proj.")
             .replace(".mlp.down.", ".mlp.down_proj.")
+            .replace(".post_attn_layernorm.", ".post_attention_layernorm.")
         )
     if ".audio_embed." in name:
         for leaf in ("q", "k", "v", "out"):
             name = name.replace(f".self_attn.{leaf}.", f".self_attn.linear_{leaf}.")
-        return name
+        return name.replace(".relative_attn_bias_layer.", ".relative_attention_bias_layer.")
     for leaf in ("q", "k", "v", "out"):
         name = name.replace(f".self_attn.{leaf}.", f".self_attn.{leaf}_proj.")
     return (
-        name.replace(".img_processor.post_attn_layernorm.", ".img_processor.post_layernorm.")
+        name.replace(".img_processor.final_layernorm.", ".img_processor.post_layernorm.")
         .replace(".head.self_attn.", ".head.attention.")
         .replace(".mlp.up.", ".mlp.fc1.")
         .replace(".mlp.down.", ".mlp.fc2.")
@@ -143,6 +145,12 @@ def test_complete_pinned_released_tensor_header_inventory():
     )
     assert len(inventory) == 2047
     assert hashlib.sha256(json.dumps(inventory).encode()).hexdigest() == RELEASED_HEADER_SHA256
+    runtime = model.state_dict()
+    mapping = native_checkpoint_key_mapping(runtime, [key for key, _ in inventory], model.base_model_prefix)
+    for name in runtime:
+        if name != "lm_head.weight":
+            released_name = _released_key(name)
+            assert mapping.get(released_name, released_name) == name
     assert model.lm_head.weight is model.model.token_embedding.weight
 
 

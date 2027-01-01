@@ -135,6 +135,7 @@ OUTPUT_PROJECTION_ALIASES = {
     "c_proj": "out",
     "dense": "out",
     "out_lin": "out",
+    "linear_out": "out",
     "to_out": "out",
 }
 
