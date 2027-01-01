@@ -333,6 +333,10 @@
       "definition": "GroupViTQModel",
       "reason": "GroupViT has no qualified fusion profile for the bidirectional vision encoder."
     },
+    "groupvit_vision_model": {
+      "definition": "GroupViTVisionQModel",
+      "reason": "GroupViT has no qualified fusion profile for the bidirectional vision encoder."
+    },
     "clipseg": {
       "definition": "CLIPSegQModel",
       "reason": "CLIPSeg has no qualified fusion profile for the bidirectional vision encoder."

@@ -375,6 +375,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.groupvit.configuration.GroupViTConfig": [
         "groupvit"
     ],
+    "gptqmodel.models.ports.groupvit.configuration.GroupViTVisionConfig": [
+        "groupvit_vision_model"
+    ],
     "gptqmodel.models.ports.hiera.configuration.HieraConfig": [
         "hiera"
     ],

@@ -183,6 +183,7 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | grinmoe | causal, moe | Y | Y | - | - | - | - | - | - | - |
 | grounding-dino | vision | Y | - | - | - | - | - | - | - | - |
 | groupvit | vision | Y | - | - | - | - | - | - | - | - |
+| groupvit_vision_model | vision | Y | - | - | - | - | - | - | - | - |
 | helium | causal, dense, rope | Y | Y | Y | Y | Y | Y | - | - | - |
 | hiera | vision | Y | - | - | - | - | - | - | - | - |
 | hrm_text | causal | Y | Y | Y | Y | Y | Y | - | - | - |

@@ -30,3 +30,17 @@ class GroupViTQModel(ViTQModel):
 
     def run_input_capture(self, example, use_cache, data_device):
         return self.model.vision_model(example["pixel_values"])
+
+
+class GroupViTVisionQModel(GroupViTQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.groupvit.configuration.GroupViTVisionConfig",
+        model_class="gptqmodel.models.ports.groupvit.modeling.GroupViTVisionModel",
+        processor_class="gptqmodel.models.ports.clip_processor.CLIPVisionProcessor",
+        checkpoint_key_for_load=checkpoint_key,
+    )
+    require_load_tokenizer = False
+    lm_head = "vision_model.final_layernorm"

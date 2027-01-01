@@ -1267,6 +1267,16 @@
       }
     }
   },
+  "groupvit_vision_model": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/groupvit/config.json", "key": ["vision_config"]},
+      "layers": {
+        "vision_model.stages.0.layers": [
+        {"layers": "0-5", "groups": []}
+        ]
+      }
+    }
+  },
   "clipseg": {
     "default": {
       "spec": {"fixture": "fixtures/ports/clipseg/config.json"},

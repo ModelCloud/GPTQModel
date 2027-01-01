@@ -17,6 +17,21 @@ class GroupViTVisionConfig(CLIPVisionConfig):
     patch_size: int = 16
     num_attention_heads: int = 6
 
+    def __post_init__(self, **kwargs):
+        super().__post_init__(**kwargs)
+        if (
+            len(self.depths) != 3
+            or min(self.depths) < 1
+            or len(self.num_group_tokens) != 3
+            or min(self.num_group_tokens[:2]) <= 0
+            or self.assign_eps <= 0
+            or len(self.assign_mlp_ratio) != 2
+            or int(self.hidden_size * self.assign_mlp_ratio[1]) != self.intermediate_size
+            or self.num_group_tokens[-1] != 0
+            or list(self.num_output_groups) != [*self.num_group_tokens[:2], self.num_group_tokens[1]]
+        ):
+            raise ValueError("GroupViT requires two grouping stages and one pooling stage")
+
 
 class GroupViTTextConfig(CLIPTextConfig):
     model_type = "groupvit_text_model"
@@ -31,19 +46,3 @@ class GroupViTConfig(CLIPConfig):
     sub_configs_defaults = {"text_config": GroupViTTextConfig, "vision_config": GroupViTVisionConfig}
     projection_dim: int = 256
     projection_intermediate_dim: int = 4096
-
-    def __post_init__(self, **kwargs):
-        super().__post_init__(**kwargs)
-        v = self.vision_config
-        if (
-            len(v.depths) != 3
-            or min(v.depths) < 1
-            or len(v.num_group_tokens) != 3
-            or min(v.num_group_tokens[:2]) <= 0
-            or v.assign_eps <= 0
-            or len(v.assign_mlp_ratio) != 2
-            or int(v.hidden_size * v.assign_mlp_ratio[1]) != v.intermediate_size
-            or v.num_group_tokens[-1] != 0
-            or list(v.num_output_groups) != [*v.num_group_tokens[:2], v.num_group_tokens[1]]
-        ):
-            raise ValueError("GroupViT requires two grouping stages and one pooling stage")

@@ -57,6 +57,7 @@
     "bridgetower": "BridgeTowerQModel",
     "vilt": "ViltQModel",
     "groupvit": "GroupViTQModel",
+    "groupvit_vision_model": "GroupViTVisionQModel",
     "clipseg": "CLIPSegQModel",
     "clipseg_vision_model": "CLIPSegVisionQModel",
     "siglip2": "Siglip2QModel",
@@ -2189,6 +2190,17 @@
       ]
     },
     "GroupViTQModel/gptq": {
+      "layers": ["vision_model.stages.0.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "GroupViTVisionQModel/gptq": {
       "layers": ["vision_model.stages.0.layers"],
       "blocks": [
         ["input_layernorm:!"],

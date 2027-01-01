@@ -23,7 +23,7 @@ from gptqmodel.models.definitions.groupvit import GroupViTQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.groupvit.checkpoint import checkpoint_key
 from gptqmodel.models.ports.groupvit.configuration import GroupViTConfig
-from gptqmodel.models.ports.groupvit.modeling import Cross, GroupViTModel
+from gptqmodel.models.ports.groupvit.modeling import Cross, GroupViTModel, GroupViTVisionModel
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
 from .owl_fixtures import TARGETS, TINY, write_clip_tokenizer
@@ -147,7 +147,8 @@ def test_group_assignment_training_matches_reference(dtype):
 
 
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-def test_groupvit_roundtrip(tmp_path, recipe):
+@pytest.mark.parametrize("standalone", [False, True])
+def test_groupvit_roundtrip(tmp_path, recipe, standalone):
     config = GroupViTConfig(
         **{
             **TINY,
@@ -162,13 +163,15 @@ def test_groupvit_roundtrip(tmp_path, recipe):
         },
         projection_intermediate_dim=64,
     )
-    dense = GroupViTModel(config).eval().bfloat16()
+    dense = GroupViTVisionModel(config.vision_config) if standalone else GroupViTModel(config)
+    dense.eval().bfloat16()
     state = dense.state_dict()
     prefix = "vision_model.stages.0.layers.0."
     state["vision_model.encoder.stages.0.layers.0.self_attn.q_proj.weight"] = state.pop(prefix + "self_attn.q.weight")
     src = tmp_path / "nested/groupvit"
     dense.save(src, state_dict=state)
-    write_clip_tokenizer(src)
+    if not standalone:
+        write_clip_tokenizer(src)
     (src / "preprocessor_config.json").write_text(json.dumps({"size": 64, "crop_size": 64}))
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
     quant = recipe(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None)
@@ -183,6 +186,16 @@ def test_groupvit_roundtrip(tmp_path, recipe):
         prefix + target for target in TARGETS
     }
     with torch.inference_mode():
+        if standalone:
+            assert packed.tokenizer is None
+            pixels = packed.processor(images[:2]).pixel_values.bfloat16()
+            features = packed.model(pixel_values=pixels)
+            assert features.last_hidden_state.shape == (2, 4, config.vision_config.hidden_size)
+            torch.testing.assert_close(features.pooler_output, features.last_hidden_state.mean(1))
+            torch.testing.assert_close(
+                features.last_hidden_state, model.model(pixel_values=pixels).last_hidden_state, atol=0, rtol=0
+            )
+            return
         x = packed.processor(images[:2], text=["a", "b", "a b"])
         x["pixel_values"] = x["pixel_values"].bfloat16()
         y = packed.model(**x)
@@ -200,3 +213,10 @@ def test_groupvit_roundtrip(tmp_path, recipe):
         )
         with pytest.raises(ValueError, match="text prompts"):
             packed.model(x["pixel_values"], output_segmentation=True)
+
+
+def test_groupvit_vision_rejects_missing_pooling_stage():
+    from gptqmodel.models.ports.groupvit.configuration import GroupViTVisionConfig
+
+    with pytest.raises(ValueError, match="pooling stage"):
+        GroupViTVisionConfig(depths=[6, 3])
