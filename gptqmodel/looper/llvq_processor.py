@@ -23,9 +23,12 @@ class LLVQ(Tetra):
     encode_blocks = staticmethod(llvq_encode_blocks)
     decode_words = staticmethod(llvq_decode_words)
 
-    def _prepare_rotation(self, weight):
+    def _prepare_rotation(self, weight, *, inplace: bool = False):
         scale = llvq_column_scales(weight)
-        rotated, rotation = super()._prepare_rotation(weight * scale)
+        # Scaling always produces an owned buffer, so the rotation can update
+        # it in place without mutating the caller's weight.
+        del inplace
+        rotated, rotation = super()._prepare_rotation(weight * scale, inplace=True)
         # Encode W D Q^T; apply Q D^-1 to inputs and to both Hessian axes.
         # The adjoint maps decoded rows back to model coordinates for replay.
         # Folding D^-1 into the signs also persists it for inference.

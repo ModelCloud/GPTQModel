@@ -49,6 +49,12 @@ _HESSIAN_DTYPE = torch.float64
 # Bound the float64 weight scratch used to accumulate block norms, with room
 # for at least one whole block.
 _BLOCK_GAIN_CHUNK_BYTES = 16 * 1024 * 1024
+# Bound the temporary row buffers used by the incoherence rotation.  A
+# rotation row needs two scratch planes (the working plane and the
+# ping-pong butterfly plane), so this caps both together.
+_ROTATION_SCRATCH_BYTES = 16 * 1024 * 1024
+# Bound the row slice used to scan a Hessian for non-finite entries.
+_HESSIAN_CHECK_CHUNK_BYTES = 4 * 1024 * 1024
 # Bound the rows evaluated together when independent blocks are batched.
 _FALLBACK_BLOCK_ROWS = 16384
 _TETRA_SEARCH = {
@@ -120,9 +126,50 @@ class TetraRotation:
         return x / math.sqrt(n)
 
     @staticmethod
-    def _wht(x: torch.Tensor) -> torch.Tensor:
+    def _normalized_butterfly_owned(x: torch.Tensor) -> torch.Tensor:
+        """Butterfly an owned tensor with one extra plane instead of a stack.
+
+        The elementwise adds and subtracts are the same operations as the
+        ``torch.stack`` path above; they write into a second ping-pong buffer
+        so a stage does not allocate two full intermediates beside ``x``.
+        """
+
         n = x.shape[-1]
-        if n == 1 or not x.numel() or x.dtype != torch.float32:
+        if n == 1 or not x.numel():
+            return x.div_(math.sqrt(n))
+        prefix = x.shape[:-1]
+        work = torch.empty_like(x, memory_format=torch.contiguous_format)
+        src = x
+        dst = work
+        width = 1
+        while width < n:
+            src_view = src.reshape(*prefix, n // (2 * width), 2, width)
+            dst_view = dst.reshape(*prefix, n // (2 * width), 2, width)
+            left = src_view[..., 0, :]
+            right = src_view[..., 1, :]
+            torch.add(left, right, out=dst_view[..., 0, :])
+            torch.sub(left, right, out=dst_view[..., 1, :])
+            src, dst = dst, src
+            width *= 2
+        src.div_(math.sqrt(n))
+        return src
+
+    @staticmethod
+    def _wht(x: torch.Tensor, *, owned: bool = False) -> torch.Tensor:
+        """Apply the normalized Walsh-Hadamard transform.
+
+        ``owned`` allows the input buffer to be reused by the ping-pong
+        butterfly; callers pass it only for a tensor they may overwrite.
+        """
+
+        n = x.shape[-1]
+        if n == 1 or not x.numel():
+            if owned:
+                return x.div_(math.sqrt(n))
+            return TetraRotation._normalized_butterfly(x)
+        if x.dtype != torch.float32:
+            if owned:
+                return TetraRotation._normalized_butterfly_owned(x)
             return TetraRotation._normalized_butterfly(x)
         if x.device.type in ("cpu", "cuda"):
             low, high = torch.aminmax(x, dim=-1)
@@ -132,6 +179,8 @@ class TetraRotation:
         # The unnormalized butterfly can grow by n before the final divide.
         wide = peak >= torch.finfo(x.dtype).max / n
         needs_wide = bool(wide.any())
+        if not needs_wide and owned:
+            return TetraRotation._normalized_butterfly_owned(x)
         result = TetraRotation._normalized_butterfly(x)
         if needs_wide:
             wide_device = x.device if x.device.type in ("cpu", "cuda") else torch.device("cpu")
@@ -140,36 +189,181 @@ class TetraRotation:
             result[selected] = precise.to(device=x.device, dtype=x.dtype)
         return result
 
+    def _transform_rows(
+        self,
+        source: torch.Tensor,
+        target: torch.Tensor,
+        *,
+        inverse: bool,
+    ) -> None:
+        """Rotate every row of a 2-D tensor into ``target`` in bounded chunks.
+
+        ``source`` and ``target`` may be the same tensor.  Each row is
+        independent, so a row chunk keeps the temporary rotation planes below
+        ``_ROTATION_SCRATCH_BYTES`` without changing per-row arithmetic.
+        """
+
+        rows, columns = source.shape
+        if columns != self.n:
+            raise ValueError(
+                f"TetraRotation expected width {self.n}, got {columns}."
+            )
+        if target.shape != source.shape:
+            raise ValueError(
+                f"TetraRotation target shape {tuple(target.shape)} does not match "
+                f"source shape {tuple(source.shape)}."
+            )
+        if rows == 0:
+            return
+        result_dtype = torch.result_type(source, self.signs)
+        if target.dtype != result_dtype:
+            raise ValueError(
+                f"TetraRotation target dtype {target.dtype} does not match "
+                f"the promoted rotation dtype {result_dtype}."
+            )
+        element_bytes = torch.empty((), dtype=result_dtype).element_size()
+        # One owned plane plus one butterfly ping-pong plane per row.
+        bytes_per_row = max(1, 2 * columns * element_bytes)
+        rows_per_chunk = max(1, _ROTATION_SCRATCH_BYTES // bytes_per_row)
+        if not inverse:
+            for start in range(0, rows, rows_per_chunk):
+                stop = min(start + rows_per_chunk, rows)
+                count = stop - start
+                # The transpose view of a Hessian has column-strided rows.
+                # Writing into an owned contiguous buffer avoids a hidden
+                # contiguous copy in ``reshape`` while keeping the same
+                # elementwise multiply.
+                chunk = torch.empty(
+                    (count, columns),
+                    dtype=result_dtype,
+                    device=source.device,
+                )
+                torch.mul(source[start:stop], self.signs, out=chunk)
+                chunk = chunk.reshape(count, self.k, self.m)
+                chunk = self._wht(chunk, owned=True)
+                target[start:stop].copy_(chunk.reshape(count, self.n))
+            if self.k > 1:
+                # Batch the odd-factor multiply over every row, matching the
+                # unchunked call's batched GEMM shape exactly.
+                working = target.reshape(rows, self.k, self.m)
+                if self.m > 1:
+                    # The butterfly's final stage returns a contiguous plane;
+                    # with m == 1 the old path preserved the source strides.
+                    working = working.contiguous()
+                rotated = working.transpose(1, 2) @ self.small.t()
+                rotated = rotated.transpose(1, 2).reshape(rows, self.n)
+                target.copy_(rotated)
+                del working
+                del rotated
+            return
+
+        if self.k > 1:
+            # Apply the odd factor before the butterfly, over the full row
+            # batch to preserve the original GEMM reduction order.
+            middle = source.reshape(rows, self.k, self.m).transpose(1, 2) @ self.small
+            middle = middle.transpose(1, 2)
+            for start in range(0, rows, rows_per_chunk):
+                stop = min(start + rows_per_chunk, rows)
+                count = stop - start
+                chunk = middle[start:stop].reshape(count, self.k, self.m).clone(
+                    memory_format=torch.contiguous_format
+                )
+                chunk = self._wht(chunk, owned=True)
+                chunk = chunk.reshape(count, self.n) * self.signs
+                target[start:stop].copy_(chunk)
+            del middle
+            return
+
+        for start in range(0, rows, rows_per_chunk):
+            stop = min(start + rows_per_chunk, rows)
+            count = stop - start
+            chunk = source[start:stop].clone(memory_format=torch.contiguous_format)
+            chunk = chunk.reshape(count, self.k, self.m)
+            chunk = self._wht(chunk, owned=True)
+            chunk = chunk.reshape(count, self.n) * self.signs
+            target[start:stop].copy_(chunk)
+
     def apply_rows(self, weight: torch.Tensor) -> torch.Tensor:
         """Apply ``Q`` to every row of ``weight``."""
 
-        shape = weight.shape
-        x = weight.reshape(-1, self.n) * self.signs
-        x = x.reshape(x.shape[0], self.k, self.m)
-        x = self._wht(x)
-        if self.k > 1:
-            x = x.transpose(1, 2) @ self.small.t()
-            x = x.transpose(1, 2)
-        return x.reshape(shape)
+        out = torch.empty(
+            weight.shape,
+            dtype=torch.result_type(weight, self.signs),
+            device=weight.device,
+        )
+        self._transform_rows(
+            weight.reshape(-1, self.n),
+            out.reshape(-1, self.n),
+            inverse=False,
+        )
+        return out
+
+    def apply_rows_(self, weight: torch.Tensor) -> torch.Tensor:
+        """Apply ``Q`` to every row of an owned, contiguous ``weight``."""
+
+        if not weight.is_contiguous():
+            raise ValueError("TetraRotation in-place rows require a contiguous tensor.")
+        expected = torch.result_type(weight, self.signs)
+        if expected != weight.dtype:
+            raise ValueError(
+                f"TetraRotation in-place rows require dtype {expected}, got {weight.dtype}."
+            )
+        flat = weight.reshape(-1, self.n)
+        self._transform_rows(flat, flat, inverse=False)
+        return weight
 
     def unrotate_rows(self, weight: torch.Tensor) -> torch.Tensor:
         """Apply ``Q^T`` to every row of ``weight`` (the inverse rotation)."""
 
-        shape = weight.shape
-        x = weight.reshape(-1, self.n)
-        x = x.reshape(x.shape[0], self.k, self.m)
-        if self.k > 1:
-            x = x.transpose(1, 2) @ self.small
-            x = x.transpose(1, 2)
-        x = self._wht(x)
-        x = x.reshape(x.shape[0], self.n) * self.signs
-        return x.reshape(shape)
+        out = torch.empty(
+            weight.shape,
+            dtype=torch.result_type(weight, self.signs),
+            device=weight.device,
+        )
+        self._transform_rows(
+            weight.reshape(-1, self.n),
+            out.reshape(-1, self.n),
+            inverse=True,
+        )
+        return out
+
+    def unrotate_rows_(self, weight: torch.Tensor) -> torch.Tensor:
+        """Apply ``Q^T`` to every row of an owned, contiguous ``weight``."""
+
+        if not weight.is_contiguous():
+            raise ValueError("TetraRotation in-place rows require a contiguous tensor.")
+        expected = torch.result_type(weight, self.signs)
+        if expected != weight.dtype:
+            raise ValueError(
+                f"TetraRotation in-place rows require dtype {expected}, got {weight.dtype}."
+            )
+        flat = weight.reshape(-1, self.n)
+        self._transform_rows(flat, flat, inverse=True)
+        return weight
 
     def rotate_hessian(self, hessian: torch.Tensor) -> torch.Tensor:
         """Return ``Q H Q^T`` for a symmetric Hessian."""
 
         first = self.apply_rows(hessian)
-        return self.apply_rows(first.t()).t()
+        # Each column of ``first`` is transformed independently, so the second
+        # pass can overwrite the first pass's buffer in place.
+        self._transform_rows(first.t(), first.t(), inverse=False)
+        return first
+
+    def rotate_hessian_(self, hessian: torch.Tensor) -> torch.Tensor:
+        """Rotate an owned Hessian in place and return it."""
+
+        if hessian.dim() != 2 or hessian.shape[0] != hessian.shape[1]:
+            raise ValueError("TetraRotation in-place Hessian rotation requires a square matrix.")
+        expected = torch.result_type(hessian, self.signs)
+        if expected != hessian.dtype:
+            raise ValueError(
+                f"TetraRotation in-place Hessian rotation requires dtype {expected}, "
+                f"got {hessian.dtype}."
+            )
+        self._transform_rows(hessian, hessian, inverse=False)
+        self._transform_rows(hessian.t(), hessian.t(), inverse=False)
+        return hessian
 
 
 def _block_gains(
@@ -396,7 +590,7 @@ class Tetra:
         weight = self.layer.weight.data
         if is_conv1d(self.layer):
             weight = weight.t()
-        return weight.float()
+        return weight
 
     def adopt_hessian_from(self, leader: "Tetra") -> None:
         """Replace this task's Hessian with a private copy of ``leader``'s.
@@ -441,9 +635,17 @@ class Tetra:
 
     @staticmethod
     def _hessian_is_usable(hessian: torch.Tensor) -> bool:
-        finite = torch.isfinite(hessian).all()
+        rows, columns = hessian.shape
+        row_bytes = max(1, columns * hessian.element_size())
+        rows_per_chunk = max(1, _HESSIAN_CHECK_CHUNK_BYTES // row_bytes)
+        finite = True
+        for start in range(0, rows, rows_per_chunk):
+            stop = min(start + rows_per_chunk, rows)
+            if not bool(torch.isfinite(hessian[start:stop]).all()):
+                finite = False
+                break
         nonzero = torch.diagonal(hessian).abs().sum() > 0
-        return bool(finite & nonzero)
+        return bool(finite and bool(nonzero))
 
     @torch.no_grad()
     def quantize(self) -> Tuple[TetraQuantResult, float, float]:
@@ -453,6 +655,9 @@ class Tetra:
         hessian = self.materialize_hessian(self.dev)
         weight = self._layer_weight().to(self.dev)
         self.free()
+        # Release the float64 calibration buffer before the solver starts.  The
+        # FP32 Hessian is the only copy the block loop consumes.
+        hessian = hessian.to(dtype=torch.float32)
         result, loss = self.quantize_weight(weight, hessian, owns_hessian=True)
         duration = time.time() - start
         result.stats["loss"] = loss
@@ -461,9 +666,11 @@ class Tetra:
         self.quant_result = result
         return result, duration, loss
 
-    def _prepare_rotation(self, weight: torch.Tensor):
+    def _prepare_rotation(self, weight: torch.Tensor, *, inplace: bool = False):
         """Return weights in coding coordinates and the matching activation transform."""
         rotation = TetraRotation(weight.shape[1], int(self.qcfg.rotation_seed)).to(weight.device)
+        if inplace:
+            return rotation.apply_rows_(weight), rotation
         return rotation.apply_rows(weight), rotation
 
     @torch.no_grad()
@@ -501,7 +708,11 @@ class Tetra:
         fallback_requested = should_use_fallback(
             self.fallback, float(self.nsamples), self.expected_nsamples
         )
-        work_weight = weight.to(dtype=torch.float32, copy=True)
+        work_weight = weight.to(
+            dtype=torch.float32,
+            copy=True,
+            memory_format=torch.contiguous_format,
+        )
         if fallback_requested:
             self.fallback_used = True
             log.warn(
@@ -512,9 +723,11 @@ class Tetra:
             factor = None
             used_damp = 0.0
         else:
+            source_hessian = hessian
             hessian = hessian.to(device=device, dtype=torch.float32)
-            if not owns_hessian:
+            if not owns_hessian and hessian is source_hessian:
                 hessian = hessian.clone()
+            del source_hessian
             if not self._hessian_is_usable(hessian):
                 log.warn(
                     f"Tetra: `{self.name}` has no usable Hessian (samples={self.nsamples}); "
@@ -525,9 +738,14 @@ class Tetra:
 
             _neutralize_dead_columns(hessian, work_weight)
 
-        weight_rot, rotation = self._prepare_rotation(work_weight)
+        if nblocks:
+            weight_rot, rotation = self._prepare_rotation(work_weight, inplace=True)
+            del work_weight
+        else:
+            weight_rot, rotation = self._prepare_rotation(work_weight)
         if not fallback_requested:
-            hessian_rot = rotation.rotate_hessian(hessian)
+            hessian_rot = rotation.rotate_hessian_(hessian)
+            del hessian
 
         if nblocks == 0:
             codes = torch.zeros((rows, 0, 6), dtype=torch.uint8, device=device)
@@ -572,6 +790,7 @@ class Tetra:
                 damp_auto_increment=float(qcfg.damp_auto_increment),
                 name=self.name,
             )
+            del hessian_rot
             if factor is None:
                 raise RuntimeError(
                     f"Tetra: Hessian for `{self.name}` is not positive definite; "
@@ -641,7 +860,11 @@ class Tetra:
                 # in place so final replay can also use the compensated tail.
                 block.copy_(decoded)
 
-        quantized = rotation.unrotate_rows(working)
+        del factor
+        tail_cpu = working[:, nblocks * DIM :].to(
+            "cpu", copy=True, memory_format=torch.contiguous_format
+        )
+        quantized = rotation.unrotate_rows_(working)
 
         energy = torch.zeros((), dtype=torch.float64, device=weight.device)
         error = torch.zeros_like(energy)
@@ -658,9 +881,7 @@ class Tetra:
                 codes=codes.cpu(),
                 row_scales=row_scales.cpu(),
                 gain_centroids=centroids.cpu(),
-                tail=working[:, nblocks * DIM :].to(
-                    "cpu", copy=True, memory_format=torch.contiguous_format
-                ),
+                tail=tail_cpu,
                 rotation_signs=rotation.signs.cpu(),
                 rotation_small=rotation.small.cpu(),
                 rotation_m=rotation.m,

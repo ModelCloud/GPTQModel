@@ -120,6 +120,50 @@ by pattern bit, and the search configurations are processed in their original
 scale, shrink and parity order so the strict `<` tie rule keeps the first-best
 word. The section sums keep the same coordinate order.
 
+### Solver and rotation scratch
+
+`Tetra.quantize` keeps the layer weight in its native dtype until
+`quantize_weight` creates the single owned FP32 working copy. It converts the
+calibration Hessian to FP32 once, releases the FP64 buffer, rotates the Hessian
+in place in bounded row chunks, and drops the rotated Hessian once the damped
+inverse-Cholesky factor is available. The factor is released before final
+replay. The compensated tail is copied before the working weights are
+unrotated in place, so the final replay does not allocate a second full FP32
+weight plane. The independent-block fallback and the LLVQ subclass share the
+same path; LLVQ scales into its own owned buffer before the in-place rotation.
+
+```mermaid
+flowchart TD
+    A["Before: Tetra.quantize"] --> B["_layer_weight().float()<br/>full FP32 cast"]
+    B --> C["quantize_weight: to float32 copy<br/>second full FP32 plane"]
+    C --> D["hessian.to(float32)<br/>then clone when borrowed"]
+    D --> E["_hessian_is_usable: full-matrix isfinite"]
+    E --> F["_prepare_rotation: full copy and stack butterfly"]
+    F --> G["rotate_hessian: full first plane, result plane"]
+    G --> H["factor plus rotated Hessian live"]
+    H --> I["unrotate_rows: full output beside working plane"]
+```
+
+```mermaid
+flowchart TD
+    A["Now: Tetra.quantize"] --> B["_layer_weight(): native dtype view"]
+    B --> C["quantize: Hessian widened once, FP64 released"]
+    C --> D["quantize_weight: one contiguous FP32 working copy"]
+    D --> E["_hessian_is_usable: 4 MiB row slices"]
+    E --> F["_prepare_rotation(inplace): 16 MiB row chunks"]
+    F --> G["rotate_hessian_: rows then columns in place"]
+    G --> H["factor computed, rotated Hessian released"]
+    H --> I["block loop, factor released before replay"]
+    I --> J["tail copied, unrotate_rows_ in place"]
+```
+
+The two butterfly passes write into a second owned ping-pong plane instead of
+`torch.stack` intermediates, and the odd-factor batched matrix multiply stays
+over the full row batch so its reduction order and bits match the unchunked
+call. The finite scan and rotation budgets are 4 MiB and 16 MiB; measured peaks
+and diagrams are in
+[Tetra solver and rotation scratch](kernel-scratch-lifecycle.md#tetra-solver-and-rotation-scratch).
+
 ## Inference flow
 
 `TetraLinear` is the portable Torch decoder. `TetraCudaLinear` fuses
