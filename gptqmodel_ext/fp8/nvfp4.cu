@@ -43,10 +43,19 @@ extern "C" __global__ void cutlass_nvfp4_decode(
                       + (row % 32) * 16 + ((row % 128) / 32) * 4 + block % 4;
     Index off = group * scale_group_stride + scale_col * scale_col_stride;
     Half scale = scales[off];
+#if __CUDA_ARCH__ >= 890
     unsigned halves;
     asm("cvt.rn.f16x2.e4m3x2 %0, %1;" : "=r"(halves) : "h"(scale));
     float local;
     asm("cvt.f32.f16 %0, %1;" : "=f"(local) : "h"(Half(halves)));
+#else
+    // E4M3FN to FP32 without SM89 conversion instructions or a scale buffer.
+    // Normal exponents need a bias adjustment of 127 - 7, subnormals step by 2^-9.
+    unsigned mag = scale & 127u;
+    float local = mag < 8 ? mag * 0x1p-9f : __uint_as_float((mag + ((127u - 7u) << 3)) << 20);
+    if (mag == 127u) local = __uint_as_float(0x7fc00000u);
+    if (scale & 128u) local = -local;
+#endif
     Index base = row * width + group * 128;
 #if OUTPUT == 0
     struct __align__(16) Pack { float data[4]; };
