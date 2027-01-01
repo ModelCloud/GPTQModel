@@ -137,6 +137,39 @@ def test_paro_dequantize_direct_activation_dtype_matches_cast(dtype):
     assert torch.equal(direct, oracle.cuda())
 
 
+@requires_nvidia_cuda
+@pytest.mark.cuda
+def test_paro_dequantize_empty_column_range_does_not_copy_packed_operands():
+    """An empty column request must not stage contiguous copies of packed operands."""
+    from gptqmodel.quantization.paro.modules.dequant import paro_dequantize
+
+    in_features, out_features, group_size = 4096, 8192, 128
+    groups = in_features // group_size
+    # Build non-contiguous packed operands so a stray ``.contiguous()`` copy
+    # would allocate a full K x N/8 int32 plane.
+    qweight = torch.randint(
+        -(2**31), 2**31 - 1, (out_features // 8, in_features), dtype=torch.int32, device="cuda"
+    ).t()
+    qzeros = torch.randint(
+        -(2**31), 2**31 - 1, (out_features // 8, groups), dtype=torch.int32, device="cuda"
+    ).t()
+    scales = torch.rand((out_features, groups), dtype=torch.float32, device="cuda").t()
+    assert not qweight.is_contiguous()
+    assert not qzeros.is_contiguous()
+    assert not scales.is_contiguous()
+
+    empty = paro_dequantize(qweight, scales, qzeros, col_start=8, col_stop=8)
+    assert empty.shape == (in_features, 0)
+    peak = _peak_delta(lambda: paro_dequantize(qweight, scales, qzeros, col_start=8, col_stop=8))
+    assert peak < 4 * 1024**2, f"empty-range dequantize peak {peak / 1024**2:.1f} MiB exceeded 4 MiB"
+
+    tile = paro_dequantize(qweight, scales, qzeros, col_start=0, col_stop=8)
+    oracle = _oracle_dense_weight(
+        qweight.contiguous(), qzeros.contiguous(), scales.contiguous(), 4, group_size, torch.float32
+    )
+    assert torch.equal(tile, oracle[:, :8])
+
+
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @requires_nvidia_cuda
 @pytest.mark.cuda

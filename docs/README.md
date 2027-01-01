@@ -348,6 +348,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Paro grouped best-state snapshot scratch](kernel-scratch-lifecycle.md#paro-grouped-best-state-snapshot-scratch)
 - [Paro processor residual copies](kernel-scratch-lifecycle.md#paro-processor-residual-copies)
 - [Paro STE backward scratch](kernel-scratch-lifecycle.md#paro-ste-backward-scratch)
+- [Paro optimizer rotation and dequant empty-range scratch](kernel-scratch-lifecycle.md#paro-optimizer-rotation-and-dequant-empty-range-scratch)
 - [SliM-LLM solver and inference scratch](kernel-scratch-lifecycle.md#slim-llm-solver-and-inference-scratch)
 - [SliM-LLM processor, replay and codec scratch](kernel-scratch-lifecycle.md#slim-llm-processor-replay-and-codec-scratch)
 - [Paro rotation-gradient partials](kernel-scratch-lifecycle.md#paro-rotation-gradient-partials)

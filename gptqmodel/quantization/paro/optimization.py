@@ -50,6 +50,10 @@ _PARO_OPTIMIZERS: tuple[str, ...] = ("adamw", "adam", "sgd")
 # Best-state snapshots are a separate memory policy from the always-fp32 live optimization path.
 _PARO_BEST_STATE_DTYPES: tuple[str, ...] = ("fp16", "bf16", "fp32")
 _PARO_LARGE_TRAIN_QUANT_COMPILE_MIN_NUMEL = 8_000_000
+# Row-tile budget for the non-fused Paro rotation path. The rotation is
+# row-independent, so the work plane and gathered pair operands can be bounded
+# by one tile while the returned activation/weight plane is written in place.
+_PARO_OPT_ROTATION_TILE_BYTES = 8 * 1024 * 1024
 # Fixed number of row chunks the eager torch affine backward uses. Each chunk is
 # processed and released before the next, bounding the transient working set.
 # The compiled path keeps one chunk: dynamo's fused reductions can reorder the
@@ -987,6 +991,208 @@ def _sample_activation_rows(inputs: torch.Tensor, max_rows: int) -> torch.Tensor
     return rows.index_select(0, indices)
 
 
+def _paro_rotation_geometry(
+    pairs: torch.Tensor,
+    theta: torch.Tensor,
+    hidden: int,
+    group_size: int,
+    *,
+    device: torch.device,
+    dtype: torch.dtype,
+) -> tuple[int, int, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Resolve per-group indices and angle tables for the non-fused rotation."""
+    normalized_group_size = _normalize_group_size(group_size, hidden)
+    num_groups = hidden // normalized_group_size
+    half_group = normalized_group_size // 2
+    offsets = torch.arange(num_groups, device=device, dtype=torch.long).unsqueeze(1) * normalized_group_size
+    pair_view = pairs.to(device=device, dtype=torch.long).view(pairs.shape[0], num_groups, half_group, 2)
+    theta_view = theta.to(device=device, dtype=dtype).view(theta.shape[0], num_groups, half_group)
+    idx_i = (pair_view[:, :, :, 0] + offsets).reshape(pairs.shape[0], -1)
+    idx_j = (pair_view[:, :, :, 1] + offsets).reshape(pairs.shape[0], -1)
+    return num_groups, half_group, idx_i, idx_j, theta_view.cos(), theta_view.sin()
+
+
+def _rotate_work_plane_inplace(
+    work: torch.Tensor,
+    idx_i: torch.Tensor,
+    idx_j: torch.Tensor,
+    cos_t: torch.Tensor,
+    sin_t: torch.Tensor,
+    *,
+    rows: int,
+    num_groups: int,
+    half_group: int,
+) -> None:
+    """Apply one Givens stage to a row-independent work plane in place."""
+    xi = work[:, idx_i].view(rows, num_groups, half_group)
+    xj = work[:, idx_j].view(rows, num_groups, half_group)
+    width = num_groups * half_group
+    new_i = (xi * cos_t + xj * sin_t).reshape(rows, width)
+    new_j = (-xi * sin_t + xj * cos_t).reshape(rows, width)
+    work[:, idx_i] = new_i
+    work[:, idx_j] = new_j
+
+
+def _apply_rotation_tiled(
+    x: torch.Tensor,
+    pairs: torch.Tensor,
+    theta: torch.Tensor,
+    scales: Optional[torch.Tensor],
+    group_size: int,
+) -> torch.Tensor:
+    """Apply the non-fused rotation without an autograd graph, in row tiles."""
+    if pairs.shape[0] == 0:
+        if scales is None:
+            return x
+        return x * scales.view(1, -1)
+
+    hidden = x.shape[-1]
+    out_dtype = x.dtype if scales is None else torch.result_type(x, scales)
+    num_groups, half_group, idx_i_all, idx_j_all, cos_all, sin_all = _paro_rotation_geometry(
+        pairs, theta, hidden, group_size, device=x.device, dtype=out_dtype
+    )
+    scale_view = None if scales is None else scales.view(1, -1)
+    result = torch.empty(x.shape, dtype=out_dtype, device=x.device)
+    rows = x.shape[0]
+    item_bytes = torch.empty(0, dtype=out_dtype, device="cpu").element_size()
+    tile_rows = max(1, _PARO_OPT_ROTATION_TILE_BYTES // max(1, hidden * item_bytes))
+    for start in range(0, rows, tile_rows):
+        stop = min(start + tile_rows, rows)
+        tile_rows_actual = stop - start
+        tile = x[start:stop]
+        work = tile * scale_view if scale_view is not None else tile.clone()
+        for rot_idx in range(pairs.shape[0]):
+            _rotate_work_plane_inplace(
+                work,
+                idx_i_all[rot_idx],
+                idx_j_all[rot_idx],
+                cos_all[rot_idx].unsqueeze(0),
+                sin_all[rot_idx].unsqueeze(0),
+                rows=tile_rows_actual,
+                num_groups=num_groups,
+                half_group=half_group,
+            )
+        result[start:stop].copy_(work)
+        del tile, work
+    return result
+
+
+class _ParoRotationFunction(torch.autograd.Function):
+    """Autograd wrapper for the non-fused rotation with bounded scratch.
+
+    The reference graph cloned the whole plane per Givens stage and retained
+    every stage's gathered pair operands for backward, so its transient peak
+    grew with ``krot``. This node keeps only the input operands, rotates a
+    tiled work plane in place, and recomputes the per-stage forward states
+    during backward in bounded planes. The recomputation and gradient algebra
+    follow the original expressions in the same order so every output and
+    gradient stays bitwise identical.
+    """
+
+    @staticmethod
+    def forward(
+        ctx,
+        x: torch.Tensor,
+        pairs: torch.Tensor,
+        theta: torch.Tensor,
+        scales: Optional[torch.Tensor],
+        group_size: int,
+    ) -> torch.Tensor:
+        out = _apply_rotation_tiled(x, pairs, theta, scales, group_size)
+        saved = [x, pairs, theta]
+        if scales is not None:
+            saved.append(scales)
+        ctx.save_for_backward(*saved)
+        ctx.has_scales = scales is not None
+        ctx.group_size = group_size
+        ctx.out_dtype = out.dtype
+        return out
+
+    @staticmethod
+    def backward(ctx, grad_output: torch.Tensor):
+        saved = ctx.saved_tensors
+        x, pairs, theta = saved[0], saved[1], saved[2]
+        scales = saved[3] if ctx.has_scales else None
+        needs_x = ctx.needs_input_grad[0]
+        needs_theta = ctx.needs_input_grad[2]
+        needs_scales = ctx.has_scales and ctx.needs_input_grad[3]
+        if not (needs_x or needs_theta or needs_scales):
+            return None, None, None, None, None
+
+        hidden = x.shape[-1]
+        rows = x.shape[0]
+        dtype = ctx.out_dtype
+        num_groups, half_group, idx_i_all, idx_j_all, cos_all, sin_all = _paro_rotation_geometry(
+            pairs, theta, hidden, ctx.group_size, device=x.device, dtype=dtype
+        )
+        krot = pairs.shape[0]
+        scale_view = None if scales is None else scales.view(1, -1)
+        # ``grad_output`` can be a caller-owned tensor or a non-contiguous view;
+        # keep one fresh plane and sweep it in place.
+        grad = grad_output.clone()
+        theta_grads: list[torch.Tensor] = []
+
+        for rot_idx in range(krot - 1, -1, -1):
+            cos_t = cos_all[rot_idx].unsqueeze(0)
+            sin_t = sin_all[rot_idx].unsqueeze(0)
+            idx_i = idx_i_all[rot_idx]
+            idx_j = idx_j_all[rot_idx]
+
+            if needs_theta:
+                # Recompute this stage's exact input plane from the saved
+                # operands; row-independent arithmetic reproduces the forward
+                # bitwise without retaining one full plane per stage.
+                work = x * scale_view if scale_view is not None else x.clone()
+                for earlier in range(rot_idx):
+                    _rotate_work_plane_inplace(
+                        work,
+                        idx_i_all[earlier],
+                        idx_j_all[earlier],
+                        cos_all[earlier].unsqueeze(0),
+                        sin_all[earlier].unsqueeze(0),
+                        rows=rows,
+                        num_groups=num_groups,
+                        half_group=half_group,
+                    )
+                xi = work[:, idx_i].view(rows, num_groups, half_group)
+                xj = work[:, idx_j].view(rows, num_groups, half_group)
+                gi = grad[:, idx_i].view(rows, num_groups, half_group)
+                gj = grad[:, idx_j].view(rows, num_groups, half_group)
+                grad_cos = (gi * xi).sum(0) + (gj * xj).sum(0)
+                grad_sin = (gi * xj).sum(0) + (-gj * xi).sum(0)
+                theta_grads.append(grad_cos * (-sin_all[rot_idx]) + grad_sin * cos_all[rot_idx])
+                del work, xi, xj, gi, gj, grad_cos, grad_sin
+
+            gi = grad[:, idx_i].view(rows, num_groups, half_group)
+            gj = grad[:, idx_j].view(rows, num_groups, half_group)
+            width = num_groups * half_group
+            new_i = (gi * cos_t + (-gj * sin_t)).reshape(rows, width)
+            new_j = (gi * sin_t + gj * cos_t).reshape(rows, width)
+            grad[:, idx_i] = new_i
+            grad[:, idx_j] = new_j
+            del gi, gj, new_i, new_j
+
+        theta_grad = None
+        if needs_theta:
+            theta_grad = torch.stack(list(reversed(theta_grads)), dim=0).reshape_as(theta)
+            if theta_grad.dtype != theta.dtype:
+                theta_grad = theta_grad.to(dtype=theta.dtype)
+
+        grad_x = None
+        if needs_x:
+            grad_x = grad * scale_view if scale_view is not None else grad
+            if grad_x.dtype != x.dtype:
+                grad_x = grad_x.to(dtype=x.dtype)
+
+        grad_scales = None
+        if needs_scales:
+            grad_scales = (grad * x).sum(0).reshape_as(scales)
+            if grad_scales.dtype != scales.dtype:
+                grad_scales = grad_scales.to(dtype=scales.dtype)
+
+        return grad_x, None, theta_grad, grad_scales, None
+
+
 def _apply_rotation(
     x: torch.Tensor,
     pairs: torch.Tensor,
@@ -1001,10 +1207,13 @@ def _apply_rotation(
         raise ValueError(f"Paro optimization expects a rank-2 tensor, got {tuple(x.shape)}.")
 
     use_fused_rotation = True if fused_rotation is None else bool(fused_rotation)
+    differentiable = torch.is_grad_enabled() and (
+        x.requires_grad or theta.requires_grad or (scales is not None and scales.requires_grad)
+    )
 
     if use_fused_rotation:
         scale_tensor = None if scales is None else scales.view(1, -1)
-        if not (x.requires_grad or theta.requires_grad or (scale_tensor is not None and scale_tensor.requires_grad)):
+        if not differentiable:
             return apply_paro_rotation(
                 x,
                 pairs,
@@ -1020,33 +1229,13 @@ def _apply_rotation(
             group_size=group_size,
         )
 
-    out = x
-    if scales is not None:
-        out = out * scales.view(1, -1)
-
-    hidden = out.shape[-1]
-    normalized_group_size = _normalize_group_size(group_size, hidden)
-    num_groups = hidden // normalized_group_size
-    half_group = normalized_group_size // 2
-    offsets = torch.arange(num_groups, device=out.device, dtype=torch.long).unsqueeze(1) * normalized_group_size
-    pair_view = pairs.to(device=out.device, dtype=torch.long).view(pairs.shape[0], num_groups, half_group, 2)
-    theta_view = theta.to(device=out.device, dtype=out.dtype).view(theta.shape[0], num_groups, half_group)
-
-    for rot_idx in range(pair_view.shape[0]):
-        idx_i = (pair_view[rot_idx, :, :, 0] + offsets).reshape(-1)
-        idx_j = (pair_view[rot_idx, :, :, 1] + offsets).reshape(-1)
-
-        xi = out[:, idx_i].view(out.shape[0], num_groups, half_group)
-        xj = out[:, idx_j].view(out.shape[0], num_groups, half_group)
-        cos_t = torch.cos(theta_view[rot_idx]).unsqueeze(0)
-        sin_t = torch.sin(theta_view[rot_idx]).unsqueeze(0)
-
-        next_out = out.clone()
-        next_out[:, idx_i] = (xi * cos_t + xj * sin_t).reshape(out.shape[0], -1)
-        next_out[:, idx_j] = (-xi * sin_t + xj * cos_t).reshape(out.shape[0], -1)
-        out = next_out
-
-    return out
+    if not differentiable:
+        return _apply_rotation_tiled(x, pairs, theta, scales, group_size)
+    if pairs.shape[0] == 0:
+        if scales is None:
+            return x
+        return x * scales.view(1, -1)
+    return _ParoRotationFunction.apply(x, pairs, theta, scales, group_size)
 
 
 def _apply_inverse_rotation(
@@ -1531,7 +1720,8 @@ class _ParoOptimLinear(nn.Module):
 
     def init_quantizer(self) -> None:
         """Bootstrap the transformed-domain quantizer from the current rotated weight."""
-        transformed = self.transformed_weight(use_ste=False).detach()
+        with torch.no_grad():
+            transformed = self.transformed_weight(use_ste=False)
         self.quantizer = GroupLinearQuantizer(
             transformed,
             bits=self.bits,
@@ -1543,7 +1733,8 @@ class _ParoOptimLinear(nn.Module):
         self,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Export quantized transformed weights and the exact runtime-equivalent pseudo weight in one pass."""
-        transformed = self.transformed_weight(use_ste=False).detach()
+        with torch.no_grad():
+            transformed = self.transformed_weight(use_ste=False)
         if self.quantizer is None:
             quantizer = GroupLinearQuantizer(
                 transformed,
