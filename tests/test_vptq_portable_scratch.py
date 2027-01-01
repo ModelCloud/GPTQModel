@@ -403,3 +403,19 @@ def test_vptq_pack_byte_fields_without_wide_accumulator(remainder):
     ], dtype=torch.int32)
     assert torch.equal(packed, expected.expand(rows, -1))
     assert probe.peak < 3 * 1024 * 1024
+
+
+@pytest.mark.parametrize("remainder", range(8))
+def test_vptq_pack_nibbles_without_wide_accumulator(remainder):
+    rows, columns = 128, 4096 + remainder
+    main = torch.arange(columns, dtype=torch.int32).remainder_(8).expand(rows, -1)
+    residual = torch.ones((rows, columns), dtype=torch.int8)
+    probe = LiveBytes(ignore=(main, residual))
+    with probe:
+        packed = pack_vptq_indices(main, 3, res_indices=residual, res_bits=1)
+    # Every complete word reads 0xFEDCBA98, including the sign bit.
+    expected = [0xFEDCBA98 - (1 << 32)] * (columns // 8)
+    if remainder:
+        expected.append(0xFEDCBA98 & ((1 << (4 * remainder)) - 1))
+    assert torch.equal(packed, torch.tensor(expected, dtype=torch.int32).expand(rows, -1))
+    assert probe.peak < 1024 * 1024

@@ -255,8 +255,8 @@ def pack_vptq_indices(
         res_indices.reshape(-1, num_elements) if res_indices is not None else None
     )
     num_rows = flat_indices.shape[0]
-    if total_bits in (8, 16):
-        # Two or four fields fill a word. Copy the low field first to zero
+    if total_bits in (4, 8, 16):
+        # Fields divide a word evenly. Copy the low field first to zero
         # unused high bits of a partial word. Shift only private int32 storage,
         # reusing it for every remaining main and residual field.
         lanes = 32 // total_bits
