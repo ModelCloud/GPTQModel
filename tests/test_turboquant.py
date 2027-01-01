@@ -1143,3 +1143,18 @@ def test_materialize_releases_indices_after_gather(use_qjl):
     # The dense FP32 key may overlap the INT64 value indices and gathered
     # FP32 centroids, but the indices must be gone by the inverse rotation.
     assert tracker.peak <= 17 * key.numel(), tracker.peak
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_materialize_releases_fp32_keys_before_value_gather(dtype):
+    key, value = _states(length=128, dtype=dtype)
+    cache = _make_cache()
+    expected = _materialize(cache, key, value)
+    with _LiveStorageBytes() as tracker:
+        actual = cache.layers[0].materialize()
+    for result, reference in zip(actual, expected):
+        assert result.dtype == dtype
+        assert torch.equal(result, reference)
+    # Allow 2 bytes for finished keys, 8 for value indices, 4 for
+    # gathered centroids and 1 for per-vector metadata and packed views.
+    assert tracker.peak <= 15 * key.numel()

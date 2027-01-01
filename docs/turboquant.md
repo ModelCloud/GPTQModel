@@ -186,8 +186,11 @@ flowchart LR
     F --> G
     G --> P["combine adjacent packed chunks by length"]
     P --> H["materialize on attention call"]
-    H --> I["inverse rotation and norm"]
-    I --> P["keys: add frozen mu_k"]
+    H --> I["Reconstruct keys in FP32"]
+    I --> J["Restore centering if enabled"]
+    J --> K["Clamp and cast keys to cache dtype"]
+    K --> L["Unpack and reconstruct values"]
+    L --> O["Clamp and cast values for attention"]
 ```
 
 ### Before and after
@@ -200,6 +203,17 @@ flowchart LR
 | Key distribution | Raw keys, including any attention bias. | Keys minus a frozen per-channel mean; the mean is restored at readout. |
 | Prefill and decode | One dense path. | Both paths quantize every appended token, including generated tokens. |
 | Default | Dense cache. | Unchanged when `kv=None`. |
+
+### Readout scratch
+
+| During value unpacking | Previous readout | Current readout |
+| --- | --- | --- |
+| Live dense keys | FP32 until values were ready | Final cache dtype |
+
+For FP16 and BF16, `TurboQuantLayer.materialize` releases two bytes per key
+coordinate before gathering value centroids. FP32 readout keeps its original
+precision. If materialization fails during an update, the layer rolls back
+the append.
 
 ## Storage
 
