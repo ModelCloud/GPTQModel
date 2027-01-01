@@ -70,7 +70,14 @@ _FEEDBACK_CHUNK_BYTES = 16 << 20
 # Row-scale refitting only needs independent per-row reductions. Bound the
 # FP64 workspace to one chunk instead of allocating several full-size matrices
 # for every scale candidate.
-_REFIT_CHUNK_ELEMS = 1 << 20
+_REFIT_CHUNK_ELEMS = 1 << 18
+
+# Score, RMS and loss reductions are row-independent. Process row tiles of at
+# most one million elements so their FP32/FP64 intermediates stay bounded
+# instead of allocating full-plane copies beside the live solver matrices.
+_SCORE_CHUNK_ELEMS = 1 << 20
+_RMS_CHUNK_ELEMS = 2 << 20
+_LOSS_CHUNK_ELEMS = 1 << 20
 
 
 def _worker_stream(device: torch.device) -> Optional[torch.cuda.Stream]:
@@ -250,10 +257,14 @@ def refit_row_scales(
     for start in range(0, rows, chunk_rows):
         end = min(start + chunk_rows, rows)
         base = scales[start:end]
-        codes = decoded[start:end].to(torch.float64) / base.unsqueeze(1)
+        codes = decoded[start:end].to(torch.float64, copy=True)
+        codes.div_(base.unsqueeze(1))
         ch = codes @ h
-        num = (weight_rot[start:end].to(torch.float64) * ch).sum(1)
-        den = (codes * ch).sum(1)
+        wide = weight_rot[start:end].to(torch.float64, copy=True)
+        wide.mul_(ch)
+        num = wide.sum(1)
+        codes.mul_(ch)
+        den = codes.sum(1)
         row_refit = torch.where(den > 0, num / den.clamp_min(1e-300), base)
         refit[start:end] = torch.where(row_refit > 0, row_refit, base)
     # Do not clamp the upper end: a refit above the fp16 maximum is not
@@ -265,24 +276,123 @@ def refit_row_scales(
 
 
 def _rotate_input_hessian(hessian: torch.Tensor, signs: torch.Tensor, block: int) -> torch.Tensor:
-    right = codec.rotate(hessian, signs, block)
-    return codec.rotate(right.T, signs, block).T.contiguous()
+    """Return ``R H R`` without materializing intermediate full planes.
+
+    ``rotate`` processes bounded row chunks, and the column rotation writes
+    the same per-column butterfly back in place over bounded column chunks.
+    Both operations keep the row-independent arithmetic of the previous
+    full-plane path, so the result is bit-identical.
+    """
+
+    rotated = codec.rotate(hessian, signs, block)
+    return codec._rotate_columns_inplace_(rotated, signs, block)
+
+
+def _matrix_energy(matrix: torch.Tensor, metric: torch.Tensor) -> float:
+    """FP64 ``tr``-style quadratic energy over bounded row blocks."""
+
+    energy = metric.new_zeros(())
+    rows, columns = matrix.shape
+    step = max(1, _SCORE_CHUNK_ELEMS // max(1, columns))
+    for start in range(0, rows, step):
+        wide = matrix[start : start + step].double()
+        product = wide @ metric
+        product.mul_(wide)
+        energy += product.sum()
+    return float(energy)
+
+
+def _difference_energy(
+    actual: torch.Tensor, expected: torch.Tensor, metric: torch.Tensor
+) -> float:
+    """FP64 energy of ``(actual - expected)`` without a full FP32 difference plane."""
+
+    energy = metric.new_zeros(())
+    rows, columns = expected.shape
+    step = max(1, _SCORE_CHUNK_ELEMS // max(1, columns))
+    for start in range(0, rows, step):
+        stop = min(start + step, rows)
+        block = actual[start:stop] - expected[start:stop]
+        wide = block.double()
+        product = wide @ metric
+        product.mul_(wide)
+        energy += product.sum()
+    return float(energy)
+
+
+def _scaled_difference_energy(
+    actual: torch.Tensor,
+    ratio: torch.Tensor,
+    expected: torch.Tensor,
+    metric: torch.Tensor,
+) -> float:
+    """FP64 energy of ``actual * ratio - expected`` in bounded row blocks."""
+
+    energy = metric.new_zeros(())
+    rows, columns = expected.shape
+    step = max(1, _SCORE_CHUNK_ELEMS // max(1, columns))
+    for start in range(0, rows, step):
+        stop = min(start + step, rows)
+        block = actual[start:stop] * ratio[start:stop].unsqueeze(1)
+        block.sub_(expected[start:stop])
+        wide = block.double()
+        product = wide @ metric
+        product.mul_(wide)
+        energy += product.sum()
+    return float(energy)
+
+
+def _score_energies(numerator: float, denominator: float) -> float:
+    if not (
+        math.isfinite(numerator)
+        and numerator >= 0
+        and math.isfinite(denominator)
+        and denominator >= 0
+    ):
+        return math.inf
+    return relative_error_from_energies(numerator, denominator)
 
 
 def hessian_error(error: torch.Tensor, hessian: torch.Tensor, reference: torch.Tensor) -> float:
     """Score a candidate in FP64. An invalid energy cannot win the grid search."""
     metric = hessian.double()
-    energies = []
-    for matrix in (error, reference):
-        energy = metric.new_zeros(())
-        for block in matrix.split(max(1, (1 << 20) // matrix.shape[1])):
-            wide = block.double()
-            energy += ((wide @ metric) * wide).sum()
-        energies.append(float(energy))
-    numerator, denominator = energies
-    if not all(math.isfinite(value) and value >= 0 for value in energies):
-        return math.inf
-    return relative_error_from_energies(numerator, denominator)
+    numerator = _matrix_energy(error, metric)
+    denominator = _matrix_energy(reference, metric)
+    return _score_energies(numerator, denominator)
+
+
+def hessian_error_delta(
+    actual: torch.Tensor,
+    expected: torch.Tensor,
+    hessian: torch.Tensor,
+    reference: torch.Tensor,
+) -> float:
+    """Score ``actual - expected`` against ``reference`` in FP64.
+
+    The subtraction is performed in bounded FP32 row blocks before widening,
+    matching ``hessian_error(actual - expected, hessian, reference)`` without
+    allocating the full-size FP32 difference plane.
+    """
+
+    metric = hessian.double()
+    numerator = _difference_energy(actual, expected, metric)
+    denominator = _matrix_energy(reference, metric)
+    return _score_energies(numerator, denominator)
+
+
+def _hessian_error_scaled(
+    actual: torch.Tensor,
+    ratio: torch.Tensor,
+    expected: torch.Tensor,
+    hessian: torch.Tensor,
+    reference: torch.Tensor,
+) -> float:
+    """Score ``actual * ratio`` against ``reference`` without a full scaled plane."""
+
+    metric = hessian.double()
+    numerator = _scaled_difference_energy(actual, ratio, expected, metric)
+    denominator = _matrix_energy(reference, metric)
+    return _score_energies(numerator, denominator)
 
 
 def _proxy_scale_error(
@@ -315,11 +425,46 @@ def _proxy_scale_error(
         compensate=factor is not None,
         isa=isa,
     )
-    delta = decoded - weight_rot
     total = 0.0
-    for block in delta.split(max(1, (1 << 20) // delta.shape[1])):
-        total += float((block.square() * hessian_diagonal).sum())
+    rows, columns = weight_rot.shape
+    step = max(1, _SCORE_CHUNK_ELEMS // max(1, columns))
+    for start in range(0, rows, step):
+        stop = min(start + step, rows)
+        block = decoded[start:stop] - weight_rot[start:stop]
+        block.square_()
+        block.mul_(hessian_diagonal)
+        total += float(block.sum())
     return total
+
+
+def _row_rms(matrix: torch.Tensor) -> torch.Tensor:
+    """Per-row RMS over bounded row tiles."""
+
+    rows, columns = matrix.shape
+    rms = torch.empty(rows, dtype=matrix.dtype, device=matrix.device)
+    step = max(1, _RMS_CHUNK_ELEMS // max(1, columns))
+    for start in range(0, rows, step):
+        stop = min(start + step, rows)
+        rms[start:stop] = matrix[start:stop].square().mean(dim=1)
+    return rms.sqrt()
+
+
+def _weight_relative_error(quantized: torch.Tensor, weight: torch.Tensor) -> float:
+    """Squared relative weight error accumulated in FP64 row tiles."""
+
+    rows, columns = weight.shape
+    numerator = torch.zeros((), dtype=torch.float64, device=weight.device)
+    denominator = torch.zeros((), dtype=torch.float64, device=weight.device)
+    step = max(1, _LOSS_CHUNK_ELEMS // max(1, columns))
+    for start in range(0, rows, step):
+        stop = min(start + step, rows)
+        wide_weight = weight[start:stop].to(torch.float64, copy=True)
+        delta = quantized[start:stop].to(torch.float64) - wide_weight
+        delta.square_()
+        wide_weight.square_()
+        numerator += delta.sum()
+        denominator += wide_weight.sum()
+    return float(numerator / denominator.clamp_min(1e-300))
 
 
 class FITQ(Tetra):
@@ -383,8 +528,11 @@ class FITQ(Tetra):
             )
             factor = None
             used_damp = 0.0
-            hessian_metric = torch.eye(columns, dtype=torch.float32, device=device)
+            # FP64 so the FP64 quadratic score can reuse this plane without a
+            # full-size FP32-to-FP64 conversion per candidate.
+            hessian_metric = torch.eye(columns, dtype=torch.float64, device=device)
             weight = weight.to(torch.float32).clone()
+            del hessian
         else:
             hessian = hessian.to(device=device, dtype=torch.float64)
             if not owns_hessian:
@@ -436,11 +584,12 @@ class FITQ(Tetra):
                 0.0,
             )
 
-        weight_rot = codec.to_rotated_basis(weight, sign_in, rot_in, sign_out, rot_out)
         if not fallback_requested:
             signs = sign_in.to(torch.float64)
+            dead_any = bool(dead.any())
             hessian_rot = _rotate_input_hessian(hessian, signs, rot_in)
-
+            if not dead_any:
+                del hessian
             factor, used_damp = recover_damped_hessian_factor(
                 hessian_rot.to(torch.float32),
                 damp_percent=float(qcfg.percdamp),
@@ -452,16 +601,18 @@ class FITQ(Tetra):
                     f"FITQ: Hessian for `{self.name}` is not positive definite; increase `percdamp`."
                 )
             factor = factor.to(torch.float32)
-            if bool(dead.any()):
+            if dead_any:
                 # The live-mean placeholder stabilizes LDLQ. It carries no
                 # observed energy in either the scale refit or candidate score.
                 del hessian_rot
                 hessian.diagonal().masked_fill_(dead, 0.0)
                 hessian_metric = _rotate_input_hessian(hessian, signs, rot_in)
+                del hessian
             else:
                 hessian_metric = hessian_rot
 
-        rms = weight_rot.square().mean(dim=1).sqrt()
+        weight_rot = codec.to_rotated_basis(weight, sign_in, rot_in, sign_out, rot_out)
+        rms = _row_rms(weight_rot)
         fp16_max = float(torch.finfo(torch.float16).max)
         candidates = []
         rejected = []
@@ -503,7 +654,7 @@ class FITQ(Tetra):
                 compensate=factor is not None,
                 isa=isa,
             )
-            err = hessian_error(weight_rot - decoded, hessian_metric, weight_rot)
+            err = hessian_error_delta(decoded, weight_rot, hessian_metric, weight_rot)
             candidate = (err, index, gamma, s_row, streams, decoded)
             if qcfg.refit_scales and factor is not None:
                 s_fit = refit_row_scales(weight_rot, decoded, s_row, hessian_metric)
@@ -513,10 +664,15 @@ class FITQ(Tetra):
                         f"fp16 maximum {fp16_max:g}."
                     )
                 else:
-                    decoded_fit = decoded * (s_fit.to(torch.float32) / s_row.to(torch.float32)).unsqueeze(1)
-                    err_fit = hessian_error(weight_rot - decoded_fit, hessian_metric, weight_rot)
+                    ratio = s_fit.to(torch.float32) / s_row.to(torch.float32)
+                    err_fit = _hessian_error_scaled(
+                        decoded, ratio, weight_rot, hessian_metric, weight_rot
+                    )
                     if err_fit < candidate[0]:
-                        candidate = (err_fit, index, gamma, s_fit, streams, decoded_fit)
+                        # The candidate owns ``decoded``; scale it in place only
+                        # when the refit actually wins.
+                        decoded.mul_(ratio.unsqueeze(1))
+                        candidate = (err_fit, index, gamma, s_fit, streams, decoded)
             return candidate
 
         selected = list(range(len(candidates)))
@@ -564,6 +720,8 @@ class FITQ(Tetra):
                 full_errors[index] = candidate[0]
                 if best is None or candidate[0] < best[0]:
                     best = candidate
+                else:
+                    candidate = None
             if (
                 proxy_top is not None
                 and best[1] != proxy_top
@@ -578,6 +736,8 @@ class FITQ(Tetra):
                     evaluated.add(index)
                     if candidate[0] < best[0]:
                         best = candidate
+                    else:
+                        candidate = None
         if stream is not None:
             outer.wait_stream(stream)
         err, _, gamma, s_row, streams, decoded = best
@@ -587,12 +747,12 @@ class FITQ(Tetra):
                 f"FITQ: `{self.name}` produced a non-finite Hessian error; "
                 "the scale grid cannot be ranked."
             )
+        best = candidate = hessian_metric = factor = weight_rot = None
         quantized = codec.from_rotated_basis(decoded, sign_in, rot_in, sign_out, rot_out)
+        del decoded
 
-        weight64 = weight.to(torch.float64)
-        delta = quantized.to(torch.float64) - weight64
-        loss = float(delta.square().sum() / weight64.square().sum().clamp_min(1e-300))
-        del weight64, delta
+        loss = _weight_relative_error(quantized, weight)
+        weight = None
         underflow_rows = int(((rms * gamma) < _FP16_MIN_POSITIVE).sum())
         max_weight_error = float(qcfg.max_weight_relative_error)
         if not math.isfinite(loss) or loss > max_weight_error:

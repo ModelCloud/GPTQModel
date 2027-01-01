@@ -616,3 +616,21 @@ At 2048 x 2048 FP16 on an RTX 4090 the processor peak drops from 48.0 MiB to
 with the same 16.0 MiB peak.  See
 [FITQ processor replay and EoRA diff scratch](kernel-scratch-lifecycle.md#fitq-processor-replay-and-eora-diff-scratch)
 for the diagrams, CPU row and limitations.
+
+### Solver scratch
+
+`FITQ.quantize_weight` bounds every temporary beside its owned weight, decoded
+and Hessian planes: rotations use 8 MiB row/column chunks, row RMS uses
+2M-element row tiles, candidate scoring widens 1M-element FP32 difference
+blocks to FP64, refit uses 256K-element FP64 row tiles and scales the winning
+decoded plane in place, and the final relative-error check accumulates FP64
+row tiles.  The Hessian rotation writes its second butterfly back over the
+output plane, non-winning candidates are released immediately, and the
+Hessian, factor, metric and rotated weight are released before the inverse
+rotation and loss.  All row-independent reductions keep the legacy arithmetic,
+so streams, row scales, signs and weights are bitwise identical.
+
+On an RTX 4090 at 2048 x 2048 the solver peak drops from 242.1 MiB to
+134.2 MiB; at 4096 x 4096 it drops from 968.1 MiB to 428.2 MiB.  The full
+table, per-stage numbers and CPU rows are in
+[FITQ quantization solver scratch](kernel-scratch-lifecycle.md#fitq-quantization-solver-scratch).
