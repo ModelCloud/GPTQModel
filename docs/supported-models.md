@@ -230,7 +230,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [LXMERT VQA](#lxmert-vqa) | `lxmert` |
 | [VisualBERT encoder](#visualbert-encoder), [VisualBERT VQA](#visualbert-vqa), [VisualBERT NLVR2](#visualbert-nlvr2), [VisualBERT VCR](#visualbert-vcr) | `visual_bert` |
 | [LayoutLMv3 Base](#layoutlmv3-base), [FUNSD token classification](#layoutlmv3-funsd), [document QA](#layoutlmv3-document-qa) | `layoutlmv3` |
-| [BridgeTower retrieval and masked tokens](#bridgetower-retrieval) | `bridgetower` |
+| [BridgeTower retrieval, masked tokens and joint features](#bridgetower-retrieval) | `bridgetower` |
 | [ViLT encoder](#vilt-encoder), [ViLT VQA](#vilt-vqa), [ViLT NLVR2](#vilt-nlvr2), [ViLT retrieval](#vilt-retrieval) | `vilt` |
 | [GroupViT text](#groupvit-text) | `groupvit_text_model` |
 | [GroupViT vision](#groupvit-vision) | `groupvit_vision_model` |
@@ -2439,9 +2439,18 @@ as `"a photo of a <mask>"` to the processor. The model returns
 position to rank replacements. Each exported checkpoint keeps its selected
 head. Reload the original release to switch tasks.
 
-Calibrate with image rows from `dict(model.processor(images=image))`.
+For joint features, set `"model_type": "bridgetower"` and
+`"architectures": ["BridgeTowerModel"]` in a local copy. Load the original
+task weights or a standalone checkpoint with the `bridgetower.` prefix
+removed. Pass `input_ids`, `attention_mask` and `pixel_values` directly to
+`model.model`. The encoder returns `text_features` and `image_features` after
+fusion. The `pooler_output` concatenates the pooled text and image vectors
+in that order. This route accepts preprocessed inputs without tokenizer
+files and omits both task heads.
+
+Calibrate with image rows containing `pixel_values`.
 GPTQ and plain AWQ pack 48 projections across the 12 vision blocks.
-The text encoder, bridges, fusion layers and selected head stay dense.
+The text encoder, bridges, fusion layers, poolers and any selected head stay dense.
 AWQ applies no scale folds.
 
 ### GroupViT text

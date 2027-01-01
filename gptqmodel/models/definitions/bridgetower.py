@@ -53,3 +53,24 @@ class BridgeTowerMaskedQModel(BridgeTowerQModel):
         model_class="gptqmodel.models.ports.bridgetower.modeling.BridgeTowerForMaskedLM",
     )
     lm_head = "mlm_score.decoder"
+
+
+class BridgeTowerFeaturesQModel(BridgeTowerQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        BridgeTowerQModel.loader,
+        model_class="gptqmodel.models.ports.bridgetower.modeling.BridgeTowerModel",
+    )
+    require_load_tokenizer = False
+    require_load_processor = False
+    lm_head = "cross_modal_text_pooler.dense"
+
+
+def bridgetower_definition(architectures):
+    if architectures == ["BridgeTowerModel"]:
+        return BridgeTowerFeaturesQModel
+    if architectures == ["BridgeTowerForMaskedLM"]:
+        return BridgeTowerMaskedQModel
+    return BridgeTowerQModel

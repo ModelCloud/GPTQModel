@@ -265,6 +265,11 @@ def local_model_loader_for_config(payload):
     package-declared loader; partial matches and conflicting declarations fail
     before either trust handling or a Transformers dynamic-module lookup.
     """
+    if payload.get("model_type") == "bridgetower":
+        from .definitions.bridgetower import bridgetower_definition
+
+        return bridgetower_definition(payload.get("architectures")).loader
+
     # The original BridgeTower ITM checkpoint identifies only its two encoders.
     if (
         "model_type" not in payload and "architectures" not in payload
