@@ -2070,7 +2070,26 @@ Use image-only rows such as `dict(model.processor(images=image, return_tensors="
 for calibration. Four-bit GPTQ and plain AWQ with group size 32 pack six
 projections in each of the 12 vision blocks. The pooling attention, text tower,
 patch and position embeddings, norms, and similarity parameters remain dense.
-This entry covers the paired SiglipModel checkpoint.
+
+For [Open Scene Detection](https://huggingface.co/prithivMLmods/open-scene-detection/tree/9aa3c3dc474a18a3067601655fc9c13de6983867),
+the same `siglip` model type declares `SiglipForImageClassification`.
+Use `inputs = model.processor(images=image, return_tensors="pt")` and
+`model(**inputs).logits` for six scene scores. The classifier reads the mean
+of the final patch features and stays dense. The same image-only calibration
+rows work without text or a tokenizer.
+
+| Architecture | Previous loader | Current loader |
+| --- | --- | --- |
+| `SiglipForImageClassification` | Requested text assets | Image processor and classifier |
+| Paired `SiglipModel` | Image and text processor | Unchanged |
+
+```mermaid
+flowchart LR
+    A["select_model_definition for siglip"] -->|SiglipForImageClassification| B[SiglipClassificationQModel]
+    A -->|Default| C[SiglipQModel]
+    B --> D["SiglipImageProcessor and classifier"]
+    C --> E["SiglipProcessor and paired model"]
+```
 
 
 ### CLAP

@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -20,7 +21,7 @@ from gptqmodel import (
 )
 from gptqmodel.models.definitions.siglip import checkpoint_key
 from gptqmodel.models.ports.native.siglip.configuration_siglip import SiglipConfig
-from gptqmodel.models.ports.native.siglip.modeling_siglip import SiglipModel
+from gptqmodel.models.ports.native.siglip.modeling_siglip import SiglipForImageClassification, SiglipModel
 from gptqmodel.models.ports.native.siglip2.configuration_siglip2 import Siglip2TextConfig
 from gptqmodel.models.ports.native.siglip2.modeling_siglip2 import Siglip2TextModel
 from gptqmodel.weight_loader import safe_open
@@ -50,15 +51,51 @@ def test_siglip_pair_scores():
         torch.testing.assert_close(actual[name], expected[name])
 
 
+def test_siglip_classifier_release():
+    # prithivMLmods/open-scene-detection at 9aa3c3dc474a18a3067601655fc9c13de6983867
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    config = {"num_labels": 6, "vision_config": {"image_size": 224, "patch_size": 16}}
+    with torch.device("meta"):
+        reference = oracle.SiglipForImageClassification(oracle.SiglipConfig(**config))
+        native = SiglipForImageClassification(SiglipConfig(**config))
+    released = {name: list(tensor.shape) for name, tensor in reference.state_dict().items()}
+    assert hashlib.sha256(json.dumps(released, sort_keys=True).encode()).hexdigest() == (
+        "f873525ba245efa8b6d61ee69113366d4ef0b9434ed673b01d6fd594839876a7"
+    )
+    assert {checkpoint_key(name): shape for name, shape in released.items()} == {
+        name: list(tensor.shape) for name, tensor in native.state_dict().items()
+    }
+
+
+@torch.inference_mode()
+def test_siglip_classifier_parity():
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    config = dict(_config(), num_labels=6)
+    reference = oracle.SiglipForImageClassification(oracle.SiglipConfig(**config)).eval()
+    native = SiglipForImageClassification(SiglipConfig(**config)).eval()
+    native.load_state_dict({checkpoint_key(k): v for k, v in reference.state_dict().items()}, strict=True)
+    inputs = {"pixel_values": torch.linspace(-1, 1, 6 * 48 * 48).reshape(2, 3, 48, 48), "labels": torch.tensor([4, 1])}
+    expected = reference(**inputs)
+    actual = native(**inputs)
+    torch.testing.assert_close(actual.logits, expected.logits)
+    torch.testing.assert_close(actual.loss, expected.loss)
+
+
+@pytest.mark.parametrize("model_cls", [SiglipModel, SiglipForImageClassification])
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-def test_siglip_packed_reload(tmp_path, recipe):
-    source = tmp_path / "siglip"
-    dense = SiglipModel(SiglipConfig(**_config())).eval().bfloat16()
+def test_siglip_packed_reload(tmp_path, recipe, model_cls):
+    source = tmp_path / "variants/siglip"
+    config = SiglipConfig(**_config(), architectures=[model_cls.__name__], num_labels=6)
+    dense = model_cls(config).eval().bfloat16()
     state = dense.state_dict()
     state["vision_model.head.attention.out_proj.weight"] = state.pop("vision_model.head.self_attn.out_proj.weight")
+    state["vision_model.encoder.layers.0.self_attn.q_proj.weight"] = state.pop(
+        "vision_model.encoder.layers.0.self_attn.q.weight"
+    )
     dense.save(source, state_dict=state)
-    (source / "spiece.model").write_bytes((_FIXTURES / "tokenizer_engines/interns1.model").read_bytes())
-    (source / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "SiglipTokenizer", "model_max_length": 8}))
+    if model_cls is SiglipModel:
+        (source / "spiece.model").write_bytes((_FIXTURES / "tokenizer_engines/interns1.model").read_bytes())
+        (source / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "SiglipTokenizer", "model_max_length": 8}))
     (source / "preprocessor_config.json").write_text(json.dumps({
         "size": {"height": 48, "width": 48}, "image_processor_type": "SiglipImageProcessor",
         "processor_class": "SiglipProcessor",
@@ -66,7 +103,21 @@ def test_siglip_packed_reload(tmp_path, recipe):
     options = {"backend": BACKEND.TORCH, "hub": HubConfig(offline=True), "attn": EagerAttn(),
                    "dtypes": DtypeConfig(compute=torch.bfloat16)}
     quant = recipe(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None)
-    working = GPTQModel.load(source, quantization=quant, **options)
+    nested = {**options, "hub": HubConfig(subfolder="variants/siglip", offline=True)}
+    working = GPTQModel.load(tmp_path, quantization=quant, **nested)
+    assert type(working.model) is model_cls
+    if model_cls is SiglipForImageClassification:
+        assert working.tokenizer is None
+        assert working.model.get_input_embeddings() is working.model.vision_model.embeddings.patch_embedding
+    plan = working.module_plan()
+    for layer in working.model.vision_model.encoder.layers:
+        assert working.awq_fold_declarations(layer) == []
+        for name in layer.state_dict():
+            owner = name.rpartition(".")[0]
+            spec = plan.find(owner)
+            assert spec is not None
+            assert spec.quantize == (owner not in {"input_layernorm", "post_attn_layernorm"})
+    assert plan.find("self_attn.q.extra") is None
     images = torch.randint(0, 256, (4, 3, 39, 51), generator=torch.Generator().manual_seed(45), dtype=torch.uint8)
     rows = [dict(working.processor(images=image, return_tensors="pt")) for image in images[:3]]
     rows.append({"pixel_values": torch.randn(2, 3, 40, 64), "interpolate_pos_encoding": torch.tensor([True, True])})
@@ -82,11 +133,17 @@ def test_siglip_packed_reload(tmp_path, recipe):
                 torch.testing.assert_close(tensors.get_tensor(key), weight, rtol=0, atol=0)
     packed = GPTQModel.load(target, placement=PlacementConfig(device="cpu"), **options)
     with torch.inference_mode():
-        inputs = packed.processor(images=images[-1], text=["hello", "world"], padding="max_length", return_tensors="pt")
-        assert inputs.input_ids.shape == (2, 8)
-        logits = packed.model(**inputs).logits_per_image
-        assert logits.shape == (1, 2) and logits.isfinite().all()
-        torch.testing.assert_close(logits, working.model(**inputs).logits_per_image, atol=0, rtol=0)
+        if model_cls is SiglipModel:
+            inputs = packed.processor(images=images[-1], text=["hello", "world"], padding="max_length", return_tensors="pt")
+            assert inputs.input_ids.shape == (2, 8)
+            field, shape = "logits_per_image", (1, 2)
+        else:
+            assert packed.tokenizer is None
+            inputs = packed.processor(images=images[-1], return_tensors="pt")
+            field, shape = "logits", (1, 6)
+        logits = packed.model(**inputs)[field]
+        assert logits.shape == shape and logits.isfinite().all()
+        torch.testing.assert_close(logits, working.model(**inputs)[field], atol=0, rtol=0)
 
 
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
