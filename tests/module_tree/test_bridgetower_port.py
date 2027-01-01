@@ -47,6 +47,14 @@ def test_legacy_dispatch_is_unambiguous():
         assert local_model_loader_for_config({**payload, **changes}) is not BridgeTowerQModel.loader
 
 
+def test_bridgetower_request_resize_alignment():
+    processor = BridgeTowerImageProcessor(do_center_crop=False)
+    image = torch.zeros(3, 288, 480, dtype=torch.uint8)
+    aligned = processor(image, size_divisor=16, return_tensors="pt")
+    assert aligned.pixel_values.shape == (1, 3, 272, 464)
+    assert processor(image, return_tensors="pt").pixel_values.shape == (1, 3, 256, 448)
+
+
 def test_wide_image_clamps_before_alignment():
     processor = BridgeTowerImageProcessor()
     result = processor(torch.zeros(3, 288, 480, dtype=torch.uint8), do_center_crop=False, return_tensors="pt")
