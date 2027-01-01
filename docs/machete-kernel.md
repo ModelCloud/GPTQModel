@@ -44,3 +44,26 @@ staging. The remaining forward scratch is:
   inside that allocation; nothing survives the call.
 
 No per-layer cache or retained dense weight is created by this path.
+
+## GPTQ activation order during Machete preparation
+
+With `desc_act`, Machete normalizes group indices, sorts stably and verifies the required contiguous group sizes. A valid identity permutation leaves both activations and packed weight rows in their original order. Validation can read contiguous checkpoint words directly. Noncontiguous weights still use the existing contiguous conversion.
+
+| Group order | Before | After |
+|---|---|---|
+| Identity | Rebuild packed rows and skip the activation shuffle | Skip both permutations |
+| Nonidentity | Apply matching weight and activation permutations | Unchanged |
+| Invalid group counts | Fail before repacking | Unchanged |
+
+```mermaid
+flowchart LR
+    A[Verify groups] --> B[Rebuild packed rows] --> C[Validate products] --> D[Prepare column major input]
+```
+
+```mermaid
+flowchart LR
+    A[Verify groups] --> B{Activation shuffle required?}
+    B -->|Yes| C[Rebuild packed rows] --> D[Validate products]
+    B -->|No| E[Use contiguous checkpoint words] --> D
+    D --> F[Prepare column major input]
+```
