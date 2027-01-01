@@ -347,6 +347,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Calibration capture and producer amax scratch](kernel-scratch-lifecycle.md#calibration-capture-and-producer-amax-scratch)
 - [Quantizer shrink-grid workspace](kernel-scratch-lifecycle.md#quantizer-shrink-grid-workspace)
 - [OmniQuant LET fold scratch](kernel-scratch-lifecycle.md#omniquant-let-fold-scratch)
+- [OmniQuant processor capture and result scratch](kernel-scratch-lifecycle.md#omniquant-processor-capture-and-result-scratch)
 - [Quantization helper smooth and FP8 scratch](kernel-scratch-lifecycle.md#quantization-helper-smooth-and-fp8-scratch)
 - [NVFP4 helper candidate-plane scratch](kernel-scratch-lifecycle.md#nvfp4-helper-candidate-plane-scratch)
 - [SpQR solver and decode scratch](kernel-scratch-lifecycle.md#spqr-solver-and-decode-scratch)
