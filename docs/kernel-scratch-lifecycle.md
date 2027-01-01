@@ -25289,3 +25289,96 @@ Limitations: the benchmark exercises the grouped best-state snapshot path on
 one RTX 4090; RTX 5090, ROCm, MPS and full-model quantization runs were not
 executed.  The other transient copies in the processor (`original_weight`,
 finalization payload clones and replay staging) are unchanged by this patch.
+
+## Tetra solver and rotation scratch
+
+`Tetra.quantize` previously widened the layer weight to FP32 in
+`_layer_weight`, then `quantize_weight` copied it again as the owned working
+plane. It also widened the FP64 Hessian, cloned it again for borrowed callers,
+scanned the entire Hessian for finiteness, rotated the full Hessian through two
+full-matrix `apply_rows` calls whose butterfly stages each allocated full-size
+`sum`, `diff` and `stack` planes, and finally unrotated the working weight into
+a second full FP32 output while the working plane stayed live. LLVQ inherits
+the same path.
+
+```mermaid
+flowchart TD
+    A["Old: Tetra.quantize"] --> B["_layer_weight().float()<br/>full FP32 cast"]
+    B --> C["quantize_weight: to float32 copy<br/>second full FP32 plane"]
+    C --> D["hessian.to(float32)<br/>then clone when borrowed"]
+    D --> E["_hessian_is_usable: isfinite over full matrix"]
+    E --> F["_prepare_rotation: full copy and stack butterfly"]
+    F --> G["rotate_hessian: first plane, result plane"]
+    G --> H["recover factor: rotated Hessian and factor both live"]
+    H --> I["block loop keeps rotated Hessian"]
+    I --> J["unrotate_rows: full output beside working plane"]
+```
+
+```mermaid
+flowchart TD
+    A["Now: Tetra.quantize"] --> B["_layer_weight(): native dtype view"]
+    B --> C["quantize: widen Hessian once, release FP64"]
+    C --> D["quantize_weight: one contiguous FP32 working copy"]
+    D --> E["_hessian_is_usable: 4 MiB row slices"]
+    E --> F["_prepare_rotation(inplace=True): 16 MiB row chunks"]
+    F --> G["rotate_hessian_: rows then columns in place"]
+    G --> H["recover factor: rotated Hessian released after"]
+    H --> I["block loop, factor released before replay"]
+    I --> J["tail copied, unrotate_rows_ in place"]
+    J --> K["FP64 loss panels unchanged"]
+```
+
+The butterfly ping-pong path replaces `torch.stack` with two `torch.add` /
+`torch.sub` outputs into an owned second plane. Row chunks keep the butterfly
+scratch at 16 MiB or less, while the odd-factor batched matrix multiply stays
+over the full row batch so the original GEMM reduction order is preserved.
+`rotate_hessian_` rotates rows and then columns in place; the public
+`rotate_hessian` still returns a new rotated matrix but reuses its first plane
+for the second pass. The finite scan is sliced to 4 MiB. LLVQ scales into its
+own buffer before the same in-place rotation.
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Layer weight | `_layer_weight().float()` full FP32 cast, then another copy in `quantize_weight` | Native dtype view handed to solver; one contiguous FP32 working copy |
+| Hessian conversion | `to(float32)` then `clone()` for borrowed callers | Clone only when the conversion returned the original tensor |
+| Hessian finiteness | `torch.isfinite` over the whole matrix, transient full-plane kernel workspace | 4 MiB row slices with early non-finite exit |
+| Rotation butterfly | Full `sum`, `diff` and `stack` planes at every stage | Owned ping-pong plane in bounded row chunks |
+| Hessian rotation | Two full `apply_rows` calls with an extra first plane | In-place row and column passes; public API reuses first plane |
+| Lifetime | Rotated Hessian and working weight kept through replay | Rotated Hessian released after factor; factor before replay; tail copied before in-place unrotation |
+| Final replay | New full FP32 output beside working weight | In-place unrotation of the working weight |
+
+Measured on an idle NVIDIA GeForce RTX 4090 (`CUDA_VISIBLE_DEVICES=0`,
+driver 615.71.10, torch 2.15.0+cu132) on a shared host. GPU peak is the
+allocator peak above the already-allocated inputs and layer; latency is one
+call, alternating base/candidate processes. Six rounds for the rotation row,
+four for the 128-row quantizer rows, and two for the square and LLVQ rows.
+Fast search was used throughout. The host was busy with other agents during
+these runs, so the latency spread is reported rather than treated as a speedup
+claim.
+
+| Case | Peak before | Peak after | Latency before | Latency after | Notes |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `rotate_hessian`, 4096-square FP32 | 320.0 MiB | **80.0 MiB** | 10.03 ms | **5.10 ms** | 1.97x faster, 6 rounds, 0.5-3.0% spread per arm |
+| `quantize_weight`, 128x4096 FP32, fast | 388.1 MiB | **130.1 MiB** | 2.40 s | 2.45 s | +1.8%, within shared-host spread |
+| `Tetra.quantize`, 128x4096 FP32, FP64 Hessian | 388.1 MiB | **145.8 MiB** | 2.28 s | 2.38 s | +4.2%, within shared-host spread |
+| `quantize_weight`, 4096-square FP32, fast | 592.6 MiB | **400.6 MiB** | 2.96 s | 2.69 s | Codec encode scratch now dominates; 2 rounds |
+| LLVQ `quantize_weight`, 128x4096 FP32, fast | 388.1 MiB | **130.1 MiB** | 0.370 s | 0.370 s | Same path, 2 rounds |
+
+The 4096-square row still includes the unchanged codec search scratch, which
+dominates once the solver and rotation planes are bounded. The 128-row rows
+show the solver reduction directly: the rotated Hessian, factor and weight
+planes no longer stack with a duplicate FP32 cast and a second output plane.
+
+Parity was checked against the pre-change module over 142 cases spanning
+CPU/CUDA, Tetra/LLVQ, fallback on/off, FP16/FP32/FP64 weights, widths 24, 48,
+120, 125, 576 and 1024, and the full `quantize()` calibration path. Codes,
+row scales, gain centroids, tails, rotation metadata, quantized weights and
+loss are bitwise equal; `tests/test_tetra.py` also pins the chunked rotation to
+the original `torch.stack` arithmetic on CPU and CUDA and bounds the full-plane
+allocation count. The finite scan and the FP64 reconstruction loss remain
+chunked as before.
+
+Limitations: measured on one RTX 4090 only; RTX 5090, ROCm, MPS and TT hardware
+were not run. The codec encode/decode budgets were left unchanged, so large
+row counts still show the existing codec peak. The shared host made latency
+noisy; the peak measurements were stable across rounds.

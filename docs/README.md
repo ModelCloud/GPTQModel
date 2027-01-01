@@ -127,6 +127,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [SINQ (Sinkhorn-normalized weight quantization)](sinq.md)
 - [LLVQ shell-indexed shape–gain quantization](llvq.md)
 - [Tetra 2-bit block quantization](tetra.md)
+- [Tetra solver and rotation scratch](kernel-scratch-lifecycle.md#tetra-solver-and-rotation-scratch)
 - [FITQ trellis quantization](fitq.md)
 - [CDQuant affine group-grid quantization](cdquant.md)
 - [RPTQ channel-cluster affine quantization](rptq.md)
