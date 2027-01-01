@@ -24,6 +24,13 @@ from .exl3_lib.quantize import (
 )
 
 
+# One reconstructed output tile is 64 16-column tiles (1024 columns), so the
+# temporary reconstructed weight and FP32 GEMM result stay bounded instead of
+# scaling with the whole projection width. Smaller tiles add enough Python and
+# cuBLAS launch overhead to regress decode latency.
+_RECONSTRUCT_OUTPUT_TILES = 64
+
+
 class LinearEXL3:
 
     quant_type: str = "exl3"
@@ -200,22 +207,41 @@ class LinearEXL3:
             torch_mode = self.q4nx
 
         if torch_mode:
-            y = torch.empty((x.shape[0], self.out_features), dtype=torch.float32, device=x.device)
+            tiles_n = int(self.trellis.shape[1])
+            if tiles_n * 16 != self.out_features:
+                raise ValueError(
+                    f"EXL3 trellis covers {tiles_n * 16} output columns, "
+                    f"but out_features is {self.out_features}"
+                )
+            rows = x.shape[0]
+            y = torch.empty((rows, self.out_features), dtype=result_dtype, device=x.device)
             xh = torch.empty_like(x)
             ext.had_r_128(x, xh, self.suh, None, 1.0)
             # ``x`` may be the local contiguous copy of a strided input. Its
             # rotation is in ``xh``; release the copy before the weight grows.
             del x
-            w = self.get_inner_weight_tensor()
-            ext.hgemm(xh, w, y)
-            # The reconstructed weight and rotated input are dead after the
-            # GEMM. Release them before the output cast so the fp16 result
-            # does not overlap the full transient scratch in peak accounting.
-            del w, xh
-            ext.had_r_128(y, y, None, self.svh, 1.0)
-            if include_bias and self.bias is not None:
-                y.add_(self.bias)
-            return y.view(out_shape).to(result_dtype)
+            bias = self.bias if include_bias else None
+            for tile_n_start in range(0, tiles_n, _RECONSTRUCT_OUTPUT_TILES):
+                tile_n_end = min(tile_n_start + _RECONSTRUCT_OUTPUT_TILES, tiles_n)
+                out_start = tile_n_start * 16
+                out_end = tile_n_end * 16
+                w = self._inner_weight_tile(tile_n_start, tile_n_end)
+                tile = torch.empty(
+                    (rows, out_end - out_start), dtype=torch.float32, device=y.device
+                )
+                ext.hgemm(xh, w, tile)
+                # The reconstructed tile is dead after the GEMM. Release it
+                # before the output transform so it never overlaps the tile's
+                # FP32 result and final cast.
+                del w
+                ext.had_r_128(tile, tile, None, self.svh[out_start:out_end], 1.0)
+                if bias is not None:
+                    tile.add_(bias[out_start:out_end])
+                y[:, out_start:out_end].copy_(tile)
+                del tile
+            # The rotated input is dead once every output tile has consumed it.
+            del xh
+            return y.view(out_shape)
 
         y = torch.empty(out_shape, dtype=result_dtype, device=x.device)
         if include_bias:
@@ -260,12 +286,23 @@ class LinearEXL3:
 
 
     def get_inner_weight_tensor(self):
+        return self._inner_weight_tile(0, int(self.trellis.shape[1]))
+
+
+    def _inner_weight_tile(self, tile_n_start: int, tile_n_end: int) -> torch.Tensor:
+        packed = self.trellis[:, tile_n_start:tile_n_end]
+        if not packed.is_contiguous():
+            packed = packed.contiguous()
         if self.r4nx:
-            return reconstruct_r4nx_inner(self.trellis).half()
+            return reconstruct_r4nx_inner(packed).half()
         if self.q4nx:
-            return reconstruct_q4nx_inner(self.trellis).half()
-        w = torch.empty((self.in_features, self.out_features), dtype = torch.half, device = self.trellis.device)
-        ext.reconstruct(w, self.trellis, self.K, self.mcg, self.mul1)
+            return reconstruct_q4nx_inner(packed).half()
+        w = torch.empty(
+            (self.in_features, packed.shape[1] * 16),
+            dtype = torch.half,
+            device = self.trellis.device,
+        )
+        ext.reconstruct(w, packed, self.K, self.mcg, self.mul1)
         return w
 
 

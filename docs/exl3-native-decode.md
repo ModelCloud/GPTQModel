@@ -94,6 +94,15 @@ rotated input, FP32 accumulation and per-row bound; calls below the budget or
 below 128 rows stay on the single-call path. See
 [EXL3 guarded prefill row tiles](kernel-scratch-lifecycle.md#exl3-guarded-prefill-row-tiles).
 
+The reconstruct path (`R4NX` and explicit `reconstruct=True`) now reconstructs
+and computes one 1024-column output tile at a time, releasing each
+reconstructed weight tile before its output Hadamard and bias.  The portable
+`ExllamaV3TorchLinear` fallback used for FP32 and non-CUDA inputs bounds its
+activation copy in row chunks and reuses one pair of product/Hadamard buffers
+per output tile, with a single wide bias add and cast; autograd keeps the
+full-plane path. See
+[EXL3 reconstruct output tiles and Torch forward scratch](kernel-scratch-lifecycle.md#exl3-reconstruct-output-tiles-and-torch-forward-scratch).
+
 Set `EXL3CUDAConfig(fused_gemm=True, fp16_gemv=False)` to pin Q4NX to packed
 GEMM. With `fused_gemm=True` and `fp16_gemv=True`, Q4NX can select GEMV while
 prefill uses packed GEMM. INT8 GEMV remains a `mul1` policy.
@@ -463,6 +472,11 @@ lists the chunk constants and measured peaks.
 The standard EXL3 Torch fallback also bounds its transient planes: the eager
 pre-scale/re-scale row-chunk their FP32/FP64 planes, and `_unpack_indices`
 builds the tail-biting state windows in slices of at most 6M int64 elements.
+The bounded `ExllamaV3TorchLinear` forward additionally fills its rotated
+activation plane in <=2M-element row chunks and releases each decoded weight
+tile before its output Hadamard, with the FP32 result plane and bias/cast
+shared across output tiles. See
+[EXL3 reconstruct output tiles and Torch forward scratch](kernel-scratch-lifecycle.md#exl3-reconstruct-output-tiles-and-torch-forward-scratch).
 [EXL3 Python fallback scratch](kernel-scratch-lifecycle.md#exl3-python-fallback-scratch)
 records the constants, bitwise parity and measured peaks.
 

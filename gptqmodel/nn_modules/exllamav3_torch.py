@@ -49,6 +49,8 @@ _CPU_BF16X3_MIN_MACS = 1 << 23
 _EXL3_OUTPUT_TILES_PER_CHUNK = 32
 # Bound the transient state-window product to 6M int64 elements (48 MiB) per slice.
 _EXL3_UNPACK_WINDOW_ELEMENTS = 6 << 20
+# Bound the transient FP32 activation planes to 2M elements (8 MiB) per row slice.
+_EXL3_FORWARD_CHUNK_ELEMENTS = 1 << 21
 
 
 @lru_cache(maxsize=1)
@@ -272,6 +274,21 @@ def _apply_hadamard_right(x: torch.Tensor) -> torch.Tensor:
         raise ValueError(f"EXL3 expects out_features to be divisible by 128, got {x.shape[1]}.")
     had = _hadamard_for(x)
     return (x.view(x.shape[0], -1, 128) @ had).view_as(x)
+
+
+def _apply_hadamard_right_into(x: torch.Tensor, out: torch.Tensor) -> torch.Tensor:
+    """Write ``x @ hadamard`` directly into the contiguous ``out`` slice."""
+    if x.shape[1] % 128 != 0:
+        raise ValueError(f"EXL3 expects out_features to be divisible by 128, got {x.shape[1]}.")
+    if out.shape != x.shape or out.dtype != x.dtype or not out.is_contiguous():
+        raise ValueError("EXL3 Hadamard output must match the contiguous input")
+    had = _hadamard_for(x)
+    torch.matmul(
+        x.view(x.shape[0], -1, 128),
+        had,
+        out=out.view(x.shape[0], -1, 128),
+    )
+    return out
 
 
 class ExllamaV3TorchLinear(ForwardDtypeLockMixin, nn.Module):
@@ -561,7 +578,7 @@ class ExllamaV3TorchLinear(ForwardDtypeLockMixin, nn.Module):
 
         suh = getattr(self, "suh").to(dtype=compute_dtype)
         svh = getattr(self, "svh").to(dtype=compute_dtype)
-        x_work = _apply_hadamard_right(x_2d * suh)
+        x_work = self._rotated_activation(x_2d, suh, compute_dtype)
         y = torch.empty(
             (x_2d.shape[0], self.out_features),
             dtype=compute_dtype,
@@ -580,6 +597,99 @@ class ExllamaV3TorchLinear(ForwardDtypeLockMixin, nn.Module):
             y[:, out_start:logical_end] = y_chunk[:, :logical_end - out_start]
         return y
 
+    def _rotated_activation(
+        self,
+        x_2d: torch.Tensor,
+        suh: torch.Tensor,
+        compute_dtype: torch.dtype,
+    ) -> torch.Tensor:
+        """Return ``x_2d * suh`` rotated by the Hadamard matrix in bounded rows."""
+        rows, width = x_2d.shape
+        x_work = torch.empty((rows, width), dtype=compute_dtype, device=x_2d.device)
+        step = max(1, _EXL3_FORWARD_CHUNK_ELEMENTS // max(1, width))
+        if step >= 128:
+            step -= step % 128
+        for start in range(0, rows, step):
+            stop = min(start + step, rows)
+            # Copy before the in-place multiply: an FP32 input would otherwise
+            # alias the caller's activation rows and be mutated in place.
+            part = x_2d[start:stop].to(dtype=compute_dtype, copy=True)
+            if not part.is_contiguous():
+                part = part.contiguous()
+            part.mul_(suh)
+            if torch.is_grad_enabled() and (part.requires_grad or suh.requires_grad):
+                rotated = _apply_hadamard_right(part)
+                x_work[start:stop].copy_(rotated)
+                del rotated
+            else:
+                _apply_hadamard_right_into(part, x_work[start:stop])
+            del part
+        return x_work
+
+    def _requires_autograd(self, x: torch.Tensor, bias: Optional[torch.Tensor]) -> bool:
+        """Whether the differentiable full-plane path must own the forward."""
+        if not torch.is_grad_enabled():
+            return False
+        tensors = (
+            x,
+            bias,
+            getattr(self, "suh", None),
+            getattr(self, "svh", None),
+        )
+        return any(
+            isinstance(tensor, torch.Tensor) and tensor.requires_grad
+            for tensor in tensors
+        )
+
+    def _forward_into(
+        self,
+        x: torch.Tensor,
+        compute_dtype: torch.dtype,
+        output_dtype: torch.dtype,
+    ) -> torch.Tensor:
+        """Bounded forward over output tiles with one FP32 result plane."""
+        _, stored_outputs = self._stored_features()
+        out_shape = x.shape[:-1] + (self.out_features,)
+        x_2d = x.reshape(-1, self.in_features)
+        rows = x_2d.shape[0]
+        if rows == 0:
+            return x.new_empty(out_shape)
+
+        suh = getattr(self, "suh").to(dtype=compute_dtype)
+        svh = getattr(self, "svh").to(dtype=compute_dtype)
+        x_work = self._rotated_activation(x_2d, suh, compute_dtype)
+        y = torch.empty((rows, self.out_features), dtype=compute_dtype, device=x.device)
+        bias = getattr(self, "bias", None)
+        bias_work = None if bias is None else bias.to(dtype=compute_dtype)
+        tiles_n = stored_outputs // 16
+        tile_cols = min(_EXL3_OUTPUT_TILES_PER_CHUNK * 16, stored_outputs)
+        mat = torch.empty((rows, tile_cols), dtype=compute_dtype, device=x.device)
+        rotated = torch.empty_like(mat)
+        for tile_n_start in range(0, tiles_n, _EXL3_OUTPUT_TILES_PER_CHUNK):
+            tile_n_end = min(tile_n_start + _EXL3_OUTPUT_TILES_PER_CHUNK, tiles_n)
+            out_start = tile_n_start * 16
+            out_end = tile_n_end * 16
+            cols = out_end - out_start
+            if cols == tile_cols:
+                tile_mat = mat
+                tile_rot = rotated
+            else:
+                tile_mat = torch.empty((rows, cols), dtype=compute_dtype, device=x.device)
+                tile_rot = torch.empty_like(tile_mat)
+            chunk = self._decode_inner_weight(tile_n_start, tile_n_end).to(dtype=compute_dtype)
+            torch.matmul(x_work, chunk, out=tile_mat)
+            del chunk
+            _apply_hadamard_right_into(tile_mat, tile_rot)
+            tile_rot *= svh[out_start:out_end]
+            logical_end = min(out_end, self.out_features)
+            width = logical_end - out_start
+            y[:, out_start:logical_end].copy_(tile_rot[:, :width])
+        # One wide bias add and one dtype cast preserve the pre-change
+        # rounding and avoid one extra launch per output tile.
+        if bias_work is not None:
+            y.add_(bias_work)
+        return y.view(out_shape).to(output_dtype)
+
     def _forward_eager(self, x: torch.Tensor) -> torch.Tensor:
         input_dtype = x.dtype
         compute_dtype = torch.float32
@@ -588,25 +698,29 @@ class ExllamaV3TorchLinear(ForwardDtypeLockMixin, nn.Module):
         # Hadamard output before the packed-code projection and overflow it
         # (#5837). The context restores the caller's autocast state on exit.
         with fp32_epilogue_context(x.device.type):
-            x_2d = x.reshape(-1, self.in_features).to(compute_dtype)
+            bias = getattr(self, "bias", None)
+            if self._requires_autograd(x, bias):
+                x_2d = x.reshape(-1, self.in_features).to(compute_dtype)
+                y = self._forward_chunked(x_2d, compute_dtype)
+                if bias is not None:
+                    y = y + bias.to(dtype=compute_dtype)
+                y = y.view(*x.shape[:-1], self.out_features)
+                return y.to(input_dtype)
+            rows = x.numel() // self.in_features
             if (
                 x.device.type == "cpu"
                 and _cpu_bf16x3_support()
                 and _cpu_bf16x3_should_use(
-                    x_2d.shape[0],
+                    rows,
                     self.in_features,
                     self.out_features,
                 )
             ):
                 with cpu_bf16x3_scope():
-                    y = self._forward_chunked(x_2d, compute_dtype)
+                    y = self._forward_into(x, compute_dtype, input_dtype)
             else:
-                y = self._forward_chunked(x_2d, compute_dtype)
-            bias = getattr(self, "bias", None)
-            if bias is not None:
-                y = y + bias.to(dtype=compute_dtype)
-            y = y.view(*x.shape[:-1], self.out_features)
-        return y.to(input_dtype)
+                y = self._forward_into(x, compute_dtype, input_dtype)
+        return y
 
     def optimize(
         self,

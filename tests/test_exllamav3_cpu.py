@@ -4,9 +4,11 @@
 from __future__ import annotations
 
 import math
+import warnings
 
 import pytest
 import torch
+from torch.profiler import ProfilerActivity, profile
 
 import gptqmodel.nn_modules.exllamav3_torch as exllamav3_torch
 from gptqmodel.nn_modules.exllamav3 import ExllamaV3Linear
@@ -744,4 +746,199 @@ def test_exllamav3_torch_unpack_indices_window_scratch_is_bounded(bits):
     assert peak <= 140.0, (
         f"bits={bits}: unpack window scratch peaked at {peak:.1f} MiB; "
         "the bounded window chunks must stay under 140 MiB"
+    )
+
+
+_R4NX_MULTIPLIER = 0xBC707477
+_Q4NX_MULTIPLIER = 0x83DCD12D
+
+
+def _make_codebook_module(
+    codebook: str,
+    *,
+    dim: int,
+    out_features: int | None = None,
+    device: torch.device | str = "cpu",
+) -> exllamav3_torch.ExllamaV3TorchLinear:
+    out_features = dim if out_features is None else out_features
+    stored_outputs = ((out_features + 127) // 128) * 128
+    generator = torch.Generator().manual_seed(731)
+    words = 64 if codebook == "r4nx" else 56
+    trellis = torch.randint(
+        0,
+        65536,
+        (dim // 16, stored_outputs // 16, words),
+        dtype=torch.int32,
+        generator=generator,
+    ).to(torch.int16)
+    tensors = {
+        "trellis": trellis,
+        "suh": (torch.rand(dim, generator=generator) * 0.02 + 0.001).half(),
+        "svh": (torch.rand(stored_outputs, generator=generator) * 0.02 + 0.001).half(),
+        "bias": (torch.randn(out_features, generator=generator) * 0.01).half(),
+    }
+    marker = _R4NX_MULTIPLIER if codebook == "r4nx" else _Q4NX_MULTIPLIER
+    tensors[codebook] = torch.tensor(marker - (1 << 32), dtype=torch.int32)
+    return exllamav3_torch.ExllamaV3TorchLinear.from_tensors(
+        in_features=dim,
+        out_features=out_features,
+        name=f"fallback_{codebook}",
+        tensors=tensors,
+    ).to(device).eval()
+
+
+def _full_plane_reference(
+    module: exllamav3_torch.ExllamaV3TorchLinear, x: torch.Tensor
+) -> torch.Tensor:
+    """Pre-change full-plane forward kept as the arithmetic reference."""
+    out_shape = x.shape[:-1] + (module.out_features,)
+    x_2d = x.reshape(-1, module.in_features).to(torch.float32)
+    rows = x_2d.shape[0]
+    if rows == 0:
+        return x.new_empty(out_shape)
+    suh = module.suh.to(torch.float32)
+    svh = module.svh.to(torch.float32)
+    x_work = exllamav3_torch._apply_hadamard_right(x_2d * suh)
+    y = torch.empty((rows, module.out_features), dtype=torch.float32, device=x.device)
+    tiles_n = module.trellis.shape[1]
+    for start in range(0, tiles_n, exllamav3_torch._EXL3_OUTPUT_TILES_PER_CHUNK):
+        end = min(start + exllamav3_torch._EXL3_OUTPUT_TILES_PER_CHUNK, tiles_n)
+        out_start, out_end = start * 16, end * 16
+        chunk = module._decode_inner_weight(start, end).to(torch.float32)
+        y_chunk = exllamav3_torch._apply_hadamard_right(x_work @ chunk)
+        y_chunk *= svh[out_start:out_end]
+        logical_end = min(out_end, module.out_features)
+        y[:, out_start:logical_end] = y_chunk[:, : logical_end - out_start]
+    bias = getattr(module, "bias", None)
+    if bias is not None:
+        y = y + bias.to(torch.float32)
+    return y.view(*x.shape[:-1], module.out_features).to(x.dtype)
+
+
+def _cpu_peak_mib(fn, tmp_path) -> float:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", FutureWarning)
+        with profile(
+            activities=[ProfilerActivity.CPU],
+            profile_memory=True,
+            record_shapes=True,
+            with_stack=True,
+        ) as prof:
+            fn()
+        prof.export_memory_timeline(str(tmp_path / "exl3_forward_mem.json"), device="cpu")
+        _, sizes = prof.mem_tl._coalesce_timeline("cpu")
+    totals = [sum(row) for row in sizes]
+    return (max(totals) - totals[0]) / 2**20
+
+
+def _cuda_peak_mib(fn) -> float:
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    baseline = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+    out = fn()
+    torch.cuda.synchronize()
+    peak = torch.cuda.max_memory_allocated()
+    del out
+    return (peak - baseline) / 2**20
+
+
+@pytest.mark.parametrize("codebook", ["r4nx", "q4nx"])
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("rows", [0, 1, 17, 129])
+def test_exllamav3_torch_bounded_forward_matches_full_plane_reference(
+    codebook, device, rows, monkeypatch
+):
+    """The bounded forward must be bitwise equal to the full-plane expression."""
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    monkeypatch.setattr(exllamav3_torch, "_cpu_bf16x3_support", lambda: False)
+    module = _make_codebook_module(codebook, dim=256, device=device)
+    generator = torch.Generator().manual_seed(2200 + rows)
+    x = torch.randn(rows, 256, dtype=torch.float16, generator=generator).to(device)
+    with torch.inference_mode():
+        actual = module(x)
+        expected = _full_plane_reference(module, x)
+    assert torch.equal(actual.view(torch.int16), expected.view(torch.int16))
+
+    # A non-contiguous leading layout keeps the same arithmetic.
+    if rows:
+        base = torch.randn(2, rows, 256, dtype=torch.float16, generator=generator).to(device)
+        strided = base.transpose(0, 1)
+        with torch.inference_mode():
+            actual = module(strided)
+            expected = _full_plane_reference(module, strided)
+        assert torch.equal(actual.view(torch.int16), expected.view(torch.int16))
+
+
+@pytest.mark.parametrize("codebook", ["r4nx", "q4nx"])
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize(
+    ("dim", "out_features", "rows"),
+    [(640, 600, 3), (1024, 1024, 2)],
+)
+def test_exllamav3_torch_bounded_forward_handles_output_tiles(
+    codebook, device, dim, out_features, rows, monkeypatch
+):
+    """Multi-chunk output tiles and 128-channel padding stay bit-identical."""
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    monkeypatch.setattr(exllamav3_torch, "_cpu_bf16x3_support", lambda: False)
+    module = _make_codebook_module(
+        codebook, dim=dim, out_features=out_features, device=device
+    )
+    generator = torch.Generator().manual_seed(3300 + rows)
+    x = torch.randn(rows, dim, dtype=torch.float16, generator=generator).to(device)
+    with torch.inference_mode():
+        actual = module(x)
+        expected = _full_plane_reference(module, x)
+    assert actual.shape == (rows, out_features)
+    assert torch.equal(actual.view(torch.int16), expected.view(torch.int16))
+
+
+def test_exllamav3_torch_forward_preserves_gradients():
+    """The autograd fallback still propagates activation gradients."""
+    module = _make_codebook_module("q4nx", dim=256)
+    x = torch.randn(3, 256, dtype=torch.float32, requires_grad=True)
+    out = module(x)
+    assert out.requires_grad
+    out.sum().backward()
+    assert x.grad is not None and torch.isfinite(x.grad).all()
+    assert x.grad.abs().sum() > 0
+
+
+def test_exllamav3_torch_forward_cpu_scratch_is_bounded(tmp_path):
+    """The CPU fallback bounds its activation planes for a wide prefill."""
+    module = _make_codebook_module("q4nx", dim=2048)
+    x = torch.randn(512, 2048, dtype=torch.float16)
+    with torch.inference_mode():
+        peak = _cpu_peak_mib(lambda: module(x), tmp_path)
+    assert peak <= 33.0, (
+        f"CPU EXL3 Torch fallback peaked at {peak:.1f} MiB; "
+        "the bounded forward must stay under 33 MiB"
+    )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")
+@pytest.mark.parametrize(
+    ("codebook", "rows", "bound"),
+    [
+        ("r4nx", 512, 58.0),
+        ("r4nx", 2048, 112.0),
+        ("q4nx", 512, 68.0),
+        ("q4nx", 2048, 128.0),
+    ],
+)
+def test_exllamav3_torch_forward_cuda_scratch_is_bounded(codebook, rows, bound):
+    """CUDA prefill must not materialize full-batch activation/output planes."""
+    module = _make_codebook_module(codebook, dim=4096, device="cuda")
+    x = (torch.randn(rows, 4096, device="cuda") * 0.1).half()
+    with torch.inference_mode():
+        for _ in range(2):
+            module(x)
+        torch.cuda.synchronize()
+        peak = _cuda_peak_mib(lambda: module(x))
+    assert peak < bound, (
+        f"{codebook} rows={rows}: forward peaked at {peak:.1f} MiB; "
+        f"bound is {bound:.1f} MiB"
     )
