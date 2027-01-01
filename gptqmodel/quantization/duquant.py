@@ -103,7 +103,7 @@ def _validate_nonnegative_int(value, name: str) -> int:
     return int(value)
 
 
-def _validate_finite_2d(
+def _validate_2d(
     tensor: torch.Tensor, name: str, columns: Optional[int] = None, *, allow_empty_rows: bool = False
 ):
     if not isinstance(tensor, torch.Tensor) or tensor.ndim != 2:
@@ -112,13 +112,20 @@ def _validate_finite_2d(
         raise ValueError(f"DuQuant {name} must be non-empty.")
     if not tensor.is_floating_point():
         raise ValueError(f"DuQuant {name} must be floating point.")
+    if columns is not None and int(tensor.shape[1]) != int(columns):
+        raise ValueError(f"DuQuant {name} has {tensor.shape[1]} input features, expected {columns}.")
+    return tensor
+
+
+def _validate_finite_2d(
+    tensor: torch.Tensor, name: str, columns: Optional[int] = None, *, allow_empty_rows: bool = False
+):
+    tensor = _validate_2d(tensor, name, columns, allow_empty_rows=allow_empty_rows)
     rows, width = int(tensor.shape[0]), int(tensor.shape[1])
     rows_per_chunk = max(1, _VALIDATE_CHUNK_VALUES // max(1, width))
     for start in range(0, rows, rows_per_chunk):
         if not bool(torch.isfinite(tensor[start : min(start + rows_per_chunk, rows)]).all()):
             raise ValueError(f"DuQuant {name} must contain only finite values.")
-    if columns is not None and int(tensor.shape[1]) != int(columns):
-        raise ValueError(f"DuQuant {name} has {tensor.shape[1]} input features, expected {columns}.")
     return tensor
 
 
@@ -600,6 +607,48 @@ def _inverse_weight_inplace(
     return weight
 
 
+def _iter_effective_weight_chunks(
+    codes: torch.Tensor,
+    delta: torch.Tensor,
+    zero: torch.Tensor,
+    rotations: torch.Tensor,
+    perm: torch.Tensor,
+    smooth_scale: torch.Tensor,
+    *,
+    in_features: int,
+    out_features: int,
+    block_size: int,
+    permutation_rounds: bool,
+):
+    """Yield ``(start, stop, chunk)`` FP32 effective-weight row chunks."""
+
+    device = codes.device
+    rotations_f = rotations.to(device=device, dtype=torch.float32)
+    inverse_perm = (
+        torch.argsort(perm.to(device=device), stable=True).long() if permutation_rounds else None
+    )
+    scale = smooth_scale.to(device=device, dtype=torch.float32)
+    rows_per_chunk = _rows_per_chunk(in_features)
+    for start in range(0, out_features, rows_per_chunk):
+        stop = min(start + rows_per_chunk, out_features)
+        decoded = codec._decode_weight_trusted(
+            codes[start:stop],
+            delta[start:stop],
+            zero[start:stop],
+            in_features=in_features,
+        )
+        chunk = _inverse_weight_inplace(
+            decoded,
+            rotations_f,
+            inverse_perm,
+            scale,
+            block_size,
+            permutation_rounds,
+        )
+        yield start, stop, chunk
+        del chunk, decoded
+
+
 def _weight_mse(result: DuQuantResult, source: torch.Tensor) -> float:
     device = source.device
     rotations = result.rotations.to(device=device, dtype=torch.float32)
@@ -621,7 +670,7 @@ def _weight_mse(result: DuQuantResult, source: torch.Tensor) -> float:
             zero[start:stop],
             in_features=result.in_features,
         )
-        effective = _inverse_weight_chunk(
+        effective = _inverse_weight_inplace(
             decoded,
             rotations,
             inverse_perm,
@@ -630,9 +679,58 @@ def _weight_mse(result: DuQuantResult, source: torch.Tensor) -> float:
             permutation_rounds,
         )
         source_chunk = source[start:stop].to(device=device, dtype=torch.float32)
-        diff = effective - source_chunk
-        total += float((diff * diff).sum().item())
+        effective.sub_(source_chunk)
+        effective.square_()
+        total += float(effective.sum().item())
+        del effective, decoded, source_chunk
     return total / (result.out_features * result.in_features)
+
+
+def _encode_weight_transformed_chunks(
+    weight: torch.Tensor,
+    smooth: torch.Tensor,
+    rotations: torch.Tensor,
+    perm: torch.Tensor,
+    *,
+    rotation_enabled: bool,
+    permutation_enabled: bool,
+    block_size: int,
+    clip_ratio: float,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Scale, transform and encode weight rows without a full FP32 plane."""
+
+    out_features, in_features = int(weight.shape[0]), int(weight.shape[1])
+    device = weight.device
+    packed = torch.empty(
+        (out_features, codec.packed_bytes(in_features)), dtype=torch.uint8, device=device
+    )
+    delta = torch.empty((out_features,), dtype=torch.float16, device=device)
+    zero = torch.empty((out_features,), dtype=torch.int16, device=device)
+    rows_per_chunk = _rows_per_chunk(in_features)
+    perm_long = perm.long()
+    for start in range(0, out_features, rows_per_chunk):
+        stop = min(start + rows_per_chunk, out_features)
+        source = weight[start:stop].detach()
+        if source.dtype == torch.float32 and source.device == device:
+            chunk = source * smooth.unsqueeze(0)
+        else:
+            chunk = source.to(device=device, dtype=torch.float32, copy=True)
+            chunk.mul_(smooth.unsqueeze(0))
+        if rotation_enabled:
+            _apply_block_rotation_inplace(chunk, rotations[0], block_size)
+        if permutation_enabled:
+            _permute_columns_inplace(chunk, perm_long)
+        if rotation_enabled and rotations.shape[0] >= 2:
+            _apply_block_rotation_inplace(chunk, rotations[1], block_size)
+        if not _all_finite_rows(chunk):
+            raise ValueError("DuQuant transform produced non-finite values.")
+        codes, chunk_delta, chunk_zero = codec._quantize_affine_rows(
+            chunk, clip_ratio, validate=False
+        )
+        packed[start:stop].copy_(codec._pack_codes_trusted(codes))
+        delta[start:stop].copy_(chunk_delta)
+        zero[start:stop].copy_(chunk_zero)
+    return packed, delta, zero
 
 
 def fit_duquant(
@@ -657,7 +755,7 @@ def fit_duquant(
     """Fit a projection. An empty calibration matrix uses identity transforms."""
 
     weight = _validate_finite_2d(weight, "weight")
-    activations = _validate_finite_2d(
+    activations = _validate_2d(
         activations, "activations", columns=int(weight.shape[1]), allow_empty_rows=True
     )
     bits = codec.validate_bits(bits)
@@ -696,30 +794,34 @@ def fit_duquant(
     device = weight.device
     with fp32_epilogue_context(device.type):
         has_calibration = int(activations.shape[0]) > 0
+        act_rows = int(activations.shape[0])
+        rows_per_chunk = _rows_per_chunk(in_features)
+        # Stage raw activations on the weight device and validate finiteness
+        # there, so CPU calibration rows avoid a full-size CPU finite scan.
+        act_scaled = torch.empty((act_rows, in_features), dtype=torch.float32, device=device)
+        for start in range(0, act_rows, rows_per_chunk):
+            stop = min(start + rows_per_chunk, act_rows)
+            chunk = act_scaled[start:stop]
+            chunk.copy_(activations[start:stop].detach())
+            if not bool(torch.isfinite(chunk).all()):
+                raise ValueError("DuQuant activations must contain only finite values.")
+
         if smoothing and has_calibration:
-            smooth_fp16 = _compute_smoothing_scale_validated(weight.detach(), activations.detach(), alpha)
+            smooth_fp16 = _compute_smoothing_scale_validated(weight.detach(), act_scaled, alpha)
         else:
             smooth_fp16 = torch.ones(in_features, dtype=torch.float16, device=device)
         smooth = smooth_fp16.to(torch.float32)
 
-        # Build the scaled FP32 planes chunk-wise from the caller's tensors so
-        # no full FP32 copy of both originals is held beside them.
-        rows_per_chunk = _rows_per_chunk(in_features)
-        weight_scaled = torch.empty((out_features, in_features), dtype=torch.float32, device=device)
-        for start in range(0, out_features, rows_per_chunk):
-            stop = min(start + rows_per_chunk, out_features)
-            chunk = weight[start:stop].detach().to(device=device, dtype=torch.float32)
-            weight_scaled[start:stop].copy_(chunk * smooth.unsqueeze(0))
-        act_rows = int(activations.shape[0])
-        act_scaled = torch.empty((act_rows, in_features), dtype=torch.float32, device=device)
+        # Scale the staged plane in place so no temporary FP32 plane is held
+        # beside the activation operand.
         for start in range(0, act_rows, rows_per_chunk):
             stop = min(start + rows_per_chunk, act_rows)
-            chunk = activations[start:stop].detach().to(device=device, dtype=torch.float32)
-            act_scaled[start:stop].copy_(chunk / smooth.unsqueeze(0))
+            act_scaled[start:stop].div_(smooth.unsqueeze(0))
 
         rotations: Optional[torch.Tensor] = None
         rotation_stage_1: Optional[torch.Tensor] = None
         rotation_stage_2: Optional[torch.Tensor] = None
+        weight_rotations: Optional[torch.Tensor] = None
         if rotation_enabled and has_calibration:
             rotation_stage_1_fp16 = _fit_rotations(
                 act_scaled,
@@ -732,14 +834,12 @@ def fit_duquant(
             )
             rotation_stage_1 = rotation_stage_1_fp16.to(torch.float32)
             _apply_block_rotation_inplace(act_scaled, rotation_stage_1, block_size)
-            _apply_block_rotation_inplace(weight_scaled, rotation_stage_1, block_size)
 
         if permutation_rounds and has_calibration:
             channel_peaks = _column_max_abs(act_scaled, device)
             perm = build_zigzag_permutation(channel_peaks, block_size)
             perm_long = perm.long()
             _permute_columns_inplace(act_scaled, perm_long)
-            _permute_columns_inplace(weight_scaled, perm_long)
         else:
             perm = torch.arange(in_features, dtype=torch.int32, device=device)
 
@@ -756,9 +856,10 @@ def fit_duquant(
                 )
                 rotation_stage_2 = rotation_stage_2_fp16.to(torch.float32)
                 _apply_block_rotation_inplace(act_scaled, rotation_stage_2, block_size)
-                _apply_block_rotation_inplace(weight_scaled, rotation_stage_2, block_size)
+                weight_rotations = torch.stack((rotation_stage_1, rotation_stage_2), dim=0)
                 rotations = torch.stack((rotation_stage_1_fp16, rotation_stage_2_fp16), dim=0)
             else:
+                weight_rotations = rotation_stage_1.unsqueeze(0)
                 rotations = rotation_stage_1_fp16.unsqueeze(0)
         else:
             shape = codec.rotation_shape(
@@ -775,10 +876,31 @@ def fit_duquant(
             else:
                 rotations = torch.empty(shape, dtype=torch.float16, device=device)
 
-        if not _all_finite_rows(weight_scaled) or not _all_finite_rows(act_scaled):
+        if not _all_finite_rows(act_scaled):
             raise ValueError("DuQuant transform produced non-finite values.")
-        codes, delta, zero = codec._encode_weight_trusted(weight_scaled, clip_ratio=clip_ratio_weight)
-        del weight_scaled, act_scaled
+        del act_scaled
+        if weight_rotations is not None:
+            codes, delta, zero = _encode_weight_transformed_chunks(
+                weight,
+                smooth,
+                weight_rotations,
+                perm,
+                rotation_enabled=True,
+                permutation_enabled=bool(permutation_rounds and has_calibration),
+                block_size=block_size,
+                clip_ratio=clip_ratio_weight,
+            )
+        else:
+            codes, delta, zero = _encode_weight_transformed_chunks(
+                weight,
+                smooth,
+                torch.empty((0, 1, block_size, block_size), dtype=torch.float32, device=device),
+                perm,
+                rotation_enabled=False,
+                permutation_enabled=False,
+                block_size=block_size,
+                clip_ratio=clip_ratio_weight,
+            )
         if perm.dtype != torch.int32:
             perm = perm.to(torch.int32)
         if smooth_fp16.dtype != torch.float16:
@@ -893,23 +1015,33 @@ def duquant_forward(
 def duquant_effective_weight(result: DuQuantResult, dtype: torch.dtype = torch.float32) -> torch.Tensor:
     """Undo the stored transforms and return the model-frame decoded weight."""
 
-    device = result.codes.device
-    weight = codec.decode_weight(result.codes, result.delta, result.zero, in_features=result.in_features)
-    rotations = result.rotations.to(device=device, dtype=torch.float32)
-    permutation_rounds = bool(result.permutation_rounds)
-    inverse = (
-        torch.argsort(result.perm.to(device=device), stable=True).long() if permutation_rounds else None
+    codec.validate_tensors(
+        result.codes,
+        result.delta,
+        result.zero,
+        in_features=result.in_features,
+        out_features=result.out_features,
     )
-    scale = result.smooth_scale.to(device=device, dtype=torch.float32)
-    weight = _inverse_weight_inplace(
-        weight,
-        rotations,
-        inverse,
-        scale,
-        result.block_size,
-        permutation_rounds,
+    weight = torch.empty(
+        (result.out_features, result.in_features),
+        dtype=dtype,
+        device=result.codes.device,
     )
-    return weight.to(dtype)
+    for start, stop, chunk in _iter_effective_weight_chunks(
+        result.codes,
+        result.delta,
+        result.zero,
+        result.rotations,
+        result.perm,
+        result.smooth_scale,
+        in_features=result.in_features,
+        out_features=result.out_features,
+        block_size=result.block_size,
+        permutation_rounds=bool(result.permutation_rounds),
+    ):
+        weight[start:stop].copy_(chunk.to(dtype=dtype))
+        del chunk
+    return weight
 
 
 class DuQuant:
@@ -974,11 +1106,11 @@ class DuQuant:
             raise ValueError("DuQuant.add_batch expects an input with at least one dimension.")
         if int(inp.shape[-1]) != self.columns:
             raise ValueError(f"DuQuant.add_batch expected {self.columns} input features, got {inp.shape[-1]}.")
-        if not bool(torch.isfinite(inp).all()):
+        rows = inp.reshape(-1, self.columns).detach()
+        if not _all_finite_rows(rows):
             raise ValueError("DuQuant.add_batch input contains non-finite values.")
         if row_weights is not None and not bool(torch.isfinite(row_weights).all()):
             raise ValueError("DuQuant.add_batch row_weights must be finite.")
-        rows = inp.reshape(-1, self.columns).detach()
         with self.lock:
             seen = self.total_rows_seen
             self.total_rows_seen += rows.shape[0]
@@ -991,7 +1123,8 @@ class DuQuant:
             stride = 1 << intervals.bit_length()
             retained = self._rows[::stride // self._sample_stride]
             self._sample_stride = stride
-            new_rows = rows[(-seen) % stride :: stride].to(device="cpu", dtype=torch.float32)
+            selected = rows[(-seen) % stride :: stride]
+            new_rows = selected.to(device="cpu").to(dtype=torch.float32)
             self._rows = torch.cat((retained, new_rows), dim=0)
             self.nsamples = int(self._rows.shape[0])
 
@@ -1006,7 +1139,9 @@ class DuQuant:
         start = time.time()
         weight = self._layer_weight()
         with self.lock:
-            rows = self._rows.to(device=self.dev)
+            # Keep the sampled rows on CPU; fit_duquant validates and stages
+            # them in bounded chunks on the weight device.
+            rows = self._rows
         result = fit_duquant(
             weight,
             rows,

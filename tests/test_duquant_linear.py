@@ -17,7 +17,12 @@ from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear._checkpoint_layout import duquant_tensor_rules
 from gptqmodel.nn_modules.qlinear.duquant import DuQuantLinear
 from gptqmodel.quantization.config import FORMAT, METHOD
-from gptqmodel.quantization.duquant import fit_duquant
+from gptqmodel.quantization.duquant import (
+    DuQuantResult,
+    duquant_effective_weight,
+    fit_duquant,
+)
+from gptqmodel.quantization.duquant_codec import LAYOUT_VERSION
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.importer import iter_quant_linear_kernels, select_quant_linear
 
@@ -684,6 +689,7 @@ def test_fit_duquant_bounds_weight_and_diagnostic_scratch(device):
         pytest.skip("CUDA or ROCm required")
     torch.manual_seed(23)
     weight = torch.randn(4096, 4096, dtype=torch.float32, device=device)
+    original_weight = weight.clone()
     activations = torch.randn(64, 4096, dtype=torch.float32, device=device)
     with _LiveBytesProbe(ignore=(weight, activations)) as probe:
         result = fit_duquant(
@@ -697,10 +703,86 @@ def test_fit_duquant_bounds_weight_and_diagnostic_scratch(device):
     assert result.codes.shape == (4096, 2048)
     assert bool(torch.isfinite(result.delta).all())
     assert result.perm.tolist() == list(range(4096))
-    # Full diagnostic weight decoding held ~267 MiB here; chunked diagnostics
-    # stay below 160 MiB.
-    assert probe.peak < 160 * 1024 * 1024, (
+    assert torch.equal(weight, original_weight)
+    # The full scaled weight plane and unchunked diagnostics held ~97 MiB
+    # here; streaming weight encoding and in-place diagnostics stay below
+    # 72 MiB.
+    assert probe.peak < 72 * 1024 * 1024, (
         f"DuQuant fit held {probe.peak / (1024 * 1024):.1f} MiB of live tensors"
+    )
+
+
+def _manual_result(device, rows=4096, columns=4096, block_size=128):
+    generator = torch.Generator(device="cpu").manual_seed(67)
+    codes = torch.randint(
+        0, 256, (rows, (columns + 1) // 2), generator=generator, dtype=torch.uint8
+    )
+    delta = (torch.rand(rows, generator=generator) * 0.1 + 0.01).to(torch.float16)
+    zero = torch.randint(-8, 8, (rows,), generator=generator, dtype=torch.int16)
+    return DuQuantResult(
+        codes=codes.to(device),
+        delta=delta.to(device),
+        zero=zero.to(device),
+        smooth_scale=torch.ones(columns, dtype=torch.float16, device=device),
+        perm=torch.arange(columns, dtype=torch.int32, device=device),
+        rotations=torch.empty(
+            (0, 1, block_size, block_size), dtype=torch.float16, device=device
+        ),
+        in_features=columns,
+        out_features=rows,
+        bits=4,
+        activation_bits=4,
+        block_size=block_size,
+        shared_rotation=False,
+        layout_version=LAYOUT_VERSION,
+        alpha=0.6,
+        clip_ratio_weight=0.8,
+        clip_ratio_activation=0.9,
+        max_rotation_steps=0,
+        permutation_rounds=0,
+        rotation_seed=0,
+        smoothing=False,
+        stats={},
+    )
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
+def test_effective_weight_fp16_scratch_is_chunked(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA or ROCm required")
+    result = _manual_result(device)
+    linear = torch.nn.Linear(result.in_features, result.out_features, bias=False, dtype=torch.float16)
+    module = _module(result, linear, dtype=torch.float16).to(device)
+    resident = tuple(
+        tensor for tensor in module.buffers() if isinstance(tensor, torch.Tensor) and tensor.numel() > 0
+    )
+    with _LiveBytesProbe(ignore=resident) as probe:
+        effective = module.effective_weight(torch.float16)
+    assert effective.shape == (result.out_features, result.in_features)
+    assert effective.dtype == torch.float16
+    expected = module.dequantize_weight(torch.float32).to(torch.float16)
+    assert torch.equal(effective, expected)
+    # The full FP32 decoded plane plus the FP16 destination held ~96 MiB;
+    # chunked decode and inverse staging stay below 80 MiB.
+    assert probe.peak < 80 * 1024 * 1024, (
+        f"DuQuant effective_weight held {probe.peak / (1024 * 1024):.1f} MiB of live tensors"
+    )
+    with _LiveBytesProbe(ignore=resident + result_tensors(result)) as free_probe:
+        free_effective = duquant_effective_weight(result, torch.float16)
+    assert torch.equal(free_effective, expected)
+    assert free_probe.peak < 80 * 1024 * 1024, (
+        f"duquant_effective_weight held {free_probe.peak / (1024 * 1024):.1f} MiB of live tensors"
+    )
+
+
+def result_tensors(result):
+    return (
+        result.codes,
+        result.delta,
+        result.zero,
+        result.smooth_scale,
+        result.perm,
+        result.rotations,
     )
 
 

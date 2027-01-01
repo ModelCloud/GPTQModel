@@ -305,6 +305,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [FlatQuant codec and forward scratch](kernel-scratch-lifecycle.md#flatquant-codec-and-forward-scratch)
 - [FlatQuant trainer and processor scratch](kernel-scratch-lifecycle.md#flatquant-trainer-and-processor-scratch)
 - [DuQuant fit and forward scratch](kernel-scratch-lifecycle.md#duquant-fit-and-forward-scratch)
+- [DuQuant processor, capture and effective-weight scratch](kernel-scratch-lifecycle.md#duquant-processor-capture-and-effective-weight-scratch)
 - [Looper native-capture handoff scratch](kernel-scratch-lifecycle.md#looper-native-capture-handoff-scratch)
 - [Looper capture all-kept scratch](kernel-scratch-lifecycle.md#looper-capture-all-kept-scratch)
 - [EBSS and AGQ calibration scratch](kernel-scratch-lifecycle.md#ebss-and-agq-calibration-scratch)
