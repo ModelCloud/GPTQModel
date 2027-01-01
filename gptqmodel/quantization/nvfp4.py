@@ -881,16 +881,9 @@ def gptq_nvfp4_quantize(
     if weight.shape[1] % NVFP4_BLOCK:
         raise ValueError(f"NVFP4 requires input width divisible by {NVFP4_BLOCK}.")
 
-    # ``to(torch.float32)`` already allocates the mutable work buffer when the
-    # source is BF16/FP16. Clone only when it would alias the caller's tensor,
-    # so a BF16 projection is promoted once instead of copying twice (#8384).
-    work = weight.detach().to(torch.float32)
-    if not work.is_contiguous():
-        # Conv1D hands over a transposed view.  The in-place commit and the
-        # final group rescale index the buffer as a contiguous 16-column view.
-        work = work.contiguous()
-    if work.data_ptr() == weight.data_ptr():
-        work = work.clone()
+    # The solver mutates a contiguous FP32 projection. Convert Conv1D
+    # transposes directly into that layout and isolate even FP32 sources.
+    work = weight.detach().to(dtype=torch.float32, memory_format=torch.contiguous_format, copy=True)
     rows, columns = work.shape
     groups = columns // NVFP4_BLOCK
 

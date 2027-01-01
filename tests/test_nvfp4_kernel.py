@@ -1224,3 +1224,35 @@ def test_nvfp4_decode_scale_gradient_and_table_reuse():
     assert factor.grad.item() == 12.
     fresh = dequantize_nvfp4(packed, scales, torch.tensor(1.))
     assert torch.equal(fresh * 3, decoded)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA peak allocation counter")
+def test_nvfp4_transposed_projection_peak():
+    # A Conv1D view must enter the solver without a second FP32 projection.
+    weight = torch.zeros((256, 65536), device="cuda", dtype=torch.bfloat16).t()
+    hessian = torch.eye(256, device="cuda")
+    gptq_nvfp4_quantize(weight[:32], hessian, selector="max")
+    before = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+    result = gptq_nvfp4_quantize(weight, hessian, selector="max")
+    peak = torch.cuda.max_memory_allocated() - before
+    assert peak < 8 * weight.numel()
+    assert result.weight.is_contiguous()
+    assert result.weight.count_nonzero() == 0
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
+@pytest.mark.parametrize("selector", ["max", "schur_replay"])
+def test_nvfp4_transposed_projection_matches_contiguous(dtype, selector):
+    rng = torch.Generator().manual_seed(2003)
+    weight = torch.randn((32, 65), generator=rng).to(dtype).t()
+    original = weight.clone()
+    tokens = torch.randn((64, 32), generator=rng)
+    hessian = tokens.t() @ tokens
+    expected = gptq_nvfp4_quantize(weight.contiguous(), hessian, selector=selector)
+    actual = gptq_nvfp4_quantize(weight, hessian, selector=selector)
+    assert torch.equal(weight, original)
+    assert actual.weight.is_contiguous()
+    for name in ("weight", "packed", "scale_codes", "global_scale"):
+        assert torch.equal(getattr(actual, name), getattr(expected, name))
+    assert actual.stats == expected.stats
