@@ -41,6 +41,9 @@ from ..utils.model import move_to
 
 log = setup_logger()
 
+_DIFF_CHUNK_ELEMENTS = 1 << 22
+_REPLAY_CHUNK_ELEMENTS = 2 << 20
+
 
 class NVFP4Processor(SharedInputCaptureProcessor):
     """Captures Hessians and quantizes Linear modules to NVFP4."""
@@ -129,6 +132,98 @@ class NVFP4Processor(SharedInputCaptureProcessor):
 
         return hook
 
+    @staticmethod
+    def _replay_weight(module: NamedModule, weight: torch.Tensor) -> torch.Tensor:
+        replay = weight.to(dtype=module.weight.dtype, device=module.weight.device)
+        if is_conv1d(module.module):
+            return replay.T.contiguous()
+        return replay
+
+    @staticmethod
+    def _w_wq_diff(weight: torch.Tensor, replay_weight: torch.Tensor) -> torch.Tensor:
+        """Build the FP32 ``w - wq`` difference with bounded row staging."""
+
+        if weight.ndim != 2 or tuple(weight.shape) != tuple(replay_weight.shape):
+            return weight.to(dtype=torch.float32) - replay_weight.to(dtype=torch.float32)
+        rows, columns = int(weight.shape[0]), int(weight.shape[1])
+        diff = torch.empty(
+            (rows, columns), dtype=torch.float32, device=weight.device
+        )
+        if rows == 0 or columns == 0:
+            return diff
+        rows_per_chunk = max(1, _DIFF_CHUNK_ELEMENTS // columns)
+        for start in range(0, rows, rows_per_chunk):
+            stop = min(start + rows_per_chunk, rows)
+            chunk = diff[start:stop]
+            chunk.copy_(weight[start:stop])
+            chunk.sub_(replay_weight[start:stop])
+        return diff
+
+    @classmethod
+    def _stage_replay_weight(
+        cls,
+        module: NamedModule,
+        weight: torch.Tensor,
+        *,
+        need_diff: bool,
+    ):
+        """Cast and lay out ``weight`` into the module's replay storage.
+
+        The module weight already owns storage in the target dtype and layout.
+        Overwriting it in bounded row chunks avoids a second full-size replay
+        plane beside the solver's FP32 reconstruction; the EoRA difference is
+        accumulated from the old values in the same pass.
+        """
+
+        conv1d = is_conv1d(module.module)
+        current = module.weight.data
+        desired_dtype = current.dtype
+        expected_shape = (
+            (weight.shape[1], weight.shape[0])
+            if conv1d and weight.ndim == 2
+            else tuple(weight.shape)
+        )
+        reusable = (
+            weight.ndim == 2
+            and current.device == weight.device
+            and tuple(current.shape) == expected_shape
+            and current.is_contiguous()
+        )
+        if not reusable:
+            replay = cls._replay_weight(module, weight)
+            diff = cls._w_wq_diff(current, replay) if need_diff else None
+            return replay, diff
+        if not conv1d and weight.dtype == desired_dtype and weight.is_contiguous():
+            diff = cls._w_wq_diff(current, weight) if need_diff else None
+            return weight, diff
+
+        diff = (
+            torch.empty(current.shape, dtype=torch.float32, device=current.device)
+            if need_diff
+            else None
+        )
+        rows, columns = int(weight.shape[0]), int(weight.shape[1])
+        rows_per_chunk = max(1, _REPLAY_CHUNK_ELEMENTS // max(1, columns))
+        for start in range(0, rows, rows_per_chunk):
+            stop = min(start + rows_per_chunk, rows)
+            source = weight[start:stop]
+            target = source if source.dtype == desired_dtype else source.to(dtype=desired_dtype)
+            if diff is not None:
+                if conv1d:
+                    destination = diff[:, start:stop]
+                    destination.copy_(current[:, start:stop])
+                    destination.sub_(target.t())
+                else:
+                    destination = diff[start:stop]
+                    destination.copy_(current[start:stop])
+                    destination.sub_(target)
+            if conv1d:
+                current[:, start:stop].copy_(target.t())
+            else:
+                current[start:stop].copy_(target)
+            del target
+        return current, diff
+
     def process(
         self,
         module: NamedModule,
@@ -149,26 +244,33 @@ class NVFP4Processor(SharedInputCaptureProcessor):
         finally:
             task.free()
 
-        replay_weight = result.weight.to(
-            dtype=module.weight.dtype, device=module.weight.device
+        replay_weight, w_wq_diff = self._stage_replay_weight(
+            module, result.weight, need_diff=self.calculate_w_wq_diff
         )
-        if is_conv1d(module.module):
-            replay_weight = replay_weight.T.contiguous()
-        if self.calculate_w_wq_diff:
-            w_wq_diff = module.weight.data.to(torch.float32) - replay_weight.to(torch.float32)
-        else:
+        if not self.calculate_w_wq_diff:
             w_wq_diff = None
 
+        packed_weight = result.packed
+        scale_codes = result.scale_codes
+        global_scale = result.global_scale
+        # Release the solver's FP32 reconstruction plane before moving the
+        # packed payload to host.
+        del result
         packed = NVFP4PackedWeights(
-            packed=move_to(result.packed, device=CPU),
-            scale_codes=move_to(result.scale_codes, device=CPU),
-            global_scale=move_to(result.global_scale, device=CPU),
+            packed=move_to(packed_weight, device=CPU),
+            scale_codes=move_to(scale_codes, device=CPU),
+            global_scale=move_to(global_scale, device=CPU),
         )
+        del packed_weight, scale_codes, global_scale
         with self.lock:
             module.state["nvfp4_result"] = packed
             if self.calculate_w_wq_diff:
                 module.state["w_wq_diff"] = w_wq_diff
-                module.state["wq"] = replay_weight.detach().to(device=CPU, copy=True)
+                # EoRA consumes this tensor before the layer leaves the device
+                # and moves its final copy to CPU itself.  Keep the replay
+                # tensor's storage instead of materializing a second full CPU
+                # weight while the device replay copy is still live.
+                module.state["wq"] = replay_weight.detach()
 
         self.record_stat_row(
             module,
@@ -182,15 +284,17 @@ class NVFP4Processor(SharedInputCaptureProcessor):
     def submodule_finalize(self, module: NamedModule, model: BaseQModel, **kwargs):
         del kwargs
 
-        if self.calculate_w_wq_diff:
-            module.weight.data = module.state.pop("wq").to(CPU)
-        else:
-            module.weight.data = move_to(module.weight.data, device=CPU)
-
         with self.lock:
             module.state.pop("w", None)
             module.state.pop("w_wq_diff", None)
+            wq = module.state.pop("wq") if self.calculate_w_wq_diff else None
             result = module.state.pop("nvfp4_result")
+        if self.calculate_w_wq_diff:
+            # Release the EoRA difference before materializing the CPU weight.
+            module.weight.data = wq.to(CPU)
+            del wq
+        else:
+            module.weight.data = move_to(module.weight.data, device=CPU)
 
         layers = {module.full_name: model.model.get_submodule(module.full_name)}
         module_label = getattr(module, "full_name", getattr(module, "name", ""))

@@ -594,3 +594,25 @@ flowchart TD
 GEMV consumes the FP32 rotation directly. The bit masks are temporary and
 use one bit per input coefficient and one summary bit per mask word,
 with each row padded to full 32-bit words.
+
+## Memory and scratch
+
+`FITQProcessor` builds the EoRA `w - wq` difference in one preallocated FP32
+plane with bounded row chunks instead of widening both operands into separate
+full planes.  The replay weight shares its device storage with the processor
+state and is moved to CPU once by EoRA or `submodule_finalize`, after the
+EoRA difference is released.  The task's packed payload (`streams`, `s_row`,
+`sign_in`, `sign_out`) already arrives on CPU and is not copied again.
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| EoRA difference | Two full FP32 casts plus a full FP32 result | One preallocated FP32 plane filled in row chunks |
+| Replay staging | Full CPU copy beside the device replay | Shared device storage; one CPU move at finalize or in EoRA |
+| Finalize order | Difference still live during the CPU copy | Difference popped first, then replay storage moves |
+
+At 2048 x 2048 FP16 on an RTX 4090 the processor peak drops from 48.0 MiB to
+16.0 MiB and the staging pass from 884.8 us to 34.6 us (6 alternating rounds,
+3.0% noise floor); the same shape on an RTX 5090 moves 898.7 us to 33.9 us
+with the same 16.0 MiB peak.  See
+[FITQ processor replay and EoRA diff scratch](kernel-scratch-lifecycle.md#fitq-processor-replay-and-eora-diff-scratch)
+for the diagrams, CPU row and limitations.

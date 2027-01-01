@@ -30,6 +30,8 @@ from ..utils.torch import CPU
 
 log = setup_logger()
 
+_DIFF_CHUNK_ELEMENTS = 1 << 22
+
 
 class FITQProcessor(SharedInputCaptureProcessor):
     """Captures activations and quantizes modules into FITQ trellis tiles."""
@@ -117,6 +119,26 @@ class FITQProcessor(SharedInputCaptureProcessor):
             return weight.t()
         return weight
 
+    @staticmethod
+    def _w_wq_diff(weight: torch.Tensor, replay_wq: torch.Tensor) -> torch.Tensor:
+        """Build the FP32 ``w - wq`` difference with bounded row staging."""
+
+        if weight.ndim != 2 or tuple(weight.shape) != tuple(replay_wq.shape):
+            return weight.to(dtype=torch.float32) - replay_wq.to(dtype=torch.float32)
+        rows, columns = int(weight.shape[0]), int(weight.shape[1])
+        diff = torch.empty(
+            (rows, columns), dtype=torch.float32, device=weight.device
+        )
+        if rows == 0 or columns == 0:
+            return diff
+        rows_per_chunk = max(1, _DIFF_CHUNK_ELEMENTS // columns)
+        for start in range(0, rows, rows_per_chunk):
+            stop = min(start + rows_per_chunk, rows)
+            chunk = diff[start:stop]
+            chunk.copy_(weight[start:stop])
+            chunk.sub_(replay_wq[start:stop])
+        return diff
+
     def process(
         self,
         module: NamedModule,
@@ -140,10 +162,7 @@ class FITQProcessor(SharedInputCaptureProcessor):
 
         replay_wq = self._replay_weight(module, result.quantized_weight)
         if self.calculate_w_wq_diff:
-            w_wq_diff = (
-                module.weight.data.to(dtype=torch.float32)
-                - replay_wq.to(dtype=torch.float32)
-            )
+            w_wq_diff = self._w_wq_diff(module.weight.data, replay_wq)
         else:
             w_wq_diff = None
 
@@ -153,7 +172,11 @@ class FITQProcessor(SharedInputCaptureProcessor):
             module.state["fitq_result"] = result
             if self.calculate_w_wq_diff:
                 module.state["w_wq_diff"] = w_wq_diff
-                module.state["wq"] = replay_wq.detach().to(device=CPU, copy=True)
+                # EoRA consumes this tensor before the layer leaves the device
+                # and moves its final copy to CPU itself.  Keep the replay
+                # tensor's storage instead of materializing a second full CPU
+                # weight while the device replay copy is still live.
+                module.state["wq"] = replay_wq.detach()
 
         self.record_stat_row(
             module,
@@ -167,15 +190,17 @@ class FITQProcessor(SharedInputCaptureProcessor):
 
     def submodule_finalize(self, module: NamedModule, model: BaseQModel, **kwargs):
         del kwargs
-        if self.calculate_w_wq_diff:
-            module.weight.data = module.state.pop("wq").to(CPU)
-        else:
-            module.weight.data = move_to(module.weight.data, device=CPU)
-
         with self.lock:
             module.state.pop("w", None)
             module.state.pop("w_wq_diff", None)
+            wq = module.state.pop("wq") if self.calculate_w_wq_diff else None
             result = module.state.pop("fitq_result")
+        if self.calculate_w_wq_diff:
+            # Release the EoRA difference before materializing the CPU weight.
+            module.weight.data = wq.to(CPU)
+            del wq
+        else:
+            module.weight.data = move_to(module.weight.data, device=CPU)
 
         layers = {module.full_name: model.model.get_submodule(module.full_name)}
         module_label = getattr(module, "full_name", getattr(module, "name", ""))
