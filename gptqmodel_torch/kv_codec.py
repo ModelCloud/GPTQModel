@@ -115,6 +115,8 @@ def _unpack_codes(packed: torch.Tensor, bits: int, width: int) -> torch.Tensor:
     grouped = packed.reshape(*packed.shape[:-1], num_groups, bits).to(torch.int64)
     byte_shifts = torch.arange(bits, dtype=torch.int64, device=packed.device) * 8
     packed_words = torch.bitwise_left_shift(grouped, byte_shifts).sum(dim=-1)
+    # Drop widened bytes before allocating the dense index plane.
+    del grouped
     shifts = torch.arange(8, dtype=torch.int64, device=packed.device) * bits
     # Write the shifted codes directly into their final int64 buffer and mask
     # in place, instead of materializing a second full-size int64 tensor.

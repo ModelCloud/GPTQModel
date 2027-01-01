@@ -276,8 +276,9 @@ def test_unpack_codes_writes_final_buffer_once():
             actual = _unpack_codes(packed, bits, codes.shape[-1])
         assert torch.equal(actual, codes)
         output_bytes = actual.numel() * actual.element_size()
-        # The previous shift/mask chain held two full-size int64 tensors.
-        assert tracker.peak <= 2 * output_bytes
+        # Allow the output, one packed word per eight codes and shift metadata.
+        # A widened byte plane surviving the word reduction exceeds this budget.
+        assert tracker.peak <= output_bytes + output_bytes // 8 + 128, tracker.peak
 
 
 def test_materialize_does_not_overlap_key_and_value_unpack():
