@@ -160,6 +160,23 @@ without padding inactive requests. K and N come from each projection. The
 compiled region covers eligible projections and leaves mutable KV updates
 outside the graph. Single-row calls specialize separately.
 
+For one or two active rows and K ≥ 512, the default Inductor policy uses
+NVRTC-specialized launches directly for eligible continuous INT4 groups.
+It caches the operand bindings and checks their owners, storage, strides,
+versions and hooks before reuse. The native gated MLP can include gate/up,
+SiLU, the gated product and the down projection in one region. SiLU and the
+product round separately to the activation dtype. Other activations and
+ineligible down projections retain the model's original continuation.
+
+Set `mode="reduce-overhead"` to capture these regions as CUDA graphs.
+Prefill and decode capture separately for each live input shape. Layers on
+the same dispatcher stream reuse input and scratch storage. Replay copies
+in the current activation and returns an independent output. Larger batches
+retain the bounded compiled route. For steady-state measurements warm each
+phase and row count, including the final single request, before timing.
+Check that `dispatcher.projection_context.captures` stays constant while
+`replays` increases.
+
 By default tracing uses the original projections. Experimental
 `trace_fusion=True` with `fusion=True` allows eligible TorchLinear GPTQ
 INT4 groups in FP16 or BF16 inference to run inside the compiled graph.
@@ -181,12 +198,12 @@ Marlin lock buffers are reused per stream. QQQ scratch is local to each call.
 | Field | Contract |
 | --- | --- |
 | Operation | For each output column, decode (code − zero) × scale using the source group map, multiply by the input, reduce over K, add the checkpoint bias once if present and round. |
-| Regimes | With M flattened tokens, K input columns and N combined outputs, K ≥ 512 uses eight cooperating warps per 32 columns at M = 1. At M > 1, 16-byte-aligned inputs use cuBLASLt. Missing SDK, insufficient memory, unsuitable alignment or unsupported epilogues select the shared reduction for M ≤ 8 and warp MMA otherwise. For K < 512 the scalar FMA path serves M ≤ 256, K ≤ 128 and N ≤ 4096. Other eligible shapes use 16 × 8 × 16 MMA tiles with zero-filled tails. |
+| Regimes | With M flattened tokens, K input columns and N combined outputs, K ≥ 512 uses eight cooperating warps per 32 columns at M = 1. The native continuous path also specializes the cooperative reduction for M = 2. For other M > 1 calls, 16-byte-aligned inputs use cuBLASLt. Missing SDK, insufficient memory, unsuitable alignment or unsupported epilogues select the shared reduction for M ≤ 8 and warp MMA otherwise. For K < 512 the scalar FMA path serves M ≤ 256, K ≤ 128 and N ≤ 4096. Other eligible shapes use 16 × 8 × 16 MMA tiles with zero-filled tails. |
 | Dispatch | Explicit trace fusion during inference on two or three eligible TorchLinear INT4 projections. Requires contiguous activations, nonempty dimensions, K and each output width divisible by eight, M ≤ 1,048,560 and signed 32-bit indexing. See `_FusionGroup._trace_projection` for hook, adapter, scale and streaming exclusions. |
 | Layouts | INT32 packed weights along K and zeros along N, unit column stride, separate contiguous INT32 group maps, FP16 or BF16 scales shared in dtype across the group and optional activation-dtype biases. A bias-free group passes zero-length operands and skips the bias epilogue. The contiguous combined output is split into views. |
 | Numerics | Widen stored scales to FP32 before decoding, then round weights to the input dtype. Accumulate and add bias in FP32. The FP64 oracle rounds the final reference to the output dtype. The production sweep uses absolute and relative tolerances of 0.002. BF16 can differ near rounding boundaries. |
 | Determinism | Native kernels use a fixed reduction order without atomics. The SDK chooses a GEMM algorithm. Shape changes can change rounding order. |
 | Architecture | NVIDIA SM80 and newer via NVRTC. Tested on NVIDIA PG506-230. |
-| Resources | The 256-thread decode block uses 1 KiB of shared memory for one token and 8 KiB for the short fallback. Prefill reuses a decoded weight tile of at most 128 MiB plus an optional bias tile across all rows. This storage is local to the call and independent of streaming buffers. The SDK gets zero optional workspace. Other kernels use 32 or 128 threads per block. Register use depends on target. |
-| Runtime | The graph contains a GPTQModel custom operator. The driver launches on the input device and current stream. Warm the kernels and SDK handle before capture. No separate CUDA graph support claim. |
+| Resources | The 256-thread decode block uses 1 KiB of shared memory for one token, 2 KiB for two specialized rows and 8 KiB for the short fallback. Prefill reuses a decoded weight tile of at most 128 MiB plus an optional bias tile across all rows. This storage is local to the call and independent of streaming buffers. The SDK gets zero optional workspace. Other kernels use 32 or 128 threads per block. Register use depends on target. |
+| Runtime | The graph contains a GPTQModel custom operator. The driver launches on the input device and current stream. Warm the kernels and SDK handle before capture. Small continuous regions support dispatcher-local CUDA graph replay as described above. |
 | Selectability | Set `trace_fusion=False` to bypass this operator. The independent PyTorch oracle lives in `tests/test_execution_plan.py`. |

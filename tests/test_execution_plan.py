@@ -296,3 +296,50 @@ def test_continuous_projection_ranges(capacity):
                 torch.testing.assert_close(y, x @ weight)
         assert _continuous_projection.get() is None
     assert {key[0] for key in runner.graphs} == {True, False}
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason="NVIDIA CUDA")
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@torch.inference_mode()
+def test_continuous_native_projection_regions(dtype):
+    from gptqmodel.models.fusion import ContinuousProjections
+
+    if torch.cuda.get_device_capability()[0] < 8:
+        pytest.skip("Native INT4 projection requires NVIDIA SM80 or newer")
+    wrapper, _ = _wrapper(dtype=dtype, device="cuda", automatic=False, canonical=True, hidden_size=512)
+    layer = wrapper.model.model.layers[0]
+    mlp = layer.mlp
+    inputs = [torch.randn(1, m, 512, device="cuda", dtype=dtype) for m in (1, 2)]
+    expected = [mlp(x) for x in inputs]
+    policy = OptimizationConfig(fusion=True, trace_fusion=True, compile_prefill=True,
+                                compile_decode=True, mode="reduce-overhead")
+    wrapper.optimize(policy)
+    runner = ContinuousProjections(policy)
+    group = next(g for g in wrapper._fusion_plan.groups if g.parent is mlp)
+    for prefill in (True, False):
+        with runner(prefill, 2):
+            for x, oracle in zip(inputs, expected):
+                actual = mlp(x)
+                assert group._stripe.down is not None
+                torch.testing.assert_close(actual, oracle, atol=0.002, rtol=0.002)
+                # Replay must consume new values and leave previously returned outputs intact.
+                saved = actual.clone()
+                other = mlp(-x)
+                assert not torch.equal(other, actual)
+                assert torch.equal(actual, saved)
+    assert (runner.captures, runner.replays) == (4, 8)
+    with runner(False, 2):
+        previous = group._stripe
+        mlp.down.bias = torch.ones_like(mlp.down.bias)
+        changed = mlp(inputs[0])
+        assert group._stripe is not previous
+        assert runner.captures == 5
+        torch.testing.assert_close(changed, mlp.down(mlp.act_fn(mlp.gate(inputs[0])) * mlp.up(inputs[0])),
+                                   atol=0.002, rtol=0.002)
+        calls = []
+        hook = mlp.down.register_forward_hook(lambda *args: calls.append(True))
+        mlp(inputs[0])
+        hook.remove()
+        assert calls == [True]
+        mlp.gate.clear_weight_cache()
+        assert group._stripe is None

@@ -115,11 +115,8 @@ def _prefill(x, out, args, k, n, m, stream, scale_dtype):
         blas.project(x, weight, bias, out, start, width, m, n, k, stream)
 
 
-def _cuda(x, operands):
-    from gptqmodel_torch._nvrtc import _check
-
-    k = x.shape[-1]
-    m = x.numel() // k
+def _pack_arguments(k, operands):
+    """Validate and bind static launch arguments while the caller owns the operands."""
     biased = operands[4].numel() != 0
     widths = []
     args = []
@@ -135,8 +132,68 @@ def _cuda(x, operands):
         widths.append(width)
         args.extend((w.data_ptr(), z.data_ptr(), s.data_ptr(), g.data_ptr(), b.data_ptr() if biased else 0,
                      width, s.shape[0], w.stride(0), z.stride(0), s.stride(0)))
-    if len(widths) == 2:
+    for _ in range(3 - len(widths)):
         args.extend(args[-10:])
+    return widths, args
+
+
+class StripeLaunch:
+    """A validated native launch. Keep every owner alive alongside its device pointer."""
+
+    def __init__(self, x, operands, guard):
+        self.guard = guard
+        self.operands = operands
+        self.k = x.shape[-1]
+        self.device = x.device
+        self.dtype = x.dtype
+        widths, args = _pack_arguments(self.k, operands)
+        self.n = sum(widths)
+        self.args = tuple(args)
+        self.functions = {}
+        self.down = None
+        self.activation = None
+
+    def buffers(self, x):
+        # One reusable scratch tuple per dispatcher and shape, outside graph pools.
+        widths = (self.n,) if self.down is None else (self.n, self.down.k, self.down.n)
+        return tuple(x.new_empty((*x.shape[:-1], width)) for width in widths)
+
+    def __call__(self, x, buffers=None):
+        from gptqmodel_torch._nvrtc import _check
+
+        m = x.numel() // self.k
+        fn = self.functions.get(m)
+        if fn is None:
+            _, fn = _kernel(self.device, self.dtype, self.operands[2].dtype, "stripes", m)
+            self.functions[m] = fn
+        out = buffers[0] if buffers else x.new_empty((*x.shape[:-1], self.n))
+        params = (*self.args, x.data_ptr(), out.data_ptr(), self.k, self.n, m)
+        stream = torch.cuda.current_stream(self.device).cuda_stream
+        _check(driver.cuLaunchKernel(fn, (self.n + 31) // 32, 1, 1, 256, 1, 1, 0, stream, (params, _TYPES), 0))
+        if self.down is None:
+            return out
+        width = self.down.k
+        hidden = buffers[1] if buffers else x.new_empty((*x.shape[:-1], width))
+        params = (out.data_ptr(), hidden.data_ptr(), width, m * width)
+        types = (ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int)
+        _check(driver.cuLaunchKernel(self.activation, (m * width + 255) // 256, 1, 1,
+                                     256, 1, 1, 0, stream, (params, types), 0))
+        return self.down(hidden, buffers[2:] if buffers else None)
+
+    def bind_down(self, down):
+        _, self.activation = _kernel(self.device, self.dtype, self.dtype, "silu")
+        self.down = down
+
+
+def _cuda(x, operands):
+    from gptqmodel_torch._nvrtc import _check
+
+    k = x.shape[-1]
+    m = x.numel() // k
+    packed = _pack_arguments(k, operands)
+    if packed is None:
+        return None
+    widths, args = packed
     n = sum(widths)
     if max(k * n, m * n, m * k) >= 2**31 or m > 65535 * 16:
         return None
