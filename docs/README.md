@@ -297,6 +297,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [FlatQuant codec and forward scratch](kernel-scratch-lifecycle.md#flatquant-codec-and-forward-scratch)
 - [Looper native-capture handoff scratch](kernel-scratch-lifecycle.md#looper-native-capture-handoff-scratch)
 - [Looper capture all-kept scratch](kernel-scratch-lifecycle.md#looper-capture-all-kept-scratch)
+- [EBSS and AGQ calibration scratch](kernel-scratch-lifecycle.md#ebss-and-agq-calibration-scratch)
 - [MACaQ Torch fallback scratch](kernel-scratch-lifecycle.md#macaq-torch-fallback-scratch)
 - [MACaQ Triton activation scratch](kernel-scratch-lifecycle.md#macaq-triton-activation-scratch)
 - [MACaQ W4A16 prefill and fallback scratch](kernel-scratch-lifecycle.md#macaq-w4a16-prefill-and-fallback-scratch)
