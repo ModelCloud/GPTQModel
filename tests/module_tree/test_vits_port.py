@@ -156,3 +156,23 @@ def test_small_packed_waveform_reloads_with_tokenicer(tmp_path, nested_checkpoin
     assert torch.isfinite(after.waveform).all()
     for field in ("waveform", "sequence_lengths", "spectrogram"):
         torch.testing.assert_close(after[field], before[field], rtol=0, atol=0)
+
+
+def test_relative_positions_are_initialized_by_encoder(monkeypatch):
+    from gptqmodel.models.ports.vits.modeling import VitsRelativePositions
+
+    construct = VitsRelativePositions.__init__
+
+    def poison(self, window, head_width):
+        construct(self, window, head_width)
+        with torch.no_grad():
+            self.keys.fill_(torch.nan)
+            self.values.fill_(torch.nan)
+
+    monkeypatch.setattr(VitsRelativePositions, "__init__", poison)
+    model = VitsModel(VitsConfig(**_TINY))
+    for layer in model.text_encoder.encoder.layers:
+        relative = layer.self_attn.relative
+        for table in (relative.keys, relative.values):
+            assert torch.isfinite(table).all()
+            assert table.std() > 0
