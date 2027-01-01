@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+export PYPCRE_DISABLE_NATIVE_FLAGS="${PYPCRE_DISABLE_NATIVE_FLAGS:-1}"
+
 packages=(pypcre logbar evalution)
 urls=(
   "${PYPCRE_GIT_URL:?PYPCRE_GIT_URL is required}"
@@ -13,4 +15,4 @@ uv pip uninstall "${packages[@]}" || true
 
 echo "===== install ModelCloud git deps ====="
 printf '  - %s\n' "${urls[@]}"
-uv pip install --torch-backend cu132 "${urls[@]}"
+uv pip install --no-cache --torch-backend cu132 "${urls[@]}"

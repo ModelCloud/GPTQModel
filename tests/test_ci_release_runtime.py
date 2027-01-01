@@ -180,6 +180,50 @@ def test_ci_scripts_that_import_pypcre_install_it_before_use():
     assert helper.index("pypcre") < helper.index("ci_workflow.py")
 
 
+def test_pypcre_installs_request_portable_builds_and_bypass_wheel_caches():
+    # Shared CI runners have different CPU features. A cached host-specific
+    # PyPcre wheel can SIGILL on another runner, so every CI install of PyPcre
+    # must request a portable source build and bypass pip/uv wheel caches.
+    portable_workflows = {
+        "capabilities.yml",
+        "docs_examples.yml",
+        "ci_runtime.yml",
+        "setuptools_compatibility_reusable.yml",
+        "unit_tests.yml",
+        "unit_tests_reusable.yml",
+        "release.yml",
+    }
+    for name in sorted(portable_workflows):
+        workflow = _yaml(WORKFLOWS / name)
+        assert workflow.get("env", {}).get("PYPCRE_DISABLE_NATIVE_FLAGS") == "1", name
+
+    for path in sorted(WORKFLOWS.glob("*.yml")) + sorted(WORKFLOWS.glob("*.yaml")):
+        workflow = _yaml(path)
+        for job in (workflow.get("jobs") or {}).values():
+            for step in job.get("steps") or []:
+                for line in str(step.get("run", "")).splitlines():
+                    if "pip install" not in line or line.lstrip().startswith("#"):
+                        continue
+                    if not any(token in line for token in ("pypcre", "requirements.txt", "dist/*.tar.gz")):
+                        continue
+                    assert "--no-cache" in line or "--no-cache-dir" in line, f"{path.name}: {line}"
+                    assert workflow.get("env", {}).get("PYPCRE_DISABLE_NATIVE_FLAGS") == "1", (
+                        f"{path.name} installs PyPcre without the portable-build environment"
+                    )
+
+    for name in (
+        "ci_install_modelcloud_git_deps.sh",
+        "ci_unit_activate_uv_env.sh",
+        "ci_release_test_install.sh",
+    ):
+        text = (CI / "scripts" / name).read_text(encoding="utf-8")
+        assert "PYPCRE_DISABLE_NATIVE_FLAGS" in text, name
+        for line in text.splitlines():
+            if "pip install" not in line or line.lstrip().startswith("#"):
+                continue
+            assert "--no-cache" in line or "--no-cache-dir" in line, f"{name}: {line}"
+
+
 def test_validation_is_a_read_only_workflow_without_publish_credentials():
     validation = WORKFLOWS / "ci_runtime.yml"
     assert validation.is_file(), "the CUDA sdist smoke needs a standalone non-publishing workflow"
@@ -241,7 +285,7 @@ fi
     assert result.returncode == install_status, result.stdout + result.stderr
     commands = log.read_text(encoding="utf-8").splitlines()
     constraint = str(CI / "ci/torch-cu132.txt")
-    assert f"uv pip install --python {venv}/bin/python --torch-backend cu132 --constraint {constraint} dist/gptqmodel-fixture.tar.gz" in commands
+    assert f"uv pip install --no-cache --python {venv}/bin/python --torch-backend cu132 --constraint {constraint} dist/gptqmodel-fixture.tar.gz" in commands
     if install_status == 0:
         assert commands[2:] == [
             f"uv pip check --python {venv}/bin/python",
