@@ -131,6 +131,7 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | fast_vlm | vision | Y | Y | Y | Y | Y | - | - | - | - |
 | flava | vision | Y | - | - | - | - | - | - | - | - |
 | flava_image_model | vision | Y | - | - | - | - | - | - | - | - |
+| flava_text_model | text | Y | - | - | - | - | - | - | - | - |
 | flex_olmo | causal, moe | Y | Y | Y | Y | Y | Y | - | - | - |
 | flint | causal, moe | Y | - | Y | Y | Y | Y | - | - | - |
 | florence2 | vision | Y | Y | - | - | - | - | - | - | - |

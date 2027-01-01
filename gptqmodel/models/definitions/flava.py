@@ -1,11 +1,11 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Quantize the visual encoder independently of the text queries."""
+"""FLAVA paired and standalone encoder quantization."""
 
 from gptqmodel import capabilities as caps
 
 from ..local import LocalModelLoader
-from ..ports.flava.checkpoint import checkpoint_key, image_key
+from ..ports.flava.checkpoint import checkpoint_key, image_key, text_checkpoint_key
 from .vit import ViTQModel
 from .vit_msn import ViTMSNQModel
 
@@ -45,3 +45,23 @@ class FlavaImageQModel(ViTMSNQModel):
     )
     checkpoint_key_for_load = staticmethod(image_key)
     checkpoint_key_for_lazy_load = checkpoint_key_for_load
+
+
+class FlavaTextQModel(ViTQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.EAGER
+
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.flava.configuration.FlavaTextConfig",
+        model_class="gptqmodel.models.ports.flava.modeling.FlavaTextModel",
+        tokenizer_class="gptqmodel.models.ports.native.auto.NativeTokenizer",
+        checkpoint_key_for_load=text_checkpoint_key,
+    )
+    checkpoint_key_for_load = staticmethod(text_checkpoint_key)
+    checkpoint_key_for_lazy_load = checkpoint_key_for_load
+    require_load_processor = False
+    require_load_tokenizer = False
+    modality = []
+    calibration_device_modules = ("embeddings",)
+    lm_head = "pooler.dense"
+    module_tree = ViTQModel.module_tree[1:]

@@ -219,6 +219,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SigLIP2 text encoder](#siglip2-text-encoder) | `siglip2_text_model` |
 | [SigLIP vision encoder](#siglip-vision-encoder) | `siglip_vision_model` |
 | [SigLIP2 vision encoder](#siglip2-vision-encoder) | `siglip2_vision_model` |
+| [FLAVA text](#flava-text) | `flava_text_model` |
 | [FLAVA](#flava) | `flava` |
 | [FLAVA image encoder](#flava-image-encoder) | `flava_image_model` |
 | [AltCLIP](#altclip) | `altclip` |
@@ -2095,6 +2096,19 @@ Pass `pixel_values` to get normalized class and patch states plus the pooled
 class vector. Optional `bool_masked_pos` takes one Boolean per patch.
 GPTQ and plain AWQ pack six attention and MLP projections per block.
 The patch embedder, mask token, norms and pooler stay dense.
+
+### FLAVA text
+
+For standalone text features, save the `text_config` from
+[facebook/flava-full](https://huggingface.co/facebook/flava-full/tree/51e2b5fac49169959b01da7f3708d8e0d8d7304a)
+as `config.json` with model type `flava_text_model` and architecture
+`FlavaTextModel`. Save the converted `flava.text_model.` tensors in
+`model.safetensors` with that prefix removed. Load the directory with
+`GPTQModel.load` and use eager attention. Pass Tokenicer's `input_ids`,
+`attention_mask` and optional `token_type_ids` for inference and calibration.
+The model returns normalized token states in `last_hidden_state` and the
+pooled first token in `pooler_output`. GPTQ and plain AWQ pack 72 attention
+and MLP projections across 12 layers. Embeddings, norms and pooler stay dense.
 
 ### FLAVA
 

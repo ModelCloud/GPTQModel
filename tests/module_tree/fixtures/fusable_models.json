@@ -337,6 +337,10 @@
       "definition": "FlavaImageQModel",
       "reason": "FLAVA Image has no qualified fusion profile for the bidirectional vision encoder."
     },
+    "flava_text_model": {
+      "definition": "FlavaTextQModel",
+      "reason": "FlavaText has no qualified fusion profile for the bidirectional text encoder."
+    },
     "altclip": {
       "definition": "AltCLIPQModel",
       "reason": "AltCLIP has no qualified fusion profile for the bidirectional vision encoder."

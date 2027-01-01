@@ -55,6 +55,7 @@
     "siglip2_vision_model": "Siglip2VisionQModel",
     "flava": "FlavaQModel",
     "flava_image_model": "FlavaImageQModel",
+    "flava_text_model": "FlavaTextQModel",
     "altclip": "AltCLIPQModel",
     "altclip_text_model": "AltCLIPTextQModel",
     "altclip_vision_model": "AltCLIPVisionQModel",
@@ -2258,6 +2259,17 @@
       ]
     },
     "FlavaImageQModel/gptq": {
+      "layers": ["encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "FlavaTextQModel/gptq": {
       "layers": ["encoder.layers"],
       "blocks": [
         ["input_layernorm:!"],
