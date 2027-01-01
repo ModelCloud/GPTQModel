@@ -174,6 +174,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "siglip2_vision_model": {"default": _released("siglip2_vision_model/config.json")},
     "flava": {"default": _released("flava/config.json")},
     "flava_image_model": {"default": _released("flava/config.json", "image_config")},
+    "flava_text_model": {"default": _released("flava/config.json", "text_config")},
     "altclip": {"default": _released("altclip/config.json")},
     "altclip_text_model": {"default": _released("altclip/config.json", "text_config")},
     "altclip_vision_model": {"default": _released("altclip/config.json", "vision_config")},

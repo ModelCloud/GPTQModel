@@ -761,6 +761,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [SigLIP2 text encoder](docs/supported-models.md#siglip2-text-encoder) | `siglip2_text_model` |
 | [SigLIP vision encoder](docs/supported-models.md#siglip-vision-encoder) | `siglip_vision_model` |
 | [SigLIP2 vision encoder](docs/supported-models.md#siglip2-vision-encoder) | `siglip2_vision_model` |
+| [FLAVA text](docs/supported-models.md#flava-text) | `flava_text_model` |
 | [FLAVA scoring and multimodal embeddings](docs/supported-models.md#flava) | `flava` |
 | [FLAVA image encoder](docs/supported-models.md#flava-image-encoder) | `flava_image_model` |
 | [AltCLIP](docs/supported-models.md#altclip) | `altclip` |

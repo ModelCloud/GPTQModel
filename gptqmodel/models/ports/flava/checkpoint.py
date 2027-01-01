@@ -21,3 +21,8 @@ def image_key(name):
     if name == "embeddings.mask_token":
         return "embedder.mask_embedding"
     return vit_key("vit." + name).removeprefix("vit.")
+
+
+def text_checkpoint_key(name):
+    field = name.removeprefix("flava.").removeprefix("text_model.")
+    return checkpoint_key("text_model." + field).removeprefix("text_model.")

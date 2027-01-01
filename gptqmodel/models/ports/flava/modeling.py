@@ -12,15 +12,19 @@ from gptqmodel.capabilities import EAGER
 from ..depth_anything.modeling import DinoV2Embeddings
 from ..model_entry import TypedModelBase
 from ..native.clip.modeling_clip import CLIPOutput
-from ..runtime import BaseModelOutputWithPooling
+from ..native.roberta.modeling_roberta import RobertaPooler
+from ..runtime import BaseModelOutputWithPooling, can_return_tuple
 from ..runtime import initialization as init
 from ..vit.modeling import ManualViTBackbone, ManualViTEncoder
-from .configuration import FlavaConfig
+from .configuration import FlavaConfig, FlavaTextConfig
 
 
-class FlavaTextEncoder(nn.Module):
+class FlavaTextEncoder(TypedModelBase):
+    config_class = FlavaTextConfig
+    attn_features = EAGER
+
     def __init__(self, config):
-        super().__init__()
+        super().__init__(config)
         width = config.hidden_size
         self.embeddings = nn.Module()
         self.embeddings.token_embedding = nn.Embedding(config.vocab, width)
@@ -31,9 +35,9 @@ class FlavaTextEncoder(nn.Module):
         self.encoder = ManualViTEncoder(config)
         self.final_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
 
-    def forward(self, ids, mask, types, *, normalize=True):
+    def forward(self, ids, mask, types, *, normalize=True, position_ids=None):
         e = self.embeddings
-        positions = torch.arange(ids.shape[1], device=ids.device)
+        positions = torch.arange(ids.shape[1], device=ids.device) if position_ids is None else position_ids
         x = e.token_embedding(ids) + e.token_type_embeddings(types if types is not None else torch.zeros_like(ids))
         x = e.dropout(e.LayerNorm(x + e.position_embeddings(positions)))
         if mask is not None:
@@ -42,6 +46,26 @@ class FlavaTextEncoder(nn.Module):
             mask = (1 - mask[:, None, None, :].to(x.dtype)) * torch.finfo(x.dtype).min
         states = self.encoder(x, attention_mask=mask).last_hidden_state
         return self.final_layernorm(states) if normalize else states
+
+
+class FlavaTextModel(FlavaTextEncoder):
+    _keys_to_ignore_on_load_unexpected = [r"^embeddings\.position_ids$"]
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.pooler = RobertaPooler(config)
+        self.post_init()
+
+    def get_input_embeddings(self):
+        return self.embeddings.token_embedding
+
+    def set_input_embeddings(self, value):
+        self.embeddings.token_embedding = value
+
+    @can_return_tuple
+    def forward(self, input_ids, attention_mask=None, token_type_ids=None, position_ids=None, **kwargs):
+        states = super().forward(input_ids, attention_mask, token_type_ids, position_ids=position_ids)
+        return BaseModelOutputWithPooling(last_hidden_state=states, pooler_output=self.pooler(states))
 
 
 @dataclass
