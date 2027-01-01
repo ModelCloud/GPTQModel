@@ -388,8 +388,10 @@ def decode_weight(
     out_features: int,
     in_features: int,
     bits: int,
+    *,
+    dtype: torch.dtype = RESIDUAL_DTYPE,
 ) -> torch.Tensor:
-    """Decode the full FP32 ``[out_features, in_features]`` weight in bounded tiles."""
+    """Decode FP32 tiles and cast only after applying their sparse residuals."""
 
     bits = validate_bits(bits)
     out_features = _validate_positive_int(out_features, "out_features")
@@ -404,7 +406,7 @@ def decode_weight(
         out_features,
         bits,
     )
-    decoded = torch.empty((out_features, in_features), dtype=RESIDUAL_DTYPE, device=packed.device)
+    decoded = torch.empty((out_features, in_features), dtype=dtype, device=packed.device)
     rows_per_tile = max(1, min(out_features, _DECODE_TILE_VALUES // max(1, in_features)))
     row_bounds = rows.tolist() if vals.numel() > 0 else None
     for start in range(0, out_features, rows_per_tile):
