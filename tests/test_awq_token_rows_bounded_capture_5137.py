@@ -504,3 +504,18 @@ def test_awq_token_rows_mixed_plan_reservoir_stays_bounded_and_mapped():
     for source, row in entry["provenance"]:
         assert entry["batch_indices"][source] is not None
         assert 0 <= int(row) < entry["batch_row_counts"][source]
+
+
+def test_token_row_coverage_with_more_batches_than_sampled_rows():
+    cache = _create_mock_cache([7, 8] * 16)
+    processor = _create_awq_processor(cache, max_tokens=16)
+    name = "self_attn.q"
+    assert not processor.has_captured_input_ids(name)
+    for index, (features,) in enumerate(cache.layer_inputs):
+        processor._set_current_batch_index(index)
+        processor._record_input_feature(name, features)
+    captures = processor.tasks[name]["inputs"]
+    assert any(t.numel() == 0 for t in captures)
+    assert processor.has_captured_input_ids(name)
+    state = _AWQLayerState(modules={name: nn.Linear(64, 64)})
+    assert processor._layer_input_features(state)[name].shape == (1, 16, 64)

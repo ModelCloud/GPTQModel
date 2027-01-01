@@ -391,6 +391,9 @@ def test_owl_text_encoder_padded_queries(tmp_path, method, detector_cls):
     options["dtypes"] = DtypeConfig(compute=torch.bfloat16)
     loaded = GPTQModel.load(source, quantization=quant, **options)
     rows = [{key: value[i:i + 1] for key, value in batch.items()} for i in range(2)]
+    if v2 and method is AWQConfig:
+        # Exceed the eight-token budget so some batches have no sampled rows.
+        rows *= 8
     loaded.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dst = tmp_path / "packed"
     loaded.save(dst)
