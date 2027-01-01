@@ -221,6 +221,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SigLIP2 vision encoder](#siglip2-vision-encoder) | `siglip2_vision_model` |
 | [FLAVA](#flava) | `flava` |
 | [AltCLIP](#altclip) | `altclip` |
+| [AltCLIP Text](#altclip-text) | `altclip_text_model` |
 | [AltCLIP Vision](#altclip-vision) | `altclip_vision_model` |
 | [Chinese CLIP text](#chinese-clip-text) | `chinese_clip_text_model` |
 | [Chinese CLIP vision](#chinese-clip-vision) | `chinese_clip_vision_model` |
@@ -2119,6 +2120,18 @@ GPTQ and plain AWQ pack the four attention projections and two feed-forward
 projections in each of the 24 vision blocks. The text encoder, text
 transformation, alignment projections, embeddings and norms stay dense.
 AWQ does not fold scales.
+
+### AltCLIP Text
+
+For multilingual token features, copy the converted BAAI/AltCLIP weights
+and save the release's `text_config` as `config.json` with model type
+`altclip_text_model` and architecture `AltCLIPTextModel`.
+Load this directory with `GPTQModel.load`. Use Tokenicer with the release's
+XLM-RoBERTa files to prepare `input_ids` and `attention_mask` for calibration
+and inference. The standalone encoder returns transformed token vectors in
+`last_hidden_state` and the first token in `pooler_output`.
+GPTQ and plain AWQ pack all 144 attention and feed-forward projections.
+The transformation after the encoder stays dense.
 
 ### AltCLIP Vision
 

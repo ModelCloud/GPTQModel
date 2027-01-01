@@ -5,9 +5,9 @@ import torch
 from torch import nn
 
 from ..native.clip.modeling_clip import CLIPModel, CLIPModelBase, CLIPVisionModel
-from ..native.roberta.modeling_roberta import RobertaEncoder, RobertaModel
+from ..native.roberta.modeling_roberta import RobertaEncoder, RobertaModel, RobertaModelBase
 from ..runtime import can_return_tuple
-from .configuration import AltCLIPConfig, AltCLIPVisionConfig
+from .configuration import AltCLIPConfig, AltCLIPTextConfig, AltCLIPVisionConfig
 
 
 class AltRobertaEncoder(RobertaEncoder):
@@ -24,16 +24,28 @@ class AltRobertaEncoder(RobertaEncoder):
         return self.layers
 
 
-class AltTextEncoder(nn.Module):
+class AltCLIPTextModel(RobertaModelBase):
+    config_class = AltCLIPTextConfig
+
     def __init__(self, config):
-        super().__init__()
+        super().__init__(config)
+        if config.is_decoder or config.add_cross_attention:
+            raise ValueError("AltCLIP requires bidirectional text encoding")
         self.roberta = RobertaModel(config, add_pooling_layer=False)
         self.roberta.encoder = AltRobertaEncoder(self.roberta.encoder)
         self.pre_LN = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.transformation = nn.Linear(config.hidden_size, config.project_dim)
+        self.post_init()
 
-    def forward(self, *args, **kwargs):
-        output = self.roberta(*args, **kwargs)
+    def get_input_embeddings(self):
+        return self.roberta.get_input_embeddings()
+
+    def set_input_embeddings(self, value):
+        self.roberta.set_input_embeddings(value)
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, **kwargs):
+        output = self.roberta(input_ids, attention_mask=attention_mask, return_dict=True, **kwargs)
         output.last_hidden_state = self.transformation(self.pre_LN(output.last_hidden_state))
         output.pooler_output = output.last_hidden_state[:, 0]
         return output
@@ -44,7 +56,7 @@ class AltCLIPModel(CLIPModel):
 
     def __init__(self, config):
         CLIPModelBase.__init__(self, config)
-        self.text_model = AltTextEncoder(config.text_config)
+        self.text_model = AltCLIPTextModel(config.text_config)
         self.vision_model = CLIPVisionModel(config.vision_config)
         self.visual_projection = nn.Linear(config.vision_config.hidden_size, config.projection_dim, bias=False)
         self.text_projection = nn.Linear(config.text_config.project_dim, config.projection_dim, bias=False)

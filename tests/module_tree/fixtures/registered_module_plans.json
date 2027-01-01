@@ -51,6 +51,7 @@
     "siglip2_vision_model": "Siglip2VisionQModel",
     "flava": "FlavaQModel",
     "altclip": "AltCLIPQModel",
+    "altclip_text_model": "AltCLIPTextQModel",
     "altclip_vision_model": "AltCLIPVisionQModel",
     "chinese_clip": "ChineseCLIPQModel",
     "chinese_clip_text_model": "ChineseCLIPTextQModel",
@@ -2222,6 +2223,17 @@
         ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
+      ]
+    },
+    "AltCLIPTextQModel/gptq": {
+      "layers": ["roberta.encoder.layers"],
+      "blocks": [
+        ["attention.self.q", "attention.self.k", "attention.self.v"],
+        ["attention.output.LayerNorm:!"],
+        ["attention.output.out"],
+        ["intermediate.up"],
+        ["output.LayerNorm:!"],
+        ["output.down"]
       ]
     },
     "AltCLIPVisionQModel/gptq": {

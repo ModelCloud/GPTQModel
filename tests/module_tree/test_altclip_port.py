@@ -134,6 +134,11 @@ def test_altclip_bidirectional_reference():
         "pixel_values": torch.randn(1, 3, 48, 48),
     }
     with torch.inference_mode():
+        text_inputs = {k: v for k, v in inputs.items() if k != "pixel_values"}
+        text_ref = reference.text_model(**text_inputs)
+        text_actual = native.text_model(**text_inputs)
+        for key in ("pooler_output", "last_hidden_state"):
+            torch.testing.assert_close(getattr(text_actual, key), getattr(text_ref, key), atol=1e-5, rtol=1e-5)
         expected = reference(**inputs)
         result = native(**inputs)
         for field in ("text_embeds", "image_embeds", "logits_per_image", "logits_per_text"):
@@ -187,3 +192,46 @@ def test_altclip_vision_only(tmp_path, recipe):
         assert result.last_hidden_state.shape == (1, 10, 32)
         assert torch.isfinite(result.last_hidden_state).all()
         torch.testing.assert_close(result.pooler_output, packed.model.vision_model.final_layernorm(result.last_hidden_state[:, 0]))
+
+
+@pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
+def test_altclip_text_only(tmp_path, recipe):
+    from gptqmodel.models.ports.altclip.configuration import AltCLIPTextConfig
+    from gptqmodel.models.ports.altclip.modeling import AltCLIPTextModel
+    from gptqmodel.nn_modules.qlinear import BaseQuantLinear
+
+    params = _options()["text_config"]
+    config = AltCLIPTextConfig(attn_implementation="eager", **params)
+    model = AltCLIPTextModel(config).eval().bfloat16()
+    source = tmp_path / "text"
+    state = model.state_dict()
+    state["roberta.encoder.layer.0.attention.self.query.weight"] = state.pop("roberta.encoder.layers.0.attention.self.q.weight")
+    if recipe is GPTQConfig:
+        state = {"text_model." + name: value for name, value in state.items()}
+    model.save(source, state_dict=state)
+    options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16),
+               "hub": HubConfig(offline=True)}
+    cpu = PlacementConfig(device="cpu")
+    inputs = {
+        "input_ids": torch.tensor([[0, 4, 5, 6, 2], [0, 4, 7, 2, 1]]),
+        "attention_mask": torch.tensor([[1, 1, 1, 1, 1], [1, 1, 1, 1, 0]]),
+    }
+    dense = GPTQModel.load(source, placement=cpu, **options)
+    torch.testing.assert_close(dense.model.state_dict(), model.state_dict(), rtol=0, atol=0)
+    quant = recipe(bits=4, group_size=16, placement=cpu, fallback=None)
+    working = GPTQModel.load(source, quantization=quant, **options)
+    rows = [{k: v[i:i + 1] for k, v in inputs.items()} for i in range(2)]
+    working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    target = tmp_path / "packed"
+    working.save(target)
+    packed = GPTQModel.load(target, placement=cpu, **options)
+    assert packed.tokenizer is None
+    assert {name for name, m in packed.model.named_modules() if isinstance(m, BaseQuantLinear)} == {
+        f"roberta.encoder.layers.{layer}.{name}" for layer in range(2)
+        for name in ("attention.self.q", "attention.self.k", "attention.self.v", "attention.output.out", "intermediate.up", "output.down")
+    }
+    with torch.inference_mode():
+        actual = packed.model(**inputs)
+        assert actual.last_hidden_state.shape == (2, 5, 24)
+        torch.testing.assert_close(actual["pooler_output"], actual.last_hidden_state[:, 0])
+        torch.testing.assert_close(actual.last_hidden_state, working.model(**inputs).last_hidden_state, rtol=0, atol=0)

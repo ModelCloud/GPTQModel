@@ -9,6 +9,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.altclip.configuration.AltCLIPConfig": [
         "altclip"
     ],
+    "gptqmodel.models.ports.altclip.configuration.AltCLIPTextConfig": [
+        "altclip_text_model"
+    ],
     "gptqmodel.models.ports.altclip.configuration.AltCLIPVisionConfig": [
         "altclip_vision_model"
     ],
