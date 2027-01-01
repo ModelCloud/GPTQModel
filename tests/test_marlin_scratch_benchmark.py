@@ -39,7 +39,7 @@ def test_paired_case_uses_public_context_module(monkeypatch, tmp_path):
     monkeypatch.setattr(benchmark, "measure", measure)
     monkeypatch.setattr(benchmark, "allocation_audit", audit)
     # The Marlin operation utility intentionally does not re-export the context.
-    utils = SimpleNamespace(marlin_scratch_sizes=lambda *args: (16, 0))
+    utils = SimpleNamespace(marlin_scratch_sizes=lambda *args, **kwargs: (16, 0))
     args = SimpleNamespace(device="cpu", seed=17, cache_bytes=1024,
                            warmup=1, rounds=2, iters=1, graph=False)
     case = {"shape": "test", "k": 8, "n": 4, "m": 2, "dtype": "fp16", "method": "gptq",

@@ -68,9 +68,15 @@ def _measure_shape(k, n, m, dtype, iters, warmup):
     x = torch.randn(m, k, device="cuda", dtype=dtype, generator=generator)
     x = x / (k ** 0.5)
     args = gemm_arguments(layer, x, fp32=True)
-    c_count, a_count = marlin_utils.marlin_scratch_sizes(
-        args["a"], m, k, True, True
-    )
+    try:
+        c_count, a_count = marlin_utils.marlin_scratch_sizes(
+            args["a"], m, k, True, True, size_n=n
+        )
+    except TypeError:
+        # Older baseline trees do not accept the output width.
+        c_count, a_count = marlin_utils.marlin_scratch_sizes(
+            args["a"], m, k, True, True
+        )
     for _ in range(2):
         out = marlin_utils.gptq_marlin_gemm(**args)
         del out

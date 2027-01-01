@@ -28,7 +28,8 @@ def require_dtype(dtype, method="gptq"):
 def scratch(args):
     c_count, a_count = marlin_utils.marlin_scratch_sizes(
         args["a"], args["size_m"], args["size_k"], args["use_fp32_reduce"],
-        bool(args["g_idx"].numel() and args["perm"].numel()))
+        bool(args["g_idx"].numel() and args["perm"].numel()),
+        size_n=args["size_n"])
     return (torch.empty(c_count, dtype=torch.float32, device=args["a"].device),
             torch.empty(a_count, dtype=args["a"].dtype, device=args["a"].device))
 

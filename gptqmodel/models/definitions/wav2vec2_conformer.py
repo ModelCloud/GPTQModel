@@ -2,11 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize split attention and Macaron MLP projections in Conformer acoustic models."""
 
+from dataclasses import replace
+
 from gptqmodel import capabilities as caps
 
 from ..local import DecoderCheckpointLoader, LocalModelLoader
 from ..ports.wav2vec2_conformer.checkpoint import checkpoint_key, encoder_checkpoint_key
-from .wav2vec2 import Wav2Vec2CTCQModel, Wav2Vec2EncoderQModel
+from .wav2vec2 import Wav2Vec2ClassificationQModel, Wav2Vec2CTCQModel, Wav2Vec2EncoderQModel
 
 
 class _ConformerRotaryLoader:
@@ -62,7 +64,24 @@ class Wav2Vec2ConformerEncoderQModel(_ConformerRotaryLoader, Wav2Vec2EncoderQMod
     module_tree = Wav2Vec2ConformerCTCQModel.module_tree[1:]
 
 
+class Wav2Vec2ConformerClassificationQModel(_ConformerRotaryLoader, Wav2Vec2ClassificationQModel):
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        Wav2Vec2ClassificationQModel.loader,
+        config_class=Wav2Vec2ConformerCTCQModel.loader.config_class,
+        model_class="gptqmodel.models.ports.wav2vec2_conformer.modeling.Wav2Vec2ConformerForSequenceClassification",
+        checkpoint_key_for_load=checkpoint_key,
+    )
+    checkpoint_key_for_load = staticmethod(checkpoint_key)
+    checkpoint_key_for_lazy_load = staticmethod(checkpoint_key)
+    module_tree = Wav2Vec2ConformerCTCQModel.module_tree
+
+
 def wav2vec2_conformer_definition(architectures):
+    if "Wav2Vec2ConformerForSequenceClassification" in (architectures or ()):
+        return Wav2Vec2ConformerClassificationQModel
     if "Wav2Vec2ConformerModel" in (architectures or ()):
         return Wav2Vec2ConformerEncoderQModel
     return Wav2Vec2ConformerCTCQModel

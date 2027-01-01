@@ -22,7 +22,12 @@ from gptqmodel import (
     PlacementConfig,
     SDPAttn,
 )
-from gptqmodel.models.definitions.wav2vec2_conformer import Wav2Vec2ConformerCTCQModel, Wav2Vec2ConformerEncoderQModel
+from gptqmodel.models.definitions.wav2vec2_conformer import (
+    Wav2Vec2ConformerClassificationQModel,
+    Wav2Vec2ConformerCTCQModel,
+    Wav2Vec2ConformerEncoderQModel,
+    wav2vec2_conformer_definition,
+)
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.wav2vec2.processing import Wav2Vec2FeatureExtractor
 from gptqmodel.models.ports.wav2vec2_conformer.checkpoint import checkpoint_key
@@ -260,3 +265,42 @@ def test_standalone_conformer_features(tmp_path, checkpoint, method):
     assert torch.isfinite(after.last_hidden_state).all()
     torch.testing.assert_close(after.last_hidden_state, before.last_hidden_state, atol=0, rtol=0)
     torch.testing.assert_close(after.extract_features, before.extract_features, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize(("mode", "method"), [("relative", GPTQConfig), ("rotary", AWQConfig)])
+def test_conformer_sequence_classifier(tmp_path, mode, method):
+    transformers = pytest.importorskip("transformers")
+    options = settings(mode, architectures=["Wav2Vec2ConformerForSequenceClassification"], num_labels=3,
+                       classifier_proj_size=16, use_weighted_layer_sum=mode == "rotary")
+    reference = transformers.Wav2Vec2ConformerForSequenceClassification(
+        transformers.Wav2Vec2ConformerConfig(**options),
+    ).eval()
+    reference.save_pretrained(tmp_path)
+    Wav2Vec2FeatureExtractor(return_attention_mask=True).save(tmp_path)
+    cpu = PlacementConfig(device="cpu")
+    dense = GPTQModel.load(tmp_path, placement=cpu, dtypes=DtypeConfig(compute=torch.float32), attn=EagerAttn())
+    inputs = dense.processor(waveforms(), sampling_rate=16000)
+    torch.testing.assert_close(dense(**inputs).logits, reference(**inputs).logits, atol=1e-5, rtol=1e-5)
+    quant = method(bits=4, group_size=16, placement=cpu, offload=OffloadConfig(enabled=False), fallback=None)
+    load = {"dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH, "attn": SDPAttn()}
+    model = GPTQModel.load(tmp_path, quantization=quant, **load)
+    rows = [model.processor(signal, sampling_rate=16000) for signal in waveforms()]
+    model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    model.save(tmp_path / "packed")
+    packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **load)
+    for block in packed.model.wav2vec2_conformer.encoder.layers:
+        assert sum(hasattr(layer, "qweight") for layer in block.modules()) == 8
+        assert packed.awq_fold_declarations(block) == []
+    for name in ("projector", "classifier"):
+        head = getattr(packed.model, name)
+        torch.testing.assert_close(head.weight, getattr(reference, name).weight.to(head.weight), atol=0, rtol=0)
+    batch = packed.processor(waveforms(), sampling_rate=16000).to(dtype=torch.bfloat16)
+    torch.testing.assert_close(packed(**batch).logits, model(**batch).logits, atol=0, rtol=0)
+
+
+def test_conformer_classifier_plan():
+    definition = wav2vec2_conformer_definition(["Wav2Vec2ConformerForSequenceClassification"])
+    assert definition is Wav2Vec2ConformerClassificationQModel
+    assert definition.require_load_tokenizer is False
+    assert definition.module_tree == Wav2Vec2ConformerCTCQModel.module_tree
+    assert definition.lm_head == "classifier"

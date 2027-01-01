@@ -22,7 +22,7 @@ torch::Tensor gptq_marlin_gemm_bf16(
 
 std::tuple<int64_t, int64_t> gptq_marlin_scratch_sizes_bf16(
     torch::Tensor& a, int64_t size_m, int64_t size_k, bool use_fp32_reduce,
-    bool has_act_order);
+    bool has_act_order, int64_t size_n);
 
 std::vector<int64_t> gptq_marlin_device_profile(int64_t device);
 
@@ -51,9 +51,9 @@ torch::Tensor gptq_marlin_gemm_bf16_dispatch(
 
 std::tuple<int64_t, int64_t> gptq_marlin_scratch_sizes_bf16_dispatch(
     torch::Tensor a, int64_t size_m, int64_t size_k, bool use_fp32_reduce,
-    bool has_act_order) {
+    bool has_act_order, int64_t size_n) {
   return gptq_marlin_scratch_sizes_bf16(a, size_m, size_k, use_fp32_reduce,
-                                         has_act_order);
+                                         has_act_order, size_n);
 }
 
 std::vector<int64_t> marlin_device_profile_dispatch(int64_t device) {
@@ -84,7 +84,7 @@ TORCH_LIBRARY(gptqmodel_marlin_bf16, m) {
       "bool use_fp32_reduce=False, bool is_zp_float=False, Tensor(c!)? c_tmp=None, "
       "Tensor(d!)? a_tmp=None, int thread_k=-1, int thread_n=-1, "
       "int num_threads=-1) -> Tensor(a!)");
-  m.def("marlin_scratch_sizes(Tensor a, int size_m, int size_k, bool use_fp32_reduce, bool has_act_order) -> (int, int)");
+  m.def("marlin_scratch_sizes(Tensor a, int size_m, int size_k, bool use_fp32_reduce, bool has_act_order, int size_n=4096) -> (int, int)");
   m.def("gptq_marlin_repack(Tensor b_q_weight, Tensor perm, int size_k, int size_n, int num_bits) -> Tensor");
   m.def("awq_marlin_repack(Tensor b_q_weight, int size_k, int size_n, int num_bits) -> Tensor");
   m.def("marlin_device_profile(int device) -> int[]");
