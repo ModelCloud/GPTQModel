@@ -31,3 +31,23 @@ class LxmertQModel(ViTQModel):
         "intermediate": ("up:2",),
         "output": ("down:3", "LayerNorm:!"),
     }]
+
+
+def feature_key(name):
+    return checkpoint_key(name.removeprefix("lxmert."))
+
+
+class LxmertFeaturesQModel(LxmertQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.lxmert.configuration.LxmertConfig",
+        model_class="gptqmodel.models.ports.lxmert.modeling.LxmertModel",
+        checkpoint_key_for_load=feature_key,
+    )
+    checkpoint_key_for_load = staticmethod(feature_key)
+    checkpoint_key_for_lazy_load = checkpoint_key_for_load
+    calibration_device_modules = ("embeddings",)
+    lm_head = "pooler"
+    module_tree = LxmertQModel.module_tree[1:]

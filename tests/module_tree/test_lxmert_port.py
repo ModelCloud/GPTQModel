@@ -92,3 +92,42 @@ def test_exchange_names(source, target):
     converted = key(prefix + source + ".weight")
     assert converted == prefix + target + ".weight"
     assert key(converted) == converted
+
+
+@pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
+def test_lxmert_features(tmp_path, recipe):
+    config = LxmertConfig(vocab_size=64, hidden_size=64, intermediate_size=128, num_attention_heads=4,
+                          l_layers=2, r_layers=1, x_layers=1, visual_feat_dim=32, num_qa_labels=7)
+    qa = LxmertForQuestionAnswering(config).eval()
+    features = qa.lxmert
+    state = features.state_dict()
+    state["encoder.layer.0.attention.self.query.weight"] = state.pop("encoder.layer.0.attention.self.q.weight")
+    features.save(tmp_path, state_dict=state)
+    cpu = PlacementConfig(device="cpu")
+    options = {"attn": EagerAttn(), "backend": BACKEND.TORCH, "hub": HubConfig(offline=True)}
+    dense = GPTQModel.load(tmp_path, placement=cpu, dtypes=DtypeConfig(compute=torch.float32), **options)
+    torch.testing.assert_close(dense.model.state_dict(), features.state_dict(), atol=0, rtol=0)
+    rows = [{"input_ids": torch.tensor([[2, i, 4, 0]]), "attention_mask": torch.tensor([[1, 1, 1, 0]]),
+                 "visual_pos": torch.rand(1, 3, 4), "visual_feats": torch.randn(1, 3, 32),
+                 "visual_attention_mask": torch.tensor([[1, 1, 0]])} for i in range(8, 12)]
+    with torch.inference_mode():
+        result = dense.model(**rows[0])
+        assert result.language_output.shape == (1, 4, 64)
+        assert result.vision_output.shape == (1, 3, 64)
+        torch.testing.assert_close(qa.answer_head(result.pooled_output), qa(**rows[0]).question_answering_score)
+    quant = recipe(bits=4, group_size=32, placement=cpu, fallback=None, offload=OffloadConfig(enabled=recipe is GPTQConfig))
+    options["dtypes"] = DtypeConfig(compute=torch.bfloat16)
+    loaded = GPTQModel.load(tmp_path, quantization=quant, **options)
+    loaded.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    with torch.inference_mode():
+        expected = loaded.model(**rows[0])
+    loaded.save(tmp_path / "packed")
+    packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
+    assert {k for k, v in packed.model.named_modules() if isinstance(v, BaseQuantLinear)} == {
+        f"encoder.layer.{i}.{path}" for i in range(2) for path in TARGETS
+    }
+    with torch.inference_mode():
+        actual = packed.model(**rows[0])
+        for key in ("language_output", "vision_output", "pooled_output"):
+            assert actual[key].isfinite().all()
+            torch.testing.assert_close(actual[key], expected[key], rtol=0, atol=0)
