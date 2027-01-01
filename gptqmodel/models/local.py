@@ -318,6 +318,11 @@ def local_model_loader_for_config(payload):
 
         return wav2vec2_conformer_definition(payload.get("architectures")).loader
 
+    if payload.get("model_type") == "lxmert" and payload.get("architectures") == ["LxmertModel"]:
+        from .definitions.lxmert import LxmertFeaturesQModel
+
+        return LxmertFeaturesQModel.loader
+
     if payload.get("model_type") == "visual_bert" and payload.get("architectures") == ["VisualBertModel"]:
         from .definitions.visual_bert import VisualBertFeaturesQModel
 

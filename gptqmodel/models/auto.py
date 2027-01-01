@@ -440,7 +440,7 @@ from .definitions.altclip import AltCLIPQModel, AltCLIPTextQModel, AltCLIPVision
 from .definitions.chinese_clip import ChineseCLIPQModel, ChineseCLIPTextQModel, ChineseCLIPVisionQModel  # noqa: E402
 from .definitions.clap import ClapAudioProjectionQModel, ClapAudioQModel, ClapQModel, ClapTextProjectionQModel, ClapTextQModel  # noqa: E402
 from .definitions.layoutlm import LayoutLMQModel, LayoutLMQuestionAnsweringQModel, LayoutLMTokenQModel  # noqa: E402
-from .definitions.lxmert import LxmertQModel  # noqa: E402
+from .definitions.lxmert import LxmertFeaturesQModel, LxmertQModel  # noqa: E402
 from .definitions.visual_bert import (  # noqa: E402
     VisualBertFeaturesQModel,
     VisualBertMultipleChoiceQModel,
@@ -1411,6 +1411,8 @@ def select_model_definition(model_type: str, config) -> type:
         return LayoutLMQuestionAnsweringQModel
     if model_type == "layoutlm" and getattr(config, "architectures", None) == ["LayoutLMForTokenClassification"]:
         return LayoutLMTokenQModel
+    if model_type == "lxmert" and getattr(config, "architectures", None) == ["LxmertModel"]:
+        return LxmertFeaturesQModel
     if model_type == "visual_bert" and getattr(config, "architectures", None) == ["VisualBertModel"]:
         return VisualBertFeaturesQModel
     if model_type == "bridgetower":

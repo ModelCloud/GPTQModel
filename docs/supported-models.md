@@ -227,7 +227,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Chinese CLIP vision](#chinese-clip-vision) | `chinese_clip_vision_model` |
 | [Chinese CLIP](#chinese-clip) | `chinese_clip` |
 | [LayoutLM Base, document QA and token classification](#layoutlm-base) | `layoutlm` |
-| [LXMERT VQA](#lxmert-vqa) | `lxmert` |
+| [LXMERT encoder](#lxmert-encoder), [LXMERT VQA](#lxmert-vqa) | `lxmert` |
 | [VisualBERT encoder](#visualbert-encoder), [VisualBERT VQA](#visualbert-vqa), [VisualBERT NLVR2](#visualbert-nlvr2), [VisualBERT VCR](#visualbert-vcr) | `visual_bert` |
 | [LayoutLMv3 Base](#layoutlmv3-base), [FUNSD token classification](#layoutlmv3-funsd), [document QA](#layoutlmv3-document-qa) | `layoutlmv3` |
 | [BridgeTower retrieval, masked tokens and joint features](#bridgetower-retrieval) | `bridgetower` |
@@ -2318,6 +2318,16 @@ Use the same aligned inputs as the base encoder. The dense classifier returns
 `model.model(**inputs).logits` shaped `[batch, tokens, 13]`. Ignore padding and
 special tokens when reading predictions. The checkpoint names classes
 `LABEL_0` through `LABEL_12`. Supply the training label map to interpret them.
+
+### LXMERT encoder
+
+For joint language and region features, set `architectures` to
+`["LxmertModel"]` in a local copy of the [VQA checkpoint](#lxmert-vqa),
+or load a standalone encoder with unprefixed weights. Supply the same
+token IDs, region features, boxes and masks as for VQA. Read
+`language_output`, `vision_output` and `pooled_output` from
+`model.model(**inputs)`. GPTQ and plain AWQ pack the same 54 language
+projections as VQA. The encoder has no answer head.
 
 ### LXMERT VQA
 

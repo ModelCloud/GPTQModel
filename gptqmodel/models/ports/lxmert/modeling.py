@@ -49,17 +49,47 @@ def _bias(mask, states):
     return states.new_zeros(mask.shape).masked_fill(~mask.bool(), torch.finfo(states.dtype).min)[:, None, None, :]
 
 
+@dataclass
+class LxmertOutput(ModelOutput):
+    language_output: torch.Tensor | None = None
+    vision_output: torch.Tensor | None = None
+    pooled_output: torch.Tensor | None = None
+
+
+class LxmertModel(RobertaModel):
+    config_class = LxmertConfig
+    base_model_prefix = ""
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.encoder.visn_fc = RegionProjection(config)
+        self.encoder.r_layers = nn.ModuleList(RobertaLayer(config, i) for i in range(config.r_layers))
+        self.encoder.x_layers = nn.ModuleList(CrossLayer(config, i) for i in range(config.x_layers))
+        self.post_init()
+
+    def forward(self, input_ids, visual_feats, visual_pos, attention_mask=None, visual_attention_mask=None,
+                token_type_ids=None, **kwargs):
+        positions = torch.arange(input_ids.size(1), device=input_ids.device)
+        text = self.embeddings(input_ids, token_type_ids=token_type_ids, position_ids=positions)
+        encoder = self.encoder
+        text_mask = _bias(attention_mask, text)
+        text = encoder(text, attention_mask=text_mask).last_hidden_state
+        regions = encoder.visn_fc(visual_feats.to(text.dtype), visual_pos.to(text.dtype))
+        region_mask = _bias(visual_attention_mask, regions)
+        for layer in encoder.r_layers:
+            regions = layer(regions, attention_mask=region_mask)
+        for layer in encoder.x_layers:
+            text, regions = layer(text, regions, text_mask, region_mask)
+        return LxmertOutput(language_output=text, vision_output=regions, pooled_output=self.pooler(text))
+
+
 class LxmertForQuestionAnswering(RobertaModelBase):
     config_class = LxmertConfig
     base_model_prefix = "lxmert"
 
     def __init__(self, config):
         super().__init__(config)
-        self.lxmert = RobertaModel(config)
-        encoder = self.lxmert.encoder
-        encoder.visn_fc = RegionProjection(config)
-        encoder.r_layers = nn.ModuleList(RobertaLayer(config, i) for i in range(config.r_layers))
-        encoder.x_layers = nn.ModuleList(CrossLayer(config, i) for i in range(config.x_layers))
+        self.lxmert = LxmertModel(config)
         width = config.hidden_size
         self.answer_head = nn.Sequential(
             nn.Linear(width, 2 * width), nn.GELU(), nn.LayerNorm(2 * width, eps=config.layer_norm_eps),
@@ -72,15 +102,5 @@ class LxmertForQuestionAnswering(RobertaModelBase):
 
     def forward(self, input_ids, visual_feats, visual_pos, attention_mask=None, visual_attention_mask=None,
                 token_type_ids=None, **kwargs):
-        positions = torch.arange(input_ids.size(1), device=input_ids.device)
-        text = self.lxmert.embeddings(input_ids, token_type_ids=token_type_ids, position_ids=positions)
-        encoder = self.lxmert.encoder
-        text_mask = _bias(attention_mask, text)
-        text = encoder(text, attention_mask=text_mask).last_hidden_state
-        regions = encoder.visn_fc(visual_feats.to(text.dtype), visual_pos.to(text.dtype))
-        region_mask = _bias(visual_attention_mask, regions)
-        for layer in encoder.r_layers:
-            regions = layer(regions, attention_mask=region_mask)
-        for layer in encoder.x_layers:
-            text, regions = layer(text, regions, text_mask, region_mask)
-        return AnswerOutput(question_answering_score=self.answer_head(self.lxmert.pooler(text)))
+        features = self.lxmert(input_ids, visual_feats, visual_pos, attention_mask, visual_attention_mask, token_type_ids)
+        return AnswerOutput(question_answering_score=self.answer_head(features.pooled_output))
