@@ -166,3 +166,16 @@ def test_xclip_vision_frame_features(attention):
     actual = native(pixels)
     torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state)
     torch.testing.assert_close(actual.pooler_output, expected.pooler_output)
+
+
+def test_xclip_vision_interpolated_calibration(tmp_path):
+    config = XCLIPVisionConfig(**dict(TINY["vision_config"], num_frames=2))
+    XCLIPVisionModel(config).eval().save(tmp_path)
+    CLIPImageProcessorPil(size=64, crop_size=64).save(tmp_path)
+    quant = GPTQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None,
+                       offload=OffloadConfig(enabled=False))
+    loaded = GPTQModel.load(tmp_path, quantization=quant, backend=BACKEND.TORCH, hub=HubConfig(offline=True),
+                           attn=EagerAttn(), dtypes=DtypeConfig(compute=torch.bfloat16))
+    row = {"pixel_values": torch.randn(2, 2, 3, 72, 80), "interpolate_pos_encoding": torch.tensor([True, True])}
+    loaded.quantize(CalibrationConfig(dataset=[row], batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    assert any(isinstance(layer, BaseQuantLinear) for layer in loaded.model.modules())
