@@ -13,13 +13,15 @@ Treat the declarations as authoritative. Never add parallel support flags.
 Check structural traits against the implementation, preserve format priorities,
 and validate runtime restrictions with the selector. Follow
 `docs/kernel-contract.md`, regenerate with `python -m scripts.kernel_capabilities`
+and run `python -m pytest tests/test_kernel_capabilities.py` with affected dispatch tests.
 
 Use `quantization=` for weight recipes and KV compression settings. Preserve
 `model.quantize_config` and checkpoint keys. Check method declarations against
 the config factory and attention restrictions against `ATTN_REGISTRY`. Exercise
-new routes in `tests/test_capability_resolver.py` and qualify accelerator
-claims with `tests/test_attn_gpu_capabilities.py` and the affected kernel tests.
-and run `python -m pytest tests/test_kernel_capabilities.py` with affected dispatch tests.
+new routes in `tests/test_capability_resolver.py` through
+[compatibility and kernel selection](../gptqmodel-regression-test-design/references/configuration-and-replay.md#compatibility-and-kernel-selection).
+Qualify accelerator claims with `tests/test_attn_gpu_capabilities.py` and
+the affected kernel tests.
 
 - For CUDA migrations, verify the native path without Triton installed and
   compare it with the previous path on matched decode and prefill workloads.
@@ -108,6 +110,8 @@ Fill every field. Write "n/a" instead of leaving a field out.
    verify one update per forward across early returns and tile boundaries.
    For [quantized embeddings](../gptqmodel-regression-test-design/references/linear.md#quantized-embedding-lookups),
    check original ID bounds and peak scratch on both sides of the decode gate.
+   For raw operands, vary the [logical sign](../gptqmodel-regression-test-design/references/native.md#logical-signs-at-raw-pointer-launches)
+   independently of strides and alignment.
 3. **Real data where it matters.** Random weights miss outliers and
    distribution-dependent cancellation. Include at least one fixture with real
    quantized weights.
