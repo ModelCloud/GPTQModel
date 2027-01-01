@@ -227,6 +227,8 @@ def _capture_projection(sketch, statistics_mask):
 @torch.inference_mode(False)
 def collect_hessian_sketches(model, projections, batches, *, device, seed, exclude_token_ids=None):
     """Estimate partial traces of the model Fisher on a dense teacher."""
+    if exclude_token_ids is not None:
+        exclude_token_ids = tuple(exclude_token_ids)
     parameters = list(model.parameters())
     requires_grad = [p.requires_grad for p in parameters]
     handles = []
