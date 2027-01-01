@@ -25939,8 +25939,9 @@ dtype's tolerance (`1e-9` for FP32 work, `1e-12` for FP64 work). Its basis is
 bounded by `min(columns, 192) x columns` FP64; below 512 columns, on a
 non-positive or non-finite Ritz value, or when the residual gate is not met,
 the exact `torch_linalg_eigvalsh` fallback runs. The normalized working copy
-still coexists with the FP64 Hessian during the dtype conversion, which is the
-new memory floor.
+initially coexisted with the FP64 Hessian during the dtype conversion; the
+[normalized Hessian staging](#normalized-hessian-staging) change removes that
+second full plane.
 
 The projection releases each intermediate as soon as its consumer finishes,
 and the batch budget accounts for the live sort indices, FP64 prefix sum,
@@ -26026,6 +26027,90 @@ grouped and per-channel projections at FP32 and FP64 work dtypes, deterministic
 repeats on CPU and CUDA, large-Hessian extreme-scale normalization, the
 clustered-spectrum exact fallback, a negative-spectrum rejection control, and
 bitwise equality between bounded and single-batch projection.
+
+### Normalized Hessian staging
+
+The spectral solve still needs one full FP64 Hessian plane, and every iteration
+still needs one full working-dtype Hessian plane. The remaining full-plane
+overlap was the dtype conversion between them: `h = hessian64.to(work_dtype)`
+allocated the FP32 (or FP64) working copy while the entire FP64 spectral copy
+was still alive. For a 14336-column layer that held a 1644 MiB FP64 plane beside
+an 822 MiB FP32 plane, 822 MiB above what the spectral solve itself needs.
+
+The normalized working Hessian is now built in bounded row chunks from the
+source Hessian after releasing the FP64 spectral copy. Each chunk converts the
+same source rows to FP64, divides by `lambda_max`, narrows to the working dtype
+and copies into the preallocated working plane. The 8 MiB FP64 chunk bound
+keeps the staging scratch bounded while preserving the exact per-element
+division and narrowing order; the source Hessian is never mutated.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Old: normalized working plane allocated beside the FP64 copy"]
+        A1["astro_preprocess"] --> B1["hessian64 = source Hessian in FP64"]
+        B1 --> C1["Lanczos or eigvalsh spectral radius"]
+        C1 --> D1["hessian64.div_(lambda_max)"]
+        D1 --> E1["h = hessian64.to(work_dtype)"]
+        E1 -.->|"both full n x n planes live"| F1["hessian64 + h<br/>12 bytes per element at FP32 work"]
+        F1 --> G1["release hessian64; run row chunks"]
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW["New: chunked normalized build after releasing the FP64 copy"]
+        A2["astro_preprocess"] --> B2["hessian64 = source Hessian in FP64"]
+        B2 --> C2["Lanczos or eigvalsh spectral radius"]
+        C2 --> D2["release hessian64"]
+        D2 --> E2["allocate h in work dtype"]
+        E2 --> F2["for each 8 MiB row chunk:<br/>convert source rows to FP64, divide by lambda_max, copy_ into h"]
+        F2 --> G2["release chunk; run row chunks"]
+    end
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Working Hessian build | `hessian64.to(work_dtype)` while `hessian64` is live | Source rows converted and divided chunkwise into preallocated `h` |
+| Live full planes at staging | FP64 spectral copy + working copy (12 B/element at FP32 work) | One full plane at a time; at most 8 MiB FP64 chunk beside `h` |
+| 4096-column Hessian | 128 MiB FP64 + 64 MiB FP32 = 192 MiB peak | 128 MiB spectral peak; staging adds 64 MiB + 8 MiB chunk |
+| 14336-column Hessian | 1644 MiB FP64 + 822 MiB FP32 = 2466 MiB | 1644 MiB spectral peak; staging adds 822 MiB + 8 MiB chunk |
+| Arithmetic | Per-element FP64 divide then narrow | Same per-element FP64 divide and narrow order, bitwise identical |
+| Source Hessian | Unchanged | Unchanged, including caller-owned FP64 input |
+
+Measured with `scripts/bench_astro_scratch.py`, loading the base
+`astro_preprocess` from a separate checkout and alternating both arms through
+`scripts/bench_ab.py` in one process. Runs used a shared host with GPU 0
+(NVIDIA GeForce RTX 4090, SM89, 49 GiB) reporting 0% utilization and 4 MiB used
+before the run, torch 2.15.0+cu132, FP16 weights and FP32 Hessians. The A/A
+self-check reported 96.8 vs 97.5 us (1.00x, 3.0% noise floor); per-case noise
+floors were 3.0-13.2%. Peak is `torch.cuda.max_memory_allocated()` above the
+resident weight and Hessian. Latency is the `bench_ab.py` round median; every
+arm was bitwise equal.
+
+| Case (rows x columns, iterations) | Peak before (MiB) | Peak after (MiB) | Saved (MiB) | Median before (ms) | Median after (ms) | Noise floor | Verdict | Parity |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| 4096 x 4096, 2 | 192.00 | 142.29 | 49.71 | 334.0 | 333.9 | 3.0% | within noise | bitwise |
+| 4096 x 14336, 1 | 2352.00 | 1597.82 | 754.18 | 1488.6 | 1457.9 | 13.2% | within noise | bitwise |
+| 8192 x 2048, 2 | 80.60 | 80.60 | 0.00 | 236.9 | 236.7 | 3.0% | within noise | bitwise |
+| 14336 x 4096, 2 | 208.60 | 208.60 | 0.00 | 556.0 | 558.7 | 5.2% | within noise | bitwise |
+
+The 2048- and 4096-column wide-row cases are unchanged because their peak is
+dominated by the row-chunk iteration and result planes, which already exceed
+the removed Hessian overlap. The square and wide-column shapes show the
+staging saving.
+
+The regressions are in
+[`tests/test_astro_memory.py`](../tests/test_astro_memory.py).
+`test_astro_normalized_staging_peak_bounded_cpu` and
+`test_astro_normalized_staging_peak_bounded_cuda` assert a 160 MiB ceiling at
+4096 columns; on the base commit both measure 192.0 MiB and fail, while the
+change measures 128.0 MiB (CPU probe) and 142.3 MiB (CUDA) and passes.
+`test_normalized_work_hessian_matches_full_plane` checks bitwise equality
+against the full-plane expression across FP16/BF16/FP32/FP64 Hessians and
+FP32/FP64 working dtypes on CPU and CUDA, and
+`test_normalized_work_hessian_accepts_strided_hessian` covers a non-contiguous
+source without mutation. The existing FP64 oracle and Lanczos parity tests in
+the same file still pass.
 
 ## Iterative-GPTQ refinement scratch
 

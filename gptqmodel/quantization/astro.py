@@ -77,6 +77,33 @@ def _all_finite(tensor: torch.Tensor) -> bool:
     return True
 
 
+def _normalized_work_hessian(
+    hessian: torch.Tensor,
+    lambda_max: float,
+    work_dtype: torch.dtype,
+    compute_device: torch.device,
+) -> torch.Tensor:
+    """Build the normalized working Hessian without a second full FP64 plane."""
+
+    columns = hessian.shape[0]
+    h = torch.empty((columns, columns), dtype=work_dtype, device=compute_device)
+    normalize_rows = _work_chunk_rows(columns, torch.float64)
+    for start in range(0, columns, normalize_rows):
+        stop = min(columns, start + normalize_rows)
+        source = hessian[start:stop]
+        block = safe_move_to(source, compute_device, dtype=torch.float64)
+        if block is source:
+            # ``safe_move_to`` returned the caller's FP64 slice; divide out of
+            # place so the source Hessian is never mutated.
+            block = block / lambda_max
+        else:
+            # The slice is already a private FP64 copy or move.
+            block.div_(lambda_max)
+        h[start:stop].copy_(block)
+        del block
+    return h
+
+
 def _lanczos_lambda_max(hessian: torch.Tensor, tolerance: float) -> Optional[float]:
     """Return the largest eigenvalue of a symmetric matrix, or ``None``.
 
@@ -398,11 +425,12 @@ def astro_preprocess(
 
     # The spectrum can exceed the iteration dtype even when every entry fits.
     # Normalize before narrowing to preserve the Hessian feedback in that case.
-    hessian64 = (
-        hessian64 / lambda_max if hessian64 is hessian else hessian64.div_(lambda_max)
-    )
-    h = hessian64.to(dtype=work_dtype)
+    # Release the full FP64 spectral copy before allocating the working plane.
+    # Rebuilding ``h`` in row chunks from the source Hessian keeps the same
+    # per-element FP64 division and narrowing order without retaining both full
+    # n x n planes at once.
     del hessian64
+    h = _normalized_work_hessian(hessian, lambda_max, work_dtype, compute_device)
     if not _all_finite(h):
         raise ValueError("Astro produced non-finite normalized Hessian values.")
 
