@@ -2900,7 +2900,9 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
             return bool(((d * code_max) > torch.finfo(target_dtype).max).any())
         if self.gguf_tensor_qtype == "Q6_K":
             d = blocks[..., 208:210].contiguous().view(torch.float16).squeeze(-1).float().abs()
-            subscale = blocks[..., 192:208].contiguous().view(torch.int8).float().abs().amax(dim=-1)
+            # The signed byte view shares storage. Widen before abs so -128
+            # becomes 128, then reuse that private FP32 allocation.
+            subscale = blocks[..., 192:208].view(torch.int8).float().abs_().amax(dim=-1)
             return bool(((d * subscale) * 32 > torch.finfo(target_dtype).max).any())
         code_max = 31.0 if self.gguf_tensor_qtype == "Q5_K" else 15.0
         saturation = code_max * 63.0
