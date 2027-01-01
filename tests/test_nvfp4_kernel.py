@@ -14,7 +14,7 @@ from gptqmodel import OffloadConfig
 from gptqmodel.quantization.nvfp4 import (
     NVFP4_BLOCK,
     NVFP4QuantResult,
-    _e2m1_levels,
+    _e2m1_pairs,
     decode_e4m3_codes,
     dequantize_nvfp4,
     e2m1_codes,
@@ -465,9 +465,6 @@ def test_forward_is_stable_and_keeps_packed_storage():
     assert not any(shape == (32, 64) for shape in dense_shapes.values())
 
 
-_E2M1_LEVELS = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0)
-
-
 def test_repeated_forwards_reuse_the_cached_e2m1_table():
     """Three forwards must not rebuild the E2M1 codebook for every tile."""
 
@@ -477,20 +474,11 @@ def test_repeated_forwards_reuse_the_cached_e2m1_table():
     x = torch.randn(3, 32)
     expected = _oracle(result, x)
 
-    _e2m1_levels.cache_clear()
-    original_tensor = torch.tensor
-    constructions = []
-
-    def counting_tensor(data, *args, **kwargs):
-        if isinstance(data, tuple) and tuple(data) == _E2M1_LEVELS:
-            constructions.append(1)
-        return original_tensor(data, *args, **kwargs)
-
-    with mock.patch.object(torch, "tensor", counting_tensor):
-        outputs = [module(x) for _ in range(3)]
-
-    # The first forward populates the process-wide cache; later forwards reuse it.
-    assert len(constructions) == 1
+    _e2m1_pairs.cache_clear()
+    outputs = [module(x) for _ in range(3)]
+    cache = _e2m1_pairs.cache_info()
+    assert cache.misses == 1
+    assert cache.hits >= 2
     assert torch.equal(outputs[0], outputs[1])
     assert torch.equal(outputs[1], outputs[2])
     torch.testing.assert_close(outputs[0], expected, rtol=1e-6, atol=1e-6)
@@ -1222,5 +1210,17 @@ def test_nvfp4_decode_scratch():
     before = torch.cuda.memory_allocated()
     torch.cuda.reset_peak_memory_stats()
     decoded = dequantize_nvfp4(packed, scales, factor)
-    # Allow 12 bytes per weight including the FP32 result and scale temporaries.
-    assert torch.cuda.max_memory_allocated() - before <= 12 * decoded.numel()
+    # Allow 7 bytes per weight including the FP32 result and scale temporaries.
+    assert torch.cuda.max_memory_allocated() - before <= 7 * decoded.numel()
+
+
+def test_nvfp4_decode_scale_gradient_and_table_reuse():
+    # Each byte decodes to +1 and -0.5. The second block has twice the scale.
+    packed = torch.full((1, 16), 0x92, dtype=torch.uint8)
+    scales = torch.tensor([[56, 64]], dtype=torch.uint8)
+    factor = torch.tensor(3., requires_grad=True)
+    decoded = dequantize_nvfp4(packed, scales, factor)
+    decoded.sum().backward()
+    assert factor.grad.item() == 12.
+    fresh = dequantize_nvfp4(packed, scales, torch.tensor(1.))
+    assert torch.equal(fresh * 3, decoded)
