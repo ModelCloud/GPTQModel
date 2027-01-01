@@ -117,7 +117,7 @@ def test_padded_san_m_adaptor_and_cached_logits_match_oracle(tied):
             mask = torch.nn.functional.pad(batch["attention_mask"], (0, 1 + step), value=True)
             position_ids = mask.long().sum(-1, keepdim=True) - 1
             prefill = model(next_ids, attention_mask=mask, position_ids=position_ids, cache=prefill.cache, use_cache=True)
-            oracle = expected(next_ids, attention_mask=mask, position_ids=position_ids, cache=oracle.cache, use_cache=True)
+            oracle = expected(next_ids, attention_mask=mask, position_ids=position_ids, past_key_values=oracle.past_key_values, use_cache=True)
             torch.testing.assert_close(prefill.logits, oracle.logits)
         with pytest.raises(ValueError, match="Each audio placeholder count"):
             model(**{**batch, "input_ids": tokens.flip(0)})
