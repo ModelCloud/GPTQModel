@@ -1567,7 +1567,9 @@ def marlin_zero_points(zp: torch.Tensor, size_k: int, size_n: int,
         chunk = zp[start:stop].detach().to(device=work_device, dtype=torch.int32)
         permuted = chunk.index_select(1, source_index)
         permuted = permuted.reshape(stop - start, words, pack_factor)
-        packed[start:stop] = (permuted << shifts).sum(dim=2, dtype=torch.int32)
+        permuted.bitwise_left_shift_(shifts)
+        torch.sum(permuted, dim=2, dtype=torch.int32, out=packed[start:stop])
+        del permuted, chunk
     return packed if work_device == device else packed.to(device)
 
 
@@ -1607,7 +1609,8 @@ def awq_to_marlin_zero_points(q_zp_packed: torch.Tensor, size_k: int,
         chunk = q_zp_packed[start:stop].detach().to(device=work_device, dtype=torch.int32)
         values = chunk[:, source_word]
         values.bitwise_right_shift_(source_bit).bitwise_and_(mask).bitwise_left_shift_(shifts)
-        packed[start:stop] = values.sum(dim=2, dtype=torch.int32)
+        torch.sum(values, dim=2, dtype=torch.int32, out=packed[start:stop])
+        del values, chunk
     return packed if work_device == device else packed.to(device)
 
 
