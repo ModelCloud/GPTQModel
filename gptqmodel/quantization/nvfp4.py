@@ -68,6 +68,13 @@ _DEFAULT_DAMP_PERCENT = 0.01
 _SCORE_FLOOR = 1e-30
 _RTN_MIN_TILE_ROWS = 256
 _RTN_TARGET_TILE_ELEMENTS = 256 * 4096
+# Bounded transient planes for the GPTQ solver's scale initialization and
+# packed-code pass.  The weight/output plane is reused in place; these two
+# budgets bound the extra scratch that scales with the projection size.
+_SCALE_TILE_ELEMENTS = 4 * 1024 * 1024
+_SCALE_CODE_TILE_ELEMENTS = 256 * 1024
+_CODE_TILE_ELEMENTS = 1024 * 1024
+_FEEDBACK_TILE_ELEMENTS = 8 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -472,18 +479,91 @@ def max_scale_per_block(
     return project_e4m3_scale(scale, global_scale)
 
 
-def _initialize_scale_grid(block_amax: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    # Keep the peak on the device so scale initialization does not synchronize
-    # the host. Callers validate the peak alongside their final scalar reads.
-    peak = block_amax.amax()
+def _scale_grid_from_peak(
+    peak: torch.Tensor, device: torch.device
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return the global multiplier and E4M3 grid from a device-side peak."""
+
     global_scale = torch.where(
         peak == 0,
         1.0,
         (peak / NVFP4_GLOBAL_DIVISOR).clamp_min(_MIN_GLOBAL_SCALE),
     )
-    grid = e4m3_positive_values(device=block_amax.device) * global_scale
+    grid = e4m3_positive_values(device=device) * global_scale
+    return global_scale, grid
+
+
+def _initialize_scale_grid(block_amax: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    # Keep the peak on the device so scale initialization does not synchronize
+    # the host. Callers validate the peak alongside their final scalar reads.
+    peak = block_amax.amax()
+    global_scale, grid = _scale_grid_from_peak(peak, block_amax.device)
     scales = grid[_nearest_grid_index(block_amax / E2M1_MAX, grid)]
     return global_scale, grid, scales, peak
+
+
+def _tiled_scale_grid(work: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Scale initialization over bounded row tiles of the FP32 weight.
+
+    ``work`` is already in FP32 and masked.  The peak is reduced over row
+    tiles so the per-block maxima plane never covers the whole projection;
+    the second pass maps each tile's maxima onto the finished grid.  The
+    arithmetic and results are identical to ``_initialize_scale_grid`` on a
+    whole-matrix ``block_amax``.
+    """
+
+    rows, columns = work.shape
+    groups = columns // NVFP4_BLOCK
+    tile_rows = max(1, _SCALE_TILE_ELEMENTS // max(1, columns))
+    peak = work.new_zeros(())
+    for start in range(0, rows, tile_rows):
+        stop = min(start + tile_rows, rows)
+        tile = work[start:stop].reshape(stop - start, groups, NVFP4_BLOCK)
+        tile_peak = _block_absolute_max(tile).amax()
+        peak = torch.maximum(peak, tile_peak)
+    global_scale, grid = _scale_grid_from_peak(peak, work.device)
+    scales = torch.empty((rows, groups), dtype=torch.float32, device=work.device)
+    for start in range(0, rows, tile_rows):
+        stop = min(start + tile_rows, rows)
+        tile = work[start:stop].reshape(stop - start, groups, NVFP4_BLOCK)
+        block_amax = _block_absolute_max(tile)
+        scales[start:stop].copy_(grid[_nearest_grid_index(block_amax / E2M1_MAX, grid)])
+    return global_scale, grid, scales, peak
+
+
+def _pack_e2m1_codes_tiled(units: torch.Tensor) -> torch.Tensor:
+    """Pack E2M1 codes over bounded row tiles.
+
+    ``e2m1_codes`` builds an int64 ``searchsorted`` result the size of its
+    input.  Applying it to row tiles keeps that transient bounded while the
+    packed destination is preallocated at the full output size.
+    """
+
+    rows, columns = units.shape
+    packed = torch.empty((rows, columns // 2), dtype=torch.uint8, device=units.device)
+    tile_rows = max(1, _CODE_TILE_ELEMENTS // max(1, columns))
+    for start in range(0, rows, tile_rows):
+        stop = min(start + tile_rows, rows)
+        packed[start:stop].copy_(pack_e2m1_codes(e2m1_codes(units[start:stop])))
+    return packed
+
+
+def _scale_codes_on_grid_tiled(
+    scales: torch.Tensor, grid: torch.Tensor
+) -> torch.Tensor:
+    """Map block scales to E4M3 codes over bounded flat tiles.
+
+    ``_nearest_grid_index`` materializes several INT64 distance planes the
+    size of its input.  A tiled pass bounds those planes while writing the
+    same ``[rows, groups]`` code bytes.
+    """
+
+    flat = scales.reshape(-1)
+    codes = torch.empty(flat.numel(), dtype=torch.uint8, device=scales.device)
+    for start in range(0, flat.numel(), _SCALE_CODE_TILE_ELEMENTS):
+        stop = min(start + _SCALE_CODE_TILE_ELEMENTS, flat.numel())
+        codes[start:stop].copy_(_scale_codes_on_grid(flat[start:stop], grid))
+    return codes.view(scales.shape)
 
 
 def _candidate_indices(
@@ -690,21 +770,38 @@ def _read_diagonal_stats(
 def _invert_damped_hessian(
     hessian: torch.Tensor, mean: torch.Tensor, damp_percent: float
 ) -> torch.Tensor:
+    """Factor the damped inverse, rebuilding the symmetric plane per attempt.
+
+    ``hessian`` is the caller-owned source covariance and is never mutated.
+    Each attempt owns a single symmetric FP32 working plane, releases it
+    before the inverse, and releases the Cholesky factor before the upper
+    transform, so at most two factor-sized planes exist beyond the source.
+    """
+
     damping = float(damp_percent)
     attempts = (damping, max(damping * 10.0, 0.1), max(damping * 100.0, 1.0))
     last_error: Optional[BaseException] = None
     for value in attempts:
-        work = hessian.clone()
+        source = hessian.to(torch.float32)
+        work = torch.empty_like(source, memory_format=torch.contiguous_format)
+        torch.add(source, source.transpose(-1, -2), out=work)
+        work.mul_(0.5)
+        del source
         work.diagonal().add_(value * mean)
+        cholesky: Optional[torch.Tensor] = None
+        inverse: Optional[torch.Tensor] = None
         try:
             from ..utils import mlx_linalg
 
             if mlx_linalg.metal_factor_supported(work):
                 return mlx_linalg.inverse_cholesky_factor(work)
             cholesky = linalg_dispatch("cholesky", work)
+            work = None
             inverse = linalg_dispatch("cholesky_inverse", cholesky)
+            cholesky = None
             return cholesky_upper(inverse)
         except (torch._C._LinAlgError, RuntimeError) as exc:
+            work = cholesky = inverse = None
             last_error = exc
     raise RuntimeError("NVFP4 Hessian inverse failed after increasing damping") from last_error
 
@@ -712,37 +809,35 @@ def _invert_damped_hessian(
 def _damped_inverse_factor(hessian: torch.Tensor, damp_percent: float) -> torch.Tensor:
     """Return ``U = chol((H + damping)^-1, upper=True)``."""
 
-    hessian = hessian.to(torch.float32)
-    hessian = (hessian + hessian.transpose(-1, -2)) * 0.5
-    diagonal = hessian.diagonal()
+    source = hessian.to(torch.float32)
+    diagonal = source.diagonal()
     mean = diagonal.mean()
     finite, mean_value = _read_diagonal_stats(diagonal, mean)
     if not finite or mean_value <= 0.0:
         raise ValueError("NVFP4 Hessian must be finite and have a positive diagonal mean")
-    return _invert_damped_hessian(hessian, mean, damp_percent)
+    return _invert_damped_hessian(source, mean, damp_percent)
 
 
 def _solve_factor(hessian: torch.Tensor, damp_percent: float) -> tuple[torch.Tensor, float]:
     # A covariance's off-diagonal magnitude is bounded by its largest
     # diagonal. Leave ordinary solves bit-identical. Extreme covariances
     # need headroom for symmetrization, damping, inversion and Schur products.
-    symmetric = hessian.to(torch.float32)
-    symmetric = (symmetric + symmetric.transpose(-1, -2)) * 0.5
-    diagonal = symmetric.diagonal()
+    source = hessian.to(torch.float32)
+    diagonal = source.diagonal()
     mean = diagonal.mean()
     finite, mean_value, peak = _read_diagonal_stats(
         diagonal, mean, hessian.diagonal().amax()
     )
     if math.isfinite(peak) and peak > 0 and not 2.0**-120 <= peak <= 2.0**120:
         factor = math.ldexp(1.0, math.frexp(peak)[1] - 1)
-        # Release both owners of the unscaled workspace before the wide cast.
-        del diagonal, symmetric
+        # Release every owner of the unscaled workspace before the wide cast.
+        del diagonal, source
         return _damped_inverse_factor(
             (hessian.double() / factor).float(), damp_percent
         ), factor
     if not finite or mean_value <= 0.0:
         raise ValueError("NVFP4 Hessian must be finite and have a positive diagonal mean")
-    return _invert_damped_hessian(symmetric, mean, damp_percent), 1.0
+    return _invert_damped_hessian(source, mean, damp_percent), 1.0
 
 
 @torch.no_grad()
@@ -780,6 +875,10 @@ def gptq_nvfp4_quantize(
     # source is BF16/FP16. Clone only when it would alias the caller's tensor,
     # so a BF16 projection is promoted once instead of copying twice (#8384).
     work = weight.detach().to(torch.float32)
+    if not work.is_contiguous():
+        # Conv1D hands over a transposed view.  The in-place commit and the
+        # final group rescale index the buffer as a contiguous 16-column view.
+        work = work.contiguous()
     if work.data_ptr() == weight.data_ptr():
         work = work.clone()
     rows, columns = work.shape
@@ -788,10 +887,9 @@ def gptq_nvfp4_quantize(
     # A calibration-null column cannot contribute to the output, but can
     # consume the shared E4M3 grid before Schur replay can select a scale.
     work.masked_fill_((hessian.diagonal() == 0).to(work.device).unsqueeze(0), 0)
-    # One block reduction serves both the global multiplier and the per-block
-    # scales; ``abs()`` on the whole matrix would allocate a second copy.
-    block_amax = _block_absolute_max(work.reshape(rows, groups, NVFP4_BLOCK))
-    global_scale, grid, initial_scales, peak = _initialize_scale_grid(block_amax)
+    # Tile the block reduction so the per-block maxima plane never covers the
+    # whole projection; the returned grid and scales are identical.
+    global_scale, grid, initial_scales, peak = _tiled_scale_grid(work)
     large_peak = torch.isfinite(peak) & (peak > 2.0**16)
     _, replay_exponent = torch.frexp(torch.where(large_peak, peak, 1.0))
     # The inverse-factor diagonal division can amplify column errors by up
@@ -826,12 +924,18 @@ def gptq_nvfp4_quantize(
         raise
 
     scales = torch.empty((rows, groups), dtype=torch.float32, device=work.device)
-    units = torch.empty((rows, columns), dtype=torch.float32, device=work.device)
+    # ``work`` is overwritten in place: a committed column's FP32 feedback
+    # state is dead once its rounded unit has been computed, so the same
+    # plane holds the unit values and becomes the returned reconstruction.
+    # This removes a second full FP32 projection plane from the solver.
     changed = torch.zeros((), dtype=torch.int64, device=work.device)
     old_score_total = torch.zeros((), dtype=torch.float64, device=work.device)
     new_score_total = torch.zeros((), dtype=torch.float64, device=work.device)
     # The clamped diagonal is fixed for the whole commit pass.
     u_diagonal = u.diagonal().clamp_min(_SCORE_FLOOR)
+    # Bound the rank-1 feedback product plane.  The update is elementwise, so
+    # tiling its columns keeps the arithmetic bitwise identical.
+    feedback_columns = max(1, min(columns - 1, _FEEDBACK_TILE_ELEMENTS // max(1, rows)))
 
     for group in range(groups):
         start = group * NVFP4_BLOCK
@@ -856,25 +960,33 @@ def gptq_nvfp4_quantize(
             selected = old_scale
         scales[:, group] = selected
 
-        group_units = []
         for offset in range(NVFP4_BLOCK):
             column = start + offset
             current = work[:, column]
             unit = _e2m1_values_finite(current / selected)
-            group_units.append(unit)
             q = unit * selected
             error = (current - q).div_(u_diagonal[column])
             # The current column is never read again; update only the suffix.
             if column + 1 < columns:
-                work[:, column + 1:] -= error[:, None] * u[column, column + 1:]
-        torch.stack(group_units, dim=1, out=units[:, start:stop])
+                row = u[column, column + 1:]
+                for tile_start in range(column + 1, columns, feedback_columns):
+                    tile_stop = min(tile_start + feedback_columns, columns)
+                    work[:, tile_start:tile_stop] -= (
+                        error[:, None]
+                        * row[tile_start - (column + 1) : tile_stop - (column + 1)][
+                            None, :
+                        ]
+                    )
+            # The column is dead after its feedback update; reuse it for the
+            # rounded unit value instead of a second full projection plane.
+            current.copy_(unit)
 
-    codes = e2m1_codes(units)
-    scale_codes = _scale_codes_on_grid(scales, grid)
+    packed = _pack_e2m1_codes_tiled(work)
+    scale_codes = _scale_codes_on_grid_tiled(scales, grid)
     scales.mul_(replay_divisor)
-    # The codes already own their storage. Broadcast scales over the
-    # 16-column groups in the now-unused replay buffer.
-    units.view(rows, groups, NVFP4_BLOCK).mul_(scales.unsqueeze(-1))
+    # The codes already own their storage. Broadcast scales in place over the
+    # 16-column groups of the reused replay buffer.
+    work.view(rows, groups, NVFP4_BLOCK).mul_(scales.unsqueeze(-1))
 
     stats = None
     if selector == "schur_replay":
@@ -895,8 +1007,8 @@ def gptq_nvfp4_quantize(
     else:
         _validate_peak(float(peak))
     return NVFP4QuantResult(
-        weight=units,
-        packed=pack_e2m1_codes(codes),
+        weight=work,
+        packed=packed,
         scale_codes=scale_codes,
         global_scale=global_scale.detach(),
         stats=stats,
