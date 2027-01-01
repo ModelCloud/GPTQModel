@@ -767,3 +767,23 @@ def test_aligned_loss_with_accumulation_count(keep):
     output = model(ids, labels=ids, logits_to_keep=keep, shift_labels=targets, num_items_in_batch=6, use_cache=False)
     expected = torch.nn.functional.cross_entropy(output.logits.float().transpose(1, 2), targets, reduction="sum") / 6
     torch.testing.assert_close(output.loss, expected)
+
+
+@pytest.mark.parametrize(
+    "token,pixels_key,grid_key",
+    [(60, "pixel_values", "image_grid_thw"), (61, "pixel_values_videos", "video_grid_thw")],
+)
+@torch.no_grad()
+def test_explicit_positions_require_complete_media_per_prompt(token, pixels_key, grid_key):
+    model = AgnesForConditionalGeneration(tiny_config()).eval()
+    ids = torch.tensor([[1, 62, token, token, token, token, 63, 4], [1] * 8])
+    kwargs = {
+        pixels_key: torch.randn(16, 12),
+        grid_key: torch.tensor([[1, 4, 4]]),
+        "position_ids": torch.arange(8).expand(2, -1),
+        "use_cache": False,
+    }
+    assert model(ids, **kwargs).logits.isfinite().all()
+    ids[0, 5], ids[1, 2] = 1, token
+    with pytest.raises(ValueError, match="complete groups per prompt"):
+        model(ids, **kwargs)
