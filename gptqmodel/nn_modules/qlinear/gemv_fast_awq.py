@@ -93,6 +93,7 @@ def pack_intweight(unpacked_qweight, interleave, kstride):
             nibble = unpacked_qweight.index_select(1, columns[:, lane]).to(torch.int32)
             nibble.bitwise_and_(15).bitwise_left_shift_(4 * lane)
             words.bitwise_or_(nibble)
+            del nibble
         packed_rows = words.to(torch.int16).reshape(N // 4, 4, K // kstride, kstride // 4)
         return packed_rows.transpose(1, 2).reshape(N // 4, K)
 
