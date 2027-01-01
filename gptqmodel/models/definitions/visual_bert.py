@@ -53,3 +53,23 @@ class VisualBertMultipleChoiceQModel(VisualBertQModel):
         VisualBertQModel.loader,
         model_class="gptqmodel.models.ports.visual_bert.modeling.VisualBertForMultipleChoice",
     )
+
+
+def feature_key(name):
+    return checkpoint_key(name.removeprefix("visual_bert."))
+
+
+class VisualBertFeaturesQModel(VisualBertQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        VisualBertQModel.loader,
+        model_class="gptqmodel.models.ports.visual_bert.modeling.VisualBertModel",
+        checkpoint_key_for_load=feature_key,
+    )
+    checkpoint_key_for_load = staticmethod(feature_key)
+    checkpoint_key_for_lazy_load = checkpoint_key_for_load
+    calibration_device_modules = ("embeddings",)
+    lm_head = "pooler"
+    module_tree = VisualBertQModel.module_tree[1:]
