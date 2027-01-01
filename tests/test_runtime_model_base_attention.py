@@ -123,3 +123,25 @@ def test_grouped_query_layout():
     expanded = repeat_kv(keys, kv_groups=3)
     torch.testing.assert_close(expanded, keys.repeat_interleave(3, dim=1))
     torch.testing.assert_close(pack_gqa(expanded, kv_groups=3), keys.expand(1, 2, 3, 4))
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA required",
+))])
+@pytest.mark.parametrize("per_head", [False, True])
+def test_gqa_decode_broadcast_mask_matches_repeated_heads(device, per_head):
+    from gptqmodel.models.ports.runtime.attention import sdpa_attn_forward
+
+    module = torch.nn.Module()
+    module.kv_groups = 2
+    q = torch.ones(2, 4, 1, 8, device=device)
+    k = torch.ones(2, 2, 3, 8, device=device)
+    v = torch.arange(k.numel(), device=device, dtype=k.dtype).reshape_as(k)
+    mask = torch.tensor([[True, False, False]], device=device)
+    if per_head:
+        mask = torch.eye(3, device=device)[[0, 1, 2, 0]].unsqueeze(1)
+    expected = torch.nn.functional.scaled_dot_product_attention(
+        q, k.repeat_interleave(2, dim=1), v.repeat_interleave(2, dim=1), attn_mask=mask,
+    )
+    actual, _ = sdpa_attn_forward(module, q, k, v, mask)
+    torch.testing.assert_close(actual, expected.transpose(1, 2))
