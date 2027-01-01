@@ -44,7 +44,7 @@ def test_clip_released_plan():
 
 
 def test_clip_classifier_inventory():
-    # MF21377197/clip-vit-base-patch32-finetuned-eurosat @ 0640d50b4abdd42359f69a24e61816c5c329bacc
+    # habibi26/clip-vit-base-patch32-finetuned-eurosat @ 9c263d9503e6ee9276324db0c59d48c62689958e
     config = CLIPConfig(num_labels=10)
     with torch.device("meta"):
         model = CLIPForImageClassification(config)

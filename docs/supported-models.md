@@ -2030,7 +2030,7 @@ GPTQ and plain AWQ pack the four attention and two MLP projections in each
 of 12 vision blocks. The text tower, embedding layers, norms, both output
 projections and logit scale stay dense. No AWQ scales are folded.
 
-For [CLIP image classification](https://huggingface.co/MF21377197/clip-vit-base-patch32-finetuned-eurosat/tree/0640d50b4abdd42359f69a24e61816c5c329bacc),
+For [CLIP image classification](https://huggingface.co/habibi26/clip-vit-base-patch32-finetuned-eurosat/tree/9c263d9503e6ee9276324db0c59d48c62689958e),
 load the snapshot with `architectures` set to `["CLIPForImageClassification"]`.
 Use the same image calibration rows and encoder targets. This variant requires
 only the image processor. The dense classifier averages patch states without
