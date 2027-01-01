@@ -14,3 +14,7 @@ def checkpoint_key(name):
             .replace(".attention.output.dense.", ".attention.output.out.")
             .replace(".intermediate.dense.", ".intermediate.up.")
             .replace(".output.dense.", ".output.down."))
+
+
+def vision_checkpoint_key(name):
+    return vision_key(name.removeprefix("vision_model."))

@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **511 registered model types**: **75 qualified** and **436 not
+accounts for all **512 registered model types**: **75 qualified** and **437 not
 qualified for the standard dense executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. The standard matrix
@@ -226,6 +226,7 @@ layout alone does not authorize it.
 | `canary` | `CanaryQModel` | Projection fusion has not been qualified for the Canary decoder with cross-attention. |
 | `chatglm` | `ChatGLMQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
 | `chinese_clip` | `ChineseCLIPQModel` | ChineseCLIP has no qualified fusion profile for the bidirectional vision encoder. |
+| `chinese_clip_vision_model` | `ChineseCLIPVisionQModel` | ChineseCLIP has no qualified fusion profile for the standalone vision encoder. |
 | `clap` | `ClapQModel` | CLAP has no qualified fusion profile for the windowed audio encoder. |
 | `clip` | `CLIPQModel` | CLIP has no qualified fusion profile for the bidirectional vision encoder. |
 | `clip_vision_model` | `CLIPVisionQModel` | CLIP has no qualified fusion profile for the bidirectional vision encoder. |

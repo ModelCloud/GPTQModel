@@ -5,7 +5,7 @@
 from gptqmodel import capabilities as caps
 
 from ..local import LocalModelLoader
-from ..ports.chinese_clip.checkpoint import checkpoint_key
+from ..ports.chinese_clip.checkpoint import checkpoint_key, vision_checkpoint_key
 from .vit import ViTQModel
 
 
@@ -30,3 +30,21 @@ class ChineseCLIPQModel(ViTQModel):
 
     def run_input_capture(self, example, use_cache, data_device):
         return self.model.vision_model(example["pixel_values"])
+
+
+class ChineseCLIPVisionQModel(ViTQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.chinese_clip.configuration.ChineseCLIPVisionConfig",
+        model_class="gptqmodel.models.ports.chinese_clip.modeling.ChineseCLIPVisionModel",
+        processor_class=ViTQModel.loader.processor_class,
+        checkpoint_key_for_load=vision_checkpoint_key,
+    )
+    checkpoint_key_for_load = staticmethod(vision_checkpoint_key)
+    checkpoint_key_for_lazy_load = checkpoint_key_for_load
+    modality = []
+    calibration_device_modules = ("embeddings", "pre_layrnorm")
+    lm_head = "final_layernorm"
+    module_tree = ViTQModel.module_tree[1:]

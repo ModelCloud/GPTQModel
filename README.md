@@ -753,6 +753,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [AltCLIP](docs/supported-models.md#altclip) | `altclip` |
 | [AltCLIP Vision](docs/supported-models.md#altclip-vision) | `altclip_vision_model` |
 | [Chinese CLIP](docs/supported-models.md#chinese-clip) | `chinese_clip` |
+| [Chinese CLIP vision](docs/supported-models.md#chinese-clip-vision) | `chinese_clip_vision_model` |
 | [LayoutLM Base, document QA and token classification](docs/supported-models.md#layoutlm-base) | `layoutlm` |
 | [LXMERT VQA](docs/supported-models.md#lxmert-vqa) | `lxmert` |
 | [VisualBERT VQA](docs/supported-models.md#visualbert-vqa), [VisualBERT NLVR2](docs/supported-models.md#visualbert-nlvr2), [VisualBERT VCR](docs/supported-models.md#visualbert-vcr) | `visual_bert` |

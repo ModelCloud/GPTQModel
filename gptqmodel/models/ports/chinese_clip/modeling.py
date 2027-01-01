@@ -7,7 +7,7 @@ from torch import nn
 from ..native.clip.modeling_clip import CLIPModel, CLIPModelBase, CLIPVisionModel
 from ..native.roberta.modeling_roberta import RobertaModel
 from ..runtime import can_return_tuple
-from .configuration import ChineseCLIPConfig
+from .configuration import ChineseCLIPConfig, ChineseCLIPVisionConfig
 
 
 class ChineseCLIPModel(CLIPModel):
@@ -35,3 +35,10 @@ class ChineseCLIPModel(CLIPModel):
                                  token_type_ids=token_type_ids, return_dict=True, **kwargs)
         output.pooler_output = self.text_projection(output.last_hidden_state[:, 0])
         return output
+
+
+class ChineseCLIPVisionModel(CLIPVisionModel):
+    config_class = ChineseCLIPVisionConfig
+
+    def get_input_embeddings(self):
+        return self.embeddings.patch_embedding

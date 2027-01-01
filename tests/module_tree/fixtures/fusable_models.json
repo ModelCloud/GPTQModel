@@ -285,6 +285,10 @@
       "definition": "AltCLIPVisionQModel",
       "reason": "AltCLIP Vision has no qualified fusion profile for the bidirectional vision encoder."
     },
+    "chinese_clip_vision_model": {
+      "definition": "ChineseCLIPVisionQModel",
+      "reason": "ChineseCLIP has no qualified fusion profile for the standalone vision encoder."
+    },
     "chinese_clip": {
       "definition": "ChineseCLIPQModel",
       "reason": "ChineseCLIP has no qualified fusion profile for the bidirectional vision encoder."

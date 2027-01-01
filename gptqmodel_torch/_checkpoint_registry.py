@@ -121,6 +121,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.chinese_clip.configuration.ChineseCLIPConfig": [
         "chinese_clip"
     ],
+    "gptqmodel.models.ports.chinese_clip.configuration.ChineseCLIPVisionConfig": [
+        "chinese_clip_vision_model"
+    ],
     "gptqmodel.models.ports.clap.configuration.ClapConfig": [
         "clap"
     ],
