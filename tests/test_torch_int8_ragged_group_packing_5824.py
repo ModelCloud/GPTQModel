@@ -14,6 +14,7 @@ width, and empty groups own no panel and launch no kernel.
 
 from __future__ import annotations
 
+import pytest
 import torch
 
 from gptqmodel.nn_modules.qlinear.torch_int8 import (
@@ -251,7 +252,8 @@ def test_short_last_group_with_one_common_width_stays_dense():
     assert exported.untyped_storage().nbytes() == exported.nbytes
 
 
-def test_flat_decode_uses_output_storage_for_large_group():
+@pytest.mark.parametrize("dense", [False, True], ids=["flat", "padded_dense"])
+def test_decode_uses_output_storage_for_large_group(dense):
     from torch.utils._python_dispatch import TorchDispatchMode
 
     codes = torch.arange(64 * 160, dtype=torch.int8)
@@ -261,6 +263,11 @@ def test_flat_decode_uses_output_storage_for_large_group():
         codes[:8192].view(64, 128)[:, :127].T.float() * scales[0] + offsets[0],
         codes[8192:].view(64, 32)[:, :17].T.float() * scales[2] + offsets[2],
     ])
+    if dense:
+        padded = torch.full((3, 64, 128), -128, dtype=torch.int8)
+        padded[0].copy_(codes[:8192].view(64, 128))
+        padded[2, :, :32].copy_(codes[8192:].view(64, 32))
+        codes = padded
     storages = set()
 
     class TrackPanels(TorchDispatchMode):
@@ -280,8 +287,8 @@ def test_flat_decode_uses_output_storage_for_large_group():
             input_perm=permutation,
             group_lengths=(127, 0, 17),
             in_features=144,
-            group_offsets=torch.tensor([0, 8192, 8192, 10240]),
-            group_widths=(128, 0, 32),
+            group_offsets=None if dense else torch.tensor([0, 8192, 8192, 10240]),
+            group_widths=None if dense else (128, 0, 32),
             out_features=64,
         )
 
