@@ -371,6 +371,14 @@ def unpack_e2m1_codes(packed: torch.Tensor) -> torch.Tensor:
     return torch.stack((low, high), dim=-1).reshape(*packed.shape[:-1], packed.shape[-1] * 2)
 
 
+@lru_cache(maxsize=None)
+def _e2m1_pairs(device: torch.device) -> torch.Tensor:
+    """Map each packed byte to its low and high levels, both exact in FP32."""
+    levels = _e2m1_levels(device, torch.float32)
+    signed = torch.cat((levels, -levels))
+    return torch.stack((signed.repeat(16), signed.repeat_interleave(16)), dim=1)
+
+
 def dequantize_nvfp4(
     packed: torch.Tensor,
     scale_codes: torch.Tensor,
@@ -399,16 +407,14 @@ def dequantize_nvfp4(
             f"packed weight {tuple(packed.shape)}"
         )
     compute_dtype = torch.float64 if target_dtype == torch.float64 else torch.float32
-    codes = unpack_e2m1_codes(packed)
-    # Both nibbles are in [0, 15]. Gather the signed level directly,
-    # preserving negative zero without a full-size sign mask or negation.
-    levels = _e2m1_levels(packed.device, compute_dtype)
-    signed = torch.cat((levels, -levels))
-    values = signed.index_select(0, codes.flatten().to(torch.int32)).view(rows, columns)
-    del codes
+    pairs = _e2m1_pairs(packed.device)
+    indices = packed.to(torch.uint8).flatten().to(torch.int32)
+    values = pairs.index_select(0, indices)
+    del indices
     scale = decode_e4m3_codes(scale_codes).to(compute_dtype) * global_scale.to(compute_dtype)
-    blocks = values.view(rows, columns // block_size, block_size)
-    return (blocks * scale.unsqueeze(-1)).reshape(rows, columns).to(target_dtype)
+    blocks = values.to(compute_dtype).view(rows, columns // block_size, block_size)
+    del values
+    return blocks.mul_(scale.unsqueeze(-1)).reshape(rows, columns).to(target_dtype)
 
 
 def _nearest_grid_index(values: torch.Tensor, grid: torch.Tensor) -> torch.Tensor:
