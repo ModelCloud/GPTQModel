@@ -229,7 +229,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Chinese CLIP text](#chinese-clip-text) | `chinese_clip_text_model` |
 | [Chinese CLIP vision](#chinese-clip-vision) | `chinese_clip_vision_model` |
 | [Chinese CLIP](#chinese-clip) | `chinese_clip` |
-| [LayoutLM Base, document QA and token classification](#layoutlm-base) | `layoutlm` |
+| [LayoutLM Base, document QA, token and document classification](#layoutlm-base) | `layoutlm` |
 | [LXMERT encoder](#lxmert-encoder), [LXMERT VQA](#lxmert-vqa) | `lxmert` |
 | [VisualBERT encoder](#visualbert-encoder), [VisualBERT VQA](#visualbert-vqa), [VisualBERT NLVR2](#visualbert-nlvr2), [VisualBERT VCR](#visualbert-vcr) | `visual_bert` |
 | [LayoutLMv3 Base](#layoutlmv3-base), [FUNSD token classification](#layoutlmv3-funsd), [document QA](#layoutlmv3-document-qa) | `layoutlmv3` |
@@ -2361,6 +2361,15 @@ Use the same aligned inputs as the base encoder. The dense classifier returns
 `model.model(**inputs).logits` shaped `[batch, tokens, 13]`. Ignore padding and
 special tokens when reading predictions. The checkpoint names classes
 `LABEL_0` through `LABEL_12`. Supply the training label map to interpret them.
+
+For document classification, load the
+[Impira document classifier](https://huggingface.co/impira/layoutlm-document-classifier/tree/3f2dc7ed21a1290059c9c5e80e2bdf96b632902b)
+with `model = GPTQModel.load("impira/layoutlm-document-classifier", convert_bin=True)`.
+DataShoal converts the legacy checkpoint to safetensors once. Use the same
+aligned inputs as the base encoder for inference and calibration.
+`model.model(**inputs).logits` has shape `[batch, 19]`. Map each predicted
+index through `model.model.config.id2label`. GPTQ and plain AWQ pack 72
+encoder projections and leave the pooler and classifier dense.
 
 ### LXMERT encoder
 
