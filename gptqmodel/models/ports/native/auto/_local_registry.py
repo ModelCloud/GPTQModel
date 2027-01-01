@@ -318,6 +318,7 @@ CONFIG = vendored.CONFIG | _entries({
     "flava": "flava.configuration.FlavaConfig",
     "flava_image_model": "flava.configuration.FlavaImageConfig",
     "flava_text_model": "flava.configuration.FlavaTextConfig",
+    "flava_multimodal_model": "flava.configuration.FlavaMultimodalConfig",
     "altclip": "altclip.configuration.AltCLIPConfig",
     "altclip_text_model": "altclip.configuration.AltCLIPTextConfig",
     "altclip_vision_model": "altclip.configuration.AltCLIPVisionConfig",

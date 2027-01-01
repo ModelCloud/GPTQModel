@@ -16,7 +16,7 @@ from ..native.roberta.modeling_roberta import RobertaPooler
 from ..runtime import BaseModelOutputWithPooling, can_return_tuple
 from ..runtime import initialization as init
 from ..vit.modeling import ManualViTBackbone, ManualViTEncoder
-from .configuration import FlavaConfig, FlavaTextConfig
+from .configuration import FlavaConfig, FlavaMultimodalConfig, FlavaTextConfig
 
 
 class FlavaTextEncoder(TypedModelBase):
@@ -74,29 +74,61 @@ class FlavaOutput(CLIPOutput):
     multimodal_output: BaseModelOutputWithPooling | None = None
 
 
-class FlavaMultimodalEncoder(nn.Module):
+class FlavaFusionBase(TypedModelBase):
+    config_class = FlavaMultimodalConfig
+    attn_features = EAGER
+    main_input_name = "hidden_states"
+
     def __init__(self, config):
-        super().__init__()
+        super().__init__(config)
         width = config.hidden_size
-        self.class_embedding = nn.Parameter(torch.zeros(1, 1, width)) if config.use_cls_token else None
         self.encoder = ManualViTEncoder(config)
         self.final_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
-        self.pooler = nn.Module()
-        self.pooler.dense = nn.Linear(width, width)
+        self.pooler = RobertaPooler(config)
 
-    def forward(self, image, text, attention_mask):
-        x = torch.cat((image, text), dim=1)
-        if self.class_embedding is not None:
-            x = torch.cat((self.class_embedding.expand(x.shape[0], -1, -1), x), dim=1)
+    def _encode(self, x, class_embedding, attention_mask):
+        if class_embedding is not None:
+            x = torch.cat((class_embedding.expand(x.shape[0], -1, -1), x), dim=1)
         mask = None
         if attention_mask is not None:
-            mask = F.pad(attention_mask, (x.shape[1] - text.shape[1], 0), value=1)
-            mask = (1 - mask[:, None, None, :].to(x.dtype)) * torch.finfo(x.dtype).min
+            if attention_mask.shape != x.shape[:2]:
+                raise ValueError("FLAVA requires one mask value per encoded position including any class token")
+            mask = (1 - attention_mask[:, None, None, :].to(x.dtype)) * torch.finfo(x.dtype).min
         encoded = self.encoder(x, attention_mask=mask).last_hidden_state
         hidden = self.final_layernorm(encoded)
         return BaseModelOutputWithPooling(
-            last_hidden_state=hidden, pooler_output=self.pooler.dense(hidden[:, 0]).tanh(),
+            last_hidden_state=hidden, pooler_output=self.pooler(hidden),
         )
+
+
+class FlavaMultimodalEncoder(FlavaFusionBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.class_embedding = nn.Parameter(torch.zeros(1, 1, config.hidden_size)) if config.use_cls_token else None
+
+    def forward(self, image, text, attention_mask):
+        if attention_mask is not None:
+            prefix = image.shape[1] + int(self.config.use_cls_token)
+            attention_mask = F.pad(attention_mask, (prefix, 0), value=1)
+        return self._encode(torch.cat((image, text), dim=1), self.class_embedding, attention_mask)
+
+
+class FlavaMultimodalModel(FlavaFusionBase):
+    def __init__(self, config):
+        super().__init__(config)
+        # Keep the class token independently materializable during calibration.
+        self.embedder = nn.Module()
+        self.embedder.class_embedding = (
+            nn.Parameter(torch.zeros(1, 1, config.hidden_size)) if config.use_cls_token else None
+        )
+        self.post_init()
+
+    def get_input_embeddings(self):
+        return None
+
+    @can_return_tuple
+    def forward(self, hidden_states, attention_mask=None, **kwargs):
+        return self._encode(hidden_states, self.embedder.class_embedding, attention_mask)
 
 
 class FlavaModel(TypedModelBase):

@@ -26,3 +26,10 @@ def image_key(name):
 def text_checkpoint_key(name):
     field = name.removeprefix("flava.").removeprefix("text_model.")
     return checkpoint_key("text_model." + field).removeprefix("text_model.")
+
+
+def multimodal_checkpoint_key(name):
+    field = name.removeprefix("flava.").removeprefix("multimodal_model.")
+    if field == "cls_token":
+        return "embedder.class_embedding"
+    return checkpoint_key("multimodal_model." + field).removeprefix("multimodal_model.")

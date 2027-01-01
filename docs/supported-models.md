@@ -221,6 +221,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SigLIP vision encoder](#siglip-vision-encoder) | `siglip_vision_model` |
 | [SigLIP2 vision encoder](#siglip2-vision-encoder) | `siglip2_vision_model` |
 | [FLAVA text](#flava-text) | `flava_text_model` |
+| [FLAVA multimodal](#flava-multimodal) | `flava_multimodal_model` |
 | [FLAVA](#flava) | `flava` |
 | [FLAVA image encoder](#flava-image-encoder) | `flava_image_model` |
 | [AltCLIP](#altclip) | `altclip` |
@@ -2125,6 +2126,20 @@ as `config.json` with model type `flava_text_model` and architecture
 The model returns normalized token states in `last_hidden_state` and the
 pooled first token in `pooler_output`. GPTQ and plain AWQ pack 72 attention
 and MLP projections across 12 layers. Embeddings, norms and pooler stay dense.
+
+### FLAVA multimodal
+
+To load the fusion encoder alone, save `multimodal_config` from
+[facebook/flava-full](https://huggingface.co/facebook/flava-full/tree/51e2b5fac49169959b01da7f3708d8e0d8d7304a)
+as `config.json` with model type `flava_multimodal_model` and architecture
+`FlavaMultimodalModel`. Save the converted `flava.multimodal_model.` tensors
+in `model.safetensors` with that prefix removed. Use `GPTQModel.load` with
+eager attention and supply projected image and text features concatenated
+as `hidden_states` of shape `[batch, tokens, 768]` for calibration and inference.
+The optional binary `attention_mask` includes the prepended class token, so
+its shape is `[batch, tokens + 1]` for this release. Outputs include
+`last_hidden_state` and `pooler_output`. GPTQ and plain AWQ pack 36 projections
+across six layers. The class token, norms and pooler stay dense.
 
 ### FLAVA
 

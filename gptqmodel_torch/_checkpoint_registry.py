@@ -327,6 +327,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.flava.configuration.FlavaImageConfig": [
         "flava_image_model"
     ],
+    "gptqmodel.models.ports.flava.configuration.FlavaMultimodalConfig": [
+        "flava_multimodal_model"
+    ],
     "gptqmodel.models.ports.flava.configuration.FlavaTextConfig": [
         "flava_text_model"
     ],

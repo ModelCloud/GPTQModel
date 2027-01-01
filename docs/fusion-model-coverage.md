@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **539 registered model types**: **75 qualified** and **464 not
+accounts for all **540 registered model types**: **75 qualified** and **465 not
 qualified for the standard dense executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. The standard matrix
@@ -299,6 +299,7 @@ layout alone does not authorize it.
 | `fast_vlm` | `FastVlmQModel` | FastVLM projection fusion with FastViT-conditioned context remains unqualified. |
 | `flava` | `FlavaQModel` | Flava has no qualified fusion profile for the bidirectional vision encoder. |
 | `flava_image_model` | `FlavaImageQModel` | FLAVA Image has no qualified fusion profile for the bidirectional vision encoder. |
+| `flava_multimodal_model` | `FlavaMultimodalQModel` | FlavaMultimodal has no qualified fusion profile for the multimodal encoder. |
 | `flava_text_model` | `FlavaTextQModel` | FlavaText has no qualified fusion profile for the bidirectional text encoder. |
 | `flex_olmo` | `FlexOlmoQModel` | Definition does not opt this model type into projection fusion. |
 | `florence2` | `Florence2QModel` | Florence-2 decoder fusion with image-conditioned BART encoder states remains unqualified. |
