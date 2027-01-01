@@ -31,7 +31,9 @@ class OwlViTQModel(ViTQModel):
     module_tree = ["owlvit", "vision_model", *ViTQModel.module_tree[1:]]
 
     def run_input_capture(self, example, use_cache, data_device):
-        return self.model.owlvit.vision_model(example["pixel_values"])
+        flags = example.get("interpolate_pos_encoding")
+        interpolate = bool(flags.all()) if flags is not None else False
+        return self.model.owlvit.vision_model(example["pixel_values"], interpolate_pos_encoding=interpolate)
 
 
 class OwlViTVisionQModel(ViTQModel):
