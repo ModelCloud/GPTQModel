@@ -161,12 +161,17 @@ def repack_awq_packed_to_gptq(
             values = source >> (source_nibble * bits)
             values.bitwise_and_(mask)
             codes[:, logical::pack_factor] = values
-        packed = torch.zeros((stop - start, columns), dtype=torch.int32, device=qweight.device)
-        for lane in range(pack_factor):
+            del values
+        # Seed the destination from lane zero and accumulate in place. Drop
+        # the final lane view before allocating the next decoded tile.
+        packed = out[start:stop]
+        packed.copy_(codes[::pack_factor])
+        for lane in range(1, pack_factor):
             shifted = codes[lane::pack_factor]
             shifted.bitwise_left_shift_(lane * bits)
             packed.bitwise_or_(shifted)
-        out[start:stop] = packed
+            del shifted
+        del codes
     return out
 
 

@@ -402,7 +402,8 @@ def test_awq_repack_peak_memory_below_unpacked_path():
     )
     assert torch.equal(new_packed.cpu(), old_expected)
     assert old_peak > 8 * packed_bytes
-    assert new_peak <= 7 * packed_bytes
+    # Result, one 4 MiB code tile and one gathered lane.
+    assert new_peak <= packed_bytes + (4 << 20) + ((4 << 20) // pack_factor)
     assert new_peak * 2 < old_peak
 
 
