@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import math
+import threading
 import weakref
 
 import pytest
@@ -12,6 +13,10 @@ import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel import OffloadConfig
+from gptqmodel.adapter.adapter import Lora
+from gptqmodel.looper.eora_processor import EoraProcessor
+from gptqmodel.looper.named_module import NamedModule
+from gptqmodel.looper.quik_processor import QuikProcessor
 from gptqmodel.nn_modules.qlinear.quik import QUIKLinear
 from gptqmodel.quantization import quik_codec
 from gptqmodel.quantization.config import QuikConfig
@@ -383,3 +388,203 @@ def test_calibrated_quantize_scratch_bounded_and_parity(monkeypatch):
     for field in ("codes", "scales", "kept_weight", "perm", "inv_perm", "rows_sum", "quantized_weight"):
         assert torch.equal(getattr(chunked, field), getattr(result, field))
     assert math.isclose(chunked_loss, loss, rel_tol=1e-12, abs_tol=1e-15)
+
+
+class _FakeQuikTask:
+    def __init__(self, result, nsamples=4):
+        self.result = result
+        self.nsamples = nsamples
+        self.freed = False
+
+    def quantize(self):
+        return self.result, 0.0125, 0.03125
+
+    def free(self):
+        self.freed = True
+
+
+def _make_quik_processor(calculate_w_wq_diff):
+    processor = QuikProcessor.__new__(QuikProcessor)
+    processor.calculate_w_wq_diff = calculate_w_wq_diff
+    processor.lock = threading.RLock()
+    processor.tasks = {}
+    processor.draw_progress = lambda *args, **kwargs: None
+    processor.record_stat_row = lambda *args, **kwargs: None
+    return processor
+
+
+def _processor_result(size, kept, device, dtype, seed, quantized_weight):
+    generator = torch.Generator().manual_seed(seed)
+    low_columns = size - kept
+    codes = torch.randint(
+        -8, 8, (size, low_columns), generator=generator, dtype=torch.int8
+    ).to(device)
+    scales = (torch.rand(size, generator=generator) * 0.05 + 0.01).to(device=device, dtype=dtype)
+    kept_weight = (torch.randn(size, kept, generator=generator) * 0.2).to(device=device, dtype=dtype)
+    perm = torch.randperm(size, generator=generator).to(device=device, dtype=torch.int32)
+    inv_perm = torch.empty_like(perm)
+    inv_perm[perm.long()] = torch.arange(size, dtype=torch.int32, device=device)
+    rows_sum = codes.sum(dim=1, dtype=torch.int64).float() * scales.float()
+    return QUIKQuantResult(
+        codes=codes,
+        scales=scales,
+        kept_weight=kept_weight,
+        perm=perm,
+        inv_perm=inv_perm,
+        rows_sum=rows_sum,
+        quantized_weight=quantized_weight,
+        in_features=size,
+        out_features=size,
+        bits=4,
+        kept_columns=kept,
+        activation_bits=16,
+        stats={"damp": 0.01},
+    )
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_processor_diff_and_replay_scratch_bounded(device, dtype):
+    size = 512 if device == "cpu" else 1024
+    kept = max(1, size // 16)
+    generator = torch.Generator().manual_seed(61)
+    linear = torch.nn.Linear(size, size, bias=False, device=device, dtype=dtype)
+    with torch.no_grad():
+        linear.weight.copy_(
+            (torch.randn(size, size, generator=generator) * 0.2).to(device=device, dtype=dtype)
+        )
+    source = linear.weight.detach().clone()
+    replay = (torch.randn(size, size, generator=generator) * 0.2).to(device=device, dtype=dtype)
+    payload = _processor_result(size, kept, device, dtype, 67, replay)
+    named = NamedModule(linear, "proj", "model.layers.0.proj", layer_index=0)
+    processor = _make_quik_processor(True)
+    ignored = (
+        source,
+        replay,
+        payload.codes,
+        payload.scales,
+        payload.kept_weight,
+        payload.perm,
+        payload.inv_perm,
+        payload.rows_sum,
+    )
+
+    def run():
+        named.state.clear()
+        linear.weight.data = source
+        result = QUIKQuantResult(
+            codes=payload.codes,
+            scales=payload.scales,
+            kept_weight=payload.kept_weight,
+            perm=payload.perm,
+            inv_perm=payload.inv_perm,
+            rows_sum=payload.rows_sum,
+            quantized_weight=replay,
+            in_features=size,
+            out_features=size,
+            bits=4,
+            kept_columns=kept,
+            activation_bits=16,
+            stats={"damp": 0.01},
+        )
+        processor.tasks["proj"] = _FakeQuikTask(result)
+        processor.process(named)
+        return result
+
+    peak = _measure_peak(device, run, ignored)
+    limit = 2.0 if device == "cpu" else 7.0
+    assert peak < limit, f"{device} QUIK processor peak {peak:.2f} MiB"
+
+    result = run()
+    assert result.quantized_weight is None
+    assert result.codes.device.type == "cpu"
+    assert processor.tasks["proj"].freed
+    expected_diff = source.to(torch.float32) - replay.to(torch.float32)
+    assert torch.equal(named.state["w_wq_diff"], expected_diff)
+    assert torch.equal(linear.weight.data, replay)
+    # EoRA reuses the live replay weight rather than a second host copy.
+    assert named.state["wq"].device == linear.weight.data.device
+    assert named.state["wq"].untyped_storage().data_ptr() == linear.weight.data.untyped_storage().data_ptr()
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+def test_processor_w_wq_diff_bitwise_and_boundaries(device, dtype):
+    generator = torch.Generator().manual_seed(71)
+    cases = [
+        ((0, 17), (0, 17)),
+        ((19, 0), (19, 0)),
+        ((257, 129), (257, 129)),
+    ]
+    for shape_a, shape_b in cases:
+        source = (torch.randn(*shape_a, generator=generator) * 0.5).to(device=device, dtype=dtype)
+        target = (torch.randn(*shape_b, generator=generator) * 0.5).to(device=device, dtype=dtype)
+        expected = source.to(torch.float32) - target.to(torch.float32)
+        actual = QuikProcessor._w_minus_wq_fp32(source, target)
+        assert actual.dtype == torch.float32
+        assert actual.shape == source.shape
+        assert torch.equal(actual, expected)
+
+    # Non-contiguous replay (the Conv1D transpose view) must match bitwise.
+    source = (torch.randn(64, 48, generator=generator) * 0.5).to(device=device, dtype=dtype)
+    target = (torch.randn(48, 64, generator=generator) * -0.5).to(device=device, dtype=torch.float32).t()
+    expected = source.to(torch.float32) - target.to(torch.float32)
+    actual = QuikProcessor._w_minus_wq_fp32(source, target)
+    assert torch.equal(actual, expected)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_processor_without_eora_keeps_replay_only(device):
+    size, kept, dtype = 256, 16, torch.float16
+    generator = torch.Generator().manual_seed(73)
+    linear = torch.nn.Linear(size, size, bias=False, device=device, dtype=dtype)
+    source = (torch.randn(size, size, generator=generator) * -0.2).to(device=device, dtype=torch.float32).to(dtype)
+    replay = (torch.randn(size, size, generator=generator) * -0.2).to(device=device, dtype=torch.float32).to(dtype)
+    with torch.no_grad():
+        linear.weight.copy_(source)
+    payload = _processor_result(size, kept, device, dtype, 79, replay)
+    named = NamedModule(linear, "proj", "model.layers.0.proj", layer_index=0)
+    processor = _make_quik_processor(False)
+    processor.tasks["proj"] = _FakeQuikTask(payload)
+    processor.process(named)
+
+    assert "w_wq_diff" not in named.state
+    assert "wq" not in named.state
+    assert named.state["quik_result"].quantized_weight is None
+    assert torch.equal(named.state["quik_result"].codes, payload.codes)
+    assert torch.equal(linear.weight.data, replay)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_processor_wq_handoff_through_eora(device):
+    size, kept, dtype = 64, 8, torch.float16
+    generator = torch.Generator().manual_seed(83)
+    linear = torch.nn.Linear(size, size, bias=False, device=device, dtype=dtype)
+    with torch.no_grad():
+        linear.weight.copy_(
+            (torch.randn(size, size, generator=generator) * 0.2).to(device=device, dtype=dtype)
+        )
+    replay = (torch.randn(size, size, generator=generator) * 0.2).to(device=device, dtype=dtype)
+    payload = _processor_result(size, kept, device, dtype, 89, replay)
+    named = NamedModule(linear, "proj", "model.layers.0.proj", layer_index=0)
+    processor = _make_quik_processor(True)
+    processor.tasks["proj"] = _FakeQuikTask(payload)
+    processor.process(named)
+
+    eora = EoraProcessor.__new__(EoraProcessor)
+    eora.draw_progress = lambda *args, **kwargs: None
+    eora.record_stat_row = lambda *args, **kwargs: None
+    eora._finalize_eigen_scaling_matrix = lambda name: torch.eye(
+        size, dtype=torch.float64, device=device
+    )
+    lora_a = torch.ones((1, size), dtype=torch.float32, device=device)
+    lora_b = torch.ones((size, 1), dtype=torch.float32, device=device)
+    eora.eora_compute_lora = lambda **kwargs: (lora_a.clone(), lora_b.clone())
+    named.adapter_cfg = Lora(rank=1)
+    eora.process(named)
+
+    expected_weight = (replay.to(torch.float32) + 1.0).to(dtype)
+    assert torch.equal(linear.weight.data, expected_weight)
+    assert named.state["wq"].device.type == "cpu"
+    assert torch.equal(named.state["wq"], replay.cpu())
+    assert isinstance(named.state["adapter"], Lora)

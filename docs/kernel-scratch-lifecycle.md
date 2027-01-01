@@ -21323,6 +21323,107 @@ change low output bits within the oracle tolerance.  Chunk budgets are module
 constants, not environment switches, and no dense weight or decoded plane is
 cached between calls.
 
+### QUIK processor replay and EoRA diff scratch
+
+`QuikProcessor.process` keeps the dense quantized replay weight for the
+calibration forward and, when EoRA is enabled, also supplies the FP32
+`w - wq` difference and a host `wq` snapshot.  The previous processor built
+the difference with two explicit FP32 casts beside the result and copied the
+whole replay weight to CPU before the payload moved to host.
+
+Old flow:
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: three FP32 planes and a host replay copy"]
+        A0["QuikProcessor.process"] --> B0["weight.float() - replay_wq.float()"]
+        B0 --> C0["2 FP32 casts + 1 FP32 result<br/>192 MiB at 4096x4096 FP16"]
+        A0 --> D0["_result_to_cpu moves the packed payload"]
+        A0 --> E0["state wq = replay_wq.to(CPU, copy=True)<br/>32 MiB host copy"]
+        E0 --> F0["EoRA copies wq back to the target device"]
+        A0 --> G0["module.weight = replay_wq"]
+    end
+```
+
+New flow:
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: one FP32 diff plane and shared replay storage"]
+        A1["QuikProcessor.process"] --> B1["_w_minus_wq_fp32: empty FP32 plane<br/>copy_(source), sub_(replay)"]
+        B1 --> C1["1 FP32 result plane<br/>64 MiB at 4096x4096 FP16"]
+        A1 --> D1["module.weight = replay_wq<br/>drops the source weight early"]
+        A1 --> E1["_result_to_cpu moves the packed payload"]
+        A1 --> F1["state wq = replay_wq.detach()<br/>same device storage, no host copy"]
+        F1 --> G1["EoRA reads wq on the target device<br/>and stores its CPU result"]
+    end
+```
+
+`copy_` and `sub_` convert the narrow operands directly into the result
+plane, so the FP32 difference is bitwise identical to
+`weight.float() - replay_wq.float()`.  EoRA reads the live replay storage
+without modifying it and replaces `state["wq"]` with its CPU result before
+finalization, so the existing EoRA flow and final packed payload are unchanged.
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| EoRA `w_wq_diff` | Two full FP32 operand casts plus the result plane (3 planes) | One FP32 result plane; `copy_` and `sub_` convert directly |
+| Replay weight for EoRA | Full CPU copy of `replay_wq` held in `module.state["wq"]` | `state["wq"]` aliases the live replay storage on its device |
+| Source weight lifetime | Held until after payload CPU copies and the replay snapshot | Replaced by the replay weight before payload CPU copies |
+| `4096 x 4096` FP16 EoRA diff | 192.00 MiB device peak | 64.00 MiB device peak |
+| `4096 x 4096` FP16 replay snapshot | 32.00 MiB host copy | 0.00 MiB host copy |
+
+Measured with `scripts/bench_quik_processor_scratch.py` (both arms in one
+process through `scripts/bench_ab.py`), Torch `2.15.0+cu132`, a `4096 x 4096`
+FP16 projection with `kept=256` on the shared host.  `bench_ab.py --self-check`
+reported a 3.0% A/A noise floor on both GPUs.  Peak is the live allocator
+delta around one call; latency is the median of alternating rounds.
+
+| Scenario | GPU | Peak before | Peak after | Latency before | Latency after | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| EoRA diff | RTX 4090 | 192.00 MiB | 64.00 MiB | 0.4343 ms | 0.2912 ms | effect |
+| EoRA diff | RTX 5090 | 192.00 MiB | 64.00 MiB | 0.4336 ms | 0.2914 ms | effect |
+| Replay host snapshot | RTX 4090 | 32.00 MiB | 0.00 MiB | 10.1183 ms | 0.0032 ms | effect |
+| Replay host snapshot | RTX 5090 | 32.00 MiB | 0.00 MiB | 9.9792 ms | 0.0033 ms | effect |
+| Full `QuikProcessor.process` | RTX 4090 | 192.00 MiB | 64.00 MiB | 11.5403 ms | 1.3587 ms | effect |
+| Full `QuikProcessor.process` | RTX 5090 | 192.00 MiB | 64.00 MiB | 11.6662 ms | 1.3631 ms | effect |
+
+On CPU at `1024 x 1024` FP16 the process peak drops from 12.00 MiB to
+4.00 MiB and latency from 0.2075 ms to 0.1240 ms; the standalone diff latency
+is unchanged within the 3% noise floor (`0.1149` to `0.1158` ms).  The
+standalone host snapshot drops from 2.00 MiB to 0.00 MiB.
+
+```bash
+# CUDA A/B measurements (run the same command in base and branch trees):
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=$PWD /root/venv/bin/python \
+  -m scripts.bench_quik_processor_scratch --device cuda:0 --size 4096 \
+  --rounds 6 --iters 8 --diff-iters 20
+
+# Processor regressions:
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=$PWD /root/venv/bin/python -m pytest \
+  tests/test_quik_memory.py -q -rs -k processor
+```
+
+The regressions are in
+[`tests/test_quik_memory.py`](../tests/test_quik_memory.py):
+`test_processor_diff_and_replay_scratch_bounded` bounds the processor peak
+(on the base tree it reports `3.00 MiB` on CPU and `10.00 MiB` on CUDA against
+the `2.0` / `7.0` MiB bounds), checks bitwise EoRA diff parity and asserts that
+`state["wq"]` aliases the live replay storage; the FP16/BF16/FP32 boundary
+helper test covers empty rows, empty columns and a non-contiguous transposed
+replay weight; and `test_processor_without_eora_keeps_replay_only` is the
+control proving the non-EoRA path still installs only the replay weight and
+the packed payload.  `test_processor_wq_handoff_through_eora` drives the real
+`EoraProcessor.process` handoff on CPU and CUDA and confirms the GPU replay
+alias produces the same updated weight and CPU `wq` result.
+
+Limitations: ROCm, MPS and Tenstorrent hardware were not run here.  The
+processor measurement uses a synthetic `QUIKQuantResult` payload so the
+quantizer solve is excluded from both arms; the same packed payload copy
+appears in both arms.  EoRA still materializes its own FP32 difference and
+adapter tensors; this change removes the extra host replay copy and the two
+transient FP32 operand casts in the QUIK processor.
+
 ## MixLLM quantization and inference scratch
 
 MixLLM's global salience pass and output-channel mixed-precision quantizer
