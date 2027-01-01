@@ -44,6 +44,7 @@ from gptqmodel.utils.packed_repack import (
 from gptqmodel.utils.packing_math import (
     validate_narrow_affine_products,
     validate_narrow_symmetric_products,
+    zero_points_in_scale_dtype,
 )
 
 
@@ -600,3 +601,18 @@ def test_awq_machete_zero_order_and_scratch(bits, expected, device):
     assert actual.is_contiguous()
     assert (actual.view(-1, len(expected)) == torch.tensor(expected, device=device)).all()
     assert (words == 0xF6543210 - 2**32).all()
+
+
+@_CUDA_SKIP
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_machete_zero_point_conversion_peak_and_overflow(dtype):
+    zeros = torch.full((257, 16384), 255, device="cuda", dtype=torch.int32)
+    scales = torch.ones_like(zeros, dtype=dtype)
+    converted, peak = _peak_delta(zeros.device, lambda: zero_points_in_scale_dtype(scales, zeros))
+    assert peak < converted.nbytes + 10 * zeros.numel()
+    assert converted.is_contiguous()
+    assert converted.dtype == dtype
+    assert (converted == 255).all()
+    zeros[-1, -1] = torch.iinfo(torch.int32).max
+    with pytest.raises(ValueError, match="Zero points cannot be stored exactly"):
+        zero_points_in_scale_dtype(scales, zeros)

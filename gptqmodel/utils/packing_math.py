@@ -54,8 +54,15 @@ def zero_points_in_scale_dtype(
     perturbing the affine term.
     """
     converted = zeros.to(scales.dtype)
-    exact = converted.to(torch.float64) == zeros.to(torch.float64)
-    if not bool(torch.isfinite(converted).all()) or not bool(exact.all()):
+    if zeros.dtype == torch.int32:
+        # Every INT32 is finite and exact in FP64. Compare in FP64 so a
+        # nonfinite or rounded cast fails. CUDA promotes the source in the
+        # comparison kernel without materializing a second FP64 table.
+        valid = (converted.to(torch.float64) == zeros).all()
+    else:
+        exact = converted.to(torch.float64) == zeros.to(torch.float64)
+        valid = torch.isfinite(converted).all() & exact.all()
+    if not bool(valid):
         raise ValueError(
             f"Zero points cannot be stored exactly in {scales.dtype}; "
             "Machete subtracts them from the integer code before scaling."
