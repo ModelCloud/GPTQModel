@@ -144,6 +144,11 @@ diagonal block and panel straight into the torch output, so it keeps one
 shrinking MLX workspace instead of a recursive tree of assembled factors. See
 [Host FP64 Cholesky scratch](../../docs/kernel-scratch-lifecycle.md#host-fp64-cholesky-scratch).
 
+The host FP64 `solve_triangular` path releases its contiguous torch staging
+operand once MLX owns it, releases both MLX operands before allocating the
+output, and copies the solution straight into the preallocated torch output.
+See [Host FP64 triangular solve scratch](../../docs/kernel-scratch-lifecycle.md#host-fp64-triangular-solve-scratch).
+
 ## Testing
 
 Use `tests/metal_linalg_helpers.py` (`requires_metal`, `spd`, `rel`). Compare

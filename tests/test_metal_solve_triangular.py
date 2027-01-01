@@ -3,15 +3,59 @@
 """Parity and speed tests for the blocked Metal triangular solve."""
 
 import time
+import weakref
 
 import pytest
 import torch
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel_torch.linalg.solve_triangular import (
+    _solve_batched_host,
     solve_triangular,
     solve_triangular_supported,
 )
-from tests.metal_linalg_helpers import SPEED_TOLERANCE, rel, requires_metal
+from tests.metal_linalg_helpers import SPEED_TOLERANCE, mx, rel, requires_metal
+
+
+class _LiveBytesProbe(TorchDispatchMode):
+    """Peak live torch storage bytes allocated after the ignored inputs."""
+
+    def __init__(self, ignore=()):
+        super().__init__()
+        self._refs = {}
+        self.peak = 0
+        self._ignore = {
+            tensor.untyped_storage().data_ptr()
+            for tensor in ignore
+            if isinstance(tensor, torch.Tensor) and tensor.numel() > 0
+        }
+
+    def _clean(self):
+        for pointer in [key for key, (ref, _) in self._refs.items() if ref() is None]:
+            del self._refs[pointer]
+
+    def _track(self, result):
+        if isinstance(result, torch.Tensor):
+            items = [result]
+        elif isinstance(result, (tuple, list)):
+            items = [item for item in result if isinstance(item, torch.Tensor)]
+        else:
+            items = []
+        self._clean()
+        for tensor in items:
+            if tensor.numel() == 0:
+                continue
+            storage = tensor.untyped_storage()
+            pointer = storage.data_ptr()
+            if pointer in self._refs or pointer in self._ignore:
+                continue
+            self._refs[pointer] = (weakref.ref(storage), storage.nbytes())
+        self.peak = max(self.peak, sum(size for _, size in self._refs.values()))
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        result = func(*args, **(kwargs or {}))
+        self._track(result)
+        return result
 
 
 def factor(n, *, upper=False, unit=False, batch=(), seed=0):
@@ -343,4 +387,70 @@ def test_host_fp64_is_not_slower_than_torch(width, tile):
     assert metal_best <= native_best, (
         f"host FP64 solve {metal_best * 1e3:.3f} ms is slower than torch "
         f"{native_best * 1e3:.3f} ms at width={width}, n={tile}"
+    )
+
+
+def test_host_fp64_solve_peak_is_bounded_for_the_qa_layout():
+    """The host FP64 solve must not retain the staged operand beside the output.
+
+    The QA right-hand side is a permuted view, so the fast path stages one
+    contiguous torch copy before handing it to MLX.  The old code kept that
+    copy alive while exporting the MLX solution through a second full-size
+    torch buffer, peaking at two B-sized torch tensors.  The staged copy is
+    dead once MLX owns the operand and the output is written straight into its
+    final torch buffer, so only the output stays live on the torch side.
+    """
+
+    width, tile = 768, 16
+    a, b = qa_feedback_layout(width, tile)
+    a_before, b_before = a.clone(), b.clone()
+    _solve_batched_host(a, b, upper=True)
+
+    b_bytes = b.numel() * b.element_size()
+    mx.reset_peak_memory()
+    baseline = mx.get_active_memory()
+    with _LiveBytesProbe(ignore=(a, b)) as probe:
+        actual = _solve_batched_host(a, b, upper=True)
+    mlx_peak = mx.get_peak_memory() - baseline
+
+    assert torch.equal(a, a_before) and torch.equal(b, b_before)
+    assert actual.shape == b.shape
+    assert actual.dtype is torch.float64 and actual.device.type == "cpu"
+    assert actual.is_contiguous()
+    expected = torch.linalg.solve_triangular(a, b, upper=True)
+    assert rel(actual, expected) < 1e-12
+
+    # Two live torch planes (staged copy + output) measured 9.1 MiB on base;
+    # the candidate keeps only the 4.5 MiB output.
+    assert probe.peak <= int(1.25 * b_bytes), (
+        f"torch live peak {probe.peak / 2**20:.1f} MiB exceeded "
+        f"{1.25 * b_bytes / 2**20:.1f} MiB"
+    )
+    # The MLX operand and solution still coexist during the solve: a bounded
+    # two-plane control that this change deliberately leaves unchanged.
+    assert mlx_peak <= int(2.25 * b_bytes), (
+        f"MLX peak {mlx_peak / 2**20:.1f} MiB exceeded "
+        f"{2.25 * b_bytes / 2**20:.1f} MiB"
+    )
+
+
+def test_host_fp64_contiguous_control_keeps_one_output_plane():
+    """A contiguous RHS has no staging copy and must stay on the same path."""
+
+    batch, n, k = 16, 16, 768
+    generator = torch.Generator().manual_seed(17)
+    a = torch.triu(torch.randn(batch, n, n, generator=generator, dtype=torch.float64))
+    a.diagonal(dim1=-2, dim2=-1).add_(2.0)
+    b = torch.randn(batch, n, k, generator=generator, dtype=torch.float64)
+    assert b.is_contiguous()
+
+    b_bytes = b.numel() * b.element_size()
+    with _LiveBytesProbe(ignore=(a, b)) as probe:
+        actual = _solve_batched_host(a, b, upper=True)
+
+    expected = torch.linalg.solve_triangular(a, b, upper=True)
+    assert rel(actual, expected) < 1e-12
+    assert probe.peak <= int(1.25 * b_bytes), (
+        f"torch live peak {probe.peak / 2**20:.1f} MiB exceeded "
+        f"{1.25 * b_bytes / 2**20:.1f} MiB"
     )

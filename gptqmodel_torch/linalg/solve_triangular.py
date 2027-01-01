@@ -84,6 +84,13 @@ Anything below ``CPU_MIN_RHS`` columns, below ``CPU_MIN_BATCH`` batch
 entries, or below ``CPU_MIN_ELEMENTS`` right-hand-side elements is left to
 torch: there the fixed cost of two transfers and one MLX evaluation
 (~0.05 ms) is not paid back, and the measured ratios fall to 0.1-0.9x.
+
+The host solve owns its transfer scratch explicitly: the contiguous torch
+operand is released once MLX has copied it, both MLX operands are released
+after the solution is evaluated, and the solution is written straight into a
+preallocated contiguous torch output instead of through a Python bytearray.
+The peak therefore holds at most one MLX and one torch full-size plane at a
+time; the old sequence kept both torch planes beside both MLX planes.
 """
 
 from __future__ import annotations
@@ -94,6 +101,7 @@ from ._bridge import (
     metal_enabled,
     same_device,
     same_float_dtype,
+    to_mx,
     to_mx_many,
     to_torch,
 )
@@ -501,20 +509,60 @@ def _blocked_rows_contiguous(tensor: torch.Tensor) -> torch.Tensor:
     return parent.reshape(k, batch * n).T.contiguous().reshape(batch, n, k)
 
 
+def _copy_mx_fp64_into(array, out: torch.Tensor) -> None:
+    """Copy an evaluated MLX FP64 array straight into ``out``'s buffer.
+
+    The host solve already owns a contiguous torch result, so exporting the
+    MLX solution through a Python ``bytearray`` would hold a third full-size
+    copy beside the MLX array.  A single ``memmove`` writes into the final
+    output instead; both operands are native-endian FP64 with identical
+    element counts.
+    """
+
+    mx = _mx()
+    contiguous = mx.contiguous(array)
+    mx.eval(contiguous)
+    mx.synchronize()
+    if out.numel() == 0:
+        return
+    view = memoryview(contiguous)
+    nbytes = out.numel() * out.element_size()
+    if view.nbytes != nbytes:
+        raise ValueError(
+            f"MLX result holds {view.nbytes} bytes, torch output expects {nbytes}"
+        )
+    import ctypes
+
+    source = ctypes.addressof((ctypes.c_char * view.nbytes).from_buffer(view))
+    ctypes.memmove(out.data_ptr(), source, view.nbytes)
+
+
 def _solve_batched_host(A: torch.Tensor, B: torch.Tensor, *, upper: bool) -> torch.Tensor:
     """Solve the host FP64 batched envelope through MLX's CPU stream.
 
     MLX runs the same Accelerate ``trsm`` torch does, so the values match to
     ~1e-16 relative; the win comes from MLX's batched entry point.  Everything
     stays on the CPU stream: MLX cannot evaluate FP64 anywhere else.
+
+    The input right-hand side is copied once into an owned MLX array and the
+    solution is written directly into the caller's contiguous torch output.
+    The intermediate contiguous torch operand, the MLX operands and the MLX
+    solution are released before the next stage is allocated, so the peak
+    holds at most two full-size planes instead of four.
     """
 
     mx = _mx()
-    (a, b), _backing = to_mx_many((A, _blocked_rows_contiguous(B)))
+    a = to_mx(A)
+    b_contiguous = _blocked_rows_contiguous(B)
+    b = to_mx(b_contiguous)
+    del b_contiguous
     with mx.stream(mx.cpu):
         solution = mx.linalg.solve_triangular(a, b, upper=upper)
         mx.eval(solution)
-    return to_torch(solution, like=B)
+    del a, b
+    out = torch.empty(B.shape, dtype=B.dtype, device=B.device)
+    _copy_mx_fp64_into(solution, out)
+    return out
 
 
 # --- tiny MLX helpers -------------------------------------------------------

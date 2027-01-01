@@ -113,6 +113,18 @@ What changed, per op:
   as `|x|*x*x`. The data movement already runs at ~1.35 TB/s, so the residual
   is fixed per-dispatch latency (~0.2 ms) that both arms pay.
 
+## Host FP64 triangular solve scratch
+
+The host FP64 `solve_triangular` envelope used by CPTC YAQA keeps only one
+full-size MLX plane and one full-size torch plane live at a time. The old path
+retained the contiguous torch right-hand side through the solve and exported
+the MLX solution through a Python bytearray while both MLX operands were still
+live. The staged torch copy is now released once MLX owns it, the MLX operands
+are released before the output allocation, and the solution is copied straight
+into the preallocated torch output. See
+[Host FP64 triangular solve scratch](kernel-scratch-lifecycle.md#host-fp64-triangular-solve-scratch)
+for the diagrams, measured peaks and regression test.
+
 ## NFX fused kernels
 
 `gptqmodel_nfx` stores FP32 as NF28 (28 bits/value) and BF16 as NF12

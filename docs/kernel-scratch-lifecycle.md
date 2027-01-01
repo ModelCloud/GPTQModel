@@ -8181,6 +8181,93 @@ The regression is
 On base `5c06f55a9`, its order-3072 peak was 162.0 MiB against the 136.8 MiB
 bound and failed; after the change the same node passes at 126.0 MiB.
 
+## Host FP64 triangular solve scratch
+
+CPTC YAQA passes a permuted-view right-hand side to the host FP64
+``solve_triangular`` path: ``(batch, n, k)`` with strides
+``(n, 1, batch * n)``.  The old path staged one contiguous torch copy through
+``to_mx_many``, kept that copy in the returned ``_backing`` tuple while MLX
+factored and solved, then exported the MLX solution through ``to_torch``.
+All four full-size planes were alive at the export: the contiguous torch
+operand, the MLX operand, the MLX solution, and the Python ``bytearray`` that
+backed the torch output.
+
+The solve now converts the operands one stage at a time, releases the
+contiguous torch copy as soon as MLX owns its operand, releases both MLX
+operands before allocating the output, and copies the evaluated solution
+directly into the contiguous torch output with a single ``memmove``.  Values
+are unchanged bit for bit; the output still owns contiguous memory on the
+caller's device and dtype.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: staged operand and export both live"]
+        A0["_solve_batched_host A, B"] --> A1["_blocked_rows_contiguous B<br/>torch contiguous B"]
+        A1 --> A2["to_mx_many copies A and B to MLX<br/>torch B and _backing stay live"]
+        A2 --> A3["mx.linalg.solve_triangular<br/>MLX B and solution live"]
+        A3 --> A4["to_torch copies through bytearray<br/>MLX B, solution, torch B and output live"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: release each plane before the next stage"]
+        B0["_solve_batched_host A, B"] --> B1["_blocked_rows_contiguous B<br/>torch contiguous B"]
+        B1 --> B2["to_mx copies B<br/>then release the torch copy"]
+        B2 --> B3["mx.linalg.solve_triangular<br/>MLX B and solution live"]
+        B3 --> B4["release A and B<br/>allocate the contiguous torch output"]
+        B4 --> B5["_copy_mx_fp64_into memmoves the solution<br/>into the output buffer"]
+    end
+```
+
+| Stage | Before | After |
+| --- | --- | --- |
+| Torch contiguous RHS | Held by ``_backing`` through the solve and export | Released once MLX has copied the operand |
+| MLX operands | ``a`` and ``b`` stay live through export | Released after the solution is evaluated |
+| Result export | ``to_torch`` builds a Python ``bytearray`` beside the MLX solution | ``_copy_mx_fp64_into`` writes into a preallocated torch output |
+| Peak full-size planes | 4 x B (2 torch + 2 MLX) | 2 x B (1 torch + 1 MLX) |
+| Output | Contiguous owned FP64 torch tensor | Same shape, dtype, contiguity and bitwise values |
+
+Measured on the shared host CPU (MLX 0.32.4 CPU stream, torch 2.15.0+cu132,
+no MPS device; host load average 50.4 during the run) with
+``scripts/bench_solve_triangular_host_memory.py``.  ``MLX`` is the
+``mx.get_peak_memory`` delta, ``Torch`` is the peak live storage bytes from a
+``TorchDispatchMode`` probe excluding inputs, and ``Combined`` is the peak of
+their sum sampled at torch allocations.  Latency is the alternating
+``scripts/bench_ab.py`` result (``rounds=4, iters=2, warmup=1``).  Both arms
+produced bitwise-identical outputs at every shape.
+
+| Width: tile | RHS B (MiB) | MLX before / after | Torch before / after | Combined before / after | Median before / after | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 768:16 | 4.5 | 9.2 / 9.2 MiB | 9.1 / 4.5 MiB | 18.2 / 9.0 MiB | 5.1 / 4.8 ms | 1.05x, effect (noise 3.0%) |
+| 2048:16 | 32.0 | 64.5 / 64.5 MiB | 64.2 / 32.0 MiB | 128.5 / 64.0 MiB | 66.2 / 63.7 ms | 1.04x, effect (noise 3.0%) |
+| 2048:8 | 32.0 | 64.2 / 64.2 MiB | 64.1 / 32.0 MiB | 128.2 / 64.0 MiB | 64.5 / 65.2 ms | 0.99x, within noise (4.7%) |
+| 4096:16 | 128.0 | 257.0 / 257.0 MiB | 256.5 / 128.0 MiB | 513.0 / 256.0 MiB | 250.4 / 247.1 ms | 1.01x, within noise (3.6%) |
+
+The MLX peak stays at two planes because the MLX operand and solution coexist
+during the solve; the saving is the removed overlap between the torch staging
+copy, the MLX operands and the exported torch output.  The regression is
+[`test_host_fp64_solve_peak_is_bounded_for_the_qa_layout`](../tests/test_metal_solve_triangular.py).
+On base `e787ac473` it failed at a torch live peak of 9.1 MiB against the
+5.6 MiB bound (1.25 x the 4.5 MiB RHS), while the contiguous control
+``test_host_fp64_contiguous_control_keeps_one_output_plane`` passed on both
+trees.  On the change both nodes pass at 4.5 MiB.  The Metal MPS kernels
+were not run here (no MPS device on this Linux host); the changed host FP64
+path runs on MLX's CPU stream and was exercised directly.
+
+### Sibling fallback audit
+
+The remaining `gptqmodel_torch.linalg` fallback modules were audited for
+full-plane transient scratch without code changes:
+
+| Module | Working storage | Finding |
+| --- | --- | --- |
+| `solve.py` | Public `solve` delegates to the fused 64x64 `solve_ex` envelope; the private blocked `_solve_metal` path is not selected by `solve_supported` | No production full-plane scratch; private blocked path left untouched |
+| `solve_ex.py` | FP32 MPS 64x64, batch <= 16, k <= 8; input copies plus solution/info | Bounded to operands and output |
+| `inv.py`, `inv_ex.py` | 64x64 FP32, one threadgroup per matrix; global allocations are input, output and optional info vector | Bounded; no intermediate full-plane |
+| `pinv.py` | Measured shapes up to 64x224 and 128x64; W and V are bounded by the input shape | At most a few MiB; no full-plane scratch |
+| `tri_inv.py` | Level-stacked MLX arrays are lazy and unneeded widths are deleted before evaluation; root recursion holds children, corner and output | Not changed: the MPS Metal kernels cannot be executed or measured on this host, and the depth-first root assembly is the output-sized step that needs MPS validation |
+
 ## Gated delta and unit-lower solve scratch
 
 `torch_chunk_gated_delta_rule` feeds two unit-lower solves per chunk.  The old
