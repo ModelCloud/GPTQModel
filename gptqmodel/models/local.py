@@ -338,6 +338,11 @@ def local_model_loader_for_config(payload):
 
         return sew_definition(payload.get("architectures")).loader
 
+    if payload.get("model_type") == "pp_doclayout_v2" and payload.get("architectures") == ["PPDocLayoutV2Model"]:
+        from .definitions.pp_doclayout_v2 import PPDocLayoutV2FeaturesQModel
+
+        return PPDocLayoutV2FeaturesQModel.loader
+
     if payload.get("model_type") == "deformable_detr" and payload.get("architectures") == ["DeformableDetrModel"]:
         from .definitions.deformable_detr import DeformableDetrFeaturesQModel
 

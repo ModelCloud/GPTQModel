@@ -284,7 +284,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [LW-DETR Tiny](#lw-detr-tiny) | `lw_detr` |
 | [DAB-DETR ResNet-50](#dab-detr-resnet-50) | `dab-detr` |
 | [DETR ResNet-50](#detr-resnet-50), [DETR panoptic](#detr-panoptic), [DETR features](#detr-features) | `detr` |
-| [PP-DocLayoutV2](#pp-doclayoutv2) | `pp_doclayout_v2` |
+| [PP-DocLayoutV2](#pp-doclayoutv2), [features](#pp-doclayoutv2-features) | `pp_doclayout_v2` |
 | [PP-DocLayoutV3](#pp-doclayoutv3) | `pp_doclayout_v3` |
 | [PP-DocLayoutV4](#pp-doclayoutv4) | `pp_doclayout_v4` |
 | [RT-DETR R18](#rt-detr-r18) | `rt_detr` |
@@ -3527,6 +3527,19 @@ flowchart LR
     F --> G
     G --> H["Page regions in reading order"]
 ```
+
+### PP-DocLayoutV2 features
+
+Set `architectures` to `["PPDocLayoutV2Model"]` in a local copy of the
+[PP-DocLayoutV2](#pp-doclayoutv2) checkpoint. The loader accepts the original
+`model.` prefix or bare encoder and decoder weights. Pass the processed page
+as `pixel_values` to get three spatial feature maps, the initial proposal
+coordinates and the decoder states. Each decoder layer uses the same
+proposal boxes. The standalone model omits per-layer classification,
+box refinement and reading order. Use `last_hidden_state` for query features.
+
+GPTQ and plain AWQ pack six intra-scale encoder projections. The backbone,
+proposal heads and decoder stay dense.
 
 ### PP-DocLayoutV3
 
