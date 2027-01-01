@@ -238,3 +238,16 @@ def test_vptq_prefill_bounds_fp32_product_plane(monkeypatch):
     assert peak < 300 * 1024 * 1024, (
         f"prefill peak {peak / 2**20:.1f} MiB still stages the full FP32 product plane"
     )
+
+
+@requires_nvidia_cuda
+@pytest.mark.parametrize("chunk_rows", [3, 11])
+def test_strided_prefill_slices_before_flattening(chunk_rows):
+    x = torch.randn(5, 7, 32, device="cuda", dtype=torch.float16).transpose(0, 1)
+    chunks = list(vptq_torch_module._vptq_row_chunks(x, chunk_rows))
+    for chunk in chunks:
+        assert chunk.untyped_storage().data_ptr() == x.untyped_storage().data_ptr()
+        assert chunk.numel() <= chunk_rows * x.shape[-1]
+    weight = torch.eye(32, device=x.device, dtype=x.dtype)
+    actual = vptq_torch_module._vptq_chunked_fp32_reduce(x, weight, None, 35, chunk_rows)
+    torch.testing.assert_close(actual, x, rtol=0, atol=0)
