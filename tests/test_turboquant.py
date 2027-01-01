@@ -293,7 +293,7 @@ def test_materialize_does_not_overlap_key_and_value_unpack():
     )
     # Baseline unpacked both key and value indices and kept both dense scratch
     # buffers alive together (~6x output bytes).
-    assert tracker.peak <= 5 * output_bytes
+    assert tracker.peak <= 3.5 * output_bytes, tracker.peak
 
 
 def test_inplace_dequant_paths_keep_autograd():
@@ -1057,3 +1057,24 @@ def test_append_packs_key_before_quantizing_values(use_qjl):
     # QJL also needs the FP32 projection while generating the key sketch.
     budget = 33 if use_qjl else 22
     assert tracker.peak <= budget * key.numel(), tracker.peak
+
+
+def test_materialize_qjl_preserves_all_sketch_bytes():
+    cache = _make_cache()
+    _materialize(cache, *_states(length=16))
+    layer = cache.layers[0]
+    chunk = layer._chunks[0]
+    packed = chunk["k_qjl"]
+    packed.copy_(torch.arange(packed.numel()).byte().view_as(packed))
+    expected = _dequantize_prod(
+        _unpack_codes(chunk["k_indices"], 3, 64),
+        chunk["k_rms"],
+        chunk["k_residual_norm"].float(),
+        _unpack_codes(packed, 1, 64),
+        layer._key_centroids,
+        layer._mse_signs,
+        layer._qjl_signs,
+    )
+    if layer._mu_k is not None:
+        expected.add_(layer._mu_k.unsqueeze(-2))
+    assert torch.equal(layer.materialize()[0], expected)
