@@ -13405,6 +13405,150 @@ from the base commit, and an independent packed-code decoder.
 | Runtime contract | Quantization-only, no graph capture or training change; no environment switch, monkeypatch or global cache; scratch released before return |
 | Selectability | n/a: quantization API and payload layout are unchanged |
 
+### CDQuant codec and candidate scratch
+
+The CDQuant quantization path has two transient planes beyond the row-chunked
+solver: the packed-code codec and the OWC candidate planes.  The old codec
+materialized full `int64` padded planes for packing and unpacking, full expanded
+scale/offset matrices for encoding and decoding, and a separate rounded plane.
+The old solver retained a `uint8` code plane for every clipping candidate, copied
+the full work-dtype weight, cloned a damped Hessian inside every objective, CD
+and BCD call, and recomputed OWC-CD scores with a per-group host synchronization.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-plane codec and candidate staging"]
+        direction TB
+        C0["codes rows x cols"] --> C1["int64 padded plane"]
+        C1 --> C2["packed uint8 bytes"]
+        U0["packed uint8 bytes"] --> U1["int64 padded plane"]
+        U1 --> U2["uint8 codes rows x cols"]
+        A0["weight and FP16 group parameters"] --> A1["expanded scale and offset matrices"]
+        A1 --> A2["quotient and rounded planes"]
+        A2 --> A3["uint8 codes"]
+        D0["packed codes and group parameters"] --> D1["int64 unpack plane"]
+        D1 --> D2["expanded scale and offset matrices"]
+        D2 --> D3["cast codes and product plane"]
+        D3 --> D4["decoded weight"]
+        S0["row chunk"] --> S1["residual and uint8 candidate codes per group"]
+        S1 --> S2["product plane per group and refinement"]
+        H0["Hessian"] --> H1["damped clone in each objective and CD and BCD call"]
+        S0 --> S3["full work-dtype weight copy"]
+    end
+    style C1 fill:#ffccc7,stroke:#cf1322
+    style U1 fill:#ffccc7,stroke:#cf1322
+    style A1 fill:#ffccc7,stroke:#cf1322
+    style D2 fill:#ffccc7,stroke:#cf1322
+    style S1 fill:#ffccc7,stroke:#cf1322
+    style H1 fill:#ffccc7,stroke:#cf1322
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded codec and candidate scratch"]
+        direction TB
+        C1["row chunks up to 4M int32 elements"] --> C2["packed uint8 output"]
+        U1["row chunks up to 4M int32 elements"] --> U2["uint8 code output"]
+        A1["one owned quotient plane"] --> A2["round and clamp in place"]
+        A2 --> A3["uint8 codes"]
+        D1["row-chunk unpack"] --> D2["copy codes into output then group-broadcast multiply and add in place"]
+        D2 --> D3["decoded weight"]
+        S1["16M candidate element row chunk"] --> S2["one residual plane per group and no stored codes"]
+        S2 --> S3["group batches bounded to a quarter of the residual plane"]
+        H1["one shared damped Hessian per solve"] --> S3
+        S1 --> S4["chunk-local weight cast and dead-column mask"]
+    end
+    style C1 fill:#d9f7be,stroke:#237804
+    style U1 fill:#d9f7be,stroke:#237804
+    style A1 fill:#d9f7be,stroke:#237804
+    style D2 fill:#d9f7be,stroke:#237804
+    style S2 fill:#d9f7be,stroke:#237804
+    style H1 fill:#d9f7be,stroke:#237804
+```
+
+| Buffer or plane | Before | After |
+| --- | --- | --- |
+| Codec pack and unpack | Full `int64` padded plane for every row | Row chunks of at most 4M `int32` elements; direct `uint8` output |
+| Affine encode | Expanded scale/offset matrices plus separate quotient and rounded planes | One owned quotient plane; grouped broadcasts, round and clamp in place; row/group fallback for non-divisible groups |
+| Affine and weight decode | Full unpack plane, expanded scale/offset matrices, cast codes and product plane | Row-chunk unpack into the preallocated output; copy codes then multiply and add in place with group broadcasts; row-chunk fallback for non-divisible groups |
+| OWC candidate storage | Residual plus a `uint8` code plane per candidate group | Residual only; selected codes recomputed from chosen scale, offset and weight at grid assembly |
+| OWC initial and refinement products | Full per-group product plane | Group batches limited to a quarter of the stored residual plane and 4M elements; one group per batch for small shapes so peak does not grow |
+| OWC-CD refinement loop | Per-group host synchronization on every iteration | One vectorized accepted-row scatter across groups and one host index list per iteration |
+| Damped Hessian | Cloned in every objective, CD and BCD call | One shared clone per solve; FP64 near-tie check keeps its local copy |
+| Solver weight copy | Full work-dtype weight copy | Cast per row chunk; dead-column clone only for the affected chunk |
+| Solver row-chunk budget | 32M candidate elements | 16M candidate elements; small default shapes still use one chunk |
+| Retained state | No quantization scratch retained | Unchanged: no scratch or expanded weight cache retained |
+
+#### Measured impact
+
+Measured with
+[`scripts/bench_cdquant_quant_scratch.py`](../scripts/bench_cdquant_quant_scratch.py),
+which runs the base worktree at `e787ac4732c234d8bf12895f0b5837a7ea16da26`
+and the candidate tree in alternating subprocesses.  Each round measures the
+peak live storage from the Torch dispatch probe, CUDA `max_memory_allocated`
+above the pre-call baseline, the median wall time over three calls, and a
+payload digest compared bitwise across arms.  The host was shared with other
+agents (the CPU was busy with concurrent benchmarks); the GPU was idle before
+the run and no other process was pinned to it.  `CUDA_VISIBLE_DEVICES=4`
+selected one NVIDIA GeForce RTX 4090, Torch `2.15.0+cu132`, `--threads 8`,
+`--rounds 4 --iters 3`.
+
+```bash
+cd /path/to/candidate-tree
+CUDA_VISIBLE_DEVICES=4 /root/venv/bin/python \
+  scripts/bench_cdquant_quant_scratch.py \
+  --base /path/to/base-tree --candidate . --device cuda \
+  --threads 8 --rounds 4 --iters 3
+```
+
+All payload digests matched bitwise between base and candidate.  Payload
+fields are bitwise identical; diagnostic FP32 loss scalars may differ in the
+last few bits from reduction order.
+
+| Scenario | Peak live before -> after (MiB) | CUDA peak before -> after (MiB) | Peak change | Time before -> after (us) | Ratio | Noise floor |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Pack codes 1024 x 2048, 3-bit | 22.75 -> 11.75 | 22.75 -> 11.75 | -48.4% | 200.9 -> 213.7 | 1.06 | 7.4% |
+| Unpack codes 1024 x 2048 | 14.00 -> 8.00 | 14.00 -> 8.00 | -42.9% | 207.0 -> 207.6 | 1.00 | 3.0% |
+| Affine encode 1024 x 2048 | 40.14 -> 14.00 | 40.14 -> 14.00 | -65.1% | 191.6 -> 172.9 | 0.90 | 6.5% |
+| Affine decode 1024 x 2048 | 34.02 -> 18.00 | 34.02 -> 18.00 | -47.1% | 167.0 -> 156.3 | 0.94 | 5.2% |
+| CDQuant OWC 1024 x 2048 | 315.17 -> 155.82 | 346.86 -> 187.67 | -50.6% | 27590.8 -> 27950.8 | 1.01 | 3.0% |
+| CDQuant OWC-CD 1024 x 2048 | 230.67 -> 164.48 | 262.68 -> 196.49 | -28.7% | 308347.9 -> 235668.3 | 0.76 | 3.9% |
+| CDQuant default 64 x 512 | 20.99 -> 13.07 | 51.72 -> 44.49 | -37.7% | 20151.5 -> 16467.2 | 0.82 | 7.5% |
+| CDQuantLinear decode M=1 | 17.59 -> 9.57 | 36.01 -> 36.01 | -45.6% | 386.7 -> 355.1 | 0.92 | 3.0% |
+| CDQuantLinear decode M=4 | 17.62 -> 9.60 | 36.05 -> 36.05 | -45.5% | 390.7 -> 349.6 | 0.89 | 45.0% |
+| CDQuantLinear decode M=16 | 17.73 -> 9.72 | 36.19 -> 36.19 | -45.2% | 381.2 -> 343.7 | 0.90 | 9.9% |
+| CDQuantLinear prefill M=512 | 22.58 -> 14.56 | 42.00 -> 42.00 | -35.5% | 413.0 -> 451.7 | 1.09 | 73.5% |
+| CDQuantLinear prefill M=2048 | 37.58 -> 29.56 | 60.00 -> 60.00 | -21.3% | 480.4 -> 435.3 | 0.91 | 67.6% |
+
+No forward row is slower than its measured noise floor; the M=4, M=512 and
+M=2048 differences are within their shared-host noise floors.  The CUDA
+`max_memory_allocated` peak for CDQuantLinear forward is unchanged because the
+layer buffers, output and allocator blocks dominate that counter; the live
+decode probe still drops by about half.  On CPU, the codec and solver peak
+bytes are the same as the CUDA probe (for example 11.75 MiB pack and 155.82
+MiB OWC), and all targeted tests pass on both devices.  CPU latency was not
+used for the table because concurrent host load put the measured noise floor
+between 44% and 159%.
+
+The targeted regression tests are in
+[tests/test_cdquant_scratch_memory.py](../tests/test_cdquant_scratch_memory.py).
+On unmodified base `e787ac4732c234d8bf12895f0b5837a7ea16da26`, the four peak
+bound nodes fail at their intended assertions: pack/unpack held 23.86/14.68 MB
+against 18/12 MB limits, affine encode/decode held 42.09/35.67 MB against
+24 MB limits, OWC held 317.64 MB against 200 MB, and OWC-CD held 229.00 MB
+against 190 MB.  On the candidate tree all six nodes pass (CPU and CUDA for
+the codec and solver cases), the chunk-boundary control matches default
+outputs bitwise, and the vectorized group path matches the per-group fallback
+path bitwise for build, grid assembly, initial selection and refinement.
+The vectorized comparison is CPU-only; on GPU the payloads match the base
+commit bitwise, while diagnostic FP32 loss scalars differ within reduction
+order.
+
+Hardware coverage and limits: one NVIDIA GeForce RTX 4090 on a shared host,
+plus CPU x86-64.  No ROCm/AMD GPU, other CUDA architecture or multi-GPU run was
+measured.  The GPU run was shared-host, not an isolated idle-GPU benchmark;
+the noise floor column reports the spread measured in that run.
+
 ## QQQ and SINQ quantization scratch
 
 This section covers transient allocations made while **quantizing** QQQ and

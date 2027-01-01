@@ -130,6 +130,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Tetra solver and rotation scratch](kernel-scratch-lifecycle.md#tetra-solver-and-rotation-scratch)
 - [FITQ trellis quantization](fitq.md)
 - [CDQuant affine group-grid quantization](cdquant.md)
+- [CDQuant codec and candidate scratch](kernel-scratch-lifecycle.md#cdquant-codec-and-candidate-scratch)
 - [RPTQ channel-cluster affine quantization](rptq.md)
 - [KronQ bidirectional incoherence quantization](kronq.md)
 - [KronQ solver and gradient scratch](kernel-scratch-lifecycle.md#kronq-quantization-solver-and-gradient-scratch)
