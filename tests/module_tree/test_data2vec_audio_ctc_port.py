@@ -19,14 +19,16 @@ from gptqmodel import (
 )
 from gptqmodel.models.definitions.data2vec_audio import (
     Data2VecAudioClassificationQModel,
-    Data2VecAudioFrameQModel,
     Data2VecAudioCTCQModel,
     Data2VecAudioEncoderQModel,
+    Data2VecAudioFrameQModel,
 )
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.data2vec_audio.configuration import Data2VecAudioConfig
 from gptqmodel.models.ports.data2vec_audio.modeling import (
-    Data2VecAudioForAudioFrameClassification, Data2VecAudioForCTC, Data2VecAudioForSequenceClassification,
+    Data2VecAudioForAudioFrameClassification,
+    Data2VecAudioForCTC,
+    Data2VecAudioForSequenceClassification,
 )
 from gptqmodel.models.ports.wav2vec2.checkpoint import checkpoint_key
 from gptqmodel.models.ports.wav2vec2.processing import Wav2Vec2FeatureExtractor

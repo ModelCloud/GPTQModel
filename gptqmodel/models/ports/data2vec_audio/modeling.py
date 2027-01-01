@@ -7,7 +7,10 @@ from torch import nn
 from gptqmodel_torch.activations import ACT2FN
 
 from ..wav2vec2.modeling import (
-    Wav2Vec2Encoder, Wav2Vec2ForAudioFrameClassification, Wav2Vec2ForCTC, Wav2Vec2ForSequenceClassification,
+    Wav2Vec2Encoder,
+    Wav2Vec2ForAudioFrameClassification,
+    Wav2Vec2ForCTC,
+    Wav2Vec2ForSequenceClassification,
     Wav2Vec2Model,
 )
 from .configuration import Data2VecAudioConfig
