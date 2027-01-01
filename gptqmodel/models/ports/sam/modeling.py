@@ -232,9 +232,19 @@ class SamModel(TypedModelBase):
     def _make_decoder(self, config):
         return MaskDecoder(config._attn_implementation)
 
-    def set_attn_implementation(self, attn_implementation, allow_all_kernels=False):
-        super().set_attn_implementation(attn_implementation, allow_all_kernels=allow_all_kernels)
-        implementation = self.config._attn_implementation
+    def _check_and_adjust_attn_implementation(
+        self, attn_implementation, is_init_check: bool = False, allow_all_kernels: bool = False
+    ) -> str:
+        resolved = super()._check_and_adjust_attn_implementation(
+            attn_implementation, is_init_check=is_init_check, allow_all_kernels=allow_all_kernels
+        )
+        if resolved not in ("eager", "sdpa"):
+            raise ValueError(
+                f"{self.__class__.__name__} does not support attention implementation {resolved!r}."
+            )
+        return resolved
+
+    def _apply_local_attn_implementation(self, implementation: str) -> None:
         for layer in self.encoder.layers:
             layer.set_attn_implementation(implementation)
         self.mask_decoder.set_attn_implementation(implementation)

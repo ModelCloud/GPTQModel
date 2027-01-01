@@ -189,15 +189,26 @@ class Sam2Model(TypedModelBase):
         self._configure_attn()
         self.post_init()
 
-    def _configure_attn(self):
-        implementation = self.config._attn_implementation
+    def _configure_attn(self, implementation: str | None = None):
+        implementation = self.config._attn_implementation if implementation is None else implementation
         self.mask_decoder.set_attn_implementation(implementation)
         for block in (*self.embeddings.blocks, *self.encoder.layers):
             block.self_attn.attn_implementation = implementation
 
-    def set_attn_implementation(self, attn_implementation, allow_all_kernels=False):
-        super().set_attn_implementation(attn_implementation, allow_all_kernels=allow_all_kernels)
-        self._configure_attn()
+    def _check_and_adjust_attn_implementation(
+        self, attn_implementation, is_init_check: bool = False, allow_all_kernels: bool = False
+    ) -> str:
+        resolved = super()._check_and_adjust_attn_implementation(
+            attn_implementation, is_init_check=is_init_check, allow_all_kernels=allow_all_kernels
+        )
+        if resolved not in ("eager", "sdpa"):
+            raise ValueError(
+                f"{self.__class__.__name__} does not support attention implementation {resolved!r}."
+            )
+        return resolved
+
+    def _apply_local_attn_implementation(self, implementation: str) -> None:
+        self._configure_attn(implementation)
 
     def get_input_embeddings(self):
         return self.embeddings.projection
