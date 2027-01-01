@@ -198,7 +198,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [ViT-MSN Small](#vit-msn-small) | `vit_msn` |
 | [V-JEPA 2 ViT-L/16](#v-jepa-2-video-features) | `vjepa2` |
 | [BEiT Base features and classification](#beit-base), [masked BEiT](#masked-beit), [DiT RVL-CDIP](#dit-rvl-cdip) | `beit` |
-| [FocalNet Tiny classification and features](#focalnet-tiny) | `focalnet` |
+| [FocalNet Tiny classification, features and masked reconstruction](#focalnet-tiny) | `focalnet` |
 | [ConvNeXt Tiny classification and features](#convnext-tiny) | `convnext` |
 | [Hiera Tiny features and classification](#hiera-tiny), [Hiera Tiny MAE](#hiera-tiny-mae) | `hiera` |
 | [SwiftFormer L3 classification and features](#swiftformer-l3) | `swiftformer` |
@@ -1653,6 +1653,14 @@ For a 224 × 224 crop, `output = model(**model.processor(images=image))` returns
 49 normalized tokens of width 768 in `output.last_hidden_state` and their mean
 in `output.pooler_output`. Pass `output_hidden_states=True` to also get the patch
 and stage features as tokens and channel-first grids.
+
+For masked reconstruction, load a Tiny checkpoint with
+`FocalNetForMaskedImageModeling`, a learned mask token and a pixel decoder.
+Pass `bool_masked_pos` with one boolean per patch in row-major order (3,136
+per 224 × 224 image). The output contains the reconstructed image and the
+mean absolute error over masked pixels. Both image dimensions must be multiples
+of 32. The mask token and decoder stay dense. CPU checks used the pretrained
+encoder with a seeded mask token and decoder.
 
 ### ConvNeXt Tiny
 

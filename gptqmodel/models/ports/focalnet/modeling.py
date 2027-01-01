@@ -13,6 +13,7 @@ from ..donut.modeling import DonutVisionMLP
 from ..model_entry import TypedModelBase
 from ..runtime import ImageClassifierOutput, ModelOutput, can_return_tuple
 from ..segformer.modeling import _pixels, _tokens
+from ..swin.modeling import masked_pixel_loss, reconstruction_decoder
 from .checkpoint import normalize_checkpoint_state
 from .configuration import FocalNetConfig
 
@@ -109,15 +110,19 @@ class FocalNetBase(TypedModelBase):
         super().__init__(config)
         self.embeddings = PatchProjection(config.channels, config.embed_dim, config.patch_size, config.layer_norm_eps)
         self.encoder = FocalEncoder(config)
-        width = config.embed_dim << (len(config.depths) - 1)
+        width = config.hidden_size
         self.layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
 
     def get_input_embeddings(self):
         return self.embeddings.projection
 
-    def _features(self, pixel_values, output_hidden_states):
+    def _features(self, pixel_values, output_hidden_states, bool_masked_pos=None):
         pixels = pixel_values.to(dtype=self.get_input_embeddings().weight.dtype)
-        tokens, grids = self.encoder(self.embeddings(pixels), output_hidden_states)
+        grid = self.embeddings(pixels)
+        if bool_masked_pos is not None:
+            mask = bool_masked_pos.reshape(grid.size(0), 1, *grid.shape[-2:])
+            grid = torch.where(mask, self.embeddings.mask_token.view(1, -1, 1, 1), grid)
+        tokens, grids = self.encoder(grid, output_hidden_states)
         tokens = self.layernorm(tokens)
         return FocalNetOutput(
             last_hidden_state=tokens,
@@ -149,3 +154,40 @@ class FocalNetForImageClassification(FocalNetBase):
             raise ValueError("FocalNet supports classifier inference only")
         output = self._features(pixel_values, output_hidden_states)
         return ImageClassifierOutput(logits=self.classifier(output.pooler_output), hidden_states=output.hidden_states)
+
+
+@dataclass
+class FocalNetReconstructionOutput(ModelOutput):
+    loss: torch.Tensor | None = None
+    reconstruction: torch.Tensor | None = None
+    hidden_states: tuple | None = None
+    reshaped_hidden_states: tuple | None = None
+
+
+class FocalNetForMaskedImageModeling(FocalNetBase):
+    def __init__(self, config):
+        super().__init__(config)
+        stride = config.encoder_stride
+        if stride != 8 * config.patch_size:
+            raise ValueError("FocalNet reconstruction requires encoder_stride equal to eight patch widths")
+        self.embeddings.mask_token = nn.Parameter(torch.zeros(1, 1, config.embed_dim))
+        self.decoder = reconstruction_decoder(config)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, pixel_values, bool_masked_pos=None, output_hidden_states=False, **kwargs):
+        batch, _, height, width = pixel_values.shape
+        stride, patch = self.config.encoder_stride, self.config.patch_size
+        if height % stride or width % stride:
+            raise ValueError("FocalNet reconstruction dimensions must be multiples of encoder_stride")
+        if bool_masked_pos is not None:
+            if bool_masked_pos.dtype != torch.bool or bool_masked_pos.shape != (batch, height * width // patch**2):
+                raise ValueError("bool_masked_pos requires one boolean per patch per image")
+        output = self._features(pixel_values, output_hidden_states, bool_masked_pos)
+        reconstruction = self.decoder(_pixels(output.last_hidden_state, (height // stride, width // stride)))
+        return FocalNetReconstructionOutput(
+            loss=masked_pixel_loss(pixel_values, reconstruction, bool_masked_pos, patch),
+            reconstruction=reconstruction,
+            hidden_states=output.hidden_states,
+            reshaped_hidden_states=output.reshaped_hidden_states,
+        )

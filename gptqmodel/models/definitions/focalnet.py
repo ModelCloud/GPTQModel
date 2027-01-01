@@ -44,3 +44,10 @@ class FocalNetFeaturesQModel(FocalNetQModel):
     )
     modality = []
     lm_head = "layernorm"
+
+
+class FocalNetMaskedQModel(FocalNetFeaturesQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = frozenset()
+    loader = replace(FocalNetQModel.loader, model_class="gptqmodel.models.ports.focalnet.modeling.FocalNetForMaskedImageModeling")
+    lm_head = "decoder"

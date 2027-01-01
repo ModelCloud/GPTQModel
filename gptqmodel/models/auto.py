@@ -409,7 +409,7 @@ from .definitions.pp_formulanet import PPFormulaNetQModel  # noqa: E402
 from .definitions.ast import ASTFeaturesQModel, ASTQModel  # noqa: E402
 from .definitions.swin2sr import Swin2SRQModel  # noqa: E402
 from .definitions.swinv2 import Swinv2QModel, swinv2_definition  # noqa: E402
-from .definitions.focalnet import FocalNetFeaturesQModel, FocalNetQModel  # noqa: E402
+from .definitions.focalnet import FocalNetFeaturesQModel, FocalNetMaskedQModel, FocalNetQModel  # noqa: E402
 from .definitions.superglue import SuperGlueQModel  # noqa: E402
 from .definitions.lightglue import LightGlueQModel  # noqa: E402
 from .definitions.swiftformer import SwiftFormerFeaturesQModel, SwiftFormerQModel  # noqa: E402
@@ -1525,6 +1525,8 @@ def select_model_definition(model_type: str, config) -> type:
     if model_type == "cvt" and getattr(config, "architectures", None) == ["CvtModel"]:
         return CvtFeaturesQModel
 
+    if model_type == "focalnet" and getattr(config, "architectures", None) == ["FocalNetForMaskedImageModeling"]:
+        return FocalNetMaskedQModel
     if model_type == "focalnet" and getattr(config, "architectures", None) == ["FocalNetModel"]:
         return FocalNetFeaturesQModel
     if model_type == "convnext" and getattr(config, "architectures", None) == ["ConvNextModel"]:

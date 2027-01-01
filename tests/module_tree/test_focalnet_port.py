@@ -13,7 +13,6 @@ from gptqmodel import (
     AWQConfig,
     CalibrationConfig,
     DtypeConfig,
-    EagerAttn,
     GPTQConfig,
     GPTQModel,
     HubConfig,
@@ -24,7 +23,11 @@ from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.dinov2.processing import Dinov2ImageProcessor
 from gptqmodel.models.ports.focalnet.checkpoint import checkpoint_key
 from gptqmodel.models.ports.focalnet.configuration import FocalNetConfig
-from gptqmodel.models.ports.focalnet.modeling import FocalNetForImageClassification, FocalNetModel
+from gptqmodel.models.ports.focalnet.modeling import (
+    FocalNetForImageClassification,
+    FocalNetForMaskedImageModeling,
+    FocalNetModel,
+)
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
 
@@ -114,7 +117,7 @@ def test_focalnet_feature_dispatch(tmp_path):
 
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-@pytest.mark.parametrize("model_cls", [FocalNetForImageClassification, FocalNetModel])
+@pytest.mark.parametrize("model_cls", [FocalNetForImageClassification, FocalNetForMaskedImageModeling, FocalNetModel])
 def test_focalnet_packed_reload(tmp_path, method, model_cls):
     src = tmp_path / "assets"
     with torch.random.fork_rng():
@@ -128,7 +131,7 @@ def test_focalnet_packed_reload(tmp_path, method, model_cls):
         state["focalnet.encoder." + source] = state.pop("encoder." + target)
     model.save(src, state_dict=state)
     Dinov2ImageProcessor.load(_RELEASE, size=72, crop_size=64).save(src)
-    options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
+    options = {"backend": BACKEND.TORCH, "dtypes": DtypeConfig(compute=torch.bfloat16)}
     quant = method(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None)
     wrapper = GPTQModel.load(tmp_path, hub=HubConfig(subfolder="assets", offline=True), quantization=quant, **options)
     image = torch.arange(3 * 56 * 70).reshape(3, 56, 70).byte()
@@ -150,4 +153,22 @@ def test_focalnet_packed_reload(tmp_path, method, model_cls):
     with torch.inference_mode():
         pixels = loaded.processor(image)
         torch.testing.assert_close(dict(pixels), rows[0], rtol=0, atol=0)
+        if model_cls is FocalNetForMaskedImageModeling:
+            pixels = dict(pixels, bool_masked_pos=torch.arange(256)[None] % 3 == 0)
         torch.testing.assert_close(dict(loaded(**pixels)), dict(wrapper(**pixels)), atol=0, rtol=0)
+
+
+@torch.inference_mode()
+def test_focalnet_masked_reconstruction():
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    ref = oracle.FocalNetForMaskedImageModeling(oracle.FocalNetConfig(**_TINY)).eval()
+    ref.focalnet.embeddings.mask_token.normal_()
+    model = FocalNetForMaskedImageModeling(FocalNetConfig(**_TINY)).eval()
+    model.load_state_dict({checkpoint_key(k): v for k, v in ref.state_dict().items()})
+    pixels = torch.randn(2, 3, 64, 64)
+    mask = torch.arange(512).view(2, 256) % 3 == 0
+    expected = ref(pixels, bool_masked_pos=mask, output_hidden_states=True)
+    actual = model(pixels, bool_masked_pos=mask, output_hidden_states=True)
+    torch.testing.assert_close(dict(actual), dict(expected))
+    with pytest.raises(ValueError, match="boolean"):
+        model(pixels, bool_masked_pos=mask[:, :-1])
