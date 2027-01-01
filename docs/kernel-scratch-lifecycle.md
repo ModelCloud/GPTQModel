@@ -25515,3 +25515,154 @@ Limitations: measured on one RTX 4090 only; RTX 5090, ROCm, MPS and TT hardware
 were not run. The codec encode/decode budgets were left unchanged, so large
 row counts still show the existing codec peak. The shared host made latency
 noisy; the peak measurements were stable across rounds.
+
+## FITQ processor replay and EoRA diff scratch
+
+`FITQProcessor` widened both weight operands into separate full FP32 planes
+before subtracting them and copied the replay weight into a second full CPU
+tensor while the device replay was still live.  The difference now fills a
+preallocated FP32 plane in bounded row chunks, and `state["wq"]` shares the
+device replay storage.  `submodule_finalize` releases the EoRA difference
+before moving that one tensor to CPU; when EoRA is enabled, the EoRA processor
+consumes the device tensor and moves its own copy to CPU.  The task result
+fields (`streams`, `s_row`, `sign_in`, `sign_out`) are already produced on CPU
+by `FITQ.quantize_weight`, and `quantized_weight` is cleared after the replay
+tensor is adopted, so the processor's result path adds no full-plane copy.
+
+```mermaid
+flowchart TD
+    subgraph OLD_FITQ_R22["Before: full-plane widening and CPU copy"]
+        R0["FITQ result quantized_weight (module dtype)"] --> W0["module.weight.to(float32)"]
+        R0 --> C0["replay_wq.to(float32)"]
+        W0 --> D0["subtract: full FP32 diff"]
+        C0 --> D0
+        R0 --> CPU0["replay.detach().to(CPU, copy=True)"]
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW_FITQ_R22["After: bounded row staging and shared replay storage"]
+        R1["FITQ result quantized_weight (module dtype)"] --> C1["preallocated FP32 diff"]
+        W1["module.weight.data"] --> CH1["row chunk copy_ into diff slice"]
+        C1 --> CH1
+        CH1 --> SUB1["chunk.sub_(replay slice)"]
+        R1 --> SUB1
+        R1 --> WQ1["state wq shares device replay storage"]
+        WQ1 --> CPU1["EoRA or submodule_finalize moves to CPU once"]
+    end
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| EoRA difference | Two full FP32 casts plus a full FP32 subtraction plane (`fitq_processor.py:142-145`) | Preallocated FP32 plane filled by row chunks with `copy_` and `sub_`; only the result plane is live |
+| Replay staging | `replay_wq.detach().to(CPU, copy=True)` materialized a second full CPU weight beside the device replay | `state["wq"]` shares the device replay storage; `submodule_finalize` (or EoRA) moves it to CPU once |
+| Finalize order | EoRA difference still live while the CPU weight copy was materialized | `w_wq_diff` is popped before the CPU copy, then the replay storage is moved |
+| Result path | `streams`, `s_row`, signs and `quantized_weight` cleared after CPU move | Unchanged payload sizes; no new full-plane staging |
+
+Measured on an idle NVIDIA GeForce RTX 4090 (`CUDA_VISIBLE_DEVICES=0`,
+driver 615.71.10, torch 2.15.0+cu132) on a shared host (load average about
+75 with other round-22 agents, 640 logical CPUs).  The measurement shape was a
+2048 x 2048 FP16 projection with `calculate_w_wq_diff=True`.  Peak is both the
+live-storage `TorchDispatchMode` probe and the CUDA allocator delta above the
+pre-allocated inputs; latency is the median of 6 alternating rounds of 10
+iterations from `scripts/bench_ab.py`, with a 3.0% measured noise floor and a
+1.00x A/A control.
+
+| Case | Device | Peak before | Peak after | Median before | Median after | Noise | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Processor diff/replay 2048x2048 FP16 | RTX 4090 | 48.0 MiB | **16.0 MiB** | 884.8 us | **34.6 us** | 3.0% | 25.6x faster |
+| Processor diff/replay 2048x2048 FP16 | RTX 5090 | 48.0 MiB | **16.0 MiB** | 898.7 us | **33.9 us** | 3.3% | 26.5x faster |
+| Processor diff/replay 2048x2048 FP16 | CPU | 48.0 MiB | **16.0 MiB** | n/a | n/a | n/a | peak only |
+
+CPU latency was not used for a verdict: the shared host's load made the
+single-threaded arm swings wide.  The parity tests cover FP16/BF16/FP32
+projections, owned `Conv1D` transposed layout, empty rows, and a 4096 x 2048
+shape that crosses two row-chunk boundaries; every chunked difference is
+bitwise equal to `weight.to(float32) - replay.to(float32)`.  See
+[`tests/test_fitq_nvfp4_processor_memory.py`](../tests/test_fitq_nvfp4_processor_memory.py)
+and the benchmark script
+[`tests/benchmark/bench_fitq_nvfp4_processor_memory.py`](../tests/benchmark/bench_fitq_nvfp4_processor_memory.py).
+
+A repeat run after rebasing onto the latest `main` measured 903.2 us to
+35.0 us for FITQ and 1162.6 us to 254.7 us for NVFP4 with the same 48 -> 16
+and 56 -> 20 MiB peaks; the shared-host old arm varied between runs while the
+candidate arm stayed near 35 us and 255 us.
+
+Limitations: measured on one RTX 4090, one RTX 5090 and CPU only; ROCm, MPS,
+XPU and TT hardware were not run.  The task's own solver planes
+(`FITQ.quantize_weight`) are outside this processor change; the result
+payload already arrives on CPU.  The shared host made CPU latency noisy, so
+only its peak bound is reported.
+
+## NVFP4 processor replay and EoRA diff scratch
+
+`NVFP4Task.quantize` returns the reconstructed projection as a full FP32
+`weight` plane.  The processor previously cast that plane to the module dtype
+and, for `Conv1D`, transposed it with another full-plane contiguous copy; it
+then widened both source and replay weights to FP32 before subtracting and
+copied the replay weight into a second full CPU tensor.  The packed payload
+was also moved to CPU while the FP32 reconstruction plane was still live.
+Now the replay weight is cast into the module's existing weight storage in
+bounded row chunks (transposed in place for `Conv1D`), the EoRA difference is
+filled from the old values in the same pass, the solver's FP32 plane is
+released before the packed payload moves to CPU, and `state["wq"]` shares the
+replay storage until EoRA or `submodule_finalize` moves it to CPU.
+
+```mermaid
+flowchart TD
+    subgraph OLD_NVFP4_R22["Before: full-plane replay cast and widened diff"]
+        S0["NVFP4 result.weight FP32"] --> C0["to(module dtype): full replay plane"]
+        C0 --> T0["Conv1D .T.contiguous(): another full plane"]
+        C0 --> W0["module.weight.to(float32)"]
+        T0 --> W1["replay.to(float32)"]
+        W0 --> D0["subtract: full FP32 diff"]
+        W1 --> D0
+        T0 --> CPU0["replay.detach().to(CPU, copy=True)"]
+        P0["packed payload"] --> CPU1["move_to(CPU) while result.weight live"]
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW_NVFP4_R22["After: bounded replay staging and early FP32 release"]
+        S1["NVFP4 result.weight FP32"] --> CH1["row chunk cast to module dtype"]
+        CH1 --> ST1["write into module weight storage<br/>Conv1D transposed in place"]
+        W2["old module weight chunk"] --> D1["copy_ then sub_ into FP32 diff slice"]
+        CH1 --> D1
+        D1 --> DIFF1["preallocated FP32 w_wq_diff"]
+        S1 -.->|"release after staging"| DEL1["del result"]
+        DEL1 --> CPU2["move packed payload to CPU"]
+        ST1 --> WQ1["state wq shares module replay storage"]
+        WQ1 --> CPU3["EoRA or submodule_finalize moves to CPU once"]
+    end
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Replay cast and layout | Full `result.weight.to(dtype)` plane plus a full `.T.contiguous()` copy for `Conv1D` (`nvfp4_processor.py:151-156`) | Row chunks cast into the module weight storage; `Conv1D` chunks written into the transposed layout in place |
+| EoRA difference | `module.weight.to(float32) - replay.to(float32)` allocated two full casts and the result | One preallocated FP32 plane filled by row chunks from the old source values and cast replay chunk |
+| Solver plane lifetime | FP32 `result.weight` stayed live through payload transfer and state staging | Released (`del result`) after replay staging and before moving packed payloads to CPU |
+| Replay staging | `replay_weight.detach().to(CPU, copy=True)` created a second full CPU weight | `state["wq"]` shares the device replay storage; finalize moves it once |
+| Finalize order | EoRA difference still live during the CPU replay copy | `w_wq_diff` is popped before the CPU copy, then replay storage moves |
+
+Measured with the same alternating harness, host and shape as the FITQ row:
+
+| Case | Device | Peak before | Peak after | Median before | Median after | Noise | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | -------- |
+| Processor diff/replay 2048x2048 FP16 | RTX 4090 | 56.0 MiB | **20.0 MiB** | 752.6 us | **256.1 us** | 3.0% | 2.94x faster |
+| Processor diff/replay 2048x2048 FP16 | RTX 5090 | 56.0 MiB | **20.0 MiB** | 754.4 us | **257.1 us** | 3.0% | 2.93x faster |
+| Processor diff/replay 2048x2048 FP16 | CPU | 56.0 MiB | **20.0 MiB** | n/a | n/a | n/a | peak only |
+
+Parity is bitwise for the staged replay weight and the FP32 difference across
+FP16/BF16/FP32 module dtypes, linear and owned `Conv1D` layouts, empty
+zero-row/zero-column shapes, and a 2048 x 2048 shape that crosses two cast
+chunks.  The packed payload is checked to equal the task's `packed`,
+`scale_codes` and `global_scale` on CPU.  See
+[`tests/test_fitq_nvfp4_processor_memory.py`](../tests/test_fitq_nvfp4_processor_memory.py)
+and the benchmark script above.
+
+Limitations: measured on one RTX 4090, one RTX 5090 and CPU only; ROCm, MPS,
+XPU and TT hardware were not run.  The NVFP4 solver's internal scratch is
+unchanged by this processor change.  CPU latency was dominated by shared-host
+load and is not used as a speedup claim.

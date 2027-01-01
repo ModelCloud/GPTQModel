@@ -568,3 +568,28 @@ flowchart LR
 The copy preserves an earlier snapshot for any other task using it. The
 first merge still starts from zero, and an idle task returns its existing
 snapshot.
+
+### Processor replay and EoRA staging
+
+`NVFP4Processor` consumes the solver's FP32 reconstruction plane in bounded
+row chunks.  It casts the replay weight directly into the module's existing
+weight storage (transposing `Conv1D` chunks in place), accumulates the EoRA
+`w - wq` difference in one preallocated FP32 plane from the old values in the
+same pass, and releases the solver's FP32 plane before moving the packed
+payload to CPU.  The replay weight is shared with `state["wq"]` on the device
+and moved to CPU once by EoRA or `submodule_finalize`, after the EoRA
+difference is released.
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Replay cast and layout | Full target-dtype cast plus a full `Conv1D` transpose copy | Bounded row-chunk cast into the module weight storage; in-place transposed writes |
+| EoRA difference | Two full FP32 casts plus a full subtraction plane | One preallocated FP32 plane filled by row chunks |
+| Solver plane lifetime | FP32 `result.weight` live through payload transfer | Released after replay staging, before packed payload moves to CPU |
+| Replay staging | Full CPU copy beside the device replay | Shared device storage; one CPU move at finalize or in EoRA |
+
+At 2048 x 2048 FP16 on an RTX 4090 the processor peak drops from 56.0 MiB to
+20.0 MiB and the staging pass from 752.6 us to 256.1 us (6 alternating rounds,
+3.0% noise floor); on an RTX 5090 it moves 754.4 us to 257.1 us with the same
+20.0 MiB peak.  See
+[NVFP4 processor replay and EoRA diff scratch](kernel-scratch-lifecycle.md#nvfp4-processor-replay-and-eora-diff-scratch)
+for the diagrams, CPU row and limitations.
