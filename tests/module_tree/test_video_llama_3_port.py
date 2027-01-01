@@ -207,3 +207,17 @@ def test_processor_and_checkpoint_quantized_round_trip(tmp_path, quantizer):
     expected = model.model.vision_tower.patch_embedding.weight.bfloat16()
     torch.testing.assert_close(packed.model.model.vision_tower.patch_embedding.weight, expected)
     assert packed.generate(**data, do_sample=False, max_new_tokens=2).shape[-1] > data.input_ids.shape[-1]
+
+
+def test_video_compression_accepts_unscaled_bytes():
+    from gptqmodel.models.ports.video_llama_3.processing import VideoLlama3VideoProcessor
+
+    processor = VideoLlama3VideoProcessor(patch_size=4, do_resize=False, do_rescale=False, do_normalize=False)
+    video = torch.full((3, 3, 8, 16), 255, dtype=torch.uint8)
+    video[2, :, :, 8:] = 0
+    options = {"input_data_format": "channels_first", "do_sample_frames": False, "return_tensors": "pt"}
+    packed = processor(videos=video, **options)
+    expected = processor(videos=video.float(), **options)
+    assert packed.pixel_values_videos.dtype == torch.uint8
+    assert packed.video_compression_mask.tolist() == [True, True, True, False, False, True]
+    torch.testing.assert_close(packed.video_compression_mask, expected.video_compression_mask)
