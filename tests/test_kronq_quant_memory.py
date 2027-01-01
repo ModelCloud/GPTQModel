@@ -13,6 +13,7 @@ keep an independent small-shape parity control.
 
 from __future__ import annotations
 
+import threading
 import weakref
 from types import SimpleNamespace
 
@@ -22,13 +23,19 @@ import torch.nn as nn
 from torch.utils._python_dispatch import TorchDispatchMode
 
 import gptqmodel.quantization.kronq as kronq_module
+from gptqmodel.looper.kronq_processor import KronQProcessor
+from gptqmodel.looper.named_module import NamedModule
+from gptqmodel.nn_modules.qlinear.kronq import KronQLinear
+from gptqmodel.quantization.config import FORMAT, KronQConfig
 from gptqmodel.quantization.kronq import (
+    KronQ,
     biip_preprocess,
     fit_kronq_grid,
     kronq_signs,
     solve_kronq_weight,
 )
 from gptqmodel.quantization.kronq_grad import collect_kronq_gradients
+from gptqmodel.utils.backend import BACKEND
 
 
 MIB = 1024 * 1024
@@ -37,10 +44,15 @@ MIB = 1024 * 1024
 class _LiveBytes(TorchDispatchMode):
     """Peak bytes of fresh tensor storages allocated inside the block."""
 
-    def __init__(self):
+    def __init__(self, ignore=()):
         super().__init__()
         self._refs = {}
         self.peak = 0
+        self._ignore = {
+            tensor.untyped_storage().data_ptr()
+            for tensor in ignore
+            if isinstance(tensor, torch.Tensor) and tensor.numel() > 0
+        }
 
     def _clean(self):
         for ptr in [p for p, (ref, _) in self._refs.items() if ref() is None]:
@@ -64,7 +76,7 @@ class _LiveBytes(TorchDispatchMode):
                 continue
             storage = tensor.untyped_storage()
             ptr = storage.data_ptr()
-            if ptr not in self._refs:
+            if ptr not in self._refs and ptr not in self._ignore:
                 self._refs[ptr] = (weakref.ref(storage), storage.nbytes())
         self.peak = max(self.peak, self._live())
         return result
@@ -313,3 +325,174 @@ def test_kronq_gradient_hook_bounds_scratch():
     assert diagonal.shape == (2048,)
     assert torch.isfinite(diagonal).all()
     assert (diagonal > 0).any()
+
+
+def _processor_process_fixture(device, dtype, rows=2048, cols=2048):
+    torch.manual_seed(17)
+    linear = nn.Linear(cols, rows, bias=False, dtype=dtype, device=device)
+    weight = torch.randn(rows, cols, dtype=dtype, device=device)
+    linear.weight.data.copy_(weight)
+    replay = torch.randn(rows, cols, dtype=dtype, device=device)
+    named = NamedModule(
+        linear, "proj", "model.layers.0.self_attn.q_proj", layer_index=0
+    )
+    result = SimpleNamespace(
+        codes=torch.zeros(
+            (rows, cols // 2), dtype=torch.uint8, device=device
+        ),
+        scale=torch.ones((rows, 1), dtype=torch.float16, device=device),
+        zero=torch.zeros((rows, 1), dtype=torch.float16, device=device),
+        gid=None,
+        input_mul=torch.ones((cols,), dtype=torch.float16, device=device),
+        output_mul=torch.ones((rows,), dtype=torch.float16, device=device),
+        quantized_weight=replay,
+        stats={},
+    )
+
+    class _Task:
+        nsamples = 1
+
+        def quantize(self):
+            return result, 0.0, 0.0
+
+        def free(self):
+            pass
+
+    processor = object.__new__(KronQProcessor)
+    processor.calculate_w_wq_diff = True
+    processor.tasks = {"proj": _Task()}
+    processor.lock = threading.RLock()
+    processor.draw_progress = lambda *args, **kwargs: None
+    processor.record_stat_row = lambda *args, **kwargs: None
+    return processor, named, weight, replay
+
+
+@pytest.mark.parametrize(
+    "device", ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+)
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+def test_kronq_processor_diff_matches_fp32_reference(device, dtype):
+    processor, named, weight, replay = _processor_process_fixture(
+        device, dtype, rows=37, cols=29
+    )
+    KronQProcessor.process(processor, named)
+    expected = weight.to(dtype=torch.float32) - replay.to(dtype=torch.float32)
+    assert torch.equal(named.state["w_wq_diff"], expected)
+    assert torch.equal(named.weight.data, replay)
+    assert (
+        named.state["wq"].untyped_storage().data_ptr()
+        == replay.untyped_storage().data_ptr()
+    )
+
+
+@pytest.mark.parametrize(
+    "device", ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+)
+def test_kronq_processor_diff_and_replay_stay_bounded(device):
+    processor, named, _, replay = _processor_process_fixture(
+        device, torch.float16
+    )
+    probe = _LiveBytes([named.weight.data, replay])
+    with probe:
+        KronQProcessor.process(processor, named)
+    # The previous expression held two full FP32 casts beside the result and
+    # a second full CPU copy of the replay weight (48 MiB at this shape).
+    assert probe.peak <= 24 * MIB, (
+        f"KronQ processor held {probe.peak / MIB:.1f} MiB; expected bounded diff"
+    )
+    assert (
+        named.state["wq"].untyped_storage().data_ptr()
+        == replay.untyped_storage().data_ptr()
+    )
+
+
+@pytest.mark.parametrize(
+    "device", ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+)
+def test_kronq_task_quantize_does_not_clone_working_weight(device):
+    rows, cols = 256, 256
+    torch.manual_seed(19)
+    layer = nn.Linear(cols, rows, bias=False, dtype=torch.float32, device=device)
+    named = NamedModule(layer, "proj", "model.layers.0.proj", layer_index=0)
+    task = KronQ(
+        named,
+        KronQConfig(
+            bits=4,
+            group_size=-1,
+            rotation="none",
+            alpha=0.0,
+            block_size=256,
+            desc_act=False,
+        ),
+    )
+    try:
+        task.add_batch(
+            torch.eye(cols, dtype=torch.float32, device=device),
+            None,
+            batch_index=0,
+        )
+        probe = _LiveBytes()
+        with probe:
+            result, _, _ = task.quantize()
+    finally:
+        task.free()
+    assert result.codes.shape == (rows, cols // 2)
+    # A clone_module call adds one full FP32 working plane (0.25 MiB here)
+    # beside the BiIP working copy; 1.85 MiB bounds the clone-free path.
+    assert probe.peak <= int(1.85 * MIB), (
+        f"KronQ task held {probe.peak / MIB:.3f} MiB; expected no weight clone"
+    )
+
+
+@pytest.mark.parametrize(
+    "device", ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+)
+def test_kronq_pack_copies_payload_without_target_staging(device):
+    rows, cols, bits = 1024, 1024, 4
+    module = KronQLinear(
+        bits=bits,
+        in_features=cols,
+        out_features=rows,
+        group_size=-1,
+        desc_act=False,
+        bias=False,
+        rotation="hadamard",
+        backend=BACKEND.KRONQ_TORCH,
+        format=FORMAT.KRONQ,
+        dtype=torch.float16,
+    ).to(device)
+    result = SimpleNamespace(
+        bits=bits,
+        in_features=cols,
+        out_features=rows,
+        group_size=-1,
+        rotation="hadamard",
+        codes=torch.randint(
+            0, 256, (rows, cols // 2), dtype=torch.uint8
+        ),
+        scale=torch.ones((rows, 1), dtype=torch.float16),
+        zero=torch.zeros((rows, 1), dtype=torch.float16),
+        input_mul=torch.ones((cols,), dtype=torch.float16),
+        output_mul=torch.ones((rows,), dtype=torch.float16),
+        gid=None,
+    )
+    probe = _LiveBytes(
+        [
+            result.codes,
+            result.scale,
+            result.zero,
+            result.input_mul,
+            result.output_mul,
+            *module.buffers(),
+        ]
+    )
+    with probe:
+        module.pack(kronq_result=result)
+    assert torch.equal(module.kronq_codes.cpu(), result.codes)
+    assert torch.equal(module.kronq_scale.cpu(), result.scale)
+    assert torch.equal(module.kronq_zero.cpu(), result.zero)
+    # The previous ``.to(device)`` staged a second 0.5 MiB code payload on
+    # CUDA before copying it into the destination buffer.
+    assert probe.peak <= 0.25 * MIB, (
+        f"KronQ pack staged {probe.peak / MIB:.2f} MiB on the target device"
+    )

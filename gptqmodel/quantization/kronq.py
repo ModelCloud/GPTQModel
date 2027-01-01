@@ -20,8 +20,12 @@ from typing import Any, Dict, Optional, Tuple
 
 import torch
 import torch.nn as nn
+from torch.nn.modules.conv import _ConvNd
+
+from gptqmodel_torch.layout import is_transformers_conv1d
 
 from ..utils.logger import setup_logger
+from ..utils.p2p import safe_move_to
 from .config import KronQConfig
 from .gptaq import GPTAQ, NativeHessianGPTQ
 from .gptq import (
@@ -1346,7 +1350,36 @@ class KronQ(GPTAQ):
             )
         module_name = getattr(self._named_module, "full_name", None) or self.name
         source_dtype = self.module.weight.dtype
-        weight = self.clone_module(device=self.H.device)
+        # The solver leaves borrowed inputs untouched, so the source weight
+        # can be handed over after the same shape normalization as
+        # ``clone_module`` without an unconditional FP32 copy.  The previous
+        # clone duplicated a whole weight plane while BiIP normalized its
+        # borrowed working copy.  Unsupported dtypes or FP64 metadata keep the
+        # established clone path.
+        metadata = (self.H, self.dXXT if self._use_native_delta else None, self.G)
+        direct_weight = (
+            not self._tp_pad_cols
+            and self.module.weight.dtype
+            in (torch.float16, torch.bfloat16, torch.float32)
+            and all(
+                tensor is None or tensor.dtype != torch.float64
+                for tensor in metadata
+            )
+        )
+        if direct_weight:
+            weight = self.module.weight.data
+            if weight.device != self.H.device:
+                weight = safe_move_to(weight, self.H.device)
+            if isinstance(self.module, nn.Embedding):
+                weight = weight.t()
+            elif isinstance(self.module, _ConvNd):
+                weight = weight.flatten(1)
+            elif is_transformers_conv1d(self.module):
+                weight = weight.t()
+            if not weight.is_contiguous():
+                weight = weight.contiguous()
+        else:
+            weight = self.clone_module(device=self.H.device)
         hessian = self.H
         drift = self.dXXT if self._use_native_delta else None
         result = solve_kronq_weight(

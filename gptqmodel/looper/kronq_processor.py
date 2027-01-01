@@ -22,6 +22,8 @@ from ..utils.torch import CPU
 
 log = setup_logger()
 
+_KRONQ_DIFF_CHUNK_VALUES = 1 << 22
+
 
 class KronQProcessor(GPTQProcessor):
     """Captures calibrated activations and packs KronQ BiIP payloads."""
@@ -107,6 +109,24 @@ class KronQProcessor(GPTQProcessor):
             return weight.t()
         return weight
 
+    @staticmethod
+    def _w_wq_diff(weight: torch.Tensor, replay_wq: torch.Tensor) -> torch.Tensor:
+        """Build the FP32 ``w - wq`` difference with bounded row staging."""
+
+        rows, columns = int(weight.shape[0]), int(weight.shape[1])
+        diff = torch.empty(
+            (rows, columns), dtype=torch.float32, device=weight.device
+        )
+        rows_per_chunk = max(
+            1, _KRONQ_DIFF_CHUNK_VALUES // max(1, columns)
+        )
+        for start in range(0, rows, rows_per_chunk):
+            stop = min(start + rows_per_chunk, rows)
+            chunk = diff[start:stop]
+            chunk.copy_(weight[start:stop])
+            chunk.sub_(replay_wq[start:stop])
+        return diff
+
     def process(
         self,
         module: NamedModule,
@@ -129,10 +149,7 @@ class KronQProcessor(GPTQProcessor):
 
         replay_wq = self._replay_weight(module, result.quantized_weight)
         if self.calculate_w_wq_diff:
-            w_wq_diff = (
-                module.weight.data.to(dtype=torch.float32)
-                - replay_wq.to(dtype=torch.float32)
-            )
+            w_wq_diff = self._w_wq_diff(module.weight.data, replay_wq)
         else:
             w_wq_diff = None
 
@@ -142,7 +159,11 @@ class KronQProcessor(GPTQProcessor):
             module.state["kronq_result"] = result
             if self.calculate_w_wq_diff:
                 module.state["w_wq_diff"] = w_wq_diff
-                module.state["wq"] = replay_wq.detach().to(device=CPU, copy=True)
+                # EoRA consumes this tensor before the layer leaves the device
+                # and moves its final copy to CPU itself.  Keep the replay
+                # tensor's storage instead of materializing a second full CPU
+                # weight while the device replay copy is still live.
+                module.state["wq"] = replay_wq.detach()
 
         self.record_stat_row(
             module,

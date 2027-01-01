@@ -21,6 +21,11 @@ KRONQ_LAYOUT_VERSION = LAYOUT_ID
 SUPPORTED_BITS = (2, 4)
 KRONQ_BITS = SUPPORTED_BITS
 
+# Finite scans work on bounded tiles so a full projection never materializes
+# a full-size comparison plane.
+_CODEC_CHUNK_VALUES = 1 << 18
+_FINITE_CHUNK_VALUES = 1 << 22
+
 
 def _validate_bits(bits) -> int:
     if isinstance(bits, bool) or not isinstance(bits, int) or bits not in SUPPORTED_BITS:
@@ -129,7 +134,8 @@ def _validate_codes_tensor(codes: torch.Tensor, bits: int) -> tuple[int, int]:
     if codes.dtype.is_floating_point or codes.dtype == torch.bool:
         raise TypeError("KronQ codes must be an integer tensor.")
     limit = 1 << bits
-    if bool(((codes < 0) | (codes >= limit)).any()):
+    code_min, code_max = torch.aminmax(codes)
+    if int(code_min) < 0 or int(code_max) >= limit:
         raise ValueError(f"KronQ code out of range for {bits}-bit grid.")
     per_byte = 8 // bits
     if columns % per_byte:
@@ -189,7 +195,45 @@ def _work_dtype(tensor: torch.Tensor) -> torch.dtype:
     return torch.float64 if tensor.dtype == torch.float64 else torch.float32
 
 
-def _validate_affine_params(
+def _all_finite_chunked(tensor: torch.Tensor) -> bool:
+    """Check finiteness in bounded row slices instead of one comparison plane."""
+
+    if tensor.numel() == 0:
+        return True
+    if tensor.ndim == 0:
+        return bool(torch.isfinite(tensor))
+    rows = int(tensor.shape[0])
+    if rows <= 0:
+        return True
+    row_values = max(1, tensor.numel() // rows)
+    chunk_rows = max(1, min(rows, _FINITE_CHUNK_VALUES // row_values))
+    result = None
+    for start in range(0, rows, chunk_rows):
+        stop = min(start + chunk_rows, rows)
+        finite = torch.isfinite(tensor[start:stop]).all()
+        result = finite if result is None else result & finite
+    return bool(result)
+
+
+def _validate_zero_points(
+    zero: torch.Tensor, bits: int, used_groups: torch.Tensor | None = None
+) -> None:
+    max_code = (1 << bits) - 1
+    bad_range = (zero < 0) | (zero > max_code)
+    bad_round = zero != torch.round(zero)
+    if used_groups is not None:
+        mask = used_groups.unsqueeze(0).expand_as(zero)
+        bad_range = bad_range & mask
+        bad_round = bad_round & mask
+    invalid = bad_range.any() | bad_round.any()
+    if not bool(invalid):
+        return
+    if bool(bad_range.any()):
+        raise ValueError(f"KronQ zero points must be in [0, {max_code}].")
+    raise ValueError("KronQ zero points must be integer-valued.")
+
+
+def _prepare_affine_params(
     scale: torch.Tensor,
     zero: torch.Tensor,
     rows: int,
@@ -198,21 +242,45 @@ def _validate_affine_params(
     gid,
     group_size,
     device: torch.device,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """Validate and broadcast affine parameters to ``[rows, columns]``."""
+):
+    """Validate affine parameters and return compact column selection data.
+
+    The returned tuple is ``(scale, zero, column_index, row_broadcast)``.
+    ``row_broadcast`` marks per-row parameters of shape ``[rows]``; otherwise
+    ``scale`` and ``zero`` hold ``[rows, groups]`` and ``column_index`` maps
+    each input column to its group.  Keeping the stored grid compact avoids
+    expanding two ``[rows, columns]`` planes before every decode or encode.
+    """
 
     bits = _validate_bits(bits)
-    max_code = (1 << bits) - 1
     if not isinstance(scale, torch.Tensor) or not isinstance(zero, torch.Tensor):
         raise TypeError("KronQ scale and zero must be torch.Tensors.")
     if scale.device != device or zero.device != device:
         raise ValueError("KronQ scale, zero and weight must share a device.")
     if not scale.is_floating_point() or not zero.is_floating_point():
         raise ValueError("KronQ affine parameters must be floating tensors.")
-    if not bool(torch.isfinite(scale).all()) or not bool(torch.isfinite(zero).all()):
-        raise ValueError("KronQ affine parameters contain non-finite values.")
-    if not bool((scale > 0).all()):
-        raise ValueError("KronQ scales must be strictly positive.")
+    if (
+        scale.numel() <= _CODEC_CHUNK_VALUES
+        and zero.numel() <= _CODEC_CHUNK_VALUES
+    ):
+        valid = (
+            torch.isfinite(scale).all()
+            & torch.isfinite(zero).all()
+            & (scale > 0).all()
+        )
+        if not bool(valid):
+            if not bool(torch.isfinite(scale).all()) or not bool(
+                torch.isfinite(zero).all()
+            ):
+                raise ValueError(
+                    "KronQ affine parameters contain non-finite values."
+                )
+            raise ValueError("KronQ scales must be strictly positive.")
+    else:
+        if not _all_finite_chunked(scale) or not _all_finite_chunked(zero):
+            raise ValueError("KronQ affine parameters contain non-finite values.")
+        if not bool((scale > 0).all()):
+            raise ValueError("KronQ scales must be strictly positive.")
     if gid is None:
         if scale.ndim == 1:
             if scale.shape != (rows,) or zero.shape != (rows,):
@@ -220,53 +288,60 @@ def _validate_affine_params(
                     f"KronQ per-row parameters must have shape {(rows,)}, "
                     f"got scale {tuple(scale.shape)} and zero {tuple(zero.shape)}."
                 )
-            scale_exp = scale[:, None].expand(rows, columns)
-            zero_exp = zero[:, None].expand(rows, columns)
-        else:
-            groups = group_count(columns, group_size)
-            if tuple(scale.shape) != (rows, groups) or tuple(zero.shape) != (rows, groups):
-                raise ValueError(
-                    f"KronQ per-group parameters must have shape {(rows, groups)}, "
-                    f"got scale {tuple(scale.shape)} and zero {tuple(zero.shape)}."
-                )
-            if groups == 1:
-                # Broadcast the single group instead of expanding it to
-                # ``[rows, columns]``, which would materialize two full-size
-                # FP32 tensors for every decoded tile.
-                scale_exp = scale
-                zero_exp = zero
-            else:
-                effective = columns if group_size in (None, -1) else int(group_size)
-                group_of_col = torch.arange(
-                    columns, device=device, dtype=torch.int64
-                ) // effective
-                scale_exp = scale.index_select(1, group_of_col)
-                zero_exp = zero.index_select(1, group_of_col)
-    else:
-        if not isinstance(gid, torch.Tensor) or gid.dtype != torch.int32:
-            raise ValueError("KronQ gid must be an int32 torch.Tensor.")
-        if gid.ndim != 1 or gid.shape != (columns,):
-            raise ValueError(
-                f"KronQ gid must have shape {(columns,)}, got {tuple(gid.shape)}."
-            )
+            _validate_zero_points(zero, bits)
+            return scale, zero, None, True
         groups = group_count(columns, group_size)
         if tuple(scale.shape) != (rows, groups) or tuple(zero.shape) != (rows, groups):
             raise ValueError(
                 f"KronQ per-group parameters must have shape {(rows, groups)}, "
                 f"got scale {tuple(scale.shape)} and zero {tuple(zero.shape)}."
             )
-        if bool((gid < 0).any()) or bool((gid >= groups).any()):
-            raise ValueError(
-                f"KronQ gid entries must be in [0, {groups - 1}]."
-            )
-        index = gid.to(device=device, dtype=torch.int64)
-        scale_exp = scale.index_select(1, index)
-        zero_exp = zero.index_select(1, index)
-    if bool(((zero_exp < 0) | (zero_exp > max_code)).any()):
-        raise ValueError(f"KronQ zero points must be in [0, {max_code}].")
-    if not bool(torch.equal(zero_exp, torch.round(zero_exp))):
-        raise ValueError("KronQ zero points must be integer-valued.")
-    return scale_exp, zero_exp
+        _validate_zero_points(zero, bits)
+        if groups == 1:
+            # A single group needs no column index or expanded plane.
+            return scale, zero, None, False
+        effective = columns if group_size in (None, -1) else int(group_size)
+        group_of_col = torch.arange(
+            columns, device=device, dtype=torch.int64
+        ) // effective
+        return scale, zero, group_of_col, False
+    if not isinstance(gid, torch.Tensor) or gid.dtype != torch.int32:
+        raise ValueError("KronQ gid must be an int32 torch.Tensor.")
+    if gid.ndim != 1 or gid.shape != (columns,):
+        raise ValueError(
+            f"KronQ gid must have shape {(columns,)}, got {tuple(gid.shape)}."
+        )
+    groups = group_count(columns, group_size)
+    if tuple(scale.shape) != (rows, groups) or tuple(zero.shape) != (rows, groups):
+        raise ValueError(
+            f"KronQ per-group parameters must have shape {(rows, groups)}, "
+            f"got scale {tuple(scale.shape)} and zero {tuple(zero.shape)}."
+        )
+    if bool(((gid < 0) | (gid >= groups)).any()):
+        raise ValueError(
+            f"KronQ gid entries must be in [0, {groups - 1}]."
+        )
+    index = gid.to(device=device, dtype=torch.int64)
+    # Validate only the groups referenced by the group map, matching the
+    # previous expanded-zero validation.
+    used = torch.zeros((groups,), dtype=torch.bool, device=device)
+    used[index] = True
+    _validate_zero_points(zero, bits, used_groups=used)
+    return scale, zero, index, False
+
+
+def _expand_affine_columns(
+    tensor: torch.Tensor,
+    column_index,
+    row_broadcast: bool,
+) -> torch.Tensor:
+    """Expand one compact grid to ``[rows, columns]`` only when it is grouped."""
+
+    if row_broadcast:
+        return tensor.unsqueeze(1)
+    if column_index is None:
+        return tensor
+    return tensor.index_select(1, column_index)
 
 
 def encode_affine(
@@ -288,17 +363,27 @@ def encode_affine(
         raise ValueError("KronQ weight must be non-empty.")
     if not weight.is_floating_point():
         raise ValueError("KronQ weight must be a floating tensor.")
-    if not bool(torch.isfinite(weight).all()):
+    if not _all_finite_chunked(weight):
         raise ValueError("KronQ weight contains non-finite values.")
     dtype = _work_dtype(weight)
-    work = weight.to(dtype)
-    scale_exp, zero_exp = _validate_affine_params(
+    scale_work, zero_work, column_index, row_broadcast = _prepare_affine_params(
         scale.to(device=weight.device, dtype=dtype),
         zero.to(device=weight.device, dtype=dtype),
         rows, columns, bits, gid, group_size, weight.device,
     )
-    ratio = torch.round(work / scale_exp) + zero_exp
-    return ratio.clamp(0, (1 << bits) - 1).to(torch.uint8)
+    max_code = (1 << bits) - 1
+    work = weight.to(
+        dtype=dtype, copy=True, memory_format=torch.contiguous_format
+    )
+    scale_exp = _expand_affine_columns(scale_work, column_index, row_broadcast)
+    work.div_(scale_exp)
+    del scale_exp
+    work.round_()
+    zero_exp = _expand_affine_columns(zero_work, column_index, row_broadcast)
+    work.add_(zero_exp)
+    del zero_exp
+    work.clamp_(0, max_code)
+    return work.to(torch.uint8)
 
 
 def decode_affine(
@@ -330,12 +415,23 @@ def decode_affine(
         raise ValueError("KronQ decode dtype must be float32 or float64.")
     if scale.dtype == torch.float64 or zero.dtype == torch.float64:
         out_dtype = torch.float64
-    scale_exp, zero_exp = _validate_affine_params(
+    scale_work, zero_work, column_index, row_broadcast = _prepare_affine_params(
         scale.to(device=codes.device, dtype=out_dtype),
         zero.to(device=codes.device, dtype=out_dtype),
         rows, columns, bits, gid, group_size, codes.device,
     )
-    return scale_exp * (codes.to(out_dtype) - zero_exp)
+    decoded = codes.to(
+        out_dtype, memory_format=torch.contiguous_format
+    )
+    zero_exp = _expand_affine_columns(zero_work, column_index, row_broadcast)
+    decoded.sub_(zero_exp)
+    del zero_exp
+    scale_exp = _expand_affine_columns(
+        scale_work, column_index, row_broadcast
+    )
+    decoded.mul_(scale_exp)
+    del scale_exp
+    return decoded
 
 
 def decode_kronq_weight(

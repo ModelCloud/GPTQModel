@@ -3,13 +3,56 @@
 
 """KronQ packed codec (kronq-v1) against independent byte and grid oracles."""
 
+import weakref
+
 import pytest
 import torch
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel.quantization import kronq_codec as codec
 
 
 DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+MIB = 1024 * 1024
+
+
+class _LiveBytes(TorchDispatchMode):
+    def __init__(self, ignore=()):
+        super().__init__()
+        self._refs = {}
+        self.peak = 0
+        self._ignore = {
+            tensor.untyped_storage().data_ptr()
+            for tensor in ignore
+            if isinstance(tensor, torch.Tensor) and tensor.numel() > 0
+        }
+
+    def _clean(self):
+        for ptr in [p for p, (ref, _) in self._refs.items() if ref() is None]:
+            del self._refs[ptr]
+
+    def _live(self):
+        self._clean()
+        return sum(size for _, size in self._refs.values())
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        result = func(*args, **(kwargs or {}))
+        if isinstance(result, torch.Tensor):
+            items = [result]
+        elif isinstance(result, (tuple, list)):
+            items = [item for item in result if isinstance(item, torch.Tensor)]
+        else:
+            items = []
+        self._clean()
+        for tensor in items:
+            if tensor.numel() == 0:
+                continue
+            storage = tensor.untyped_storage()
+            ptr = storage.data_ptr()
+            if ptr not in self._refs and ptr not in self._ignore:
+                self._refs[ptr] = (weakref.ref(storage), storage.nbytes())
+        self.peak = max(self.peak, self._live())
+        return result
 
 
 def test_bits_and_packed_geometry():
@@ -131,6 +174,15 @@ def test_encode_adds_zero_after_rounding():
     assert codes.tolist() == [[3, 3, 0]]
 
 
+def test_encode_affine_rejects_scale_that_overflows_working_dtype():
+    # Validation runs after the working-dtype cast, as in the original path.
+    weight = torch.zeros((1, 4), dtype=torch.float32)
+    scale = torch.tensor([1e300], dtype=torch.float64)
+    zero = torch.zeros((1,), dtype=torch.float64)
+    with pytest.raises(ValueError, match="non-finite"):
+        codec.encode_affine(weight, scale, zero, bits=4, group_size=-1)
+
+
 def test_encode_decode_grouped_with_gid():
     weight = torch.tensor([[0.5, 0.5, 0.5, 0.5]], dtype=torch.float64)
     scales = torch.tensor([[0.5, 1.0]], dtype=torch.float64)
@@ -237,3 +289,116 @@ def test_validate_kronq_tensors_accepts_and_rejects():
             gid=None, in_features=8, out_features=4, bits=4,
             group_size=4, rotation="hadamard",
         )
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize("layout", ["row", "group", "gid"])
+def test_chunked_affine_matches_explicit_reference(device, dtype, layout):
+    torch.manual_seed(31)
+    rows, columns, group_size, bits = 67, 96, 16, 4
+    groups = columns // group_size
+    weight = torch.randn((rows, columns), dtype=dtype, device=device)
+    codes = torch.randint(
+        0, 1 << bits, (rows, columns), dtype=torch.uint8, device=device
+    )
+    scale = (
+        torch.rand((rows,), dtype=dtype, device=device) * 0.1 + 0.05
+    )
+    zero = torch.randint(
+        0, 1 << bits, (rows,), dtype=dtype, device=device
+    )
+    gid = None
+    if layout != "row":
+        scale = torch.rand((rows, groups), dtype=dtype, device=device) * 0.1 + 0.05
+        zero = torch.randint(
+            0, 1 << bits, (rows, groups), dtype=dtype, device=device
+        )
+    if layout == "gid":
+        gid = (
+            torch.arange(columns, device=device, dtype=torch.int64)
+            // group_size
+        ).to(torch.int32)
+        gid = gid[torch.randperm(columns, device=device)]
+        scale_cols = scale.index_select(1, gid.to(torch.int64))
+        zero_cols = zero.index_select(1, gid.to(torch.int64))
+    elif layout == "group":
+        columns_index = (
+            torch.arange(columns, device=device, dtype=torch.int64) // group_size
+        )
+        scale_cols = scale.index_select(1, columns_index)
+        zero_cols = zero.index_select(1, columns_index)
+    else:
+        scale_cols = scale[:, None].expand(rows, columns)
+        zero_cols = zero[:, None].expand(rows, columns)
+
+    expected_codes = (
+        torch.round(weight / scale_cols) + zero_cols
+    ).clamp(0, (1 << bits) - 1).to(torch.uint8)
+    actual_codes = codec.encode_affine(
+        weight, scale, zero, bits, gid=gid, group_size=group_size
+    )
+    assert torch.equal(actual_codes, expected_codes)
+
+    expected_decoded = scale_cols * (codes.to(dtype) - zero_cols)
+    actual_decoded = codec.decode_affine(
+        codes, scale, zero, bits, gid=gid, group_size=group_size, dtype=dtype
+    )
+    assert torch.equal(actual_decoded, expected_decoded)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_decode_and_encode_bounds_grouped_scratch(device):
+    rows, columns, group_size, bits = 1024, 4096, 128, 4
+    groups = columns // group_size
+    scale = (
+        torch.rand((rows, groups), device=device) * 0.05 + 0.01
+    ).to(torch.float16)
+    zero = torch.randint(
+        0, 1 << bits, (rows, groups), device=device
+    ).to(torch.float16)
+    gid = (
+        torch.arange(columns, device=device, dtype=torch.int64) // group_size
+    ).to(torch.int32)
+    codes = torch.randint(
+        0, 1 << bits, (rows, columns), dtype=torch.uint8, device=device
+    )
+    weight = torch.randn((rows, columns), dtype=torch.float32, device=device)
+    inputs = [codes, scale, zero, gid, weight]
+    with torch.no_grad():
+        decode_probe = _LiveBytes(inputs)
+        with decode_probe:
+            decoded = codec.decode_affine(
+                codes, scale, zero, bits, gid=gid, group_size=group_size
+            )
+        encode_probe = _LiveBytes(inputs)
+        with encode_probe:
+            encoded = codec.encode_affine(
+                weight, scale, zero, bits, gid=gid, group_size=group_size
+            )
+    assert decoded.shape == weight.shape
+    assert encoded.shape == (rows, columns)
+    # Base expands both grids into full FP32 planes at once (64/68 MiB).
+    # The change expands one grid at a time and folds it in place.
+    assert decode_probe.peak <= 34 * MIB, (
+        f"decode held {decode_probe.peak / MIB:.1f} MiB"
+    )
+    assert encode_probe.peak <= 34 * MIB, (
+        f"encode held {encode_probe.peak / MIB:.1f} MiB"
+    )
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_affine_validation_ignores_unused_gid_groups(device):
+    rows, columns, group_size, bits = 3, 8, 4, 4
+    scale = torch.ones((rows, 2), dtype=torch.float16, device=device)
+    zero = torch.zeros((rows, 2), dtype=torch.float16, device=device)
+    zero[:, 1] = 99.0  # Unused by the gid below.
+    gid = torch.zeros((columns,), dtype=torch.int32, device=device)
+    codes = torch.zeros((rows, columns), dtype=torch.uint8, device=device)
+    decoded = codec.decode_affine(
+        codes, scale, zero, bits, gid=gid, group_size=group_size
+    )
+    assert torch.equal(
+        decoded, torch.zeros((rows, columns), dtype=torch.float32, device=device)
+    )
