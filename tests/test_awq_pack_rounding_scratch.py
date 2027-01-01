@@ -682,3 +682,25 @@ def test_gemm_pack_bounds_affine_scratch_and_preserves_words(device):
     assert torch.equal(module.scales, scales.T)
     assert probe.peak_bytes <= (8 << 20) + module.qweight.nbytes
     assert probe.max_bytes <= 4 << 20, probe.peak_bytes
+
+
+@pytest.mark.parametrize("field", ["scales", "zeros"])
+@pytest.mark.parametrize("bad_shape", [(1, 2), (128, 3)])
+def test_gemm_pack_rejects_malformed_affine_grid_before_replacing_buffers(field, bad_shape):
+    from gptqmodel.nn_modules.qlinear.gemm_awq import AwqGEMMLinear
+
+    linear = torch.nn.Linear(256, 128, bias=False, dtype=torch.float16)
+    module = torch.nn.Module()
+    module.bits = 4
+    module.group_size = 128
+    grid = {
+        "scales": torch.ones(128, 2, dtype=torch.float16),
+        "zeros": torch.zeros(128, 2, dtype=torch.int32),
+    }
+    AwqGEMMLinear.pack(module, linear, **grid)
+    original = dict(module.named_buffers())
+    grid[field] = grid[field].new_ones(bad_shape)
+    with pytest.raises(ValueError, match=rf"{field}.*shape"):
+        AwqGEMMLinear.pack(module, linear, **grid)
+    for name, tensor in original.items():
+        assert getattr(module, name) is tensor
