@@ -224,6 +224,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [LayoutLMv3 Base](#layoutlmv3-base), [FUNSD token classification](#layoutlmv3-funsd), [document QA](#layoutlmv3-document-qa) | `layoutlmv3` |
 | [BridgeTower retrieval and masked tokens](#bridgetower-retrieval) | `bridgetower` |
 | [ViLT VQA](#vilt-vqa), [ViLT NLVR2](#vilt-nlvr2), [ViLT retrieval](#vilt-retrieval) | `vilt` |
+| [GroupViT vision](#groupvit-vision) | `groupvit_vision_model` |
 | [GroupViT scoring and segmentation](#groupvit-image-text-scoring) | `groupvit` |
 | [CLAP fused and unfused](#clap) | `clap` |
 | [CLIPSeg vision encoder](#clipseg-vision-encoder) | `clipseg_vision_model` |
@@ -2305,6 +2306,17 @@ Calibrate with image rows from `dict(model.processor(images=image))`.
 GPTQ and plain AWQ pack 48 projections across the 12 vision blocks.
 The text encoder, bridges, fusion layers and selected head stay dense.
 AWQ applies no scale folds.
+
+### GroupViT vision
+
+To extract group features from [GroupViT GCC-YFCC](#groupvit-image-text-scoring),
+save its `vision_config` as `config.json` with model type `groupvit_vision_model`
+and architecture `GroupViTVisionModel`. Copy `preprocessor_config.json` and
+save the `vision_model.` weights with their prefix in `model.safetensors`.
+Pass `pixel_values` to obtain the eight final group tokens in `last_hidden_state`
+and their mean in `pooler_output`. GPTQ and plain AWQ pack six projections
+in each of the six first-stage blocks. Group assignment and later stages
+stay dense. Use eager attention.
 
 ### GroupViT image-text scoring
 

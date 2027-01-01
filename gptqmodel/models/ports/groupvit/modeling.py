@@ -9,9 +9,9 @@ from torch.nn import functional as F
 
 from ..model_entry import TypedModelBase
 from ..native.clip.modeling_clip import CLIPMLP, CLIPAttn, CLIPEncoder, CLIPEncoderLayer, CLIPTextModel
-from ..runtime import ModelOutput
+from ..runtime import BaseModelOutputWithPooling, ModelOutput
 from .checkpoint import normalize_checkpoint_state
-from .configuration import GroupViTConfig
+from .configuration import GroupViTConfig, GroupViTVisionConfig
 
 
 class GroupViTAttn(CLIPAttn):
@@ -171,12 +171,15 @@ class Vision(nn.Module):
         self.stages = nn.ModuleList(Stage(c, i) for i in range(3))
         self.final_layernorm = norm(c)
 
-    def forward(self, pixels, routes=None):
+    def encode(self, pixels, routes=None):
         x = self.input_layernorm(self.patch(pixels).flatten(2).transpose(1, 2)) + self.position
         g = None
         for stage in self.stages:
             x, g = stage(x, g, routes)
-        x = self.final_layernorm(x)
+        return self.final_layernorm(x)
+
+    def forward(self, pixels, routes=None):
+        x = self.encode(pixels, routes)
         return x.mean(1) if routes is None else x
 
 
@@ -245,3 +248,25 @@ class GroupViTModel(TypedModelBase):
 
     def set_input_embeddings(self, value):
         self.text_model.set_input_embeddings(value)
+
+
+class GroupViTVisionModel(TypedModelBase):
+    config_class = GroupViTVisionConfig
+    main_input_name = "pixel_values"
+    _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
+    _supports_sdpa = False
+    _supports_flash_attn = False
+    _supports_flex_attn = False
+    _supports_attention_backend = False
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.vision_model = Vision(config)
+        self.post_init()
+
+    def get_input_embeddings(self):
+        return self.vision_model.patch
+
+    def forward(self, pixel_values):
+        tokens = self.vision_model.encode(pixel_values)
+        return BaseModelOutputWithPooling(last_hidden_state=tokens, pooler_output=tokens.mean(1))
