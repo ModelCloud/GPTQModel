@@ -162,7 +162,8 @@ class TorchFP4Linear(ForwardDtypeLockMixin, nn.Module):
         # Smallest sub-normal: a non-zero weight below it decodes to zero.
         smallest = info.tiny * info.eps
         # The stored scale may be an FP8 dtype, which has no `abs` kernel.
-        magnitudes = scale.to(torch.float32).abs()
+        # Reuse the widened grid only when the cast owns its storage.
+        magnitudes = scale.abs() if scale.dtype == torch.float32 else scale.float().abs_()
         low, high = torch.aminmax(magnitudes)
         low = float(low)
         if low == 0.0:
