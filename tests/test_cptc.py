@@ -2181,3 +2181,27 @@ def test_yaqa_flat_sequence_preserves_context(masked):
     actual = collect(batch)
     torch.testing.assert_close(actual.input, expected.input, rtol=0, atol=0)
     torch.testing.assert_close(actual.output, expected.output, rtol=0, atol=0)
+
+
+def test_yaqa_token_exclusion_iterator_survives_multiple_sequences():
+    class Teacher(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embedding = torch.nn.Embedding(8, 4)
+            self.proj = torch.nn.Linear(4, 8)
+
+        def get_input_embeddings(self):
+            return self.embedding
+
+        def forward(self, input_ids, use_cache=False):
+            return SimpleNamespace(logits=self.proj(self.embedding(input_ids)))
+
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(1)
+        model = Teacher()
+    batch = {"input_ids": torch.ones((2, 3), dtype=torch.long)}
+    sketch = collect_hessian_sketches(
+        model, {"proj": model.proj}, [batch], device="cpu", seed=1, exclude_token_ids=iter([1]),
+    )["proj"]
+    assert not sketch.input.count_nonzero()
+    assert not sketch.output.count_nonzero()
