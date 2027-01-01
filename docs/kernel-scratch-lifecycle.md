@@ -13716,9 +13716,148 @@ the solver against an independent FP64 MSE/projection oracle.
 | Numerics | Weight codes, packed bytes, scales, zeros, permutation, bounds and `quantized_weight` stay bitwise identical; decode and forward parity holds against independent references; solver FP64 statistics remain within 1e-9 relative oracle tolerance |
 | Determinism | Clustering, code ordering and per-row/per-cluster arithmetic unchanged; no new sorts, top-k, atomics or device-dependent ordering |
 | Arch coverage | CPU and NVIDIA RTX 4090 (`sm_89`) run; ROCm and other CUDA architectures were not rerun here |
-| Resources | Codec row chunk target 1M values; linear decode chunk target 1M values (one chunk per forward tile); solver staging chunk target 524,288 values; preallocated output tensors only; no retained dense or expanded cache |
+| Resources | Codec and validation row chunk target 1M values; linear decode chunk target 1M values (one chunk per forward tile); processor diff chunk target 262,144 values; solver staging chunk target 262,144 values; preallocated output tensors only; no retained dense or expanded cache |
 | Runtime contract | Eager operations on the current stream; `no KERNEL_FEATURE.GRAPH_CAPTURE`, `CONSTRAINTS.compile_level = COMPILE_LEVEL.EAGER` and forward dtype lock unchanged |
 | Selectability | No new environment switch, config field, backend or public API; existing `backend="rptq_torch"` still selects the portable path |
+
+### RPTQ processor, decode and solver residual scratch
+
+A second RPTQ scratch pass removes the remaining full-plane staging in the
+processor diff, replay packing, cluster-grid decode, activation fake-quant,
+full-tensor validation and solver statistics:
+
+1. `RPTQProcessor.process` computed `module.weight - replay_wq` through two
+   full FP32 casts plus a full FP32 difference when `calculate_w_wq_diff` was
+   enabled. It now fills the FP32 difference in 256K-value row chunks.
+2. `_install_packed_replay` built the replay module on the CPU default device
+   and then moved a second copy to the target device, while `RPTQLinear.pack`
+   staged each payload tensor through `.to(device)`. The replay buffers are
+   now moved before packing and `pack` copies directly into them.
+3. `RPTQLinear._decoded_rows` held full-tile `scale_cols` and `zero_cols`
+   planes together; it now releases the signed-code chunk and reuses one
+   broadcast plane at a time. `pack_codes`/`unpack_codes` fill 4-bit and 8-bit
+   outputs through in-place byte and nibble views instead of INT32 staging
+   planes.
+4. `_apply_activation_quant` and `_dynamic_activation_inplace` round, clamp
+   and rescale one cluster plane in place; finiteness and code-range checks
+   scan bounded 1M-value row slices instead of full boolean and absolute-value
+   planes.
+5. The GPTQ solver releases its permuted Hessian after computing the
+   inverse-Cholesky factor, and its statistics pass reuses the permutation
+   plane one at a time instead of holding scale, zero, decoded and square
+   planes together. The solver staging target is 262,144 values.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: residual full-plane staging"]
+        direction TB
+        D0["module weight and replay weight"] --> D1["two full FP32 casts"]
+        D1 --> D2["full FP32 diff plane"]
+        P0["CPU result payload"] --> P1["CPU replay buffers"]
+        P1 --> P2["full payload copy on target device"]
+        C0["decoded tile"] --> C1["scale and zero column planes together"]
+        C1 --> C2["decoded weight tile"]
+        A0["gathered activation"] --> A1["per-cluster out-of-place fake-quant planes"]
+        V0["weight, Hessian, factor, codes"] --> V1["full-tensor finite and range checks"]
+        H0["permuted Hessian"] --> H1["held through GPTQ loop"]
+        H1 --> S0["scale, zero, decoded, error and square planes"]
+    end
+    style D1 fill:#ffccc7,stroke:#cf1322
+    style D2 fill:#ffccc7,stroke:#cf1322
+    style P2 fill:#ffccc7,stroke:#cf1322
+    style C1 fill:#ffccc7,stroke:#cf1322
+    style A1 fill:#ffccc7,stroke:#cf1322
+    style V1 fill:#ffccc7,stroke:#cf1322
+    style H1 fill:#ffccc7,stroke:#cf1322
+    style S0 fill:#ffccc7,stroke:#cf1322
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded residual staging"]
+        direction TB
+        N0["module weight and replay weight"] --> N1["row-chunk FP32 diff"]
+        N1 --> N2["one FP32 diff output"]
+        P0["CPU result payload"] --> P1["pre-moved replay buffers"]
+        P1 --> P2["direct buffer copy"]
+        C0["decoded tile"] --> C1["one column plane at a time"]
+        C1 --> C2["decoded weight tile"]
+        A0["gathered activation"] --> A1["in-place per-cluster fake quant"]
+        V0["weight, Hessian, factor, codes"] --> V1["bounded row finite and range checks"]
+        H0["permuted Hessian"] --> H1["factor computed then Hessian released"]
+        H1 --> S0["one row-chunk plane at a time"]
+    end
+    style N1 fill:#d9f7be,stroke:#237804
+    style N2 fill:#d9f7be,stroke:#237804
+    style P2 fill:#d9f7be,stroke:#237804
+    style C1 fill:#d9f7be,stroke:#237804
+    style A1 fill:#d9f7be,stroke:#237804
+    style V1 fill:#d9f7be,stroke:#237804
+    style H1 fill:#d9f7be,stroke:#237804
+    style S0 fill:#d9f7be
+```
+
+Measured on an NVIDIA GeForce RTX 4090 (GPU 1, `CUDA_VISIBLE_DEVICES=1`,
+CUDA 13.2, Torch `2.15.0+cu132`, Python 3.14.4) and the shared host CPU
+(AMD Eng Sample 100-000001458-01, 320 logical CPUs). GPU 1 was idle at 1 MiB
+before and after; the host was shared with other workers (load average
+64 on the GPU run and 35 on the CPU run). GPU peak is
+`torch.cuda.max_memory_allocated()` delta around one call after a warmup; CPU
+peak is the `torch.profiler` event-tree live-byte peak around one call. Peak
+measurements are deterministic; latency used `scripts/bench_ab.py` with
+alternating arms, reporting the median of round minimums and its measured
+noise floor.
+
+| Case | Device | Before peak | After peak | Peak change |
+| --- | --- | ---: | ---: | ---: |
+| `RPTQLinear` 4096 x 4096, act 16, M=16 | CPU | 16.62 MiB | **8.62 MiB** | -8.00 MiB (-48.1%) |
+| `RPTQLinear` 4096 x 4096, act 16, M=16 | RTX 4090 | 16.62 MiB | **12.70 MiB** | -3.92 MiB (-23.6%) |
+| `RPTQLinear` 4096 x 4096, act 16, M=2048 | CPU | 80.09 MiB | **72.09 MiB** | -8.00 MiB (-10.0%) |
+| `RPTQLinear` 4096 x 4096, act 16, M=2048 | RTX 4090 | 80.09 MiB | **78.16 MiB** | -1.93 MiB (-2.4%) |
+| `RPTQLinear` 4096 x 4096, act 4 dynamic, M=16 | RTX 4090 | 16.59 MiB | **12.67 MiB** | -3.92 MiB (-23.6%) |
+| `RPTQLinear` 4096 x 4096, act 4 dynamic, M=2048 | CPU | 88.06 MiB | **72.12 MiB** | -15.94 MiB (-18.1%) |
+| `RPTQLinear` 4096 x 4096, act 4 dynamic, M=2048 | RTX 4090 | 88.06 MiB | **78.19 MiB** | -9.87 MiB (-11.2%) |
+| `RPTQLinear`, out 32, in 2048, act 4 dynamic, M=2048 | CPU | 44.03 MiB | **23.03 MiB** | -21.00 MiB (-47.7%) |
+| `RPTQProcessor` FP32 diff, 1024 x 4096 BF16 | CPU | 48.00 MiB | **34.14 MiB** | -13.86 MiB (-28.9%) |
+| `RPTQProcessor` FP32 diff, 1024 x 4096 BF16 | RTX 4090 | 48.00 MiB | **19.00 MiB** | -29.00 MiB (-60.4%) |
+| `pack_codes` 512 x 2048, 4-bit | CPU / CUDA | 8.50 MiB | **3.00 MiB** | -5.50 MiB (-64.7%) |
+| `unpack_codes` 512 x 2048, 4-bit | CPU / CUDA | 8.00 MiB | **4.00 MiB** | -4.00 MiB (-50.0%) |
+| Solver RTN 1024 x 1024 | CPU | 32.14 MiB | **13.17 MiB** | -18.97 MiB (-59.0%) |
+| Solver RTN 4096 x 4096 | RTX 4090 | 176.56 MiB | **137.56 MiB** | -39.00 MiB (-22.1%) |
+| Solver GPTQ full 1024 x 1024 | CPU | 40.14 MiB | **19.01 MiB** | -21.13 MiB (-52.6%) |
+| Solver GPTQ full 1024 x 1024 | RTX 4090 | 40.14 MiB | **24.41 MiB** | -15.73 MiB (-39.2%) |
+| Solver GPTQ full 4096 x 4096 | RTX 4090 | **330.77 MiB** | **266.77 MiB** | -64.00 MiB (-19.3%) |
+
+| Forward case | Device | Before | After | Speedup | Noise floor | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| 4096 x 4096, act 16, M=1 | RTX 4090 | 1650.9 us | 1513.1 us | 1.09x | 3.0% | effect |
+| 4096 x 4096, act 16, M=4 | RTX 4090 | 1695.4 us | 1556.1 us | 1.09x | 3.0% | effect |
+| 4096 x 4096, act 16, M=16 | RTX 4090 | 1691.7 us | 1556.3 us | 1.09x | 3.0% | effect |
+| 4096 x 4096, act 16, M=512 | RTX 4090 | 1714.5 us | 1565.0 us | 1.10x | 3.0% | effect |
+| 4096 x 4096, act 16, M=2048 | RTX 4090 | 3262.1 us | 3320.7 us | 0.98x | 3.0% | within noise |
+| 4096 x 4096, act 4 dynamic, M=1 | RTX 4090 | 5552.4 us | 5368.2 us | 1.03x | 5.6% | within noise |
+| 4096 x 4096, act 4 dynamic, M=16 | RTX 4090 | 5502.7 us | 5182.5 us | 1.06x | 3.0% | effect |
+| 4096 x 4096, act 4 dynamic, M=512 | RTX 4090 | 5795.1 us | 5501.7 us | 1.05x | 3.0% | effect |
+| 2048 x 2048, act 16, M=16 | CPU | 12.72 ms | 12.67 ms | 1.00x | 7.6% | within noise |
+| 2048 x 2048, act 16, M=512 | CPU | 32.11 ms | 32.22 ms | 1.00x | 5.6% | within noise |
+| 2048 x 2048, act 4 dynamic, M=16 | CPU | 14.36 ms | 15.27 ms | 0.94x | 6.6% | within noise |
+| 2048 x 2048, act 4 dynamic, M=512 | CPU | 38.53 ms | 38.90 ms | 0.99x | 7.2% | within noise |
+
+The regression suite is [tests/test_rptq_memory.py](../tests/test_rptq_memory.py).
+On unmodified base `53c300b74`, all 14 new peak assertions fail at their
+intended thresholds: decode forward 16.41 MiB against 14 MiB, dynamic
+activation prefill 44.03 against 30 MiB, processor weight diff 48.00 against
+40 MiB, RTN solver 32.14 against 18 MiB, GPTQ solver 40.14 against 30 MiB,
+nibble pack 8.50 against 6 MiB, and nibble unpack 8.00 against 6 MiB (CPU and
+CUDA). The 38 pre-existing nodes pass on both trees. After the change all 52
+nodes in `tests/test_rptq_memory.py` pass, and the RPTQ family
+`tests/test_rptq.py`, `tests/test_rptq_codec.py`, `tests/test_rptq_solver.py`,
+`tests/test_rptq_memory.py` and `tests/test_rptq_e2e.py` passes 160 nodes.
+A 123-tensor CPU and CUDA parity probe over odd-width codec round trips,
+chunk-boundary rows, static/dynamic activation forwards, empty batches,
+decode helpers and RTN/GPTQ full/block solvers matched the base bitwise,
+including the FP64 solver statistics; the forward A/B outputs were bitwise
+equal too.
 
 ## TesseraQ quantization scratch
 

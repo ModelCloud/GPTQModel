@@ -126,9 +126,15 @@ The forward path gathers activation columns before casting to FP32 and applies
 dynamic activation fake-quantization in place on its owned FP32 plane. The
 solver owns one permuted weight and Hessian buffer, reuses them for the GPTQ
 loop, and accumulates the FP64 MSE and projection statistics in bounded chunks.
-No dense or expanded weight cache is retained. See
-[RPTQ scratch lifecycle](kernel-scratch-lifecycle.md#rptq-scratch-lifecycle)
-for the before/after flow, measured peaks and the scratch contract.
+The EoRA FP32 weight difference is filled in row chunks, replay buffers are
+copied directly into pre-moved buffers, decode reuses one scale/zero column
+plane at a time, activation fake-quant rounds and rescales one cluster plane in
+place, finite and code-range checks scan bounded row slices, and the GPTQ
+solver releases its permuted Hessian after computing the inverse-Cholesky
+factor. No dense or expanded weight cache is retained. See
+[RPTQ scratch lifecycle](kernel-scratch-lifecycle.md#rptq-scratch-lifecycle) and
+[RPTQ residual processor, decode and solver scratch](kernel-scratch-lifecycle.md#rptq-processor-decode-and-solver-residual-scratch)
+for the before/after flows, measured peaks and the scratch contract.
 
 ## Kernel contract
 

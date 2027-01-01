@@ -26,6 +26,7 @@ from .rptq_codec import (
     LAYOUT_ID,
     SUPPORTED_ACTIVATION_BITS,
     SUPPORTED_BITS,
+    _isfinite_chunked,
     fit_affine_params,
     fit_affine_params_with_zero,
     pack_codes,
@@ -37,7 +38,7 @@ from .rptq_codec import (
 
 log = setup_logger()
 
-_RPTQ_CHUNK_VALUES = 1 << 19
+_RPTQ_CHUNK_VALUES = 1 << 18
 
 
 def _permute_weight_rows(
@@ -154,6 +155,11 @@ def _empty_cluster_reassign(
     return labels
 
 
+def _cluster_column_map(bounds: torch.Tensor, clusters: int, device: torch.device) -> torch.Tensor:
+    sizes = (bounds[1:] - bounds[:-1]).to(device=device, dtype=torch.int64)
+    return torch.repeat_interleave(torch.arange(clusters, dtype=torch.int64, device=device), sizes)
+
+
 def cluster_channels(
     channel_min: torch.Tensor,
     channel_max: torch.Tensor,
@@ -254,11 +260,6 @@ def cluster_channels(
     return ClusterPlan(perm=perm, bounds=bounds, iterations=iterations)
 
 
-def _cluster_column_map(bounds: torch.Tensor, clusters: int, device: torch.device) -> torch.Tensor:
-    sizes = (bounds[1:] - bounds[:-1]).to(device=device, dtype=torch.int64)
-    return torch.repeat_interleave(torch.arange(clusters, dtype=torch.int64, device=device), sizes)
-
-
 def _fit_cluster_grid(
     segment: torch.Tensor,
     bits: int,
@@ -344,17 +345,42 @@ def _quantize_rtn(
     return codes
 
 
+def _compute_gptq_factor(
+    hessian_perm: torch.Tensor,
+    *,
+    damping: float,
+    damp_auto_increment: float,
+    name: str,
+) -> tuple[torch.Tensor, float]:
+    """Factor one full-layer Hessian and validate the inverse factor."""
+
+    factor, used_damp = recover_damped_hessian_factor(
+        hessian_perm,
+        damp_percent=float(damping),
+        damp_auto_increment=float(damp_auto_increment),
+        name=name,
+    )
+    if factor is None:
+        raise RuntimeError(
+            f"RPTQ: Hessian factorization failed for `{name}` with "
+            f"damp_percent={damping} and damp_auto_increment={damp_auto_increment}; "
+            "refusing a silent RTN fallback."
+        )
+    if not _isfinite_chunked(factor):
+        raise RuntimeError(f"RPTQ: Hessian inverse factor is non-finite for `{name}`.")
+    factor = factor.to(device=hessian_perm.device, dtype=hessian_perm.dtype)
+    return factor, float(used_damp)
+
+
 def _quantize_gptq_columns(
     weight_perm: torch.Tensor,
-    hessian_perm: torch.Tensor,
+    factor: torch.Tensor,
     bounds: torch.Tensor,
     bits: int,
     dead_columns: Optional[torch.Tensor],
     *,
     blocksize: int,
-    damping: float,
-    damp_auto_increment: float,
-    name: str,
+    used_damp: float,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, Dict[str, Any]]:
     """GPTQ error feedback with a per-cluster grid refit at each cluster entry.
 
@@ -366,25 +392,7 @@ def _quantize_gptq_columns(
 
     rows, columns = weight_perm.shape
     clusters = int(bounds.numel() - 1)
-    # The solver owns its permuted weight and Hessian buffers; solve_rptq_weight
-    # hands over freshly allocated copies and discards them after the solve.
     work_weight = weight_perm
-    work_hessian = hessian_perm
-    factor, used_damp = recover_damped_hessian_factor(
-        work_hessian,
-        damp_percent=float(damping),
-        damp_auto_increment=float(damp_auto_increment),
-        name=name,
-    )
-    if factor is None:
-        raise RuntimeError(
-            f"RPTQ: Hessian factorization failed for `{name}` with "
-            f"damp_percent={damping} and damp_auto_increment={damp_auto_increment}; "
-            "refusing a silent RTN fallback."
-        )
-    if not bool(torch.isfinite(factor).all()):
-        raise RuntimeError(f"RPTQ: Hessian inverse factor is non-finite for `{name}`.")
-    factor = factor.to(device=work_weight.device, dtype=work_weight.dtype)
 
     code_lo = -(1 << (bits - 1))
     code_hi = (1 << (bits - 1)) - 1
@@ -555,7 +563,7 @@ def solve_rptq_weight(
         raise ValueError(f"RPTQ solver must be 'gptq' or 'rtn', got {solver!r}.")
     if hessian_mode not in ("full", "block"):
         raise ValueError(f"RPTQ hessian_mode must be 'full' or 'block', got {hessian_mode!r}.")
-    if not bool(torch.isfinite(weight).all()):
+    if not _isfinite_chunked(weight):
         raise ValueError("RPTQ weight contains non-finite values.")
     width = _validate_channel_stats(channel_min, channel_max)
     if width != columns:
@@ -589,7 +597,7 @@ def solve_rptq_weight(
             raise ValueError("RPTQ Hessian must be a two-dimensional torch tensor.")
         if tuple(hessian.shape) != (columns, columns):
             raise ValueError(f"RPTQ Hessian must have shape {(columns, columns)}, got {tuple(hessian.shape)}.")
-        if not bool(torch.isfinite(hessian).all()):
+        if not _isfinite_chunked(hessian):
             raise ValueError("RPTQ Hessian contains non-finite values.")
     if solver == "gptq":
         if hessian is None:
@@ -608,6 +616,7 @@ def solve_rptq_weight(
                 dead_columns = dead_diag
                 diagonal.masked_fill_(dead_diag, 1.0)
                 weight_perm.masked_fill_(dead_diag.unsqueeze(0), 0.0)
+            del diagonal
         else:
             dead_mask = torch.zeros(columns, dtype=torch.bool, device=device)
             for cluster in range(clusters):
@@ -647,17 +656,25 @@ def solve_rptq_weight(
         stats["hessian_mode"] = "none"
     else:
         if hessian_mode == "full":
-            codes_perm, scales, zeros, extra = _quantize_gptq_columns(
-                weight_perm,
+            factor, used_damp = _compute_gptq_factor(
                 hessian_perm,
-                bounds,
-                bits,
-                dead_columns,
-                blocksize=blocksize,
                 damping=float(damping),
                 damp_auto_increment=float(damp_auto_increment),
                 name=name or "rptq",
             )
+            # Release the permuted Hessian before the GPTQ loop allocates its
+            # codes and trailing error-update plane.
+            hessian_perm = None
+            codes_perm, scales, zeros, extra = _quantize_gptq_columns(
+                weight_perm,
+                factor,
+                bounds,
+                bits,
+                dead_columns,
+                blocksize=blocksize,
+                used_damp=used_damp,
+            )
+            del factor
         else:
             codes_perm, scales, zeros, extra = _quantize_gptq_clusters(
                 weight_perm,
@@ -685,22 +702,30 @@ def solve_rptq_weight(
     projection_sum = torch.zeros((), dtype=torch.float64, device=device)
     for start in range(0, rows, rows_per_chunk):
         stop = min(start + rows_per_chunk, rows)
-        scale_cols = scales[start:stop].to(device=device, dtype=work_dtype)[:, cluster_of_column]
+        decoded_perm = codes_perm[start:stop].to(work_dtype)
         zero_cols = zeros[start:stop].to(device=device, dtype=work_dtype)[:, cluster_of_column]
-        decoded_perm = scale_cols * (codes_perm[start:stop].to(work_dtype) - zero_cols)
+        decoded_perm.sub_(zero_cols)
+        del zero_cols
+        scale_cols = scales[start:stop].to(device=device, dtype=work_dtype)[:, cluster_of_column]
+        decoded_perm.mul_(scale_cols)
+        del scale_cols
         decoded_original = torch.empty((stop - start, columns), dtype=work_dtype, device=device)
         decoded_original[:, perm] = decoded_perm
-        quantized_weight[start:stop] = decoded_original.to(dtype=weight.dtype)
-        error = decoded_original.to(torch.float64) - weight[start:stop].to(device=device, dtype=torch.float64)
+        del decoded_perm
+        quantized_weight[start:stop].copy_(decoded_original)
+        error = decoded_original.to(torch.float64)
+        error.sub_(weight[start:stop].to(device=device, dtype=torch.float64))
         sum_squared = sum_squared + error.square().sum()
         if hessian is not None:
             for col_start in range(0, columns, cols_per_chunk):
                 col_stop = min(col_start + cols_per_chunk, columns)
                 h_chunk = hessian[:, col_start:col_stop].to(device=device, dtype=torch.float64)
-                projection_sum = projection_sum + ((error @ h_chunk) * error[:, col_start:col_stop]).sum()
-    del decoded_perm, decoded_original, error, scale_cols, zero_cols
+                product = error @ h_chunk
+                product.mul_(error[:, col_start:col_stop])
+                projection_sum = projection_sum + product.sum()
+    del decoded_original, error
     if hessian is not None:
-        del h_chunk
+        del h_chunk, product
     stats["weight_mse"] = float(sum_squared.item()) / float(rows * columns)
     if hessian is not None:
         stats["projection"] = float(projection_sum.item())
@@ -767,10 +792,15 @@ def decode_result_weight(result: RPTQQuantResult, dtype: torch.dtype = torch.flo
     for start in range(0, rows, rows_per_chunk):
         stop = min(start + rows_per_chunk, rows)
         signed = unpack_codes(result.codes[start:stop], stop - start, columns, result.bits)
-        scale_cols = result.scales[start:stop].to(device=device, dtype=torch.float32)[:, cluster_of_column]
+        decoded = signed.to(torch.float32)
+        del signed
         zero_cols = result.zeros[start:stop].to(device=device, dtype=torch.float32)[:, cluster_of_column]
-        decoded_perm = scale_cols * (signed.to(torch.float32) - zero_cols)
-        original[start:stop, perm] = decoded_perm.to(dtype)
+        decoded.sub_(zero_cols)
+        del zero_cols
+        scale_cols = result.scales[start:stop].to(device=device, dtype=torch.float32)[:, cluster_of_column]
+        decoded.mul_(scale_cols)
+        del scale_cols
+        original[start:stop, perm] = decoded.to(dtype)
     return original
 
 
@@ -869,7 +899,7 @@ class RPTQ:
         rows = inp.reshape(-1, self.columns)
         if rows.numel() == 0:
             return
-        if not bool(torch.isfinite(rows).all()):
+        if not _isfinite_chunked(rows):
             raise ValueError("RPTQ calibration input contains non-finite values.")
         work_rows = rows.to(torch.float32)
         current_min = work_rows.amin(dim=0).to(device=self.dev, dtype=torch.float32)
