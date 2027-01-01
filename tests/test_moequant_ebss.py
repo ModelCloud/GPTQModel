@@ -387,3 +387,30 @@ def test_maybe_generate_ebss_passes_quantize_device_and_layer_prefixes(monkeypat
     assert calls["device"] == torch.device("cpu")
     assert calls["layer_prefixes"] == ["model.layers"]
     assert calibration.dataset == [[1, 2]]
+
+
+@pytest.mark.parametrize("invalid", [float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize("first", [True, False])
+def test_ebss_rejects_invalid_beam_distributions(invalid, first):
+    class InvalidRouterModel(_FixedLogitMoE):
+        def forward(self, input_ids, use_cache, cache=None):
+            output = super().forward(input_ids, use_cache, cache)
+            if (cache is None) == first:
+                output.logits.fill_(invalid)
+            return output
+
+    config = EBSSConfig(num_sentences=1, seq_len=4, width=2, seed=1)
+    with pytest.raises(ValueError, match="valid token probabilities"):
+        generate_ebss_calibration(InvalidRouterModel(), config)
+
+
+def test_ebss_allows_masked_tokens():
+    class MaskedRouterModel(_FixedLogitMoE):
+        def forward(self, input_ids, use_cache, cache=None):
+            output = super().forward(input_ids, use_cache, cache)
+            output.logits[..., 1:] = -torch.inf
+            return output
+
+    config = EBSSConfig(num_sentences=1, seq_len=4, width=1, seed=1)
+    [sentence] = generate_ebss_calibration(MaskedRouterModel(), config)
+    assert sentence[1:] == [0, 0, 0]

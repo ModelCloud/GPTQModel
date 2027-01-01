@@ -769,12 +769,18 @@ def _sample_ebss_sequences(
                             observer.num_experts,
                             float(config.temperature),
                         )
+                        # A NaN propagates through amin. Individual masked tokens
+                        # have infinite cost and are harmless if a finite option exists.
+                        valid = torch.isfinite(scores.amin())
                         # Eqs. 9–10 minimize the joint perplexity and imbalance cost.
                         top_indices = deterministic_topk(
                             scores, width, largest=False
                         )[1]
                         del scores
-                        flat_indices = top_indices.tolist()
+                        # Use the existing host transfer for the validity check.
+                        flat_indices = top_indices.masked_fill(~valid, -1).tolist()
+                        if flat_indices[0] < 0:
+                            raise ValueError("EBSS requires valid token probabilities for beam selection.")
                         del top_indices
 
                         if batched_cache is not None:
