@@ -1546,7 +1546,7 @@ def test_nf12_dense_escape_scratch_preserves_multibyte_ids():
     for byte in range(4):
         expected[:, 4 + byte] = (torch.arange(count) >> (8 * byte)) & 255
     assert torch.equal(groups, expected)
-    assert probe.peak <= 12 * weight.numel(), probe.peak
+    assert probe.peak < 10 * weight.numel(), probe.peak
 
 
 @pytest.mark.parametrize("layout", ["transpose", "step"])

@@ -144,10 +144,13 @@ def _pack_group_bytes(
     del in_window, meta, escaped
     index = torch.arange(escape_ids.numel(), device=gbits.device, dtype=torch.int64)
     escape_row = torch.zeros(escape_ids.numel(), 12, dtype=out.dtype, device=gbits.device)
-    shifts = torch.tensor([0, 8, 16, 24], device=gbits.device)
-    # Integer copy keeps the low byte of each shifted ID directly.
-    escape_row[:, 4:8].copy_(index.view(-1, 1) >> shifts)
+    # Emit little-endian IDs a byte at a time, reusing the private counter
+    # instead of materializing four INT64 shifts per escape.
+    escape_row[:, 4].copy_(index)
+    for column in range(5, 8):
+        escape_row[:, column].copy_(index.bitwise_right_shift_(8))
     out[escape_ids] = escape_row
+    del index, escape_row
     return out, gbits[escape_ids].contiguous()
 
 
