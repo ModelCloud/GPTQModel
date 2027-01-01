@@ -166,6 +166,12 @@ head widths of at least eight. Recurrent, private multimodal, sliding-window,
 replay and full-prefill layouts cannot use paged SealKV. TurboQuant, MLX-only
 features and fitted value scales are separate generation policies.
 
+Multi-request stream reads (`gptqmodel_torch/paged_stream.py`) stage at most
+12 MiB of rows beside the output instead of half the batch, while keeping the
+previous dtype promotion, shape errors and gradient fallback. The before/after
+measurements and diagrams are in
+[KV codec seal staging and paged-stream row groups](kernel-scratch-lifecycle.md#kv-codec-seal-staging-and-paged-stream-row-groups).
+
 ### Admission and attention
 
 | Stage | Previous behavior | Current behavior |

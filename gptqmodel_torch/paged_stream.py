@@ -27,14 +27,13 @@ def read_stream(cache, name):
         # One request needs no separate stack copy; keep the leading axis.
         return torch.cat(pieces, dim=0).unsqueeze(0)
 
-    # Fill the result in bounded row groups so only half the rows are ever
-    # live beside the output. A row with a different dtype or shape keeps the
-    # original stack's promotion and error behavior.
-    batch = len(requests)
-    group_size = max(1, batch // 2)
+    # Fill bounded row groups so the staged rows stay within 12 MiB beside the
+    # output. A row with a different dtype or shape keeps the original stack's
+    # promotion and error behavior.
     result = None
     pending = []
     start = 0
+    group_size = None
     for request in requests:
         pieces = [page.layers[name] for page in request.pages if name in page.layers]
         if not pieces:
@@ -43,7 +42,8 @@ def read_stream(cache, name):
         if row.requires_grad:
             return _stack_stream(cache, name)
         if result is None:
-            result = row.new_empty((batch,) + row.shape)
+            result = row.new_empty((len(requests),) + row.shape)
+            group_size = max(1, min(len(requests) // 2, (12 << 20) // max(1, row.nbytes)))
         elif row.dtype != result.dtype or row.shape != result.shape[1:]:
             return _stack_stream(cache, name)
         pending.append(row)

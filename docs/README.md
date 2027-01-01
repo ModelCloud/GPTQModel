@@ -307,6 +307,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Quantization memory and tensor lifetimes](quantization-memory.md)
 - [Compressed-cache merge and offload restore scratch](kernel-scratch-lifecycle.md#compressed-cache-merge-and-offload-restore-scratch)
 - [Paged stream and compressed-cache merge scratch](kernel-scratch-lifecycle.md#paged-stream-and-compressed-cache-merge-scratch)
+- [KV codec seal staging and paged-stream row groups](kernel-scratch-lifecycle.md#kv-codec-seal-staging-and-paged-stream-row-groups)
 - [Alternating LPCD scratch](kernel-scratch-lifecycle.md#alternating-lpcd-scratch)
 - [AffineQuant codec, forward and trainer scratch](kernel-scratch-lifecycle.md#affinequant-codec-forward-and-trainer-scratch)
 - [AffineQuant processor capture and EoRA diff scratch](kernel-scratch-lifecycle.md#affinequant-processor-capture-and-eora-diff-scratch)

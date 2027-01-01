@@ -99,7 +99,7 @@ def _pack_codes(codes: torch.Tensor, bits: int) -> torch.Tensor:
         codes = F.pad(codes, (0, pad), value=0)
     num_groups = (groups + pad) // 8
     grouped = codes.reshape(*codes.shape[:-1], num_groups, 8)
-    if bits <= 4 and codes.device.type == "cuda" and codes.dtype in (torch.int64, torch.int32, torch.uint8, torch.bool):
+    if bits <= 4 and codes.device.type in ("cpu", "cuda") and codes.dtype in (torch.int64, torch.int32, torch.uint8, torch.bool):
         # Eight 4-bit codes fit in one int32 word. A signed high bit is
         # harmless since the uint8 cast takes only the low byte of each shift.
         shifts = torch.arange(0, 8 * bits, bits, dtype=torch.int32, device=codes.device)
@@ -153,13 +153,13 @@ def _encode(rows, bits, book):
     for batch in rows.flatten(0, -2).split(64):
         # Traverse coordinates backwards so the low bits of a lookup are
         # the current symbol and its high bits belong to following symbols.
-        batch = batch.flip((-1,))
+        coords = batch.unbind(-1)
         errors = batch.new_zeros(len(batch), states)
         # Only the last ceil(10/bits) coordinates are needed to suggest a
         # boundary. The second pass enforces that boundary at both ends.
         # Consecutive branches share one state error. Broadcast over that
         # axis, then regroup the same costs by destination for reduction.
-        for x in batch[:, -(10 // bits + 1) :].unbind(-1):
+        for x in reversed(coords[: 10 // bits + 1]):
             costs = (book - x[:, None]).square_()
             costs.view(-1, states, branches).add_(errors.unsqueeze(-1))
             errors = costs.reshape(-1, branches, states).amin(1)
@@ -167,7 +167,7 @@ def _encode(rows, bits, book):
         boundary = errors.argmin(1, keepdim=True)
         errors.fill_(float("inf")).scatter_(1, boundary, 0)
         back = []
-        for x in batch.unbind(-1):
+        for x in reversed(coords):
             costs = (book - x[:, None]).square_()
             costs.view(-1, states, branches).add_(errors.unsqueeze(-1))
             errors, choice = costs.reshape(-1, branches, states).min(1)
@@ -180,8 +180,11 @@ def _encode(rows, bits, book):
             symbols.append(state & (branches - 1))
             transition = choice.gather(1, state).long() * states + state
             state = transition >> bits
-        paths.append(torch.cat(symbols, dim=1))
-    return _pack_codes(torch.cat(paths).reshape_as(rows), bits)
+        # Pack each row chunk straight into bytes so no full INT64 symbol plane
+        # survives until the end of the batch.
+        paths.append(_pack_codes(torch.cat(symbols, dim=1), bits))
+    packed = torch.cat(paths, dim=0)
+    return packed.reshape(*rows.shape[:-1], packed.shape[-1])
 
 
 def _codec_tables(width, seed, codebook):
@@ -223,13 +226,30 @@ def seal_rows(rows, mean, bits, book, mlx_backend=None):
     residual = rows - levels * step_float
     packed_mean = _pack_codes(levels + 8, 4)
     # Keep the variance in FP32 range without changing ordinary rows.
-    peak = residual.abs().amax(-1, keepdim=True)
-    gain = torch.where(peak > 2.0**48, peak.new_tensor(2.0**-80), 1.0)
-    gain = torch.where(peak < 2.0**-32, 2.0**80, gain)
-    conditioned = residual * gain
-    rho = conditioned.std(-1, correction=0, keepdim=True)
-    safe_rho = torch.where(rho == 0, torch.ones_like(rho), rho)
-    normalized = 2 * conditioned / safe_rho
+    # Inference owns the residual plane, so normalize it in place instead of
+    # keeping residual, conditioned and normalized planes live together. Keep
+    # the out-of-place path when a differentiable input needs its graph.
+    private = not (torch.is_grad_enabled() and (rows.requires_grad or mean.requires_grad))
+    if private:
+        peak = torch.maximum(
+            residual.amax(-1, keepdim=True),
+            -residual.amin(-1, keepdim=True),
+        )
+        gain = torch.where(peak > 2.0**48, peak.new_tensor(2.0**-80), 1.0)
+        gain = torch.where(peak < 2.0**-32, 2.0**80, gain)
+        residual.mul_(gain)
+        rho = residual.std(-1, correction=0, keepdim=True)
+        safe_rho = torch.where(rho == 0, torch.ones_like(rho), rho)
+        residual.mul_(2).div_(safe_rho)
+        normalized = residual
+    else:
+        peak = residual.abs().amax(-1, keepdim=True)
+        gain = torch.where(peak > 2.0**48, peak.new_tensor(2.0**-80), 1.0)
+        gain = torch.where(peak < 2.0**-32, 2.0**80, gain)
+        conditioned = residual * gain
+        rho = conditioned.std(-1, correction=0, keepdim=True)
+        safe_rho = torch.where(rho == 0, torch.ones_like(rho), rho)
+        normalized = 2 * conditioned / safe_rho
     scale = (rho * 0.5 / gain).bfloat16()
     if mlx_backend and normalized.numel():
         codes = mlx_backend.encode_torch(normalized, bits, book)
