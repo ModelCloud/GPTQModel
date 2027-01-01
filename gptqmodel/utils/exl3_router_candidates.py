@@ -99,6 +99,8 @@ def _router_score_fn(router: nn.Module) -> Callable[[torch.Tensor], torch.Tensor
 def _apply_group_policy(
     router: nn.Module,
     choice_scores: torch.Tensor,
+    *,
+    inplace: bool = False,
 ) -> torch.Tensor:
     policy = getattr(router, RECOVERY_GROUP_POLICY_ATTR, None)
     if policy is None:
@@ -138,6 +140,8 @@ def _apply_group_policy(
         .expand(-1, num_groups, experts_per_group)
         .reshape_as(choice_scores)
     )
+    if inplace:
+        return choice_scores.masked_fill_(~score_mask, float("-inf"))
     return choice_scores.masked_fill(~score_mask, float("-inf"))
 
 
@@ -184,7 +188,9 @@ def learned_router_ranked_choices(
     choice_scores = _apply_group_policy(
         router,
         scores + correction,
+        inplace=True,
     )
+    del scores, correction
     if selected_indices is not None:
         if (
             not isinstance(selected_indices, torch.Tensor)
@@ -234,14 +240,13 @@ def learned_router_ranked_choices(
         selected_indices = selected_indices.gather(1, selected_order)
         candidate_count = rank_max - selected_count
         if candidate_count:
-            remaining_scores = choice_scores.clone()
-            remaining_scores.scatter_(
+            choice_scores.scatter_(
                 1,
                 selected_indices,
                 float("-inf"),
             )
             candidate_scores, candidate_indices = torch.topk(
-                remaining_scores,
+                choice_scores,
                 candidate_count,
                 dim=-1,
                 largest=True,
@@ -950,6 +955,30 @@ def zero_route_recovery_context(
         expert: dict.fromkeys(ranks, 0)
         for expert, ranks in candidate_rows.items()
     }
+
+    def _trim_candidate_rank(expert_index: int, rank: int, budget: int) -> None:
+        """Drop retained rows that lower ranks already prevent from selection."""
+
+        rows = candidate_rows[expert_index][rank]
+        gaps = candidate_gaps[expert_index][rank]
+        total = retained_by_rank[expert_index][rank]
+        if budget < 0:
+            raise RuntimeError("DeepSeek V4 recovery candidate budget is negative")
+        while total > budget and rows:
+            chunk = rows[-1]
+            count = int(chunk.shape[0])
+            excess = total - budget
+            if count <= excess:
+                rows.pop()
+                gaps.pop()
+                total -= count
+            else:
+                keep = count - excess
+                rows[-1] = chunk[:keep].clone()
+                gaps[-1] = gaps[-1][:keep].clone()
+                total = budget
+        retained_by_rank[expert_index][rank] = total
+
     observed_by_expert = dict.fromkeys(targets, 0)
     pending_ffn_input: torch.Tensor | None = None
     pending_keep_mask: torch.Tensor | None = None
@@ -1019,25 +1048,26 @@ def zero_route_recovery_context(
             selected_indices=selected_indices,
         )
         boundary = ranked_scores[:, router_top_k - 1]
+        ranked_candidates = ranked_indices[:, router_top_k:candidate_rank_max]
         for expert_index in sorted(targets):
             needed = needed_by_expert[expert_index]
-            candidate_indices = torch.nonzero(
-                ranked_indices[:, router_top_k:candidate_rank_max] == expert_index,
-                as_tuple=False,
-            )
-            observed_by_expert[expert_index] += int(candidate_indices.shape[0])
+            lower_retained = 0
             for rank_offset in range(candidate_rank_max - router_top_k):
                 rank = rank_offset + candidate_rank_min
-                remaining = needed - retained_by_rank[expert_index][rank]
-                if remaining <= 0:
+                row_indices = torch.nonzero(
+                    ranked_candidates[:, rank_offset].eq(expert_index),
+                    as_tuple=False,
+                )[:, 0]
+                observed_by_expert[expert_index] += int(row_indices.numel())
+                budget = needed - lower_retained
+                _trim_candidate_rank(expert_index, rank, budget)
+                capacity = budget - retained_by_rank[expert_index][rank]
+                if capacity <= 0 or row_indices.numel() == 0:
+                    lower_retained += retained_by_rank[expert_index][rank]
                     continue
-                row_indices = candidate_indices[
-                    candidate_indices[:, 1] == rank_offset, 0
-                ][:remaining]
-                if row_indices.numel() == 0:
-                    continue
+                row_indices = row_indices[:capacity]
                 candidate_rows[expert_index][rank].append(
-                    expert_input.index_select(0, row_indices).detach().clone()
+                    expert_input.index_select(0, row_indices).detach()
                 )
                 candidate_gaps[expert_index][rank].append(
                     (
@@ -1049,7 +1079,8 @@ def zero_route_recovery_context(
                     .cpu()
                 )
                 retained_by_rank[expert_index][rank] += int(row_indices.numel())
-        del ranked_scores, ranked_indices, boundary
+                lower_retained += retained_by_rank[expert_index][rank]
+        del ranked_candidates, ranked_scores, ranked_indices, boundary
 
     def finish_router_candidates() -> None:
         if pending_ffn_input is not None or pending_keep_mask is not None:
@@ -1059,8 +1090,9 @@ def zero_route_recovery_context(
         experts = layer_module.mlp.experts
         for expert_index in sorted(targets):
             needed = needed_by_expert[expert_index]
-            selected_rows: list[torch.Tensor] = []
             selected_gaps: list[torch.Tensor] = []
+            expert_input: torch.Tensor | None = None
+            rank_selection: dict[int, int] = {}
             selected_histogram = {
                 str(rank): 0
                 for rank in range(
@@ -1075,19 +1107,20 @@ def zero_route_recovery_context(
             ):
                 if remaining <= 0:
                     break
-                if not candidate_rows[expert_index][rank]:
+                available = retained_by_rank[expert_index][rank]
+                if available <= 0:
                     continue
-                rank_rows = torch.cat(candidate_rows[expert_index][rank], dim=0)[
-                    :remaining
-                ]
-                rank_gaps = torch.cat(candidate_gaps[expert_index][rank], dim=0)[
-                    :remaining
-                ]
-                selected_rows.append(rank_rows)
-                selected_gaps.append(rank_gaps)
-                count = int(rank_rows.shape[0])
-                selected_histogram[str(rank)] = count
-                remaining -= count
+                take = min(remaining, available)
+                rank_selection[rank] = take
+                selected_histogram[str(rank)] = take
+                pending_gaps = take
+                for gap_chunk in candidate_gaps[expert_index][rank]:
+                    if pending_gaps <= 0:
+                        break
+                    count = min(pending_gaps, int(gap_chunk.shape[0]))
+                    selected_gaps.append(gap_chunk[:count])
+                    pending_gaps -= count
+                remaining -= take
 
             pure_identity_recovery = False
             identity_residual_count = 0
@@ -1153,16 +1186,39 @@ def zero_route_recovery_context(
                 recovery_mode = ZERO_ROUTE_RECOVERY_MODE_IDENTITY
             else:
                 selected_candidate_count = needed - identity_residual_count
-                expert_input = (
-                    torch.cat(selected_rows, dim=0) if selected_rows else None
-                )
-                if (
-                    expert_input is not None
-                    and expert_input.shape[0] != selected_candidate_count
-                ):
-                    raise RuntimeError(
-                        "DeepSeek V4 recovery selected the wrong row count"
+                expert_input = None
+                if selected_candidate_count:
+                    reference = None
+                    for rank in sorted(rank_selection):
+                        chunks = candidate_rows[expert_index][rank]
+                        if chunks:
+                            reference = chunks[0]
+                            break
+                    if reference is None:
+                        raise RuntimeError(
+                            "DeepSeek V4 recovery selected the wrong row count"
+                        )
+                    expert_input = torch.empty(
+                        (selected_candidate_count, reference.shape[1]),
+                        dtype=reference.dtype,
+                        device=reference.device,
                     )
+                    offset = 0
+                    for rank in sorted(rank_selection):
+                        take = rank_selection[rank]
+                        for chunk in candidate_rows[expert_index][rank]:
+                            if take <= 0:
+                                break
+                            count = min(take, int(chunk.shape[0]))
+                            expert_input[offset : offset + count].copy_(
+                                chunk[:count]
+                            )
+                            offset += count
+                            take -= count
+                    if offset != selected_candidate_count:
+                        raise RuntimeError(
+                            "DeepSeek V4 recovery selected the wrong row count"
+                        )
                 expert = experts[expert_index]
                 projections = targets[expert_index]
                 if expert_input is not None:
@@ -1310,7 +1366,10 @@ def zero_route_recovery_context(
                 if not isinstance(task, dict):
                     raise RuntimeError("DeepSeek V4 recovery lost a processor task")
                 task["zero_route_recovery_capture"] = copy.deepcopy(summary)
-            if not pure_identity_recovery and expert_input is not None:
+            selected_gaps.clear()
+            candidate_rows.pop(expert_index, None)
+            candidate_gaps.pop(expert_index, None)
+            if expert_input is not None:
                 del expert_input
 
     @contextmanager
@@ -1390,29 +1449,32 @@ def zero_route_recovery_context(
             for expert_index in sorted(targets):
                 matches = candidate_indices.eq(expert_index)
                 observed_by_expert[expert_index] += int(matches.sum().item())
+                needed = needed_by_expert[expert_index]
+                lower_retained = 0
                 for rank_offset in range(candidate_width):
                     rank = candidate_rank_min + rank_offset
-                    remaining = (
-                        needed_by_expert[expert_index]
-                        - retained_by_rank[expert_index][rank]
-                    )
-                    if remaining <= 0:
+                    budget = needed - lower_retained
+                    _trim_candidate_rank(expert_index, rank, budget)
+                    capacity = budget - retained_by_rank[expert_index][rank]
+                    if capacity <= 0:
+                        lower_retained += retained_by_rank[expert_index][rank]
                         continue
                     row_indices = torch.nonzero(
                         matches[:, rank_offset], as_tuple=False
-                    )[:, 0][:remaining]
+                    )[:, 0][:capacity]
                     if row_indices.numel() == 0:
+                        lower_retained += retained_by_rank[expert_index][rank]
                         continue
                     candidate_rows[expert_index][rank].append(
-                        expert_input.index_select(0, row_indices).clone()
+                        expert_input.index_select(0, row_indices)
                     )
                     candidate_gaps[expert_index][rank].append(
                         candidate_score_gaps[row_indices, rank_offset]
                         .float()
-                        .clone()
                     )
                     retained_by_rank[expert_index][rank] += int(row_indices.numel())
-            del tensors
+                    lower_retained += retained_by_rank[expert_index][rank]
+            del candidate_indices, candidate_score_gaps, expert_input, tensors
 
         try:
             yield False

@@ -19,8 +19,7 @@ from typing import Any, Callable, Iterable
 import pcre
 import torch
 
-from gptqmodel.utils.safe import safetensors_load_file as load_safetensors_file
-
+from ..weight_loader import safe_open
 from ._xxh3 import xxh3_128_file as _xxh3_128_file
 from .exl3_router_candidates import routed_expert_identity, routed_expert_processor_layer
 from .safe import safetensors_save_file as save_safetensors_file
@@ -34,6 +33,8 @@ CAPTURE_FRONTIER_CONTRACT = (
 PAYLOAD_HASH_ALGORITHM = "xxh3-128"
 HESSIAN_CONTRACT = "normalized-2-over-n-xtx-fp32-v1"
 MANIFEST_FILENAME = "manifest.json"
+_HESSIAN_COMPARE_MAX_CHUNK_BYTES = 16 * 1024 * 1024
+_HESSIAN_COMPARE_MIN_CHUNK_BYTES = 1024 * 1024
 _COMMITTED_DIRECTORY = pcre.compile(
     r"layer-(?P<layer>[0-9]{6})-subset-(?P<subset>[0-9]{4})-"
     r"of-(?P<total>[0-9]{4})-(?P<digest>[0-9a-f]{16})\Z"
@@ -388,11 +389,16 @@ class EXL3CaptureFrontierStore:
     ) -> torch.Tensor:
         """Hydrate one already validated Hessian payload."""
 
-        tensors = load_safetensors_file(record.path, device=str(device))
-        hessian = tensors.get("H")
+        with safe_open(
+            record.path, framework="pt", device=str(device)
+        ) as archive:
+            if set(archive.keys()) != {"H"}:
+                raise EXL3CaptureFrontierError(
+                    f"capture Hessian has invalid geometry: {record.path.name}"
+                )
+            hessian = archive.get_tensor("H")
         if (
-            set(tensors) != {"H"}
-            or not isinstance(hessian, torch.Tensor)
+            not isinstance(hessian, torch.Tensor)
             or _tensor_spec(hessian) != record.payload.get("tensor")
             or hessian.dtype != torch.float32
             or hessian.ndim != 2
@@ -546,28 +552,16 @@ class EXL3CaptureFrontierStore:
                     raise EXL3CaptureFrontierError(
                         f"capture Hessian is not normalized CPU FP32: {reference.module}"
                     )
-                for candidate in group_states[1:]:
-                    candidate_hessian = hessian_loader(candidate.module)
-                    matches = (
-                        isinstance(candidate_hessian, torch.Tensor)
-                        and candidate_hessian.device.type == "cpu"
-                        and candidate_hessian.dtype == torch.float32
-                        and candidate_hessian.ndim == 2
-                        and candidate_hessian.shape == reference_hessian.shape
-                        and candidate.sample_count == reference.sample_count
-                        and candidate.route_evidence == reference.route_evidence
-                        and candidate.zero_route_recovery
-                        == reference.zero_route_recovery
-                        and torch.equal(candidate_hessian, reference_hessian)
-                    )
-                    del candidate_hessian
-                    if not matches:
-                        raise EXL3CaptureFrontierError(
-                            "gate/up captures for one expert are not identical"
-                        )
+                reference_shape = tuple(reference_hessian.shape)
+                reference_spec = _tensor_spec(reference_hessian)
+                contiguous_hessian = reference_hessian.contiguous()
+                del reference_hessian
+                reference_hessian = contiguous_hessian
+                del contiguous_hessian
                 relative = Path("hessians") / f"hessian-{payload_index:06d}.safetensors"
                 path = temporary / relative
-                save_safetensors_file({"H": reference_hessian.contiguous()}, path)
+                save_safetensors_file({"H": reference_hessian}, path)
+                del reference_hessian
                 os.chmod(path, 0o644)
                 descriptor = os.open(path, os.O_RDONLY)
                 try:
@@ -578,11 +572,67 @@ class EXL3CaptureFrontierStore:
                     "file": relative.as_posix(),
                     "bytes": path.stat().st_size,
                     "xxh3_128": _xxh3_128_file(path),
-                    "tensor": _tensor_spec(reference_hessian),
+                    "tensor": reference_spec,
                 }
+                if len(group_states) > 1:
+                    total_bytes = (
+                        reference_shape[0] * reference_shape[1] * 4
+                    )
+                    target_bytes = min(
+                        _HESSIAN_COMPARE_MAX_CHUNK_BYTES,
+                        max(
+                            _HESSIAN_COMPARE_MIN_CHUNK_BYTES,
+                            total_bytes // 4,
+                        ),
+                    )
+                    row_bytes = max(1, reference_shape[1] * 4)
+                    chunk_rows = max(1, target_bytes // row_bytes)
+                    with safe_open(path, framework="pt", device="cpu") as archive:
+                        reference_slice = archive.get_slice("H")
+                        for candidate in group_states[1:]:
+                            candidate_hessian = hessian_loader(candidate.module)
+                            matches = (
+                                isinstance(candidate_hessian, torch.Tensor)
+                                and candidate_hessian.device.type == "cpu"
+                                and candidate_hessian.dtype == torch.float32
+                                and candidate_hessian.ndim == 2
+                                and tuple(candidate_hessian.shape)
+                                == reference_shape
+                                and candidate.sample_count
+                                == reference.sample_count
+                                and candidate.route_evidence
+                                == reference.route_evidence
+                                and candidate.zero_route_recovery
+                                == reference.zero_route_recovery
+                            )
+                            if (
+                                matches
+                                and reference_shape[0]
+                                and reference_shape[1]
+                            ):
+                                for start in range(
+                                    0, reference_shape[0], chunk_rows
+                                ):
+                                    stop = min(
+                                        reference_shape[0], start + chunk_rows
+                                    )
+                                    reference_chunk = reference_slice[start:stop]
+                                    try:
+                                        if not torch.equal(
+                                            candidate_hessian[start:stop],
+                                            reference_chunk,
+                                        ):
+                                            matches = False
+                                            break
+                                    finally:
+                                        del reference_chunk
+                            del candidate_hessian
+                            if not matches:
+                                raise EXL3CaptureFrontierError(
+                                    "gate/up captures for one expert are not identical"
+                                )
                 for state in group_states:
                     payload_by_module[state.module] = payload
-                del reference_hessian
             _fsync_directory(hessian_root)
 
             captures = []

@@ -18,9 +18,9 @@ flowchart TD
 
 | Before this extraction layer | Carried implementation |
 |---|---|
-| API absent in the previous stack layer (path/symbol checked) | `gptqmodel/utils/exl3_router_candidates.py:136`: `learned_router_ranked_choices` |
-| API absent in the previous stack layer (path/symbol checked) | `gptqmodel/utils/exl3_router_candidates.py:282`: `bind_softmax_router_recovery` |
-| API absent in the previous stack layer (path/symbol checked) | `gptqmodel/utils/exl3_router_candidates.py:295`: `bind_sigmoid_grouped_router_recovery` |
+| API absent in the previous stack layer (path/symbol checked) | `gptqmodel/utils/exl3_router_candidates.py:148`: `learned_router_ranked_choices` |
+| API absent in the previous stack layer (path/symbol checked) | `gptqmodel/utils/exl3_router_candidates.py:298`: `bind_softmax_router_recovery` |
+| API absent in the previous stack layer (path/symbol checked) | `gptqmodel/utils/exl3_router_candidates.py:311`: `bind_sigmoid_grouped_router_recovery` |
 
 The same module owns the routed-expert identity (`routed_expert_identity`), the
 natural-route evidence contract (`validate_route_evidence`) and the zero-route
@@ -52,3 +52,16 @@ flowchart TD
 The previous stack layer supplies dependencies. Standalone store/policy APIs are connected by the later processor, looper and model layers rather than being enabled implicitly here.
 
 Validation for this extraction is limited to Python parsing, dependency inspection and whitespace checks. Existing regression/oracle tests are carried with the feature; no new model quantization, accelerator work, hardware benchmark or broad runtime revalidation was performed. The author reports successful prior use in the fork. This draft seeks initial feedback on value and scope before further refactoring or validation.
+
+
+## Router ranking and recovery scratch
+
+`learned_router_ranked_choices` owns the score plane and masks the grouped
+policy in place; it no longer clones the full score plane to mask selected
+indices before the remaining top-k. The recovery context retains at most the
+expert's remaining sample budget across all candidate ranks: rows from a lower
+rank that fill the budget trim already-retained higher-rank rows, and the final
+expert input is filled into one preallocated tensor instead of concatenating
+rank and expert copies. Selection order, reported histograms and captured
+Hessians are unchanged; see
+[EXL3 router candidate and capture frontier scratch](kernel-scratch-lifecycle.md#exl3-router-candidate-and-capture-frontier-scratch).

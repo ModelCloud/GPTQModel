@@ -22,8 +22,8 @@ flowchart TD
 
 | Before this extraction layer | Carried implementation |
 |---|---|
-| API absent in the previous stack layer (path/symbol checked) | `gptqmodel/utils/exl3_capture_frontier.py:56`: `EXL3CaptureDescriptor` |
-| API absent in the previous stack layer (path/symbol checked) | `gptqmodel/utils/exl3_capture_frontier.py:142`: `EXL3CaptureFrontierStore` |
+| API absent in the previous stack layer (path/symbol checked) | `gptqmodel/utils/exl3_capture_frontier.py:57`: `EXL3CaptureDescriptor` |
+| API absent in the previous stack layer (path/symbol checked) | `gptqmodel/utils/exl3_capture_frontier.py:138`: `EXL3CaptureFrontierStore` |
 
 The previous stack layer supplies dependencies. Standalone store/policy APIs are connected by the later processor, looper and model layers rather than being enabled implicitly here.
 
@@ -55,3 +55,14 @@ stateDiagram-v2
 | Crash during scoped removal | committed-looking directory could lose `manifest.json` | rename is atomic before any payload deletion |
 | Restart discovery | only `.capture-*.tmp` was pruned | `.discard-*.tmp` tombstones are also pruned |
 | Resume behavior | scoped discard raised on the incomplete committed directory | cleanup completes without touching a committed record |
+
+
+## Streaming commit and lazy hydration scratch
+
+`commit_streaming` writes the first gate/up Hessian to its safetensors payload
+before loading its sibling, then compares the sibling against the mapped file
+in quarter-payload row chunks capped at 16 MiB. The duplicate Hessian is
+never live at the same time as the reference; a mismatch in any chunk still rejects the commit and removes the
+temporary frontier. Lazy hydration now copies straight from the mapped payload
+to an accelerator owner device, while CPU owners keep an owned host copy. See
+[EXL3 router candidate and capture frontier scratch](kernel-scratch-lifecycle.md#exl3-router-candidate-and-capture-frontier-scratch).
