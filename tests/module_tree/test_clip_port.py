@@ -117,6 +117,22 @@ def test_clip_vision_encoder(tmp_path, recipe, projected):
         torch.testing.assert_close(packed.model.visual_projection.weight, native.visual_projection.weight.bfloat16())
 
 
+@pytest.mark.parametrize("projected", [False, True])
+def test_clip_calibration_interpolates_larger_images(tmp_path, projected):
+    from gptqmodel.models.ports.native.clip.configuration_clip import CLIPVisionConfig
+    from gptqmodel.models.ports.native.clip.modeling_clip import CLIPVisionModel, CLIPVisionModelWithProjection
+
+    model_class = CLIPVisionModelWithProjection if projected else CLIPVisionModel
+    model_class(CLIPVisionConfig(**TINY["vision_config"], projection_dim=32)).save(tmp_path)
+    recipe = GPTQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None,
+                        offload=OffloadConfig(enabled=False))
+    loaded = GPTQModel.load(tmp_path, quantization=recipe, backend=BACKEND.TORCH, hub=HubConfig(offline=True),
+                           attn=EagerAttn(), dtypes=DtypeConfig(compute=torch.bfloat16))
+    row = {"pixel_values": torch.randn(2, 3, 72, 80), "interpolate_pos_encoding": torch.tensor([True, True])}
+    loaded.quantize(CalibrationConfig(dataset=[row], batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    assert any(isinstance(layer, BaseQuantLinear) for layer in loaded.model.modules())
+
+
 def test_clip_vision_projected_plan():
     from gptqmodel.models.auto import select_model_definition
     from gptqmodel.models.ports.native.clip.configuration_clip import CLIPVisionConfig
