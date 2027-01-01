@@ -228,3 +228,40 @@ def test_calibration_save_and_reload_preserve_dense_dpt_owners(tiny_release, tmp
         after = packed(**packed.processor(held_out))[field]
     assert after.dtype == torch.bfloat16 and after.isfinite().all()
     torch.testing.assert_close(after, before, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
+def test_dpt_encoder_preserves_rectangular_tokens(tmp_path, recipe):
+    from gptqmodel.models.ports.dpt.modeling import DPTModel
+
+    config = DPTConfig(**_TINY, architectures=["DPTModel"], attn_implementation="eager")
+    dense = DPTModel(config).eval().bfloat16()
+    source = tmp_path / "encoder"
+    state = dense.state_dict()
+    state["embeddings.patch_embeddings.projection.weight"] = state.pop("embedder.patch_embedding.weight")
+    state["dpt.layernorm.weight"] = state.pop("final_layernorm.weight")
+    dense.save(source, state_dict=state)
+    (source / "preprocessor_config.json").write_bytes((_FIXTURE / "preprocessor_config.json").read_bytes())
+    opts = {"dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH,
+                "hub": HubConfig(offline=True), "attn": EagerAttn()}
+    cpu = PlacementConfig(device="cpu")
+    pixels = torch.randn(2, 3, 64, 96, generator=torch.Generator().manual_seed(17)).bfloat16()
+    loaded = GPTQModel.load(source, placement=cpu, **opts)
+    with torch.inference_mode():
+        actual = loaded.model(pixels).last_hidden_state
+        assert actual.shape == (2, 25, 32)
+        torch.testing.assert_close(actual, dense(pixels).last_hidden_state, atol=0, rtol=0)
+    quant = recipe(bits=4, group_size=-1, placement=cpu, fallback=None)
+    working = GPTQModel.load(source, quantization=quant, **opts)
+    rows = [{"pixel_values": row} for row in pixels.chunk(2)]
+    working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    dest = tmp_path / "packed"
+    working.save(dest)
+    with safe_open(dest / "model.safetensors", framework="pt") as tensors:
+        assert {k for k in tensors.keys() if k.endswith(".qweight")} == {
+            f"encoder.layers.{index}.{projection}.qweight" for index in range(4) for projection in _PROJECTIONS
+        }
+    packed = GPTQModel.load(dest, placement=cpu, **opts)
+    with torch.inference_mode():
+        torch.testing.assert_close(packed.model(pixels).last_hidden_state,
+                                   working.model(pixels).last_hidden_state, atol=0, rtol=0)

@@ -27,8 +27,8 @@ class DPTConfig(ViTConfig):
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
-        if self.architectures and self.architectures not in (["DPTForDepthEstimation"], ["DPTForSemanticSegmentation"]):
-            raise ValueError("DPT requires a depth estimation or semantic segmentation checkpoint")
+        if self.architectures and self.architectures not in (["DPTModel"], ["DPTForDepthEstimation"], ["DPTForSemanticSegmentation"]):
+            raise ValueError("DPT requires a ViT encoder, depth estimation or semantic segmentation checkpoint")
         if self.is_hybrid or self.backbone_config or self.readout_type != "project":
             raise ValueError("DPT requires the native ViT backbone with projected readouts")
         indices = tuple(self.backbone_out_indices)
