@@ -1003,8 +1003,9 @@ void marlin_mm(const void* A, const void* B, void* C, void* C_tmp, void* b_bias,
     if (permute_a) {
       // The bounded permutation scratch holds one launch's rows.  The only
       // exact-split overrides are 96 and 160 rows, below this cap.
+      const int64_t max_permute_rows = marlin::marlin_max_permute_rows(prob_n);
       const int cap_par =
-          static_cast<int>(marlin::MARLIN_MAX_PERMUTE_ROWS) /
+          static_cast<int>(max_permute_rows) /
           (attempt_thread_m_blocks * 16);
       if (cap_par > 0 && par_count > cap_par) par_count = cap_par;
     }
@@ -1356,7 +1357,7 @@ torch::Tensor MARLIN_GEMM_EXPORT_NAME(
   // supplied scratch.  The latter is checked below even when the corresponding
   // path is disabled, so malformed buffers cannot be silently accepted.
   auto scratch_sizes = marlin::marlin_scratch_sizes_checked(
-      size_m, size_k, sms, MARLIN_NAMESPACE_NAME::max_thread_n,
+      size_m, size_k, size_n, sms, MARLIN_NAMESPACE_NAME::max_thread_n,
       use_fp32_reduce, has_act_order);
   const int64_t required_c_tmp = std::get<0>(scratch_sizes);
   const int64_t required_a_tmp = std::get<1>(scratch_sizes);
@@ -1652,13 +1653,15 @@ torch::Tensor MARLIN_GEMM_EXPORT_NAME(
 
 std::tuple<int64_t, int64_t> MARLIN_SCRATCH_SIZES_EXPORT_NAME(
     torch::Tensor& a, int64_t size_m, int64_t size_k, bool use_fp32_reduce,
-    bool has_act_order) {
+    bool has_act_order, int64_t size_n) {
   TORCH_CHECK(a.device().is_cuda(), "A is not on GPU");
   marlin::checked_kernel_dim(size_m, "size_m");
   marlin::checked_kernel_dim(size_k, "size_k");
+  TORCH_CHECK(size_n >= 0, "size_n must be non-negative (got ", size_n, ")");
   const auto device_info = marlin::get_marlin_device_info(a.get_device());
   auto sizes = marlin::marlin_scratch_sizes_checked(
-      size_m, size_k, device_info.sms, MARLIN_NAMESPACE_NAME::max_thread_n,
+      size_m, size_k, size_n, device_info.sms,
+      MARLIN_NAMESPACE_NAME::max_thread_n,
       use_fp32_reduce, has_act_order);
   marlin::checked_scratch_mul(std::get<0>(sizes), sizeof(float),
                               "c_tmp byte capacity");

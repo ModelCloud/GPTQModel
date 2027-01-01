@@ -209,7 +209,8 @@ def run_case(case, torch, utils, args, artifact):
         peak_excluding_inactive_context_bytes=audit["temporary"]["peak_process_bytes"] - cache_resident)
     gemm = gemm_arguments(layer, x)
     c_count, a_count = utils.marlin_scratch_sizes(
-        gemm["a"], gemm["size_m"], gemm["size_k"], True, case["act_order"])
+        gemm["a"], gemm["size_m"], gemm["size_k"], True, case["act_order"],
+        size_n=gemm["size_n"])
     requirements = {"executed_m": gemm["size_m"], "executed_k": gemm["size_k"],
                     "executed_n": gemm["size_n"], "c_tmp_elements": c_count,
                     "a_tmp_elements": a_count, "c_tmp_bytes": c_count * 4,

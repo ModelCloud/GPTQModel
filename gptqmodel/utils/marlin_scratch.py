@@ -220,6 +220,7 @@ class MarlinScratchContext:
         size_k: int,
         use_fp32_reduce: bool,
         has_act_order: bool,
+        size_n: Optional[int] = None,
     ) -> tuple[Optional[torch.Tensor], Optional[torch.Tensor], torch.Tensor]:
         """Borrow ``(c_tmp, a_tmp, workspace)`` for one GEMM invocation."""
 
@@ -266,6 +267,7 @@ class MarlinScratchContext:
                 actual_k,
                 bool(use_fp32_reduce),
                 bool(has_act_order),
+                size_n,
             )
             sizes = self._metadata.get(key)
             if sizes is None:
@@ -279,6 +281,7 @@ class MarlinScratchContext:
                         actual_k,
                         bool(use_fp32_reduce),
                         bool(has_act_order),
+                        size_n=size_n,
                     )
                 )
                 if len(sizes) != 2 or any(value < 0 for value in sizes):

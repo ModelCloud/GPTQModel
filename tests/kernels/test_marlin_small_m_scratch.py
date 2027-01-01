@@ -56,7 +56,7 @@ def test_small_m_reduction_scratch_matches_legacy_capacity(method, act_order):
         args = gemm_arguments(layer, x, fp32=True)
         has_act = bool(args["g_idx"].numel() and args["perm"].numel())
         c_count, a_count = marlin_utils.marlin_scratch_sizes(
-            args["a"], m, k, True, has_act
+            args["a"], m, k, True, has_act, size_n=n
         )
         assert c_count == expected_c
         assert a_count == (m * k if has_act else 0)
@@ -99,7 +99,7 @@ def test_m_above_16_keeps_wide_reduction_capacity():
     args = gemm_arguments(layer, x, fp32=True)
     sms = torch.cuda.get_device_properties(device).multi_processor_count
     c_count, a_count = marlin_utils.marlin_scratch_sizes(
-        args["a"], 17, k, True, False
+        args["a"], 17, k, True, False, size_n=n
     )
     assert c_count == sms * 32 * 256
     assert a_count == 0
