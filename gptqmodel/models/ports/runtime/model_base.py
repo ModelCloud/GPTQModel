@@ -11,6 +11,7 @@ introspection and the loss dispatch. Checkpoint load/save live in
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import replace
 from itertools import cycle
 from typing import Callable
@@ -526,15 +527,37 @@ class ModelBase(_ParallelPlanMixin, PlacementPolicy, nn.Module):
         # intact when sharing it with another model that can compile full graphs.
         if compile_config.fullgraph and self.supports_fullgraph is False:
             compile_config = replace(compile_config, fullgraph=False)
-        generation_config = getattr(self, "generation_config", None)
-        default_config = getattr(generation_config, "compile_config", None) or self._default_compile_config()
-        if (
-            not hasattr(self, "_compiled_call")
-            or getattr(self, "_last_compile_config", default_config) != compile_config
-        ):
-            self._last_compile_config = compile_config
-            self._compiled_call = torch.compile(self.__call__, **compile_config.to_dict())
+        if not compile_config.enabled:
+            return self.__call__
+        if not hasattr(self, "_compiled_call") or self._last_compile_config != compile_config:
+            snapshot = replace(compile_config, options=deepcopy(compile_config.options))
+            compiled = self._compile_generation(snapshot)
+            self._compiled_call = compiled
+            self._last_compile_config = snapshot
         return self._compiled_call
+
+    def _compile_generation(self, config):
+        if getattr(self, "_execution_policy", None) is None or config.options is not None:
+            return torch.compile(self.__call__, **config.to_dict())
+        from ....utils.torch import torch_compile
+
+        options = config.to_dict()
+        options.pop("options", None)
+        return torch_compile(self.__call__, **options)
+
+    def prefill_call(self, generation_config=None):
+        policy = getattr(self, "_execution_policy", None)
+        if getattr(generation_config, "disable_compile", False):
+            return self.__call__
+        if not policy or not policy.compile_prefill or "llama4" in self.config.model_type:
+            return self.__call__
+        cached = getattr(self, "_prefill_compile_cache", None)
+        if cached is None or cached[0] != policy:
+            config = CompileConfig(backend=policy.backend, mode=policy.mode,
+                                   fullgraph=policy.fullgraph and self.supports_fullgraph is not False)
+            cached = (policy, self._compile_generation(config))
+            self._prefill_compile_cache = cached
+        return cached[1]
 
     def activation_checkpointing_enable(
         self, activation_checkpointing_kwargs=None, every_n_layers: int = 1, offload: bool = False

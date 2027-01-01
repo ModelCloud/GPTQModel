@@ -212,6 +212,7 @@ from ._const import (
     normalize_device,
 )
 from .awq_folds import AWQFoldDeclaration, canonical_awq_folds, merge_by_source
+from .execution import OptimizationConfig, describe, invalidate_generation
 from .fusable import FusableConfig, require_fusable_config
 from .loader import ModelLoader, _setup_rotation_online_had, model_load_lock
 from .local import LocalModelLoader, local_model_loader_for_config
@@ -2579,7 +2580,8 @@ class BaseQModel(nn.Module):
         """Inspect installed projections, current adapters and fusion decisions."""
         from .execution_plan import ExecutionPlan
 
-        return ExecutionPlan(self.model, self._fusion_plan)
+        modules = find_modules(self.model, layers=[BaseQuantLinear, ExllamaV3Linear, ExllamaV3TorchLinear])
+        return ExecutionPlan(self.model, self._fusion_plan, routes=describe(self, modules.values()))
 
     def module_plan(self) -> ModulePlan:
         """Return the immutable module plan compiled for this model instance."""
@@ -2628,8 +2630,12 @@ class BaseQModel(nn.Module):
             if previous is not None:
                 previous.apply()
             raise
+        invalidate_generation(self.model)
         self._fusion_plan = plan
         self._auto_fusion = enabled
+        policy = getattr(self.model, "_execution_policy", None)
+        if enabled and policy is not None and policy.trace_fusion:
+            self._configure_projection_groups(policy)
         return plan
 
     @classmethod
@@ -5957,6 +5963,15 @@ class BaseQModel(nn.Module):
         # a plain generation config silently override the opt-in (#7824).
         if kwargs.get("compile_config") is not None:
             return kwargs
+        policy = getattr(self.model, "_execution_policy", None)
+        if policy is not None:
+            if not policy.compile_decode and not policy.compile_prefill:
+                return {**kwargs, "disable_compile": True}
+            return {**kwargs, "compile_config": CompileConfig(
+                enabled=policy.compile_decode, backend=policy.backend, mode=policy.mode, fullgraph=policy.fullgraph,
+            )}
+        if getattr(self, "compiled", False) or getattr(getattr(self, "_fusion_plan", None), "groups", ()):
+            return {**kwargs, "disable_compile": True}
         if self._kernels_support_compile():
             return kwargs
 
@@ -6418,7 +6433,45 @@ class BaseQModel(nn.Module):
                 if isinstance(adapter, Adapter):
                     adapter.align_forward_dtype(dtype)
 
-    def optimize(self, backend: str = "inductor", mode: str = None, fullgraph: bool = False):
+    def _configure_projection_groups(self, config):
+        changed_workspace = set()
+        for module in self.model.modules():
+            if hasattr(module, "_stream_double_buffers"):
+                if getattr(module, "stream_workspace_bytes", None) != config.stream_workspace_bytes:
+                    changed_workspace.add(module)
+                module.stream_workspace_bytes = config.stream_workspace_bytes
+        for group in getattr(getattr(self, "_fusion_plan", None), "groups", ()):
+            group.trace_fusion = config.trace_fusion
+            spec = group.kernel
+            if spec.compiled_projection_bits:
+                for leaf in group.modules:
+                    enabled = config.trace_fusion and leaf.bits in spec.compiled_projection_bits
+                    index = getattr(leaf, spec.shared_input_index, None)
+                    weight = getattr(leaf, spec.weight_name)
+                    if enabled and weight.is_cuda and not torch.version.hip and index is not None:
+                        leaf._trace_group_indices = True
+                        setattr(leaf, spec.shared_input_index, index.to(weight.device))
+                    else:
+                        vars(leaf).pop("_trace_group_indices", None)
+                    if enabled:
+                        leaf._ensure_decode_caches()
+            if changed_workspace.intersection(group.modules):
+                group.invalidate()
+
+    def _install_execution_policy(self, config):
+        if not isinstance(self.model, ModelBase) or not self.quantized:
+            raise ValueError("Phase policies require a quantized native model")
+        if config.fusion or getattr(self, "_fusion_plan", None) is not None:
+            self.fuse(config.fusion)
+        self._configure_projection_groups(config)
+        if isinstance(vars(self.model).get("forward"), _CompiledModelForward):
+            del self.model.forward
+        self.compiled = False
+        invalidate_generation(self.model)
+        self.model._execution_policy = config
+        return self
+
+    def optimize(self, backend: str | OptimizationConfig = "inductor", mode: str = None, fullgraph: bool = False):
         """Compile the quantized kernels and the model ``forward``.
 
         The ``forward`` is compiled in place so ``generate()`` enters the
@@ -6432,6 +6485,11 @@ class BaseQModel(nn.Module):
         frees its weights and VRAM immediately instead of waiting for a
         user-issued ``gc.collect()`` (#4937, #5020).
         """
+
+        if isinstance(backend, OptimizationConfig):
+            if mode is not None or fullgraph:
+                raise ValueError("Specify compilation options on OptimizationConfig")
+            return self._install_execution_policy(backend)
 
         if not self.quantized:
             log.warn("model is not quantized, skip compiling...")
@@ -6521,17 +6579,9 @@ class BaseQModel(nn.Module):
             self.compiled = True
         self.model = model
 
-        #trigger kernel compilation hooks
-        # if self.compiled:
-        #     modules = find_modules(self.model, layers=[BaseQuantLinear])
-        #     for name in modules.keys():
-        #         modules[name].optimize(fullgraph=False, backend=backend, mode=mode)
-
-        # logger.info(f"Compiling qlinear modules with backend: `{backend}`, mode: `{mode}`")
-        # modules = find_modules(self.model, layers=[BaseQuantLinear])
-        # for name in modules.keys():
-        #     modules[name].optimize(fullgraph=False, backend=backend, mode=mode)
-
+        if vars(model).pop("_execution_policy", None) is not None:
+            self._configure_projection_groups(OptimizationConfig())
+        invalidate_generation(model)
         return self
 
     def serve(self, config: ServerConfig = ServerConfig()) -> ServerReady:

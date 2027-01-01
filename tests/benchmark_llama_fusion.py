@@ -152,7 +152,8 @@ def storage_layout_comparison(model, plan, args, prefill, decode):
                             view = view.clone(memory_format=torch.contiguous_format)
                         _set_operand(module, name, view)
                 group.guard = _mutation_guard(group.parent, group.modules, group.names,
-                                              group.packed if layout == "views" else None)
+                                              group.packed if layout == "views" else None,
+                                              tensors=group.tensors)
                 group.packed_key = group._key()
 
     reference = None

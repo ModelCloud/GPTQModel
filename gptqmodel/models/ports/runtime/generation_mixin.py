@@ -3537,6 +3537,10 @@ class GenerationMixin(ContinuousMixin):
             mask_length=generation_state.mask_length,
         )
 
+        model_forward = self.__call__
+        if getattr(self, "_execution_policy", None) and self._valid_auto_compile_criteria(model_kwargs, generation_config):
+            model_forward = self.get_compiled_call(generation_config.compile_config)
+
         # 4. run the generation loop
         while self._has_unfinished_sequences(this_peer_finished, synced_gpus, device=input_ids.device):
             if prefill_consumed:
@@ -3546,7 +3550,7 @@ class GenerationMixin(ContinuousMixin):
                 model_inputs = self.prepare_inputs_for_generation(
                     flat_running_sequences, next_sequence_length=next_sequence_length, **model_kwargs
                 )
-                model_outputs = self(**model_inputs, return_dict=True)
+                model_outputs = model_forward(**model_inputs, return_dict=True)
             prefill_consumed = True
 
             # synced_gpus: don't waste resources running the code we don't need; kwargs must be updated before skipping
@@ -3913,7 +3917,7 @@ class GenerationMixin(ContinuousMixin):
             # Note that the 1st iteration, i.e. prefill, is exempt of both compilation and expert implementation swap, as it
             # would be counter-productive
             if is_first_iteration:
-                outputs = self(**model_inputs)
+                outputs = self.prefill_call(generation_config)(**model_inputs)
             else:
                 with self._optimize_model_for_decode():
                     outputs = model_forward(**model_inputs)
@@ -4168,7 +4172,7 @@ class GenerationMixin(ContinuousMixin):
                 is_first_iteration=is_first_iteration,
                 **model_kwargs,
             )
-            return self(**model_inputs, return_dict=True)
+            return self.prefill_call(generation_config)(**model_inputs, return_dict=True)
 
         # Chunked prefill (for very large contexts)
         else:
@@ -4191,7 +4195,7 @@ class GenerationMixin(ContinuousMixin):
                     "`prefill_chunk_size=None` or use a model that pre-encodes them."
                 )
 
-            model_forward = (
+            model_forward = self.prefill_call(generation_config) if getattr(self, "_execution_policy", None) else (
                 self.get_compiled_call(generation_config.compile_config)
                 if self._valid_auto_compile_criteria(model_kwargs, generation_config)
                 else self.__call__

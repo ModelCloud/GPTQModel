@@ -118,3 +118,23 @@ def test_fullgraph_capability_is_local_to_each_model(monkeypatch):
     other.supports_fullgraph = True
     other.get_compiled_call(request)
     assert calls == [False, True]
+
+
+def test_cache_snapshots_nested_options_and_survives_failed_recompile(monkeypatch):
+    model = _model()
+    request = CompileConfig(options={"nested": {"size": 1}})
+    monkeypatch.setattr(torch, "compile", lambda *a, **kw: object())
+    first = model.get_compiled_call(request)
+    request.options["nested"]["size"] = 2
+    second = model.get_compiled_call(request)
+    assert first is not second
+    request.fullgraph = True
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("backend failed")
+
+    monkeypatch.setattr(torch, "compile", fail)
+    with pytest.raises(RuntimeError, match="backend failed"):
+        model.get_compiled_call(request)
+    request.fullgraph = False
+    assert model.get_compiled_call(request) is second

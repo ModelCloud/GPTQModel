@@ -1426,9 +1426,8 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
     # use optimize so we don't override native module.compile()
     # override me, to perform any torch.compile logic on the kernel pre forward
     def optimize(self, backend: str = "inductor", mode: str = None, fullgraph: bool = False):
+        # Native kernels can be ready without installing a compiler wrapper.
         self.optimized = True
-        log.info.once(f"Optimize: `{self.__class__.__name__}` compilation triggered.")
-        pass
 
     def __getstate__(self):
         """Drop compiled callables so a model stays picklable after `optimize()`.

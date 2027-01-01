@@ -19,6 +19,18 @@ Prioritize these paths in a repository-wide correctness audit:
 | Packing and checkpoints | Trace layout, bit order, padding, dtypes, and metadata from pack and save through load and the kernel's first use. Check the round trip, including supported legacy checkpoints. |
 | Inference kernel accuracy | Trace backend selection, unpacking or dequantization, accumulation, and the output epilogue. Exercise the actual native path and relevant fallbacks, shapes, dtypes, and device families. |
 
+Review kernel specs and contracts, fusion, compiler and graph declarations
+against the [capability rule](../../../AGENTS.md#capability-declarations-for-kernels-and-execution).
+Flag capabilities inferred from names, concrete types, method presence,
+quantization methods or formats. Ask which property actually controls safety.
+Verify a compatible new implementation can participate by declaring that
+property, and removing the trait disables the route. Check that compile
+support alone never implies graph capture safety.
+
+Flag production kernel math implemented in PyTorch, Triton or Gluon, including
+fallbacks. Verify the native CUDA, HIP or low-level SDK path actually ran and
+that the independent PyTorch oracle is isolated from production dispatch.
+
 Use the [Torch oracle skill](../gptqmodel-torch-oracle-numerics/SKILL.md) for
 independent numerical references, tolerance and tie rules, and target-device
 evidence. State which paths were exercised and what remains unverified.

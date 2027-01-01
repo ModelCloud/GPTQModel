@@ -440,6 +440,9 @@ class VPTQLinear(WeightOnlyQuantLinear):
         self.optimize()
 
     def optimize(self, backend: str = None, mode: str = None, fullgraph: bool = False):
+        # Direct optimization can precede post_init. Tracing cannot inspect live codebook values.
+        if self._codebook_bound_precomputed is None and hasattr(self, "indices"):
+            self._refresh_codebook_bound()
         if self.optimized:
             return
 

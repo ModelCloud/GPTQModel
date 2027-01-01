@@ -88,3 +88,90 @@ flowchart TD
   E -->|Yes| F[Skip the cached prefix]
   E -->|No| G[Use the supplied suffix]
 ```
+
+### Native generation routes
+
+Pass an immutable policy to a quantized native wrapper between requests.
+
+```python
+from gptqmodel import OptimizationConfig
+
+def configure(model):
+    model.optimize(OptimizationConfig(fusion=True, compile_decode=True))
+    model.execution_plan().routes.print()
+```
+
+| Decision | Earlier behavior | With an explicit policy |
+| --- | --- | --- |
+| Prefill | Usually eager, with separate handling for chunks | Independent opt-in for ordinary and chunked prefill |
+| Decode | Automatic compilation based on cache and kernel | Explicit request subject to device and cache checks |
+| Fusion | Compiling a parent bypassed fusion silently | Inspect eligibility and observed calls separately |
+| Option changes | Shared mutable cache key | Snapshot nested options and publish after successful construction |
+
+```mermaid
+flowchart TD
+    A[OptimizationConfig] --> B[Install or remove fusion groups]
+    B --> C[Invalidate generation caches]
+    C --> D{Phase}
+    D --> E[prefill_call]
+    D --> F[Decode eligibility checks]
+    E --> G[Compile if requested]
+    F --> G
+    G --> H[Tracing uses original projections]
+    G --> I[Eager calls check fusion guards]
+```
+
+The default policy leaves both phases eager. Calling `optimize()` without a policy still requests whole-model compilation. Per-call decode settings take priority. Disable compilation explicitly to skip policy prefill. The snapshot reports installed wrappers and fallback, not successful hardware capture. Check fused call counts after generation. The policy does not change standalone or paged execution.
+
+## Quantized inference execution
+
+Use a single policy on a loaded native quantized model. Each call replaces the
+previous phase settings and clears cached generation callables.
+
+```python
+from gptqmodel import OptimizationConfig
+
+policy = OptimizationConfig(fusion=True, compile_prefill=True, compile_decode=True)
+
+
+def configure_inference(model):
+    model.optimize(policy)
+    return model.execution_plan().routes
+```
+
+Call `configure_inference(model)` on the loaded model to request separate
+prefill and decode graphs. Set `compile_decode=False` for eager decode.
+The route report distinguishes requested compilation, installed callables and
+fallback. The fused call counter measures eager execution only. Each kernel
+declares its own packed layout. Unsupported layouts use ordinary projections.
+
+By default tracing uses the original projections. Experimental
+`trace_fusion=True` with `fusion=True` allows eligible biased TorchLinear GPTQ
+INT4 groups in FP16 or BF16 inference to run inside the compiled graph.
+On NVIDIA CUDA (SM80 or newer), an NVRTC kernel reads packed views directly.
+Single-token decode reads packed operands directly. Prefill can stage a
+bounded weight tile for a cuBLASLt tensor-core GEMM with fused bias. Group
+indices stay on the device. Unsupported layouts and CPU inputs bypass this
+operator and use the original projections. Benchmark the actual model before
+enabling this option.
+
+`stream_workspace_bytes` limits the combined weight tile buffers for each
+streaming TorchLinear call. The minimum is 64 columns times input width,
+buffer count and activation element size. This setting does not enable
+streaming or limit outputs, other temporary tensors or the native projection output.
+Marlin lock buffers are reused per stream. QQQ scratch is local to each call.
+
+### Compiled INT4 projection
+
+| Field | Contract |
+| --- | --- |
+| Operation | For each output column, decode (code − zero) × scale using the source group map, multiply by the input, reduce over K, add the checkpoint bias once and round. |
+| Regimes | With M flattened tokens, K input columns and N combined outputs, K ≥ 512 uses eight cooperating warps per 32 columns at M = 1. At M > 1, 16-byte-aligned inputs use cuBLASLt. Missing SDK, insufficient memory, unsuitable alignment or unsupported epilogues select the shared reduction for M ≤ 8 and warp MMA otherwise. For K < 512 the scalar FMA path serves M ≤ 256, K ≤ 128 and N ≤ 4096. Other eligible shapes use 16 × 8 × 16 MMA tiles with zero-filled tails. |
+| Dispatch | Explicit trace fusion during inference on two or three eligible biased TorchLinear INT4 projections. Requires contiguous activations, nonempty dimensions, K and each output width divisible by eight, M ≤ 1,048,560 and signed 32-bit indexing. See `_FusionGroup._trace_projection` for hook, adapter, scale and streaming exclusions. |
+| Layouts | INT32 packed weights along K and zeros along N, unit column stride, separate contiguous INT32 group maps, matching half or bfloat16 scales and biases. The contiguous combined output is split into views. |
+| Numerics | Round decoded weights to the input dtype. Accumulate and add bias in FP32. The FP64 oracle rounds the final reference to the output dtype. The production sweep uses absolute and relative tolerances of 0.002. BF16 can differ near rounding boundaries. |
+| Determinism | Native kernels use a fixed reduction order without atomics. The SDK chooses a GEMM algorithm. Shape changes can change rounding order. |
+| Architecture | NVIDIA SM80 and newer via NVRTC. Tested on NVIDIA PG506-230. |
+| Resources | The 256-thread decode block uses 1 KiB of shared memory for one token and 8 KiB for the short fallback. Prefill reuses a decoded weight tile of at most 128 MiB plus a bias tile across all rows. This storage is local to the call and independent of streaming buffers. The SDK gets zero optional workspace. Other kernels use 32 or 128 threads per block. Register use depends on target. |
+| Runtime | The graph contains a GPTQModel custom operator. The driver launches on the input device and current stream. Warm the kernels and SDK handle before capture. No separate CUDA graph support claim. |
+| Selectability | Set `trace_fusion=False` to bypass this operator. The independent PyTorch oracle lives in `tests/test_execution_plan.py`. |

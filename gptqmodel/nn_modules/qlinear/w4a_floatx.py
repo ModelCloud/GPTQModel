@@ -16,6 +16,7 @@ from ...utils.backend import BACKEND
 from ...utils.logger import setup_logger
 from . import PackableQuantLinear
 from ._compile_support import COMPILE_LEVEL
+from ._fusion_layout import FusionKernelSpec
 
 
 log = setup_logger()
@@ -36,6 +37,7 @@ class W4AFP8Linear(PackableQuantLinear):
     # `@torch.compiler.disable`, so dynamo always breaks: EAGER only.
 
     # A saved activation policy selects this backend. Ordinary GPTQ loads do not.
+    FUSION_LAYOUT = FusionKernelSpec("packed_fp8", packed_axis=0, shared_input_index="g_idx", fields=('_require_activation_stream',))
     TRAITS = frozenset({
         KERNEL_TRAIT.REQUIRES_FORMAT_V2,
         KERNEL_TRAIT.GROUPED,

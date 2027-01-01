@@ -841,6 +841,7 @@ def _install_callable_compile_fallback(
         )
 
     functools.update_wrapper(call, original)
+    call._gptq_compile_state = state
     # Keep the dynamo wrapper chain truthful: this proxy really does forward to
     # `original`, and `_torchdynamo_wrapper_id` must name this wrapper. Kernels
     # and the fusion lifecycle use the presence of the chain to know that a

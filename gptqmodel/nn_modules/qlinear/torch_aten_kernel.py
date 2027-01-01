@@ -41,6 +41,7 @@ from ._fused_train_state import (
     refresh_runtime_zero_offsets,
     restore_fused_train_state,
 )
+from ._fusion_layout import FusionKernelSpec
 from ._numerics import (
     cpu_matmul_preserve_dtype,
     linear_wide_bias,
@@ -134,6 +135,7 @@ class TorchAtenLinear(PackableQuantLinear):
     # eager-only now. The BF16/biased casting product is a custom op with a
     # FakeTensor impl, so #4068 no longer forces those layers eager (#5110).
     # CPU-only, so no CUDA-graph capture applies.
+    FUSION_LAYOUT = FusionKernelSpec("cpu_aten", shared_input_index="g_idx", fields=('_cpu_transformed', '_cpu_transform_dtype', 'linear_mode'))
     TRAITS = frozenset({
         KERNEL_TRAIT.REQUIRES_FORMAT_V2,
         KERNEL_TRAIT.GROUPED,
@@ -287,12 +289,6 @@ class TorchAtenLinear(PackableQuantLinear):
     def post_init(self):
         super().post_init()
         self.optimize()
-
-    def optimize(self, backend: str = "inductor", mode: str = None, fullgraph: bool = False):
-        if self.optimized:
-            return
-
-        super().optimize(backend=backend, mode=mode, fullgraph=fullgraph)
 
     def _cpu_fused_available(self) -> bool:
         return _has_local_int4pack_cpu_ops()

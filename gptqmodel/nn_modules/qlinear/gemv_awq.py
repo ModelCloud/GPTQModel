@@ -23,6 +23,7 @@ from ...utils.logger import setup_logger
 from ...utils.packing_math import scale_to_storage_dtype
 from ._adapter_output import adapter_base_dtype, finish_adapter, finish_awq_output
 from ._compile_support import COMPILE_LEVEL
+from ._fusion_layout import FusionKernelSpec
 from ._numerics import fp32_bias_operand, fp32_epilogue_context
 from ._pack_validation import validate_pack_tensor
 
@@ -77,6 +78,7 @@ class AwqGEMVLinear(AWQuantLinear):
 
     # The bias is added after the kernel's FP16 result by a wide epilogue when
     # the stored width differs, so it keeps its checkpoint dtype.
+    FUSION_LAYOUT = FusionKernelSpec("gemv", fields=('split_k_iters',))
     MODEL_DTYPE_BUFFERS = ()
 
     # for transformers/optimum tests compat
@@ -400,6 +402,7 @@ class AwqGEMVTritonLinear(AwqGEMVLinear):
     FORMAT.GEMV AUTO order unchanged (CUDA keeps the native kernel there, and
     ROCm keeps refusing the native one with the actionable message above).
     """
+    FUSION_LAYOUT = FusionKernelSpec("gemv", fields=('split_k_iters',))
 
     # 0 => usable format, never auto-selected. See select_quant_linear().
     # Same packed layout as the native GEMV: only these normalized group sizes.

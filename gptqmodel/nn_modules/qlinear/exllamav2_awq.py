@@ -27,6 +27,7 @@ from ...utils.logger import setup_logger
 from ...utils.rocm import IS_ROCM
 from ._adapter_output import finish_awq_output
 from ._compile_support import COMPILE_LEVEL
+from ._fusion_layout import FusionKernelSpec
 from ._numerics import fp32_bias_operand, fp32_epilogue_context
 from ._runtime_cache import tensor_cache_key
 
@@ -46,6 +47,7 @@ class AwqExllamaV2Linear(AWQuantLinear):
     # #4213 measured for the GPTQ sibling). AUTO must therefore rank ExLlamaV2
     # below kernels with a native path for those dtypes. Explicit backend
     # selection still reaches this kernel.
+    FUSION_LAYOUT = FusionKernelSpec("exllamav2", private_fields=('q_handle', '_fusion_native_view'))
     AUTO_NON_FP16_PRIORITY = 1
 
 
@@ -177,6 +179,19 @@ class AwqExllamaV2Linear(AWQuantLinear):
 
         super().post_init()
 
+    def _native_handle_key(self):
+        return (
+            tensor_cache_key(self.qweight),
+            tensor_cache_key(self.qzeros),
+            tensor_cache_key(self.scales),
+        )
+
+    def _clone_fusion_handle(self):
+        from ...utils.exllamav2 import exllamav2_clone_q_matrix
+
+        handle, _ = exllamav2_clone_q_matrix(self, awq=True)
+        return handle
+
     def _release_q_handle(self) -> None:
         if self.q_handle is not None:
             exllamav2_free_q_matrix(self.q_handle, awq=True)
@@ -255,11 +270,7 @@ class AwqExllamaV2Linear(AWQuantLinear):
             # binding a new descriptor, just as post_init does on first load.
             self.qweight, self.qzeros = unpack_reorder_pack(self.qweight, self.qzeros, self.bits)
             self._awq_repacked = True
-        key = (
-            tensor_cache_key(self.qweight),
-            tensor_cache_key(self.qzeros),
-            tensor_cache_key(self.scales),
-        )
+        key = self._native_handle_key()
         if self.q_handle is not None and self._q_handle_key != key:
             self._release_q_handle()
         if self.q_handle is None:

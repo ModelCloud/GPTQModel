@@ -104,6 +104,7 @@ def test_vptq_optimize_installs_a_trace_safe_dequantize():
     _reset_dynamo()
     layer = _build_vptq()
     layer.optimize()
+    assert layer._codebook_bound_precomputed == layer._compute_codebook_bound()
     assert layer.optimized
 
     value = torch.randn(4, 64)

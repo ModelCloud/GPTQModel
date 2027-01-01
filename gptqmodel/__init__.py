@@ -484,6 +484,7 @@ from .models import (
 from .models.attn_support import ATTN_FEATURE, ATTN_TRAIT, AttnCapabilities  # noqa: E402, F401
 from .models.auto import ASCII_LOGO
 from .models.composer import ModelArtifact, QuantizationRun, Quantize
+from .models.execution import OptimizationConfig
 from .models.ports.native.auto import NativeConfig as ModelConfig
 from .models.ports.native.auto import NativeProcessor as Processor
 from .models.ports.native.auto import NativeTokenizer as Tokenizer

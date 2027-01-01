@@ -31,6 +31,7 @@ from ._fused_train_state import (
     fused_autograd_requires_dense,
     refinalize_fused_state_after_apply,
 )
+from ._fusion_layout import FusionKernelSpec
 from ._numerics import cpu_matmul_preserve_dtype, matmul_fp32_reduce
 from .torch_aten_kernel import TorchAtenLinear
 from .torch_cpu_avx512 import (
@@ -46,6 +47,7 @@ log = setup_logger()
 
 class TorchCpuAvx512AwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
     """AWQ W4A16 adapter for the shared AVX512-BF16 int4 GEMM."""
+    FUSION_LAYOUT = FusionKernelSpec("cpu_avx512", transform_accepts_dtype=False, fields=('_cpu_transformed', 'linear_mode'))
 
 
     # Only transformed checkpoint operands need a snapshot for reload or save.

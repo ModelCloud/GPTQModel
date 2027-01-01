@@ -60,6 +60,26 @@ and validate runtime restrictions with the selector. Follow
 `docs/kernel-contract.md`, regenerate with `python -m scripts.kernel_capabilities`
 and run `python -m pytest tests/test_kernel_capabilities.py` with affected dispatch tests.
 
+## Capability declarations for kernels and execution
+
+Kernel specs and contracts, fusion, compiler and graph specs must declare
+explicit, self-describing traits. Describe the property a consumer needs,
+such as the packed axis, shared group indices, zero-point storage, support for
+unequal projection widths, or capture-safe workspace lifetime. Keep independent
+properties separate. Reuse the owning declaration and avoid duplicate flags.
+
+Never infer a capability from a class name, concrete type, inheritance,
+quantization method, checkpoint format, backend name or the presence of a
+method. Use those identities only for their real purpose, such as selecting
+a registered implementation or validating checkpoint compatibility. Keep
+backend-specific operations with the owner. Consumers check declared traits
+and live input constraints. Missing or contradictory traits must not silently
+select an execution path.
+
+Test two different implementations with the same relevant traits and two
+implementations that differ in one required trait. A new implementation with
+compatible declarations should need no new identity branch in a consumer.
+
 ## Contracts
 
 [`contracts/`](contracts/README.md) holds fixed runtime contracts. Contracts
@@ -110,16 +130,21 @@ changed instructions or examples.
 
 ## Repository-wide rules
 
-- Keep Triton out of installation requirements, extras and mandatory imports.
-  Prefer native CUDA for new GPU kernels. Retire existing Triton paths when
-  the replacement preserves correctness and wins measured decode and prefill
-  comparisons. Preserve coverage for other devices and unsupported layouts.
+- **Kernel implementations must use custom CUDA, HIP, or a target SDK's
+  low-level native APIs.** Use PyTorch only as an independent numerical
+  oracle for kernel math. Framework bindings may validate metadata, allocate
+  tensors, select devices and streams, and launch native code.
+- No Triton or Gluon kernels, wrappers, generated implementations, dependencies,
+  or fallback routes. Do not implement production kernels by composing PyTorch
+  operations or compiling them with Inductor. Apply this rule to new kernels,
+  replacements, optimizations and fallbacks. Migrate touched legacy kernels
+  to a native implementation. Leave unrelated legacy code out of scope.
   Keep the [migration guide](docs/upgrading-to-8.md#triton-dependency-removal)
   current when selectors or fallback conditions change.
 
-- Prefix every GPTQModel-owned CUDA, Triton and Gluon kernel entry with
-  `cutlass_`, including kernels unrelated to CUTLASS. Use the package Triton JIT
-  for automatic symbol naming. For native, generated, embedded and standalone
+- Prefix every GPTQModel-owned native GPU kernel entry with
+  `cutlass_`, including kernels unrelated to CUTLASS. For native, generated,
+  embedded and standalone
   sources run `python scripts/prefix_kernels.py --write`, review callers and
   verify with `python scripts/prefix_kernels.py`. Keep host APIs unchanged.
 
@@ -151,7 +176,7 @@ changed instructions or examples.
 - **No global changes.** Never patch or register into any library, even temporarily
   (Transformers, Optimum, OpenVINO, safetensors, huggingface_hub, Accelerate,
   torch, Triton). Never assign onto model classes at load time. Use owned
-  instances and code (`gptqmodel.weight_loader`, `gptqmodel.utils.triton_jit.jit`,
+  instances and code (`gptqmodel.weight_loader`,
   `gptqmodel_torch.tokenization`, `gptqmodel_torch.defusing`). Load GPT-QModel
   checkpoints through `GPTQModel.load`. Transformers, Optimum and PEFT call the
   public `hf_` ABI downstream. Preserve their and Trainer's [Accelerate behavior](docs/weight-loader.md#accelerate-scope)

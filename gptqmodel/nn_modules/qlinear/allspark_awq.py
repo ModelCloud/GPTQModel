@@ -60,6 +60,7 @@ from ...utils.logger import setup_logger
 from ...utils.packing_math import scale_to_storage_dtype
 from ...utils.rocm import IS_ROCM
 from ._compile_support import COMPILE_LEVEL
+from ._fusion_layout import FusionKernelSpec
 from ._runtime_cache import tensor_cache_key
 
 
@@ -75,6 +76,7 @@ class AllSparkAwqLinear(AWQuantLinear):
     # Per-channel (-1 / K) plus the standard grouped 8-bit layouts.
 
 
+    FUSION_LAYOUT = FusionKernelSpec("allspark", zero_name='zeros_packed', weight_name='qweight_packed', scale_name='scales_packed', fields=('_hip', '_repacked'))
     QUANT_TYPE = "allspark"
     # PACK_ARGS: inherited from AWQuantLinear. The only packer here is the AWQ
     # `pack()`; the `pack_impl` route calls pack_original, which this class lacks.

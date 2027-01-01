@@ -27,6 +27,7 @@ from ...utils.model_dequant import _dequantize_awq_gemv_fast
 from ...utils.packing_math import scale_to_storage_dtype, scaled_zero_offset
 from ._adapter_output import adapter_base_dtype, finish_adapter, finish_awq_output
 from ._compile_support import COMPILE_LEVEL
+from ._fusion_layout import FusionKernelSpec
 from ._numerics import fp32_bias_operand, fp32_epilogue_context
 from ._pack_validation import validate_pack_tensor
 
@@ -143,6 +144,7 @@ class AwqGEMVFastLinear(AWQuantLinear):
 
     # The bias is added after the kernel's FP16 result by a wide epilogue when
     # the stored width differs, so it keeps its checkpoint dtype.
+    FUSION_LAYOUT = FusionKernelSpec("interleaved", pack_dtype=torch.int16, fields=('zeros_name',))
     MODEL_DTYPE_BUFFERS = ()
 
     # for transformers/optimum tests compat
@@ -429,6 +431,7 @@ class LLMAwqLinear(AwqGEMVFastLinear):
 
 
     # for transformers/optimum tests compat
+    FUSION_LAYOUT = FusionKernelSpec("interleaved", pack_dtype=torch.int16, fields=('zeros_name',), zero_name='scaled_zeros')
     QUANT_TYPE = "llm-awq"
 
     # Same native GEMV_FAST ops as AwqGEMVFastLinear. Measured on sm_80 (A100-class, torch 2.15.0.dev20260928+cu130):

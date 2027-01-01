@@ -15,6 +15,26 @@ and validate runtime restrictions with the selector. Follow
 `docs/kernel-contract.md`, regenerate with `python -m scripts.kernel_capabilities`
 and run `python -m pytest tests/test_kernel_capabilities.py` with affected dispatch tests.
 
+### Declare the properties the consumer needs
+
+Apply the [repository capability rule](../../../AGENTS.md#capability-declarations-for-kernels-and-execution)
+to kernel contracts and specs, fusion, compilation and graph capture.
+
+1. Name the physical or behavioral requirement. For example, declare which
+   weight dimension is packed and separately whether group indices must match.
+   For compilation and capture, distinguish trace support, graph capture and
+   workspace lifetime. One does not imply the others.
+2. Use the owner's typed traits, features and constraints. Put additional
+   operation-specific properties on the owning immutable spec. Never encode
+   them as class names, type lists, method or format comparisons, method
+   presence checks, or flags that simply rename a backend.
+3. Keep implementation-specific actions behind the owner's explicit interface.
+   Validate runtime shapes, device, dtype, streams and mutation state independently.
+   Reject contradictory declarations and keep unqualified fast paths disabled.
+4. Exercise equivalent declarations across unrelated implementations, then
+   vary one trait while keeping the implementation or layout fixed. Check the
+   selected route and output, including the unsupported case.
+
 Use `quantization=` for weight recipes and KV compression settings. Preserve
 `model.quantize_config` and checkpoint keys. Check method declarations against
 the config factory and attention restrictions against `ATTN_REGISTRY`. Exercise
@@ -27,9 +47,18 @@ the affected kernel tests.
   compare it with the previous path on matched decode and prefill workloads.
   Check explicit selectors, AUTO and remaining fallback devices separately.
   Label historical measurements with the implementation actually timed.
-- Prefix every GPTQModel-owned CUDA, Triton and Gluon kernel entry with
-  `cutlass_`, including kernels unrelated to CUTLASS. Use the package Triton JIT
-  for automatic symbol naming. For native, generated, embedded and standalone
+- **Kernel implementations must use custom CUDA, HIP, or a target SDK's
+  low-level native APIs.** Use PyTorch only as an independent numerical
+  oracle for kernel math. Framework bindings may validate metadata, allocate
+  tensors, select devices and streams, and launch native code.
+- No Triton or Gluon kernels, wrappers, generated implementations, dependencies,
+  or fallback routes. Do not implement production kernels by composing PyTorch
+  operations or compiling them with Inductor. Apply this rule to new kernels,
+  replacements, optimizations and fallbacks. Migrate touched legacy kernels
+  to a native implementation. Leave unrelated legacy code out of scope.
+- Prefix every GPTQModel-owned native GPU kernel entry with
+  `cutlass_`, including kernels unrelated to CUTLASS. For native, generated,
+  embedded and standalone
   sources run `python scripts/prefix_kernels.py --write`, review callers and
   verify with `python scripts/prefix_kernels.py`. Keep host APIs unchanged.
 - Check a compiled symbol against [the naming contract](../../../docs/kernel-names.md).
@@ -65,8 +94,7 @@ In GPT-QModel, a kernel's contract lives in three places, and they must agree:
    split-K or tile choices, and fallbacks in `forward` and the native entry point
    under `gptqmodel_ext/`.
 3. **A dispatch document** under `docs/`, for example
-   [`docs/nf12-short-m-dispatch.md`](../../../docs/nf12-short-m-dispatch.md) or
-   [`docs/triton-dispatch.md`](../../../docs/triton-dispatch.md). Each kernel
+   [`docs/nf12-short-m-dispatch.md`](../../../docs/nf12-short-m-dispatch.md). Each kernel
    with runtime routing needs one. Add the contract table to the kernel's page,
    or create one, and link it from the native source header and from the PR.
 
