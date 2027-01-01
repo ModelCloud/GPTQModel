@@ -1881,6 +1881,121 @@ the single-call path on both shapes, and `M = 2048` stays single-call on the
 4096-wide output, so decode and smaller batches do not pay chunk-launch
 overhead.
 
+## QQQ native prefill activation-code chunks
+
+`QQQLinear.forward` used to call `dynamic_quant` once for the whole activation
+batch and then launch the native `qqq_gemm` kernel once over all rows.  The
+INT8 code plane grows with `M x K`: at `M = 8192` and `K = 14336` it added
+112 MiB beside the mandatory 64 MiB output, peaking at 176 MiB on an
+128-SM RTX 4090.  The native GEMM itself decodes the packed INT4 weight in
+registers and has no expanded weight plane, so this activation-code plane was
+the remaining full-plane transient.
+
+Large prefills now quantize and multiply bounded leading-axis row chunks into
+one preallocated output, releasing each chunk's codes before the next one.
+The chunk budget is the existing 4M-element code plane and 16M-element output
+plane, then rounded up to a whole `64 * max_par` native launch batch so chunk
+boundaries do not add partial `qqq_cuda` kernel launches.  A per-call geometry
+check (`_native_activation_chunk_rows`) only accepts a chunk whose
+`global_reduce` scratch rows do not exceed those of the full batch it
+replaces; because the geometry check is not monotonic in `M`, it walks upward
+by launch tiles and falls back to the single full-row call when no such chunk
+exists.  Decode (`M <= 16`), smaller batches and batches whose full-batch
+scratch already needs the same `C` rows keep the single call.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Before: full-batch activation codes"]
+        A0["activation A: M x K"] --> B0["dynamic_quant<br/>INT8 codes: M x K"]
+        B0 --> C0["native qqq_gemm<br/>one call over all rows"]
+        P0["packed INT4 B and scales"] --> C0
+        C0 --> D0["output D: M x N"]
+    end
+```
+
+```mermaid
+flowchart TD
+    A1["QQQLinear.forward"] --> G{"rows > 16<br/>M x K > 4M<br/>CUDA?"}
+    G -- "No" --> Z["single-call dynamic_quant + qqq_gemm"]
+    G -- "Yes" --> H["_gpu_activation_chunk_rows<br/>16M output / 4M code budget"]
+    H --> K["_native_activation_chunk_rows<br/>round to 64 * max_par"]
+    K --> Q{"C rows of chunk<br/>&lt;= C rows of full batch?"}
+    Q -- "No" --> Z
+    Q -- "Yes" --> L["preallocate D: M x N"]
+    L --> S["slice next chunk rows"]
+    S --> T["dynamic_quant chunk<br/>INT8 codes: chunk x K"]
+    T --> U["native qqq_gemm into D slice<br/>reuse one split-K lock array"]
+    U --> V{"more rows?"}
+    V -- "Yes" --> S
+    V -- "No" --> W["return D"]
+    Z --> W
+    style Q fill:#ffe0b2,stroke:#e65100
+    style W fill:#c8e6c9,stroke:#2e7d32
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Activation quantization | One `dynamic_quant` call over all `M` rows | One call per bounded chunk, released before the next chunk |
+| Activation-code plane | `M x K` INT8 (112 MiB at `M = 8192`, `K = 14336`) | At most the 4M-element budget, rounded to the native launch batch |
+| Chunk size | n/a | `max(output budget, code budget)` rounded up to `64 * max_par` rows, then checked against `C` geometry |
+| Reduce scratch `C` | Full-batch geometry | Chunk geometry that never needs more `C` rows than the full batch; falls back to full-row call otherwise |
+| Split-K lock array | One zeroed array per forward | One zeroed array per chunked forward, reused across sequential chunks |
+| Output | One full `M x N` allocation | Same one preallocated `M x N` output, filled by chunks |
+| Output bits | Full-row path | Bitwise equal; no arithmetic change |
+
+Measured with `scripts/bench_qqq_native_code_scratch.py` on a shared host whose
+selected GPU was idle during each run (GPUs 0 and 1 were used by other jobs;
+CUDA device 3 was an idle RTX 4090 and CUDA device 4 an idle RTX 5090, torch
+2.15.0+cu132).  The baseline arm reproduces the pre-change full-row native
+forward in the same process; the candidate arm is `QQQLinear.forward`.  Both
+arms alternate inside `scripts/bench_ab.py`; `--self-check` reported a 3.0%
+A/A noise floor on both GPUs.  Peaks are the
+`torch.cuda.max_memory_allocated` delta around one forward; latency is the
+median of 10 rounds x 10 calls.  Every row was bitwise equal across arms, and
+every measured latency stayed within the 3.0% noise floor.
+
+RTX 4090 (128 SMs), grouped g128 BF16:
+
+| K x N | M | Peak before (MiB) | Peak after (MiB) | Saved (MiB) | Before (us) | After (us) | Ratio |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4096 x 4096 | 1 | 0.03 | 0.03 | 0.00 | 44.8 | 45.4 | 0.99x |
+| 4096 x 4096 | 16 | 0.44 | 0.44 | 0.00 | 45.2 | 45.8 | 0.99x |
+| 4096 x 4096 | 512 | 6.02 | 6.02 | 0.00 | 83.5 | 84.7 | 0.99x |
+| 4096 x 4096 | 2048 | 24.03 | 24.03 | 0.00 | 216.0 | 217.6 | 0.99x |
+| 4096 x 4096 | 4096 | 48.04 | 48.04 | 0.00 | 433.9 | 434.4 | 1.00x |
+| 4096 x 4096 | 8192 | 96.05 | 80.04 | 16.02 | 845.2 | 864.7 | 0.98x |
+| 4096 x 14336 | 2048 | 64.08 | 64.08 | 0.00 | 678.1 | 686.7 | 0.99x |
+| 4096 x 14336 | 4096 | 128.08 | 120.08 | 8.01 | 1339.4 | 1361.2 | 0.98x |
+| 4096 x 14336 | 8192 | 256.10 | 232.08 | 24.02 | 2672.1 | 2694.9 | 0.99x |
+| 14336 x 4096 | 8192 | 176.05 | 120.04 | 56.02 | 2687.7 | 2709.9 | 0.99x |
+
+The 4096 x 14336 and 14336 x 4096 shapes also measured `M = 1`, `16`, `512`
+and `2048` with unchanged peaks and ratios of 0.97-0.99x; the down-projection
+shape at `M = 4096` kept its single-call path and a 1.00x ratio.  The 4096 x
+4096 per-channel variant measured 96.05 -> 80.04 MiB at `M = 8192` (0.98x),
+and the FP16 with-bias variant measured 96.07 -> 80.05 MiB (0.98x).
+
+RTX 5090 (170 SMs), grouped g128 BF16:
+
+| K x N | M | Peak before (MiB) | Peak after (MiB) | Saved (MiB) | Before (us) | After (us) | Ratio |
+| --- | ---: | ---: | ---: | ---: | ----: | ---: | ---: |
+| 4096 x 4096 | 8192 | 112.04 | 96.02 | 16.02 | 860.4 | 872.3 | 0.99x |
+| 4096 x 14336 | 4096 | 184.03 | 176.02 | 8.01 | 1314.7 | 1341.1 | 0.98x |
+| 4096 x 14336 | 8192 | 312.04 | 288.02 | 24.02 | 2625.9 | 2651.6 | 0.99x |
+
+The 5090 `4096 x 14336` rows at `M = 2048` and the `14336 x 4096` rows at
+`M = 4096` kept the single-call path; `14336 x 4096` at `M = 8192` measured
+192.04 -> 136.02 MiB (56.02 MiB saved, 1.00x).  All decode (`M = 1`, `16`) and
+`M = 512` peaks and latencies were unchanged within the noise floor.
+
+The regression is
+[`tests/kernels/test_qqq_native_prefill_scratch.py`](../tests/kernels/test_qqq_native_prefill_scratch.py).
+It pins the peak bound, chunk row counts, the geometry guard, bitwise equality
+with the full-row path, FP64 oracle parity across grouped/per-channel, FP16/BF16
+and bias variants, non-contiguous 3-D row order, and the small-batch control.
+On the pre-fix tree the peak assertion fails at 176.05 MiB against the 150 MiB
+limit; all 12 nodes pass after the change.
+
 ## QQQ Torch fallback weight plane
 
 `QQQTorchLinear._int8_weight_for_forward` builds the transient INT8 weight plane

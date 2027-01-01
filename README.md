@@ -329,7 +329,7 @@ NF12's Torch fallback decodes 16-row-aligned output tiles under a 16 MiB budget 
 
 QQQ's native GEMM reduce scratch is sized to the live batch rows rather than the 16-row tile pitch, and prefill launches that never reach `global_reduce` use a one-row placeholder instead of a full `M x N` INT32 buffer; see [QQQ small-batch reduce scratch](docs/kernel-scratch-lifecycle.md#qqq-small-batch-reduce-scratch) and [QQQ unused prefill reduce scratch](docs/kernel-scratch-lifecycle.md#qqq-unused-prefill-reduce-scratch).
 
-Portable fused QQQ prefills bound their transient INT8 activation-code plane with leading-axis row chunks that write directly into the final output; see [QQQ portable prefill activation-code chunks](docs/kernel-scratch-lifecycle.md#qqq-portable-prefill-activation-code-chunks).
+Portable fused QQQ prefills bound their transient INT8 activation-code plane with leading-axis row chunks that write directly into the final output; see [QQQ portable prefill activation-code chunks](docs/kernel-scratch-lifecycle.md#qqq-portable-prefill-activation-code-chunks). Native QQQ prefills use the same bounded row chunks, rounded to the `qqq_cuda` launch batch and constrained so their `global_reduce` scratch never exceeds the full-batch call; see [QQQ native prefill activation-code chunks](docs/kernel-scratch-lifecycle.md#qqq-native-prefill-activation-code-chunks).
 
 GPTQ's small-M split-K GEMM now reduces its FP32 partials straight into the visible output dtype instead of materializing a separate FP32 `M x N` sum plane beside the partials and the cast output; see [GPTQ small-M split-K reduction scratch](docs/kernel-scratch-lifecycle.md#gptq-small-m-split-k-reduction-scratch) and [GPTQ CUDA decode and small-M dispatch](docs/triton-dispatch.md).
 

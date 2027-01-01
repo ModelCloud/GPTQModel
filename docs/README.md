@@ -115,6 +115,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Protocol actions](protocol-actions.md)
 - [QQQ activation INT8 grid contract](qqq-activation-grid.md)
 - [QQQ default Hessian damping](qqq-default-damp.md)
+- [QQQ native prefill activation-code chunks](kernel-scratch-lifecycle.md#qqq-native-prefill-activation-code-chunks)
 - [Quantization features: dynamic exclusions, endpoint requantize, post-quant EoRA, rotation, and GSQ](quantization-features.md)
 - [Quantization guide and end-to-end recipes](quantization-guide.md)
 - [GPT-QModel quantization scale storage](quantization-scale-storage.md)
