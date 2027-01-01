@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """RF-DETR Nano inference with a windowed DINOv2 backbone and one proposal level."""
 
+from dataclasses import dataclass
+
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -13,6 +15,7 @@ from ..d_fine.encoder import DFineFeedForward
 from ..d_fine.modeling import DFineDetectionOutput
 from ..dab_detr.modeling import anchor_embedding
 from ..depth_anything.modeling import DinoV2Embeddings, DinoV2Layer, DinoV2ModelBase
+from ..runtime import ModelOutput
 from ..runtime.deformable import DeformableAttn, feature_centers
 from .checkpoint import normalize
 from .configuration import RfDetrConfig
@@ -161,7 +164,19 @@ def refine(base, delta):
     return torch.cat([center + size * shift, size * scale.exp()], -1)
 
 
-class RfDetrForObjectDetection(DinoV2ModelBase):
+@dataclass
+class RfDetrOutput(ModelOutput):
+    last_hidden_state: torch.Tensor | None = None
+    init_reference_points: torch.Tensor | None = None
+    intermediate_hidden_states: torch.Tensor | None = None
+    intermediate_reference_points: torch.Tensor | None = None
+    enc_outputs_class: torch.Tensor | None = None
+    enc_outputs_coord_logits: torch.Tensor | None = None
+    backbone_features: torch.Tensor | None = None
+
+
+class RfDetrModel(DinoV2ModelBase):
+    _return_features = True
     config_class = RfDetrConfig
     main_input_name = "pixel_values"
     _supports_sdpa = True
@@ -184,8 +199,6 @@ class RfDetrForObjectDetection(DinoV2ModelBase):
         self.decoder.layers = nn.ModuleList(Layer(c) for _ in range(c.decoder_layers))
         self.decoder.ref_point_head = RegressionHead(2 * d, d, d, 2)
         self.decoder.final_layernorm = nn.LayerNorm(d)
-        self.class_embed = nn.Linear(d, c.num_labels)
-        self.bbox_embed = RegressionHead(d, d, 4, 3)
         self.post_init()
 
     def get_input_embeddings(self):
@@ -218,10 +231,32 @@ class RfDetrForObjectDetection(DinoV2ModelBase):
         boxes = refine(base, self.refpoint_embed.weight[:n])
         pos = self.decoder.ref_point_head(anchor_embedding(boxes, self.config.hidden_size))
         x = self.query_feat.weight[:n].expand(f.size(0), -1, -1)
+        states = []
         for block in self.decoder.layers:
             x = block(x, pos, memory, boxes, shape)
-        x = self.decoder.final_layernorm(x)
-        return self._prediction(x, boxes, f)
+            if self._return_features:
+                states.append(self.decoder.final_layernorm(x))
+        if self._return_features:
+            return RfDetrOutput(
+                last_hidden_state=states[-1],
+                init_reference_points=boxes,
+                intermediate_hidden_states=torch.stack(states),
+                intermediate_reference_points=boxes.unsqueeze(0),
+                enc_outputs_class=p.gather(1, idx[..., None].expand(-1, -1, p.shape[-1])),
+                enc_outputs_coord_logits=base,
+                backbone_features=f,
+            )
+        return self._prediction(self.decoder.final_layernorm(x), boxes, f)
+
+
+class RfDetrForObjectDetection(RfDetrModel):
+    _return_features = False
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.class_embed = nn.Linear(config.hidden_size, config.num_labels)
+        self.bbox_embed = RegressionHead(config.hidden_size, config.hidden_size, 4, 3)
+        self.post_init()
 
     def _prediction(self, x, boxes, features):
         return DFineDetectionOutput(

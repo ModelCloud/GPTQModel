@@ -38,3 +38,7 @@ def normalize_checkpoint_state(state, *, translate=checkpoint_key):
             raise ValueError(f"Multiple DPT checkpoint tensors resolve to {owner!r}")
         result[owner] = value
     return result
+
+
+def feature_key(name):
+    return vit_key("vit." + name.removeprefix("dpt.")).removeprefix("vit.")

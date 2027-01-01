@@ -668,32 +668,26 @@ def rebuild_avx512_qweight(module) -> torch.Tensor:
 
     out_features = module.out_features
     in_features = module.in_features
-    checkpoint_bytes = avx512_checkpoint_bytes(
-        module.qweight, out_features=out_features, in_features=in_features
-    )
-    if not module._ret_idx_is_identity():
-        # The transform gathers the input channels; the checkpoint stores them
-        # in their original order, so scatter them back the same way
-        # ``dequantize_weight`` does.
-        byte_index = avx512_checkpoint_byte_index(module)
+    identity = module._ret_idx_is_identity()
+    byte_index = None if identity else avx512_checkpoint_byte_index(module)
+    if not identity and byte_index is None:
+        # Split pairs require a code scatter. Avoid building checkpoint bytes
+        # in runtime order because the scatter would immediately replace them.
+        ret_idx = module._build_ret_idx().to(device=module.qweight.device, dtype=torch.long)
+        codes = unpack_hf_int4(module.qweight, out_features=out_features, in_features=in_features)
+        restored = torch.empty_like(codes)
+        restored.index_copy_(1, ret_idx, codes)
+        del codes
+        checkpoint_bytes = _checkpoint_bytes_from_codes(restored, out_features, in_features)
+        del restored
+    else:
+        checkpoint_bytes = avx512_checkpoint_bytes(
+            module.qweight, out_features=out_features, in_features=in_features
+        )
         if byte_index is not None:
             restored_bytes = torch.empty_like(checkpoint_bytes)
             restored_bytes.index_copy_(1, byte_index, checkpoint_bytes)
             checkpoint_bytes = restored_bytes
-        else:
-            ret_idx = module._build_ret_idx().to(
-                device=checkpoint_bytes.device, dtype=torch.long
-            )
-            codes = unpack_hf_int4(
-                module.qweight,
-                out_features=out_features,
-                in_features=in_features,
-            )
-            restored = torch.empty_like(codes)
-            restored.index_copy_(1, ret_idx, codes)
-            checkpoint_bytes = _checkpoint_bytes_from_codes(
-                restored, out_features, in_features
-            )
     return _checkpoint_words(checkpoint_bytes, out_features, in_features)
 
 

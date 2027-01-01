@@ -259,7 +259,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SAM 2.1 Hiera Tiny](#sam-21-hiera-tiny) | `sam2_video` |
 | [SegGPT ViT Large](#seggpt-vit-large) | `seggpt` |
 | [ViTMatte Small](#vitmatte-small) | `vitmatte` |
-| [DPT Large](#dpt-large), [DPT Large ADE20K](#dpt-large-ade20k) | `dpt` |
+| [DPT encoder](#dpt-encoder), [DPT Large](#dpt-large), [DPT Large ADE20K](#dpt-large-ade20k) | `dpt` |
 | [ZoeDepth NYU](#zoedepth-nyu) | `zoedepth` |
 | [Depth Anything V2 Small](#depth-anything-v2-small) | `depth_anything` |
 | [CvT-13](#cvt-13) | `cvt` |
@@ -280,7 +280,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Table Transformer](#table-transformer) | `table-transformer` |
 | [Deformable DETR ResNet-50](#deformable-detr-resnet-50) | `deformable_detr` |
 | [Conditional DETR ResNet-50](#conditional-detr-resnet-50) | `conditional_detr` |
-| [RF-DETR Nano](#rf-detr-nano), [RF-DETR Seg Nano](#rf-detr-seg-nano) | `rf_detr` |
+| [RF-DETR Nano](#rf-detr-nano), [RF-DETR Seg Nano](#rf-detr-seg-nano), [features](#rf-detr-features) | `rf_detr` |
 | [LW-DETR Tiny](#lw-detr-tiny) | `lw_detr` |
 | [DAB-DETR ResNet-50](#dab-detr-resnet-50) | `dab-detr` |
 | [DETR ResNet-50](#detr-resnet-50), [DETR panoptic](#detr-panoptic), [DETR features](#detr-features) | `detr` |
@@ -2968,6 +2968,15 @@ four attention and two MLP projections. The relative position biases, scales,
 feature pyramid, relative-depth head and metric bin refinement stay dense.
 The multi-domain routing variant is unsupported.
 
+### DPT encoder
+
+For class and patch tokens, set `"architectures": ["DPTModel"]` in a local copy of the
+[DPT Large ADE20K](https://huggingface.co/Intel/dpt-large-ade) config. Keep the corresponding
+processor and safetensors weights. Both the original `dpt.` keys and bare encoder keys load.
+Call `model = GPTQModel.load(local_path)` and read `model(pixel_values=pixels).last_hidden_state`.
+Each image yields one class token followed by one token per 16 × 16 patch. This encoder omits
+the pooler and task heads. GPTQ and AWQ target six projections in each of the 24 blocks.
+
 ### DPT Large
 
 [Intel DPT Large](https://huggingface.co/Intel/dpt-large/tree/bc15f29aa3a80d532f2ed650b5e16ac48d8958f9)
@@ -3298,6 +3307,21 @@ projections can be packed. Use `last_hidden_state` for decoder queries,
 `encoder_last_hidden_state` for spatial memory and `reference_points`
 for normalized query centers shaped `[queries, batch, 2]`. This route omits
 the detection heads, so skip object detection postprocessing.
+
+### RF-DETR features
+
+To extract spatial features and decoder queries, copy the original
+[RF-DETR Nano](#rf-detr-nano) release locally and set `architectures` to
+`["RfDetrModel"]` in `config.json`. Keep the original weight names, fused
+decoder projections and processor. You can omit the final `class_embed.*`
+and `bbox_embed.*` tensors. Keep all encoder proposal heads.
+
+For each unpadded 384 × 384 image, `backbone_features` contains a 256 × 24 × 24
+projected map. `last_hidden_state` holds the 300 normalized decoder queries.
+The model also returns both decoder layers, the selected proposal features
+and coordinates, and the initial and intermediate reference points. GPTQ and
+plain AWQ pack the same 72 backbone projections as detection. Quantization
+can reorder proposals, so query indices can change across precision levels.
 
 ### RF-DETR Seg Nano
 

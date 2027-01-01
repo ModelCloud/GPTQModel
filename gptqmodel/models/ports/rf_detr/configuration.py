@@ -45,10 +45,13 @@ class RfDetrConfig(ModelingConfig):
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
         if self.architectures and list(self.architectures) not in (
+            ["RfDetrModel"],
             ["RfDetrForObjectDetection"],
             ["RfDetrForInstanceSegmentation"],
         ):
             raise ValueError("Unsupported RF-DETR architecture")
+        if self.decoder_layers < 1:
+            raise ValueError("RF-DETR requires at least one decoder layer")
         if self.hidden_expansion != 0.5 or self.decoder_activation_function != "relu":
             raise ValueError("RF-DETR requires half-width bottlenecks and a ReLU decoder")
         if (

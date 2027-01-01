@@ -535,11 +535,12 @@ class TurboQuantLayer(CacheLayerMixin):
             key_rms = key_rms.abs()
         if self._use_qjl:
             key_residual_norm = self._packed_field("k_residual_norm").to(torch.float32)
-            key_qjl = _unpack_codes(
-                self._packed_field("k_qjl"),
-                1,
-                self.head_dim,
-            )
+            # Each sketch byte holds eight signs. These are arithmetic
+            # operands, so they need no int64 index plane during replay.
+            packed = self._packed_field("k_qjl")
+            shifts = torch.arange(8, dtype=torch.uint8, device=packed.device)
+            key_qjl = (packed.unsqueeze(-1) >> shifts).bitwise_and_(1).flatten(-2)[..., :self.head_dim]
+            del packed
             keys = _dequantize_prod(
                 key_indices,
                 key_rms,

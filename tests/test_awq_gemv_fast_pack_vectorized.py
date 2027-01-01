@@ -171,3 +171,44 @@ def test_pack_intweight_releases_consumed_lanes(device):
     assert torch.equal(actual, expected)
     # The word accumulator and one INT32 lane plus the column indices.
     assert probe.peak_bytes <= 2 * codes.numel() + 8 * codes.size(1), probe.peak_bytes
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_gemv_fast_affine_pack_bounds_code_tiles(device):
+    from tests.test_awq_pack_rounding_scratch import _AllocationProbe
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+    n, k = 2176, 1024  # Two full tiles and a tail.
+    module = AwqGEMVFastLinear(
+        bits=4, group_size=128, sym=False, desc_act=False, in_features=k,
+        out_features=n, bias=False, register_buffers=False,
+    )
+    linear = nn.Linear(k, n, bias=False, device=device, dtype=torch.float16)
+    scales = torch.randint(1, 8, (n, k // 128), device=device).half()
+    zeros = torch.randint(0, 16, scales.shape, device=device).half()
+    linear.weight.detach().random_(-32, 32)
+    with _AllocationProbe((linear.weight, scales, zeros)) as probe:
+        module.pack(linear, scales, zeros)
+
+    codes = (linear.weight.detach().double().view(n, -1, 128) / scales[..., None]).round()
+    codes = (codes + zeros[..., None]).clamp(0, 15).int().view(n, k)
+    assert torch.equal(module.qweight, _reference_pack_intweight(codes, 4, 64))
+    assert probe.peak_bytes < 10 << 20, probe.peak_bytes
+
+
+@pytest.mark.parametrize("field", ["scales", "zeros"])
+def test_gemv_fast_rejects_short_metadata_before_replacing_buffers(field):
+    module = AwqGEMVFastLinear(
+        bits=4, group_size=128, sym=False, desc_act=False, in_features=256,
+        out_features=128, bias=False, register_buffers=False,
+    )
+    linear = nn.Linear(256, 128, bias=False)
+    grid = {"scales": torch.ones(128, 2), "zeros": torch.zeros(128, 2)}
+    module.pack(linear, **grid)
+    original = dict(module.named_buffers())
+    grid[field] = grid[field][:1]
+    with pytest.raises(ValueError, match=field):
+        module.pack(linear, **grid)
+    for name, tensor in original.items():
+        assert getattr(module, name) is tensor

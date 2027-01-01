@@ -7,7 +7,7 @@ import torch
 from torch import nn
 
 from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
-from gptqmodel_torch.awq import awq_affine_codes
+from gptqmodel_torch.awq import _AWQ_AFFINE_TILE_ELEMENTS, awq_affine_codes
 
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
@@ -28,6 +28,7 @@ from ...utils.packing_math import scale_to_storage_dtype, scaled_zero_offset
 from ._adapter_output import adapter_base_dtype, finish_adapter, finish_awq_output
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_bias_operand, fp32_epilogue_context
+from ._pack_validation import validate_pack_tensor
 
 
 # Scratch contract:
@@ -353,6 +354,12 @@ class AwqGEMVFastLinear(AWQuantLinear):
         # need scales and zeros info for real quantization
         assert scales is not None and zeros is not None
 
+        weight = source_weight_out_in(linear)
+        n, k = weight.shape
+        shape = (n, (k + self.group_size - 1) // self.group_size)
+        for field, value in (("scales", scales), ("zeros", zeros)):
+            validate_pack_tensor(value, context="AWQ GEMV-fast", field=field, shape=shape, dtype=None)
+
         pack_num = 32 // self.bits
         qscales = torch.zeros(
             (
@@ -378,13 +385,22 @@ class AwqGEMVFastLinear(AWQuantLinear):
         else:
             self.bias = None
 
-        weight = source_weight_out_in(linear)
-        intweight = awq_affine_codes(
-            weight, stored_scales, zeros, self.group_size, (1 << self.bits) - 1,
-        ).to(torch.int32)
-        self.register_buffer("qweight", pack_intweight(
-            intweight.contiguous(), interleave=4, kstride=64
-        ))
+        def pack_rows(rows: slice) -> torch.Tensor:
+            codes = awq_affine_codes(
+                weight[rows], stored_scales[rows], zeros[rows], self.group_size, (1 << self.bits) - 1,
+            ).to(torch.int32)
+            return pack_intweight(codes.contiguous(), interleave=4, kstride=64)
+
+        # Keep four interleaved output rows together, including the last tile.
+        tile_rows = 4 * max(1, _AWQ_AFFINE_TILE_ELEMENTS // max(4 * k, 1))
+        if n <= tile_rows:
+            qweight = pack_rows(slice(None))
+        else:
+            qweight = torch.empty((n // 4, k), device=weight.device, dtype=torch.int16)
+            for start in range(0, n, tile_rows):
+                stop = min(start + tile_rows, n)
+                qweight[start // 4:stop // 4].copy_(pack_rows(slice(start, stop)))
+        self.register_buffer("qweight", qweight)
 
         qzeros = torch.zeros_like(qscales)
 

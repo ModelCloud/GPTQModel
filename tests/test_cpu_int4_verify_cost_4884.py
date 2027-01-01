@@ -367,3 +367,27 @@ def test_avx512_verification_rejects_a_corrupted_inverse(avx512_stand_in, monkey
     emitted = module.state_dict()
     for name, expected in checkpoint.items():
         assert torch.equal(emitted[name], expected), name
+
+
+def test_avx512_inverse_split_pairs_bounds_scratch():
+    from tests.kernels.test_torch_int8_repack_scratch import _LiveBytesProbe
+
+    class SplitPairs(_SyntheticLayout):
+        in_features = 512
+        out_features = 256
+
+        def _ret_idx_is_identity(self):
+            return False
+
+        def _build_ret_idx(self):
+            return order
+
+    order = torch.arange(512).reshape(-1, 2).t().flatten()
+    codes = torch.randint(0, 16, (256, 512), dtype=torch.uint8, generator=torch.Generator().manual_seed(4884))
+    layout = SplitPairs(pack_hf_int4(codes[:, order]))
+    expected = (codes.int().reshape(256, -1, 8) << (4 * torch.arange(8, dtype=torch.int32))).sum(-1).int().t()
+    probe = _LiveBytesProbe(ignore=(layout.qweight, order))
+    with probe:
+        rebuilt = rebuild_avx512_qweight(layout)
+    assert torch.equal(rebuilt, expected)
+    assert probe.peak <= 2 * codes.numel(), probe.peak

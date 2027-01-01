@@ -7,11 +7,13 @@
 the scale search. For the default symmetric grid the old path materialized the
 full ``abs(weight)`` plane and a full FP32/FP64 quotient plane on every candidate.
 ``_awq_symmetric_bound_flags`` likewise took the full ``abs(master)`` plane once
-per scaling group before scoring. Both now reduce bounded row tiles.
+per scaling group before scoring. The final ``pseudo_quantize_tensor`` staging
+also materialized the full magnitude, quotient, bound and failure planes. All
+three paths now reduce bounded row tiles.
 
 These tests pin the memory ceiling and bitwise parity with an independent
 full-plane baseline over dtypes, bits, group sizes, the supplied-bound clip path,
-overflow guards and in-place ``src == dst`` staging.
+overflow guards, fallback strategies and in-place ``src == dst`` staging.
 """
 
 from __future__ import annotations
@@ -26,11 +28,13 @@ from torch.utils._python_dispatch import TorchDispatchMode
 from gptqmodel.looper.awq_processor import (
     AWQProcessor,
     _awq_repair_symmetric_scale,
+    _awq_strategy_bounds,
     _awq_symmetric_bound_flags,
     _awq_symmetric_code_bound,
     _awq_symmetric_decode_dtype,
 )
-from gptqmodel.quantization.config import FORMAT, AWQConfig
+from gptqmodel.quantization.config import FORMAT, AWQConfig, FallbackStrategy
+from gptqmodel.quantization.fallback_smooth import symmetric_range_from_bounds
 from gptqmodel_torch.awq import _awq_round_quotient
 from gptqmodel_torch.scale_storage import scale_storage_floor
 
@@ -102,12 +106,14 @@ def _peak_bytes(device: torch.device, inputs, fn):
 
 
 class _Stub:
-    """Expose only the staging method and the config fields it reads."""
+    """Expose only the staging methods and the config fields they read."""
 
     def __init__(self, fmt=FORMAT.GEMM, bits=4, group_size=128):
         self.qcfg = AWQConfig(bits=bits, group_size=group_size, sym=True, format=fmt)
+        self.pack_weight = None
 
     _pseudo_quantize_tensor_into = AWQProcessor._pseudo_quantize_tensor_into
+    pseudo_quantize_tensor = AWQProcessor.pseudo_quantize_tensor
 
 
 def _baseline_stage(
@@ -340,3 +346,141 @@ def test_bound_flags_match_baseline_on_edge_values(device):
     assert _awq_symmetric_bound_flags([(nan_weight, torch.float16)], candidates) == _baseline_bound_flags(
         [(nan_weight, torch.float16)], candidates
     )
+
+
+def _baseline_pseudo_symmetric(
+    weight: torch.Tensor,
+    *,
+    bits: int,
+    group_size: int,
+    fmt: FORMAT,
+    strategy: FallbackStrategy | None = None,
+):
+    """The pre-change full-plane ``pseudo_quantize_tensor`` symmetric path."""
+
+    org_w_shape = weight.shape
+    input_dtype = weight.dtype
+    w = weight.reshape(-1, group_size) if group_size > 0 else weight
+    decode_dtype = _awq_symmetric_decode_dtype(input_dtype, fmt)
+    if strategy is not None and strategy is not FallbackStrategy.RTN:
+        minimum, maximum = _awq_strategy_bounds(w, strategy)
+        _, maximum = symmetric_range_from_bounds(minimum, maximum)
+        amplitude = maximum
+    else:
+        amplitude = w.abs().amax(dim=1, keepdim=True)
+    max_int = 2 ** (bits - 1) - 1
+    min_int = -(2 ** (bits - 1))
+    scales = (amplitude / max_int).to(w.dtype).clamp_(min=scale_storage_floor(decode_dtype))
+    scales = _awq_repair_symmetric_scale(scales, amplitude, max_int, decode_dtype)
+    codes = _awq_round_quotient(w, scales).to(w.dtype)
+    bound = _awq_symmetric_code_bound(scales, max_int, decode_dtype)
+    codes = torch.maximum(torch.minimum(codes, bound), -bound).clamp_(min_int, max_int)
+    staged = codes * scales
+    failures = ~torch.isfinite(scales) | torch.isnan(staged)
+    failures = failures | ~torch.isfinite(staged.to(decode_dtype))
+    assert not bool(failures.any())
+    if input_dtype.is_floating_point:
+        limits = torch.finfo(input_dtype)
+        staged.clamp_(limits.min, limits.max)
+    scales = scales.view(org_w_shape[0], -1)
+    zeros = torch.full_like(scales, 2 ** (bits - 1))
+    return staged.reshape(org_w_shape).to(dtype=input_dtype), scales, zeros
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not CUDA_AVAILABLE, reason="requires CUDA"))],
+)
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+@pytest.mark.parametrize("bits", [2, 3, 4, 8])
+@pytest.mark.parametrize("group_size", [32, 128, -1])
+def test_pseudo_quantize_symmetric_matches_full_plane_baseline(device, dtype, bits, group_size):
+    """The final staged weight and its metadata stay bit-identical to the full plane path."""
+
+    device = torch.device(device)
+    torch.manual_seed(20270101)
+    shape = (40, 128) if group_size > 0 else (7, 128)
+    weight = (torch.randn(shape, dtype=dtype, device=device) * 0.25)
+    if dtype in (torch.float16, torch.float32):
+        # Include the exact FP16 top-code rounding boundary and its negative.
+        # BF16 rounds 65504 to 65536 and is covered by the ordinary random rows.
+        weight[0, 0] = 65504.0
+        weight[0, 1] = -65504.0
+    for fmt in (FORMAT.GEMM, FORMAT.GEMV, FORMAT.GEMV_FAST, FORMAT.LLM_AWQ):
+        stub = _Stub(fmt=fmt, bits=bits, group_size=group_size)
+        original = weight.clone()
+        expected = _baseline_pseudo_symmetric(
+            weight, bits=bits, group_size=group_size, fmt=fmt
+        )
+        actual = stub.pseudo_quantize_tensor(
+            weight, bits=bits, group_size=group_size, format=fmt, sym=True
+        )
+        assert torch.equal(actual[0], expected[0])
+        assert torch.equal(actual[1], expected[1])
+        assert torch.equal(actual[2], expected[2])
+        assert actual[0].dtype == weight.dtype
+        assert torch.equal(weight, original), "pseudo-quantization must not mutate the source weight"
+        assert stub.pack_weight is None
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not CUDA_AVAILABLE, reason="requires CUDA"))],
+)
+@pytest.mark.parametrize(
+    "strategy",
+    [FallbackStrategy.MEAN, FallbackStrategy.MEDIAN, FallbackStrategy.STDCLIP],
+    ids=["mean", "median", "stdclip"],
+)
+def test_pseudo_quantize_symmetric_fallback_matches_baseline(device, strategy):
+    """A wide fallback amplitude is narrowed per row tile with the same grid."""
+
+    device = torch.device(device)
+    torch.manual_seed(20270102)
+    weight = torch.randn(8, 128, dtype=torch.float16, device=device) * 0.1
+    # The #5821 alternating range selects an FP16 scale from a wider amplitude.
+    weight[0] = torch.tensor([-60000.0, 60000.0] * 64, dtype=torch.float16, device=device)
+    stub = _Stub(fmt=FORMAT.GEMV_FAST, bits=4, group_size=128)
+    expected = _baseline_pseudo_symmetric(
+        weight, bits=4, group_size=128, fmt=FORMAT.GEMV_FAST, strategy=strategy
+    )
+    actual = stub.pseudo_quantize_tensor(
+        weight.clone(), bits=4, group_size=128, format=FORMAT.GEMV_FAST,
+        sym=True, strategy=strategy,
+    )
+    assert torch.equal(actual[0], expected[0])
+    assert torch.equal(actual[1], expected[1])
+    assert torch.equal(actual[2], expected[2])
+
+
+def test_pseudo_quantize_symmetric_rejects_nonfinite_weights():
+    """The tiled failure reduction must still raise on a NaN weight."""
+
+    stub = _Stub(fmt=FORMAT.GEMM, bits=4, group_size=128)
+    weight = torch.randn(16, 128, dtype=torch.float16) * 0.1
+    weight[3, 7] = float("nan")
+    with pytest.raises(AssertionError):
+        stub.pseudo_quantize_tensor(weight, bits=4, group_size=128, sym=True)
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not CUDA_AVAILABLE, reason="requires CUDA"))],
+)
+def test_pseudo_quantize_symmetric_peak_is_bounded(device):
+    """A 64 MiB weight must not allocate several full-weight staging planes."""
+
+    device = torch.device(device)
+    generator = torch.Generator(device=device).manual_seed(20270103)
+    weight = torch.randn(8192, 4096, dtype=torch.float16, device=device, generator=generator) * 0.1
+    stub = _Stub(fmt=FORMAT.GEMM, bits=4, group_size=-1)
+
+    def run():
+        return stub.pseudo_quantize_tensor(weight, bits=4, group_size=-1, sym=True)
+
+    peak = _peak_bytes(device, (weight,), run)
+    weight_bytes = weight.numel() * weight.element_size()
+    # The old path materialized an FP16 magnitude plane, an FP32 quotient plane,
+    # two FP16 bound planes and boolean failure planes (~4x weight bytes). The
+    # tiled path keeps the returned weight plus bounded tile scratch.
+    assert peak <= 2 * weight_bytes, f"pseudo-quantize peak {peak / 1048576:.1f} MiB"
