@@ -1037,7 +1037,7 @@ def test_cuda_paired_replay_crosses_group_limit(key_bits, value_bits, dtype, mon
 
 
 @pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
-@pytest.mark.parametrize(("bits", "limit_kib"), [(2, 1408), (3, 1024), (4, 896)])
+@pytest.mark.parametrize(("bits", "limit_kib"), [(2, 1088), (3, 704), (4, 512)])
 def test_torch_encode_bounds_viterbi_scratch(bits, limit_kib):
     from gptqmodel_torch.kv_codec import _encode
 
@@ -1049,6 +1049,8 @@ def test_torch_encode_bounds_viterbi_scratch(bits, limit_kib):
     peak, actual = _peak_delta(lambda: _encode(rows, bits, book))
 
     assert torch.equal(actual.cpu(), expected)
+    # Allow the byte history, one cost plane and the current reduction.
+    # A repeated error plane would add 256 KiB for every bit width.
     assert peak * 1024 <= limit_kib
 
 
