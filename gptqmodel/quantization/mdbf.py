@@ -96,6 +96,8 @@ def _apply_negative_mask(amplitude, negative):
         sign = negative[start:stop].to(torch.float32)
         sign.mul_(-2.0).add_(1.0)
         amplitude[start:stop].mul_(sign)
+        # Release the FP32 tile before converting the next mask slice.
+        del sign
     return amplitude
 
 
