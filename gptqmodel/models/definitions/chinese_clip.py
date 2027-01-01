@@ -29,7 +29,9 @@ class ChineseCLIPQModel(ViTQModel):
     module_tree = ["vision_model", *ViTQModel.module_tree[1:]]
 
     def run_input_capture(self, example, use_cache, data_device):
-        return self.model.vision_model(example["pixel_values"])
+        return self.model.vision_model(
+            example["pixel_values"], interpolate_pos_encoding=example.get("interpolate_pos_encoding", False),
+        )
 
 
 class ChineseCLIPVisionQModel(ViTQModel):
