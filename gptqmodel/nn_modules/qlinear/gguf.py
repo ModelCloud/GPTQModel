@@ -3001,7 +3001,7 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
                 # Drop the decoded chunk before the next iteration allocates
                 # its replacement (and before the bias epilogue and cast), so
                 # at most one weight chunk is live at a time.
-                del weight_chunk
+                del weight_chunk, x_chunk
 
         # The activation copy is no longer needed once the chunks have been
         # consumed; release it before the bias epilogue and final cast.
