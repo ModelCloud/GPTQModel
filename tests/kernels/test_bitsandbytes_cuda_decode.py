@@ -80,3 +80,20 @@ def test_native_decode_current_stream_and_replay(dtype, bs):
         state.offset.add_(0.5)
         graph.replay()
         torch.testing.assert_close(replay, _oracle(packed, state).to(dtype), rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("field", ["code", "offset", "state2.code", "state2.absmax", "absmax", "packed"])
+def test_cuda_decode_logical_signs(field):
+    packed, state = _case("cuda", 8192, 64)
+    expected = _oracle(packed, state)
+    if field == "packed":
+        packed = torch._neg_view(-packed)
+    elif field == "absmax":
+        state.absmax = torch._neg_view(-decoder._absmax_fp32(state))
+    else:
+        owner = state.state2 if "." in field else state
+        name = field.split(".")[-1]
+        setattr(owner, name, torch._neg_view(-getattr(owner, name)))
+    result = decoder.dequantize_4bit(packed, state, torch.float32)
+    torch.testing.assert_close(result, expected, rtol=0, atol=0)

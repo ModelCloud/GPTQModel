@@ -84,7 +84,10 @@ def _compressed_scale_metadata(quant_state):
     offset = quant_state.offset
     if blocksize <= 0 or nested.numel() * blocksize < absmax.numel():
         raise ValueError("Invalid bitsandbytes nested block size or scales")
-    return code, nested, offset, blocksize
+    # Native launches consume physical storage without PyTorch view flags.
+    if isinstance(offset, torch.Tensor):
+        offset = offset.resolve_neg()
+    return code.resolve_neg(), nested.resolve_neg(), offset, blocksize
 
 
 def _expand_absmax_portable(absmax, code, nested, blocksize, offset) -> torch.Tensor:
@@ -123,7 +126,7 @@ def _absmax_fp32(quant_state) -> torch.Tensor:
     rule.
     """
 
-    absmax = quant_state.absmax
+    absmax = quant_state.absmax.resolve_neg()
     if absmax.dtype != torch.uint8:
         return absmax.reshape(-1).float().contiguous()
 
@@ -153,7 +156,7 @@ def _codebook(quant_state, device) -> torch.Tensor:
         import bitsandbytes as bnb
 
         code = bnb.functional.get_4bit_type(quant_state.quant_type, device="cpu")
-    return code.to(device=device, dtype=torch.float32).reshape(-1).contiguous()
+    return code.to(device=device, dtype=torch.float32).reshape(-1).contiguous().resolve_neg()
 
 
 def _uniform_flat_stride(tensor: torch.Tensor) -> Optional[int]:
@@ -204,9 +207,10 @@ def dequantize_4bit(qweight: torch.Tensor, quant_state, out_dtype: Optional[torc
     count = out.numel()
     if not count:
         return out
+    qweight = qweight.resolve_neg()
     packed, packed_stride = _packed_bytes(qweight)
     blocksize = int(quant_state.blocksize)
-    absmax = quant_state.absmax
+    absmax = quant_state.absmax.resolve_neg()
     compressed = absmax.dtype == torch.uint8
     metadata = _compressed_scale_metadata(quant_state) if compressed else None
     table = _codebook(quant_state, qweight.device)
