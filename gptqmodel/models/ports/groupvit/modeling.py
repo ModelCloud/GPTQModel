@@ -7,6 +7,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.activations import ACT2FN
+
 from ..model_entry import TypedModelBase
 from ..native.clip.modeling_clip import CLIPMLP, CLIPAttn, CLIPEncoder, CLIPEncoderLayer, CLIPTextModel
 from ..runtime import BaseModelOutputWithPooling, ModelOutput
@@ -45,13 +47,14 @@ class GroupViTTextModel(CLIPTextModel):
 
 
 class Mixer(nn.Module):
-    def __init__(self, width, mid, out):
+    def __init__(self, width, mid, out, hidden_act):
         super().__init__()
         self.up = nn.Linear(width, mid)
+        self.activation_fn = ACT2FN[hidden_act]
         self.down = nn.Linear(mid, out)
 
     def forward(self, x):
-        return self.down(F.gelu(self.up(x.transpose(1, 2)))).transpose(1, 2)
+        return self.down(self.activation_fn(self.up(x.transpose(1, 2)))).transpose(1, 2)
 
 
 class Cross(nn.Module):
@@ -116,7 +119,7 @@ class Grouping(nn.Module):
     def __init__(self, c, n):
         super().__init__()
         self.norm_tokens = norm(c)
-        self.mlp_inter = Mixer(n, int(c.hidden_size * c.assign_mlp_ratio[0]), n)
+        self.mlp_inter = Mixer(n, int(c.hidden_size * c.assign_mlp_ratio[0]), n, c.hidden_act)
         self.norm_post_tokens = norm(c)
         self.norm_x = norm(c)
         self.pre_assign_attn = Refine(c)
@@ -142,7 +145,7 @@ class Stage(nn.Module):
             self.downsample = Grouping(c, n)
             if index:
                 self.group_projector = nn.Sequential(
-                    norm(c), Mixer(c.num_group_tokens[index - 1], int(c.hidden_size * c.assign_mlp_ratio[0]), n)
+                    norm(c), Mixer(c.num_group_tokens[index - 1], int(c.hidden_size * c.assign_mlp_ratio[0]), n, c.hidden_act)
                 )
         else:
             self.group_token = None
