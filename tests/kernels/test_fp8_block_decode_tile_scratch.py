@@ -30,6 +30,12 @@ _MIB = 1024 * 1024
 _BUDGET = 80 * _MIB
 
 
+def _decode_dtype():
+    if torch.version.hip is not None or torch.cuda.get_device_capability() < (8, 0):
+        pytest.skip("native FP8 block decode requires NVIDIA SM80 or newer")
+    return torch.float8_e4m3fn if torch.cuda.get_device_capability() >= (8, 9) else torch.float8_e5m2
+
+
 def _make_kernel(
     out_features: int,
     in_features: int,
@@ -48,7 +54,7 @@ def _make_kernel(
         in_features=in_features,
         out_features=out_features,
         bias=bias is not None,
-        format="float8_e4m3fn",
+        format=str(_decode_dtype()).removeprefix("torch."),
         weight_scale_method="block",
         weight_block_size=(128, 128),
         weight_scale_semantics=semantics,
@@ -57,7 +63,7 @@ def _make_kernel(
     )
     if codes is None:
         codes = torch.ones((out_features, in_features), dtype=torch.float32)
-    module.register_buffer("weight", codes.to(torch.float8_e4m3fn))
+    module.register_buffer("weight", codes.to(_decode_dtype()))
     if isinstance(scale, torch.Tensor):
         scale_tensor = scale.to(torch.float32)
     else:
@@ -179,7 +185,7 @@ def test_fp8_block_decode_tiled_path_matches_fp64_oracle(
         )
         * 2.0
         - 1.0
-    ).to(torch.float8_e4m3fn)
+    ).to(_decode_dtype())
     scale = (
         torch.rand(
             (out_features // 128, in_features // 128),
@@ -188,6 +194,10 @@ def test_fp8_block_decode_tiled_path_matches_fp64_oracle(
         )
         + 0.5
     )
+    # E5M2's full range only fits FP16 after scaling by at most ~1.14.
+    # Keep the range guard eligible for both scale conventions.
+    if codes.dtype == torch.float8_e5m2 and dtype == torch.float16:
+        scale = scale * 0.2 + 0.8
     bias = (
         torch.rand(out_features, generator=generator, device="cuda") - 0.5
         if with_bias
@@ -253,7 +263,7 @@ def test_fp8_block_decode_tiled_w8a8_bounds_scratch_and_matches_oracle(
         )
         * 2.0
         + 0.5
-    ).to(torch.float8_e4m3fn)
+    ).to(_decode_dtype())
     scale = (
         torch.rand(
             (out_features // 128, in_features // 128),
