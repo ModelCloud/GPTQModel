@@ -21,6 +21,7 @@ from gptqmodel.models.ports.native.llama.modeling_llama import (
 )
 from gptqmodel.utils.turboquant import (
     TurboQuantConfig,
+    _pack_codes,
     make_turboquant_cache,
 )
 
@@ -176,3 +177,21 @@ def test_incremental_turboquant_uses_bounded_packed_chunks():
         torch.testing.assert_close(got, want, rtol=0, atol=0)
     chunk_count = len(incremental._chunks)
     assert chunk_count <= tokens.bit_length()
+
+
+@pytest.mark.parametrize("bits", [1, 2, 3, 4])
+def test_pack_codes_narrow_cuda_scratch(bits):
+    codes = torch.randint(1 << bits, (1024, 8, 128), dtype=torch.int64)
+    codes[0].fill_((1 << bits) - 1)
+    device_codes = codes.cuda()
+    expected = _pack_codes(codes, bits)
+    torch.cuda.reset_peak_memory_stats()
+    baseline = torch.cuda.memory_allocated()
+    packed = _pack_codes(device_codes, bits)
+    peak = torch.cuda.max_memory_allocated() - baseline
+    # One shifted int32 plane and one word per eight codes, plus metadata.
+    assert peak <= 5 * codes.numel()
+    assert torch.equal(packed.cpu(), expected)
+    for dtype in (torch.int32, torch.uint8, torch.bool):
+        tail = codes[:2, :, ::2][..., :-1].to(dtype)
+        assert torch.equal(_pack_codes(tail.cuda(), bits).cpu(), _pack_codes(tail, bits))
