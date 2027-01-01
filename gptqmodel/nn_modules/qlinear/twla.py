@@ -57,6 +57,22 @@ _STANDARD_FLOAT_DTYPES = (torch.float16, torch.bfloat16, torch.float32, torch.fl
 _TWLA_WEIGHT_TILE = 512
 _TWLA_FORWARD_TILE_THRESHOLD = 1024
 
+#: Per-call byte budgets for the bounded inference scratch.  The portable
+#: weight builder never materializes a full [out, in] FP32 plane; the forward
+#: pipeline never materializes a full activation-sized rotation plane or
+#: output accumulator.  Decode batches stay in one chunk, so the fused launch
+#: count is unchanged for small-M decode.
+_TWLA_WEIGHT_TILE_BYTES = 32 * 1024 * 1024
+_TWLA_ACTIVATION_TILE_BYTES = 16 * 1024 * 1024
+_TWLA_ACTIVATION_QUANT_TILE_BYTES = 64 * 1024 * 1024
+_TWLA_MIN_FUSED_ROWS = 1024
+#: Decode-sized batches build the transposed weight tile directly; larger
+#: batches use a contiguous [width, columns] tile for the GEMM.
+_TWLA_SMALL_BATCH_ROWS = 64
+#: Portable single-group rows keep one bounded cast/result tile; this budget
+#: is large enough that a 2048-row prefill stays in one chunk.
+_TWLA_PORTABLE_ROW_TILE_BYTES = 64 * 1024 * 1024
+
 
 @lru_cache(maxsize=1)
 def _twla_gpu_gemm():
@@ -695,8 +711,24 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
             return False
         return self.bias is None or self.bias.device == x.device
 
-    def _fused_forward(self, x_flat: torch.Tensor, *, fp16_rotation: bool = False) -> torch.Tensor:
+    def _fused_forward(
+        self,
+        x_flat: torch.Tensor,
+        *,
+        fp16_rotation: bool = False,
+        out: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
         gemm = _twla_gpu_gemm()
+        if out is None:
+            return gemm(
+                x_flat,
+                self.qweight,
+                self.scales,
+                self.shifts,
+                self.group_size,
+                self.bias,
+                fp16_rotation=fp16_rotation,
+            )
         return gemm(
             x_flat,
             self.qweight,
@@ -704,65 +736,185 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
             self.shifts,
             self.group_size,
             self.bias,
+            out=out,
             fp16_rotation=fp16_rotation,
         )
+
+    def _activation_chunk_rows(self, rows: int, *, use_fused: bool) -> int:
+        """Rows whose fused working planes fit one bounded activation tile.
+
+        The fused launch decodes the weight inside the kernel, so splitting
+        rows does not repeat Python-side weight decoding.  The portable loop
+        decodes each group once per chunk, so it keeps all rows in one chunk
+        and bounds its weight and accumulator planes internally instead.
+        """
+
+        if rows <= 0 or not use_fused or dynamo_is_compiling():
+            return rows
+        if not self._kotms_enabled and self._act_bits_int >= 16:
+            return rows
+        row_bytes = 4 * self.in_features
+        if self._kotms_enabled:
+            # Rotation keeps two FP32 working planes.  Keep each fused chunk
+            # large enough to fill the GPU, and split once the two-plane
+            # working set exceeds the rotation budget.
+            chunk_rows = max(
+                _TWLA_MIN_FUSED_ROWS,
+                _TWLA_ACTIVATION_TILE_BYTES // max(1, row_bytes),
+            )
+        else:
+            # Activation quantization needs one FP32 work plane; split only
+            # when the full-batch plane is larger than the quant tile budget.
+            chunk_rows = max(
+                1,
+                _TWLA_ACTIVATION_QUANT_TILE_BYTES // max(1, row_bytes),
+            )
+            if chunk_rows >= rows:
+                return rows
+        return min(rows, chunk_rows)
+
+    def _needs_wide(self, x: torch.Tensor, safe_max: float) -> bool:
+        """Check the overflow bound in bounded row slices."""
+
+        rows, width = x.shape
+        if dynamo_is_compiling():
+            return bool(x.detach().abs().amax() >= safe_max)
+        chunk_rows = max(
+            1, _TWLA_ACTIVATION_TILE_BYTES // max(1, 4 * width)
+        )
+        for row_start in range(0, rows, chunk_rows):
+            row_stop = min(row_start + chunk_rows, rows)
+            if bool(
+                x[row_start:row_stop].detach().abs().amax() >= safe_max
+            ):
+                return True
+        return False
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         out_shape = x.shape[:-1] + (self.out_features,)
         rows = x.numel() // self.in_features
-        if rows == 0:
+        if rows == 0 or self.out_features == 0:
             return torch.empty(out_shape, dtype=x.dtype, device=x.device)
         x_flat = x.reshape(rows, self.in_features)
 
         with fp32_epilogue_context(x.device.type):
+            use_fused = self._can_use_fused(x_flat)
             if self._kotms_enabled:
                 # A finite FP16 input can rotate to an out-of-range FP16
                 # coefficient even when the final linear result fits.
                 rotation_dtype = torch.float32 if x.dtype == torch.float16 else x.dtype
                 left = self.twla_l.to(dtype=rotation_dtype)
                 right = self.twla_r.to(dtype=rotation_dtype)
-                if rotation_dtype != x.dtype:
-                    # ``to`` produced a private FP32 copy for the FP16 input;
-                    # consume it instead of keeping a third rotated buffer.
-                    x_flat = _apply_kronecker_owned(
-                        x_flat.to(dtype=rotation_dtype), left, right
-                    )
-                else:
-                    x_flat = apply_kronecker(x_flat, left, right)
-            if self._act_bits_int < 16:
-                x_flat = quantize_activation(
-                    x_flat,
-                    self._act_bits_int,
-                    self._act_clip_float,
-                    group_size=self.group_size,
-                )
-
-            if self._can_use_fused(x_flat):
-                fp16_rotation = x.dtype == torch.float16 and self._kotms_enabled
-                return self._fused_forward(x_flat, fp16_rotation=fp16_rotation).reshape(out_shape)
-
-            if x.dtype == torch.float16:
-                return self._forward_torch(x_flat, torch.float32).to(x.dtype).reshape(out_shape)
-
             # A decoded TWLA coefficient is the sum of two finite FP16
             # values, so this bound leaves room for every product and the sum
             # of all groups before adding the bias.
             safe_max = torch.finfo(torch.float32).max / (2.0**18 * self.in_features)
-            needs_wide = x_flat.detach().abs().amax() >= safe_max
-            if dynamo_is_compiling():
-                output = torch.cond(
-                    needs_wide,
-                    lambda x: self._forward_torch(x, torch.float64),
-                    lambda x: self._forward_torch(x, torch.float32),
-                    (x_flat,),
+            chunk_rows = self._activation_chunk_rows(rows, use_fused=use_fused)
+            single_chunk = chunk_rows >= rows
+            output = None
+            if not single_chunk:
+                output = torch.empty(
+                    (rows, self.out_features), dtype=x.dtype, device=x.device
                 )
-            else:
-                dtype = torch.float64 if bool(needs_wide) else torch.float32
-                output = self._forward_torch(x_flat, dtype)
+            for row_start in range(0, rows, chunk_rows):
+                row_stop = min(row_start + chunk_rows, rows)
+                chunk = x_flat if single_chunk else x_flat[row_start:row_stop]
+                if self._kotms_enabled:
+                    if rotation_dtype != x.dtype:
+                        # ``to`` produced a private FP32 copy for the FP16
+                        # input; consume it instead of keeping a third
+                        # rotated buffer.
+                        chunk = _apply_kronecker_owned(
+                            chunk.to(dtype=rotation_dtype), left, right
+                        )
+                    else:
+                        chunk = apply_kronecker(chunk, left, right)
+                if self._act_bits_int < 16:
+                    chunk = quantize_activation(
+                        chunk,
+                        self._act_bits_int,
+                        self._act_clip_float,
+                        group_size=self.group_size,
+                    )
+                if use_fused:
+                    fp16_rotation = x.dtype == torch.float16 and self._kotms_enabled
+                    if single_chunk:
+                        return self._fused_forward(
+                            chunk, fp16_rotation=fp16_rotation
+                        ).reshape(out_shape)
+                    self._fused_forward(
+                        chunk,
+                        fp16_rotation=fp16_rotation,
+                        out=output[row_start:row_stop],
+                    )
+                elif x.dtype == torch.float16:
+                    if single_chunk:
+                        return self._forward_torch(
+                            chunk, torch.float32, out_dtype=x.dtype
+                        ).reshape(out_shape)
+                    self._forward_torch(
+                        chunk,
+                        torch.float32,
+                        out=output[row_start:row_stop],
+                        out_dtype=x.dtype,
+                    )
+                else:
+                    if dynamo_is_compiling():
+                        needs_wide = chunk.detach().abs().amax() >= safe_max
+                        result = torch.cond(
+                            needs_wide,
+                            lambda value: self._forward_torch(
+                                value, torch.float64, out_dtype=x.dtype
+                            ),
+                            lambda value: self._forward_torch(
+                                value, torch.float32, out_dtype=x.dtype
+                            ),
+                            (chunk,),
+                        )
+                        if single_chunk:
+                            return result.reshape(out_shape)
+                        output[row_start:row_stop].copy_(result)
+                    else:
+                        dtype = (
+                            torch.float64
+                            if self._needs_wide(chunk, safe_max)
+                            else torch.float32
+                        )
+                        if single_chunk:
+                            return self._forward_torch(
+                                chunk, dtype, out_dtype=x.dtype
+                            ).reshape(out_shape)
+                        self._forward_torch(
+                            chunk,
+                            dtype,
+                            out=output[row_start:row_stop],
+                            out_dtype=x.dtype,
+                        )
             return output.reshape(out_shape)
 
-    def _forward_torch(self, x: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
-        output = torch.zeros((x.shape[0], self.out_features), dtype=dtype, device=x.device)
+    def _forward_torch(
+        self,
+        x: torch.Tensor,
+        dtype: torch.dtype,
+        *,
+        out: Optional[torch.Tensor] = None,
+        out_dtype: Optional[torch.dtype] = None,
+    ) -> torch.Tensor:
+        target_dtype = x.dtype if out_dtype is None else out_dtype
+        if self.num_groups == 1:
+            return self._forward_torch_single(x, dtype, out, target_dtype)
+        if (
+            out is not None
+            and out.dtype == dtype
+            and out.device == x.device
+            and tuple(out.shape) == (x.shape[0], self.out_features)
+        ):
+            output = out
+            output.zero_()
+        else:
+            output = torch.zeros(
+                (x.shape[0], self.out_features), dtype=dtype, device=x.device
+            )
         for group in range(self.num_groups):
             start = 0 if self.group_size == -1 else group * self.group_size
             end = self.in_features if self.group_size == -1 else min(
@@ -773,6 +925,34 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
                 continue
             scale = self.scales[group].to(torch.float32).unsqueeze(0)
             shift = self.shifts[group].to(torch.float32).unsqueeze(0)
+            full_weight_bytes = self.out_features * width * 4
+            if full_weight_bytes > _TWLA_WEIGHT_TILE_BYTES:
+                # Bound the decoded weight plane by tiling the output columns.
+                # Each output column still contracts the full group width, so
+                # the per-element reduction order and bias epilogue are intact.
+                tile_columns = max(
+                    1, _TWLA_WEIGHT_TILE_BYTES // max(1, width * 4)
+                )
+                x_group = x[:, start:end].to(dtype)
+                codes = tile = None
+                for column_start in range(0, self.out_features, tile_columns):
+                    column_stop = min(column_start + tile_columns, self.out_features)
+                    codes = unpack_trits(
+                        self.qweight[
+                            start // TRITS_PER_WORD : end // TRITS_PER_WORD,
+                            column_start:column_stop,
+                        ].contiguous(),
+                        width,
+                    )
+                    tile = codes.to(torch.float32).t()
+                    tile.mul_(scale[:, column_start:column_stop])
+                    tile.add_(shift[:, column_start:column_stop])
+                    output[:, column_start:column_stop].addmm_(
+                        x_group, tile.to(dtype)
+                    )
+                del x_group
+                del codes, tile
+                continue
             if width <= _TWLA_FORWARD_TILE_THRESHOLD:
                 codes = unpack_trits(
                     self.qweight[start // TRITS_PER_WORD : end // TRITS_PER_WORD],
@@ -804,11 +984,97 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
                     weight_t[:, tile_start:tile_end] = tile.t()
                 weight = weight_t.t()
                 del weight_t
-            output.add_(torch.matmul(x[:, start:end].to(dtype), weight.to(dtype)))
+            output.addmm_(x[:, start:end].to(dtype), weight.to(dtype))
             del codes, weight
         if self.bias is not None:
             output.add_(self.bias.to(dtype))
-        return output.to(x.dtype)
+        if out is not None and output is not out:
+            out.copy_(output)
+            return out
+        return output.to(target_dtype)
+
+    def _forward_torch_single(
+        self,
+        x: torch.Tensor,
+        dtype: torch.dtype,
+        out: Optional[torch.Tensor],
+        target_dtype: torch.dtype,
+    ) -> torch.Tensor:
+        """One group: tile output columns and rows with no full weight plane."""
+
+        rows = x.shape[0]
+        width = self.in_features
+        if out is None:
+            out = torch.empty(
+                (rows, self.out_features), dtype=target_dtype, device=x.device
+            )
+        if self.out_features == 0 or rows == 0 or width == 0:
+            return out
+        scale = self.scales[0].to(torch.float32)
+        shift = self.shifts[0].to(torch.float32)
+        tile_columns = max(1, _TWLA_WEIGHT_TILE_BYTES // max(1, width * 4))
+        tile_columns = min(tile_columns, self.out_features)
+        row_bytes = (width + tile_columns) * dtype.itemsize
+        chunk_rows = max(
+            1, _TWLA_PORTABLE_ROW_TILE_BYTES // max(1, row_bytes)
+        )
+        chunk_rows = min(chunk_rows, rows)
+        for column_start in range(0, self.out_features, tile_columns):
+            column_stop = min(column_start + tile_columns, self.out_features)
+            scale_tile = scale[column_start:column_stop].unsqueeze(0)
+            shift_tile = shift[column_start:column_stop].unsqueeze(0)
+            if rows <= _TWLA_SMALL_BATCH_ROWS or x.device.type != "cuda":
+                # Decode and CPU are bandwidth-bound on the decoded weight, so
+                # decode one whole column tile per call and keep the
+                # transposed view.
+                codes = unpack_trits(
+                    self.qweight[:, column_start:column_stop].contiguous(), width
+                )
+                tile = codes.to(torch.float32).t()
+                tile.mul_(scale_tile)
+                tile.add_(shift_tile)
+                weight = tile if dtype == torch.float32 else tile.to(dtype)
+                del codes, tile
+            else:
+                # Build the transposed [width, columns] weight tile directly in
+                # row-major order.  Keeping it contiguous gives the GEMM the
+                # same layout as the old full weight view instead of a
+                # strided transpose, which measured slower for a half-width
+                # tile.
+                weight = torch.empty(
+                    (width, column_stop - column_start),
+                    dtype=dtype,
+                    device=x.device,
+                )
+                for tile_start in range(0, width, _TWLA_WEIGHT_TILE):
+                    tile_stop = min(tile_start + _TWLA_WEIGHT_TILE, width)
+                    codes = unpack_trits(
+                        self.qweight[
+                            tile_start // TRITS_PER_WORD : tile_stop // TRITS_PER_WORD,
+                            column_start:column_stop,
+                        ].contiguous(),
+                        tile_stop - tile_start,
+                    )
+                    tile = codes.to(torch.float32).t()
+                    tile.mul_(scale_tile)
+                    tile.add_(shift_tile)
+                    weight[tile_start:tile_stop].copy_(tile)
+                    del codes, tile
+            for row_start in range(0, rows, chunk_rows):
+                row_stop = min(row_start + chunk_rows, rows)
+                result = torch.matmul(
+                    x[row_start:row_stop].to(dtype), weight
+                )
+                if self.bias is not None:
+                    result.add_(
+                        self.bias[column_start:column_stop].to(dtype)
+                    )
+                out[
+                    row_start:row_stop, column_start:column_stop
+                ].copy_(result)
+                del result
+            del weight
+        return out
 
 
 __all__ = ["TwlaTorchLinear"]

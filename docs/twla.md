@@ -457,6 +457,39 @@ reduction, it computes that tile in FP64 directly from the packed words.
 Each K tile stays within one group, and the bias is added once before casting
 the output to the activation dtype.
 
+### Bounded forward and GEMM scratch
+
+`TwlaTorchLinear.forward` bounds every transient working plane while keeping
+decode launch counts unchanged. On the fused path, KOTMS rotation and
+activation quantization process bounded row chunks (at least 1024 rows for a
+rotated prefill, a 16 MiB rotation-plane budget, and a 64 MiB activation
+quantization budget); each chunk writes into the preallocated output slice.
+Decode batches fit one chunk, and a single-chunk call returns the fused
+output directly. On the portable path, single-group layers tile the decoded
+weight by output columns under a 32 MiB budget (a contiguous row-major tile
+for CUDA prefill, the transposed tile for decode and CPU) and write final
+output tiles without a full FP32 output cast plane. Grouped layers accumulate
+with `addmm_` into one output plane instead of a full matmul result. The
+`needs_wide` check reads bounded row slices. `twla_gemm` with
+`fp16_rotation=True` splits its FP16 narrowing plane under a 16 MiB budget,
+so direct callers are bounded too.
+
+| Stage | Before | After |
+| --- | --- | --- |
+| KOTMS rotation | Two full FP32 activation planes | Two bounded row-chunk planes |
+| Activation quantization | One full FP32 work plane | Chunked when the full plane exceeds 64 MiB |
+| Portable per-channel weight | Full `[out, in]` FP32 plane | Output-column tile bounded by 32 MiB |
+| Portable grouped accumulation | Full temporary matmul plane | In-place `addmm_` accumulation |
+| FP16 rotation repair | Full FP16 narrowed plane | 16 MiB row chunks |
+
+The scratch lifetimes, Mermaid flow diagrams, and measured RTX 4090
+before/after peaks and latencies are in
+[TWLA inference scratch](kernel-scratch-lifecycle.md#twla-inference-scratch).
+Fused outputs and grouped portable outputs are bitwise unchanged; the
+portable per-channel column tiling changes only the BLAS tile width and stays
+within the FP64-oracle normalized `1e-6` gate for FP32 outputs and the
+`2e-3` per-element gate for FP16 outputs.
+
 ### Apple Silicon MLX/Metal
 
 `MlxTWLALinear` transfers the packed INT32 ternary words, per-group scales
