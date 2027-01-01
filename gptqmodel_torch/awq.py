@@ -7,6 +7,7 @@
 """AWQ checkpoint packing and decoding using PyTorch tensors."""
 
 import math
+import sys
 from functools import partial
 
 import torch
@@ -32,6 +33,20 @@ def _pack_contiguous(values: torch.Tensor, bits: int) -> torch.Tensor:
     if bits not in range(2, 9):
         raise ValueError(f"AWQ packing requires 2 through 8 bits, got {bits}")
     count = values.shape[-1]
+    if (
+        bits == 8
+        and sys.byteorder == "little"
+        and values.device.type in ("cpu", "cuda")
+        and values.dtype in (torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64)
+    ):
+        # Each low byte is already one complete field. Write directly into
+        # the packed words and zero only the unused lanes of the last word.
+        words = torch.empty((*values.shape[:-1], (count + 3) // 4), dtype=torch.int32, device=values.device)
+        lanes = words.view(torch.uint8)
+        lanes[..., :count].copy_(values)
+        if count % 4:
+            lanes[..., count:].zero_()
+        return words
     if bits in (2, 4) and count % (32 // bits) == 0:
         # These widths tile the 32-bit words on code boundaries, so each
         # output word combines a fixed number of consecutive codes. One
