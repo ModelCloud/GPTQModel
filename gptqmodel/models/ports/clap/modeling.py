@@ -205,10 +205,8 @@ class ClapTextModelWithProjection(TypedModelBase):
 
     def __init__(self, config):
         super().__init__(config)
-        if config.projection_hidden_act != "relu":
-            raise ValueError("CLAP text projection requires ReLU")
         self.text_model = ClapTextModel(config)
-        self.text_projection = Projection(config.hidden_size, config.projection_dim)
+        self.text_projection = Projection(config.hidden_size, config.projection_dim, config.projection_hidden_act)
         self.post_init()
 
     def get_input_embeddings(self):
