@@ -81,3 +81,21 @@ def test_q8_k_fp16_fused_dispatch_matches_dense() -> None:
 def test_q8_k_fp16_zero_block_stays_zero() -> None:
     module, _ = _build(0.0)
     assert module(_activation()).item() == 0.0
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA memory probe")
+def test_q8_k_guard_bounds_code_scratch():
+    module, _ = _build(0.0)
+    blocks = torch.zeros((1024, 16, 292), dtype=torch.uint8, device="cuda")
+    blocks[..., :4].view(torch.float32).fill_(2.0**-26)
+    # A normal block and the block sums must not trigger widening.
+    blocks[0, 0, :4].view(torch.float32).fill_(1.0)
+    blocks[0, 0, 4] = 1
+    blocks[..., 260:] = 255
+    assert not module._compute_k_scale_overflow(blocks, torch.float16)
+    blocks[-1, -1, 259] = 128  # -128 in the final signed code.
+    torch.cuda.reset_peak_memory_stats()
+    baseline = torch.cuda.memory_allocated()
+    assert module._compute_k_scale_overflow(blocks, torch.float16)
+    # Allow 32 bytes per block, excluding the packed input.
+    assert torch.cuda.max_memory_allocated() - baseline <= 32 * 1024 * 16
