@@ -7,7 +7,7 @@ from torch import nn
 from ..native.clip.modeling_clip import CLIPModel, CLIPModelBase, CLIPVisionModel
 from ..native.roberta.modeling_roberta import RobertaEncoder, RobertaModel
 from ..runtime import can_return_tuple
-from .configuration import AltCLIPConfig
+from .configuration import AltCLIPConfig, AltCLIPVisionConfig
 
 
 class AltRobertaEncoder(RobertaEncoder):
@@ -60,3 +60,21 @@ class AltCLIPModel(CLIPModel):
                                  token_type_ids=token_type_ids, return_dict=True, **kwargs)
         output.pooler_output = self.text_projection(output.last_hidden_state[:, 0])
         return output
+
+
+class AltCLIPVisionModel(CLIPModelBase):
+    config_class = AltCLIPVisionConfig
+    input_modalities = ("image",)
+    base_model_prefix = "vision_model"
+    main_input_name = "pixel_values"
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.vision_model = CLIPVisionModel(config)
+        self.post_init()
+
+    def get_input_embeddings(self):
+        return self.vision_model.embeddings.patch_embedding
+
+    def forward(self, pixel_values=None, **kwargs):
+        return self.vision_model(pixel_values=pixel_values, **kwargs)

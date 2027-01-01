@@ -213,6 +213,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SigLIP Base](#siglip-base) | `siglip` |
 | [FLAVA](#flava) | `flava` |
 | [AltCLIP](#altclip) | `altclip` |
+| [AltCLIP Vision](#altclip-vision) | `altclip_vision_model` |
 | [Chinese CLIP](#chinese-clip) | `chinese_clip` |
 | [LayoutLM Base, document QA and token classification](#layoutlm-base) | `layoutlm` |
 | [LXMERT VQA](#lxmert-vqa) | `lxmert` |
@@ -1990,6 +1991,21 @@ GPTQ and plain AWQ pack the four attention projections and two feed-forward
 projections in each of the 24 vision blocks. The text encoder, text
 transformation, alignment projections, embeddings and norms stay dense.
 AWQ does not fold scales.
+
+### AltCLIP Vision
+
+For standalone image features, make a local copy of the converted BAAI/AltCLIP
+checkpoint above. Keep the image processor configuration and weights.
+Replace the copy's `config.json` with its `vision_config` object, setting
+`model_type` to `altclip_vision_model` and `architectures` to
+`["AltCLIPVisionModel"]`. The loader accepts both the original
+`vision_model.` prefix and bare vision weights.
+
+Load that directory with `GPTQModel.load`. Pass `pixel_values` to the model
+for `last_hidden_state` and the normalized class token in `pooler_output`.
+The standalone encoder needs no tokenizer. GPTQ and plain AWQ pack all
+144 attention and feed-forward projections with the same image-only
+calibration rows as AltCLIP.
 
 ### Chinese CLIP
 

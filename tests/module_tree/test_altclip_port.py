@@ -138,3 +138,49 @@ def test_altclip_bidirectional_reference():
         result = native(**inputs)
         for field in ("text_embeds", "image_embeds", "logits_per_image", "logits_per_text"):
             torch.testing.assert_close(result[field], expected[field], atol=1e-5, rtol=1e-5)
+
+
+@pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
+def test_altclip_vision_only(tmp_path, recipe):
+    from gptqmodel.models.ports.altclip.configuration import AltCLIPVisionConfig
+    from gptqmodel.models.ports.altclip.modeling import AltCLIPVisionModel
+
+    config = AltCLIPVisionConfig(attn_implementation="eager", **_options()["vision_config"])
+    model = AltCLIPVisionModel(config).eval().bfloat16()
+    source = tmp_path / "vision"
+    state = model.state_dict()
+    state[f"{_ENCODER}.0.self_attn.q_proj.weight"] = state.pop(f"{_ENCODER}.0.self_attn.q.weight")
+    if recipe is AWQConfig:
+        state = {name.removeprefix("vision_model."): weight for name, weight in state.items()}
+    model.save(source, state_dict=state)
+    options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16),
+               "hub": HubConfig(offline=True)}
+    cpu = PlacementConfig(device="cpu")
+    assert isinstance(NativeConfig.load(source, local_files_only=True), AltCLIPVisionConfig)
+    processor = NativeProcessor.load(source, local_files_only=True)
+    assert processor(torch.zeros(3, 32, 48, dtype=torch.uint8)).pixel_values.shape == (1, 3, 48, 48)
+    images = torch.randn(5, 3, 48, 48, generator=torch.Generator().manual_seed(45)).bfloat16()
+    dense = GPTQModel.load(source, placement=cpu, **options)
+    torch.testing.assert_close(dense.model.state_dict(), model.state_dict(), atol=0, rtol=0)
+    with torch.inference_mode():
+        reference = model(pixel_values=images)
+        actual = dense.model(pixel_values=images)
+        torch.testing.assert_close(actual.last_hidden_state, reference.last_hidden_state)
+        torch.testing.assert_close(actual.pooler_output, reference.pooler_output)
+    quant = recipe(bits=4, group_size=16, placement=cpu, fallback=None)
+    working = GPTQModel.load(source, quantization=quant, **options)
+    rows = [{"pixel_values": image.unsqueeze(0)} for image in images[:4]]
+    working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    target = tmp_path / "packed"
+    working.save(target)
+    with safe_open(target / "model.safetensors", framework="pt") as tensors:
+        assert {name.removesuffix(".qweight") for name in tensors.keys() if name.endswith(".qweight")} == {
+            f"{_ENCODER}.{i}.{name}" for i in range(2) for name in _PROJECTIONS
+        }
+    packed = GPTQModel.load(target, placement=cpu, **options)
+    assert packed.tokenizer is None
+    with torch.inference_mode():
+        result = packed.model(pixel_values=images[-1:])
+        assert result.last_hidden_state.shape == (1, 10, 32)
+        assert torch.isfinite(result.last_hidden_state).all()
+        torch.testing.assert_close(result.pooler_output, packed.model.vision_model.final_layernorm(result.last_hidden_state[:, 0]))
