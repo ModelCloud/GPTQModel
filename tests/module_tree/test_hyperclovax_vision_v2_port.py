@@ -58,7 +58,15 @@ def test_released_tensor_inventory_and_quantization_plan():
         model = HyperCLOVAXVisionV2ForConditionalGeneration(config)
     owners = {name: list(tensor.shape) for name, tensor in model.state_dict().items()}
     assert len(owners) == 1043
-    assert hashlib.sha256(json.dumps(owners, sort_keys=True).encode()).hexdigest() == "2cd7d0807aea6c13f9edab9223631fab5abeccc03d6a6de0c93c63888cfb2086"
+    # Keep the original reference digest across the runtime norm rename.
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
+
+    reference = {k.replace(".post_attn_layernorm.", ".post_attention_layernorm."): shape
+                 for k, shape in owners.items()}
+    for name, shape in reference.items():
+        if ".post_attention_layernorm." in name:
+            assert owners[canonicalize_checkpoint_leaf(name)] == shape
+    assert hashlib.sha256(json.dumps(reference, sort_keys=True).encode()).hexdigest() == "2cd7d0807aea6c13f9edab9223631fab5abeccc03d6a6de0c93c63888cfb2086"
     assert {checkpoint_key(name) for name in owners} == owners.keys()
     assert model.lm_head.weight is not model.get_input_embeddings().weight
     plan = ModulePlan.from_tree(HyperCLOVAXVisionV2QModel.module_tree)

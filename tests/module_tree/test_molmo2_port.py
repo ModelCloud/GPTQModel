@@ -70,7 +70,15 @@ def test_molmo2_release_plan():
     assert len(schema) == 813
     assert schema["model.language_model.token_embedding.weight"] == [152064, 2560]
     assert schema["lm_head.weight"] == [151936, 2560]
-    assert hashlib.sha256(json.dumps(schema, sort_keys=True).encode()).hexdigest() == "6c57d26c0490690ac59e2497289e9922398a5e6e6534553f65cd3fd10a204169"
+    # Keep the original reference digest across the runtime norm rename.
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
+
+    reference = {k.replace(".post_attn_layernorm.", ".post_attention_layernorm."): shape
+                 for k, shape in schema.items()}
+    for name, shape in reference.items():
+        if ".post_attention_layernorm." in name:
+            assert schema[canonicalize_checkpoint_leaf(name)] == shape
+    assert hashlib.sha256(json.dumps(reference, sort_keys=True).encode()).hexdigest() == "6c57d26c0490690ac59e2497289e9922398a5e6e6534553f65cd3fd10a204169"
     plan = ModulePlan.from_tree(Molmo2QModel.module_tree)
     assert len(model.model.language_model.layers) == 36
     for layer in model.model.language_model.layers:

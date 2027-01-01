@@ -73,7 +73,15 @@ def test_released_tensor_inventory_and_quantization_plan():
     weights = {name: list(tensor.shape) for name, tensor in model.state_dict().items()
                if name not in model._tied_weights_keys}
     assert len(weights) == 1540
-    assert hashlib.sha256(json.dumps(weights, sort_keys=True).encode()).hexdigest() == "5712c3a481373c932e9eb49614df6e41d2b1fe63f181246856ce965113c40b53"
+    # Keep the original reference digest across the runtime norm rename.
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
+
+    reference = {k.replace(".post_attn_layernorm.", ".post_attention_layernorm."): shape
+                 for k, shape in weights.items()}
+    for name, shape in reference.items():
+        if ".post_attention_layernorm." in name:
+            assert weights[canonicalize_checkpoint_leaf(name)] == shape
+    assert hashlib.sha256(json.dumps(reference, sort_keys=True).encode()).hexdigest() == "5712c3a481373c932e9eb49614df6e41d2b1fe63f181246856ce965113c40b53"
     assert model.lm_head.weight is model.get_input_embeddings().weight
     assert checkpoint_key("model.audio_tower.layers.0.self_attn.fsmn.conv.weight") in weights
     assert checkpoint_key("model.multi_modal_projector.linear_2.bias") in weights
