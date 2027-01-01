@@ -1557,6 +1557,8 @@ def _dequantize_sign_only_torch(
             signs = sign_lut[blocks[..., 2:].to(dtype=torch.int64)].reshape(end - start, n_blocks, block_size)
             signs.mul_(scales.unsqueeze(-1))
             output[start:end].copy_(signs.reshape(end - start, output_cols))
+            # Drop the 12 MiB sign tile before gathering the next one.
+            del signs, scales
     return output.reshape(*rows.shape[:-1], output_cols)
 
 
