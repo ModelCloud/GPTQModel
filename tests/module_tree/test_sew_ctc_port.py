@@ -18,7 +18,7 @@ from gptqmodel import (
     OffloadConfig,
     PlacementConfig,
 )
-from gptqmodel.models.definitions.sew import SEWCTCQModel, SEWClassificationQModel, SEWEncoderQModel
+from gptqmodel.models.definitions.sew import SEWClassificationQModel, SEWCTCQModel, SEWEncoderQModel
 from gptqmodel.models.local import local_model_loader_for_config
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.sew.checkpoint import checkpoint_key
@@ -260,7 +260,7 @@ def test_keyword_masked_pooling_and_packed_reload(tmp_path, method):
     Wav2Vec2FeatureExtractor(return_attention_mask=True).save(tmp_path)
     cpu = PlacementConfig(device="cpu")
     quant = method(bits=4, group_size=16, placement=cpu, offload=OffloadConfig(enabled=False), fallback=None)
-    loader = dict(dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    loader = {"dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH}
     wrapped = GPTQModel.load(tmp_path, quantization=quant, **loader)
     assert type(wrapped) is SEWClassificationQModel
     batch = wrapped.processor(waveforms(), sampling_rate=16000)

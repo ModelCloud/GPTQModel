@@ -6,7 +6,7 @@ from gptqmodel import capabilities as caps
 
 from ..local import DecoderCheckpointLoader, LocalModelLoader
 from ..ports.sew.checkpoint import checkpoint_key, encoder_checkpoint_key
-from .wav2vec2 import Wav2Vec2CTCQModel, Wav2Vec2ClassificationQModel, Wav2Vec2EncoderQModel
+from .wav2vec2 import Wav2Vec2ClassificationQModel, Wav2Vec2CTCQModel, Wav2Vec2EncoderQModel
 
 
 class SEWCTCQModel(Wav2Vec2CTCQModel):
