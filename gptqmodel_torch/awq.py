@@ -92,8 +92,8 @@ def _pack_contiguous(values: torch.Tensor, bits: int) -> torch.Tensor:
     leading = values.shape[:-1]
     if count == 0:
         return torch.empty((*leading, 0), dtype=torch.int32, device=values.device)
-    blocks = math.ceil(count / 32)
-    words = torch.empty((*leading, blocks, bits), dtype=torch.int32, device=values.device)
+    word_count = math.ceil(count * bits / 32)
+    words = torch.empty((*leading, word_count), dtype=torch.int32, device=values.device)
 
     # Each packed word reads one slice of every 32-code block. Stride that
     # view directly over ``values`` so no full-width INT32 copy of the codes
@@ -110,13 +110,12 @@ def _pack_contiguous(values: torch.Tensor, bits: int) -> torch.Tensor:
         if full_blocks
         else None
     )
-    tail_codes = None
-    if remainder:
-        tail_codes = torch.zeros((*leading, 32), dtype=torch.int32, device=values.device)
-        tail_codes[..., :remainder] = values[..., full_blocks * 32 :]
+    # Read only the fields present in the final block. The missing fields
+    # contribute zero, so neither the input nor the packed words need padding.
+    tail_codes = values[..., full_blocks * 32 :]
 
     mask = (1 << bits) - 1
-    for word in range(bits):
+    for word in range(min(bits, word_count)):
         bit_start = word * 32
         first_code = bit_start // bits
         last_code = math.ceil((bit_start + 32) / bits)
@@ -124,7 +123,7 @@ def _pack_contiguous(values: torch.Tensor, bits: int) -> torch.Tensor:
         shifts.mul_(bits).sub_(bit_start)
         left = shifts.clamp_min(0)
         right = (-shifts).clamp_min(0)
-        word_out = words[..., word]
+        word_out = words[..., word::bits]
         if full_codes is not None:
             fields = full_codes[..., first_code:last_code].to(dtype=torch.int32, copy=True)
             fields.bitwise_and_(mask)
@@ -132,14 +131,14 @@ def _pack_contiguous(values: torch.Tensor, bits: int) -> torch.Tensor:
             fields.bitwise_right_shift_(right)
             torch.sum(fields, dim=-1, dtype=torch.int32, out=word_out[..., :full_blocks])
             del fields
-        if tail_codes is not None:
-            fields = tail_codes[..., first_code:last_code].clone()
+        if first_code < remainder:
+            fields = tail_codes[..., first_code:last_code].to(dtype=torch.int32, copy=True)
             fields.bitwise_and_(mask)
-            fields.bitwise_left_shift_(left)
-            fields.bitwise_right_shift_(right)
+            fields.bitwise_left_shift_(left[:fields.shape[-1]])
+            fields.bitwise_right_shift_(right[:fields.shape[-1]])
             torch.sum(fields, dim=-1, dtype=torch.int32, out=word_out[..., full_blocks])
             del fields
-    return words.flatten(-2)[..., : math.ceil(count * bits / 32)].contiguous()
+    return words
 
 
 def pack_awq(iweights: torch.Tensor, izeros: torch.Tensor, bits: int):
