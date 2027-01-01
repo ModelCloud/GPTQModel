@@ -172,3 +172,17 @@ def test_audio_processor_and_public_packed_replay(checkpoint, tmp_path, quantize
     torch.testing.assert_close(before.sequences, after.sequences, atol=0, rtol=0)
     torch.testing.assert_close(before.scores, after.scores, atol=0, rtol=0)
     assert all(torch.isfinite(score).all() for score in after.scores)
+
+
+@torch.no_grad()
+def test_audio_windows_stay_with_their_prompt():
+    model = AudioFlamingo3ForConditionalGeneration(AudioFlamingo3Config(**FIELDS, attn_implementation="eager")).eval()
+    audio = {"input_features": torch.randn(2, 8, 100),
+                 "input_features_mask": torch.arange(100) < torch.tensor([9, 13])[:, None]}
+    ids = torch.tensor([[1, 4, 4, 4, 9], [1, 4, 4, 7, 9]])
+    with pytest.raises(ValueError, match="split one window"):
+        model(input_ids=ids, **audio)
+    with pytest.raises(ValueError, match="split one window"):
+        model.generate(input_ids=ids, **audio, max_new_tokens=1)
+    grouped = torch.tensor([[1, 4, 4, 4, 4, 4], [1, 5, 6, 7, 8, 9]])
+    assert model(input_ids=grouped, **audio).logits.isfinite().all()

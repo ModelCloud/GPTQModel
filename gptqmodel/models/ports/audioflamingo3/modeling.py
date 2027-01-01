@@ -57,6 +57,18 @@ class AudioFlamingo3Model(VoxtralModel):
     projector_class = AudioFlamingo3Projector
     _supports_flash_attn = False
 
+    def _get_audio_features_for_prompt(self, input_features, input_ids, inputs_embeds, **kwargs):
+        features = self.get_audio_features(input_features, **kwargs)
+        markers = self._audio_placeholder_mask(input_ids, inputs_embeds)
+        if markers.size(0) > 1:
+            # Multiple complete windows can belong to one prompt, never the reverse.
+            lengths = audio_token_lengths(kwargs["input_features_mask"].sum(-1))
+            window_ends = lengths.to(markers.device).cumsum(0)
+            prompt_ends = markers.sum(1).cumsum(0)[:-1]
+            if not ((prompt_ends == 0) | torch.isin(prompt_ends, window_ends)).all():
+                raise ValueError("Audio Flamingo 3 cannot split one window across prompts")
+        return features
+
     def _prepare_audio_frames(self, frames, lengths, audio_token_mask):
         return frames
 
