@@ -10,7 +10,7 @@ from gptqmodel import capabilities as caps
 from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..local import LocalModelLoader
-from ..ports.blip.checkpoint import checkpoint_key
+from ..ports.blip.checkpoint import checkpoint_key, vision_checkpoint_key
 from ._vlm_calibration import finalize_conversation_batches, pop_conversation_calibration_options
 from .vit import ViTQModel
 
@@ -89,3 +89,24 @@ class BlipVQAQModel(BlipRetrievalQModel):
 
     loader = replace(BlipQModel.loader, model_class="gptqmodel.models.ports.blip.modeling.BlipForQuestionAnswering")
     lm_head = "text_decoder.lm_head"
+
+
+class BlipVisionQModel(ViTQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.blip.configuration.BlipVisionConfig",
+        model_class="gptqmodel.models.ports.blip.modeling.BlipVisionModel",
+        processor_class="gptqmodel.models.ports.blip.processing.BlipVisionProcessor",
+        checkpoint_key_for_load=vision_checkpoint_key,
+    )
+    checkpoint_key_for_load = staticmethod(vision_checkpoint_key)
+    checkpoint_key_for_lazy_load = checkpoint_key_for_load
+    modality = []
+    calibration_device_modules = ("embeddings",)
+    lm_head = "final_layernorm"
+    module_tree = BlipRetrievalQModel.module_tree[1:]
+
+    def get_input_embeddings(self):
+        return self.model.embeddings.patch_embedding

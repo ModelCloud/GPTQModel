@@ -1,5 +1,6 @@
 {
   "models": {
+    "blip_vision_model": "BlipVisionQModel",
     "blip": "BlipQModel",
     "kosmos-2": "Kosmos2QModel",
     "kosmos-2.5": "Kosmos25QModel",
@@ -567,6 +568,17 @@
         ["final_layernorm:!"],
         ["up"],
         ["down"]
+      ]
+    },
+    "BlipVisionQModel/gptq": {
+      "layers": ["encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.fused_qkv"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
       ]
     },
     "BlipQModel/gptq": {

@@ -389,3 +389,39 @@ def test_vqa_ignored_answer_labels_are_not_embedded():
     torch.testing.assert_close(actual.logits, expected.logits)
     torch.testing.assert_close(actual.loss, expected.loss)
     assert labels[1, -1] == -100
+
+
+@pytest.mark.parametrize("quantizer", [GPTQConfig, AWQConfig])
+def test_blip_vision_standalone_reload(tmp_path, quantizer):
+    from gptqmodel import HubConfig
+    from gptqmodel.models.ports.blip.configuration import BlipVisionConfig
+    from gptqmodel.models.ports.blip.modeling import BlipVisionModel
+
+    native = BlipVisionModel(BlipVisionConfig(**tiny_config()["vision_config"])).eval()
+    state = native.state_dict()
+    key = "encoder.layers.0.self_attn.fused_qkv.weight"
+    state[key.replace("fused_qkv", "qkv")] = state.pop(key)
+    if quantizer is GPTQConfig:
+        state = {"vision_model." + name: value for name, value in state.items()}
+    native.save(tmp_path, state_dict=state)
+    BlipImageProcessor(size={"height": 16, "width": 16}).save(tmp_path)
+    options = {"backend": BACKEND.TORCH, "hub": HubConfig(offline=True), "dtypes": DtypeConfig(compute=torch.bfloat16)}
+    cpu = PlacementConfig(device="cpu")
+    recipe = quantizer(bits=4, group_size=16, placement=cpu, fallback=None, offload=OffloadConfig(enabled=False))
+    wrapper = GPTQModel.load(tmp_path, quantization=recipe, **options)
+    images = torch.randint(0, 256, (2, 3, 24, 24), dtype=torch.uint8)
+    rows = [dict(wrapper.processor(image)) for image in images]
+    wrapper.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    wrapper.save(tmp_path / "packed")
+    loaded = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
+    assert {name for name, layer in loaded.model.named_modules() if hasattr(layer, "qweight")} == {
+        f"encoder.layers.{index}.{field}" for index in range(2)
+        for field in ("self_attn.fused_qkv", "self_attn.out", "mlp.up", "mlp.down")
+    }
+    with torch.inference_mode():
+        pixels = loaded.processor(images).pixel_values.bfloat16()
+        expected = wrapper.model(pixels)
+        actual = loaded.model(pixels)
+        assert actual.last_hidden_state.shape == (2, 5, 48)
+        for field in ("last_hidden_state", "pooler_output"):
+            torch.testing.assert_close(actual[field], expected[field], atol=0, rtol=0)

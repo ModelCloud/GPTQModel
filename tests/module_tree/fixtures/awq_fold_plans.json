@@ -310,6 +310,15 @@
       }
     }
   },
+  "blip_vision_model": {
+    "default": {
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "blip-2": {
     "default": {
       "layers": {

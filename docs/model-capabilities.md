@@ -38,6 +38,7 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | blenderbot-small | causal | Y | Y | Y | Y | Y | Y | - | - | - |
 | blip | vision | Y | - | - | - | - | - | - | - | - |
 | blip-2 | vision | Y | Y | - | - | - | - | - | - | - |
+| blip_vision_model | vision | Y | - | - | - | - | - | - | - | - |
 | bloom | causal | Y | - | - | - | - | - | - | - | - |
 | blt | causal | Y | Y | - | - | - | - | - | - | - |
 | bridgetower | vision | Y | Y | - | - | - | - | - | - | - |

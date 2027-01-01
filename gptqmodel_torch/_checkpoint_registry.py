@@ -100,6 +100,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.blip.configuration.BlipConfig": [
         "blip"
     ],
+    "gptqmodel.models.ports.blip.configuration.BlipVisionConfig": [
+        "blip_vision_model"
+    ],
     "gptqmodel.models.ports.blip2.configuration.Blip2Config": [
         "blip-2"
     ],

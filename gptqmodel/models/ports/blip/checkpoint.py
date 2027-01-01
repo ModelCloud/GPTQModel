@@ -22,9 +22,13 @@ _TEXT = {
 }
 
 
+def vision_checkpoint_key(name):
+    return ".".join(_VISION.get(part, part) for part in name.removeprefix("vision_model.").split("."))
+
+
 def checkpoint_key(name):
     if name.startswith("vision_model."):
-        return ".".join(_VISION.get(part, part) for part in name.split("."))
+        return "vision_model." + vision_checkpoint_key(name)
     if name.startswith(("text_decoder.bert.", "text_encoder.encoder.layer.", "text_encoder.embeddings.")):
         name = name.replace("text_encoder.encoder.layer.", "text_encoder.layers.")
         name = name.replace("text_decoder.bert.encoder.layer.", "text_decoder.layers.")
