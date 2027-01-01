@@ -380,3 +380,21 @@ def test_unmasked_large_equal_scores_preserve_page_mass(device, dtype):
     value[:, -1] = 1
     spans = [(key[:, :16], value[:, :16], None), (key[:, 16:], value[:, 16:], None)]
     torch.testing.assert_close(paged_attn(query, spans, None), torch.full_like(query, 1 / 17))
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA required",
+))])
+@pytest.mark.parametrize("masked", [False, True])
+def test_paged_attention_autocast_preserves_finite_scores(device, masked):
+    from gptqmodel_torch.paged_kv import paged_attn
+
+    query = torch.full((1, 1, 64), 64., device=device, dtype=torch.float16)
+    key = query.expand(1, 17, 64).contiguous()
+    value = torch.zeros_like(key)
+    value[:, -1] = 1
+    mask = torch.arange(17, device=device) > 0
+    spans = [(key[:, i:i + 16], value[:, i:i + 16], mask[i:i + 16] if masked else None) for i in (0, 16)]
+    with torch.autocast(device, dtype=torch.float16):
+        actual = paged_attn(query, spans, None)
+    torch.testing.assert_close(actual, torch.full_like(query, 1 / (16 if masked else 17)))

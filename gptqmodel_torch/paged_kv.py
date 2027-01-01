@@ -133,6 +133,16 @@ def _page_attn(q, k, v, mask, scale):
 
 def paged_attn(query, spans, scale, *, single_page=False):
     """Merge normalized page means without concatenating KV."""
+    # Autocast otherwise narrows both FP32 matmuls, overflowing even finite
+    # scaled scores before softmax can subtract the page maximum.
+    device = query.device.type
+    if device != "meta" and torch.is_autocast_enabled(device):
+        with torch.autocast(device, enabled=False):
+            return _merge_pages(query, spans, scale, single_page)
+    return _merge_pages(query, spans, scale, single_page)
+
+
+def _merge_pages(query, spans, scale, single_page):
     result = peak = mass = None
     for key, value, mask in spans:
         q = query.reshape(1, key.size(0), -1, query.size(-1))
