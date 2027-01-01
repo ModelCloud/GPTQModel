@@ -515,6 +515,19 @@ def test_pack_exllama_avoids_full_int64_code_plane():
     assert probe.peak_bytes <= codes.nbytes
 
 
+@pytest.mark.parametrize("bits", [3, 5, 6, 7])
+@pytest.mark.parametrize("columns", [1, 17, 33, 63])
+def test_pack_awq_partial_blocks_avoid_padding_planes(bits, columns):
+    codes = torch.randint(-128, 256, (columns, 2048), dtype=torch.int32).T
+    with _AllocationProbe([codes]) as probe:
+        packed = _pack_contiguous(codes, bits)
+    assert packed.is_contiguous()
+    assert packed.untyped_storage().nbytes() == packed.nbytes
+    assert torch.equal(packed[:4], _pack_contiguous_oracle(codes[:4], bits))
+    # One word's fields and the small shift vectors coexist with the result.
+    assert probe.peak_bytes <= packed.nbytes + 12 * codes.size(0) * 4 + 1024
+
+
 @pytest.mark.parametrize("bits", [2, 4])
 @pytest.mark.parametrize("columns", [2048, 2049])
 def test_pack_contiguous_direct_widths_bound_output_plane(bits, columns):
