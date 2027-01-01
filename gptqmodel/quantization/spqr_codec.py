@@ -467,6 +467,10 @@ def decode_spqr_rows(
         )
         decoded[local_rows, cols[lo:hi].to(torch.int64)] = vals[lo:hi].to(work_dtype)
     if padded_in != in_features:
+        # Cast the logical slice directly into its compact destination. A
+        # contiguous work-dtype copy would coexist with both full planes.
+        if dtype != work_dtype:
+            return decoded[:, :in_features].to(dtype=dtype, memory_format=torch.contiguous_format)
         decoded = decoded[:, :in_features].contiguous()
     return decoded.to(dtype)
 

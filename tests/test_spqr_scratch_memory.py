@@ -148,7 +148,7 @@ def test_decode_matches_independent_reference_bitwise(device, shape, threshold):
         result.vals,
     )
     mid = max(1, out_features // 2)
-    for dtype in (torch.float32, torch.float64):
+    for dtype in (torch.float16, torch.bfloat16, torch.float32, torch.float64):
         for row_start, row_stop in ((0, out_features), (mid - 1, out_features)):
             expected = _reference_decode(
                 *payload,
@@ -677,3 +677,26 @@ def test_forward_row_and_tile_chunks_match_fp64_oracle(device, dtype, monkeypatc
     )
     tolerance = 2e-2 if dtype is torch.float16 else 1e-4
     torch.testing.assert_close(out.double(), expected, rtol=tolerance, atol=tolerance)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA peak allocation measurement")
+def test_padded_spqr_export_casts_without_compact_fp32_copy():
+    # One padded column, 128 groups of 16, and no sparse overrides.
+    rows, columns = 2048, 2047
+    codes = torch.zeros((rows, 768), dtype=torch.uint8, device="cuda")
+    pairs = torch.zeros((rows, 96), dtype=torch.uint8, device="cuda")
+    metadata = torch.ones((128, 128), dtype=torch.float32, device="cuda")
+    offsets = torch.zeros(rows + 1, dtype=torch.int32, device="cuda")
+    indices = torch.empty(0, dtype=torch.int32, device="cuda")
+    values = torch.empty(0, dtype=torch.float32, device="cuda")
+
+    def run():
+        return decode_spqr_weight(
+            codes, pairs, metadata, metadata, metadata, metadata, offsets, indices, values,
+            out_features=rows, in_features=columns, dtype=torch.float16, validate=False,
+        )
+
+    result, peak = _measured_peak_mib(run)
+    assert result.shape == (rows, columns)
+    assert result.is_contiguous() and result.dtype == torch.float16
+    assert peak < 36, f"Padded SpQR export used {peak:.1f} MiB"
