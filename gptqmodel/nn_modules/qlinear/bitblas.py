@@ -450,8 +450,6 @@ def unpack_gptq_qzeros(qzeros: torch.Tensor, bits: int, is_gptq_v2: bool = False
 
 
 def unpack_gptq_qweight(qweight: torch.Tensor, bits: int) -> torch.Tensor:
-    # A transposed GPTQ checkpoint is strided. Materialize only the rows
-    # about to be decoded so a full packed copy never overlaps the codes.
     rows, words = qweight.shape
     packed_cols = words * qweight.element_size()
     elems_per_int8 = 8 // bits
@@ -467,22 +465,15 @@ def unpack_gptq_qweight(qweight: torch.Tensor, bits: int) -> torch.Tensor:
     if rows == 0 or packed_cols == 0:
         return unpacked_weight
 
-    # Unpack whole packed columns in bounded row chunks instead of issuing one
-    # GPU op per output column.  The logical right shift matches the signed
-    # ``int8`` shift because the field mask clears the sign-extension bits.
+    # Keep both checkpoint strides. A new unit-stride axis exposes the
+    # bytes within each word without copying a transposed checkpoint tile.
+    source = qweight.unsqueeze(-1).view(torch.uint8)
+    target = unpacked_weight.view(torch.uint8).view(rows, words, qweight.element_size(), elems_per_int8)
     mask = (1 << bits) - 1
-    chunk_rows = max(1, min(rows, BITBLAS_UNPACK_CHUNK_BYTES // max(1, packed_cols)))
-    for start in range(0, rows, chunk_rows):
-        stop = min(rows, start + chunk_rows)
-        source = qweight[start:stop]
-        if source.stride(-1) != 1:
-            source = source.clone(memory_format=torch.contiguous_format)
-        source = source.view(torch.uint8)
-        for lane in range(elems_per_int8):
-            dest = unpacked_weight[start:stop, lane::elems_per_int8].view(torch.uint8)
-            torch.bitwise_right_shift(source, bits * lane, out=dest)
-            dest.bitwise_and_(mask)
-        del source
+    for lane in range(elems_per_int8):
+        dest = target[..., lane]
+        torch.bitwise_right_shift(source, bits * lane, out=dest)
+        dest.bitwise_and_(mask)
     return unpacked_weight
 
 
