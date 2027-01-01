@@ -327,3 +327,19 @@ def test_qqq_cpu_checkpoint_inverse_bounds_scratch(group_size):
     assert torch.equal(original, rebuilt)
     # One packed output plus a 2 Mi-element code slice and its transforms.
     assert probe.peak < original.nbytes + 8 * MIB, probe.peak
+
+
+@pytest.mark.parametrize("group_size", [128, -1])
+def test_qqq_cpu_cold_cache_bounds_scratch(group_size):
+    from gptqmodel.nn_modules.qlinear.torch_cpu_avx512 import pack_hf_int4
+
+    module = _build(in_features=4224, out_features=2048, group_size=group_size)
+    words = module.B
+    codes = module._unpack_weight_codes().t()
+    expected = pack_hf_int4(codes ^ 8 if group_size == -1 else codes)
+    with torch.inference_mode(), _LiveBytesProbe(ignore=module.buffers()) as probe:
+        packed = module._packed_weight_for_cpu()[0]
+    assert torch.equal(packed, expected)
+    assert module.B is None
+    assert torch.equal(module.state_dict()["B"], words)
+    assert probe.peak < 16 * MIB, probe.peak
