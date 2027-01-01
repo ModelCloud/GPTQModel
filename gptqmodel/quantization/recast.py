@@ -33,6 +33,10 @@ RECAST_LAYOUT_ID = getattr(codec, "LAYOUT_ID", "recast-uniform-v1")
 RECAST_MIN_SCALE = 2.0 ** -24  # Smallest positive FP16 subnormal.
 RECAST_MAX_SCALE = torch.finfo(torch.float16).max
 _GPTQ_BLOCK_SIZE = 128
+# Bound the per-chunk scratch used by the differentiable grid penalty.
+_PENALTY_CHUNK_ELEMENT_BUDGET = 1 << 20
+# Bound the boolean plane materialized by finiteness checks.
+_FINITE_CHECK_ELEMENT_BUDGET = 1 << 20
 
 
 def _clip_ratios() -> Tuple[float, ...]:
@@ -134,8 +138,17 @@ def _require_tensor(tensor: Any, name: str) -> torch.Tensor:
 
 
 def _require_finite(tensor: torch.Tensor, name: str) -> None:
-    if not bool(torch.isfinite(tensor).all()):
-        raise ValueError(f"{name} contains non-finite values.")
+    if tensor.numel() <= _FINITE_CHECK_ELEMENT_BUDGET:
+        if not bool(torch.isfinite(tensor).all()):
+            raise ValueError(f"{name} contains non-finite values.")
+        return
+    rows = tensor.shape[0] if tensor.ndim else 1
+    row_elements = max(1, tensor.numel() // max(1, rows))
+    row_chunk = max(1, _FINITE_CHECK_ELEMENT_BUDGET // row_elements)
+    for start in range(0, rows, row_chunk):
+        chunk = tensor[start : start + row_chunk]
+        if not bool(torch.isfinite(chunk).all()):
+            raise ValueError(f"{name} contains non-finite values.")
 
 
 def _require_2d(tensor: torch.Tensor, name: str) -> Tuple[int, int]:
@@ -402,6 +415,187 @@ def initialize_recast_grid(
     )
 
 
+class _ReCastGridPenalty(torch.autograd.Function):
+    """Chunked grid penalty with analytic gradients.
+
+    The chunked path never materializes the expanded ``scales``/``zeros``
+    matrices or retains a full-plane autograd graph.  Its arithmetic matches
+    the full-plane formula; only FP32 scalar sum order can differ across
+    row-chunk boundaries.
+    """
+
+    @staticmethod
+    def forward(ctx, w, s, z, energy, bits, group_size, mode):
+        rows, columns = w.shape
+        groups = s.shape[1]
+        step = _effective_group_size(columns, group_size)
+        group_of_column = (
+            torch.arange(columns, dtype=torch.int64, device=w.device) // step
+        )
+        max_code, fixed_zero = _mode_bounds(mode, bits)
+        row_chunk = max(1, _PENALTY_CHUNK_ELEMENT_BUDGET // max(1, columns))
+        numerator = None
+        denominator = None
+        for start in range(0, rows, row_chunk):
+            stop = min(rows, start + row_chunk)
+            w_chunk = w[start:stop]
+            s_chunk = s[start:stop]
+            s_broadcast = s_chunk[:, group_of_column]
+            if z is None:
+                z_broadcast = torch.full_like(s_broadcast, float(fixed_zero))
+            else:
+                z_broadcast = z[start:stop][:, group_of_column]
+            v = w_chunk / s_broadcast + z_broadcast
+            v_bar = v.clamp(min=0.0, max=float(max_code))
+            e = (
+                s_broadcast / math.pi * torch.sin(math.pi * v_bar)
+                + s_broadcast * (v - v_bar)
+            )
+            chunk_numerator = (energy.unsqueeze(0) * e.square()).sum()
+            chunk_denominator = (
+                energy.unsqueeze(0) * w_chunk.square()
+            ).sum()
+            if numerator is None:
+                numerator = chunk_numerator
+                denominator = chunk_denominator
+            else:
+                numerator = numerator + chunk_numerator
+                denominator = denominator + chunk_denominator
+        ctx.save_for_backward(w, s, z, energy)
+        ctx.bits = bits
+        ctx.group_size = group_size
+        ctx.mode = mode
+        ctx.groups = groups
+        ctx.max_code = max_code
+        ctx.fixed_zero = float(fixed_zero)
+        ctx.numerator = numerator.detach()
+        ctx.denominator = denominator.detach()
+        return numerator / denominator, denominator
+
+    @staticmethod
+    def backward(ctx, grad_penalty, grad_denominator):
+        del grad_denominator
+        w, s, z, energy = ctx.saved_tensors
+        rows, columns = w.shape
+        groups = ctx.groups
+        step = _effective_group_size(columns, ctx.group_size)
+        group_of_column = (
+            torch.arange(columns, dtype=torch.int64, device=w.device) // step
+        )
+        max_code = float(ctx.max_code)
+        fixed_zero = ctx.fixed_zero
+        numerator = ctx.numerator
+        denominator = ctx.denominator
+        ratio = numerator / denominator
+        scale_grad = grad_penalty / denominator
+        grad_w = torch.empty_like(w) if ctx.needs_input_grad[0] else None
+        grad_s = (
+            torch.zeros_like(s) if ctx.needs_input_grad[1] else None
+        )
+        grad_z = (
+            torch.zeros_like(z)
+            if z is not None and ctx.needs_input_grad[2]
+            else None
+        )
+        grad_energy = (
+            torch.zeros_like(energy) if ctx.needs_input_grad[3] else None
+        )
+        row_chunk = max(1, _PENALTY_CHUNK_ELEMENT_BUDGET // max(1, columns))
+        for start in range(0, rows, row_chunk):
+            stop = min(rows, start + row_chunk)
+            w_chunk = w[start:stop]
+            s_chunk = s[start:stop]
+            s_broadcast = s_chunk[:, group_of_column]
+            if z is None:
+                z_broadcast = torch.full_like(
+                    s_broadcast, float(fixed_zero)
+                )
+            else:
+                z_broadcast = z[start:stop][:, group_of_column]
+            v = w_chunk / s_broadcast + z_broadcast
+            v_bar = v.clamp(min=0.0, max=max_code)
+            sin_term = torch.sin(math.pi * v_bar)
+            delta = v - v_bar
+            e = s_broadcast / math.pi * sin_term + s_broadcast * delta
+            inside = (v > 0.0) & (v < max_code)
+            cos_term = torch.cos(math.pi * v_bar)
+            de_dv = s_broadcast * torch.where(
+                inside, cos_term, torch.ones_like(v_bar)
+            )
+            weight_energy = energy.unsqueeze(0)
+            if grad_w is not None:
+                gw = (
+                    weight_energy
+                    * e
+                    * (de_dv / s_broadcast)
+                    - ratio * weight_energy * w_chunk
+                ) * (2.0 * scale_grad)
+                grad_w[start:stop] = gw
+                del gw
+            if grad_s is not None or grad_z is not None:
+                factor = (2.0 * scale_grad) * weight_energy * e
+                if grad_z is not None:
+                    dz = factor * de_dv
+                    _accumulate_group_grad(
+                        grad_z, start, stop, groups, columns, step,
+                        group_of_column, dz,
+                    )
+                    del dz
+                if grad_s is not None:
+                    ds = factor * (
+                        de_dv * (-w_chunk / (s_broadcast * s_broadcast))
+                        + sin_term / math.pi
+                        + delta
+                    )
+                    _accumulate_group_grad(
+                        grad_s, start, stop, groups, columns, step,
+                        group_of_column, ds,
+                    )
+                    del ds
+                del factor
+            if grad_energy is not None:
+                ge = (
+                    (e.square() - ratio * w_chunk.square()).sum(dim=0)
+                ) * scale_grad
+                grad_energy.add_(ge)
+                del ge
+            del (
+                w_chunk, s_chunk, s_broadcast, z_broadcast, v, v_bar,
+                sin_term, delta, e, inside, cos_term, de_dv, weight_energy,
+            )
+        return (
+            grad_w,
+            grad_s,
+            grad_z,
+            grad_energy,
+            None,
+            None,
+            None,
+        )
+
+
+def _accumulate_group_grad(
+    target: torch.Tensor,
+    start: int,
+    stop: int,
+    groups: int,
+    columns: int,
+    step: int,
+    group_of_column: torch.Tensor,
+    values: torch.Tensor,
+) -> None:
+    chunk_rows = stop - start
+    if columns % step == 0:
+        view = values.view(chunk_rows, groups, step)
+        target[start:stop].add_(view.sum(dim=2))
+        return
+    target[start:stop].index_add_(
+        1,
+        group_of_column,
+        values,
+    )
+
+
 def recast_grid_penalty(
     weight: torch.Tensor,
     scales: torch.Tensor,
@@ -454,7 +648,6 @@ def recast_grid_penalty(
 
     work = _resolve_work_dtype(None, weight, scales, zeros, h)
     device = weight.device
-    w = weight.to(device=device, dtype=work)
     s = scales.to(device=device, dtype=work)
     z = None if zeros is None else zeros.to(device=device, dtype=work)
     energy = h.to(device=device, dtype=work)
@@ -464,31 +657,41 @@ def recast_grid_penalty(
     group_of_column = torch.arange(
         columns, dtype=torch.int64, device=device
     ) // step
-    s_broadcast = s[:, group_of_column]
-    if z is None:
-        z_broadcast = torch.full_like(s_broadcast, float(fixed_zero))
-    else:
-        z_broadcast = z[:, group_of_column]
-
-    if bool((s_broadcast == 0).any()):
+    if bool((s == 0).any()):
         raise ValueError("ReCast grid penalty requires non-zero scales.")
-    if mode in ("asymmetric", "ternary") and bool((s_broadcast <= 0).any()):
+    if mode in ("asymmetric", "ternary") and bool((s <= 0).any()):
         raise ValueError(
             "ReCast asymmetric and ternary grid penalties require positive scales."
         )
 
-    v = w / s_broadcast + z_broadcast
-    v_bar = v.clamp(min=0.0, max=float(max_code))
-    e = (
-        s_broadcast / math.pi * torch.sin(math.pi * v_bar)
-        + s_broadcast * (v - v_bar)
+    if rows * columns <= _PENALTY_CHUNK_ELEMENT_BUDGET:
+        w = weight.to(device=device, dtype=work)
+        s_broadcast = s[:, group_of_column]
+        if z is None:
+            z_broadcast = torch.full_like(s_broadcast, float(fixed_zero))
+        else:
+            z_broadcast = z[:, group_of_column]
+        v = w / s_broadcast + z_broadcast
+        v_bar = v.clamp(min=0.0, max=float(max_code))
+        e = (
+            s_broadcast / math.pi * torch.sin(math.pi * v_bar)
+            + s_broadcast * (v - v_bar)
+        )
+        numerator = (energy.unsqueeze(0) * e.square()).sum()
+        denominator = (energy.unsqueeze(0) * w.square()).sum()
+        den_value = float(denominator.detach())
+        if not math.isfinite(den_value) or den_value <= 0.0:
+            return None
+        return numerator / denominator
+
+    w = weight.to(device=device, dtype=work)
+    penalty, denominator = _ReCastGridPenalty.apply(
+        w, s, z, energy, bits, group_size, mode
     )
-    numerator = (energy.unsqueeze(0) * e.square()).sum()
-    denominator = (energy.unsqueeze(0) * w.square()).sum()
     den_value = float(denominator.detach())
     if not math.isfinite(den_value) or den_value <= 0.0:
         return None
-    return numerator / denominator
+    return penalty
 
 
 def recast_token_loss(
@@ -592,61 +795,6 @@ def _encode_fixed_grid(
     group_size: Any,
     mode: str,
 ) -> torch.Tensor:
-    if mode == "signed":
-        rows, columns = weight.shape
-        groups = codec.recast_group_count(columns, group_size)
-        z0 = float(1 << (bits - 1))
-        if zeros is None:
-            return codec.encode_recast_codes(
-                weight,
-                scales,
-                None,
-                group_size=group_size,
-                bits=bits,
-                mode="signed",
-            ).to(dtype=torch.int64)
-        if tuple(zeros.shape) != (rows, groups):
-            raise ValueError(
-                f"zeros must have shape {(rows, groups)}, got {tuple(zeros.shape)}."
-            )
-        _require_finite(zeros, "zeros")
-        allowed = (z0, z0 - 1.0)
-        if not bool(((zeros == allowed[0]) | (zeros == allowed[1])).all()):
-            raise ValueError("ReCast signed zeros must be z0 or z0-1 per group.")
-        if bool((zeros == z0).all()):
-            # The fixed signed storage zero is z0, so the codec encodes these
-            # groups directly.
-            return codec.encode_recast_codes(
-                weight,
-                scales,
-                None,
-                group_size=group_size,
-                bits=bits,
-                mode="signed",
-            ).to(dtype=torch.int64)
-
-        # The codec stores signed groups with a fixed z0 and mirrors the
-        # z0 - 1 groups afterwards.  Produce the canonical codes for those
-        # groups with the same round-half-to-even rule used by the codec.
-        if not bool((scales != 0).all()):
-            raise ValueError("ReCast signed scales must be non-zero.")
-        work = (
-            torch.float64
-            if torch.float64 in (weight.dtype, scales.dtype)
-            else torch.float32
-        )
-        w = weight.to(device=scales.device, dtype=work)
-        s = scales.to(device=scales.device, dtype=work)
-        z = zeros.to(device=scales.device, dtype=work)
-        step = _effective_group_size(columns, group_size)
-        group_of_column = torch.arange(
-            columns, dtype=torch.int64, device=scales.device
-        ) // step
-        max_code = (1 << bits) - 1
-        return torch.round(
-            w / s[:, group_of_column] + z[:, group_of_column]
-        ).clamp(0, max_code).to(dtype=torch.int64)
-
     codes = codec.encode_recast_codes(
         weight,
         scales,

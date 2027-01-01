@@ -146,6 +146,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [QESC router calibration for MoE quantization](qesc.md)
 - [ReCast block-level weight shaping and prefix rescaling](recast.md)
 - [ReCast and CDQuant processor replay scratch](kernel-scratch-lifecycle.md#recast-and-cdquant-processor-replay-scratch)
+- [ReCast codec, penalty and forward scratch](kernel-scratch-lifecycle.md#recast-codec-penalty-and-forward-scratch)
 - [AffineQuant equivalent affine transformation](affinequant.md)
 - [FlatQuant Kronecker-factored affine transformation](flatquant.md)
 - [DuQuant dual rotation and permutation W4A4 quantization](duquant.md)

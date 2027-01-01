@@ -78,6 +78,19 @@ dtype. These changes keep the quantized payload bitwise identical. See
 [ReCast and CDQuant processor replay scratch](kernel-scratch-lifecycle.md#recast-and-cdquant-processor-replay-scratch)
 for the old/new flow and measurements.
 
+The codec, grid penalty and inference tile scratch are bounded independently.
+`pack_recast_codes`, `unpack_recast_codes`, `encode_recast_codes`,
+`decode_recast_weight` and signed canonicalization process row chunks of at
+most 2M elements, write directly into preallocated outputs and broadcast group
+scales and zeros in place instead of expanding full `[rows, columns]` matrices.
+The differentiable `recast_grid_penalty` uses a chunked analytic-gradient path
+for planes above 1M elements, and finiteness scans process 1M-element row
+chunks. Codec and forward outputs stay bitwise identical to the full-plane
+formula; the penalty scalar and gradients match an FP64 oracle within the
+documented gate. See
+[ReCast codec, penalty and forward scratch](kernel-scratch-lifecycle.md#recast-codec-penalty-and-forward-scratch)
+for the old/new lifecycle and measurements.
+
 ## Storage and decode
 
 `recast_codes` stores row-major uniform codes. Signed and asymmetric modes pack
