@@ -144,3 +144,15 @@ flowchart LR
 ```
 
 The MLX projection pipeline applies the live-channel scale floor and energy skew test before factorization. For calibrated projections it uses the shared host FP64 congruence before MLX block LDL. Its proxy measures FP64 quadratic forms on the reconstruction in the original coordinates. An invalid trace raises a diagnostic error.
+
+## 7. Bounded solver scratch
+
+The solver metrics and FP64 congruence in `quantize.py` now stream bounded row,
+column and tile chunks instead of staging full `K x N` or `C x C` planes; see
+[EXL3 quantization solver scratch](kernel-scratch-lifecycle.md#exl3-quantization-solver-scratch)
+for the old and new flows, peak-memory measurements and tests. The tiled
+`regularize_and_transform_hessian_` computes the same FP64 congruence and
+symmetrization per 1024 x 1024 tile pair and differs from the full-plane FP64
+result by at most FP32 round-off (measured <= 3.7e-9 absolute on RTX 4090 and
+RTX 5090). Quantized weights, `trellis`, `suh` and `svh` remain bitwise
+identical, and the diagnostic metadata keys are unchanged.
