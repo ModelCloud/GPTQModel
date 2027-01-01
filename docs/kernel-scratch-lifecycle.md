@@ -6654,6 +6654,29 @@ and autograd. The uniform 1D path still delegates its dense fallback to the
 shared Torch decoder; that path was not changed here.
 [Tests](../tests/kernels/test_sinq_tiled_scratch.py)
 
+## SealKV Torch Viterbi scratch
+
+| Stage in `_encode` | Before | After |
+| --- | --- | --- |
+| Add state errors | Copy each error once per outgoing branch | Broadcast over a view of the cost buffer |
+| Record predecessor | Keep the INT64 choice through the next reduction | Release it after saving its byte copy |
+
+```mermaid
+flowchart TD
+    A["Squared codebook distances"] --> B["View costs by state and outgoing branch"]
+    B --> C["Add state errors by broadcasting"]
+    C --> D["Regroup the same costs by destination"]
+    D --> E{"Boundary estimate"}
+    E -->|Yes| F["Reduce minimum costs"]
+    E -->|No| G["Reduce costs and save byte predecessors"]
+    G --> H["Release wide choices before the next coordinate"]
+```
+
+In both passes, the flat position for state `s` and outgoing branch `b`
+is `s * branches + b`. Broadcasting assigns the same error to that position
+as the previous repetition. The destination reduction and tie order stay
+unchanged. A full 64-row FP32 batch avoids a 64 × 1024 error copy.
+
 ## SealKV Torch replay scratch
 
 | Stage in `replay_rows` | Before | After on CPU and CUDA at 65,536 symbols or more |

@@ -157,10 +157,11 @@ def _encode(rows, bits, book):
         errors = batch.new_zeros(len(batch), states)
         # Only the last ceil(10/bits) coordinates are needed to suggest a
         # boundary. The second pass enforces that boundary at both ends.
-        # Reuse the private distance tensor for costs and free it after each reduction.
+        # Consecutive branches share one state error. Broadcast over that
+        # axis, then regroup the same costs by destination for reduction.
         for x in batch[:, -(10 // bits + 1) :].unbind(-1):
             costs = (book - x[:, None]).square_()
-            costs.add_(errors.repeat_interleave(branches, dim=1))
+            costs.view(-1, states, branches).add_(errors.unsqueeze(-1))
             errors = costs.reshape(-1, branches, states).amin(1)
             del costs
         boundary = errors.argmin(1, keepdim=True)
@@ -168,10 +169,11 @@ def _encode(rows, bits, book):
         back = []
         for x in batch.unbind(-1):
             costs = (book - x[:, None]).square_()
-            costs.add_(errors.repeat_interleave(branches, dim=1))
+            costs.view(-1, states, branches).add_(errors.unsqueeze(-1))
             errors, choice = costs.reshape(-1, branches, states).min(1)
             del costs
             back.append(choice.byte())
+            del choice
         state = boundary
         symbols = []
         for choice in reversed(back):
