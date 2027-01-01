@@ -21,6 +21,11 @@ class BridgeTowerImageProcessor(CLIPImageProcessor):
 
         return super().resize(image, SizeDict(height=aligned(h), width=aligned(w)), **kwargs)
 
+    def center_crop(self, image, size, **kwargs):
+        if size.shortest_edge is not None:
+            size = SizeDict(height=size.shortest_edge, width=size.shortest_edge)
+        return super().center_crop(image, size, **kwargs)
+
 
 class BridgeTowerProcessor(GroupViTProcessor):
     image_processor_class = BridgeTowerImageProcessor
