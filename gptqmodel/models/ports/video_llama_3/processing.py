@@ -60,6 +60,9 @@ class VideoLlama3VideoProcessor(Qwen2VLVideoProcessor):
             keep = torch.ones((frames, tokens_per_frame), dtype=torch.bool, device=clip.device)
             if use_token_compression and frames > 1:
                 vectors = clip.reshape(frames, tokens_per_frame, -1)
+                # Unscaled byte frames need signed differences and a floating-point mean.
+                if not vectors.is_floating_point():
+                    vectors = vectors.float()
                 keep[1:] = vectors.diff(dim=0).abs().mean(dim=-1) * 255.0 > 0.1
                 # Preserve one token even in repeated or static frames.
                 keep[:, 0] |= ~keep.any(dim=-1)
