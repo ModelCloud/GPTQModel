@@ -8,9 +8,6 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from torch.nn.modules.utils import _pair
-from ...runtime import initialization as init
-from ...runtime import create_causal_mask
-from ...runtime import ModelOutput
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_attn as eager_attn_forward
@@ -21,9 +18,12 @@ from ...runtime import (
     BaseModelOutputWithPooling,
     GradientCheckpointingLayer,
     ImageClassifierOutput,
+    ModelOutput,
     can_return_tuple,
     capture_outputs,
+    create_causal_mask,
 )
+from ...runtime import initialization as init
 from ..auto import NativeModelBase
 from .configuration_clip import CLIPConfig, CLIPTextConfig, CLIPVisionConfig
 
@@ -78,12 +78,13 @@ class CLIPVisionEmbeddings(nn.Module):
         self.register_buffer("position_ids", torch.arange(self.num_positions)[None], persistent=False)
 
     def interpolate_pos_encoding(self, embeddings, height, width):
-        if not torch.jit.is_tracing() and embeddings.shape[1] == self.num_positions and height == width:
+        ph, pw = _pair(self.patch_size)
+        target_grid = (height // ph, width // pw)
+        if not torch.jit.is_tracing() and target_grid == self.grid_size:
             return self.position_embedding(self.position_ids)
         positions = self.position_embedding.weight
         grid = positions[1:].reshape(*self.grid_size, -1).permute(2, 0, 1)[None]
-        ph, pw = _pair(self.patch_size)
-        grid = F.interpolate(grid, size=(height // ph, width // pw), mode="bicubic", align_corners=False)
+        grid = F.interpolate(grid, size=target_grid, mode="bicubic", align_corners=False)
         return torch.cat([positions[:1][None], grid.flatten(2).transpose(1, 2)], dim=1)
 
     def forward(self, pixel_values, interpolate_pos_encoding=False):
