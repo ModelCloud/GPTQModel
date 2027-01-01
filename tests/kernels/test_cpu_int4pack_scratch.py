@@ -50,3 +50,31 @@ def test_cpu_int4pack_checkpoint_scratch(cls, reorder):
     assert torch.equal(rebuilt, original)
     # Include the result, inverse permutation and a single widened lane.
     assert probe.peak < 3 * module.in_features * module.out_features, probe.peak
+
+
+@pytest.mark.parametrize("block_size", [4, 8, 16, 32, 64])
+def test_int4pack_unpack_only_allocates_output(block_size):
+    from gptqmodel.nn_modules.qlinear._cpu_int4pack_layout import int4pack_to_codes
+
+    # Full vector blocks pair row halves. Other blocks pair adjacent rows.
+    codes = torch.randint(0, 16, (block_size + 2, 256), dtype=torch.uint8)
+    blocks = []
+    for block in codes.split(block_size):
+        if block_size >= 32 and len(block) == block_size:
+            low, high = block.chunk(2)
+        else:
+            low, high = block[::2], block[1::2]
+        blocks.append((low | (high << 4)).t().flatten())
+    packed = torch.cat(blocks).view(len(codes), -1)
+    with _LiveBytesProbe(ignore=(packed,)) as probe:
+        actual = int4pack_to_codes(packed, block_size)
+    assert torch.equal(actual, codes)
+    assert probe.peak == codes.nbytes
+
+
+def test_int4pack_unpack_compiles_with_partial_block():
+    from gptqmodel.nn_modules.qlinear._cpu_int4pack_layout import int4pack_to_codes
+
+    packed = torch.randint(0, 256, (80, 64), dtype=torch.uint8)
+    compiled = torch.compile(int4pack_to_codes, backend="aot_eager", fullgraph=True)
+    assert torch.equal(compiled(packed, 64), int4pack_to_codes(packed, 64))
