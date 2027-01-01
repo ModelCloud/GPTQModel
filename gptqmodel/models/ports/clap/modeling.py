@@ -193,11 +193,14 @@ class ClapModel(ClapBase):
 class ClapProjectedTextOutput(ModelOutput):
     text_embeds: torch.Tensor | None = None
     last_hidden_state: torch.Tensor | None = None
+    hidden_states: tuple[torch.Tensor, ...] | None = None
+    attentions: tuple[torch.Tensor, ...] | None = None
 
 
 class ClapTextModelWithProjection(TypedModelBase):
     config_class = ClapTextConfig
     attn_features = EAGER
+    input_modalities = ("text",)
     base_model_prefix = "text_model"
 
     def __init__(self, config):
@@ -208,7 +211,15 @@ class ClapTextModelWithProjection(TypedModelBase):
         self.text_projection = Projection(config.hidden_size, config.projection_dim)
         self.post_init()
 
+    def get_input_embeddings(self):
+        return self.text_model.get_input_embeddings()
+
+    def set_input_embeddings(self, value):
+        self.text_model.set_input_embeddings(value)
+
     @can_return_tuple
     def forward(self, input_ids=None, attention_mask=None, **kwargs):
-        output = self.text_model(input_ids=input_ids, attention_mask=attention_mask, **kwargs)
-        return ClapProjectedTextOutput(self.text_projection(output.pooler_output), output.last_hidden_state)
+        output = self.text_model(input_ids=input_ids, attention_mask=attention_mask, return_dict=True, **kwargs)
+        return ClapProjectedTextOutput(
+            self.text_projection(output.pooler_output), output.last_hidden_state, output.hidden_states, output.attentions
+        )
