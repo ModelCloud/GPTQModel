@@ -21,9 +21,10 @@ _NARROW_FALLBACK_TILE_BYTES = 8 * 1024 * 1024
 
 
 @functools.cache
-def _kernel(device, vec):
+def _kernel(device, vec, negative):
     major, minor = torch.cuda.get_device_capability(device)
-    return compile_cuda(_SOURCE, b"cutlass_twla_narrow", [f"-arch=sm_{major}{minor}", f"-DVEC={vec}"])
+    options = [f"-arch=sm_{major}{minor}", f"-DVEC={vec}", f"-DTWLA_NEGATIVE_VIEW={int(negative)}"]
+    return compile_cuda(_SOURCE, b"cutlass_twla_narrow", options)
 
 
 def narrow_rotated_activations(x):
@@ -39,7 +40,7 @@ def narrow_rotated_activations(x):
         threads = 256 if columns <= 4096 else 512 if columns <= 32768 else 1024
         args = (x.data_ptr(), narrowed.data_ptr(), wide_rows.data_ptr(), columns, stride, step)
         with torch.cuda.device(x.device):
-            _, kernel = _kernel(x.device, vec)
+            _, kernel = _kernel(x.device, vec, x.is_neg())
             stream = torch.cuda.current_stream(x.device).cuda_stream
             _check(driver.cuLaunchKernel(kernel, rows, 1, 1, threads, 1, 1, 0, stream, (args, _TYPES), 0))
         return narrowed, wide_rows
