@@ -144,6 +144,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "sam2_vision_model": {"default": _released("sam2_vision_model/config.json")},
     "seggpt": {"default": _released("seggpt/config.json")},
     "vitmatte": {"default": _released("vitmatte/config.json")},
+    "vitpose_backbone": {"default": _released("vitpose/plus/config.json", "backbone_config")},
     "vitpose": {"default": _released("vitpose/config.json")},
     "mobilevit": {"default": _released("mobilevit/config.json")},
     "levit": {"default": _released("levit/config.json")},

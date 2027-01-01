@@ -10,10 +10,16 @@ def checkpoint_key(name):
     return name
 
 
-def normalize_checkpoint_state(state_dict):
+def backbone_key(name):
+    if name.startswith(("embeddings.", "encoder.", "layernorm.")):
+        name = "backbone." + name
+    return checkpoint_key(name)
+
+
+def normalize_checkpoint_state(state_dict, key_fn=checkpoint_key):
     result = {}
     for key, value in state_dict.items():
-        owner = checkpoint_key(key)
+        owner = key_fn(key)
         if owner in result:
             raise ValueError(f"Multiple ViTPose weights resolve to {owner!r}")
         result[owner] = value

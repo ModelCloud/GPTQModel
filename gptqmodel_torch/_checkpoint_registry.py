@@ -1236,6 +1236,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.vitmatte.configuration.VitMatteConfig": [
         "vitmatte"
     ],
+    "gptqmodel.models.ports.vitpose.configuration.VitPoseBackboneConfig": [
+        "vitpose_backbone"
+    ],
     "gptqmodel.models.ports.vitpose.configuration.VitPoseConfig": [
         "vitpose"
     ],

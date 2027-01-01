@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **533 registered model types**: **75 qualified** and **458 not
+accounts for all **534 registered model types**: **75 qualified** and **459 not
 qualified for the standard dense executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. The standard matrix
@@ -615,6 +615,7 @@ layout alone does not authorize it.
 | `vit_msn` | `ViTMSNQModel` | ViT-MSN encoder projection fusion awaits qualification. |
 | `vitmatte` | `VitMatteQModel` | VitMatte uses relative position biases and native fused QKV. Fusion remains unqualified. |
 | `vitpose` | `VitPoseQModel` | VitPose uses ViT blocks and a separate heatmap head. Fusion remains unqualified. |
+| `vitpose_backbone` | `VitPoseBackboneQModel` | ViTPose crop features and dataset-specific projections have no qualified fusion profile. |
 | `vits` | `VitsQModel` | VITS retains separate relative key and value terms and uses unfused encoder attention. |
 | `vivit` | `VivitQModel` | ViViT uses bidirectional attention. Projection fusion remains unqualified. |
 | `vjepa2` | `VJEPA2QModel` | V-JEPA 2 encoder projection fusion awaits qualification. |

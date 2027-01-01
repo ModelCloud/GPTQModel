@@ -254,6 +254,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SuperGlue Outdoor](#superglue-outdoor) | `superglue` |
 | [GLPN KITTI depth and features](#glpn-kitti) | `glpn` |
 | [ViTPose Base Simple](#vitpose-base-simple), [ViTPose++ Small](#vitpose-small) | `vitpose` |
+| [ViTPose backbone](#vitpose-backbone) | `vitpose_backbone` |
 | [SAM ViT-B](#sam-vit-b) | `sam` |
 | [SAM HQ ViT-B](#sam-hq-vit-b) | `sam_hq` |
 | [SAM 2.1 Hiera Tiny](#sam-21-hiera-tiny) | `sam2_video` |
@@ -2824,6 +2825,24 @@ flowchart LR
 For either architecture, pass processor outputs as calibration batches.
 GPTQ and plain AWQ pack the 18 attention and MLP projections in the final encoder stage. Earlier stages,
 depthwise convolutions, normalization, feature fusion and the depth head stay dense.
+
+### ViTPose backbone
+
+Load a standalone `VitPoseBackbone` directory with `GPTQModel.load(path)`.
+To extract one from [ViTPose++ Small](#vitpose-small), save its
+`backbone_config` as `config.json`, copy `preprocessor_config.json` and
+save the `backbone.*` weights in `model.safetensors` with that prefix removed.
+
+For each 256 × 192 RGB person crop, the last encoder stage returns 192
+normalized patch tokens. Read `model(pixel_values=crops, dataset_index=ids).feature_maps[0]`.
+Use one integer ID per crop for ViTPose++ Small. Omit `dataset_index` for
+[Base Simple](#vitpose-base-simple). The output shape is
+`[persons, 192, hidden_size]` with width 384 for Small and 768 for Base.
+The backbone omits the heatmap decoder.
+
+Use the same person boxes and calibration inputs as the pose estimator.
+GPTQ and plain AWQ pack the 72 shared encoder projections. The patch
+convolution and all dataset experts stay dense.
 
 ### ViTPose Base Simple
 

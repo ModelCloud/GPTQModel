@@ -5,7 +5,7 @@ from gptqmodel import capabilities as caps
 
 from ...utils.model import MODALITY
 from ..local import LocalModelLoader
-from ..ports.vitpose.checkpoint import checkpoint_key
+from ..ports.vitpose.checkpoint import backbone_key, checkpoint_key
 from .vit import ViTQModel
 
 
@@ -34,3 +34,19 @@ class VitPoseQModel(ViTQModel):
         if "dataset_index" in example:
             example["dataset_index"] = example["dataset_index"].squeeze(0)
         return super().finalize_input_capture_example(example)
+
+
+class VitPoseBackboneQModel(VitPoseQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
+    modality = []
+    lm_head = "vit.final_layernorm"
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.vitpose.configuration.VitPoseBackboneConfig",
+        model_class="gptqmodel.models.ports.vitpose.modeling.VitPoseBackbone",
+        processor_class=VitPoseQModel.loader.processor_class,
+        checkpoint_key_for_load=backbone_key,
+    )
+    checkpoint_key_for_load = staticmethod(backbone_key)
+    checkpoint_key_for_lazy_load = staticmethod(backbone_key)

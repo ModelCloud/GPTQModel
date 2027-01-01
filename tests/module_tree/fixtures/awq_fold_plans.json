@@ -987,6 +987,16 @@
       }
     }
   },
+  "vitpose_backbone": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/vitpose/plus/config.json", "key": ["backbone_config"]},
+      "layers": {
+        "vit.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "mobilevit": {
     "default": {
       "spec": {"fixture": "fixtures/ports/mobilevit/config.json"},
