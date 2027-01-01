@@ -18,4 +18,6 @@ def checkpoint_key(name):
 
 
 def feature_key(name):
+    if name.removeprefix("model.") in ("level_embed", "level_embedding"):
+        return "level_embedding.weight"
     return checkpoint_key("model." + name.removeprefix("model.")).removeprefix("model.")

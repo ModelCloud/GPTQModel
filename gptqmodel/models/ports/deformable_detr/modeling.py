@@ -74,7 +74,7 @@ class DeformableDetrModel(TypedModelBase):
     main_input_name = "pixel_values"
     _supports_sdpa = True
 
-    def __init__(self, config):
+    def __init__(self, config, *, detection=False):
         super().__init__(config)
         width = config.hidden_size
         self.backbone = DetrBackbone(config.backbone)
@@ -82,13 +82,21 @@ class DeformableDetrModel(TypedModelBase):
             nn.Sequential(nn.Conv2d(channels, width, 1), nn.GroupNorm(32, width)) for channels in (512, 1024, 2048)
         )
         self.input_projection.append(nn.Sequential(nn.Conv2d(2048, width, 3, 2, 1), nn.GroupNorm(32, width)))
-        self.level_embedding = nn.Parameter(torch.zeros(config.feature_levels, width))
+        if detection:
+            self.level_embedding = nn.Parameter(torch.zeros(config.feature_levels, width))
+        else:
+            # A module owner lets lazy calibration load this tensor with the pyramid.
+            self.level_embedding = nn.Embedding(config.feature_levels, width)
         self.encoder = DeformableDetrStack(config)
         self.query_position_embeddings = nn.Embedding(config.num_queries, width * 2)
         self.reference_points = nn.Linear(width, 2)
         self.decoder = DeformableDetrStack(config, decoder=True)
 
         self.post_init()
+
+    def get_input_embeddings(self):
+        # Both learned tables describe spatial features, not token inputs.
+        return None
 
     @can_return_tuple
     def forward(self, pixel_values, pixel_mask=None, **kwargs):
@@ -101,6 +109,7 @@ class DeformableDetrModel(TypedModelBase):
     def _features(self, pixels, pixel_mask, detection=False):
         if pixel_mask is None:
             pixel_mask = torch.ones_like(pixels[:, 0], dtype=torch.bool)
+        levels = self.level_embedding if detection else self.level_embedding.weight
         maps = self.backbone.feature_maps(pixels)
         features, positions, masks, centers, ratios, shapes = [], [], [], [], [], []
         for index, (projection, source) in enumerate(zip(self.input_projection, (*maps, maps[-1]), strict=True)):
@@ -110,7 +119,7 @@ class DeformableDetrModel(TypedModelBase):
             extent = valid_sizes(valid)
             ratios.append(extent / extent.new_tensor((width, height)))
             centers.append(feature_centers((height, width), feature) / extent[:, None].clamp_min(1))
-            positions.append(spatial_positions(valid, feature.shape[1], offset=-0.5).to(feature) + self.level_embedding[index].to(feature))
+            positions.append(spatial_positions(valid, feature.shape[1], offset=-0.5).to(feature) + levels[index].to(feature))
             masks.append(valid.flatten(1))
             shapes.append((height, width))
             features.append(feature.flatten(2).transpose(1, 2))
@@ -140,6 +149,9 @@ class DeformableDetrModel(TypedModelBase):
 
 
 class _DetectionFeatures(DeformableDetrModel):
+    def __init__(self, config):
+        super().__init__(config, detection=True)
+
     def forward(self, pixels, pixel_mask):
         return self._features(pixels, pixel_mask, detection=True)
 

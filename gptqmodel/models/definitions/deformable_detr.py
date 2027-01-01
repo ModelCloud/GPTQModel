@@ -42,6 +42,6 @@ class DeformableDetrFeaturesQModel(DeformableDetrQModel):
     )
     checkpoint_key_for_load = staticmethod(feature_key)
     checkpoint_key_for_lazy_load = staticmethod(feature_key)
-    calibration_device_modules = ("backbone", "input_projection")
+    calibration_device_modules = ("backbone", "input_projection", "level_embedding")
     lm_head = "reference_points"
     module_tree = DeformableDetrQModel.module_tree[1:]
