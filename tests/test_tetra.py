@@ -5,6 +5,7 @@
 
 import math
 import sys
+import weakref
 
 import pytest
 import torch
@@ -1107,3 +1108,25 @@ def test_tetra_reconstruction_loss_widens_only_bounded_panels(device):
     expected = (result.quantized_weight.double() - source).square().sum() / source.square().sum()
     assert loss == pytest.approx(expected.item(), rel=1e-14)
     assert counter.largest < weight.numel()
+
+
+@pytest.mark.parametrize("width", [192, 256])
+def test_tetra_dequantize_releases_previous_tile(width, monkeypatch):
+    from gptqmodel.nn_modules.qlinear.tetra_torch import TetraLinear
+
+    module = TetraLinear(bits=2, in_features=width, out_features=5, dtype=torch.float32)
+    module.codes.random_(256, generator=torch.Generator().manual_seed(43))
+    expected = module.dequantize_weight()
+    module.DECODE_TILE_VALUES = 2 * width
+    decode = module.decode_words
+    previous = []
+
+    def tracked_decode(*args, **kwargs):
+        assert all(ref() is None for ref in previous)
+        blocks, points = decode(*args, **kwargs)
+        previous.extend((weakref.ref(blocks), weakref.ref(points)))
+        return blocks, points
+
+    monkeypatch.setattr(module, "decode_words", tracked_decode)
+    assert torch.equal(module.dequantize_weight(), expected)
+    assert len(previous) == 6
