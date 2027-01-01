@@ -12,7 +12,7 @@ from gptqmodel_torch.attention import encoder_eager_attn
 
 from ..runtime import OutputRecorder, create_bidirectional_padding_mask
 from ..sew.modeling import SEWEncoder, SEWForCTC, SEWModel, SEWPositionEmbedding
-from ..wav2vec2.modeling import Wav2Vec2EncoderLayer
+from ..wav2vec2.modeling import Wav2Vec2EncoderLayer, Wav2Vec2ForSequenceClassification
 from .checkpoint import normalize_checkpoint_state_dict
 from .configuration import SEWDConfig
 
@@ -150,5 +150,14 @@ class SEWDForCTC(SEWForCTC):
     base_model_prefix = "sew_d"
     acoustic_model_class = SEWDModel
     attn_features = SEWForCTC.attn_features - {FEATURE.ATTN_SDPA}
+    no_split_modules = ["SEWDEncoderLayer"]
+    _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state_dict)
+
+
+class SEWDForSequenceClassification(Wav2Vec2ForSequenceClassification):
+    config_class = SEWDConfig
+    base_model_prefix = "sew_d"
+    acoustic_model_class = SEWDModel
+    attn_features = SEWDModel.attn_features
     no_split_modules = ["SEWDEncoderLayer"]
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state_dict)

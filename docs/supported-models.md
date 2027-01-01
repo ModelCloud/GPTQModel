@@ -351,7 +351,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Fun-ASR-Nano](#fun-asr-nano) | `fun_asr_nano` |
 | [Granite Speech 5.0 TurboCTC](#granite-speech-50-turboctc) | `granite_speech5_ctc` |
 | [SEW CTC, classification and encoder features](#sew-ctc) | `sew` |
-| [SEW-D CTC and encoder features](#sew-d-ctc) | `sew-d` |
+| [SEW-D CTC, classification and encoder features](#sew-d-ctc) | `sew-d` |
 | [WavLM encoder](#wavlm-encoder), [WavLM CTC](#wavlm-ctc), [WavLM XVector](#wavlm-xvector), [WavLM sequence classification](#wavlm-sequence-classification), [WavLM frame classification](#wavlm-frame-classification) | `wavlm` |
 | Whisper audio-to-text, standalone decoder and audio classification | `whisper` |
 | T5 and FLAN-T5 | `t5` |
@@ -5312,6 +5312,12 @@ requires no vocabulary. GPTQ and plain AWQ keep the projector and classifier
 dense and pack 144 encoder projections on this 24-layer checkpoint.
 
 ### SEW-D CTC
+
+For [keyword spotting](https://huggingface.co/anton-l/sew-d-mid-400k-ft-keyword-spotting/tree/e101f125b71e56cf53cf1ffc1c9ae51cfeafa83c),
+load the converted safetensors with `SEWDForSequenceClassification` in
+`architectures`. Pass 16 kHz waveforms and request `return_attention_mask=True`
+for padded audio. Read `model(**inputs).logits` for one prediction per clip.
+GPTQ and plain AWQ leave the projector and classifier dense. No vocabulary is required.
 
 The ASAPP Tiny and Mid-K127 safetensors accept 16 kHz mono waveforms. Tokenicer
 decodes the greedy CTC frame IDs. Pass `return_attention_mask=True` for a

@@ -45,5 +45,22 @@ class SEWDEncoderQModel(Wav2Vec2EncoderQModel):
     module_tree = SEWDCTCQModel.module_tree[1:]
 
 
+class SEWDClassificationQModel(SEWDCTCQModel):
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
+    SUPPORTS = caps.EAGER
+
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.sew_d.configuration.SEWDConfig",
+        model_class="gptqmodel.models.ports.sew_d.modeling.SEWDForSequenceClassification",
+        processor_class="gptqmodel.models.ports.wav2vec2.processing.Wav2Vec2AudioProcessor",
+        checkpoint_key_for_load=checkpoint_key,
+    )
+    require_load_tokenizer = False
+    modality = []
+    lm_head = "classifier"
+
+
 def sewd_definition(architectures):
+    if "SEWDForSequenceClassification" in (architectures or ()):
+        return SEWDClassificationQModel
     return SEWDEncoderQModel if "SEWDModel" in (architectures or ()) else SEWDCTCQModel

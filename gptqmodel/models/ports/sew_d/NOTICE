@@ -7,3 +7,7 @@ and sew-d-mid-k127-400k-ft-ls100h (4a0ee8aff5e3f1d06fda2907264eda6821a0f5ff).
 
 GPT-QModel reuses its waveform encoder, squeezed-frame processing and CTC
 head. The relative attention logic is implemented in this package.
+
+The utterance head uses the shared waveform classifier. The keyword spotting
+checkpoint is anton-l/sew-d-mid-400k-ft-keyword-spotting at
+e101f125b71e56cf53cf1ffc1c9ae51cfeafa83c.
