@@ -289,3 +289,13 @@ def test_calibration_sample_preserves_stream_positions_across_batches():
         task.add_batch(rows[1:4])
         torch.testing.assert_close(task._rows, rows[1:4])
         assert task.nsamples == task.total_rows_seen == 3
+
+
+@pytest.mark.parametrize("width", [1, 7, 9])
+def test_duquant_rejects_wrong_calibration_width(width):
+    weight = torch.ones(4, 8)
+    x = torch.ones(2, width)
+    with pytest.raises(ValueError, match="input features, expected 8"):
+        compute_smoothing_scale(weight, x)
+    with pytest.raises(ValueError, match="input features, expected 8"):
+        fit_duquant(weight, x, max_rotation_steps=0, permutation_rounds=0)
