@@ -5,7 +5,7 @@
 from gptqmodel import capabilities as caps
 
 from ..local import LocalModelLoader
-from ..ports.owlvit.checkpoint import checkpoint_key, vision_checkpoint_key
+from ..ports.owlvit.checkpoint import checkpoint_key, encoder_checkpoint_key
 from .vit import ViTQModel
 
 
@@ -44,9 +44,9 @@ class OwlViTVisionQModel(ViTQModel):
         config_class="gptqmodel.models.ports.owlvit.configuration.OwlViTVisionConfig",
         model_class="gptqmodel.models.ports.owlvit.modeling.OwlViTVisionModel",
         processor_class="gptqmodel.models.ports.owlvit.processing.OwlViTVisionProcessor",
-        checkpoint_key_for_load=vision_checkpoint_key,
+        checkpoint_key_for_load=encoder_checkpoint_key,
     )
-    checkpoint_key_for_load = staticmethod(vision_checkpoint_key)
+    checkpoint_key_for_load = staticmethod(encoder_checkpoint_key)
     checkpoint_key_for_lazy_load = checkpoint_key_for_load
     modality = []
     calibration_device_modules = ("vision_model.embeddings", "vision_model.pre_layrnorm")
@@ -58,3 +58,23 @@ class OwlViTVisionQModel(ViTQModel):
         if flags is not None:
             example = {**example, "interpolate_pos_encoding": bool(flags.all())}
         return self.model(**example)
+
+
+class OwlViTTextQModel(ViTQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.owlvit.configuration.OwlViTTextConfig",
+        model_class="gptqmodel.models.ports.owlvit.modeling.OwlViTTextModel",
+        tokenizer_class=OwlViTQModel.loader.tokenizer_class,
+        tokenicer_options=OwlViTQModel.loader.tokenicer_options,
+        checkpoint_key_for_load=encoder_checkpoint_key,
+    )
+    checkpoint_key_for_load = staticmethod(encoder_checkpoint_key)
+    checkpoint_key_for_lazy_load = checkpoint_key_for_load
+    require_load_processor = False
+    modality = []
+    calibration_device_modules = ("text_model.embeddings",)
+    lm_head = "text_model.final_layernorm"
+    module_tree = ["text_model", *ViTQModel.module_tree[1:]]

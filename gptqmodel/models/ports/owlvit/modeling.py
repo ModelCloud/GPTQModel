@@ -10,10 +10,10 @@ from torch.nn import functional as F
 
 from ..d_fine.decoder import RegressionHead
 from ..model_entry import TypedModelBase
-from ..native.clip.modeling_clip import CLIPModel, CLIPVisionModel
+from ..native.clip.modeling_clip import CLIPModel, CLIPTextModel, CLIPVisionModel
 from ..runtime import ModelOutput, can_return_tuple
-from .checkpoint import normalize_checkpoint_state, vision_checkpoint_key
-from .configuration import OwlViTConfig, OwlViTVisionConfig
+from .checkpoint import encoder_checkpoint_key, normalize_checkpoint_state
+from .configuration import OwlViTConfig, OwlViTTextConfig, OwlViTVisionConfig
 
 
 @dataclass
@@ -173,10 +173,33 @@ class OwlViTVisionModel(TypedModelBase):
 
     @staticmethod
     def _normalize_checkpoint_state_dict(state_dict):
-        return normalize_checkpoint_state(state_dict, vision_checkpoint_key)
+        return normalize_checkpoint_state(state_dict, encoder_checkpoint_key)
 
     def get_input_embeddings(self):
         return self.vision_model.embeddings.patch_embedding
 
     def forward(self, pixel_values, interpolate_pos_encoding=False, **kwargs):
         return self.vision_model(pixel_values, interpolate_pos_encoding=interpolate_pos_encoding, **kwargs)
+
+
+class OwlViTTextModel(TypedModelBase):
+    config_class = OwlViTTextConfig
+    input_modalities = ("text",)
+    _supports_sdpa = True
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.text_model = CLIPTextModel(config)
+        # OWL pools at the maximum token ID even with modern EOS metadata.
+        self.text_model.eos_token_id = 2
+        self.post_init()
+
+    @staticmethod
+    def _normalize_checkpoint_state_dict(state_dict):
+        return normalize_checkpoint_state(state_dict, encoder_checkpoint_key)
+
+    def get_input_embeddings(self):
+        return self.text_model.embeddings.token_embedding
+
+    def forward(self, input_ids, attention_mask=None, position_ids=None, **kwargs):
+        return self.text_model(input_ids, attention_mask=attention_mask, position_ids=position_ids, **kwargs)

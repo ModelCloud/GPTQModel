@@ -263,6 +263,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Swin2SR Lightweight](#swin2sr-lightweight) | `swin2sr` |
 | [SwinV2 Tiny classification and features](#swinv2-tiny) | `swinv2` |
 | [OWL-ViT Base Patch32](#owl-vit-base-patch32) | `owlvit` |
+| [OWL-ViT text encoder](#owl-vit-text-encoder) | `owlvit_text_model` |
 | [OWL-ViT vision encoder](#owl-vit-vision-encoder) | `owlvit_vision_model` |
 | [OWLv2 Base Patch16 Ensemble](#owlv2-base-patch16-ensemble) | `owlv2` |
 | [OWLv2 vision encoder](#owlv2-vision-encoder) | `owlv2_vision_model` |
@@ -2941,6 +2942,21 @@ with torch.inference_mode():
 
 The depth values express relative distance within the image. The V2 Small
 release has the DINOv2 GELU backbone and a relative-depth head.
+
+### OWL-ViT text encoder
+
+To encode queries independently of images, copy the [Base Patch32](#owl-vit-base-patch32)
+safetensors into a new directory and save its `text_config` as `config.json`.
+Set `model_type` to `owlvit_text_model` and `architectures` to `["OwlViTTextModel"]`.
+The loader accepts both `text_model.*` and `owlvit.text_model.*` weights.
+
+Pass `input_ids` and `attention_mask` to the loaded model and use the same
+keys for GPTQ or plain AWQ calibration. The released context holds 16 tokens
+including special tokens. For raw queries, copy the detector tokenizer files
+and call `gptqmodel.utils.loading.load_tokenizer(path, model_config=model.model.config, return_tokenicer=True)`.
+Tokenicer pads queries with ID zero. The encoder returns token states and the
+pooled state at the highest token ID. All 72 attention and MLP projections
+are eligible for quantization.
 
 ### OWL-ViT vision encoder
 

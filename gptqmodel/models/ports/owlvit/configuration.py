@@ -26,3 +26,9 @@ class OwlViTConfig(CLIPConfig):
 class OwlViTVisionConfig(CLIPVisionConfig):
     model_type = "owlvit_vision_model"
     image_size: int = 768
+
+
+class OwlViTTextConfig(CLIPTextConfig):
+    model_type = "owlvit_text_model"
+    max_position_embeddings: int = 16
+    pad_token_id: int = 0

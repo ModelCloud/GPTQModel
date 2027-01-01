@@ -348,3 +348,51 @@ def test_owlvit_vision_interpolates_calibration_batch(tmp_path):
     row = {"pixel_values": torch.randn(2, 3, 72, 80), "interpolate_pos_encoding": torch.tensor([True, True])}
     loaded.quantize(CalibrationConfig(dataset=[row], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     assert any(isinstance(layer, BaseQuantLinear) for layer in loaded.model.modules())
+
+
+@pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
+def test_owlvit_text_encoder_padded_queries(tmp_path, method):
+    from gptqmodel.models.ports.owlvit.modeling import OwlViTTextModel
+    from gptqmodel.utils.loading import load_tokenizer
+
+    source = tmp_path / "text"
+    text = {**TINY["text_config"], "hidden_size": 64, "intermediate_size": 128}
+    detector = OwlViTForObjectDetection(OwlViTForObjectDetection.config_class(
+        **{**TINY, "text_config": text, "projection_dim": 64}
+    )).eval()
+    state = detector.state_dict()
+    for released, owner in _RELEASED.items():
+        state[released] = state.pop(owner)
+    detector.save(source, state_dict=state)
+    config = {**text, "model_type": "owlvit_text_model", "architectures": ["OwlViTTextModel"]}
+    (source / "config.json").write_text(json.dumps(config))
+    options = {"hub": HubConfig(offline=True), "attn": EagerAttn(), "backend": BACKEND.TORCH}
+    cpu = PlacementConfig(device="cpu")
+    dense = GPTQModel.load(source, placement=cpu, dtypes=DtypeConfig(compute=torch.float32), **options)
+    assert isinstance(dense.model, OwlViTTextModel)
+    assert dense.tokenizer is None
+    write_clip_tokenizer(source)
+    tokenizer = load_tokenizer(source, model_config=dense.model.config, return_tokenicer=True)
+    batch = tokenizer(["a", "a b"], padding=True, return_tensors="pt")
+    assert batch.input_ids.tolist() == [[62, 1, 63, 0], [62, 1, 2, 63]]
+    with torch.inference_mode():
+        expected = detector.owlvit.text_model(**batch)
+        actual = dense(**batch)
+        torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state)
+        torch.testing.assert_close(actual.pooler_output, actual.last_hidden_state[[0, 1], [2, 3]])
+
+    quant = method(bits=4, group_size=32, placement=cpu, fallback=None, offload=OffloadConfig(enabled=False))
+    options["dtypes"] = DtypeConfig(compute=torch.bfloat16)
+    loaded = GPTQModel.load(source, quantization=quant, **options)
+    rows = [{key: value[i:i + 1] for key, value in batch.items()} for i in range(2)]
+    loaded.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    dst = tmp_path / "packed"
+    loaded.save(dst)
+    packed = GPTQModel.load(dst, placement=cpu, **options)
+    assert {path for path, module in packed.model.named_modules() if isinstance(module, BaseQuantLinear)} == {
+        f"text_model.encoder.layers.0.{path}" for path in TARGETS
+    }
+    with torch.inference_mode():
+        before, after = loaded(**batch), packed(**batch)
+        for key in ("last_hidden_state", "pooler_output"):
+            torch.testing.assert_close(before[key], after[key], atol=0, rtol=0)

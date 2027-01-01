@@ -913,6 +913,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.owlvit.configuration.OwlViTConfig": [
         "owlvit"
     ],
+    "gptqmodel.models.ports.owlvit.configuration.OwlViTTextConfig": [
+        "owlvit_text_model"
+    ],
     "gptqmodel.models.ports.owlvit.configuration.OwlViTVisionConfig": [
         "owlvit_vision_model"
     ],

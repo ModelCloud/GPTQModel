@@ -29,5 +29,5 @@ def normalize_checkpoint_state(state_dict, key_fn=checkpoint_key):
     return result
 
 
-def vision_checkpoint_key(name):
+def encoder_checkpoint_key(name):
     return checkpoint_key(name.removeprefix("owlvit."))
