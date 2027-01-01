@@ -258,6 +258,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SAM ViT-B](#sam-vit-b) | `sam` |
 | [SAM vision encoder](#sam-vision-encoder) | `sam_vision_model` |
 | [SAM HQ ViT-B](#sam-hq-vit-b) | `sam_hq` |
+| [SAM HQ vision encoder](#sam-hq-vision-encoder) | `sam_hq_vision_model` |
 | [SAM 2.1 Hiera Tiny](#sam-21-hiera-tiny) | `sam2_video` |
 | [SAM 2.1 vision](#sam-21-vision) | `sam2_vision_model` |
 | [SegGPT ViT Large](#seggpt-vit-large) | `seggpt` |
@@ -2930,6 +2931,19 @@ The `last_hidden_state` output has shape [batch, 256, 64, 64].
 GPTQ and plain AWQ pack 48 projections across 12 image blocks. The
 patch embedding, relative positions, norms and convolutional neck stay dense.
 Use the full SAM checkpoint for prompt-conditioned masks.
+
+### SAM HQ vision encoder
+
+For the [SAM HQ ViT-B](#sam-hq-vit-b) image tower, save its `vision_config`
+as `config.json` with `model_type="sam_hq_vision_model"` and
+`architectures=["SamHQVisionModel"]`. Keep the `vision_encoder.*` tensors
+in `model.safetensors` and copy `preprocessor_config.json` alongside it.
+
+Pass `pixel_values` alone. The output includes the 256-channel neck map in
+`last_hidden_state` and four channels-last grids in `intermediate_embeddings`,
+one per global attention block in execution order. The HQ mask decoder uses
+the first grid for refinement. GPTQ and plain AWQ pack 48 projections across
+the twelve blocks and keep the neck dense.
 
 ### SAM ViT-B
 

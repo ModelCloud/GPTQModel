@@ -193,6 +193,10 @@
       "definition": "SamHQQModel",
       "reason": "Sam uses relative position biases and native fused QKV. Fusion remains unqualified."
     },
+    "sam_hq_vision_model": {
+      "definition": "SamHQVisionQModel",
+      "reason": "Sam uses relative position biases and native fused QKV. Fusion remains unqualified."
+    },
     "sam2_video": {
       "definition": "Sam2QModel",
       "reason": "Sam2 uses hierarchical windows and native fused QKV. Fusion remains unqualified."

@@ -444,6 +444,7 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | sam2_video | vision | Y | Y | - | - | - | - | - | - | - |
 | sam2_vision_model | vision | Y | Y | - | - | - | - | - | - | - |
 | sam_hq | vision | Y | Y | - | - | - | - | - | - | - |
+| sam_hq_vision_model | vision | Y | Y | - | - | - | - | - | - | - |
 | sam_vision_model | vision | Y | Y | - | - | - | - | - | - | - |
 | sarvam_mla | causal, mla, moe | Y | Y | Y | Y | Y | Y | - | - | - |
 | sarvam_moe | causal, moe | Y | Y | Y | Y | Y | Y | - | - | - |

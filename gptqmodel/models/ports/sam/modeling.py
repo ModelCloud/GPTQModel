@@ -13,7 +13,7 @@ from gptqmodel_torch.attention import eager_attn
 from ..model_entry import TypedModelBase
 from ..runtime import BaseModelOutput, ModelOutput, can_return_tuple, capture_outputs
 from ..vitmatte.modeling import MatteLayer
-from .configuration import SamConfig, SamHQConfig, SamVisionConfig
+from .configuration import SamConfig, SamHQConfig, SamHQVisionConfig, SamVisionConfig
 
 
 class ChannelNorm(nn.LayerNorm):
@@ -270,6 +270,21 @@ class SamVisionModel(_SamImageBase):
     @capture_outputs(tie_last_hidden_states=False)
     def forward(self, pixel_values, **kwargs):
         return BaseModelOutput(last_hidden_state=self.get_image_embeddings(pixel_values))
+
+
+@dataclass
+class SamHQVisionOutput(BaseModelOutput):
+    intermediate_embeddings: list[torch.Tensor] | None = None
+
+
+class SamHQVisionModel(SamVisionModel):
+    config_class = SamHQVisionConfig
+
+    @can_return_tuple
+    @capture_outputs(tie_last_hidden_states=False)
+    def forward(self, pixel_values, **kwargs):
+        image, grids = self._encode_image(pixel_values, self.config.global_attn_indexes)
+        return SamHQVisionOutput(last_hidden_state=image, intermediate_embeddings=grids)
 
 
 class SamModel(_SamImageBase):

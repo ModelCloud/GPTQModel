@@ -22,6 +22,7 @@
     "sam": "SamQModel",
     "sam_vision_model": "SamVisionQModel",
     "sam_hq": "SamHQQModel",
+    "sam_hq_vision_model": "SamHQVisionQModel",
     "sam2_video": "Sam2QModel",
     "sam2_vision_model": "Sam2VisionQModel",
     "seggpt": "SegGptQModel",
@@ -1722,6 +1723,17 @@
       ]
     },
     "SamHQQModel/gptq": {
+      "layers": ["encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.fused_qkv"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "SamHQVisionQModel/gptq": {
       "layers": ["encoder.layers"],
       "blocks": [
         ["input_layernorm:!"],
