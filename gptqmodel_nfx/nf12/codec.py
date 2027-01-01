@@ -131,10 +131,10 @@ def _pack_group_bytes(
 
     if not 0 <= exp_base <= MAX_EXP_BASE:
         raise ValueError(f"exp_base must be in [0, {MAX_EXP_BASE}], got {exp_base}")
-    exponent = (gbits >> 7) & 0xFF
-    offset = exponent - 2 * exp_base
+    # Reuse the private exponent scratch through window and metadata encoding.
+    offset = (gbits >> 7).bitwise_and_(0xFF).sub_(2 * exp_base)
     in_window = ((offset >= 0) & (offset <= 15)).all(1)
-    offset_hi = (offset >> 1) & 7
+    offset_hi = offset.bitwise_right_shift_(1).bitwise_and_(7)
     sign = gbits >> 15
     meta = (
         (sign[:, 0::2] << 7)
@@ -143,7 +143,11 @@ def _pack_group_bytes(
         | offset_hi[:, 0::2]
     )
     escaped = ~in_window | (meta == 0).all(1)
-    out = torch.cat([meta, gbits & 0xFF], dim=1)
+    del offset, offset_hi, sign
+    # Narrow directly into the byte stream. Integer copy retains the low byte.
+    out = torch.empty((gbits.shape[0], 12), dtype=torch.uint8, device=gbits.device)
+    out[:, :4].copy_(meta)
+    out[:, 4:].copy_(gbits)
 
     escape_ids = escaped.nonzero().squeeze(1)
     index = torch.arange(escape_ids.numel(), device=gbits.device, dtype=torch.int64)
@@ -151,7 +155,7 @@ def _pack_group_bytes(
     shifts = torch.tensor([0, 8, 16, 24], device=gbits.device)
     escape_row[:, 4:8] = ((index.view(-1, 1) >> shifts) & 0xFF).to(out.dtype)
     out[escape_ids] = escape_row
-    return out.to(torch.uint8), graw[escape_ids].contiguous()
+    return out, graw[escape_ids].contiguous()
 
 
 def group_bytes(w: torch.Tensor, exp_base: int) -> tuple[torch.Tensor, torch.Tensor]:

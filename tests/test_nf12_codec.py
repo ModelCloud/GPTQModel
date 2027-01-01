@@ -1229,6 +1229,19 @@ class _PeakLiveBytes:
         return self._mode.__exit__(*args)
 
 
+def test_nf12_encode_bounds_group_scratch_and_preserves_escape_indices():
+    # Alternate native and escaped groups, crossing the one-byte index boundary.
+    raw = torch.full((1024, 8), 0x3FFF, dtype=torch.int16)
+    raw[::2] = -1
+    weight = nf12_codec.from_groups(raw, 64, 128).view(torch.bfloat16)
+    with _PeakLiveBytes(ignore=(weight,)) as probe:
+        packed, escapes, base = nf12_codec.encode(weight, exp_base=60)
+    assert torch.equal(escapes, raw[::2])
+    decoded = nf12_codec.decode(packed, escapes, base)
+    assert torch.equal(decoded.view(torch.int16), weight.view(torch.int16))
+    assert probe.peak <= 24 * weight.numel()
+
+
 def _peak_bytes(module, x):
     with torch.inference_mode():
         for _ in range(2):
