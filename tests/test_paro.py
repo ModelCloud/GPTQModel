@@ -16,6 +16,7 @@ import sys
 import textwrap
 import threading
 import time
+import weakref
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,6 +25,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 from module_tree.looper_doubles import ModelDouble
+from torch.utils._python_dispatch import TorchDispatchMode
 
 import gptqmodel.looper.paro_processor as paro_processor_module
 import gptqmodel.utils.paro as paro_utils_module
@@ -8172,3 +8174,398 @@ def test_paro_fp16_affine_ste_accepts_an_fp16_scale(device):
 
     assert output.dtype == torch.float16
     assert torch.isfinite(output).all()
+
+
+class _ParoLiveStorageProbe(TorchDispatchMode):
+    """Measure additional live tensor storage created inside one call."""
+
+    def __init__(self, ignore=()):
+        super().__init__()
+        self._refs = {}
+        self.peak = 0
+        self._ignore = {
+            tensor.untyped_storage().data_ptr()
+            for tensor in ignore
+            if isinstance(tensor, torch.Tensor) and tensor.numel() > 0
+        }
+
+    def _clean(self):
+        for ptr in [ptr for ptr, (ref, _) in self._refs.items() if ref() is None]:
+            del self._refs[ptr]
+
+    def _track(self, result):
+        if isinstance(result, torch.Tensor):
+            tensors = [result]
+        elif isinstance(result, (tuple, list)):
+            tensors = [item for item in result if isinstance(item, torch.Tensor)]
+        else:
+            tensors = []
+        self._clean()
+        for tensor in tensors:
+            if tensor.numel() == 0:
+                continue
+            storage = tensor.untyped_storage()
+            ptr = storage.data_ptr()
+            if ptr in self._refs or ptr in self._ignore:
+                continue
+            self._refs[ptr] = (weakref.ref(storage), storage.nbytes())
+        self.peak = max(self.peak, sum(size for _, size in self._refs.values()))
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        result = func(*args, **(kwargs or {}))
+        self._track(result)
+        return result
+
+
+def _paro_processor_quantize_config():
+    """Minimal per-module config accepted by the synthetic module-scope tests."""
+    return SimpleNamespace(
+        opt_scope="module",
+        opt_stage_cudagraph=True,
+        dynamic_get=lambda _name, _field, default=None: default,
+        resolve_module_config=_default_resolved_module_config,
+        runtime_bits=4,
+        group_size=128,
+        sym=True,
+        krot=8,
+        opt_pair_ratio=0.25,
+        gsq=None,
+        opt_train_samples=128,
+        opt_validation_samples=32,
+        opt_batch_size=16,
+        opt_rotation_epochs=1,
+        opt_finetune_epochs=1,
+        opt_rotation_lr=0.05,
+        opt_weight_lr=1e-5,
+        opt_quantizer_lr=1e-6,
+        opt_seed=0,
+        opt_optimizer="sgd",
+        opt_weight_decay=0.02,
+        opt_betas=(0.8, 0.9),
+        opt_eps=1e-8,
+        opt_amsgrad=True,
+        opt_sgd_momentum=0.85,
+        opt_sgd_dampening=0.0,
+        opt_sgd_nesterov=True,
+        opt_fused_rotation=True,
+        opt_best_state_dtype="fp16",
+        opt_stage_impl="reference",
+        opt_pair_impl="fast",
+        opt_quantizer_impl="reference",
+        opt_channel_scale_clamp_min=1e-2,
+        opt_channel_scale_clamp_max=1e2,
+        opt_gradient_checkpointing=False,
+        opt_amp=None,
+        fallback=None,
+        quant_linear_init_kwargs=lambda: {},
+    )
+
+
+def test_paro_processor_quantize_one_module_uses_live_weight_reference(monkeypatch):
+    """Guard module-scope optimization against cloning the full source weight before export."""
+
+    captured = {}
+    processor = object.__new__(ParoProcessor)
+    processor.qcfg = _paro_processor_quantize_config()
+    processor.calculate_w_wq_diff = False
+    processor.lock = threading.Lock()
+    processor._module_qcfg = lambda _module: processor.qcfg  # type: ignore[method-assign]
+    processor._module_quant_params = lambda *_args, **_kwargs: (4, 128, True)  # type: ignore[method-assign]
+    processor._module_fallback_requested = lambda _module: False  # type: ignore[method-assign]
+    processor._stage_learning_rates = lambda _qcfg=None: (0.05, 1e-5, 1e-6)  # type: ignore[method-assign]
+    processor._apply_optimization_result = lambda _module, _result, original_weight: captured.update(
+        original_weight_ptr=original_weight.data_ptr()
+    )  # type: ignore[method-assign]
+
+    module = NamedModule(
+        torch.nn.Linear(128, 8, bias=False),
+        "self_attn.q_proj",
+        "model.layers.0.self_attn.q_proj",
+        0,
+    )
+    source_weight = module.weight.data
+
+    def fake_optimize(*, weight, **_kwargs):
+        captured["weight_ptr"] = weight.data_ptr()
+        return SimpleNamespace(
+            pseudo_weight=weight,
+            pack_weight=weight,
+            q_scales=torch.ones((8, 1)),
+            q_zeros=torch.zeros((8, 1), dtype=torch.int32),
+            pairs=torch.zeros((1, 128), dtype=torch.int16),
+            theta=torch.zeros((1, 64)),
+            channel_scales=torch.ones((1, 128)),
+            train_loss=0.0,
+            val_loss=0.0,
+        )
+
+    monkeypatch.setattr(paro_processor_module, "optimize_paro_linear", fake_optimize)
+    processor._quantize_one_module(module, torch.randn((4, 128)))
+
+    assert captured["weight_ptr"] == source_weight.data_ptr()
+    assert captured["original_weight_ptr"] == source_weight.data_ptr()
+    assert module.weight.data_ptr() == source_weight.data_ptr()
+
+
+@pytest.mark.parametrize("module_kind", ["linear", "conv1d"])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
+def test_paro_processor_w_wq_diff_matches_fp32_or_fp16_oracle(module_kind, dtype):
+    """Guard EoRA weight-difference staging against layout, dtype, and rounding drift."""
+
+    torch.manual_seed(17)
+    if module_kind == "conv1d":
+        from gptqmodel_torch.conv1d import Conv1D
+
+        wrapped = Conv1D(nf=32, nx=16).to(dtype=dtype)
+        full_name = "model.layers.0.self_attn.q_proj"
+    else:
+        wrapped = torch.nn.Linear(16, 32, bias=False, dtype=dtype)
+        full_name = "model.layers.0.self_attn.q_proj"
+    module = NamedModule(wrapped, "self_attn.q_proj", full_name, 0)
+    source = module.weight.data
+    canonical = source.t() if module_kind == "conv1d" else source
+    canonical = canonical.detach()
+    pseudo_canonical = (canonical.float() + 0.25).to(dtype=dtype)
+    storage_pseudo = pseudo_canonical.t().contiguous() if module_kind == "conv1d" else pseudo_canonical
+
+    processor = object.__new__(ParoProcessor)
+    processor.lock = threading.Lock()
+    processor.calculate_w_wq_diff = True
+    result = SimpleNamespace(
+        pseudo_weight=pseudo_canonical,
+        pack_weight=pseudo_canonical,
+        q_scales=torch.ones((1, 1), dtype=dtype),
+        q_zeros=torch.zeros((1, 1), dtype=torch.int32),
+        pairs=torch.zeros((1, 16), dtype=torch.int16),
+        theta=torch.zeros((1, 8), dtype=dtype),
+        channel_scales=torch.ones((1, 16), dtype=dtype),
+    )
+    expected = (
+        source - storage_pseudo
+        if dtype == torch.float16
+        else source.float() - storage_pseudo.float()
+    )
+
+    processor._apply_optimization_result(module, result, canonical)
+
+    actual = module.state["w_wq_diff"]
+    assert actual.dtype == expected.dtype
+    assert torch.equal(actual, expected)
+    assert torch.equal(module.state["wq"], storage_pseudo)
+
+
+def test_paro_processor_w_wq_diff_bf16_bounds_staging_planes():
+    """Guard bf16 EoRA diffs against holding two full FP32 cast planes plus the result."""
+
+    torch.manual_seed(23)
+    wrapped = torch.nn.Linear(1024, 1024, bias=False, dtype=torch.bfloat16)
+    module = NamedModule(wrapped, "self_attn.q_proj", "model.layers.0.self_attn.q_proj", 0)
+    source = module.weight.data
+    pseudo = (source.float() + 0.5).to(torch.bfloat16)
+    result = SimpleNamespace(
+        pseudo_weight=pseudo,
+        pack_weight=pseudo,
+        q_scales=torch.ones((1, 1), dtype=torch.bfloat16),
+        q_zeros=torch.zeros((1, 1), dtype=torch.int32),
+        pairs=torch.zeros((1, 16), dtype=torch.int16),
+        theta=torch.zeros((1, 512), dtype=torch.bfloat16),
+        channel_scales=torch.ones((1, 1024), dtype=torch.bfloat16),
+    )
+    processor = object.__new__(ParoProcessor)
+    processor.lock = threading.Lock()
+    processor.calculate_w_wq_diff = True
+    ignore = [
+        source,
+        pseudo,
+        result.q_scales,
+        result.q_zeros,
+        result.pairs,
+        result.theta,
+        result.channel_scales,
+    ]
+    probe = _ParoLiveStorageProbe(ignore=ignore)
+    with probe:
+        processor._apply_optimization_result(module, result, source.detach())
+
+    diff_bytes = module.state["w_wq_diff"].nbytes
+    wq_bytes = module.state["wq"].nbytes
+    # Old path kept both FP32 cast planes plus the FP32 result live at once
+    # (3 * diff_bytes) alongside the wq copy.  The bounded path only needs the
+    # result, one <=2 MiB cast slice, and wq.
+    bound = diff_bytes + wq_bytes + 2 * 1024 * 1024 + 512 * 1024
+    assert probe.peak <= bound
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize(
+    ("source_dtype", "target_dtype"),
+    [
+        (torch.float32, torch.bfloat16),
+        (torch.float32, torch.float16),
+        (torch.bfloat16, torch.float32),
+        (torch.float32, torch.float32),
+    ],
+)
+def test_paro_processor_pack_weight_host_cast_matches_torch(device, source_dtype, target_dtype):
+    """Guard the bounded host transfer against dtype rounding and chunk boundary drift."""
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("The accelerator cast parity requires an available Torch GPU runtime.")
+    torch.manual_seed(31)
+    wrapped = torch.nn.Linear(64, 37, bias=False, device="meta", dtype=target_dtype).to_empty(device=device)
+    module = NamedModule(wrapped, "self_attn.q_proj", "model.layers.0.self_attn.q_proj", 0)
+    source = torch.randn((37, 64), dtype=source_dtype, device=device)
+    result = SimpleNamespace(
+        pseudo_weight=module.weight.data,
+        pack_weight=source,
+        q_scales=torch.ones((37, 1), dtype=target_dtype, device=device),
+        q_zeros=torch.zeros((37, 1), dtype=torch.int32, device=device),
+        pairs=torch.zeros((1, 64), dtype=torch.int16, device=device),
+        theta=torch.zeros((1, 32), dtype=target_dtype, device=device),
+        channel_scales=torch.ones((1, 64), dtype=target_dtype, device=device),
+    )
+    processor = object.__new__(ParoProcessor)
+    processor.lock = threading.Lock()
+    processor.calculate_w_wq_diff = False
+    expected = source.to(dtype=target_dtype).cpu()
+    processor._apply_optimization_result(module, result, module.weight.data.detach())
+    actual = module.state["pack_weight"]
+
+    assert actual.device.type == "cpu"
+    assert actual.dtype == target_dtype
+    assert torch.equal(actual, expected)
+
+
+def test_paro_processor_grouped_quantize_layer_does_not_clone_original_weights():
+    """Guard grouped write-back against cloning every live module weight before export."""
+
+    layer = torch.nn.Module()
+    layer.self_attn = torch.nn.Module()
+    layer.self_attn.q_proj = torch.nn.Linear(256, 256, bias=False)
+    layer.self_attn.k_proj = torch.nn.Linear(256, 256, bias=False)
+    q_proj = NamedModule(layer.self_attn.q_proj, "self_attn.q_proj", "model.layers.0.self_attn.q_proj", 0)
+    k_proj = NamedModule(layer.self_attn.k_proj, "self_attn.k_proj", "model.layers.0.self_attn.k_proj", 0)
+
+    processor = object.__new__(ParoProcessor)
+    processor.qcfg = SimpleNamespace(opt_scope="compute_block", offload=None)
+    processor.fallback = False
+    processor.lock = threading.Lock()
+    processor.tasks = {}
+    processor.calculate_w_wq_diff = False
+    processor._log_quant_result = lambda *args, **kwargs: None  # type: ignore[method-assign]
+    processor._layer_input_features = lambda _state: {}  # type: ignore[method-assign]
+
+    # Precompute the fake result tensors outside the measured call so the
+    # probe only observes the processor's own write-back scratch.
+    precomputed = {}
+    for module in (q_proj, k_proj):
+        weight = module.weight.data
+        precomputed[module.name] = SimpleNamespace(
+            pseudo_weight=weight + 1.0,
+            pack_weight=weight + 2.0,
+            q_scales=torch.ones(1, dtype=weight.dtype),
+            q_zeros=torch.zeros(1, dtype=torch.int32),
+            pairs=torch.zeros((1, weight.shape[1]), dtype=torch.int16),
+            theta=torch.zeros((1, weight.shape[1] // 2), dtype=weight.dtype),
+            channel_scales=torch.ones(weight.shape[1], dtype=weight.dtype),
+        )
+
+    def precomputed_optimize_group(state, group_modules):
+        del state
+        return {module.name: precomputed[module.name] for module in group_modules}, 0.25
+
+    processor._optimize_group = precomputed_optimize_group  # type: ignore[method-instance]
+
+    state = SimpleNamespace(
+        quantized=False,
+        modules={q_proj.name: q_proj, k_proj.name: k_proj},
+        layer_inputs=[[torch.randn(1, 1, 256)]],
+        layer_outputs=[[torch.randn(1, 1, 256)]],
+        pending_modules=set(),
+        processed_subsets={0},
+        subset_total=1,
+    )
+    ignore = [q_proj.weight.data, k_proj.weight.data]
+    for result in precomputed.values():
+        ignore.extend([
+            result.pseudo_weight,
+            result.pack_weight,
+            result.q_scales,
+            result.q_zeros,
+            result.pairs,
+            result.theta,
+            result.channel_scales,
+        ])
+    probe = _ParoLiveStorageProbe(ignore=ignore)
+    with probe:
+        processor._quantize_layer(layer_index=0, state=state)
+
+    weight_bytes = q_proj.weight.data.nbytes
+    assert probe.peak < weight_bytes
+    assert state.quantized is True
+    assert torch.equal(q_proj.weight.data, precomputed[q_proj.name].pseudo_weight)
+
+
+def test_paro_processor_pack_module_reuses_popped_payloads(monkeypatch):
+    """Guard finalization against cloning every packed payload before installation."""
+
+    class _DummyParoLinear(ParoLinear):
+        def __init__(self):
+            torch.nn.Module.__init__(self)
+            self.pairs = torch.zeros((1, 64), dtype=torch.int16)
+            self.theta = torch.zeros((1, 32), dtype=torch.float32)
+            self.channel_scales = torch.ones((1, 64), dtype=torch.float32)
+
+        def post_init(self):
+            return None
+
+    wrapped = torch.nn.Linear(64, 256, bias=False)
+    module = NamedModule(wrapped, "self_attn.q_proj", "model.layers.0.self_attn.q_projection", 0)
+    pack_weight = torch.randn((256, 64), dtype=torch.float32)
+    q_zeros = torch.zeros((256, 2), dtype=torch.int32)
+    q_scales = torch.ones((256, 2), dtype=torch.float32)
+    pairs = torch.arange(64, dtype=torch.int16).view(1, 64)
+    theta = torch.linspace(-0.5, 0.5, 32, dtype=torch.float32).view(1, 32)
+    channel_scales = torch.linspace(0.5, 1.5, 64, dtype=torch.float32).view(1, 64)
+    module.state.update({
+        "pack_weight": pack_weight,
+        "q_zeros": q_zeros,
+        "q_scales": q_scales,
+        "pairs": pairs,
+        "theta": theta,
+        "channel_scales": channel_scales,
+    })
+    qmodule = _DummyParoLinear()
+    processor = object.__new__(ParoProcessor)
+    processor.lock = threading.Lock()
+    processor.format = FORMAT.PARO
+    processor.qcfg = SimpleNamespace(quant_linear_init_kwargs=lambda: {})
+    processor._module_qcfg = lambda _module: processor.qcfg  # type: ignore[method-assign]
+    processor._resolve_qlinear_kernel = lambda *_args, **_kwargs: _DummyParoLinear  # type: ignore[method-assign]
+    processor.build_quant_module = lambda *_args, **_kwargs: qmodule  # type: ignore[method-assign]
+    monkeypatch.setattr(paro_processor_module, "get_resolved_module_config", lambda _module: None)
+    monkeypatch.setattr(paro_processor_module, "pack_module", lambda **_kwargs: None)
+    monkeypatch.setattr(paro_processor_module, "install_quant_module", lambda *_args, **_kwargs: None)
+    model = SimpleNamespace(model=SimpleNamespace(get_submodule=lambda _name: wrapped))
+    ignore = [
+        wrapped.weight.data,
+        pack_weight,
+        q_zeros,
+        q_scales,
+        pairs,
+        theta,
+        channel_scales,
+        qmodule.pairs,
+        qmodule.theta,
+        qmodule.channel_scales,
+    ]
+    probe = _ParoLiveStorageProbe(ignore=ignore)
+    with probe:
+        processor.pack_module(module, model)
+
+    assert probe.peak < pack_weight.nbytes
+    assert module.weight.data.data_ptr() == pack_weight.data_ptr()
+    assert torch.equal(module.weight.data, pack_weight)
+    assert torch.equal(qmodule.pairs, pairs)
+    assert torch.equal(qmodule.theta, theta)
+    assert torch.equal(qmodule.channel_scales, channel_scales)
+    assert all(key not in module.state for key in ("pack_weight", "q_zeros", "q_scales", "pairs", "theta", "channel_scales"))

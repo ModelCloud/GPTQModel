@@ -102,6 +102,32 @@ from .rotary import RotaryReplayMixin
 
 log = setup_logger()
 
+# Bound the FP32 staging plane used when Paro records ``w_wq_diff`` for EoRA.
+_W_WQ_DIFF_CHUNK_BYTES = 2 * 1024 * 1024
+# Bound each host transfer slice for CPU-bound packed payloads.
+_PACK_TO_CPU_CHUNK_BYTES = 8 * 1024 * 1024
+
+
+def _to_cpu_bounded(tensor: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
+    """Move a CPU-bound result tensor to ``dtype`` without a full GPU cast plane.
+
+    ``Tensor.to(device="cpu", dtype=...)`` from an accelerator can copy the
+    source-dtype payload to the host before casting.  Converting in bounded
+    row slices keeps the accelerator-side scratch small while preserving the
+    exact cast result.
+    """
+    if tensor.device.type == "cpu":
+        return tensor.to(dtype=dtype)
+    if tensor.dtype == dtype:
+        return tensor.to(device=CPU)
+    out = torch.empty_like(tensor, device=CPU, dtype=dtype)
+    row_bytes = max(1, tensor.shape[-1] * dtype.itemsize)
+    chunk_rows = max(1, _PACK_TO_CPU_CHUNK_BYTES // row_bytes)
+    for start in range(0, tensor.shape[0], chunk_rows):
+        stop = min(start + chunk_rows, tensor.shape[0])
+        out[start:stop].copy_(tensor[start:stop].to(dtype=dtype))
+    return out
+
 
 @dataclass
 class _ParoLayerState:
@@ -600,13 +626,13 @@ class ParoProcessor(RotaryReplayMixin, LoopProcessor):
         # ``pack_weight`` replaces the module weight before packing, so it must
         # use the module's own layout; the AWQ packer transposes a Conv1D itself.
         pack_weight = self._storage_weight_matrix(
-            module, result.pack_weight.to(device=weight.device, dtype=weight.dtype)
-        ).cpu()
-        q_scales = result.q_scales.to(dtype=weight.dtype).cpu()
-        q_zeros = result.q_zeros.cpu()
-        pairs = result.pairs.to(dtype=torch.int16).cpu()
-        theta = result.theta.to(dtype=weight.dtype).cpu()
-        channel_scales = result.channel_scales.to(dtype=weight.dtype).cpu()
+            module, _to_cpu_bounded(result.pack_weight, weight.dtype)
+        )
+        q_scales = result.q_scales.to(device=CPU, dtype=weight.dtype)
+        q_zeros = result.q_zeros.to(device=CPU)
+        pairs = result.pairs.to(device=CPU, dtype=torch.int16)
+        theta = result.theta.to(device=CPU, dtype=weight.dtype)
+        channel_scales = result.channel_scales.to(device=CPU, dtype=weight.dtype)
 
         with self.lock:
             module.state.update(
@@ -629,7 +655,20 @@ class ParoProcessor(RotaryReplayMixin, LoopProcessor):
             if original_storage.dtype == torch.float16:
                 w_wq_diff = original_storage - storage_weight
             else:
-                w_wq_diff = original_storage.to(dtype=torch.float32) - storage_weight.to(dtype=torch.float32)
+                # Keep only the FP32 result plane plus a bounded cast slice of
+                # ``storage_weight`` alive, matching the old FP32 subtraction
+                # element for element without holding two full cast planes.
+                if original_storage.dtype == torch.float32:
+                    w_wq_diff = original_storage.clone()
+                else:
+                    w_wq_diff = original_storage.to(dtype=torch.float32)
+                row_bytes = max(1, original_storage.shape[-1] * torch.float32.itemsize)
+                chunk_rows = max(1, _W_WQ_DIFF_CHUNK_BYTES // row_bytes)
+                for start in range(0, original_storage.shape[0], chunk_rows):
+                    stop = min(start + chunk_rows, original_storage.shape[0])
+                    w_wq_diff[start:stop].sub_(
+                        storage_weight[start:stop].to(dtype=torch.float32)
+                    )
             with self.lock:
                 module.state["w_wq_diff"] = w_wq_diff
                 module.state["wq"] = storage_weight.detach().to(device=CPU, copy=True)
@@ -667,7 +706,7 @@ class ParoProcessor(RotaryReplayMixin, LoopProcessor):
         )
         weight = self._module_weight_matrix(module)
         bias = module.bias.data if getattr(module, "bias", None) is not None else None
-        original_weight = weight.detach().clone()
+        original_weight = weight.detach()
         if self._module_fallback_requested(module):
             self._log_fallback(module)
             result = self._identity_fallback_result(module)
@@ -2741,7 +2780,7 @@ class ParoProcessor(RotaryReplayMixin, LoopProcessor):
                     group_results, group_val_loss, duration_per_module = {}, 0.0, 0.0
 
                 for named_module in optimizable:
-                    original_weight = self._module_weight_matrix(named_module).detach().clone()
+                    original_weight = self._module_weight_matrix(named_module).detach()
                     result = group_results[named_module.name]
                     self._apply_optimization_result(named_module, result, original_weight)
                     if mode == "layer":
@@ -2752,7 +2791,7 @@ class ParoProcessor(RotaryReplayMixin, LoopProcessor):
                     self._log_quant_result(named_module, feat, group_val_loss, duration_per_module)
 
                 for named_module in starved_modules:
-                    original_weight = self._module_weight_matrix(named_module).detach().clone()
+                    original_weight = self._module_weight_matrix(named_module).detach()
                     result = self._identity_fallback_result(named_module)
                     self._apply_optimization_result(named_module, result, original_weight)
                     if mode == "layer":
@@ -2921,12 +2960,12 @@ class ParoProcessor(RotaryReplayMixin, LoopProcessor):
         with self.lock:
             module.state.pop("w_wq_diff", None)
             module.state.pop("wq", None)
-            pack_weight = module.state.pop("pack_weight").clone()
-            q_zeros = module.state.pop("q_zeros").clone()
-            q_scales = module.state.pop("q_scales").clone()
-            pairs = module.state.pop("pairs").clone()
-            theta = module.state.pop("theta").clone()
-            channel_scales = module.state.pop("channel_scales").clone()
+            pack_weight = module.state.pop("pack_weight")
+            q_zeros = module.state.pop("q_zeros")
+            q_scales = module.state.pop("q_scales")
+            pairs = module.state.pop("pairs")
+            theta = module.state.pop("theta")
+            channel_scales = module.state.pop("channel_scales")
 
         module.weight.data = move_to(pack_weight, device=CPU)
         resolved_cfg = get_resolved_module_config(module)

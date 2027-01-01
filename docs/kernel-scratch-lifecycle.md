@@ -25524,6 +25524,136 @@ one RTX 4090; RTX 5090, ROCm, MPS and full-model quantization runs were not
 executed.  The other transient copies in the processor (`original_weight`,
 finalization payload clones and replay staging) are unchanged by this patch.
 
+## Paro processor residual copies
+
+The Paro processor still held several full-plane copies outside the grouped
+best-state snapshot:
+
+- `_quantize_one_module` cloned the live source weight into `original_weight`
+  before optimization.  `optimize_paro_linear`, the MLX bridge and GSQ export
+  read the weight without mutating it, and `_apply_optimization_result`
+  consumes `original_weight` before replacing `module.weight.data`.  The
+  grouped `_quantize_layer` write-back path also cloned each live module
+  weight for the same bookkeeping.  Both paths now keep a detached view of
+  the live weight instead.
+- When `calculate_w_wq_diff` records EoRA's `w_wq_diff`, non-FP16 weights used
+  `original_storage.to(float32) - storage_weight.to(float32)`, holding two full
+  FP32 cast planes plus the FP32 result (three full planes).  The result plane
+  is still FP32 and bitwise identical, but the second operand is now streamed
+  through 2 MiB row slices into `sub_`.  FP16 keeps its single native output.
+- `result.pack_weight` is consumed on CPU, but the old
+  `.to(device=weight.device, dtype=weight.dtype).cpu()` staged a full cast
+  plane on the accelerator before copying it to the host.  `_to_cpu_bounded`
+  now allocates the CPU output first and casts/copies 8 MiB row slices.  The
+  remaining CPU-bound payloads (`q_scales`, `q_zeros`, `pairs`, `theta`,
+  `channel_scales`) move directly to CPU in their final dtype.
+- `pack_module` popped the packed payloads and then cloned every one.  The
+  popped tensors have no other owner, so finalization now consumes them
+  directly.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Old: full-plane copies through quantization and finalization"]
+        W1["live module weight"] --> C1["original_weight = clone()"]
+        W1 --> O1["optimize_paro_linear"]
+        O1 --> R1["result tensors"]
+        C1 --> A1["_apply_optimization_result"]
+        R1 --> A1
+        R1 --> P1["pack_weight.to(device=weight.device, dtype).cpu()"]
+        P1 --> A1
+        A1 --> D1["w_wq_diff: two full FP32 cast planes + result"]
+        A1 --> S1["module.state payloads"]
+        S1 --> F1["pack_module: pop + clone each payload"]
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW["New: live references and bounded staging"]
+        W2["live module weight"] --> O2["optimize_paro_linear"]
+        W2 -.->|"detached view, no clone"| A2["_apply_optimization_result"]
+        O2 --> R2["result tensors"]
+        R2 --> A2
+        R2 --> P2["_to_cpu_bounded: 8 MiB slices cast on device, copied into CPU output"]
+        P2 --> A2
+        A2 --> D2["w_wq_diff: one FP32 result plane + 2 MiB sub_ slices"]
+        A2 --> S2["module.state payloads"]
+        S2 --> F2["pack_module: pop payloads directly"]
+    end
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Module-scope `original_weight` | Full clone of the live source weight | Detached view; no allocation |
+| Grouped write-back `original_weight` | Full clone of every live module weight | Detached view; no allocation |
+| EoRA `w_wq_diff`, non-FP16 | Two full FP32 cast planes plus the FP32 result | FP32 result plane plus one bounded 2 MiB cast slice |
+| EoRA `w_wq_diff`, FP16 | One native FP16 subtraction result | Unchanged; one native FP16 subtraction result |
+| `pack_weight` CPU staging | Full accelerator cast plane, then host copy | 8 MiB accelerator cast slices copied into one CPU output |
+| Other packed metadata | Device cast then `.cpu()` | Direct `.to(device=CPU, dtype=...)` |
+| `pack_module` payload handoff | Clone `pack_weight`, scales, zeros, pairs, theta and channel scales after pop | Use the popped tensors directly |
+
+Measured with `scripts/bench_paro_processor_residual_memory.py` on an RTX
+4090 (`CUDA_VISIBLE_DEVICES=1`, SM 8.9, torch 2.15.0+cu132) on a shared host
+with other GPUs active.  Both arms ran in one process with alternating order;
+the A/A matmul control on this host reported a 3.0% noise floor.  Shapes were
+`4096x14336` in BF16 (112 MiB per plane), six alternating rounds and four
+iterations per round.  GPU peaks are the `torch.cuda.max_memory_allocated()`
+delta over preallocated fixtures; the CPU payload case uses the
+`TorchDispatchMode` live-storage peak.  `module_original` measures the
+module-scope original-weight clone, `pack_staging` measures the
+`result.pack_weight` FP32-to-BF16 host conversion, `eora_diff` measures the
+BF16 EoRA diff with the CPU `wq` copy included, and `pack_payloads` measures
+the finalization payload pops and copies.
+
+```bash
+CUDA_VISIBLE_DEVICES=1 /root/venv/bin/python scripts/bench_ab.py --self-check --size 2048 --rounds 6 --iters 10
+CUDA_VISIBLE_DEVICES=1 /root/venv/bin/python scripts/bench_paro_processor_residual_memory.py \
+  --baseline-root /root/gptqmodel-agents/r22/paro_processor_base \
+  --device cuda:0 --shape 4096x14336 --dtype bfloat16 --rounds 6 --iters 4 --warmup 2
+```
+
+| Case | Peak before (MiB) | Peak after (MiB) | Saved (MiB) | Latency before (ms) | Latency after (ms) | Noise | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Module-scope original weight | 112.00 | 0.00 | 112.00 | 37.015 | 36.748 | 4.4% | within noise |
+| Pack-weight host staging | 112.00 | 7.98 | 104.02 | 35.180 | 36.070 | 3.0% | within noise |
+| BF16 EoRA diff staging | 672.00 | 225.97 | 446.03 | 83.823 | 35.792 | 3.0% | faster |
+| Finalization payload pops | 112.12 | 0.00 | 112.12 | 39.942 | 0.015 | 14.4% | faster |
+
+The BF16 EoRA diff also got faster because the bounded path writes the
+resulting plane in place instead of materializing two full cast planes and a
+third subtraction result.  The payload-pop latency is CPU-dominated and the
+shared host reported a wide 14.4% spread, but both the clone and copy
+allocations disappear.  `module_original` and `pack_staging` include the same
+host transfer in both arms; their latency changes are inside the measured
+noise floor.  The remaining rows of the processor (grouped snapshot already
+bounded in the preceding section, replay staging and cached metadata) were not
+changed by this patch.
+
+The regressions are in [`tests/test_paro.py`](../tests/test_paro.py):
+
+- `test_paro_processor_quantize_one_module_uses_live_weight_reference` fails
+  on base at `assert captured["original_weight_ptr"] == source_weight.data_ptr()`
+  (`997921088 == 998006208`).
+- `test_paro_processor_w_wq_diff_bf16_bounds_staging_planes` fails on base at
+  `assert probe.peak <= bound` (`12582912 <= 8912896`).
+- `test_paro_processor_grouped_quantize_layer_does_not_clone_original_weights`
+  fails on base at `assert probe.peak < weight_bytes` (`524288 < 262144`).
+- `test_paro_processor_pack_module_reuses_popped_payloads` fails on base at
+  `assert probe.peak < pack_weight.nbytes` (`70144 < 65536`) and on the
+  reused payload pointer.
+- `test_paro_processor_w_wq_diff_matches_fp32_or_fp16_oracle` (six FP32/BF16/FP16
+  linear and Conv1D cases) and
+  `test_paro_processor_pack_weight_host_cast_matches_torch` (eight CPU/CUDA
+  source/target dtype cases) compare against independent Torch casts and are
+  bitwise equal; the six diff cases already pass on base.
+
+On the change, the targeted nodes pass (18 passed on CUDA, and 14 passed with
+4 CUDA-only nodes skipped when CUDA is hidden); the full `tests/test_paro.py`
+run reports 293 passed and six pre-existing `MuseGlimmerTextConfig` failures
+that also fail on the base tree.  The benchmark was run only on an RTX 4090;
+RTX 5090, ROCm, MPS, CPU peak measurements for the GPU cases, and full-model
+quantization runs were not executed.
+
 ## Tetra solver and rotation scratch
 
 `Tetra.quantize` previously widened the layer weight to FP32 in
