@@ -102,7 +102,7 @@ def test_nvfp4_post_init_weight_both_matches_oracle(monkeypatch, shape):
     ).cuda().eval()
     generator = torch.Generator(device="cuda").manual_seed(k * 17 + n)
     module.qweight.copy_(torch.randint(
-        0, 2**31 - 1, module.qweight.shape, generator=generator, dtype=torch.int64, device="cuda"
+        0, 2**32, module.qweight.shape, generator=generator, dtype=torch.int64, device="cuda"
     ).to(torch.int32))
     module.qzeros.fill_(0x77777777)
     module.scales.fill_(0.125)
@@ -132,8 +132,8 @@ def test_nvfp4_post_init_packing_peak_is_bounded(monkeypatch):
     module.activation_global_scale.fill_(0.03125)
     peak = _peak_bytes(module.post_init)
     # The unfixed whole-layer conversion peaked at 360 MiB (21.5 B/weight).
-    # The tiled pack keeps scratch bounded while retaining the 16 MiB planes.
-    assert peak < 96 * _MIB, f"NVFP4 post_init peaked at {peak / _MIB:.2f} MiB"
+    # Allow 16 MiB retained planes plus less than 28 MiB of digit scratch.
+    assert peak < 44 * _MIB, f"NVFP4 post_init peaked at {peak / _MIB:.2f} MiB"
 
 
 @_CUDA
