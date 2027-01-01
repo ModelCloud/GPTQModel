@@ -165,10 +165,14 @@ def fp8_pack(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
 
 
 def _fp8_pack_fallback(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    xf = x.float()
-    scale = xf.abs().amax(-1) / 448.0
+    # The infinity norm equals abs().amax() for finite, infinite and NaN
+    # values without materializing a full absolute-value plane.  A private
+    # FP32 copy owns the scale, clamp and cast in place.
+    xf = x.float() if x.dtype != torch.float32 else x.clone()
+    scale = torch.linalg.vector_norm(xf, ord=float("inf"), dim=-1) / 448.0
     scale = torch.where(scale == 0, 1.0, scale)
-    return (xf / scale[:, None]).clamp(-448, 448).to(torch.float8_e4m3fn), scale
+    xf.div_(scale[:, None]).clamp_(-448, 448)
+    return xf.to(torch.float8_e4m3fn), scale
 
 
 def _fp8_pack_rows(x: torch.Tensor, width: int) -> tuple[torch.Tensor, torch.Tensor]:

@@ -133,7 +133,25 @@ def _add_stream(left: W4AActivation,
     # never accumulates 4-bit rounding across a decoder stack.
     left_exact = left.exact(torch.float32)
     right_decoded = _decode(right, torch.float32)
-    if right_decoded.dtype in (torch.float16, torch.bfloat16):
+    # The residual sum is owned by this call.  When one operand is already a
+    # private FP32 plane, add into it rather than allocating a third full
+    # plane beside a cast reference and a decoded branch.
+    left_owned = left.reference is None or left.reference.dtype != torch.float32
+    right_owned = isinstance(right, W4AActivation)
+    can_reuse = not (
+        torch.is_grad_enabled()
+        and (left_exact.requires_grad or right_decoded.requires_grad)
+    )
+    if can_reuse and left_owned:
+        if right_decoded.dtype in (torch.float16, torch.bfloat16, torch.float32):
+            left_exact.add_(right_decoded)
+        else:
+            left_exact.add_(right_decoded.float())
+        summed = left_exact
+    elif can_reuse and right_owned and right_decoded.dtype == torch.float32:
+        torch.add(left_exact, right_decoded, out=right_decoded)
+        summed = right_decoded
+    elif right_decoded.dtype in (torch.float16, torch.bfloat16):
         # Type promotion casts the model-dtype operand while adding, so the
         # addition never materializes a full FP32 copy of the branch.
         summed = left_exact + right_decoded

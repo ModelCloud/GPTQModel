@@ -17,7 +17,9 @@ from gptqmodel_torch.attention_keys import resolve_embedding_name, resolve_post_
 
 from ...quantization.activation_floatx import (
     fp8_token_qdq,
+    fp8_token_qdq_fp32,
     nvfp4_block_qdq,
+    nvfp4_block_qdq_fp32,
     nvfp4_global_scale,
     nvfp4_uses_headroom,
 )
@@ -56,6 +58,69 @@ def round_w4a_activation(x: torch.Tensor, mode: str,
 
 # Kept private at call sites so model replay reads naturally.
 _round = round_w4a_activation
+
+
+#: Bounded FP32 row scratch for replay RMSNorm variance and rescaling.  A
+#: prefill-sized replay operand otherwise materializes two full FP32 planes
+#: beside the model-dtype reference.  Below the single-pass cap the original
+#: fused formula is faster and still only two bounded planes.
+_REPLAY_ROW_SCRATCH_BYTES = 32 * 1024 * 1024
+_REPLAY_SINGLE_PASS_BYTES = 16 * 1024 * 1024
+
+
+def _round_replay_fp32(x: torch.Tensor, mode: str, recipe: str | None,
+                       global_scale, *, owned: bool = False) -> torch.Tensor:
+    """Round a replay operand straight into its FP32 GEMM carrier.
+
+    The previous helper cast the whole operand to FP32 before calling the
+    carrier quantizer, which then allocated its own full-size work plane.  The
+    carrier functions here take the source dtype directly and reuse private
+    planes, matching ``round_w4a_activation(x.float(), ...)`` bit for bit.
+    """
+    if mode == "w4afp8":
+        return fp8_token_qdq_fp32(x, owned=owned)
+    if mode == "w4a_nvfp4":
+        if global_scale is None:
+            global_scale = _dynamic_nvfp4_global_scale(x, recipe)
+        return nvfp4_block_qdq_fp32(
+            x, global_scale, recipe or "least_squares", owned=owned,
+        )
+    raise ValueError(f"Unknown W4A replay mode: {mode}")
+
+
+# Canonical helper calls may use the bounded carrier path.  A caller-supplied
+# or monkeypatched rounder keeps the original call contract.
+round_w4a_activation._w4a_replay_fp32 = True
+
+
+def _replay_row_inv_rms(x: torch.Tensor, epsilon: float) -> torch.Tensor:
+    """Return ``rsqrt(mean(x.float().square()) + epsilon)`` as ``(*, 1)``.
+
+    Variance is accumulated over bounded contiguous row chunks so a prefill
+    reference does not materialize a full square plane beside the input.
+    """
+    width = x.shape[-1]
+    rows = x.numel() // width
+    if rows == 0:
+        return torch.empty(tuple(x.shape[:-1]) + (1,), device=x.device, dtype=torch.float32)
+    if not x.is_contiguous():
+        variance = x.float().square().mean(dim=-1, keepdim=True)
+        return torch.rsqrt(variance + epsilon)
+    flat = x.reshape(rows, width)
+    inv_rms = torch.empty((rows, 1), device=x.device, dtype=torch.float32)
+    chunk = max(1, _REPLAY_ROW_SCRATCH_BYTES // max(1, width * 4))
+    for start in range(0, rows, chunk):
+        stop = min(rows, start + chunk)
+        part = flat[start:stop]
+        if part.dtype == torch.float32:
+            variance = part.square().mean(dim=-1, keepdim=True)
+        else:
+            work = part.float()
+            work.square_()
+            variance = work.mean(dim=-1, keepdim=True)
+            del work
+        inv_rms[start:stop].copy_(torch.rsqrt(variance + epsilon))
+    return inv_rms.reshape(*x.shape[:-1], 1)
 
 
 #: Decode-sized replay projections stage at most this many bytes of FP32
@@ -145,6 +210,8 @@ def round_w4a_replay_operand(x: torch.Tensor, mode: str, recipe=None, global_sca
     and MLP operands under different policies.
     """
     rounder = _round if rounder is None else rounder
+    if getattr(rounder, "_w4a_replay_fp32", False):
+        return _round_replay_fp32(x, mode, recipe, global_scale)
     # The deployed GEMM consumes codes and FP32 scales directly for every
     # carrier, so an FP16/BF16 round-trip here would teach a different function
     # than inference.
@@ -192,7 +259,16 @@ def _replay_mlp_forward(self, x: torch.Tensor) -> torch.Tensor:
     names = self._w4a_replay_projection_names
     gate = getattr(self, names["gate"])(x)
     up = getattr(self, names["up"])(x)
-    product = self.act_fn(gate) * up
+    activation = self.act_fn(gate)
+    if (
+        activation.dtype == up.dtype
+        and not (torch.is_grad_enabled() and (activation.requires_grad or up.requires_grad))
+    ):
+        # Both operands are fresh projection outputs, so the activation buffer
+        # can own the product instead of allocating a second model-dtype plane.
+        product = activation.mul_(up)
+    else:
+        product = activation * up
     down = getattr(self, names["down"])
     online_full_had = bool(getattr(down, "online_full_had", False))
     online_partial_had = bool(getattr(down, "online_partial_had", False))
@@ -274,8 +350,27 @@ def _replay_norm(norm: torch.nn.Module, pristine: torch.Tensor, rounded: torch.T
     """
     if preserve_codes:
         return _replay_norm_operand(norm, pristine, rounded)
-    variance = pristine.float().square().mean(dim=-1, keepdim=True)
-    y = pristine.float() * torch.rsqrt(variance + norm.variance_epsilon)
+    if pristine.numel() * 4 <= _REPLAY_SINGLE_PASS_BYTES:
+        variance = pristine.float().square().mean(dim=-1, keepdim=True)
+        inv_rms = torch.rsqrt(variance + norm.variance_epsilon)
+        y = pristine.float() * inv_rms
+    else:
+        inv_rms = _replay_row_inv_rms(pristine, norm.variance_epsilon)
+        needs_grad = torch.is_grad_enabled() and (
+            pristine.requires_grad or (
+                getattr(norm, "weight", None) is not None
+                and getattr(norm, "weight").requires_grad
+            )
+        )
+        if pristine.dtype == torch.float32:
+            y = pristine * inv_rms
+        elif not needs_grad:
+            # The cast is private, so multiply the norm scale in place instead
+            # of keeping a second full FP32 product plane alive.
+            y = pristine.float()
+            y.mul_(inv_rms)
+        else:
+            y = pristine.float() * inv_rms
     weight = getattr(norm, "weight", None)
     if weight is not None:
         # Reuse the normed FP32 plane for the weight multiply.
@@ -285,7 +380,13 @@ def _replay_norm(norm: torch.nn.Module, pristine: torch.Tensor, rounded: torch.T
             # The probe must see the true normed operand, not a dynamically
             # rounded stand-in, so the frozen scale reflects deployment.
             return y
+        if getattr(_round, "_w4a_replay_fp32", False):
+            return _round_replay_fp32(
+                y, mode, recipe, _consumer_global_scale(consumers), owned=True,
+            )
         return _round(y, mode, recipe, _consumer_global_scale(consumers))
+    if getattr(_round, "_w4a_replay_fp32", False):
+        return _round_replay_fp32(y, mode, recipe, None, owned=True)
     return _round(y, mode, recipe)
 
 
@@ -349,7 +450,20 @@ def _replay_layer_forward(self, hidden_states: torch.Tensor,
         cache=cache, use_cache=use_cache,
         position_embeddings=position_embeddings, **kwargs,
     )
-    summed = pristine + x if x.dtype in (torch.float16, torch.bfloat16) else pristine + x.float()
+    # The cast plane is private when the source was not FP32, so the residual
+    # add can reuse it instead of keeping two full FP32 planes alive.
+    pristine_owned = hidden_states.dtype != torch.float32
+    add_in_place = (
+        pristine_owned
+        and x.dtype in (torch.float16, torch.bfloat16, torch.float32)
+        and not (torch.is_grad_enabled() and (pristine.requires_grad or x.requires_grad))
+    )
+    if add_in_place:
+        pristine.add_(x)
+        summed = pristine
+    else:
+        summed = pristine + x if x.dtype in (torch.float16, torch.bfloat16) else pristine + x.float()
+    del pristine
     mlp_preserve_codes = getattr(self, "_w4a_mlp_preserve_norm_codes", False)
     rounded = summed
     if mlp_preserve_codes:
@@ -363,6 +477,12 @@ def _replay_layer_forward(self, hidden_states: torch.Tensor,
         consumers=mlp_consumers,
     )
     x = self.mlp(x)
+    if (
+        x.dtype in (torch.bfloat16, torch.float16, torch.float32)
+        and not (torch.is_grad_enabled() and (summed.requires_grad or x.requires_grad))
+    ):
+        # ``summed`` is always a private FP32 plane created above.
+        return summed.add_(x)
     return summed + x if x.dtype in (torch.float16, torch.bfloat16) else summed + x.float()
 
 

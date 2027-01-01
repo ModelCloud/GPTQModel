@@ -239,7 +239,7 @@ class NVFP4ActivationHeadroom:
 
 
 def _fp8_token_qdq_work(
-    x: torch.Tensor, *, validate: bool = True
+    x: torch.Tensor, *, validate: bool = True, reuse_input: bool = False
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Return the FP32 QDQ work plane and a scalar non-finite flag."""
     x32 = x.float()
@@ -256,7 +256,7 @@ def _fp8_token_qdq_work(
     # multiply.  When the input is already FP32, write the division into a
     # fresh plane so the caller's tensor stays untouched; when it was cast
     # from a model dtype, the cast itself is ours to modify.
-    if x32 is x:
+    if x32 is x and not reuse_input:
         work = torch.empty_like(x32, memory_format=torch.contiguous_format)
         torch.div(x32, scale, out=work)
     else:
@@ -267,6 +267,33 @@ def _fp8_token_qdq_work(
     work.copy_(rounded)
     work.mul_(scale)
     return work, bad
+
+
+def fp8_token_qdq_fp32(x: torch.Tensor, *, owned: bool = False) -> torch.Tensor:
+    """Return the FP32 QDQ replay carrier without a second full-size plane.
+
+    This is the arithmetic of ``fp8_token_qdq(x.float())`` when the caller
+    needs an FP32 operand.  When ``x`` is not FP32 the cast plane is private,
+    so the scale/clamp/dequantize work reuses it.  When ``x`` is FP32 and
+    ``owned`` is true, the caller has handed over a private plane and the
+    in-place path may reuse it; otherwise the input stays untouched.
+    """
+    if x.numel() == 0:
+        return x.float()
+    if torch.is_grad_enabled() and x.requires_grad:
+        # Mirror the differentiable out-of-place path of fp8_token_qdq while
+        # keeping the FP32 carrier dtype the replay GEMM consumes.
+        x32 = x.float()
+        if not bool(torch.isfinite(x32).all()):
+            raise ValueError("W4AFP8 Linear input contains NaN or infinity.")
+        amax = x32.abs().amax(dim=-1, keepdim=True)
+        scale = amax / FP8_E4M3_MAX
+        scale = torch.where(scale > 0, scale, torch.ones_like(scale))
+        rounded = (x32 / scale).clamp(-FP8_E4M3_MAX, FP8_E4M3_MAX).to(torch.float8_e4m3fn)
+        return (rounded.float() * scale).to(x32.dtype)
+    if not (owned and x.dtype == torch.float32 and x.is_contiguous()):
+        return _fp8_token_qdq_work(x, reuse_input=False)[0]
+    return _fp8_token_qdq_work(x, reuse_input=True)[0]
 
 
 def fp8_token_qdq(x: torch.Tensor) -> torch.Tensor:
@@ -636,11 +663,13 @@ def _nvfp4_mse_quantize_blocks(
     return out_local, out_values
 
 
-def nvfp4_block_qdq(x: torch.Tensor, global_scale: torch.Tensor | float,
-                    recipe: str = "least_squares") -> torch.Tensor:
-    """Quantize block-16 values with hardware-scale least-squares refinement."""
+def _nvfp4_block_qdq_impl(
+    x: torch.Tensor, global_scale: torch.Tensor | float, recipe: str,
+    out_dtype: torch.dtype, *, owned: bool = False,
+) -> torch.Tensor:
+    """Shared NVFP4 block QDQ with an explicit output carrier dtype."""
     if x.numel() == 0:
-        return x
+        return x.to(out_dtype)
     if x.shape[-1] % 16:
         raise ValueError("NVFP4 Linear input K must be divisible by 16.")
     peak = torch.linalg.vector_norm(x, ord=float("inf"))
@@ -662,10 +691,11 @@ def nvfp4_block_qdq(x: torch.Tensor, global_scale: torch.Tensor | float,
         local, values = _nvfp4_mse_quantize_blocks(blocks, global_scale, recipe)
         result = values * local.float()
         result.mul_(global_scale)
-        return result.reshape_as(x).to(x.dtype)
+        return result.reshape_as(x).to(out_dtype)
 
+    reuse = owned and out_dtype == torch.float32 and x.dtype == torch.float32 and x.is_contiguous()
+    out = x if reuse else torch.empty(x.shape, dtype=out_dtype, device=x.device)
     flat = x.reshape(-1, 16)
-    out = torch.empty_like(x, memory_format=torch.contiguous_format)
     out_flat = out.view(-1, 16)
     chunk_blocks = max(1, _NVFP4_QDQ_CHUNK_ELEMENTS // 16)
     for start in range(0, flat.shape[0], chunk_blocks):
@@ -678,5 +708,23 @@ def nvfp4_block_qdq(x: torch.Tensor, global_scale: torch.Tensor | float,
         )
         result = values * local.float()
         result.mul_(global_scale)
-        out_flat[start:stop].copy_(result.to(x.dtype))
+        out_flat[start:stop].copy_(result)
     return out
+
+
+def nvfp4_block_qdq(x: torch.Tensor, global_scale: torch.Tensor | float,
+                    recipe: str = "least_squares") -> torch.Tensor:
+    """Quantize block-16 values with hardware-scale least-squares refinement."""
+    return _nvfp4_block_qdq_impl(x, global_scale, recipe, x.dtype)
+
+
+def nvfp4_block_qdq_fp32(x: torch.Tensor, global_scale: torch.Tensor | float,
+                         recipe: str = "least_squares", *, owned: bool = False) -> torch.Tensor:
+    """Run the NVFP4 block QDQ and return an FP32 replay carrier.
+
+    Bitwise equivalent to ``nvfp4_block_qdq(x.float(), ...)``.  It avoids the
+    full FP32 input cast by converting only the bounded chunk being searched,
+    and when ``owned`` is true and ``x`` is a private contiguous FP32 plane it
+    writes the result back into that plane instead of allocating another one.
+    """
+    return _nvfp4_block_qdq_impl(x, global_scale, recipe, torch.float32, owned=owned)
