@@ -378,6 +378,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [OSAQ spectral and row scratch](kernel-scratch-lifecycle.md#osaq-spectral-and-row-scratch)
 - [QUIK codec, forward and quantization scratch](kernel-scratch-lifecycle.md#quik-codec-forward-and-quantization-scratch)
 - [QUIK processor replay and EoRA diff scratch](kernel-scratch-lifecycle.md#quik-processor-replay-and-eora-diff-scratch)
+- [QUIK replay-plane reuse, full-layer unpack and in-place rounding scratch](kernel-scratch-lifecycle.md#quik-replay-plane-reuse-full-layer-unpack-and-in-place-rounding-scratch)
 - [MixLLM quantization and inference scratch](kernel-scratch-lifecycle.md#mixllm-quantization-and-inference-scratch)
 - [MixLLM processor, codec and residual scratch](kernel-scratch-lifecycle.md#mixllm-processor-codec-and-residual-scratch)
 - [EXL3 prefill row tiles and reconstruct release](kernel-scratch-lifecycle.md#exl3-prefill-row-tiles-and-reconstruct-release)

@@ -17,6 +17,8 @@ from typing import Any, Dict, Optional, Tuple
 
 import torch
 
+from gptqmodel_torch.layout import is_transformers_conv1d
+
 from ..utils.fallback import should_use_fallback
 from ..utils.p2p import safe_move_to
 from .config import QuikConfig
@@ -260,7 +262,7 @@ class QUIK(GPTQ):
             if not bool(torch.isfinite(diagonal).all()):
                 raise ValueError("QUIK requires finite calibration Hessian values.")
             fallback = not bool((diagonal > 0).any())
-        weight = self.clone_module(device=target_device)
+        weight = self._clone_source_weight(source_dtype, target_device)
 
         perm = inv_perm = hessian_perm = None
         if not fallback:
@@ -359,6 +361,30 @@ class QUIK(GPTQ):
         self._device_hessian_partial_ready.clear()
         return result, time.time() - start, avg_loss
 
+    def _clone_source_weight(self, source_dtype: torch.dtype, target_device: torch.device) -> torch.Tensor:
+        """Clone the module weight at its storage dtype for QUIK's source plane."""
+
+        weight = safe_move_to(
+            self.module.weight.data,
+            target_device,
+            dtype=source_dtype,
+            copy=True,
+        )
+        if isinstance(self.module, torch.nn.Embedding):
+            weight = weight.t()
+        if isinstance(self.module, torch.nn.modules.conv._ConvNd):
+            weight = weight.flatten(1)
+        if is_transformers_conv1d(self.module):
+            weight = weight.t()
+        if self._tp_pad_cols:
+            pad = torch.zeros(
+                (weight.shape[0], self._tp_pad_cols),
+                dtype=weight.dtype,
+                device=weight.device,
+            )
+            weight = torch.cat((weight, pad), dim=1)
+        return weight.contiguous()
+
     @staticmethod
     def _quantized_weight_and_loss(
         codes: torch.Tensor,
@@ -373,7 +399,6 @@ class QUIK(GPTQ):
         low_columns = int(codes.shape[1])
         kept_columns = int(kept_weight.shape[1])
         device = weight.device
-        quantized = torch.empty((rows, in_features), dtype=source_dtype, device=device)
         perm_long = perm.to(device=device, dtype=torch.int64)
         low_index = perm_long[:low_columns].unsqueeze(0)
         kept_index = perm_long[low_columns:].unsqueeze(0)
@@ -382,9 +407,10 @@ class QUIK(GPTQ):
         for start in range(0, rows, chunk_rows):
             stop = min(start + chunk_rows, rows)
             count = stop - start
-            dest = quantized[start:stop]
+            dest = torch.empty((count, in_features), dtype=source_dtype, device=device)
             if low_columns:
-                low = codes[start:stop].to(torch.float32) * scales[start:stop].to(torch.float32).unsqueeze(1)
+                low = codes[start:stop].to(torch.float32)
+                low.mul_(scales[start:stop].to(torch.float32).unsqueeze(1))
                 dest.scatter_(
                     1,
                     low_index.expand(count, -1),
@@ -399,13 +425,20 @@ class QUIK(GPTQ):
                 )
             if not bool(torch.isfinite(dest).all()):
                 raise ValueError("QUIK quantized weights overflow the storage dtype.")
-            diff = dest.to(torch.float64) - weight[start:stop].to(torch.float64)
+            # Reuse the source-dtype plane as the decoded replay weight after
+            # this chunk's loss is taken, so the decoded and source planes do
+            # not overlap.  ``sub_`` converts the narrow source directly into
+            # the FP64 difference instead of allocating a second operand plane.
+            diff = dest.to(torch.float64)
+            diff.sub_(weight[start:stop])
             diff.pow_(2)
             total_sq.add_(diff.sum())
             del diff
+            weight[start:stop].copy_(dest)
+            del dest
         elements = rows * in_features
         avg_loss = float(total_sq.item()) / float(elements) if elements else float("nan")
-        return quantized, avg_loss
+        return weight, avg_loss
 
     def _make_payload(
         self,
@@ -498,6 +531,7 @@ class QUIK(GPTQ):
         del diagonal
 
         factor = None
+        tail = values = None
         if low_columns:
             factor, used_damp = self.hessian_inverse(hessian_perm)
             if factor is None:
@@ -546,7 +580,7 @@ class QUIK(GPTQ):
                         alpha=-1.0,
                         out=tail,
                     )
-            del factor, errors
+            del factor, errors, tail, values
         else:
             del hessian_perm
             working = _permuted_float32(weight, perm_long, device=target_device)
