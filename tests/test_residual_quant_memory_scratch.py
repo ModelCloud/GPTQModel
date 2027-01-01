@@ -312,7 +312,7 @@ def test_mdbf_decode_and_pack_bounds_peak(device):
             baseline_matmul_shapes=[((4096, 2), (2, 4096), torch.float32)],
             device=device,
         )
-        decode.assert_within(32 * MIB, label="MDBF decode")
+        decode.assert_within(24 * MIB, label="MDBF decode")
         pack = measure_peak_memory(
             lambda: mdbf._pack_signs(negative),
             device=device,

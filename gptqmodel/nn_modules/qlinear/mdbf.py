@@ -25,14 +25,7 @@ _DECODE_CHUNK_MAX_ROWS = 1024
 
 
 def _decode_factor(signs, row_envelopes, rank_envelopes):
-    """Decode one factor while bounding the sign-mask scratch.
-
-    ``decode_factor`` materializes the full ``[rows, rank]`` sign mask, its
-    float copy, and the signed amplitude product together.  Here the amplitude
-    is computed once in its final buffer, then sign bits are unpacked and
-    applied in bounded row chunks.  The result is bitwise identical to
-    ``decode_factor``.
-    """
+    """Decode in bounded row chunks, matching the quantizer's decode_factor."""
 
     rows, rank = row_envelopes.shape[0], rank_envelopes.shape[0]
     amplitude = row_envelopes.float() @ rank_envelopes.float().T

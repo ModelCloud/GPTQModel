@@ -77,6 +77,8 @@ def _apply_packed_signs(amplitude, signs):
         sign = negative.float()
         sign.mul_(-2.0).add_(1.0)
         amplitude[start:stop].mul_(sign)
+        # Drop both the byte views and FP32 sign tile before unpacking the next chunk.
+        del bits, negative, sign
     return amplitude
 
 
