@@ -195,5 +195,6 @@ def test_qqq_pack_scale_expansion_is_tile_local(device):
 
     peak = _measure_peak(device, run, ignore=(linear.weight, scales, extra))
     assert torch.equal(module.B, _expected_packed_weight(module, linear, scales))
-    # One full-width 1024-row scale expansion alone would exceed 8 MiB.
-    assert peak < 7, peak
+    # Two 1 MiB tiles plus metadata. CPU also holds the 1.16 MiB checkpoint.
+    limit = 3.75 if device == "cpu" else 2.75
+    assert peak < limit, peak

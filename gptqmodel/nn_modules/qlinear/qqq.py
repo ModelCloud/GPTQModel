@@ -931,8 +931,9 @@ class QQQLinear(GroupedQuantLinear):
                 scale_chunk_view = code_scales[:, output_start:output_end]
                 if self.group_size != self.in_features:
                     scale_chunk_view = scale_chunk_view.index_select(0, group_indices)
-                codes = torch.round(weight_chunk.float() / scale_chunk_view.float())
+                codes = weight_chunk.float() / scale_chunk_view.float()
                 del scale_chunk_view
+                codes = torch.round(codes)
                 if self.group_size != self.in_features:
                     codes.add_((self.maxq + 1) // 2).clamp_(0, self.maxq)
                 else:
@@ -950,25 +951,20 @@ class QQQLinear(GroupedQuantLinear):
                     input_size // self.tile,
                     output_size * self.tile,
                 )
+                del codes
                 transformed = transformed.reshape(-1, perm.numel()).index_select(1, perm).reshape(
                     input_size // self.tile,
                     output_size * self.tile,
                 )
-                del codes
                 # Each INT32 word holds eight 4-bit lanes. Shifting the lanes
                 # into disjoint bit fields and summing produces the same word
                 # as eight bitwise_or_ updates, in one broadcasted reduction.
-                packed_chunk = (
-                    (
-                        transformed.reshape(
-                            input_size // self.tile,
-                            output_size * 2,
-                            8,
-                        )
-                        & 0xF
-                    )
-                    << lane_shifts
-                ).sum(dim=-1, dtype=torch.int32)
+                # index_select owns fresh storage, so the lanes can be
+                # masked and shifted there without two more INT32 tiles.
+                lanes = transformed.view(input_size // self.tile, output_size * 2, 8)
+                lanes.bitwise_and_(0xF).bitwise_left_shift_(lane_shifts)
+                packed_chunk = lanes.sum(dim=-1, dtype=torch.int32)
+                del lanes
 
                 packed_weight[
                     input_start // self.tile:input_end // self.tile,
