@@ -263,13 +263,18 @@ class MacheteLinear(GPTQQuantLinear):
         perm = None
         input_perm = None
         if self.desc_act:
-            perm = torch.argsort(self.g_idx, stable=True).to(torch.int32)
-            sorted_g_idx = self.g_idx[perm]
+            # Resolve negative checkpoint indices before sorting. Machete
+            # consumes fixed-size groups in scale-table order after prepack.
+            groups = torch.where(self.g_idx < 0, self.g_idx + self.scales.shape[0], self.g_idx)
+            sorted_g_idx, perm = torch.sort(groups, stable=True)
+            perm = perm.to(torch.int32)
             # An already ordered g_idx needs no activation permutation; skipping
             # the identity gather avoids a full activation copy on every forward.
             identity_perm = torch.arange(
                 self.in_features, dtype=perm.dtype, device=perm.device
             )
+            if not torch.equal(sorted_g_idx, identity_perm // self.group_size):
+                raise ValueError("Machete g_idx must map rows to the configured contiguous group sizes.")
             if not torch.equal(perm, identity_perm):
                 input_perm = perm
 
