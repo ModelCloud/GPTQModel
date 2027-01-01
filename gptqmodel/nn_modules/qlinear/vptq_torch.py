@@ -1193,12 +1193,11 @@ class VPTQLinear(WeightOnlyQuantLinear):
         selected = flat_centroids[indices.reshape(self.group_num, -1) + offsets]
         selected = selected.view(
             self.group_num, self.num_indices, self.group_size, self.vector_len
-        ).permute(0, 1, 3, 2)
-        # The plain-codebook path has no residual or affine arithmetic to run
-        # wide: cast each gathered codebook value straight to the requested
-        # dtype instead of materializing an FP32 weight first.
-        weight = selected.to(dtype).reshape(self.group_num, -1, self.group_size)
-        weight = weight.permute(1, 0, 2).reshape(-1, self.group_num * self.group_size)
+        ).permute(1, 3, 0, 2)
+        # Materialize row, vector lane, group and column in one copy.
+        del indices
+        weight = selected.to(dtype=dtype, memory_format=torch.contiguous_format).contiguous()
+        weight = weight.view(-1, self.group_num * self.group_size)
         if self.row_padding:
             weight = weight[:-self.row_padding]
         return weight[:, :self.in_features]

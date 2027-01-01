@@ -331,3 +331,24 @@ def test_vptq_unpack_residual_uses_private_shift(bits, dtype):
     assert torch.equal(extra, residual)
     # Two INT64 fields, plus an INT32 gather and small offset vectors.
     assert probe.peak < 21 * codes.numel(), probe.peak
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_vptq_group_major_gather_materializes_one_weight(device, dtype):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+    module = VPTQLinear(
+        bits=4, in_features=1024, out_features=1021, group_size=128,
+        vector_lens=(-1, 8), num_centroids=(-1, 4096), dtype=torch.float16,
+    ).to(device)
+    with torch.no_grad():
+        module.centroids.weight.normal_()
+        module.indices.random_()
+        expected = module.dequantize(dtype=dtype)
+        with LiveBytes(ignore=state_tensors(module)) as probe:
+            actual = module._dequantize_cuda_group_major(dtype)
+    assert actual.is_contiguous()
+    assert torch.equal(actual, expected)
+    # Gathered FP16 vectors, the final matrix and a metadata allowance.
+    assert probe.peak < (3 << 20) + actual.nbytes
