@@ -530,3 +530,24 @@ def test_gguf_iq4_nl_pack_bounds_search_scratch():
     # A single full FP64 scaling plane would require more than 8 MiB.
     assert peak - baseline < 5 * 1024 * 1024
     np.testing.assert_array_equal(actual, expected)
+
+
+def test_gguf_q8_k_pack_bounds_reciprocal_overflow_scratch():
+    blocks = np.random.default_rng(55).standard_normal((8193, 256), dtype=np.float32)
+    blocks[::257] = 0
+    blocks[1::1000] *= np.float32(1e-38)
+    blocks.flags.writeable = False
+    expected = np.concatenate([gguf_qlinear._gguf_quantize_q8_k(part) for part in np.array_split(blocks, 19)])
+
+    tracemalloc.start()
+    try:
+        baseline, _ = tracemalloc.get_traced_memory()
+        tracemalloc.reset_peak()
+        actual = gguf_qlinear._gguf_quantize_q8_k(blocks)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    # Include the packed result and allow less than one full FP32 plane.
+    assert peak - baseline < 8 * 1024 * 1024
+    np.testing.assert_array_equal(actual, expected)
