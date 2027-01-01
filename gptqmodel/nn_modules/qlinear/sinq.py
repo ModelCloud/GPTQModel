@@ -401,9 +401,10 @@ class SinqLinear(TorchLinear):
             dtype=torch.float32,
         )
         out_features, in_features = weight.shape
+        # NF3 and NF4 indices fit the same byte storage as supplied codes.
         codes = torch.empty(
             (out_features, in_features),
-            dtype=torch.int32,
+            dtype=torch.uint8,
             device=scales.device,
         )
         chunk = max(1, (4 << 20) // max(out_features * levels.numel(), 1))
@@ -413,9 +414,10 @@ class SinqLinear(TorchLinear):
             step = scales[group]
             zero = zeros[group]
             normalized = weight[:, start:stop].T / step + zero
+            # Reuse the private distance tile and narrow on assignment.
             codes[:, start:stop] = (
-                normalized.unsqueeze(-1).sub(levels).abs().argmin(dim=-1)
-            ).T.to(torch.int32)
+                normalized.unsqueeze(-1).sub(levels).abs_().argmin(dim=-1)
+            ).T
         return codes
 
     def _pack_codebook(

@@ -432,3 +432,31 @@ def test_sinq_codebook_chunking_matches_full_reference_bitwise(
     for actual_tensor, expected_tensor in zip(actual, expected[:3], strict=True):
         assert _bit_equal(actual_tensor, expected_tensor)
     assert torch.equal(codes, expected[3].to(torch.uint8))
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("codebook,bits", [("nf3", 3), ("nf4", 4)])
+def test_sinq_replay_codes_bound_distance_scratch(device, codebook, bits):
+    from gptqmodel.nn_modules.qlinear.sinq import SinqLinear
+
+    rows, cols = 512, 1088
+    module = SinqLinear(
+        bits=bits, group_size=32, desc_act=False, sym=False, in_features=cols,
+        out_features=rows, bias=False, register_buffers=False, dtype=torch.bfloat16,
+        compile=False, codebook=codebook,
+    )
+    layer = _make_linear(rows, cols, torch.float32, device)
+    scales = torch.ones(rows, cols // 32, device=device)
+    zeros = torch.zeros_like(scales)
+    groups = torch.arange(cols, device=device) // 32
+    levels = codebook_tensor(codebook, device=device, dtype=torch.float32)
+    # Include a tie at the boundary between zero and the first positive level.
+    layer.weight.detach()[0, -1] = levels[len(levels) // 2 + 1] / 2
+    expected = (layer.weight.detach().unsqueeze(-1) - levels).abs().argmin(-1)
+
+    def run():
+        return module._codebook_codes(layer, scales, zeros, groups)
+
+    assert torch.equal(run(), expected)
+    peak = _measure_peak(device, run, ignore=(layer.weight, scales, zeros, groups))
+    assert peak < 28, f"{device} {codebook} replay peak {peak:.2f} MiB"
