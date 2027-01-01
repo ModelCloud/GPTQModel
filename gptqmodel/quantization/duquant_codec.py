@@ -302,7 +302,7 @@ def _quantize_affine_rows(
     # Reuse the freshly allocated quotient plane for round, offset and clamp
     # so one row chunk never holds three full FP32 planes at once.
     codes_f = work / delta_f32[:, None]
-    torch.round(codes_f, out=codes_f)
+    codes_f.round_()
     codes_f.add_(zero_f[:, None])
     codes_f.clamp_(min=0.0, max=15.0)
     if validate and not bool(torch.isfinite(codes_f).all()):
