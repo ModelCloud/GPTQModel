@@ -10,9 +10,9 @@ from torch.nn import functional as F
 from gptqmodel_torch.attention import eager_attn
 
 from ..model_entry import TypedModelBase
-from ..runtime import ModelOutput, can_return_tuple
+from ..runtime import BaseModelOutput, ModelOutput, can_return_tuple, capture_outputs
 from ..vitmatte.modeling import MatteLayer
-from .configuration import SamConfig, SamHQConfig
+from .configuration import SamConfig, SamHQConfig, SamVisionConfig
 
 
 class ChannelNorm(nn.LayerNorm):
@@ -194,15 +194,13 @@ class SamOutput(ModelOutput):
     pred_masks: torch.Tensor | None = None
 
 
-class SamModel(TypedModelBase):
-    config_class = SamConfig
+class _SamImageBase(TypedModelBase):
     main_input_name = "pixel_values"
     input_modalities = ("image",)
     _supports_sdpa = True
 
-    def __init__(self, config):
+    def __init__(self, config, v):
         super().__init__(config)
-        v = config.vision_config
         d = v["hidden_size"]
         self.size = v["image_size"]
         s = self.size // 16
@@ -223,14 +221,6 @@ class SamModel(TypedModelBase):
         self.neck.conv2 = nn.Conv2d(256, 256, 3, padding=1, bias=False)
         self.neck.layer_norm1 = ChannelNorm(256, eps=1e-6)
         self.neck.layer_norm2 = ChannelNorm(256, eps=1e-6)
-        self.shared_image_embedding = nn.Module()
-        self.shared_image_embedding.register_buffer("positional_embedding", torch.randn(2, 128))
-        self.prompt_encoder = Prompts()
-        self.mask_decoder = self._make_decoder(config)
-        self.post_init()
-
-    def _make_decoder(self, config):
-        return MaskDecoder(config.resolved_attn)
 
     def _check_and_adjust_attn_implementation(
         self, attn_implementation, is_init_check: bool = False, allow_all_kernels: bool = False
@@ -247,7 +237,6 @@ class SamModel(TypedModelBase):
     def _apply_local_attn_implementation(self, implementation: str) -> None:
         for layer in self.encoder.layers:
             layer.set_attn_implementation(implementation)
-        self.mask_decoder.set_attn_implementation(implementation)
 
     def get_input_embeddings(self):
         return self.embeddings.projection
@@ -266,6 +255,38 @@ class SamModel(TypedModelBase):
                 intermediate.append(x)
         x = self.neck.layer_norm1(self.neck.conv1(x.movedim(-1, 1)))
         return self.neck.layer_norm2(self.neck.conv2(x)), intermediate
+
+class SamVisionModel(_SamImageBase):
+    config_class = SamVisionConfig
+    _can_record_outputs = {"hidden_states": MatteLayer}
+
+    def __init__(self, config):
+        super().__init__(config, config.to_dict())
+        self.post_init()
+
+    @can_return_tuple
+    @capture_outputs(tie_last_hidden_states=False)
+    def forward(self, pixel_values, **kwargs):
+        return BaseModelOutput(last_hidden_state=self.get_image_embeddings(pixel_values))
+
+
+class SamModel(_SamImageBase):
+    config_class = SamConfig
+
+    def __init__(self, config):
+        super().__init__(config, config.vision_config)
+        self.shared_image_embedding = nn.Module()
+        self.shared_image_embedding.register_buffer("positional_embedding", torch.randn(2, 128))
+        self.prompt_encoder = Prompts()
+        self.mask_decoder = self._make_decoder(config)
+        self.post_init()
+
+    def _make_decoder(self, config):
+        return MaskDecoder(config.resolved_attn)
+
+    def _apply_local_attn_implementation(self, implementation: str) -> None:
+        super()._apply_local_attn_implementation(implementation)
+        self.mask_decoder.set_attn_implementation(implementation)
 
     def _embed_coords(self, coords):
         matrix = self.shared_image_embedding.positional_embedding
