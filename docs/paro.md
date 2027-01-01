@@ -283,13 +283,17 @@ full-size partials. The forwards now write only the dequantized output and
 small per-group buffers, and the backwards recompute the elementwise factors in
 bounded row chunks (2 Mi elements, 8 MiB FP32) while keeping the per-row
 reductions in Torch for bitwise `grad_scale` parity. The opt-in CUDA affine
-backward reuses one full-size partial buffer instead of three. The eager torch
-node uses eight row chunks; inside a Dynamo trace it keeps one chunk so the
-compiled graph stays bitwise identical and does not materialize all chunks at
-once.
+backward now reuses one 16 MiB partial buffer (4 Mi elements) across row
+chunks instead of a full-weight partial, and slices the upstream gradient per
+chunk so a contiguous gradient is never copied in full. The hybrid and
+symmetric backward reuse their two 8 MiB recompute planes in place, removing
+the product temporaries. The eager torch node uses eight row chunks; inside a
+Dynamo trace it keeps one chunk so the compiled graph stays bitwise identical
+and does not materialize all chunks at once.
 
 The old/new lifetimes, measured peaks and latency table are in
-[Paro STE calibration scratch](kernel-scratch-lifecycle.md#paro-ste-calibration-scratch).
+[Paro STE calibration scratch](kernel-scratch-lifecycle.md#paro-ste-calibration-scratch)
+and [Paro STE backward scratch](kernel-scratch-lifecycle.md#paro-ste-backward-scratch).
 Optimizer best-state snapshots now copy only parameters the stage's optimizer
 can mutate and refresh in place; `optimize_paro_linear` reuses the freshly cast
 FP32 weight for FP16/BF16 inputs and still clones FP32 inputs. The snapshot
@@ -305,7 +309,7 @@ staging details are in
 | Numerics | `div_rn` and round-half-to-even `rint` match the composed reference; forward output, weight gradient, scale gradient and explicit zero zero-point gradient are bitwise identical; the FP64 oracle covers exact binary inputs; non-contiguous upstream gradients are compared within `1e-5` tolerance because the reference reduction layout can differ |
 | Determinism | Fixed row order and chunk order; per-row reductions stay in Torch; repeated runs are bitwise identical; no atomics or scheduling-dependent partial order |
 | Arch coverage | NVIDIA GB10, Torch 2.15.0+cu132. ROCm uses the Torch fallback. |
-| Resources | Forward saves the input view plus small per-group buffers; hybrid/symmetric backward allocates one full-size `grad_weight` and bounded 8 MiB FP32 chunks; CUDA backward allocates `grad_weight` plus one reused full-size partial; no persistent scratch or cache |
+| Resources | Forward saves the input view plus small per-group buffers; hybrid/symmetric backward allocates one full-size `grad_weight` and two bounded 8 MiB recompute planes; CUDA backward allocates `grad_weight` plus one reused 16 MiB partial buffer; no persistent scratch or cache |
 | Runtime contract | No host sync or data-dependent branch; chunk count is fixed (8 eager, 1 compiled); the compiled large-train path keeps one chunk to preserve bitwise parity; no environment switch |
 | Selectability | CUDA affine/symmetric nodes are selected by `KernelConfig.paro_affine_ste_cuda`, `paro_sym_ste_cuda` and `paro_affine_ste_cuda_backward` (default `False`); fallback is the torch node or composed reference graph |
 
@@ -318,11 +322,26 @@ At width 4096, affine replay fell from 606.94 to 588.50 µs and the combined
 step from 3494.93 to 3371.23 µs. The training forward alone was effectively
 tied (604.91 versus 604.51 µs).
 
+On an RTX 4090 (torch 2.15.0+cu132, shared host, 3.0% A/B noise floor),
+bounding the CUDA affine partial and gradient copy reduced the 4096x4096
+forward-plus-backward step peak from 194.5 to 146.1 MiB and median latency
+from 0.436 to 0.320 ms; at 4096x14336 the peak fell from 680.8 to 471.1 MiB
+and median latency from 1.635 to 1.065 ms. Hybrid and symmetric step peaks
+each fell by 8.0 MiB (169.6 to 161.6 and 169.1 to 161.1 MiB at 4096x4096)
+with latency within the noise floor. The remaining assigned Paro paths add no
+extra transient plane: `paro_dequantize` peaks at exactly its output size, and
+the fused Triton GEMM reads packed operands directly with peak equal to its
+output. Full measurements and the old/new diagrams are in
+[Paro STE backward scratch](kernel-scratch-lifecycle.md#paro-ste-backward-scratch).
+
 The regression file is
 [tests/kernels/test_paro_ste_memory.py](../tests/kernels/test_paro_ste_memory.py).
 On the unmodified base `9af52cb0e` the five peak/snapshot tests fail and the
 24 parity tests pass; the branch passes all 29. `tests/test_paro.py` still
-passes its existing STE dispatch, launch-count and parity tests.
+passes its existing STE dispatch, launch-count and parity tests. The bounded
+backward tests added in this change fail on base `750c3552e` at 194.5, 680.8
+and 169.6 MiB against 155, 500 and 166 MiB bounds; all 39 tests in the file
+pass on the change.
 
 ## Calibration pseudo-quantize and export scratch
 

@@ -266,6 +266,114 @@ def test_paro_sym_ste_peak_bounded():
 
 
 @requires_nvidia_cuda
+@pytest.mark.parametrize(
+    "shape,bound_mib",
+    [
+        ((4096, 4096), 155),
+        ((4096, 14336), 500),
+    ],
+)
+def test_paro_cuda_affine_ste_backward_scratch_bounded(shape, bound_mib):
+    """The CUDA affine backward must chunk its partial plane, not allocate a full copy."""
+    if not ste.affine_quant_dequant_ste_available():
+        pytest.skip("CUDA affine STE kernels are unavailable on this host.")
+    device = torch.device("cuda", torch.cuda.current_device())
+    torch.manual_seed(0)
+    rows, cols = shape
+    group_size = 128
+    groups = rows * cols // group_size
+    weight = torch.randn(rows, cols, device=device, dtype=torch.float32) * 0.02
+    scale = torch.rand(groups, 1, device=device, dtype=torch.float32) * 0.01 + 1e-3
+    zero_point = torch.randn(groups, 1, device=device, dtype=torch.float32) * 0.3
+    upstream = torch.randn(rows, cols, device=device, dtype=torch.float32)
+
+    w = weight.clone().requires_grad_(True)
+    s = scale.clone().requires_grad_(True)
+    z = zero_point.clone().requires_grad_(True)
+
+    def _train_step():
+        out = ste._AffineQuantDequantCudaSTE.apply(w, s, z, 0, 15, group_size)
+        return torch.autograd.grad(out, [w, s, z], grad_outputs=upstream)
+
+    _train_step()
+    peak = _peak_delta(_train_step)
+    assert peak < bound_mib * MIB, (
+        f"{shape} CUDA affine training peak {peak / MIB:.1f} MiB exceeded {bound_mib} MiB"
+    )
+
+
+@requires_nvidia_cuda
+def test_paro_chunked_ste_backward_reused_planes_bounded():
+    """Hybrid and symmetric backward must reuse their bounded recompute planes."""
+    if not ste.affine_quant_dequant_ste_available():
+        pytest.skip("CUDA affine STE kernels are unavailable on this host.")
+    device = torch.device("cuda", torch.cuda.current_device())
+    torch.manual_seed(0)
+    shape, group_size = (4096, 4096), 128
+    groups = shape[0] * shape[1] // group_size
+    weight = torch.randn(shape, device=device, dtype=torch.float32) * 0.02
+    scale = torch.rand(groups, 1, device=device, dtype=torch.float32) * 0.01 + 1e-3
+    zero_point = torch.randn(groups, 1, device=device, dtype=torch.float32) * 0.3
+    upstream = torch.randn(shape, device=device, dtype=torch.float32)
+
+    w = weight.clone().requires_grad_(True)
+    s = scale.clone().requires_grad_(True)
+    z = zero_point.clone().requires_grad_(True)
+
+    def _hybrid_step():
+        out = ste._AffineQuantDequantHybridSTE.apply(w, s, z, 0, 15, group_size)
+        return torch.autograd.grad(out, [w, s, z], grad_outputs=upstream)
+
+    _hybrid_step()
+    hybrid_peak = _peak_delta(_hybrid_step)
+    assert hybrid_peak < 166 * MIB, f"hybrid training peak {hybrid_peak / MIB:.1f} MiB exceeded 166 MiB"
+
+    w_sym = weight.clone().requires_grad_(True)
+    s_sym = scale.clone().requires_grad_(True)
+
+    def _sym_step():
+        out = ste._SymQuantDequantCudaSTE.apply(w_sym, s_sym, -8, 7, group_size)
+        return torch.autograd.grad(out, [w_sym, s_sym], grad_outputs=upstream)
+
+    _sym_step()
+    sym_peak = _peak_delta(_sym_step)
+    assert sym_peak < 166 * MIB, f"sym training peak {sym_peak / MIB:.1f} MiB exceeded 166 MiB"
+
+
+@requires_nvidia_cuda
+def test_paro_cuda_affine_ste_multichunk_boundary_matches_composed():
+    """Chunk boundaries and the final tail chunk keep bitwise affine parity."""
+    if not ste.affine_quant_dequant_ste_available():
+        pytest.skip("CUDA affine STE kernels are unavailable on this host.")
+    device = torch.device("cuda", torch.cuda.current_device())
+    torch.manual_seed(8)
+    group_size, bits = 128, 4
+    rows = ste._CHUNK_ELEMS // group_size + 3
+    qmin, qmax = 0, 2**bits - 1
+    scale = torch.tensor(
+        [0.25, 0.5, 1.0, 2.0] * (rows // 4 + 1),
+        dtype=torch.float32,
+        device=device,
+    )[:rows].reshape(rows, 1)
+    zero_point = torch.tensor(
+        [0.0, 0.5, -0.5, 1.5, -1.5, 3.0, -3.0, 7.5],
+        dtype=torch.float32,
+        device=device,
+    ).repeat(rows // 8 + 1)[:rows].reshape(rows, 1)
+    weight = _boundary_weights(rows, group_size, scale, device)
+
+    _assert_affine_parity(
+        ste._AffineQuantDequantCudaSTE,
+        weight,
+        scale,
+        zero_point,
+        qmin,
+        qmax,
+        group_size,
+    )
+
+
+@requires_nvidia_cuda
 @pytest.mark.parametrize("bits", [2, 4, 8])
 @pytest.mark.parametrize("group_size", [32, 64, 128])
 def test_paro_affine_ste_boundary_values_match_composed(bits, group_size):

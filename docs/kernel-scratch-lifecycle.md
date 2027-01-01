@@ -24673,3 +24673,118 @@ other accelerators were not run.  The shared host's load made CPU latency
 noisy, and the codec/forward rows are memory bounds rather than a full-model
 throughput claim.  No full-model KronQ quantization was executed beyond the
 existing tiny end-to-end test.
+
+## Paro STE backward scratch
+
+The Paro straight-through estimator is the differentiable pseudo-quantizer
+used during calibration and finetuning.  The CUDA affine backward previously
+allocated a full-weight `partial` plane beside `grad_weight`, reduced it for
+the multiply term, overwrote it for the division term, and reduced it again.
+It also called `.contiguous()` on the full upstream gradient before launching,
+so a non-contiguous upstream cost a second full plane.  The chunked Torch
+backward for the hybrid affine and symmetric nodes allocated a third
+full-size chunk plane for `(upstream * scaled)` and another for
+`(grad_scaled * neg_scaled_over_scale)`.
+
+The CUDA affine backward now reuses one 4 Mi-element (16 MiB FP32) partial
+buffer across row chunks, launches the two recompute kernels per chunk, and
+writes each row's `mul + div` result directly into `grad_scale`.  Upstream
+rows are copied contiguously only for the current chunk, so a contiguous
+gradient no longer stages a full copy.  The Torch chunked backward reuses its
+two 8 MiB recompute planes with `out=` and in-place multiplications, removing
+the full-size chunk temporaries.  Per-row reductions stay in Torch in the same
+order, so forward outputs and all gradients remain bitwise identical.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Old: full partial and extra chunk planes"]
+        G1["grad_output"] --> C1["full .contiguous() copy"]
+        W1["weight N"] --> P1["grad_weight N"]
+        W1 --> Q1["partial N"]
+        C1 --> Q1
+        Q1 --> S1["phase 2 full launch"]
+        S1 --> R1["partial.sum over all rows"]
+        Q1 --> S2["phase 3 full launch"]
+        S2 --> R2["partial.sum over all rows"]
+        R1 --> GS1["grad_scale"]
+        R2 --> GS1
+        W2["chunked weight rows"] --> T1["scaled chunk + neg chunk"]
+        T1 --> T2["upstream * scaled temp"]
+        T1 --> T3["grad_scaled * neg temp"]
+        T2 --> GS2["grad_scale rows"]
+        T3 --> GS2
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW["New: bounded partial and in-place recompute"]
+        G2["grad_output"] --> C2["chunk slice, contiguous only when needed"]
+        W3["weight rows"] --> P2["grad_weight rows"]
+        C2 --> Q2["phase 2 on chunk"]
+        P2 --> Q2
+        Q2 --> B2["reused 16 MiB partial buffer"]
+        B2 --> R3["sum this chunk's rows"]
+        B2 --> Q3["phase 3 on same chunk"]
+        Q3 --> R4["sum this chunk's rows"]
+        R3 --> GS3["grad_scale rows"]
+        R4 --> GS3
+        W4["chunk weight rows"] --> T4["scaled chunk (8 MiB)"]
+        T4 --> T5["neg_scaled chunk (8 MiB)"]
+        T5 --> T6["in-place multiply, no third plane"]
+        T6 --> GS4["grad_scale rows"]
+    end
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| CUDA affine partial plane | Full-weight `partial` (`grad_weight`-sized) | One reused 4 Mi-element (16 MiB FP32) partial buffer |
+| CUDA affine upstream gradient | Full-weight `.contiguous()` copy when needed | Per-chunk contiguous slice; contiguous inputs copy nothing |
+| CUDA affine reductions | Two full-weight launches and two full-weight Torch sums | Two launches and one Torch sum per row chunk; row results unchanged |
+| Hybrid/symmetric chunk scratch | Up to four 8 MiB planes including product temporaries | Two 8 MiB recompute planes with in-place multiply/divide |
+
+Measured with `scripts/bench_paro_ste_scratch.py`, which loads the baseline
+`ste.py` from a checkout at the base commit and alternates both arms in one
+process through `scripts/bench_ab.py`.  The shared host ran an idle RTX 4090
+(GPU 4) with torch 2.15.0+cu132; other agents used other GPUs.  Rounds were
+10, 30 iterations per round after 3 warmups, and the A/B protocol reported a
+3.0% noise floor.  Peak is `torch.cuda.max_memory_allocated()` above the live
+inputs and parameters for one forward-plus-backward step, including the
+forward output and `grad_weight` planes.  Digest equality held on every row.
+
+| Path and shape | Peak before (MiB) | Peak after (MiB) | Median before (ms) | Median after (ms) | Verdict |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Affine hybrid, 4096x4096 | 169.6 | 161.6 | 0.6027 | 0.6066 | within noise |
+| Affine CUDA, 4096x4096 | 194.5 | 146.1 | 0.4364 | 0.3199 | 1.36x faster |
+| Symmetric, 4096x4096 | 169.1 | 161.1 | 0.5215 | 0.5241 | within noise |
+| Affine hybrid, 4096x14336 | 493.4 | 485.4 | 2.0809 | 2.0924 | within noise |
+| Affine CUDA, 4096x14336 | 680.8 | 471.1 | 1.6354 | 1.0651 | 1.54x faster |
+| Symmetric, 4096x14336 | 491.6 | 483.6 | 1.7968 | 1.8027 | within noise |
+
+The smaller CUDA partial plane fits in cache and is reduced in one pass per
+chunk, which is why the CUDA affine path also got faster.  A transposed
+upstream gradient whose reshape still forces a contiguous copy keeps that one
+full copy: its 4096x4096 peak falls from 258.5 to 210.1 MiB and its
+4096x14336 peak from 904.8 to 695.1 MiB.  Eliminating that remaining copy
+would need strided kernel inputs, outside this bounded-scratch change.
+
+An audit of the other assigned Paro modules found no additional transient
+plane to bound.  `paro_dequantize` allocates only its requested output and
+decodes packed operands in place: at 4096x4096 the measured peak equals the
+output (32.0/32.0 MiB FP16, 64.0/64.0 MiB FP32).  The fused Triton GEMM reads
+packed `qweight`, `scales` and `qzeros` directly: at 4096x4096 the measured
+peak equals the output (0.01/0.01 MiB for M=1 decode, 16.0/16.0 MiB for M=2048
+prefill).  Their `.contiguous()` calls stage only non-contiguous inputs, which
+the packed inference buffers already avoid.
+
+The regression tests are in
+[`tests/kernels/test_paro_ste_memory.py`](../tests/kernels/test_paro_ste_memory.py):
+`test_paro_cuda_affine_ste_backward_scratch_bounded` pins the CUDA affine step
+peaks to 155 MiB at 4096x4096 and 500 MiB at 4096x14336,
+`test_paro_chunked_ste_backward_reused_planes_bounded` pins the hybrid and
+symmetric step peaks below 166 MiB, and
+`test_paro_cuda_affine_ste_multichunk_boundary_matches_composed` covers a
+multi-chunk row count with a final partial chunk.  On the base commit
+`750c3552e` the three new peak assertions fail at 194.5 MiB, 680.8 MiB and
+169.6 MiB against their 155, 500 and 166 MiB bounds; on the change all 39
+tests in the file pass, along with `tests/test_paro.py` (278 tests; 317 total).
