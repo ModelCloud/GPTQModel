@@ -1078,3 +1078,17 @@ def test_materialize_qjl_preserves_all_sketch_bytes():
     if layer._mu_k is not None:
         expected.add_(layer._mu_k.unsqueeze(-2))
     assert torch.equal(layer.materialize()[0], expected)
+
+
+def test_mse_replay_reuses_gathered_centroids():
+    indices = torch.arange(8).repeat(256, 8)
+    centroids = torch.arange(-4, 4).float()
+    rms = torch.ones(256)
+    signs = torch.tensor([1.0, -1.0]).repeat(32)
+    tracker = _LiveStorageBytes()
+    with tracker:
+        actual = _dequantize_mse(indices, rms, centroids, signs)
+    expected = centroids[indices].double() @ _dense_hadamard(64).t()
+    assert torch.equal(actual, expected * signs)
+    assert torch.equal(centroids, torch.arange(-4, 4).float())
+    assert tracker.peak <= 2 * actual.nbytes, tracker.peak
