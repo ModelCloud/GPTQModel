@@ -25,6 +25,7 @@ import gc
 import sys
 import threading
 import time
+import weakref
 
 import pytest
 import torch
@@ -767,7 +768,20 @@ def test_fp8_w8a8_block_wide_row_chunks_match_unbounded(monkeypatch):
             return module(x)
 
     full = run(1 << 60)
+    products = []
+    mm = torch.mm
+
+    def track_product(left, right, **kwargs):
+        if left.dtype != torch.float64:
+            return mm(left, right, **kwargs)
+        assert all(ref() is None for ref in products)
+        product = mm(left, right, **kwargs)
+        products.append(weakref.ref(product))
+        return product
+
+    monkeypatch.setattr(torch, "mm", track_product)
     split = run(16 * _MIB)
+    assert len(products) == 2
     assert torch.equal(split.view(torch.uint8), full.view(torch.uint8))
 
 

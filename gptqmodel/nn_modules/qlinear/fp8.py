@@ -2965,7 +2965,7 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
                                 else part.to(device=out.device)
                             )
                             out[row_start:row_stop, start:stop].copy_(source)
-                            del part
+                            del source, part
                         del weight_t, weight
                     return out
             else:
