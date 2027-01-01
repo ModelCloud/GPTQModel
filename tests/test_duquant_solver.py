@@ -24,6 +24,23 @@ from gptqmodel.quantization.duquant import (
 )
 
 
+def test_duquant_smoothing_accepts_parameters_and_preserves_first_max(monkeypatch):
+    from gptqmodel.quantization import duquant
+
+    monkeypatch.setattr(duquant, "_CHUNK_VALUES", 8)
+    weight = torch.nn.Parameter(torch.ones(4, 8))
+    x = torch.ones(2, 8, requires_grad=True)
+    scale = compute_smoothing_scale(weight, x, alpha=0.5)
+    scale.sum().backward()
+    for param, expected in ((weight, -0.5), (x, 0.5)):
+        grad = torch.zeros_like(param)
+        grad[0].fill_(expected)
+        torch.testing.assert_close(param.grad, grad)
+    result = fit_duquant(weight, x, max_rotation_steps=0, permutation_rounds=0)
+    torch.testing.assert_close(result.smooth_scale, scale)
+    assert not result.smooth_scale.requires_grad
+
+
 def test_rotation_base_has_uniform_first_row_and_is_orthogonal():
     for block_size in (1, 4, 8):
         base = _rotation_base(block_size, seed=7)
