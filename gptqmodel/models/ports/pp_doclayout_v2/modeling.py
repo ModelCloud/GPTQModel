@@ -9,8 +9,8 @@ from torch import nn
 from torch.nn import functional as F
 
 from ..d_fine.encoder import DFineBackbone, DFineFeedForward, DFineSelfAttn
-from ..rt_detr_v2.modeling import RTDetrV2DetectionOutput, RTDetrV2Detector, RTDetrV2ForObjectDetection
-from ..runtime import GradientCheckpointingLayer, can_return_tuple, merge_with_config_defaults
+from ..rt_detr_v2.modeling import BoxRefinement, RTDetrV2DetectionOutput, RTDetrV2Detector, RTDetrV2ForObjectDetection
+from ..runtime import GradientCheckpointingLayer, ModelOutput, can_return_tuple, merge_with_config_defaults
 from ..runtime.image_transforms import center_to_corners_format
 from .configuration import PPDocLayoutV2Config
 
@@ -149,3 +149,54 @@ class PPDocLayoutV2ForObjectDetection(RTDetrV2ForObjectDetection):
         order = classes.new_tensor(self.config.class_order)[classes.gather(1, indices) * active]
         order_logits = self.reading_order(corners * active.unsqueeze(-1), order, mask)
         return PPDocLayoutV2DetectionOutput(**outputs, order_logits=order_logits)
+
+
+@dataclass
+class LayoutFeatures(ModelOutput):
+    last_hidden_state: torch.Tensor | None = None
+    intermediate_hidden_states: torch.Tensor | None = None
+    intermediate_logits: tuple | None = None
+    intermediate_reference_points: torch.Tensor | None = None
+    encoder_last_hidden_state: list | None = None
+    init_reference_points: torch.Tensor | None = None
+    enc_topk_logits: torch.Tensor | None = None
+    enc_topk_bboxes: torch.Tensor | None = None
+    enc_outputs_class: torch.Tensor | None = None
+    enc_outputs_coord_logits: torch.Tensor | None = None
+
+
+class LayoutFeatureDetector(LayoutDetector):
+    decoder_class = BoxRefinement
+
+    def forward(self, pixels):
+        features = [projection(source) for projection, source in zip(
+            self.encoder_input_proj, self.backbone(pixels), strict=True,
+        )]
+        encoded = self.encoder(features)
+        memory, shapes, state, initial, scores, classes, coordinates = self.proposals(encoded, raw_boxes=True)
+        # Without a box regression head, every decoder layer samples the same proposals.
+        boxes = initial.detach().sigmoid()
+        position = self.decoder.query_pos_head(boxes)
+        states = []
+        for layer in self.decoder.layers:
+            state = layer(state, position, memory, boxes, shapes)
+            states.append(state)
+        return LayoutFeatures(
+            last_hidden_state=state,
+            intermediate_hidden_states=torch.stack(states, dim=1),
+            intermediate_logits=(),
+            intermediate_reference_points=boxes[:, None].expand(-1, len(states), -1, -1),
+            encoder_last_hidden_state=encoded,
+            init_reference_points=initial,
+            enc_topk_logits=scores,
+            enc_topk_bboxes=boxes,
+            enc_outputs_class=classes,
+            enc_outputs_coord_logits=coordinates,
+        )
+
+
+class PPDocLayoutV2Model(RTDetrV2ForObjectDetection):
+    config_class = PPDocLayoutV2Config
+
+    def _build_model(self, config):
+        self.model = LayoutFeatureDetector(config)

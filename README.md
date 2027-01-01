@@ -825,7 +825,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [LW-DETR Tiny](docs/supported-models.md#lw-detr-tiny) | `lw_detr` |
 | [DAB-DETR ResNet-50](docs/supported-models.md#dab-detr-resnet-50) | `dab-detr` |
 | [DETR ResNet-50](docs/supported-models.md#detr-resnet-50), [DETR panoptic](docs/supported-models.md#detr-panoptic), [DETR features](docs/supported-models.md#detr-features) | `detr` |
-| [PP-DocLayoutV2](docs/supported-models.md#pp-doclayoutv2) | `pp_doclayout_v2` |
+| [PP-DocLayoutV2](docs/supported-models.md#pp-doclayoutv2), [features](docs/supported-models.md#pp-doclayoutv2-features) | `pp_doclayout_v2` |
 | [PP-DocLayoutV3](docs/supported-models.md#pp-doclayoutv3) | `pp_doclayout_v3` |
 | [PP-DocLayoutV4](docs/supported-models.md#pp-doclayoutv4) | `pp_doclayout_v4` |
 | [RT-DETR R18](docs/supported-models.md#rt-detr-r18) | `rt_detr` |
