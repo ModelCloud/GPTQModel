@@ -312,13 +312,14 @@ def _unpack_columnwise(
     count = count or (qtensor.shape[-1] * 32 // bits)
     if (
         bits in (2, 8)
-        and dtype == torch.int32
+        and dtype in (None, torch.int32, torch.int64)
         and qtensor.dtype == torch.int32
         and qtensor.device.type in ("cpu", "cuda")
         and qtensor.shape[-1] == (count * bits + 31) // 32
     ):
         # Every code fits inside one word. Write directly in natural order,
         # even for transposed checkpoints, and trim the final padding lanes.
+        dtype = dtype or torch.int64
         offsets = torch.arange(0, 32, bits, dtype=torch.int32, device=qtensor.device)
         codes = torch.empty((*qtensor.shape, 32 // bits), dtype=dtype, device=qtensor.device)
         torch.bitwise_right_shift(qtensor.unsqueeze(-1), offsets, out=codes)

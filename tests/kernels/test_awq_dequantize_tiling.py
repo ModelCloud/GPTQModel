@@ -406,7 +406,8 @@ def test_trainable_scales_backward_across_group_slices(
 
 @pytest.mark.parametrize("bits", [2, 8])
 @pytest.mark.parametrize("columns", [1024, 1021])
-def test_word_aligned_widths_unpack_in_one_code_plane(device, bits, columns):
+@pytest.mark.parametrize("dtype", [None, torch.int32, torch.int64])
+def test_word_aligned_widths_unpack_in_one_code_plane(device, bits, columns, dtype):
     from gptqmodel_torch.awq import _unpack_columnwise
     from tests.test_awq_pack_rounding_scratch import _AllocationProbe
 
@@ -416,6 +417,7 @@ def test_word_aligned_widths_unpack_in_one_code_plane(device, bits, columns):
     packed = torch.randint(-(2**31), 2**31, (words, rows), dtype=torch.int32, device=device).t()
     expected = _unpack_hand(packed, bits, columns)
     with _AllocationProbe([packed]) as probe:
-        actual = _unpack_columnwise(packed, bits, columns, dtype=torch.int32)
-    assert torch.equal(actual.cpu(), expected.int())
-    assert probe.peak_bytes <= (rows * words + 1) * lanes * 4
+        actual = _unpack_columnwise(packed, bits, columns, dtype=dtype)
+    assert actual.dtype == (dtype or torch.int64)
+    assert torch.equal(actual.cpu(), expected.to(actual.dtype))
+    assert probe.peak_bytes <= (rows * words + 1) * lanes * actual.element_size()
