@@ -260,12 +260,23 @@ def _dequantize_group_layout(
 
     if in_features is not None:
         keep = min(keep, int(in_features))
+    decoded_rows = rows.shape[0]
     rows = rows[:keep]
     if input_perm is not None:
         if input_perm.numel() != rows.shape[0]:
             raise ValueError(
                 f"Activation permutation has {input_perm.numel()} entries for {rows.shape[0]} decoded rows"
             )
+        # transform_cpu records a permutation even for checkpoint-order
+        # groups. Avoid a second FP32 plane in that case. Check live indices
+        # only on eager CPU to avoid graph breaks and accelerator syncs.
+        if (
+            keep == decoded_rows  # Do not retain cropped padding in the exported storage.
+            and input_perm.device.type == "cpu"
+            and not dynamo_is_compiling()
+            and torch.equal(input_perm, torch.arange(rows.shape[0], device=input_perm.device))
+        ):
+            return rows
         rows = rows.index_select(0, torch.argsort(input_perm.long(), stable=True))
     return rows
 
