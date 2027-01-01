@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_TRAIT
 from gptqmodel.nn_modules.qlinear.bitblas import BitblasLinear, BitblasQuantizationConfig
 from gptqmodel.nn_modules.qlinear.bitblas_awq import AWQBitBlasKernel
 
@@ -73,7 +74,8 @@ def test_gptq_repack_preserves_every_zero_byte(compressor, bits, requires_v2, fo
     weights = torch.arange(k * n, device=device).reshape(k, n).remainder(maximum + 1)
     scales = torch.arange(1, 2 * n + 1, device=device).reshape(2, n).to(dtype) / 1024
 
-    source = type("GPTQSource", (), {"REQUIRES_FORMAT_V2": requires_v2})()
+    traits = frozenset({KERNEL_TRAIT.REQUIRES_FORMAT_V2}) if requires_v2 else frozenset()
+    source = type("GPTQSource", (), {"TRAITS": traits})()
     source.qzeros = _pack_words(stored, bits)
     source.qweight = _pack_words(weights.T.contiguous(), bits).T.contiguous()
     source.scales = scales
