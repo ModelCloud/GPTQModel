@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 import torch
 from torch import nn
+from torch.nn.modules.utils import _pair
 
 from ..model_entry import TypedModelBase
 from ..native.clip.modeling_clip import CLIPMLP, CLIPAttn, CLIPModel, CLIPVisionModel
@@ -120,7 +121,7 @@ class CLIPSegForImageSegmentation(TypedModelBase):
         if pixel_values is None or pixel_values.ndim != 4:
             raise ValueError("CLIPSeg requires batched channel-first pixel_values")
         patch = self.config.vision_config.patch_size
-        patch_grid = tuple(s // patch for s in pixel_values.shape[-2:])
+        patch_grid = tuple(s // p for s, p in zip(pixel_values.shape[-2:], _pair(patch), strict=True))
         # Pixel-only calibration stops at the first vision block, before any prompt is needed.
         vision = self.clip.get_image_features(
             pixel_values, interpolate_pos_encoding=interpolate_pos_encoding,
