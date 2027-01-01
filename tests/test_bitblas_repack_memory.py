@@ -768,3 +768,20 @@ def test_bitblas_gptq_repack_fallback_peak_memory_bounded():
     peak = torch.cuda.max_memory_allocated() - base
     # The transposed packed copy stayed live beside both INT8 planes.
     assert peak <= 36 * MiB, f"GPTQ fallback peak {peak / MiB:.2f} MiB exceeds 36 MiB"
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")
+@pytest.mark.parametrize("zeros", [False, True])
+def test_bitblas_unpack_reuses_scratch(zeros):
+    # Span multiple chunks and a short tail, with sign bits set in each word.
+    packed = torch.full((513, 512), -2, dtype=torch.int32, device="cuda")
+    unpack = unpack_gptq_qzeros if zeros else unpack_gptq_qweight
+    torch.cuda.reset_peak_memory_stats()
+    base = torch.cuda.memory_allocated()
+    result = unpack(packed, 4)
+    scratch = torch.cuda.max_memory_allocated() - base - result.nbytes
+    expected = torch.full_like(result, 16 if zeros else 15)
+    expected[:, ::8] -= 1
+    assert torch.equal(result, expected)
+    # One INT32 zero tile plus shifts, or a direct write to the weight output.
+    assert scratch <= (MiB // 4 if zeros else 0) + 4096, scratch
