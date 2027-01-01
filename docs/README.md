@@ -312,6 +312,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [BitsAndBytes 4-bit wide-bias fallback scratch](kernel-scratch-lifecycle.md#bitsandbytes-4-bit-wide-bias-fallback-scratch)
 - [VPTQ CUDA dense decode scratch](kernel-scratch-lifecycle.md#vptq-cuda-dense-decode-scratch)
 - [VPTQ prefill product plane and windowed unpack scratch](kernel-scratch-lifecycle.md#vptq-prefill-product-plane-and-windowed-unpack-scratch)
+- [VPTQ processor staging and portable CUDA scratch](kernel-scratch-lifecycle.md#vptq-processor-staging-and-portable-cuda-scratch)
 - [AAAC solver, capture and linear scratch](kernel-scratch-lifecycle.md#aaac-solver-capture-and-linear-scratch)
 - [BitsAndBytes CUDA 4-bit decode scratch](kernel-scratch-lifecycle.md#bitsandbytes-cuda-4-bit-decode-scratch)
 - [Swordfish wide-bias column tiling](kernel-scratch-lifecycle.md#swordfish-wide-bias-column-tiling)
