@@ -11,6 +11,7 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel.nn_modules.qlinear import bitblas_awq as bitblas_awq_module
 from gptqmodel.nn_modules.qlinear.bitblas import (
     BitblasLinear,
     BitblasQuantizationConfig,
@@ -175,6 +176,25 @@ def _oracle_awq_pack_bytes(
         torch.from_numpy(packed_weight.view(np.int8)),
         torch.from_numpy(packed_zeros.view(np.int8)),
     )
+
+
+def _oracle_awq_affine_codes(
+    weight: torch.Tensor,
+    scales: torch.Tensor,
+    zeros: torch.Tensor,
+    group_size: int,
+    bits: int,
+) -> torch.Tensor:
+    """Independent NumPy AWQ affine codes in the uncompressed ``(out, in)`` layout."""
+    out_features, in_features = weight.shape
+    groups = in_features // group_size
+    w = weight.detach().cpu().to(torch.float64).numpy()
+    s = scales.detach().cpu().to(torch.float64).numpy()[:, :groups]
+    z = zeros.detach().cpu().to(torch.float64).numpy()[:, :groups]
+    grouped = w.reshape(out_features, groups, group_size)
+    codes = np.rint(grouped / s[:, :, None] + z[:, :, None])
+    codes = np.clip(codes, 0, (1 << bits) - 1).astype(np.uint8)
+    return torch.from_numpy(codes.reshape(out_features, in_features).view(np.int8))
 
 
 def _oracle_gptq_codes(qweight: torch.Tensor, bits: int, remap: bool) -> torch.Tensor:
@@ -634,6 +654,50 @@ def test_bitblas_awq_pack_matches_oracle_across_tiles(device, zero_dtype):
 
 
 @pytest.mark.parametrize("device", DEVICES)
+def test_bitblas_awq_pack_transform_fallback_matches_oracle(device, monkeypatch):
+    # Small tiles force multiple staging batches and a tail tile.
+    monkeypatch.setattr(bitblas_awq_module, "BITBLAS_AWQ_CODE_TILE_BYTES", 8192)
+    monkeypatch.setattr(bitblas_awq_module, "BITBLAS_REPACK_CHUNK_BYTES", 8192)
+    in_features, out_features, group_size = 256, 340, 128
+    groups = in_features // group_size
+    out_idx = torch.arange(out_features)
+    grp_idx = torch.arange(groups)
+    zeros = ((out_idx[:, None] + grp_idx[None, :]) % 8).to(torch.int32)
+    scales = torch.full((out_features, groups), 0.25, dtype=torch.float16)
+    col_group = torch.arange(in_features) // group_size
+    z_exp = zeros[:, col_group].to(torch.int64)
+    linear_idx = torch.arange(out_features * in_features).reshape(out_features, in_features)
+    codes = z_exp + (linear_idx % (16 - z_exp))
+    weight = (((codes - z_exp).to(torch.float32) * 0.25) + 0.0625).to(torch.float16)
+    linear = nn.Linear(in_features, out_features, bias=False, dtype=torch.float16)
+    with torch.no_grad():
+        linear.weight.copy_(weight)
+    linear = linear.to(device)
+    scales = scales.to(device)
+    zeros = zeros.to(device)
+
+    module = _make_target(
+        AWQBitBlasKernel,
+        bits=4,
+        group_size=group_size,
+        device=device,
+        weight_transform=lambda values: values,
+    )
+    module.pack(linear, scales, zeros)
+
+    expected_codes = _oracle_awq_affine_codes(
+        linear.weight, scales, zeros, group_size, bits=4,
+    )
+    _, expected_zeros = _oracle_awq_pack_bytes(
+        linear.weight, scales, zeros, group_size, bits=4,
+    )
+    assert module.qweight.dtype == torch.int8
+    assert torch.equal(module.qweight.cpu().view(torch.uint8), expected_codes.view(torch.uint8))
+    assert torch.equal(module.qzeros.cpu().view(torch.uint8), expected_zeros.view(torch.uint8))
+    assert torch.equal(module.scales.cpu(), scales.to(module.scales.dtype).cpu())
+
+
+@pytest.mark.parametrize("device", DEVICES)
 def test_bitblas_awq_repack_fallback_matches_oracle(device):
     in_features, out_features, group_size = 2048, 2048, 128
     source = _make_awq_source(
@@ -652,6 +716,34 @@ def test_bitblas_awq_repack_fallback_matches_oracle(device):
     module.repack_from_awq(source)
 
     expected_weight, expected_zeros = _oracle_awq_codes_and_zeros(source.qweight, source.qzeros, bits=4)
+    assert torch.equal(module.qweight.cpu().view(torch.uint8), expected_weight.view(torch.uint8))
+    assert torch.equal(module.qzeros.cpu().view(torch.uint8), expected_zeros.view(torch.uint8))
+    assert torch.equal(module.scales.cpu(), source.scales.t().to(module.scales.dtype).cpu())
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_bitblas_awq_repack_fallback_chunk_tail_matches_oracle(device, monkeypatch):
+    # Two-word column chunks over five packed words exercise the short tail.
+    monkeypatch.setattr(bitblas_awq_module, "BITBLAS_REPACK_CHUNK_BYTES", 16384)
+    in_features, out_features, group_size = 256, 40, 128
+    source = _make_awq_source(
+        in_features=in_features,
+        out_features=out_features,
+        group_size=group_size,
+        device=device,
+    )
+    module = _make_target(
+        AWQBitBlasKernel,
+        bits=4,
+        group_size=group_size,
+        device=device,
+        weight_transform=lambda codes: codes,
+    )
+    module.repack_from_awq(source)
+
+    expected_weight, expected_zeros = _oracle_awq_codes_and_zeros(
+        source.qweight, source.qzeros, bits=4,
+    )
     assert torch.equal(module.qweight.cpu().view(torch.uint8), expected_weight.view(torch.uint8))
     assert torch.equal(module.qzeros.cpu().view(torch.uint8), expected_zeros.view(torch.uint8))
     assert torch.equal(module.scales.cpu(), source.scales.t().to(module.scales.dtype).cpu())
@@ -716,6 +808,35 @@ def test_bitblas_awq_pack_peak_memory_bounded():
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")
+def test_bitblas_awq_pack_transform_fallback_peak_memory_bounded():
+    in_features = out_features = 4096
+    group_size = 128
+    groups = in_features // group_size
+    linear = nn.Linear(in_features, out_features, bias=False, dtype=torch.float16, device="cuda")
+    scales = torch.full((out_features, groups), 0.25, dtype=torch.float16, device="cuda")
+    zeros = torch.zeros((out_features, groups), dtype=torch.int32, device="cuda")
+    module = _make_target(
+        AWQBitBlasKernel,
+        bits=4,
+        group_size=group_size,
+        device="cuda",
+        weight_transform=lambda codes: codes,
+    )
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    base = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+    module.pack(linear, scales, zeros)
+    torch.cuda.synchronize()
+    peak = torch.cuda.max_memory_allocated() - base
+    # The CPU transform input is streamed through a bounded staging buffer;
+    # the transformed GPU weight is the only full-plane allocation.
+    assert peak <= 18 * MiB, f"AWQ transformed pack peak {peak / MiB:.2f} MiB exceeds 18 MiB"
+    assert module.qweight.dtype == torch.int8
+    assert tuple(module.qweight.shape) == (out_features, in_features)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")
 def test_bitblas_awq_repack_fallback_peak_memory_bounded():
     in_features = out_features = 4096
     source = _make_awq_source(
@@ -738,8 +859,9 @@ def test_bitblas_awq_repack_fallback_peak_memory_bounded():
     module.repack_from_awq(source)
     torch.cuda.synchronize()
     peak = torch.cuda.max_memory_allocated() - base
-    # Allow the 16 MiB code plane plus one 8 MiB unpack tile and rounding.
-    assert peak <= 25 * MiB, f"AWQ fallback peak {peak / MiB:.2f} MiB exceeds 25 MiB"
+    # The CPU transform input streams to host; only the 16 MiB transformed
+    # weight plane and bounded column-chunk scratch need to coexist on GPU.
+    assert peak <= 18 * MiB, f"AWQ fallback peak {peak / MiB:.2f} MiB exceeds 18 MiB"
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")

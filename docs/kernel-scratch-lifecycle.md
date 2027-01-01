@@ -5998,6 +5998,108 @@ origin/main 40.50 MiB, this branch 32.25 MiB).  The bitwise/oracle tests are
 symmetric remap).
 [Tests](../tests/test_bitblas_repack_memory.py)
 
+## BitBLAS AWQ weight-transform host streaming
+
+`AWQBitBlasKernel.pack` and `repack_from_awq` still take the legacy
+`weight_transform` fallback when BitBLAS supplies a CPU weight transform.  The
+transform consumes CPU codes, but both fallbacks first materialized a
+full-layer INT8 code plane on the GPU.  The transformed weight then returned
+from the host while that full code plane was still live, so a 4096 x 4096 layer
+held a 16 MiB input plane beside the 16 MiB transformed output, and a
+4096 x 14336 layer held 56 MiB beside 56 MiB.  `repack_from_awq` also kept one
+8 MiB INT32 unpack chunk beside its full plane.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full GPU code plane before the host transform"]
+        W0["dense AWQ weight"] --> C0["_awq_affine_codes_tiled<br/>full INT8 plane on GPU"]
+        Q0["AWQ packed words"] --> U0["_unpack_awq_codes_chunked<br/>full INT8 plane on GPU"]
+        C0 --> T0["bulk to_cpu copy"]
+        U0 --> T0
+        T0 --> X0["weight_transform on CPU"]
+        X0 --> D0["to device transformed weight"]
+        C0 -. "code plane live during transform" .-> D0
+        U0 -. "plane plus INT32 unpack chunk" .-> T0
+    end
+```
+
+The fallback now writes bounded tiles or output-column chunks straight into a
+pinned host INT8 plane.  GPU transient storage is bounded by the affine tile
+scratch or one column chunk; the transformed weight is the only full-layer GPU
+plane that remains.  The host code plane still exists because the transform API
+consumes a CPU tensor, but it no longer overlaps a second full GPU code plane.
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded GPU staging streams to pinned host codes"]
+        W1["dense AWQ weight"] --> T1["_awq_affine_codes_tiled<br/>FP32 tile cast into 8 MiB GPU staging"]
+        Q1["AWQ packed words"] --> U1["_unpack_awq_codes_chunked<br/>column chunk cast to INT8"]
+        T1 --> H1["pinned CPU INT8 plane"]
+        U1 --> H1
+        H1 --> X1["weight_transform on CPU"]
+        X1 --> D1["to device transformed weight"]
+    end
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| `AWQBitBlasKernel.pack` transform fallback | Full-layer GPU INT8 codes, 8 MiB FP32 affine tile and full transformed GPU weight coexist | Affine tiles cast into one 8 MiB GPU staging buffer and stream into a pinned host INT8 plane; only the transformed GPU weight remains full-layer |
+| `repack_from_awq` transform fallback | Full-layer GPU INT8 plane plus one 8 MiB INT32 unpack chunk, then a bulk host copy | Output-column chunks bounded by `BITBLAS_REPACK_CHUNK_BYTES` cast to INT8 and copied into contiguous pinned host rows |
+| Host transfer | Pageable bulk copy after the full GPU plane exists | Pinned contiguous row or column-slice copies; pageable fallback when pinning is unavailable |
+| Retained state | Packed qweight, scales, qzeros and bias | Unchanged; no dense or dequantized weight cache is retained |
+| Numerics | Independent NumPy/Torch affine and unpack oracle | Bitwise identical codes and zero points |
+
+Measured with
+[`scripts/bench_bitblas_awq_scratch.py`](../scripts/bench_bitblas_awq_scratch.py)
+against a detached worktree of base commit `a39c5c8` (the scope files are
+identical to `91232c987`), on a shared host with load average 61-99 and other
+GPUs occupied.  Peak is the synchronized `torch.cuda.max_memory_allocated`
+delta around one call after warm-up; latency is the alternating
+`scripts/bench_ab.py` round median with 8 rounds, 10 iterations and 0.5 s GPU
+warm-up.  The A/A noise floor was 3.0% on both GPUs.  BitBLAS cannot import on
+this CUDA 13 host, so identity `weight_transform` stand-ins isolate the
+repository staging code.
+
+RTX 4090 (`CUDA_VISIBLE_DEVICES=3`, torch 2.15.0+cu132, Triton 3.9.0):
+
+| Path | Shape | Peak before (MiB) | Peak after (MiB) | Latency before (us) | Latency after (us) | Speedup | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `pack` transform fallback | 4096 x 4096 | 32.25 | 16.25 | 2513.8 | 1752.5 | 1.43x | effect |
+| `repack_from_awq` fallback | 4096 x 4096 | 24.00 | 16.25 | 2465.9 | 1737.3 | 1.42x | effect |
+| `pack` transform fallback | 4096 x 14336 | 112.88 | 56.88 | 20993.1 | 5789.8 | 3.63x | effect |
+| `repack_from_awq` fallback | 4096 x 14336 | 63.98 | 56.88 | 20899.5 | 5703.7 | 3.66x | effect |
+
+RTX 5090 (`CUDA_VISIBLE_DEVICES=4`, torch 2.15.0+cu132, Triton 3.9.0):
+
+| Path | Shape | Peak before (MiB) | Peak after (MiB) | Latency before (us) | Latency after (us) | Speedup | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `pack` transform fallback | 4096 x 4096 | 32.25 | 16.25 | 3150.4 | 2968.2 | 1.06x | effect |
+| `repack_from_awq` fallback | 4096 x 4096 | 24.00 | 16.25 | 3122.2 | 2932.5 | 1.06x | effect |
+| `pack` transform fallback | 4096 x 14336 | 112.88 | 56.88 | 24645.2 | 9918.4 | 2.48x | effect |
+| `repack_from_awq` fallback | 4096 x 14336 | 63.98 | 56.88 | 23187.3 | 9820.3 | 2.36x | effect |
+
+The 4096 x 4096 `pack` fallback is the 8 MiB staging buffer plus one 8 MiB
+affine quotient tile before the transform output allocates; the
+4096 x 4096 `repack_from_awq` fallback is bounded by the 16 MiB transformed
+weight.  On 4096 x 14336 both paths are bounded by the 56 MiB transformed
+weight.  The 4096 x 4096 `pack` and `repack_from_awq` fallbacks also stream
+through pinned host memory, which accounts for the latency improvement over the
+pageable bulk copy in the baseline.
+
+The peak regressions are
+`tests/test_bitblas_repack_memory.py::test_bitblas_awq_pack_transform_fallback_peak_memory_bounded`
+(base 32.25 MiB > 18 MiB gate, branch 16.25 MiB) and
+`test_bitblas_awq_repack_fallback_peak_memory_bounded` (base 24.00 MiB > 18 MiB
+gate, branch 16.25 MiB).  The bitwise oracle tests are
+`test_bitblas_awq_pack_transform_fallback_matches_oracle` (multiple staging
+batches and a tail tile) and
+`test_bitblas_awq_repack_fallback_chunk_tail_matches_oracle` (two-word chunks
+over five packed words, CPU and CUDA), plus the existing
+`test_bitblas_awq_pack_matches_oracle_across_tiles`,
+`test_bitblas_awq_repack_fallback_matches_oracle`, and
+`test_bitblas_gptq_repack_fallback_matches_oracle` controls.
+[Tests](../tests/test_bitblas_repack_memory.py)
+
 ## BitBLAS conversion module lifetime and FP8 lean-prescale launch scratch
 
 Two utility paths held transient memory longer than the work that needed it:
