@@ -686,12 +686,13 @@ def test_gemm_pack_bounds_affine_scratch_and_preserves_words(device):
 
 @pytest.mark.parametrize("field", ["scales", "zeros"])
 @pytest.mark.parametrize("bad_shape", [(1, 2), (128, 3)])
-@pytest.mark.parametrize("gemv", [False, True])
-def test_pack_rejects_malformed_affine_grid_before_replacing_buffers(field, bad_shape, gemv):
+@pytest.mark.parametrize("backend", ["gemm", "gemv", "torch"])
+def test_pack_rejects_malformed_affine_grid_before_replacing_buffers(field, bad_shape, backend):
     from gptqmodel.nn_modules.qlinear.gemm_awq import AwqGEMMLinear
     from gptqmodel.nn_modules.qlinear.gemv_awq import AwqGEMVLinear
+    from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 
-    pack = AwqGEMVLinear.pack if gemv else AwqGEMMLinear.pack
+    pack = {"gemv": AwqGEMVLinear.pack, "gemm": AwqGEMMLinear.pack, "torch": AwqTorchLinear.pack}[backend]
     linear = torch.nn.Linear(256, 128, bias=False, dtype=torch.float16)
     module = torch.nn.Module()
     module.bits = 4
@@ -781,3 +782,32 @@ def test_gemv_pack_bounds_affine_scratch_and_preserves_words(device):
         assert torch.equal(actual, expected)
     assert torch.equal(module.scales, scales)
     assert probe.peak_bytes < 8 << 20, probe.peak_bytes
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA unavailable",
+))])
+@pytest.mark.parametrize("bits", range(2, 9))
+def test_torch_awq_pack_bounds_affine_scratch(device, bits):
+    from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
+    from gptqmodel_torch.awq import pack_awq
+
+    # Two tiles plus a tail. Odd bit widths cross word boundaries.
+    n, k, group = 2184, 1024, 128
+    linear = torch.nn.Linear(k, n, bias=False, dtype=torch.float16, device=device)
+    with torch.no_grad():
+        linear.weight.uniform_(-32, 32)
+    scales = torch.rand(n, k // group, device=device) + 0.25
+    zeros = torch.randint(0, 1 << bits, scales.shape, device=device, dtype=torch.int32)
+    module = torch.nn.Module()
+    module.bits = bits
+    module.group_size = group
+    with _AllocationProbe((linear.weight, scales, zeros)) as probe:
+        AwqTorchLinear.pack(module, linear, scales, zeros)
+    quotient = linear.weight.detach().double().reshape(n, -1, group) / scales.double().unsqueeze(-1)
+    codes = (quotient.round() + zeros.unsqueeze(-1)).clamp(0, (1 << bits) - 1).int().reshape(n, k)
+    expected = pack_awq(codes.T.contiguous(), zeros.T.contiguous(), bits)
+    assert torch.equal(module.qweight, expected[0])
+    assert torch.equal(module.qzeros, expected[1])
+    assert torch.equal(module.scales, scales.T)
+    assert probe.peak_bytes <= (13 << 20) + module.qweight.nbytes, probe.peak_bytes
