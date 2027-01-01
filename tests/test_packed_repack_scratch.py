@@ -369,12 +369,12 @@ def _peak_delta(device, fn):
 
 
 @_CUDA_SKIP
-def test_awq_repack_peak_memory_below_unpacked_path():
+@pytest.mark.parametrize("bits", [4, 8])
+def test_awq_repack_peak_memory_below_unpacked_path(bits):
     device = torch.device("cuda", torch.cuda.current_device())
     rows = columns = 2048
-    bits = 4
     pack_factor = 32 // bits
-    qtype = scalar_types.uint4
+    qtype = scalar_types.uint4 if bits == 4 else scalar_types.uint8
     order = machete_awq_order(bits)
     torch.manual_seed(7)
     qweight = torch.randint(
@@ -401,9 +401,9 @@ def test_awq_repack_peak_memory_below_unpacked_path():
         lambda: repack_awq_packed_to_gptq(qweight, qtype, order),
     )
     assert torch.equal(new_packed.cpu(), old_expected)
-    assert old_peak > 8 * packed_bytes
-    # Result, one 4 MiB code tile and one gathered lane.
-    assert new_peak <= packed_bytes + (4 << 20) + ((4 << 20) // pack_factor)
+    assert old_peak > pack_factor * packed_bytes
+    # Result, one 1 MiB byte tile and one widened INT32 lane.
+    assert new_peak <= packed_bytes + (1 << 20) + ((4 << 20) // pack_factor)
     assert new_peak * 2 < old_peak
 
 
