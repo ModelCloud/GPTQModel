@@ -554,6 +554,7 @@ class ModelBase(_ParallelPlanMixin, PlacementPolicy, nn.Module):
         cached = getattr(self, "_prefill_compile_cache", None)
         if cached is None or cached[0] != policy:
             config = CompileConfig(backend=policy.backend, mode=policy.mode,
+                                   dynamic=True if policy.compile_decode else None,
                                    fullgraph=policy.fullgraph and self.supports_fullgraph is not False)
             cached = (policy, self._compile_generation(config))
             self._prefill_compile_cache = cached

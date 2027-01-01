@@ -5969,6 +5969,7 @@ class BaseQModel(nn.Module):
                 return {**kwargs, "disable_compile": True}
             return {**kwargs, "compile_config": CompileConfig(
                 enabled=policy.compile_decode, backend=policy.backend, mode=policy.mode, fullgraph=policy.fullgraph,
+                dynamic=False if policy.compile_prefill and policy.compile_decode else None,
             )}
         if getattr(self, "compiled", False) or getattr(getattr(self, "_fusion_plan", None), "groups", ()):
             return {**kwargs, "disable_compile": True}
