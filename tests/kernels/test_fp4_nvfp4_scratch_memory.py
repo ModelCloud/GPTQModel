@@ -386,3 +386,23 @@ def test_fp4_scale_range_avoids_nonzero_indices():
     peak = _peak_cuda_bytes(lambda: TorchFP4Linear._scale_grid_in_range(None, scales, torch.float16))
     # One private FP32 magnitude grid, its boolean mask and reduction scratch.
     assert peak < 6 * _MIB
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=_CUDA)])
+def test_nvfp4_code_rounding_preserves_ties_and_saturation(device):
+    values = torch.tensor([0, 0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5, 5.5, 6, 9, float("inf")], device=device)
+    expected = torch.tensor([0, 0, 2, 2, 4, 4, 6, 6, 7, 7, 7, 7], dtype=torch.uint8, device=device)
+    inputs = torch.stack((values, -values)).T
+    codes = w4a_nvfp4_module._fp4_codes(inputs)
+    assert torch.equal(codes[:, 0], expected)
+    assert codes[0, 1].item() == 0
+    assert torch.equal(codes[1:, 1], expected[1:] + 8)
+    assert torch.equal(inputs, torch.stack((values, -values)).T)
+
+
+@_CUDA
+def test_nvfp4_code_rounding_bounds_scratch():
+    values = torch.randn(1024, 4096, device="cuda")
+    peak = _peak_cuda_bytes(lambda: w4a_nvfp4_module._fp4_codes(values))
+    # One FP32 magnitude, one byte per code, and one comparison mask.
+    assert peak < 7 * values.numel()

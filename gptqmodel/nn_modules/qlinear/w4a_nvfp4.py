@@ -45,14 +45,16 @@ _NVFP4_INPUT_SCRATCH_BYTES = 16 * 1024 * 1024
 
 def _fp4_codes(value: torch.Tensor) -> torch.Tensor:
     """Round to E2M1, nearest even; return the four bit code per scalar."""
-    magnitude = value.float().abs().clamp(max=6.0)
+    # The last threshold already saturates every magnitude above five.
+    magnitude = value.float().abs()
     code = torch.zeros_like(magnitude, dtype=torch.uint8)
     for boundary, index, ties_up in (
         (0.25, 1, False), (0.75, 2, True), (1.25, 3, False),
         (1.75, 4, True), (2.5, 5, False), (3.5, 6, True), (5.0, 7, False),
     ):
-        code = torch.where(magnitude >= boundary if ties_up else magnitude > boundary, index, code)
-    return code | ((value < 0).to(torch.uint8) << 3)
+        code.masked_fill_(magnitude >= boundary if ties_up else magnitude > boundary, index)
+    del magnitude
+    return code.add_(value < 0, alpha=8)
 
 
 def _fp4_balanced_codes_(value: torch.Tensor) -> torch.Tensor:
