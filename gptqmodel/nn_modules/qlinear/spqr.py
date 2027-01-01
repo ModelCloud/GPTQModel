@@ -561,7 +561,9 @@ class SpQRLinear(WeightOnlyQuantLinear):
         return torch.nn.functional.linear(x, weight, out=out)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        empty = self.empty_linear_output(x)
+        empty = self.empty_linear_output(
+            x, operands=(self.bias, self.spqr_ss, self.spqr_zs, self.spqr_sz, self.spqr_zz, self.spqr_vals),
+        )
         if empty is not None:
             return empty
         rows = self.input_rows(x)
