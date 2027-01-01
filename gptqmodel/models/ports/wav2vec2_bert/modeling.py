@@ -27,6 +27,7 @@ from ..wav2vec2.modeling import (
     Wav2Vec2ForSequenceClassification,
     Wav2Vec2MaskEmbedding,
 )
+from ..wav2vec2.xvector import XVectorModel
 from ..wav2vec2_conformer.modeling import (
     Wav2Vec2ConformerAttn,
     Wav2Vec2ConformerConvolution,
@@ -229,7 +230,7 @@ class Wav2Vec2BertForCTC(Wav2Vec2ForCTC):
         return super().generate(input_features, attention_mask=attention_mask, inputs=inputs, **kwargs)
 
 
-class Wav2Vec2BertForSequenceClassification(Wav2Vec2ForSequenceClassification):
+class _BertAcousticHead:
     config_class = Wav2Vec2BertConfig
     base_model_prefix = "wav2vec2_bert"
     acoustic_model_class = Wav2Vec2BertModel
@@ -240,17 +241,19 @@ class Wav2Vec2BertForSequenceClassification(Wav2Vec2ForSequenceClassification):
         return super().forward(input_features, attention_mask=attention_mask, labels=labels, **kwargs)
 
 
-class Wav2Vec2BertForAudioFrameClassification(Wav2Vec2ForAudioFrameClassification):
-    config_class = Wav2Vec2BertConfig
-    base_model_prefix = "wav2vec2_bert"
-    main_input_name = "input_features"
-    acoustic_model_class = Wav2Vec2BertModel
-    no_split_modules = ["Wav2Vec2BertEncoderLayer"]
+class Wav2Vec2BertForSequenceClassification(_BertAcousticHead, Wav2Vec2ForSequenceClassification):
+    pass
 
+
+class Wav2Vec2BertForAudioFrameClassification(_BertAcousticHead, Wav2Vec2ForAudioFrameClassification):
     def __init__(self, config):
         if config.add_adapter:
             raise ValueError("Frame classification requires add_adapter=False")
         super().__init__(config)
 
-    def forward(self, input_features, attention_mask=None, labels=None, **kwargs):
-        return super().forward(input_features, attention_mask=attention_mask, labels=labels, **kwargs)
+
+class Wav2Vec2BertForXVector(_BertAcousticHead, XVectorModel):
+    def __init__(self, config):
+        if config.add_adapter:
+            raise ValueError("Speaker embeddings require add_adapter=False")
+        super().__init__(config)

@@ -167,7 +167,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SpeechT5 ASR](#speecht5-asr) | `speecht5` |
 | [Wav2Vec2 encoder](#wav2vec2-encoder), Wav2Vec2 and HuBERT CTC, [Wav2Vec2 keyword spotting](#wav2vec2-keyword-spotting), [frame classification](#wav2vec2-frame-classification), [Wav2Vec2 XVector](#wav2vec2-xvector), [HuBERT frame features](#hubert-frame-features), [HuBERT audio classification](#hubert-audio-classification) | `wav2vec2`, `hubert` |
 | [LASR CTC](#lasr-ctc) | `lasr_ctc` |
-| [Wav2Vec2-BERT encoder](#wav2vec2-bert-encoder), CTC and [frame classification](#wav2vec2-bert-frame-classification) | `wav2vec2-bert` |
+| [Wav2Vec2-BERT encoder](#wav2vec2-bert-encoder), CTC and [frame classification](#wav2vec2-bert-frame-classification), [speaker embeddings](#wav2vec2-bert-speaker-embeddings) | `wav2vec2-bert` |
 | Wav2Vec2-Conformer CTC | `wav2vec2-conformer` |
 | [Data2Vec Audio encoder and CTC](#data2vec-audio-ctc) | `data2vec-audio` |
 | [UniSpeech CTC](#unispeech-ctc), [encoder](#unispeech-encoder), [classification](#unispeech-classification) | `unispeech` |
@@ -4968,6 +4968,15 @@ No text vocabulary is needed.
 GPTQ and plain AWQ pack eight projections per block. The classifier and
 optional learned layer weights stay dense. CPU checks used a pretrained
 English encoder and a seeded head. Task accuracy remains unmeasured.
+
+### Wav2Vec2-BERT speaker embeddings
+
+Load a `Wav2Vec2BertForXVector` checkpoint with `add_adapter=False`.
+Use the audio processor on 16 kHz speech and pass `input_features` and
+`attention_mask` to the model. Each utterance needs at least two frames
+after the time-delay layers. Read `embeddings` for the speaker vector.
+GPTQ and plain AWQ pack eight projections per encoder layer and keep
+the time-delay network and speaker projections dense.
 
 ### Wav2Vec2-BERT CTC
 
