@@ -393,6 +393,24 @@ def test_mdbf_orthonormal_basis_handles_full_and_rank_deficient(device):
     )
 
 
+def test_mdbf_last_path_reuses_only_private_residual(device, monkeypatch):
+    weight = torch.randn(64, 128, device=device)
+    original = weight.clone()
+    config = MDBFConfig(target_bits=1.5, envelope_rank=2, paths=2, admm_steps=1)
+    actual = mdbf.encode_mdbf(weight, 16, config)
+    assert torch.equal(weight, original)
+
+    fit_path = mdbf._fit_path
+
+    def preserve_residual(*args, consume):
+        return fit_path(*args, consume=False)
+
+    monkeypatch.setattr(mdbf, "_fit_path", preserve_residual)
+    expected = mdbf.encode_mdbf(original, 16, config)
+    for name in expected:
+        assert torch.equal(actual[name], expected[name])
+
+
 def test_mdbf_encode_bounded_peak_and_deterministic(device):
     generator = torch.Generator(device=device).manual_seed(9)
     weight = torch.randn(64, 128, generator=generator, device=device)
@@ -431,14 +449,14 @@ def test_mdbf_encode_bounded_peak_and_deterministic(device):
             baseline_matmul_shapes=[((1024, 2048), (2048, 979), torch.float32)],
             device=device,
         )
-        encode.assert_within(96 * MIB, label="MDBF encode")
+        encode.assert_within(88 * MIB, label="MDBF encode")
     else:
         peak = _peak_mib(
             device,
             lambda: mdbf.encode_mdbf(big_weight, big_rank, big_config),
             big_weight,
         )
-        assert peak < 92.0, f"MDBF encode peak {peak:.1f} MiB exceeds 92 MiB"
+        assert peak < 86.0, f"MDBF encode peak {peak:.1f} MiB exceeds 86 MiB"
 
 
 def test_sinq_awq_candidate_proxy_tiling_and_bounds_peak(device, monkeypatch):

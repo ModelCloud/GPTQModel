@@ -242,11 +242,12 @@ def _encode_factor(parts, envelope_scale):
     return _pack_signs(negative), rows, rank
 
 
-def _fit_path(residual, rank, config, generator):
+def _fit_path(residual, rank, config, generator, *, consume=False):
     scale = residual.abs().amax()
     if not bool(scale > 0):
         scale = scale.new_ones(())
-    target = residual / scale
+    # Only earlier paths need the unscaled residual for the next subtraction.
+    target = residual.div_(scale) if consume else residual / scale
     envelope_scale = scale.sqrt().sqrt()
     u, v = _truncated_svd(target, rank, generator)
     u, parts_u = _project(u, config.envelope_rank, generator)
@@ -281,7 +282,7 @@ def encode_mdbf(weight, rank, config):
     paths = []
     with torch.autocast(device_type=residual.device.type, enabled=False):
         for path in range(config.paths):
-            u, v = _fit_path(residual, rank, config, generator)
+            u, v = _fit_path(residual, rank, config, generator, consume=path + 1 == config.paths)
             paths.append((u[0], v[0], u[1], u[2], v[1], v[2]))
             if path + 1 < config.paths:
                 residual.sub_(decode_factor(*u) @ decode_factor(*v).T)
