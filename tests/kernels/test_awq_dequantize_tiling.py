@@ -402,3 +402,20 @@ def test_trainable_scales_backward_across_group_slices(
     expected_grad = torch.zeros(groups, out_features, dtype=torch.float64)
     expected_grad.index_add_(0, group_ids, codes.double() - zeros.double()[group_ids])
     assert torch.equal(scales.grad, expected_grad.to(scale_dtype))
+
+
+@pytest.mark.parametrize("bits", [2, 8])
+@pytest.mark.parametrize("columns", [1024, 1021])
+def test_word_aligned_widths_unpack_in_one_code_plane(device, bits, columns):
+    from gptqmodel_torch.awq import _unpack_columnwise
+    from tests.test_awq_pack_rounding_scratch import _AllocationProbe
+
+    rows = 256
+    lanes = 32 // bits
+    words = (columns + lanes - 1) // lanes
+    packed = torch.randint(-(2**31), 2**31, (words, rows), dtype=torch.int32, device=device).t()
+    expected = _unpack_hand(packed, bits, columns)
+    with _AllocationProbe([packed]) as probe:
+        actual = _unpack_columnwise(packed, bits, columns, dtype=torch.int32)
+    assert torch.equal(actual.cpu(), expected.int())
+    assert probe.peak_bytes <= (rows * words + 1) * lanes * 4

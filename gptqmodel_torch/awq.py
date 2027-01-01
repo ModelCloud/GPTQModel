@@ -283,6 +283,19 @@ def _unpack_columnwise(
         unpacked = unpacked[..., :count] if count is not None else unpacked
         return unpacked if dtype is None else unpacked.to(dtype)
     count = count or (qtensor.shape[-1] * 32 // bits)
+    if (
+        bits in (2, 8)
+        and dtype == torch.int32
+        and qtensor.dtype == torch.int32
+        and qtensor.device.type in ("cpu", "cuda")
+        and qtensor.shape[-1] == (count * bits + 31) // 32
+    ):
+        # Every code fits inside one word. Write directly in natural order,
+        # even for transposed checkpoints, and trim the final padding lanes.
+        offsets = torch.arange(0, 32, bits, dtype=torch.int32, device=qtensor.device)
+        codes = torch.empty((*qtensor.shape, 32 // bits), dtype=dtype, device=qtensor.device)
+        torch.bitwise_right_shift(qtensor.unsqueeze(-1), offsets, out=codes)
+        return codes.bitwise_and_((1 << bits) - 1).flatten(-2)[..., :count]
     blocks = math.ceil(count / 32)
     words = torch.zeros((*qtensor.shape[:-1], blocks * bits), dtype=torch.int64, device=qtensor.device)
     packed_words = words[..., : qtensor.shape[-1]]
