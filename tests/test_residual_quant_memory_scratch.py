@@ -278,6 +278,19 @@ def test_mdbf_sign_pack_reuses_one_tile(device):
     assert mdbf._pack_signs(mask)[-1].item() == 31
 
 
+def test_mdbf_projection_keeps_one_sign_tile(device):
+    # Two full 16 MiB FP32 tiles followed by a partial tile.
+    amplitude = torch.ones(2049, 4096, device=device, dtype=torch.float32)
+    negative = torch.zeros_like(amplitude, dtype=torch.bool)
+    negative[:, ::2] = True
+    peak = _peak_mib(
+        device, lambda: mdbf._apply_negative_mask(amplitude, negative), amplitude, negative
+    )
+    assert peak < 18, f"MDBF projection sign scratch peaked at {peak:.2f} MiB"
+    assert torch.equal(amplitude < 0, negative)
+    assert torch.all(amplitude.abs() == 1)
+
+
 def test_mdbf_projection_negative_mask_chunked_matches_reference(device, monkeypatch):
     generator = torch.Generator(device=device).manual_seed(104)
     matrix = torch.randn(37, 29, generator=generator, device=device)
