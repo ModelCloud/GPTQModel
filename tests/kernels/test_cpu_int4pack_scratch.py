@@ -78,3 +78,28 @@ def test_int4pack_unpack_compiles_with_partial_block():
     packed = torch.randint(0, 256, (80, 64), dtype=torch.uint8)
     compiled = torch.compile(int4pack_to_codes, backend="aot_eager", fullgraph=True)
     assert torch.equal(compiled(packed, 64), int4pack_to_codes(packed, 64))
+
+
+@pytest.mark.skipif(not _aten_available(), reason="ATen CPU int4pack ops are unavailable")
+@pytest.mark.parametrize("reorder", [False, True])
+def test_gptq_checkpoint_inverse_bounds_large_planes(reorder):
+    from types import SimpleNamespace
+
+    from gptqmodel.nn_modules.qlinear._cpu_int4pack_layout import rebuild_gptq_qweight
+
+    # Two 1024-row tiles and a short final tile.
+    n, k = 2112, 2048
+    generator = torch.Generator().manual_seed(5013)
+    codes = torch.randint(16, (n, k), generator=generator, dtype=torch.int32)
+    order = torch.randperm(k, generator=generator) if reorder else torch.arange(k)
+    packed = torch.ops.aten._convert_weight_to_int4pack_for_cpu(codes[:, order], 1)
+    module = SimpleNamespace(
+        qweight=packed, out_features=n, pack_factor=8, bits=4,
+        _ret_idx_is_identity=lambda: not reorder, _build_ret_idx=lambda: order,
+    )
+    with _LiveBytesProbe(ignore=(packed, order)) as probe:
+        actual = rebuild_gptq_qweight(module)
+    fields = codes.view(n, -1, 8) << (4 * torch.arange(8))
+    expected = fields.sum(-1).int().t()
+    assert torch.equal(actual, expected)
+    assert probe.peak <= actual.nbytes + 4 * 1024 * 1024, probe.peak
