@@ -14,7 +14,7 @@ from ...quantization.mdbf import encode_mdbf, mdbf_rank, mdbf_shapes
 from ...utils.backend import BACKEND
 from ...utils.p2p import safe_move_to
 from ...utils.torch import as_torch_device
-from . import WeightOnlyQuantLinear, empty_linear_output
+from . import WeightOnlyQuantLinear
 from ._checkpoint_layout import TensorRule
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_epilogue_context
@@ -188,7 +188,7 @@ class MDBFLinear(WeightOnlyQuantLinear):
         if x.ndim == 0 or x.shape[-1] != self.in_features:
             raise ValueError(f"MDBF expected an input with {self.in_features} features.")
         if x.numel() == 0:
-            return empty_linear_output(x, self.out_features)
+            return self.empty_linear_output(x, operands=(self.bias,))
         with fp32_epilogue_context(x.device.type):
             rows = x.reshape(-1, self.in_features).float()
             output = rows.new_zeros((rows.shape[0], self.out_features))

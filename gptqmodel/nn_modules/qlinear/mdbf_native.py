@@ -14,7 +14,6 @@ from ...models._const import DEVICE, PLATFORM, normalize_device
 from ...quantization.config import FORMAT, METHOD
 from ...utils import mdbf_native
 from ...utils.backend import BACKEND
-from . import empty_linear_output
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_epilogue_context
 from .mdbf import MDBFLinear
@@ -127,7 +126,7 @@ class MDBFNativeLinear(MDBFLinear):
         if x.ndim == 0 or x.shape[-1] != self.in_features:
             raise ValueError(f"MDBF expected an input with {self.in_features} features.")
         if x.numel() == 0:
-            return empty_linear_output(x, self.out_features)
+            return super().forward(x)
 
         differentiable_bias = self.bias is not None and self.bias.requires_grad
         if torch.is_grad_enabled() and (x.requires_grad or differentiable_bias):

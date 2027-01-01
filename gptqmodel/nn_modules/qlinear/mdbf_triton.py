@@ -26,7 +26,6 @@ from ...quantization.mdbf_triton_kernel import (
     mdbf_triton_split_or_accumulate,
 )
 from ...utils.backend import BACKEND
-from . import empty_linear_output
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_epilogue_context
 from .mdbf import MDBFLinear
@@ -117,7 +116,7 @@ class MDBFTritonLinear(MDBFLinear):
         if x.ndim == 0 or x.shape[-1] != self.in_features:
             raise ValueError(f"MDBF expected an input with {self.in_features} features.")
         if x.numel() == 0:
-            return empty_linear_output(x, self.out_features)
+            return super().forward(x)
 
         differentiable_bias = self.bias is not None and self.bias.requires_grad
         if torch.is_grad_enabled() and (x.requires_grad or differentiable_bias):
