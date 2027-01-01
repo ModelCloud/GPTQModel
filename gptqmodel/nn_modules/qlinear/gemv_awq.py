@@ -553,13 +553,10 @@ class AwqGEMVTorchLinear(AwqGEMVLinear):
         )
         code_mask = (1 << self.bits) - 1
         groups = self.in_features // self.group_size
-        group_index = (
-            torch.arange(self.in_features, device=device) // self.group_size
-        )
-        return shifts, code_mask, group_index, groups
+        return shifts, code_mask, groups
 
     def _dequantize_weight_rows(
-        self, start: int, stop: int, shifts, code_mask, group_index, groups
+        self, start: int, stop: int, shifts, code_mask, groups
     ) -> torch.Tensor:
         """Return rows ``[start, stop)`` as FP32 ``[rows, in_features]``."""
 
@@ -570,23 +567,15 @@ class AwqGEMVTorchLinear(AwqGEMVLinear):
         if qzeros.dtype != torch.int32:
             qzeros = qzeros.to(torch.int32)
         rows = stop - start
-        codes = (
-            (qweight[:, :, None] >> shifts) & code_mask
-        ).reshape(rows, self.in_features)
-        zeros = (
-            (qzeros[:, :, None] >> shifts) & code_mask
-        ).reshape(rows, -1)
-        zeros = zeros.index_select(1, group_index)
-        scales = self.scales[start:stop, :groups].index_select(1, group_index)
-        codes_fp32 = codes.to(torch.float32)
+        codes = (qweight[:, :, None] >> shifts).bitwise_and_(code_mask)
+        weight = codes.reshape(rows, groups, self.group_size).float()
         del codes
-        zeros_fp32 = zeros.to(torch.float32)
-        del zeros
-        codes_fp32.sub_(zeros_fp32)
-        del zeros_fp32
-        scales_fp32 = scales.to(torch.float32)
-        codes_fp32.mul_(scales_fp32)
-        return codes_fp32
+        # Broadcast one FP32 zero and scale per group. Ignore padding in the
+        # final zero word and avoid gathering a full tile for either operand.
+        zeros = ((qzeros[:, :, None] >> shifts) & code_mask).reshape(rows, -1)
+        weight.sub_(zeros[:, :groups].float().reshape(rows, groups, 1))
+        weight.mul_(self.scales[start:stop, :groups].float().reshape(rows, groups, 1))
+        return weight.reshape(rows, self.in_features)
 
     def _dequantize_weight(self) -> torch.Tensor:
         """Return the packed GEMV words as a dense ``[in_features, out_features]``.
@@ -597,9 +586,9 @@ class AwqGEMVTorchLinear(AwqGEMVLinear):
         same precision the native/Triton kernels accumulate in.
         """
 
-        shifts, code_mask, group_index, groups = self._dequantize_metadata()
+        shifts, code_mask, groups = self._dequantize_metadata()
         return self._dequantize_weight_rows(
-            0, self.out_features, shifts, code_mask, group_index, groups
+            0, self.out_features, shifts, code_mask, groups
         ).t().contiguous()
 
     # Inference-only reader: never retain decoded weight tiles for autograd.
@@ -612,7 +601,7 @@ class AwqGEMVTorchLinear(AwqGEMVLinear):
         inputs = x.reshape(-1, x.shape[-1])
         input_dtype = inputs.dtype
         base_dtype = adapter_base_dtype(inputs, self.bias, self.adapter)
-        shifts, code_mask, group_index, groups = self._dequantize_metadata()
+        shifts, code_mask, groups = self._dequantize_metadata()
         # One wide reduction and a single rounding at the end: the FP32
         # accumulator is what the accelerator GEMV kernels use, so the portable
         # path is a reference for them rather than a lower-precision shortcut.
@@ -643,13 +632,14 @@ class AwqGEMVTorchLinear(AwqGEMVLinear):
             for start in range(0, self.out_features, tile_rows):
                 stop = min(start + tile_rows, self.out_features)
                 weight = self._dequantize_weight_rows(
-                    start, stop, shifts, code_mask, group_index, groups
+                    start, stop, shifts, code_mask, groups
                 )
                 if weight.device != inputs.device:
                     weight = weight.to(device=inputs.device)
                 # Keep the contiguous [in_features, rows] operand layout the
                 # old full-weight path used, so CPU BLAS rounding is unchanged.
                 product = torch.matmul(inputs_fp32, weight.t().contiguous())
+                del weight
                 if bias is not None:
                     tile_bias = bias[..., start:stop] if bias_has_output_axis else bias
                     if tile_bias.dtype == torch.float64 and product.dtype != torch.float64:
@@ -658,6 +648,7 @@ class AwqGEMVTorchLinear(AwqGEMVLinear):
                     else:
                         product.add_(tile_bias)
                 output[:, start:stop].copy_(product.to(dtype=base_dtype))
+                del product
 
         return finish_adapter(
             inputs, output, self.adapter, output_dtype=input_dtype
