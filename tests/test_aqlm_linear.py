@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from types import SimpleNamespace
+
 import pytest
 import torch
 
@@ -565,3 +567,24 @@ def test_aqlm_linear_rejects_out_of_range_signed12_state_before_copy(assign, inv
     state["codes"][0, 0] = torch.tensor([-2048, 2047])
     layer.load_state_dict(state, assign=assign)
     assert torch.equal(layer.codes, state["codes"])
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA memory statistics")
+def test_aqlm_load_signed_bytes_without_widening_codes():
+    layer = AQLMLinear(
+        bits=2, in_features=4096, out_features=1024, num_codebooks=2,
+        nbits_per_codebook=8, in_group_size=8, dtype=torch.float16,
+    )
+    result = SimpleNamespace()
+    result.codebooks = torch.ones((2, 256, 1, 8), device="cuda", dtype=torch.float16)
+    result.scales = torch.ones((1024, 1, 1, 1), device="cuda", dtype=torch.float16)
+    result.codes = torch.randint(-128, 128, layer.code_shape, device="cuda", dtype=torch.int8)
+    result.codes[0, 0] = torch.tensor([-128, 127], device="cuda", dtype=torch.int8)
+    torch.cuda.synchronize()
+    torch.cuda.reset_peak_memory_stats()
+    before = torch.cuda.memory_allocated()
+    layer.load_quant_result(result)
+    torch.cuda.synchronize()
+    peak = torch.cuda.max_memory_allocated() - before
+    assert torch.equal(layer.codes, result.codes)
+    assert peak < 2 * result.codes.nbytes

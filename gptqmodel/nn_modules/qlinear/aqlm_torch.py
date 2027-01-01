@@ -300,6 +300,10 @@ class AQLMLinear(WeightOnlyQuantLinear):
         bits = self.nbits_per_codebook
         if codes.numel() == 0 or codes.device.type == "meta":
             return
+        # A signed container that fits entirely in the declared field cannot
+        # hold an invalid code. Avoid widening a full int8 payload to int64.
+        if (codes.dtype == torch.int8 and bits >= 8) or (codes.dtype == torch.int16 and bits >= 16):
+            return
         lower = -(1 << (bits - 1))
         upper = (1 << (bits - 1)) - 1
         low_value, high_value = torch.aminmax(codes if codes.dtype == torch.int16 else codes.to(torch.int64))
