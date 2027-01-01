@@ -409,3 +409,19 @@ def test_cache_layers_restorable_checks_factory_and_live_layers():
     assert not cache_layers_restorable(framework_dynamic, frozenset({"dynamic"}))
     framework_dynamic.layer_class_to_replicate = framework.DynamicSlidingWindowLayer
     assert not cache_layers_restorable(framework_dynamic, frozenset({"dynamic"}))
+
+
+@pytest.mark.parametrize("device", _DEVICES)
+def test_fp8_batch_expansion_and_selection_preserve_history(device):
+    layer = cache.Fp8QuantizedLayer()
+    keys = torch.tensor([1., -1.], device=device).reshape(2, 1, 1, 1)
+    values = -2 * keys
+    layer.update(keys, values)
+    layer.batch_repeat_interleave(2)
+    layer.batch_select_indices(torch.tensor([3, 1, 2]))
+    rows = torch.tensor([1, 0, 1])
+    k, v = keys[rows], values[rows]
+    actual = layer.update(-k, -v)
+    torch.testing.assert_close(actual[0], torch.cat((k, -k), dim=2))
+    torch.testing.assert_close(actual[1], torch.cat((v, -v), dim=2))
+    assert layer.get_seq_length() == 2

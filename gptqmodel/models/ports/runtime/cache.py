@@ -1297,6 +1297,15 @@ class Fp8QuantizedLayer(BaseQuantizedLayer):
         values_to_return = self._dequantize(self._quantized_values)
         return keys_to_return, values_to_return
 
+    def batch_repeat_interleave(self, repeats: int) -> None:
+        if self.is_initialized:
+            keys, _ = self._quantized_keys
+            rows = torch.arange(keys.size(0), device=keys.device).repeat_interleave(repeats)
+            self.reorder_cache(rows)
+
+    def batch_select_indices(self, indices: torch.Tensor) -> None:
+        self.reorder_cache(indices)
+
     def reorder_cache(self, beam_idx: torch.LongTensor) -> None:
         """Reorders the cache for beam search. The per-tensor scale lets the FP8 states be reordered as-is."""
         if not self.is_initialized:
