@@ -423,7 +423,7 @@ from .definitions.vitpose import VitPoseQModel  # noqa: E402
 from .definitions.mobilevit import MobileViTQModel, mobilevit_definition  # noqa: E402
 from .definitions.levit import LevitFeaturesQModel, LevitQModel  # noqa: E402
 from .definitions.cvt import CvtFeaturesQModel, CvtQModel  # noqa: E402
-from .definitions.maskformer import MaskFormerQModel  # noqa: E402
+from .definitions.maskformer import MaskFormerFeaturesQModel, MaskFormerQModel  # noqa: E402
 from .definitions.mask2former import Mask2FormerQModel  # noqa: E402
 from .definitions.swin import SwinQModel, swin_definition  # noqa: E402
 from .definitions.beit import BeitQModel, beit_definition  # noqa: E402
@@ -1402,6 +1402,8 @@ def select_model_definition(model_type: str, config) -> type:
         return hiera_definition(getattr(config, "architectures", None))
     if model_type == "swinv2":
         return swinv2_definition(getattr(config, "architectures", None))
+    if model_type == "maskformer" and getattr(config, "architectures", None) == ["MaskFormerModel"]:
+        return MaskFormerFeaturesQModel
     if model_type == "swin":
         return swin_definition(getattr(config, "architectures", None))
 

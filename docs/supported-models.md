@@ -2619,6 +2619,12 @@ and inference. Decode the class and mask query logits using
 GPTQ and plain AWQ (4 bits, group size 32) quantize the last Swin stage’s 12 attention
 and MLP projections. The earlier stages, feature pyramid, DETR decoder and heads stay dense.
 
+For standalone features, set `architectures` to `["MaskFormerModel"]` in a local copy of the
+ADE20K checkpoint configuration. The loader accepts both the original `model.` prefix and
+standalone weights. It returns `encoder_last_hidden_state`, `pixel_decoder_last_hidden_state`
+and `transformer_decoder_last_hidden_state` without allocating either prediction head.
+Use the same RGB calibration and final-stage quantization settings as for segmentation.
+
 ### UperNet ConvNeXt Tiny
 
 [OpenMMLab UperNet ConvNeXt Tiny](https://huggingface.co/openmmlab/upernet-convnext-tiny/tree/876ffc56b819a829448f7e81e9f8606deef6fb65)

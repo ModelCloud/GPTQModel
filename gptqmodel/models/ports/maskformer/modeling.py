@@ -58,13 +58,15 @@ class SwinMaskBackbone(TypedModelBase):
     encoder_class = SwinEncoder
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
 
-    def __init__(self, config, width):
+    def __init__(self, config, width, *, with_head=True):
         super().__init__(config)
         c = config.backbone_config
         self.encoder = self.encoder_class(c)
         channels = [c.embed_dim << i for i in range(4)]
         self.hidden_states_norms = nn.ModuleList(nn.LayerNorm(w) for w in channels)
         self.queries_embedder = nn.Embedding(config.num_queries, width)
+        if not with_head:
+            return
         self.class_predictor = nn.Linear(width, config.num_labels + 1)
         self.mask_embedder = nn.Sequential(
             *[nn.Sequential(nn.Linear(width, width), nn.ReLU()) for _ in range(2)],
@@ -95,13 +97,14 @@ class MaskFormerSwinEncoder(SwinEncoder):
         return {"divide_scaling": True, "model_dtype_softmax": True}
 
 
-class MaskFormerForInstanceSegmentation(SwinMaskBackbone):
+class MaskFormerModel(SwinMaskBackbone):
+    with_head = False
     config_class = MaskFormerConfig
     encoder_class = MaskFormerSwinEncoder
     _supports_sdpa = False
 
     def __init__(self, config):
-        super().__init__(config, config.decoder_config.hidden_size)
+        super().__init__(config, config.decoder_config.hidden_size, with_head=self.with_head)
         channels = [config.backbone_config.embed_dim << i for i in range(4)]
         # The release retains the classification backbone norm alongside the four FPN norms.
         self.final_layernorm = nn.LayerNorm(channels[-1])
@@ -123,5 +126,20 @@ class MaskFormerForInstanceSegmentation(SwinMaskBackbone):
         positions = spatial_positions(valid, memory.shape[-1]).to(memory.dtype)
         queries = self.queries_embedder.weight.expand(x.shape[0], -1, -1)
         state = self.decoder(torch.zeros_like(queries), position_embeddings=queries, memory=memory, spatial=positions)
+        return MaskFormerOutput(
+            encoder_last_hidden_state=x,
+            pixel_decoder_last_hidden_state=pixels,
+            transformer_decoder_last_hidden_state=state,
+        )
+
+
+class MaskFormerForInstanceSegmentation(MaskFormerModel):
+    with_head = True
+
+    @can_return_tuple
+    def forward(self, pixel_values, pixel_mask=None, **kwargs):
+        output = super().forward(pixel_values, pixel_mask, return_dict=True)
+        state = output.transformer_decoder_last_hidden_state
+        pixels = output.pixel_decoder_last_hidden_state
         masks = torch.einsum("bqc,bchw->bqhw", self.mask_embedder(state), pixels)
-        return MaskFormerOutput(self.class_predictor(state), masks, features[-1], pixels, state)
+        return MaskFormerOutput(self.class_predictor(state), masks, **output)
