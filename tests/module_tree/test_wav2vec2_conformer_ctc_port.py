@@ -27,6 +27,7 @@ from gptqmodel.models.definitions.wav2vec2_conformer import (
     Wav2Vec2ConformerCTCQModel,
     Wav2Vec2ConformerEncoderQModel,
     Wav2Vec2ConformerFrameQModel,
+    Wav2Vec2ConformerXVectorQModel,
     wav2vec2_conformer_definition,
 )
 from gptqmodel.models.module_plan import ModulePlan
@@ -269,11 +270,18 @@ def test_standalone_conformer_features(tmp_path, checkpoint, method):
 
 
 @pytest.mark.parametrize(("mode", "method"), [("relative", GPTQConfig), ("rotary", AWQConfig)])
-@pytest.mark.parametrize("architecture", ["Wav2Vec2ConformerForSequenceClassification", "Wav2Vec2ConformerForAudioFrameClassification"])
+@pytest.mark.parametrize("architecture", [
+    "Wav2Vec2ConformerForSequenceClassification",
+    "Wav2Vec2ConformerForAudioFrameClassification",
+    "Wav2Vec2ConformerForXVector",
+])
 def test_conformer_classifier(tmp_path, mode, method, architecture):
     transformers = pytest.importorskip("transformers")
     options = settings(mode, architectures=[architecture], num_labels=3,
                        classifier_proj_size=16, use_weighted_layer_sum=mode == "rotary")
+    speaker = architecture == "Wav2Vec2ConformerForXVector"
+    if speaker:
+        options.update(tdnn_dim=(12, 16), tdnn_kernel=(3, 3), tdnn_dilation=(1, 2), xvector_output_dim=8)
     reference = getattr(transformers, architecture)(
         transformers.Wav2Vec2ConformerConfig(**options),
     ).eval()
@@ -282,7 +290,10 @@ def test_conformer_classifier(tmp_path, mode, method, architecture):
     cpu = PlacementConfig(device="cpu")
     dense = GPTQModel.load(tmp_path, placement=cpu, dtypes=DtypeConfig(compute=torch.float32), attn=EagerAttn())
     inputs = dense.processor(waveforms(), sampling_rate=16000)
-    torch.testing.assert_close(dense(**inputs).logits, reference(**inputs).logits, atol=1e-5, rtol=1e-5)
+    fields = ("logits", "embeddings") if speaker else ("logits",)
+    actual, expected = dense(**inputs), reference(**inputs)
+    for field in fields:
+        torch.testing.assert_close(actual[field], expected[field], atol=1e-5, rtol=1e-5)
     quant = method(bits=4, group_size=16, placement=cpu, offload=OffloadConfig(enabled=False), fallback=None)
     load = {"dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH, "attn": SDPAttn()}
     model = GPTQModel.load(tmp_path, quantization=quant, **load)
@@ -296,16 +307,19 @@ def test_conformer_classifier(tmp_path, mode, method, architecture):
     if reference.config.use_weighted_layer_sum:
         weights = packed.model.layer_weights
         torch.testing.assert_close(weights, reference.layer_weights.to(weights), atol=0, rtol=0)
-    for name in ("projector", "classifier") if architecture == "Wav2Vec2ConformerForSequenceClassification" else ("classifier",):
+    for name in ("projector", "classifier") if not architecture.endswith("FrameClassification") else ("classifier",):
         head = getattr(packed.model, name)
         torch.testing.assert_close(head.weight, getattr(reference, name).weight.to(head.weight), atol=0, rtol=0)
     batch = packed.processor(waveforms(), sampling_rate=16000).to(dtype=torch.bfloat16)
-    torch.testing.assert_close(packed(**batch).logits, model(**batch).logits, atol=0, rtol=0)
+    restored, original = packed(**batch), model(**batch)
+    for field in fields:
+        torch.testing.assert_close(restored[field], original[field], atol=0, rtol=0)
 
 
 @pytest.mark.parametrize(("architecture", "expected"), [
     ("Wav2Vec2ConformerForSequenceClassification", Wav2Vec2ConformerClassificationQModel),
     ("Wav2Vec2ConformerForAudioFrameClassification", Wav2Vec2ConformerFrameQModel),
+    ("Wav2Vec2ConformerForXVector", Wav2Vec2ConformerXVectorQModel),
 ])
 def test_conformer_classifier_plan(architecture, expected):
     definition = wav2vec2_conformer_definition([architecture])

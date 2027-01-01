@@ -5046,6 +5046,14 @@ Use processor batches directly for calibration. GPTQ and AWQ pack eight
 projections per encoder block and preserve the dense frame classifier and
 optional layer weights. No transcript vocabulary is required.
 
+### Wav2Vec2-Conformer speaker embeddings
+
+Load a `Wav2Vec2ConformerForXVector` checkpoint with `GPTQModel.load` and
+pass mono 16 kHz waveforms through its audio processor. Read `embeddings`
+for one speaker vector per utterance. GPTQ and AWQ pack eight projections
+per encoder block and preserve the time-delay network, statistics pooling
+and speaker head in floating point. No tokenizer is required.
+
 ### Wav2Vec2-Conformer CTC
 
 For acoustic features without transcript decoding, see the [standalone encoder](#wav2vec2-conformer-encoder).
