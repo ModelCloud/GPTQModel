@@ -352,3 +352,24 @@ def test_vptq_group_major_gather_materializes_one_weight(device, dtype):
     assert torch.equal(actual, expected)
     # Gathered FP16 vectors, the final matrix and a metadata allowance.
     assert probe.peak < (3 << 20) + actual.nbytes
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+def test_vptq_codebook_bound_avoids_full_magnitude_copy(device, dtype):
+    from gptqmodel.nn_modules.qlinear.vptq_torch import _codebook_absmax
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    weight = torch.full((2, 65536 * 8), -1.0, dtype=dtype, device=device)
+    weight[0, -1] = -17
+    weight[1, 0] = 16
+    probe = LiveBytes(ignore=(weight,))
+    with probe:
+        bound = _codebook_absmax(weight)
+    assert probe.peak < 1024
+    assert torch.equal(bound, weight.abs().max().float())
+    weight[1, 0] = float("inf")
+    assert _codebook_absmax(weight).isposinf()
+    weight[0, 0] = float("nan")
+    assert _codebook_absmax(weight).isnan()

@@ -77,6 +77,15 @@ _VPTQ_PREFILL_WIDE_OUT_THRESHOLD = 8192
 _VPTQ_RESIDUAL_TILE_BYTES = 16 * 1024 * 1024
 
 
+def _codebook_absmax(weight: torch.Tensor) -> torch.Tensor:
+    # Avoid a codebook-sized absolute-value copy on large tables. Keep the
+    # simpler reduction for small tables and devices without native aminmax.
+    if weight.device.type in ("cpu", "cuda") and weight.nbytes >= 1024 * 1024:
+        low, high = torch.aminmax(weight)
+        return torch.maximum(low.abs(), high).float()
+    return weight.abs().max().float()
+
+
 def _vptq_prefill_chunk_rows(module: "VPTQLinear", x: torch.Tensor, rows: int):
     """Return the prefill row chunk for the FP32 reduction product plane."""
 
@@ -882,11 +891,11 @@ class VPTQLinear(WeightOnlyQuantLinear):
         if weight.numel() == 0 or weight.device.type == "meta":
             return 0.0
         with torch.no_grad():
-            bound = weight.detach().abs().max().float()
+            bound = _codebook_absmax(weight.detach())
             if self.enable_residual:
-                bound = bound + self.res_centroids.weight.detach().abs().max().float()
+                bound = bound + _codebook_absmax(self.res_centroids.weight.detach())
             if self.enable_outlier:
-                outlier = self.outlier_centroids.weight.detach().abs().max().float()
+                outlier = _codebook_absmax(self.outlier_centroids.weight.detach())
                 bound = torch.maximum(bound, outlier)
             if not self.enable_norm:
                 return float(bound.item())
