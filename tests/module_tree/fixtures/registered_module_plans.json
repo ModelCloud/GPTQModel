@@ -45,6 +45,7 @@
     "altclip": "AltCLIPQModel",
     "altclip_vision_model": "AltCLIPVisionQModel",
     "chinese_clip": "ChineseCLIPQModel",
+    "chinese_clip_vision_model": "ChineseCLIPVisionQModel",
     "clap": "ClapQModel",
     "lxmert": "LxmertQModel",
     "layoutlm": "LayoutLMQModel",

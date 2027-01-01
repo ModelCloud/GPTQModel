@@ -214,6 +214,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [FLAVA](#flava) | `flava` |
 | [AltCLIP](#altclip) | `altclip` |
 | [AltCLIP Vision](#altclip-vision) | `altclip_vision_model` |
+| [Chinese CLIP vision](#chinese-clip-vision) | `chinese_clip_vision_model` |
 | [Chinese CLIP](#chinese-clip) | `chinese_clip` |
 | [LayoutLM Base, document QA and token classification](#layoutlm-base) | `layoutlm` |
 | [LXMERT VQA](#lxmert-vqa) | `lxmert` |
@@ -2022,6 +2023,18 @@ Calibrate with image-only rows from `dict(model.processor(images=image))`.
 GPTQ and plain AWQ pack Q, K, V, attention output and both feed-forward
 projections in each vision layer. The text tower, embedding layers, norms,
 feature projections and logit scale stay dense. AWQ folds no scales.
+
+### Chinese CLIP vision
+
+For image features alone, save the [Chinese CLIP](#chinese-clip) snapshot's
+`vision_config` as a separate `config.json` with model type
+`chinese_clip_vision_model` and architecture `ChineseCLIPVisionModel`.
+Copy `preprocessor_config.json` and save the `vision_model.` tensors in
+`model.safetensors` with that prefix removed. The standalone encoder takes
+`pixel_values` and returns `last_hidden_state` and the normalized class
+token in `pooler_output`. It requires no vocabulary. GPTQ and plain AWQ
+pack the same six projections per block as the joint model.
+
 ### LayoutLMv3 Base
 
 Load [Microsoft LayoutLMv3 Base](https://huggingface.co/microsoft/layoutlmv3-base/tree/cfbbbff0762e6aab37086fdd4739ad14fe7d5db4)

@@ -161,6 +161,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "altclip": {"default": _released("altclip/config.json")},
     "altclip_vision_model": {"default": _released("altclip/config.json", "vision_config")},
     "chinese_clip": {"default": _released("chinese_clip/config.json")},
+    "chinese_clip_vision_model": {"default": _released("chinese_clip_vision_model/config.json")},
     "clap": {"default": _released("clap/config.json")},
     "layoutlm": {"default": _released("layoutlm/config.json")},
     "lxmert": {"default": _released("lxmert/config.json")},
