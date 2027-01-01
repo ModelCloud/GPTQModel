@@ -241,13 +241,20 @@ def _restore_scale(reconstruction: torch.Tensor, rms: torch.Tensor) -> torch.Ten
     return reconstruction.mul_(math.sqrt(reconstruction.shape[-1])).mul_(rms.unsqueeze(-1))
 
 
+def _gather_centroids(centroids: torch.Tensor, indices: torch.Tensor) -> torch.Tensor:
+    if indices.dtype == torch.int32:
+        # Advanced indexing would widen the entire plane back to int64.
+        return centroids.index_select(0, indices.flatten()).view_as(indices)
+    return centroids[indices]
+
+
 def _dequantize_mse(
     indices: torch.Tensor,
     rms: torch.Tensor,
     centroids: torch.Tensor,
     signs: torch.Tensor,
 ) -> torch.Tensor:
-    gathered = centroids[indices]
+    gathered = _gather_centroids(centroids, indices)
     del indices
     return _restore_scale(_unrotate(gathered, signs, consume=True), rms)
 
@@ -261,7 +268,7 @@ def _dequantize_prod(
     signs: torch.Tensor,
     qjl_signs: torch.Tensor,
 ) -> torch.Tensor:
-    gathered = centroids[indices]
+    gathered = _gather_centroids(centroids, indices)
     del indices
     mse_reconstruction = _unrotate(gathered, signs, consume=True)
     del gathered
@@ -535,6 +542,7 @@ class TurboQuantLayer(CacheLayerMixin):
             return self._empty()
         # Materialize keys before unpacking values so the packed-code buffers
         # for the two halves never overlap with each other's dense scratch.
+        narrow = self.device.type == "cuda"
         key_rms = self._packed_field("k_rms")
         scale = None
         if self._mu_k is not None and self.dtype != torch.float16:
@@ -549,7 +557,9 @@ class TurboQuantLayer(CacheLayerMixin):
             key_qjl = (packed.unsqueeze(-1) >> shifts).bitwise_and_(1).flatten(-2)[..., :self.head_dim]
             del packed
             keys = _dequantize_prod(
-                _unpack_codes(self._packed_field("k_indices"), self._key_mse_bits, self.head_dim),
+                _unpack_codes(
+                    self._packed_field("k_indices"), self._key_mse_bits, self.head_dim, out_int32=narrow
+                ),
                 key_rms,
                 key_residual_norm,
                 key_qjl,
@@ -560,7 +570,9 @@ class TurboQuantLayer(CacheLayerMixin):
             del key_residual_norm, key_qjl
         else:
             keys = _dequantize_mse(
-                _unpack_codes(self._packed_field("k_indices"), self._key_mse_bits, self.head_dim),
+                _unpack_codes(
+                    self._packed_field("k_indices"), self._key_mse_bits, self.head_dim, out_int32=narrow
+                ),
                 key_rms,
                 self._key_centroids,
                 self._mse_signs,
@@ -579,7 +591,9 @@ class TurboQuantLayer(CacheLayerMixin):
         del scale
         value_rms = self._packed_field("v_rms")
         values = _dequantize_mse(
-            _unpack_codes(self._packed_field("v_indices"), self._value_bits, self.head_dim),
+            _unpack_codes(
+                self._packed_field("v_indices"), self._value_bits, self.head_dim, out_int32=narrow
+            ),
             value_rms,
             self._value_centroids,
             self._mse_signs,

@@ -121,20 +121,23 @@ def _pack_codes(codes: torch.Tensor, bits: int) -> torch.Tensor:
     ).reshape(*codes.shape[:-1], num_groups * bits).to(torch.uint8)
 
 
-def _unpack_codes(packed: torch.Tensor, bits: int, width: int) -> torch.Tensor:
+def _unpack_codes(packed: torch.Tensor, bits: int, width: int, *, out_int32: bool = False) -> torch.Tensor:
     """Unpack ``bits``-wide codes and trim the padding to ``width``."""
+    # Eight codes fit a signed 32-bit word through four bits. Masking
+    # after the arithmetic shift discards any sign extension.
+    dtype = torch.int32 if out_int32 and bits <= 4 else torch.int64
     if packed.shape[-1] == 0 or width == 0:
-        return torch.empty((*packed.shape[:-1], width), dtype=torch.int64, device=packed.device)
+        return torch.empty((*packed.shape[:-1], width), dtype=dtype, device=packed.device)
     num_groups = packed.shape[-1] // bits
-    grouped = packed.reshape(*packed.shape[:-1], num_groups, bits).to(torch.int64)
-    byte_shifts = torch.arange(bits, dtype=torch.int64, device=packed.device) * 8
-    packed_words = torch.bitwise_left_shift(grouped, byte_shifts).sum(dim=-1)
+    grouped = packed.reshape(*packed.shape[:-1], num_groups, bits).to(dtype)
+    byte_shifts = torch.arange(0, bits * 8, 8, dtype=dtype, device=packed.device)
+    packed_words = torch.bitwise_left_shift(grouped, byte_shifts).sum(dim=-1, dtype=dtype)
     # Drop widened bytes before allocating the dense index plane.
     del grouped
-    shifts = torch.arange(8, dtype=torch.int64, device=packed.device) * bits
-    # Write the shifted codes directly into their final int64 buffer and mask
-    # in place, instead of materializing a second full-size int64 tensor.
-    codes = torch.empty((*packed.shape[:-1], num_groups, 8), dtype=torch.int64, device=packed.device)
+    shifts = torch.arange(0, 8 * bits, bits, dtype=dtype, device=packed.device)
+    # Write the shifted codes directly into their final index buffer and mask
+    # in place, instead of materializing a second full-size index tensor.
+    codes = torch.empty((*packed.shape[:-1], num_groups, 8), dtype=dtype, device=packed.device)
     torch.bitwise_right_shift(packed_words.unsqueeze(-1), shifts, out=codes)
     codes.bitwise_and_((1 << bits) - 1)
     return codes.reshape(*packed.shape[:-1], num_groups * 8)[..., :width]
