@@ -947,6 +947,16 @@
       }
     }
   },
+  "sam2_vision_model": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/sam2_vision_model/config.json"},
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-1", "groups": []}
+        ]
+      }
+    }
+  },
   "seggpt": {
     "default": {
       "spec": {"fixture": "fixtures/ports/seggpt/config.json"},

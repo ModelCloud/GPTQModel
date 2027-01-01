@@ -257,6 +257,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SAM ViT-B](#sam-vit-b) | `sam` |
 | [SAM HQ ViT-B](#sam-hq-vit-b) | `sam_hq` |
 | [SAM 2.1 Hiera Tiny](#sam-21-hiera-tiny) | `sam2_video` |
+| [SAM 2.1 vision](#sam-21-vision) | `sam2_vision_model` |
 | [SegGPT ViT Large](#seggpt-vit-large) | `seggpt` |
 | [ViTMatte Small](#vitmatte-small) | `vitmatte` |
 | [DPT encoder](#dpt-encoder), [DPT Large](#dpt-large), [DPT Large ADE20K](#dpt-large-ade20k) | `dpt` |
@@ -2934,6 +2935,22 @@ the original size before thresholding at zero.
 Calibrate with batches of `pixel_values`. GPTQ and plain AWQ pack eight
 projections across the final two Hiera blocks. The first ten blocks,
 transition shortcut, pyramid neck, prompt encoder and mask decoder stay dense.
+
+### SAM 2.1 vision
+
+For a standalone Hiera Tiny encoder, use the `vision_config` object from
+[SAM 2.1 Tiny](https://huggingface.co/facebook/sam2.1-hiera-tiny) as
+`config.json` with `architectures` set to `["Sam2VisionModel"]`. Copy the
+image processor configuration and save the `vision_encoder.` weights as
+`model.safetensors`, removing that prefix. The model type is
+`sam2_vision_model`.
+
+Pass RGB `pixel_values` with height and width divisible by 32. The encoder
+returns channel-last `last_hidden_state` at stride 32, plus channel-first
+`fpn_hidden_states` and `fpn_position_encoding` at strides 4, 8 and 16.
+These features precede prompt conditioning and memory addition.
+GPTQ and plain AWQ quantize the eight attention and MLP projections in the
+last two blocks. The transition shortcut and pyramid convolutions stay dense.
 
 ### SegGPT ViT Large
 
