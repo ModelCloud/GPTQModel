@@ -365,7 +365,8 @@ def _dequantize_int8_weight(
     (for example ``2**-145``) and erases every finite value in that row.
     """
 
-    return (weight.to(torch.float32) / 127.0) * weight_scb.to(torch.float32).unsqueeze(1)
+    tile = weight.to(torch.float32, copy=True)
+    return tile.div_(127.0).mul_(weight_scb.to(torch.float32).unsqueeze(1))
 
 
 def _int8_imma_misaligned(in_features: int, out_features: int) -> bool:
@@ -1241,6 +1242,7 @@ class BitsAndBytesLinear(WeightOnlyQuantLinear):
                         weight.t(),
                     )
                 )
+                del weight
 
         if bias is not None:
             output.add_(bias.to(torch.float32))

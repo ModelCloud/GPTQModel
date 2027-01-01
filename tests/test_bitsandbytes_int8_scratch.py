@@ -238,3 +238,20 @@ def test_int8_epilogue_releases_scratch_between_chunks(monkeypatch):
     )
     assert len(previous) == 3
     assert torch.equal(out, product.half() + 1)
+
+
+@torch.inference_mode()
+def test_int8_misaligned_recompute_releases_weight_tiles():
+    from tests.kernels.test_torch_int8_repack_scratch import _LiveBytesProbe
+
+    # The CUDA fallback for K divisible by four but not sixteen shares
+    # the CPU recompute. Include two full tiles and a short final tile.
+    layer = _prefill_kernel(torch.float32, in_features=1028, out_features=512)
+    x = torch.randn(32, 1028)
+    probe = _LiveBytesProbe(ignore=(x, *layer.buffers()))
+    with probe:
+        actual = layer._int8_dequant_tiled_forward(x, layer.bias)
+    reference = x.double() @ (layer.weight.double() / 127 * layer.weight_scb[:, None]).T
+    torch.testing.assert_close(actual, (reference + layer.bias).float(), rtol=1e-5, atol=2e-6)
+    # One private FP32 tile plus the output and product.
+    assert probe.peak < 1.5 * 2**20, probe.peak
