@@ -1070,6 +1070,7 @@ class QuantizedLayer(BaseQuantizedLayer):
         # Lazy initialization
         if not self.is_initialized:
             self.lazy_initialization(key_states, value_states)
+            self._logical_batch_size = key_states.size(0)
             self._quantized_keys = self._quantize(key_states.contiguous(), axis=self.axis_key)
             self._quantized_values = self._quantize(value_states.contiguous(), axis=self.axis_value)
             return key_states, value_states
@@ -1095,6 +1096,16 @@ class QuantizedLayer(BaseQuantizedLayer):
 
         return keys_to_return, values_to_return
 
+    def batch_select_indices(self, indices: torch.Tensor) -> None:
+        self.reorder_cache(indices)
+
+    def batch_repeat_interleave(self, repeats: int) -> None:
+        if self.is_initialized:
+            # Packed layouts are backend-specific. Expand logical rows before
+            # composing with any deferred beam permutation.
+            rows = torch.arange(self._logical_batch_size, device=self.device)
+            self.reorder_cache(rows.repeat_interleave(repeats))
+
     def reorder_cache(self, beam_idx: torch.LongTensor) -> None:
         """Reorders this layer's cache for beam search."""
         if not self.is_initialized:
@@ -1103,6 +1114,7 @@ class QuantizedLayer(BaseQuantizedLayer):
         # Deferred to the next `update`, which dequantizes the states anyway. It is cloned as `beam_idx` belongs to
         # the caller, and composed with any pending one to cover several reorders in a row.
         beam_idx = beam_idx.to(self.device)
+        self._logical_batch_size = beam_idx.numel()
         self._pending_beam_idx = (
             beam_idx.clone() if self._pending_beam_idx is None else self._pending_beam_idx.index_select(0, beam_idx)
         )
