@@ -17,6 +17,7 @@ from ..wav2vec2.modeling import (
     Wav2Vec2EncoderLayer,
     Wav2Vec2ForAudioFrameClassification,
     Wav2Vec2ForCTC,
+    Wav2Vec2ForSequenceClassification,
     Wav2Vec2Model,
     Wav2Vec2PositionEmbedding,
 )
@@ -141,6 +142,14 @@ class WavLMForXVector(XVectorModel):
     base_model_prefix = "wavlm"
     acoustic_model_class = WavLMModel
     attn_features = XVectorModel.attn_features - {FEATURE.ATTN_SDPA}
+    no_split_modules = ["WavLMEncoderLayer"]
+
+
+class WavLMForSequenceClassification(Wav2Vec2ForSequenceClassification):
+    config_class = WavLMConfig
+    base_model_prefix = "wavlm"
+    acoustic_model_class = WavLMModel
+    attn_features = Wav2Vec2ForSequenceClassification.attn_features - {FEATURE.ATTN_SDPA}
     no_split_modules = ["WavLMEncoderLayer"]
 
 

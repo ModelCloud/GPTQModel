@@ -48,6 +48,16 @@ class WavLMXVectorQModel(WavLMCTCQModel):
     lm_head = "classifier"
 
 
+class WavLMSequenceClassificationQModel(WavLMXVectorQModel):
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
+    SUPPORTS = caps.EAGER
+
+    loader = replace(
+        WavLMXVectorQModel.loader,
+        model_class="gptqmodel.models.ports.wavlm.modeling.WavLMForSequenceClassification",
+    )
+
+
 class WavLMFrameClassificationQModel(WavLMXVectorQModel):
     TRAITS = frozenset({caps.TRAIT.AUDIO})
     SUPPORTS = caps.EAGER
@@ -75,6 +85,8 @@ class WavLMEncoderQModel(Wav2Vec2EncoderQModel):
 def wavlm_definition(architectures):
     if "WavLMModel" in (architectures or ()):
         return WavLMEncoderQModel
+    if "WavLMForSequenceClassification" in (architectures or ()):
+        return WavLMSequenceClassificationQModel
     if "WavLMForAudioFrameClassification" in (architectures or ()):
         return WavLMFrameClassificationQModel
     if "WavLMForXVector" in (architectures or ()):

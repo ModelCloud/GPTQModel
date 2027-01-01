@@ -352,7 +352,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Granite Speech 5.0 TurboCTC](#granite-speech-50-turboctc) | `granite_speech5_ctc` |
 | [SEW CTC and encoder features](#sew-ctc) | `sew` |
 | [SEW-D CTC and encoder features](#sew-d-ctc) | `sew-d` |
-| [WavLM encoder](#wavlm-encoder), [WavLM CTC](#wavlm-ctc), [WavLM XVector](#wavlm-xvector), [WavLM frame classification](#wavlm-frame-classification) | `wavlm` |
+| [WavLM encoder](#wavlm-encoder), [WavLM CTC](#wavlm-ctc), [WavLM XVector](#wavlm-xvector), [WavLM sequence classification](#wavlm-sequence-classification), [WavLM frame classification](#wavlm-frame-classification) | `wavlm` |
 | Whisper audio-to-text, standalone decoder and audio classification | `whisper` |
 | T5 and FLAN-T5 | `t5` |
 | mT5 | `mt5` |
@@ -5351,6 +5351,15 @@ For calibration, supply processor batches as rows. GPTQ and plain AWQ pack
 the 72 attention and MLP projections in the acoustic encoder. The relative
 position gates, learned layer mixture, time-delay network, statistics
 pooling and speaker projections stay dense.
+
+### WavLM sequence classification
+
+Load the [Russian emotion classifier](https://huggingface.co/Aniemore/wavlm-emotion-russian-resd/tree/7a4ca18b34adff59b56b451acc7ff44fc43a12dc)
+with `model = GPTQModel.load("Aniemore/wavlm-emotion-russian-resd")`. Pass 16 kHz
+waveforms through `model.processor` and preserve the attention mask when batching.
+The classifier pools valid frames and returns one logit vector per utterance.
+GPTQ and plain AWQ pack six projections per encoder layer and keep the relative
+position gates, projector and classifier dense. No tokenizer is required.
 
 ### WavLM frame classification
 
