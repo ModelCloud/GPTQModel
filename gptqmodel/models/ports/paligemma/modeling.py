@@ -109,6 +109,11 @@ class PaliGemmaModel(ImageTokenDecoder, PaliGemmaModelBase):
         if image is not None:
             features = image.pooler_output
             slots = self.get_placeholder_mask(input_ids, inputs_embeds, features)
+            # Each prompt may consume zero or more whole images. A batch total
+            # alone would allow the flattened scatter to split one across rows.
+            if slots.size(0) > 1 and features.ndim == 3 and features.size(1):
+                if (slots.sum(1) % features.size(1)).any():
+                    raise ValueError("Each PaliGemma prompt must contain placeholders for complete images")
             inputs_embeds = inputs_embeds.masked_scatter(slots, features.to(inputs_embeds))
 
         past = 0 if cache is None else cache.get_seq_length()

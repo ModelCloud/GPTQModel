@@ -83,3 +83,17 @@ def test_quantization_reload(tmp_path, model, method):
     for key, value in model.model.vision_tower.state_dict().items():
         tensor = m.model.vision_tower.state_dict()[key]
         assert torch.equal(tensor, value.to(tensor.dtype))
+
+
+@torch.no_grad()
+@pytest.mark.parametrize("embedded", [False, True])
+def test_complete_images_stay_within_prompt(model, embedded):
+    pixels = torch.randn(2, 3, 16, 16)
+    images = model.get_image_features(pixels)
+    assert images.pooler_output.shape[:2] == (2, 16)
+    ids = torch.tensor([[61] * 15 + [3, 4], [61] * 17])
+    inputs = {"inputs_embeds": model.get_input_embeddings()(ids)} if embedded else {"input_ids": ids}
+    with pytest.raises(ValueError, match="complete images"):
+        model(**inputs, mm_encoder_outputs={"image": images})
+    grouped = torch.tensor([[61] * 32, [3] * 32])
+    assert model(input_ids=grouped, pixel_values=pixels).logits.isfinite().all()
