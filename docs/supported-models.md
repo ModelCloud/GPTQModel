@@ -3261,6 +3261,16 @@ flowchart LR
     Decoder --> Boxes[Boxes relative to reference points]
 ```
 
+#### Conditional DETR features
+
+To extract features, set `"architectures": ["ConditionalDetrModel"]` in a
+local copy of the release config and load the directory with `GPTQModel.load`.
+Both root-level and `model.`-prefixed weights work. The same 36 encoder
+projections can be packed. Use `last_hidden_state` for decoder queries,
+`encoder_last_hidden_state` for spatial memory and `reference_points`
+for normalized query centers shaped `[queries, batch, 2]`. This route omits
+the detection heads, so skip object detection postprocessing.
+
 ### RF-DETR Seg Nano
 
 Load [Roboflow RF-DETR Seg Nano](https://huggingface.co/Roboflow/rf-detr-seg-nano/tree/472badbc863609789ce1f69311244c670bdfd2b9)

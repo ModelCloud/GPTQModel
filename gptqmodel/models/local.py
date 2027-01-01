@@ -338,6 +338,11 @@ def local_model_loader_for_config(payload):
 
         return sewd_definition(payload.get("architectures")).loader
 
+    if payload.get("model_type") == "conditional_detr" and payload.get("architectures") == ["ConditionalDetrModel"]:
+        from .definitions.conditional_detr import ConditionalDetrFeaturesQModel
+
+        return ConditionalDetrFeaturesQModel.loader
+
     if payload.get("model_type") == "detr":
         from .definitions.detr import detr_definition
 
