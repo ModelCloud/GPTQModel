@@ -350,3 +350,17 @@ def test_column_tiles_handle_odd_output_widths(monkeypatch, out_features, dtype)
     with torch.inference_mode():
         full = module(x, bias=bias)
     assert torch.equal(tiled, full)
+
+
+@pytest.mark.parametrize("ragged", [False, True])
+def test_int8_checkpoint_inverse_peak(ragged):
+    checkpoint = _packed_checkpoint(1024, 512, 128, sym=True, ragged=ragged)
+    module = _build_checkpoint_module(checkpoint, 1024, 512, 128, True, ragged)
+    module.transform_cpu(torch.float32)
+    expected = checkpoint["qweight"]
+    peak, actual = _peak_bytes(
+        lambda: module._rebuild_checkpoint_qweight((expected.shape, expected.dtype)),
+        ignore=module.buffers(),
+    )
+    assert torch.equal(actual, expected)
+    assert peak <= 5 * expected.nbytes, peak
