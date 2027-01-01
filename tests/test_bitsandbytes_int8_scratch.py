@@ -255,3 +255,33 @@ def test_int8_misaligned_recompute_releases_weight_tiles():
     torch.testing.assert_close(actual, (reference + layer.bias).float(), rtol=1e-5, atol=2e-6)
     # One private FP32 tile plus the output and product.
     assert probe.peak < 1.5 * 2**20, probe.peak
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA allocation accounting")
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+def test_int8_quantizer_releases_previous_row_codes(monkeypatch, dtype):
+    backend = sys.modules[BitsAndBytesLinear.__module__]
+    tile = 2 << 20
+    monkeypatch.setattr(backend, "_INT8_NATIVE_QUANT_MAX_ELEMENTS", tile)
+    monkeypatch.setattr(backend, "_INT8_FP32_QUANT_CHUNK_ELEMENTS", tile)
+    # Two full tiles and a tail. A fixed row maximum keeps code values exact.
+    x = torch.randint(-126, 127, (2049, 2048), device="cuda").to(dtype)
+    x[:, 0] = 127
+
+    def quantize():
+        if dtype == torch.float16:
+            return backend._int8_vectorwise_quant_native_chunked(x, in_features=x.shape[1])
+        return _int8_vectorwise_quant_fp32(x)
+
+    quantize()
+    baseline = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+    codes, stats, _ = quantize()
+    peak = torch.cuda.max_memory_allocated() - baseline
+    assert torch.equal(codes, x.to(torch.int8))
+    assert torch.equal(stats, torch.full_like(stats, 127))
+    # Besides the destination allow one code tile, the portable FP32
+    # work tile if needed, and slack for stats and allocator rounding.
+    scratch = tile if dtype == torch.float16 else 5 * tile
+    assert peak <= codes.nbytes + scratch + (1 << 20), peak

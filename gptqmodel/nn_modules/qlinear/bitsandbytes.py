@@ -473,6 +473,7 @@ def _int8_vectorwise_quant_native_chunked(
             stats = torch.empty((rows,), dtype=chunk_stats.dtype, device=chunk_stats.device)
         codes[start:end] = chunk_codes
         stats[start:end] = chunk_stats
+        del chunk_codes, chunk_stats, chunk_outliers
     if stats is None:  # pragma: no cover - the caller never passes an empty row set
         stats = torch.empty((rows,), dtype=torch.float32, device=x.device)
     return codes, stats, None
@@ -548,6 +549,7 @@ def _int8_vectorwise_quant_fp32(
         chunk_codes, chunk_absmax = _quantize_chunk(flat[start:end])
         codes[start:end] = chunk_codes
         row_absmax[start:end] = chunk_absmax
+        del chunk_codes, chunk_absmax
     return codes, row_absmax, None
 
 
