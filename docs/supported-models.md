@@ -1715,6 +1715,11 @@ For GPTQ or plain AWQ, calibrate with one processor output per image. Use
 group size 64 for the 192-wide encoder. Both methods pack 72 attention and
 MLP projections. The embeddings, norms and both classifiers stay dense.
 
+Single-head checkpoints with `architectures` set to
+`["DeiTForImageClassification"]` use `classifier.weight` and `classifier.bias`.
+The encoder keeps the distillation token, but only the class token feeds the
+dense classifier. Use the same image calibration and read `outputs.logits`.
+
 For image features, make a local copy of the release and set `architectures`
 in its `config.json` to `["DeiTModel"]`. Load that directory with the same
 arguments. The encoder skips both classifiers and returns `last_hidden_state`

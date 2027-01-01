@@ -76,7 +76,7 @@ class DeiTBackbone(ViTBackbone):
     embedder_class = DeiTEmbeddings
 
 
-class DeiTForImageClassificationWithTeacher(TypedModelBase):
+class _DeiTClassifier(TypedModelBase):
     config_class = DeiTConfig
     base_model_prefix = "deit"
     main_input_name = "pixel_values"
@@ -89,9 +89,6 @@ class DeiTForImageClassificationWithTeacher(TypedModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.deit = DeiTBackbone(config)
-        self.cls_classifier = nn.Linear(config.hidden_size, config.num_labels)
-        self.distillation_classifier = nn.Linear(config.hidden_size, config.num_labels)
-        self.post_init()
 
     def _init_weights(self, module):
         super()._init_weights(module)
@@ -104,12 +101,32 @@ class DeiTForImageClassificationWithTeacher(TypedModelBase):
     @capture_outputs
     def forward(self, pixel_values, interpolate_pos_encoding=False, labels=None, **kwargs):
         if labels is not None:
-            raise NotImplementedError("Distilled DeiT supports inference only")
+            raise NotImplementedError("DeiT supports inference only")
         if pixel_values.ndim != 4 or pixel_values.size(1) != self.config.channels:
             raise ValueError("DeiT requires batched channel-first pixels")
         if not interpolate_pos_encoding and pixel_values.shape[-2:] != (self.config.image_size,) * 2:
             raise ValueError("DeiT requires the configured image size or interpolate_pos_encoding=True")
-        tokens = self.deit(pixel_values)
+        return self._classify(self.deit(pixel_values))
+
+
+class DeiTForImageClassification(_DeiTClassifier):
+    def __init__(self, config):
+        super().__init__(config)
+        self.classifier = nn.Linear(config.hidden_size, config.num_labels)
+        self.post_init()
+
+    def _classify(self, tokens):
+        return DeiTClassifierOutput(logits=self.classifier(tokens[:, 0]))
+
+
+class DeiTForImageClassificationWithTeacher(_DeiTClassifier):
+    def __init__(self, config):
+        super().__init__(config)
+        self.cls_classifier = nn.Linear(config.hidden_size, config.num_labels)
+        self.distillation_classifier = nn.Linear(config.hidden_size, config.num_labels)
+        self.post_init()
+
+    def _classify(self, tokens):
         cls = self.cls_classifier(tokens[:, 0])
         teacher = self.distillation_classifier(tokens[:, 1])
         return DeiTClassifierOutput(logits=(cls + teacher) * 0.5, cls_logits=cls, distillation_logits=teacher)
