@@ -12,7 +12,11 @@ cd "$(dirname "$0")/.." || exit 1
 
 # Keep the version in lockstep with pyproject.toml's `quality` extra and with
 # format/check.sh.
-pip install --disable-pip-version-check --quiet ruff==0.14.2 'pypcre>=0.9.2'
+pip install --disable-pip-version-check --quiet ruff==0.14.2
+# Build PyPcre without host-specific ISA flags so a cached wheel from one CI
+# runner cannot execute unsupported instructions on another. Bypass the wheel
+# cache because it may already hold a host-specific build.
+PYPCRE_DISABLE_NATIVE_FLAGS=1 pip install --no-cache-dir --disable-pip-version-check --quiet 'pypcre>=0.9.2'
 
 # Keep the native and standalone GPU entry names aligned with the package JIT.
 python scripts/prefix_kernels.py --write
