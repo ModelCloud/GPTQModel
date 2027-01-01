@@ -46,3 +46,14 @@ class LayoutLMTokenQModel(LayoutLMQModel):
         model_class="gptqmodel.models.ports.layoutlm.modeling.LayoutLMForTokenClassification",
     )
     lm_head = "classifier"
+
+
+class LayoutLMSequenceQModel(LayoutLMQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        LayoutLMQModel.loader,
+        model_class="gptqmodel.models.ports.layoutlm.modeling.LayoutLMForSequenceClassification",
+    )
+    lm_head = "classifier"
