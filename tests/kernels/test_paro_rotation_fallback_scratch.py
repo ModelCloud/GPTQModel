@@ -18,6 +18,7 @@ from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel.utils.paro import (
     apply_paro_rotation,
+    apply_paro_rotation_autograd,
     apply_paro_rotation_reference,
     apply_paro_rotation_vectorized,
     build_identity_rotation_buffers,
@@ -451,3 +452,267 @@ def test_paro_cuda_graph_fallback_replays_changed_input():
     torch.cuda.synchronize()
     expected = apply_paro_rotation(x, pairs, theta, group_size=64)
     assert torch.equal(captured, expected)
+
+
+def _autograd_case(device, dtype, *, rows, hidden, group_size, krot, with_scales=True):
+    pairs, theta, scales = build_identity_rotation_buffers(
+        in_features=hidden,
+        group_size=group_size,
+        krot=krot,
+        dtype=dtype,
+        device=device,
+    )
+    theta.normal_()
+    scales.uniform_(0.5, 1.5)
+    x = torch.randn(rows, hidden, dtype=dtype, device=device)
+    upstream = torch.randn(rows, hidden, dtype=dtype, device=device)
+    return x, pairs, theta, (scales if with_scales else None), upstream
+
+
+def _run_autograd(fn, x, pairs, theta, scales, upstream, flags):
+    x_in = x.clone().requires_grad_(flags[0])
+    theta_in = theta.clone().requires_grad_(flags[1])
+    scales_in = (
+        None
+        if scales is None
+        else scales.clone().requires_grad_(flags[2])
+    )
+    out = fn(x_in, theta_in, scales_in)
+    leaves = [
+        tensor
+        for tensor, flag in (
+            (x_in, flags[0]),
+            (theta_in, flags[1]),
+            (scales_in, scales is not None and flags[2]),
+        )
+        if tensor is not None and flag
+    ]
+    grads = (
+        torch.autograd.grad(out, leaves, grad_outputs=upstream, allow_unused=True)
+        if leaves
+        else ()
+    )
+    return out, grads
+
+
+@pytest.mark.parametrize("group_size", [16, 64, 128])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16, torch.float64])
+@pytest.mark.parametrize("with_scales", [True, False])
+@pytest.mark.parametrize(
+    "flags",
+    [(True, True, True), (True, False, False), (False, True, False), (True, True, False)],
+)
+def test_paro_rotation_autograd_fallback_matches_reference_cpu(
+    dtype, with_scales, flags, group_size
+):
+    """Forward is bitwise identical and every gradient matches the reference."""
+    torch.manual_seed(71)
+    if dtype is torch.float64 and not with_scales:
+        flags = (True, True, False)
+    x, pairs, theta, scales, upstream = _autograd_case(
+        torch.device("cpu"),
+        dtype,
+        rows=11,
+        hidden=256,
+        group_size=group_size,
+        krot=4,
+        with_scales=with_scales,
+    )
+    if scales is None:
+        flags = (flags[0], flags[1], False)
+    expected, expected_grads = _run_autograd(
+        lambda a, b, c: apply_paro_rotation_reference(
+            a, pairs, b, scales=c, group_size=group_size
+        ),
+        x, pairs, theta, scales, upstream, flags,
+    )
+    actual, actual_grads = _run_autograd(
+        lambda a, b, c: apply_paro_rotation_autograd(
+            a, pairs, b, scales=c, group_size=group_size
+        ),
+        x, pairs, theta, scales, upstream, flags,
+    )
+    assert torch.equal(actual, expected)
+    tol = {
+        torch.float64: 2e-6,
+        torch.float32: 2e-5,
+        torch.float16: 5e-3,
+        torch.bfloat16: 2e-2,
+    }[dtype]
+    assert len(actual_grads) == len(expected_grads)
+    for name, actual_grad, expected_grad in zip(
+        ("x", "theta", "scales"), actual_grads, expected_grads
+    ):
+        assert actual_grad.dtype is expected_grad.dtype
+        assert actual_grad.shape == expected_grad.shape
+        torch.testing.assert_close(
+            actual_grad, expected_grad, atol=tol, rtol=tol, msg=f"{name} gradient"
+        )
+
+
+def test_paro_rotation_autograd_fallback_padded_pairs_and_empty_rows():
+    """Padded slots stay untouched and carry zero angle gradients; empty rows are safe."""
+    torch.manual_seed(73)
+    device = torch.device("cpu")
+    group_size, krot, hidden = 16, 2, 16
+    pairs, theta, scales = build_identity_rotation_buffers(
+        in_features=hidden,
+        group_size=group_size,
+        krot=krot,
+        dtype=torch.float32,
+        device=device,
+    )
+    theta.normal_()
+    pairs[1].fill_(-1)
+    x = torch.randn(5, hidden, dtype=torch.float32)
+    upstream = torch.randn(5, hidden, dtype=torch.float32)
+    expected = apply_paro_rotation_vectorized(
+        x, pairs, theta, scales=scales, group_size=group_size
+    )
+    x_in = x.clone().requires_grad_(True)
+    theta_in = theta.clone().requires_grad_(True)
+    scales_in = scales.clone().requires_grad_(True)
+    actual = apply_paro_rotation_autograd(
+        x_in, pairs, theta_in, scales=scales_in, group_size=group_size
+    )
+    assert torch.equal(actual.detach(), expected)
+    gx, gt, gs = torch.autograd.grad(
+        actual, (x_in, theta_in, scales_in), grad_outputs=upstream
+    )
+    reference_pairs = pairs.clone()
+    reference_pairs[1] = torch.arange(group_size, dtype=torch.int16)
+    reference_theta = theta.clone()
+    reference_theta[1].zero_()
+    x_ref = x.clone().requires_grad_(True)
+    theta_ref = reference_theta.clone().requires_grad_(True)
+    scales_ref = scales.clone().requires_grad_(True)
+    reference = apply_paro_rotation_reference(
+        x_ref, reference_pairs, theta_ref, scales=scales_ref, group_size=group_size
+    )
+    gx_ref, _gt_ref, gs_ref = torch.autograd.grad(
+        reference, (x_ref, theta_ref, scales_ref), grad_outputs=upstream
+    )
+    torch.testing.assert_close(gx, gx_ref, atol=2e-6, rtol=2e-6)
+    torch.testing.assert_close(gs, gs_ref, atol=2e-6, rtol=2e-6)
+    assert torch.equal(gt[1], torch.zeros_like(gt[1]))
+
+    empty_x = torch.empty(0, hidden, dtype=torch.float32, requires_grad=True)
+    empty_theta = theta.clone()
+    empty_theta.requires_grad_(True)
+    empty_scales = scales.clone()
+    empty_scales.requires_grad_(True)
+    empty_out = apply_paro_rotation_autograd(
+        empty_x, pairs, empty_theta, scales=empty_scales, group_size=group_size
+    )
+    assert empty_out.shape == (0, hidden)
+    gx_e, gt_e, gs_e = torch.autograd.grad(
+        empty_out,
+        (empty_x, empty_theta, empty_scales),
+        grad_outputs=torch.empty(0, hidden, dtype=torch.float32),
+    )
+    assert gx_e.shape == (0, hidden)
+    assert torch.equal(gt_e, torch.zeros_like(theta))
+    assert torch.equal(gs_e, torch.zeros_like(scales))
+
+
+def test_paro_rotation_autograd_fallback_noncontiguous_and_zero_pairs():
+    """Non-contiguous activations work; an empty pair set is identity scaling."""
+    torch.manual_seed(79)
+    hidden, rows = 128, 9
+    pairs, theta, scales = build_identity_rotation_buffers(
+        in_features=hidden,
+        group_size=64,
+        krot=2,
+        dtype=torch.float32,
+    )
+    theta.normal_()
+    x = torch.randn(hidden, rows, dtype=torch.float32).t()
+    upstream = torch.randn(hidden, rows, dtype=torch.float32).t()
+    assert not x.is_contiguous()
+    assert not upstream.is_contiguous()
+
+    x_ref = x.clone().requires_grad_(True)
+    theta_ref = theta.clone().requires_grad_(True)
+    scales_ref = scales.clone().requires_grad_(True)
+    expected = apply_paro_rotation_reference(
+        x_ref, pairs, theta_ref, scales=scales_ref, group_size=64
+    )
+    ex, et, es = torch.autograd.grad(
+        expected, (x_ref, theta_ref, scales_ref), grad_outputs=upstream
+    )
+
+    x_in = x.clone().requires_grad_(True)
+    theta_in = theta.clone().requires_grad_(True)
+    scales_in = scales.clone().requires_grad_(True)
+    actual = apply_paro_rotation_autograd(
+        x_in, pairs, theta_in, scales=scales_in, group_size=64
+    )
+    ax, at, ass = torch.autograd.grad(
+        actual, (x_in, theta_in, scales_in), grad_outputs=upstream
+    )
+    assert torch.equal(actual, expected)
+    torch.testing.assert_close(ax, ex, atol=2e-5, rtol=2e-5)
+    torch.testing.assert_close(at, et, atol=2e-5, rtol=2e-5)
+    torch.testing.assert_close(ass, es, atol=2e-5, rtol=2e-5)
+
+    empty_pairs = pairs[:0]
+    empty_theta = theta[:0]
+    x0 = torch.randn(3, hidden, dtype=torch.float32, requires_grad=True)
+    t0 = empty_theta.clone().requires_grad_(True)
+    s0 = scales.clone()
+    s0.requires_grad_(True)
+    actual0 = apply_paro_rotation_autograd(
+        x0, empty_pairs, t0, scales=s0, group_size=64
+    )
+    gx0, gt0, gs0 = torch.autograd.grad(
+        actual0, (x0, t0, s0), grad_outputs=torch.ones_like(actual0)
+    )
+    assert torch.equal(actual0, x0 * s0)
+    torch.testing.assert_close(gx0, s0.view(1, -1).expand_as(x0), atol=0, rtol=0)
+    assert gt0.numel() == 0
+    torch.testing.assert_close(gs0, x0.sum(0).reshape_as(gs0), atol=1e-5, rtol=1e-5)
+
+
+def _autograd_peak_case(device, dtype, rows, hidden, group_size=64, krot=8):
+    pairs, theta, scales = build_identity_rotation_buffers(
+        in_features=hidden,
+        group_size=group_size,
+        krot=krot,
+        dtype=dtype,
+        device=device,
+    )
+    theta.normal_()
+    scales.uniform_(0.5, 1.5)
+    x = torch.randn(rows, hidden, dtype=dtype, device=device).requires_grad_(True)
+    theta.requires_grad_(True)
+    scales.requires_grad_(True)
+    upstream = torch.randn(rows, hidden, dtype=dtype, device=device)
+
+    def run():
+        out = apply_paro_rotation_autograd(
+            x, pairs, theta, scales=scales, group_size=group_size
+        )
+        grads = torch.autograd.grad(out, (x, theta, scales), grad_outputs=upstream)
+        del grads, out
+
+    return run, (x, pairs, theta, scales, upstream)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
+def test_paro_rotation_autograd_fallback_cpu_peak_bounded(dtype):
+    """The reference graph keeps a plane per stage; the bounded node does not."""
+    torch.manual_seed(83)
+    run, inputs = _autograd_peak_case(torch.device("cpu"), dtype, rows=1024, hidden=1024)
+    peak = _cpu_peak(run, inputs)
+    assert peak < 48 * MIB, f"autograd fallback peak {peak / MIB:.1f} MiB exceeded 48 MiB"
+
+
+@requires_cuda
+@pytest.mark.cuda
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
+def test_paro_rotation_autograd_fallback_cuda_peak_bounded(dtype):
+    torch.manual_seed(89)
+    device = torch.device("cuda", torch.cuda.current_device())
+    run, _inputs = _autograd_peak_case(device, dtype, rows=512, hidden=2048)
+    peak = _cuda_peak(run)
+    assert peak < 48 * MIB, f"autograd fallback CUDA peak {peak / MIB:.1f} MiB exceeded 48 MiB"

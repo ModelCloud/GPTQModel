@@ -220,6 +220,7 @@ flowchart TD
 | Triton dense plan with another dtype mismatch | Full source-dtype weight, then a full target-dtype copy | 32 MiB source-dtype decode tiles stream into one target-dtype buffer |
 | Wide row batches in the dense fallbacks | Full FP32 activation and product planes for every flattened row | Bounded row chunks written into one preallocated activation-dtype output; see [Paro and SINQ wide row-chunked reductions](kernel-scratch-lifecycle.md#paro-and-sinq-wide-row-chunked-reductions) |
 | Unfused rotation fallback (`apply_paro_rotation_vectorized`) | 8 MiB work tile plus a full-tile clone and expression planes per Givens stage: 44.2 MiB scratch for a 64 MiB output | Two reusable 4 MiB result/product planes, in-place scatter and explicit tile release: 24.2 MiB scratch for the same output; see [Paro rotation fallback tile plane reuse](kernel-scratch-lifecycle.md#paro-rotation-fallback-tile-plane-reuse) |
+| Differentiable fallback rotation (`apply_paro_rotation_autograd`) | Reference autograd graph retained one full work plane per Givens stage: 512.8 MiB peak for 2048x4096 FP32 krot 8 | Row-tiled fallback node keeps `krot + 1` bounded stage tiles, sweeps gradients in place and reduces one full-row scale product: 161.2 MiB peak for the same call; see [Paro rotation autograd fallback scratch](kernel-scratch-lifecycle.md#paro-rotation-autograd-fallback-scratch) |
 | Optimizer non-fused rotation (`_apply_rotation`, `fused_rotation=False`) | Full-plane scale multiply, full-plane clone per Givens stage and per-stage saved pair operands: 544.4 MiB peak for 2048x4096 FP32 krot 8 | 8 MiB row tiles rotated in place and stage inputs recomputed during backward: 208.45 MiB peak for the same call; see [Paro optimizer rotation and dequant empty-range scratch](kernel-scratch-lifecycle.md#paro-optimizer-rotation-and-dequant-empty-range-scratch) |
 | Empty Paro dequant column range | Staged contiguous copies of packed `qweight`, `scales` and `qzeros` before returning a zero-width tile | Returns the empty output before any contiguous copy; non-empty ranges keep the existing staged copy only for non-contiguous operands |
 
@@ -1112,6 +1113,39 @@ and [Paro rotation fallback tile plane reuse](kernel-scratch-lifecycle.md#paro-r
 | Resources | One 8 MiB work tile plus one reusable result plane and one product plane (half tile width each); per-stage operands released; no persistent scratch or cache |
 | Runtime contract | Shape and dtype metadata gates only; CPU padding skip retains its eager-only check; graph capture and `torch.compile` fallback keep eager parity; differentiable calls stay on the out-of-place path |
 | Selectability | Forced by an ineligible group size/`krot`, CPU input, or native extension unavailability; no environment switch or persistent dense cache |
+
+### Bounded differentiable fallback
+
+`apply_paro_rotation_autograd` used to fall back to
+`apply_paro_rotation_reference` whenever the fused CUDA rotation could not
+serve the call. That reference builds a Python autograd graph that clones the
+whole work plane for every Givens stage, and the angle gradient keeps every
+stage's gathered operands alive, so the transient peak grew as `krot` times
+the activation size. This is the path taken by `ParoLinear` training on CPU
+and by `optimize_paro_linear` with the default `fused_rotation=True` when the
+native kernel is unavailable, as well as by CUDA layers with a non-128 group
+size or an unsupported `krot`.
+
+`_ParoRotationFallbackFunction` now runs the tiled forward and computes the
+backward per row tile. Each tile retains at most `krot + 1` stage planes
+within a 16 MiB budget and sweeps the gradient in place with the same
+expressions as the reference. When only the input needs a gradient, the
+backward skips the stage rebuild entirely. When the channel scales need a
+gradient, one full-row product plane feeds a single row-axis reduction so the
+scale gradient stays bitwise identical to the reference. Forward outputs stay bitwise
+identical to the reference; the angle gradient follows the same per-stage
+expressions with a bounded row summation order. `dynamo_is_compiling()` keeps
+the reference path so traced graphs do not see the Python tile loop.
+
+The old/new diagrams, A/B measurements and red/green evidence are in
+[Paro rotation autograd fallback scratch](kernel-scratch-lifecycle.md#paro-rotation-autograd-fallback-scratch).
+
+| Test | Invariant |
+| --- | --- |
+| `test_paro_rotation_autograd_fallback_matches_reference_cpu` | Forward is bitwise equal and all gradients match the reference within dtype tolerance across FP64/FP32/FP16/BF16, group sizes and scale presence |
+| `test_paro_rotation_autograd_fallback_padded_pairs_and_empty_rows` | Padded rotation rows leave outputs unchanged and get zero angle gradients; zero-row batches return shaped empty outputs and zero parameter gradients |
+| `test_paro_rotation_autograd_fallback_noncontiguous_and_zero_pairs` | Non-contiguous activations and gradients work, and an empty pair set reduces to channel scaling |
+| `test_paro_rotation_autograd_fallback_cpu_peak_bounded` / `_cuda_peak_bounded` | 1024x1024 CPU and 512x2048 CUDA FP32/FP16 full-gradient steps stay below 48 MiB (base fails at 67.8-69.9 MiB CPU and 64.4-66.5 MiB CUDA) |
 
 ### Module training path
 

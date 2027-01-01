@@ -47,6 +47,11 @@ _PARO_ROTATION_TILE_BYTES = 8 * 1024 * 1024
 # of memory while the reduction itself still runs on the assembled plane, so
 # the gradient summation order is unchanged.
 _PARO_ROTATION_GRAD_CHUNK_BYTES = 8 * 1024 * 1024
+# State budget for the non-fused differentiable rotation fallback.  The
+# backward keeps every Givens stage's input plane for one row tile so it can
+# derive the angle gradient without recomputing earlier stages; the tile rows
+# are chosen so the retained stage planes fit inside this budget.
+_PARO_ROTATION_BACKWARD_TILE_BYTES = 16 * 1024 * 1024
 
 # Reverse lookup used to rebuild persisted launch-cache keys from their names.
 _ROTATION_AUTOTUNE_DTYPE_BY_NAME = {str(dtype): dtype for dtype in _SUPPORTED_ROTATION_KERNEL_DTYPES}
@@ -1456,6 +1461,290 @@ class _ParoRotateTensorFunc(torch.autograd.Function):
         return grad_x, None, grad_theta, grad_scale, None
 
 
+def _paro_rotation_stage_inplace(
+    state: torch.Tensor,
+    gather_i: torch.Tensor,
+    gather_j: torch.Tensor,
+    cos_t: torch.Tensor,
+    sin_t: torch.Tensor,
+    valid_mask: torch.Tensor,
+    rotated: torch.Tensor,
+    product: torch.Tensor,
+) -> None:
+    """Apply one Givens stage to ``state`` in place.
+
+    ``state`` is shaped ``[rows, num_groups, group_size]``.  The two gathered
+    operands are copies, so scattering both rotated slots back into the same
+    plane is safe and keeps the stage's scratch at one reusable result and one
+    reusable product plane.  The elementwise expression order matches the
+    reference rotation so the values stay bitwise identical.
+    """
+
+    xi = state.gather(2, gather_i)
+    xj = state.gather(2, gather_j)
+    torch.mul(xi, cos_t, out=rotated)
+    torch.mul(xj, sin_t, out=product)
+    rotated.add_(product)
+    torch.where(valid_mask, rotated, xi, out=rotated)
+    state.scatter_(2, gather_i, rotated)
+
+    torch.mul(xj, cos_t, out=rotated)
+    torch.mul(xi, sin_t, out=product)
+    rotated.sub_(product)
+    torch.where(valid_mask, rotated, xj, out=rotated)
+    state.scatter_(2, gather_j, rotated)
+
+
+class _ParoRotationFallbackFunction(torch.autograd.Function):
+    """Bounded differentiable fallback for non-fused Paro rotations.
+
+    The reference fallback clones the whole work plane for every Givens stage
+    and keeps each clone alive in the autograd graph, so its peak grows with
+    ``krot`` times the activation size.  This node runs the same tiled forward
+    and, when the angle gradient is requested, keeps the ``krot + 1`` stage
+    planes for one bounded row tile during backward.  The input and scale
+    gradients are exact; the angle gradient follows the same per-stage
+    expression and reduction, with only the row summation order bounded by the
+    tile width.
+    """
+
+    @staticmethod
+    def forward(
+        ctx,
+        x: torch.Tensor,
+        pairs: torch.Tensor,
+        theta: torch.Tensor,
+        scales: Optional[torch.Tensor],
+        group_size: int,
+    ) -> torch.Tensor:
+        ctx.orig_shape = x.shape
+        ctx.orig_dtype = x.dtype
+        ctx.group_size = int(group_size)
+        ctx.has_scales = scales is not None
+        saved = [x, pairs, theta]
+        if scales is not None:
+            saved.append(scales)
+        ctx.save_for_backward(*saved)
+        # The inference path is bounded by the same row-tile budget and matches
+        # the reference bitwise; inside this Function grad mode is disabled.
+        return apply_paro_rotation_vectorized(
+            x, pairs, theta, scales=scales, group_size=int(group_size)
+        )
+
+    @staticmethod
+    def backward(ctx, grad_output: torch.Tensor):
+        saved = ctx.saved_tensors
+        x, pairs, theta = saved[0], saved[1], saved[2]
+        scales = saved[3] if ctx.has_scales else None
+        needs_x, needs_theta, needs_scales = (
+            ctx.needs_input_grad[0],
+            ctx.needs_input_grad[2],
+            ctx.needs_input_grad[3],
+        )
+        if not (needs_x or needs_theta or needs_scales):
+            return None, None, None, None, None
+
+        orig_shape = ctx.orig_shape
+        input_dtype = ctx.orig_dtype
+        hidden = orig_shape[-1]
+        group_size = ctx.group_size
+        work_dtype = _paro_rotation_work_dtype(input_dtype)
+        x2d = x.reshape(-1, hidden)
+        rows = x2d.shape[0]
+        grad_out = grad_output.reshape(rows, hidden)
+
+        if rows == 0:
+            grad_x = (
+                torch.empty(orig_shape, dtype=input_dtype, device=x.device)
+                if needs_x
+                else None
+            )
+            grad_theta = torch.zeros_like(theta) if needs_theta else None
+            grad_scales = torch.zeros_like(scales) if needs_scales else None
+            return grad_x, None, grad_theta, grad_scales, None
+
+        normalized_group_size = _normalize_group_size(group_size, hidden)
+        num_groups = hidden // normalized_group_size
+        half_group = normalized_group_size // 2
+        krot = pairs.shape[0]
+        pair_view = pairs.to(device=x.device, dtype=torch.int64).reshape(
+            krot, num_groups, half_group, 2
+        )
+        local_i = pair_view[..., 0]
+        local_j = pair_view[..., 1]
+        valid = (
+            (local_i >= 0)
+            & (local_j >= 0)
+            & (local_i < normalized_group_size)
+            & (local_j < normalized_group_size)
+        )
+        safe_i = torch.where(valid, local_i, torch.zeros_like(local_i))
+        safe_j = torch.where(valid, local_j, torch.zeros_like(local_j))
+        # The reference converts the angles to FP32 before cos/sin and casts
+        # the result to the work dtype, so every dtype keeps that precision.
+        angles = theta.to(device=x.device, dtype=torch.float32).reshape(
+            krot, num_groups, half_group
+        )
+        cos_all = torch.cos(angles).to(dtype=work_dtype)
+        sin_all = torch.sin(angles).to(dtype=work_dtype)
+        scale_work = (
+            None
+            if scales is None
+            else scales.reshape(1, -1).to(device=x.device, dtype=work_dtype)
+        )
+
+        grad_x = (
+            torch.empty(orig_shape, dtype=input_dtype, device=x.device)
+            if needs_x
+            else None
+        )
+        grad_x_flat = None if grad_x is None else grad_x.reshape(rows, hidden)
+        theta_grad_acc = (
+            torch.zeros(
+                (krot, num_groups, half_group),
+                dtype=torch.float32,
+                device=x.device,
+            )
+            if needs_theta
+            else None
+        )
+        scale_product = (
+            torch.empty((rows, hidden), dtype=work_dtype, device=x.device)
+            if needs_scales
+            else None
+        )
+
+        itemsize = torch.empty(0, dtype=work_dtype).element_size()
+        stage_planes = (krot + 1) if needs_theta else 1
+        tile_rows = max(
+            1,
+            _PARO_ROTATION_BACKWARD_TILE_BYTES
+            // max(1, stage_planes * hidden * itemsize),
+        )
+
+        for start in range(0, rows, tile_rows):
+            stop = min(start + tile_rows, rows)
+            tile_rows_actual = stop - start
+            x_tile = x2d[start:stop]
+            rotated = torch.empty(
+                (tile_rows_actual, num_groups, half_group),
+                dtype=work_dtype,
+                device=x.device,
+            )
+            product = torch.empty_like(rotated)
+
+            states = None
+            if needs_theta:
+                if scale_work is not None:
+                    state = x_tile.to(dtype=work_dtype) * scale_work
+                else:
+                    state = x_tile.to(dtype=work_dtype).clone()
+                states = [state]
+                for rot_idx in range(krot):
+                    nxt = states[-1].clone()
+                    stage_state = nxt.view(
+                        tile_rows_actual, num_groups, normalized_group_size
+                    )
+                    _paro_rotation_stage_inplace(
+                        stage_state,
+                        safe_i[rot_idx]
+                        .view(1, num_groups, half_group)
+                        .expand(tile_rows_actual, -1, -1),
+                        safe_j[rot_idx]
+                        .view(1, num_groups, half_group)
+                        .expand(tile_rows_actual, -1, -1),
+                        cos_all[rot_idx].unsqueeze(0),
+                        sin_all[rot_idx].unsqueeze(0),
+                        valid[rot_idx].view(1, num_groups, half_group),
+                        rotated,
+                        product,
+                    )
+                    states.append(nxt)
+
+            grad_tile = grad_out[start:stop].to(
+                dtype=work_dtype, copy=True
+            )
+            grad_stage = grad_tile.view(
+                tile_rows_actual, num_groups, normalized_group_size
+            )
+            for rot_idx in range(krot - 1, -1, -1):
+                gather_i = (
+                    safe_i[rot_idx]
+                    .view(1, num_groups, half_group)
+                    .expand(tile_rows_actual, -1, -1)
+                )
+                gather_j = (
+                    safe_j[rot_idx]
+                    .view(1, num_groups, half_group)
+                    .expand(tile_rows_actual, -1, -1)
+                )
+                valid_mask = valid[rot_idx].view(1, num_groups, half_group)
+                gi = grad_stage.gather(2, gather_i)
+                gj = grad_stage.gather(2, gather_j)
+                if needs_theta:
+                    xi = states[rot_idx].view(
+                        tile_rows_actual, num_groups, normalized_group_size
+                    ).gather(2, gather_i)
+                    xj = states[rot_idx].view(
+                        tile_rows_actual, num_groups, normalized_group_size
+                    ).gather(2, gather_j)
+                    grad_cos = ((gi * xi).sum(0) + (gj * xj).sum(0)) * valid[rot_idx]
+                    grad_sin = ((gi * xj).sum(0) + (-gj * xi).sum(0)) * valid[rot_idx]
+                    theta_grad_acc[rot_idx] += (
+                        grad_cos * (-sin_all[rot_idx])
+                        + grad_sin * cos_all[rot_idx]
+                    ).to(dtype=torch.float32)
+                    del xi, xj, grad_cos, grad_sin
+
+                cos_t = cos_all[rot_idx].unsqueeze(0)
+                sin_t = sin_all[rot_idx].unsqueeze(0)
+                # Backward of the two overwritten slots.  The other positions
+                # pass through unchanged because the forward clone copies them.
+                torch.mul(gi, cos_t, out=rotated)
+                torch.mul(gj, sin_t, out=product)
+                rotated.sub_(product)
+                torch.where(valid_mask, rotated, gi, out=rotated)
+                grad_stage.scatter_(2, gather_i, rotated)
+
+                torch.mul(gi, sin_t, out=rotated)
+                torch.mul(gj, cos_t, out=product)
+                rotated.add_(product)
+                torch.where(valid_mask, rotated, gj, out=rotated)
+                grad_stage.scatter_(2, gather_j, rotated)
+                del gi, gj
+
+            if needs_scales:
+                x_work = x_tile.to(dtype=work_dtype)
+                torch.mul(grad_tile, x_work, out=scale_product[start:stop])
+                del x_work
+            if needs_x:
+                if scale_work is not None:
+                    grad_x_flat[start:stop].copy_(
+                        (grad_tile * scale_work).to(dtype=input_dtype)
+                    )
+                else:
+                    grad_x_flat[start:stop].copy_(grad_tile.to(dtype=input_dtype))
+            del states, grad_tile, grad_stage, rotated, product
+
+        grad_theta = None
+        if needs_theta:
+            grad_theta = (
+                theta_grad_acc.reshape(theta.shape)
+                .to(device=theta.device, dtype=theta.dtype)
+            )
+        grad_scales = None
+        if needs_scales:
+            # Reduce the full row axis once so the summation order matches the
+            # reference autograd product bit for bit.
+            grad_scales = (
+                scale_product.sum(0)
+                .reshape(scales.shape)
+                .to(device=scales.device, dtype=scales.dtype)
+            )
+            del scale_product
+        return grad_x, None, grad_theta, grad_scales, None
+
+
 def apply_paro_rotation_autograd(
     x: torch.Tensor,
     pairs: torch.Tensor,
@@ -1466,6 +1755,8 @@ def apply_paro_rotation_autograd(
     """Apply the fused rotation with custom backward support when available."""
     if _rotation_kernel_ready(x, pairs, theta, scales, group_size) and _rotation_extension_ready_for_call():
         return _ParoRotateTensorFunc.apply(x, pairs, theta, scales, int(group_size))
+    if x.shape[-1] and not dynamo_is_compiling():
+        return _ParoRotationFallbackFunction.apply(x, pairs, theta, scales, int(group_size))
     return apply_paro_rotation_reference(x, pairs, theta, scales=scales, group_size=group_size)
 
 
