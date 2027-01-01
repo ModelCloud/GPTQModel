@@ -38,6 +38,15 @@ The stage driver still materializes one prepared block copy and the captured
 microbatch clones needed for autograd; those are training inputs rather than
 transient scratch.
 
+The affine training adapter in `gptqmodel/quantization/gsq_training_affine.py`
+also bounds its hard-code selection: `GSQAffineTrainingModule.hard_codes`
+masks, argmaxes, gathers and applies zero points in 2M-element row chunks
+instead of materializing the complete masked logit bank and int64 selection
+plane, and its constructor and `prepare_affine_export` validate finiteness
+through the shared 1M-element `_all_finite` scan.  Results, ties and export
+dtypes stay bitwise identical.  See
+[GSQ residual validation, packed-grid and refinement scratch](kernel-scratch-lifecycle.md#gsq-residual-validation-packed-grid-and-refinement-scratch).
+
 Contracts:
 
 - Persistent candidate, validity, initializer, logit, scale, and momentum

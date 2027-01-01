@@ -16,6 +16,7 @@ from .gsq_training import GSQScalarTrainingModule, staged_projection_names
 # plane per chunk, while affine export also runs the packed-code recovery.
 _CANDIDATE_CHUNK_ELEMENTS = 8 * 1024 * 1024
 _EXPORT_CHUNK_ELEMENTS = 2 * 1024 * 1024
+_HARD_CODE_CHUNK_ELEMENTS = 2 * 1024 * 1024
 
 
 def _row_chunk(width, budget):
@@ -31,18 +32,20 @@ class GSQAffineTrainingModule(GSQScalarTrainingModule):
     """
 
     def __init__(self, codes, scales, zeros, group_size, *, bits, noise, **kwargs):
+        from .gsq_scalar import _all_finite
+
         if isinstance(bits, bool) or bits not in (2, 3, 4):
             raise ValueError('Affine staged GSQ requires W2/W3/W4')
         if isinstance(group_size, bool) or not isinstance(group_size, int) or group_size <= 0:
             raise ValueError('Affine staged GSQ requires positive group size')
-        if (codes.ndim != 2 or not torch.isfinite(codes).all()
+        if (codes.ndim != 2 or not _all_finite(codes)
                 or not torch.equal(codes, codes.round()) or (codes < 0).any() or (codes >= 2**bits).any()):
             raise ValueError('Affine staged GSQ requires legal integer codes')
         shape = (codes.shape[0], (codes.shape[1]+group_size-1)//group_size)
         if (scales.shape != shape or zeros.shape != shape or scales.device != codes.device
                 or zeros.device != codes.device or not scales.is_floating_point()
-                or not torch.isfinite(scales).all() or (scales <= 0).any()
-                or not torch.isfinite(zeros).all() or not torch.equal(zeros, zeros.round())
+                or not _all_finite(scales) or (scales <= 0).any()
+                or not _all_finite(zeros) or not torch.equal(zeros, zeros.round())
                 or (zeros < 0).any() or (zeros >= 2**bits).any()):
             raise ValueError('Affine staged GSQ requires matching positive scales and legal integer zeros')
         # Unit scales initialize exact code candidates, avoiding divide/multiply
@@ -86,8 +89,21 @@ class GSQAffineTrainingModule(GSQScalarTrainingModule):
 
     @torch.no_grad()
     def hard_codes(self):
-        selected = self.logits.masked_fill(~self.valid, -torch.inf).argmax(0, keepdim=True)
-        return self.candidates.gather(0, selected).squeeze(0) + self.zeros[:, self.group_index]
+        rows, columns = self.logits.shape[1:]
+        step = _row_chunk(columns, _HARD_CODE_CHUNK_ELEMENTS)
+        out = torch.empty(
+            (rows, columns),
+            dtype=torch.result_type(self.candidates, self.zeros),
+            device=self.candidates.device,
+        )
+        for start in range(0, rows, step):
+            end = min(start + step, rows)
+            selected = self.logits[:, start:end, :].masked_fill(
+                ~self.valid[:, start:end, :], -torch.inf,
+            ).argmax(0, keepdim=True)
+            codes = self.candidates[:, start:end, :].gather(0, selected).squeeze(0)
+            out[start:end] = codes + self.zeros[start:end][:, self.group_index]
+        return out
 
     @torch.no_grad()
     def export_affine(self, *, packing, scale_dtype=torch.float16):
@@ -103,7 +119,7 @@ class GSQAffineTrainingModule(GSQScalarTrainingModule):
 @torch.no_grad()
 def prepare_affine_export(codes, scales, zeros, group_index, *, bits, packing, scale_dtype=torch.float16):
     """Convert validated staged affine records into representable packing inputs."""
-    from .gsq_scalar import affine_codes
+    from .gsq_scalar import _all_finite, affine_codes
 
     if bits not in (2, 3, 4) or isinstance(bits, bool):
         raise ValueError('Affine staged export requires W2/W3/W4')
@@ -113,7 +129,7 @@ def prepare_affine_export(codes, scales, zeros, group_index, *, bits, packing, s
             or any(t.device != codes.device for t in (scales, zeros, group_index))
             or (group_index < 0).any() or (group_index >= scales.shape[1]).any()):
         raise ValueError('Invalid affine export geometry')
-    if any(not torch.isfinite(t).all() or not torch.equal(t, t.round())
+    if any(not _all_finite(t) or not torch.equal(t, t.round())
            or (t < 0).any() or (t >= 2**bits).any() for t in (codes, zeros)):
         raise ValueError('Invalid affine export codes or zero points')
     if packing not in ('gptq', 'awq_gemm') or (packing == 'awq_gemm' and bits != 4):
@@ -121,7 +137,7 @@ def prepare_affine_export(codes, scales, zeros, group_index, *, bits, packing, s
     if scale_dtype not in (torch.float16, torch.bfloat16):
         raise ValueError('Affine staged export requires FP16/BF16 scale storage')
     scales = scales.detach().to(scale_dtype).clone()
-    if not torch.isfinite(scales).all() or (scales <= 0).any():
+    if not _all_finite(scales) or (scales <= 0).any():
         raise ValueError('Learned affine scales are not positive finite values in storage dtype')
     codes = codes.float()
     zeros = zeros.detach().float().clone()
@@ -141,7 +157,9 @@ def prepare_affine_export(codes, scales, zeros, group_index, *, bits, packing, s
             chunk_weight, chunk_scales, chunk_zeros, groups, bits,
             packing=packing, scale_dtype=scale_dtype,
         )
-        valid.logical_and_(torch.isfinite(chunk_weight).all())
+        valid.logical_and_(
+            torch.tensor(_all_finite(chunk_weight), dtype=torch.bool, device=valid.device)
+        )
         valid.logical_and_((recovered == chunk_codes).all())
     if not bool(valid):
         raise ValueError('Affine staged hard assignments do not survive producer arithmetic')

@@ -24,6 +24,8 @@ def _row_chunk_rows(width):
 
 def _prepare_basis(weight, inputs, pairs, theta, channel_scales, *, group_size, storage_dtype):
     """Validate the exported transform and resolve its work dtype and geometry."""
+    from .gsq_scalar import _all_finite
+
     if weight.ndim != 2 or inputs.ndim != 2 or weight.shape[1] != inputs.shape[1]:
         raise ValueError("Paro GSQ requires [out,in] weights and [tokens,in] inputs")
     width = weight.shape[1]
@@ -46,7 +48,7 @@ def _prepare_basis(weight, inputs, pairs, theta, channel_scales, *, group_size, 
         raise ValueError("Paro GSQ requires one exported channel scale per input")
     if any(t.device != weight.device for t in (inputs, pairs, theta, channel_scales)):
         raise ValueError("Paro GSQ tensors must share a device")
-    if any(not t.is_floating_point() or not torch.isfinite(t).all()
+    if any(not t.is_floating_point() or not _all_finite(t)
            for t in (weight, inputs, theta, channel_scales)):
         raise ValueError("Paro GSQ requires finite floating weights, inputs and transform metadata")
     dtype = torch.float64 if torch.float64 in (weight.dtype, inputs.dtype) else torch.float32
@@ -122,6 +124,8 @@ def _rotate_inputs(inputs, pairs, angles, scales, group, dtype):
 def _clean_input_diff(teacher, teacher_inputs, features, pairs, theta, channel_scales, *,
                       group_size, storage_dtype):
     """Return clean_features.float() - features.float() without a clean full plane."""
+    from .gsq_scalar import _all_finite
+
     group, dtype, angles, scales = _prepare_basis(
         teacher, teacher_inputs, pairs, theta, channel_scales,
         group_size=group_size, storage_dtype=storage_dtype,
@@ -130,17 +134,15 @@ def _clean_input_diff(teacher, teacher_inputs, features, pairs, theta, channel_s
     diff = torch.empty((rows, width), dtype=torch.float32, device=teacher_inputs.device)
     pairs_view, cos_table, sin_table, offsets = _rotation_tables(pairs, angles, group, width)
     step = _row_chunk_rows(width)
-    finite = torch.ones((), dtype=torch.bool, device=teacher_inputs.device)
     for start in range(0, rows, step):
         end = min(start + step, rows)
         part = teacher_inputs[start:end].to(dtype) * scales.view(1, -1)
         transformed = _apply_reference_rotation_inplace(
             part, pairs_view, cos_table, sin_table, offsets,
         )
-        finite.logical_and_(torch.isfinite(transformed).all())
+        if not _all_finite(transformed):
+            raise ValueError("Paro GSQ transformed reconstruction problem is nonfinite")
         diff[start:end] = transformed.float() - features[start:end].float()
-    if not bool(finite):
-        raise ValueError("Paro GSQ transformed reconstruction problem is nonfinite")
     return diff
 
 
@@ -181,7 +183,9 @@ def paro_gsq_basis(weight, inputs, pairs, theta, channel_scales, *, group_size, 
     )
     transformed_teacher = _rotate_teacher(weight, pairs, angles, scales, group, dtype)
     transformed_inputs = _rotate_inputs(inputs, pairs, angles, scales, group, dtype)
-    if not torch.isfinite(transformed_teacher).all() or not torch.isfinite(transformed_inputs).all():
+    from .gsq_scalar import _all_finite
+
+    if not _all_finite(transformed_teacher) or not _all_finite(transformed_inputs):
         raise ValueError("Paro GSQ transformed reconstruction problem is nonfinite")
     return transformed_teacher, transformed_inputs
 

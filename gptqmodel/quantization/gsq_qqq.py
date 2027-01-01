@@ -13,7 +13,13 @@ both the true grid and its useful gradient.
 import torch
 
 from .gptq import native_correction_precision
+from .gsq_scalar import _all_finite
 from .qqq_activation import qqq_activation_quantize
+
+
+# Row-chunk budget for producer-weight reconstruction. The returned weight is
+# the only full plane; the inverse-cast checks run on one bounded row chunk.
+_PACK_CHUNK_ELEMENTS = 4 * 1024 * 1024
 
 
 def qqq_candidate_values(codes, scales, *, group_size, in_features, channel_scales=None):
@@ -37,13 +43,12 @@ def qqq_candidate_values(codes, scales, *, group_size, in_features, channel_scal
     if not torch.isfinite(scales).all() or (scales <= 0).any():
         raise ValueError("QQQ scales must be finite and positive")
     if codes.is_floating_point():
-        if not torch.isfinite(codes).all() or (codes < 0).any() or (codes > 15).any():
+        if not _all_finite(codes) or (codes < 0).any() or (codes > 15).any():
             raise ValueError("QQQ nibbles must be finite and in [0,15]")
         if (codes != codes.round()).any():
             raise ValueError("QQQ candidates must be integer nibbles")
     elif (codes < 0).any() or (codes > 15).any():
         raise ValueError("QQQ nibbles must be finite and in [0,15]")
-    indices = torch.arange(in_features, device=codes.device) // group_size
     extra_axis = codes.ndim == 3
     # Own one FP32 work plane and mutate it in place so the decode does not
     # materialize the shifted, multiplied, rounded and clamped planes beside
@@ -74,13 +79,30 @@ def qqq_candidate_values(codes, scales, *, group_size, in_features, channel_scal
     ratio = (scales / channel).half().float()
     if not torch.isfinite(ratio).all() or (ratio <= 0).any():
         raise ValueError("QQQ group ratios must remain finite and positive in FP16")
-    ratio = ratio[:, indices]
-    if extra_axis:
-        ratio = ratio.unsqueeze(-1)
-        channel = channel.unsqueeze(-1)
-    values.sub_(8).mul_(ratio)
-    values = values.round()
-    values.clamp_(-128, 127).mul_(channel)
+    # Each group's ratio is a row vector, so multiply one group slice at a time
+    # or broadcast it over a reshaped view instead of materializing a full
+    # [out, in] ratio plane. The per-element arithmetic order is unchanged.
+    values.sub_(8)
+    groups = ratio.shape[1]
+    if values.is_contiguous():
+        if extra_axis:
+            values.view(values.shape[0], groups, group_size, values.shape[2]).mul_(
+                ratio.view(ratio.shape[0], groups, 1, 1),
+            )
+        else:
+            values.view(values.shape[0], groups, group_size).mul_(
+                ratio.view(ratio.shape[0], groups, 1),
+            )
+    else:
+        for group in range(groups):
+            columns = slice(group * group_size, (group + 1) * group_size)
+            factor = ratio[:, group]
+            if extra_axis:
+                values[:, columns, :].mul_(factor.unsqueeze(-1).unsqueeze(-1))
+            else:
+                values[:, columns].mul_(factor.unsqueeze(-1))
+    values.round_().clamp_(-128, 127)
+    values.mul_(channel.unsqueeze(-1) if extra_axis else channel)
     return values
 
 
@@ -105,7 +127,7 @@ def qqq_calibration_moments(inputs, *, teacher_inputs=None):
     teacher = inputs if teacher_inputs is None else teacher_inputs
     if teacher.shape != inputs.shape or teacher.device != inputs.device or not teacher.is_floating_point():
         raise ValueError("QQQ teacher inputs must match input shape and device")
-    if not torch.isfinite(inputs).all() or not torch.isfinite(teacher).all():
+    if not _all_finite(inputs) or (teacher_inputs is not None and not _all_finite(teacher)):
         raise ValueError("QQQ calibration inputs must be finite")
     with torch.no_grad():
         codes, scale = qqq_activation_quantize(inputs)
@@ -143,7 +165,7 @@ def refine_qqq_codes(codes, scales, *, target, group_size, hessian, cross_moment
         raise ValueError("QQQ GSQ requires matching [in,in] calibration moments")
     if any(t.device != codes.device for t in (target, hessian, cross_moment)):
         raise ValueError("QQQ GSQ calibration and teacher must share the codes device")
-    if not all(t.is_floating_point() and torch.isfinite(t).all() for t in (target, hessian, cross_moment)):
+    if not all(t.is_floating_point() and _all_finite(t) for t in (target, hessian, cross_moment)):
         raise ValueError("QQQ GSQ teacher and calibration must be finite floating tensors")
     count = min(config.candidates, 16)
     bytes_per_row = width * count * 4
@@ -241,8 +263,13 @@ def refine_qqq_codes(codes, scales, *, target, group_size, hessian, cross_moment
             noise = torch.rand(logits.shape, device=codes.device, generator=rng)
             noise.clamp_(1e-6, 1 - 1e-6)
             noise.log_().neg_().log_().neg_()
-            scores = logits.clone() if valid is None else logits.masked_fill(~valid, -torch.inf)
-            scores.add_(noise).div_(tau)
+            # Reuse the Gumbel draw as the score plane: add the logits and
+            # divide by tau in place, then mask invalid entries. The elementwise
+            # values and softmax inputs are unchanged, without a second plane.
+            scores = noise
+            scores.add_(logits).div_(tau)
+            if valid is not None:
+                scores.masked_fill_(~valid, -torch.inf)
             probabilities = scores.softmax(-1)
             del scores, noise
             objective = loss((probabilities * values).sum(-1))
@@ -290,23 +317,40 @@ def qqq_codes_to_packer_weight(codes, scales, *, group_size, dtype):
         raise ValueError("QQQ producer scales must match code shape and device")
     if not scales.is_floating_point() or not torch.isfinite(scales).all() or (scales <= 0).any():
         raise ValueError("QQQ producer scales must be finite positive floating values")
-    if not torch.isfinite(codes).all() or (codes < 0).any() or (codes > 15).any():
+    if not _all_finite(codes) or (codes < 0).any() or (codes > 15).any():
         raise ValueError("QQQ producer codes must be valid nibbles")
     if codes.is_floating_point() and (codes != codes.round()).any():
         raise ValueError("QQQ producer codes must be integer nibbles")
-    groups = torch.arange(width, device=codes.device) // resolved
-    raw = scales[:, groups]
-    if resolved == width:
-        logical = torch.where(codes >= 8, codes - 16, codes).float()
-    else:
-        logical = codes.float() - 8
-    weight = (logical * raw).to(dtype)
-    if not torch.isfinite(weight).all():
+    rows = codes.shape[0]
+    groups = torch.arange(width, device=codes.device) // resolved if resolved != width else None
+    step = max(1, _PACK_CHUNK_ELEMENTS // max(1, width))
+    weight = torch.empty((rows, width), dtype=dtype, device=codes.device)
+    finite_weight = True
+    finite_inverse = True
+    preserved = True
+    for start in range(0, rows, step):
+        end = min(start + step, rows)
+        chunk_codes = codes[start:end]
+        if resolved == width:
+            raw = scales[start:end]
+            logical = torch.where(chunk_codes >= 8, chunk_codes - 16, chunk_codes).float()
+        else:
+            raw = scales[start:end][:, groups]
+            logical = chunk_codes.float() - 8
+        chunk_weight = (logical * raw).to(dtype)
+        weight[start:end] = chunk_weight
+        # The chunk itself is bounded, so the direct finiteness reduction is
+        # already bounded scratch and avoids an extra scan pass.
+        finite_weight = finite_weight and bool(torch.isfinite(chunk_weight).all())
+        rounded = (chunk_weight / raw).round()
+        finite_inverse = finite_inverse and bool(torch.isfinite(rounded).all())
+        recovered = (rounded + 8).clamp(0, 15) if resolved != width else rounded.clamp(-15, 15).remainder(16)
+        preserved = preserved and torch.equal(recovered, chunk_codes)
+        del logical, chunk_weight, rounded, recovered
+    if not finite_weight:
         raise ValueError("QQQ producer reconstruction overflows its dtype")
-    rounded = (weight / raw).round()
-    if not torch.isfinite(rounded).all():
+    if not finite_inverse:
         raise ValueError("QQQ producer inverse contains non-finite codes")
-    recovered = (rounded + 8).clamp(0, 15) if resolved != width else rounded.clamp(-15, 15).remainder(16)
-    if not torch.equal(recovered, codes):
+    if not preserved:
         raise ValueError("QQQ producer dtype cannot preserve the selected codes")
     return weight
