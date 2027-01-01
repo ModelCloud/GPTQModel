@@ -47,6 +47,8 @@ class Wav2Vec2BertConfig(ModelingConfig):
     conformer_conv_dropout: float = 0.1
     feat_proj_dropout: float = 0.0
     final_dropout: float = 0.1
+    classifier_proj_size: int = 768
+    use_weighted_layer_sum: bool = False
     layer_norm_eps: float = 1e-5
     layerdrop: float = 0.1
     initializer_range: float = 0.02

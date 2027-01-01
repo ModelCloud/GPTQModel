@@ -280,3 +280,30 @@ def test_standalone_bert_attention_capabilities():
     assert declared.attention == {ATTN.EAGER, ATTN.SDPA}
     with pytest.raises(ValueError, match="does not support"):
         declared.validate("wav2vec2-bert", ATTN.FLASH2)
+
+
+@pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
+@torch.no_grad()
+def test_bert_sequence_classifier(tmp_path, method):
+    transformers = pytest.importorskip("transformers")
+    options = settings(architectures=["Wav2Vec2BertForSequenceClassification"], add_adapter=False,
+                       classifier_proj_size=12, num_labels=3, use_weighted_layer_sum=method is AWQConfig)
+    reference = transformers.Wav2Vec2BertForSequenceClassification(transformers.Wav2Vec2BertConfig(**options)).eval()
+    reference.save_pretrained(tmp_path)
+    SeamlessM4TFeatureExtractor(feature_size=8, num_mel_bins=8).save(tmp_path)
+    dense = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH,
+                           attn=SDPAttn(), dtypes=DtypeConfig(compute=torch.float32))
+    assert dense.tokenizer is None
+    batch = dense.processor(waveforms(), sampling_rate=16000)
+    torch.testing.assert_close(dense(**batch).logits, reference(**batch).logits, atol=1e-5, rtol=1e-4)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None)
+    runtime = {"backend": BACKEND.TORCH, "attn": SDPAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
+    wrapped = GPTQModel.load(tmp_path, quantization=quant, **runtime)
+    rows = [wrapped.processor(signal, sampling_rate=16000) for signal in waveforms()]
+    wrapped.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    wrapped.save(tmp_path / "packed")
+    packed = GPTQModel.load(tmp_path / "packed", placement=PlacementConfig(device="cpu"), **runtime)
+    assert sum(hasattr(module, "qweight") for module in packed.model.modules()) == 16
+    assert packed.tokenizer is None
+    batch.input_features = batch.input_features.bfloat16()
+    torch.testing.assert_close(packed(**batch).logits, wrapped(**batch).logits, atol=0, rtol=0)

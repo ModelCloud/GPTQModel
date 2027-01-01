@@ -4906,6 +4906,16 @@ text = model.processor.batch_decode(ids, skip_special_tokens=True)
 The public Ghana and Ghana v2 checkpoints both use safetensors.
 [Ghana](https://huggingface.co/samwell/medasr-ghana) · [Ghana v2](https://huggingface.co/samwell/medasr-ghana-v2)
 
+### Wav2Vec2-BERT classification
+
+Load a `Wav2Vec2BertForSequenceClassification` checkpoint such as
+[English digits](https://huggingface.co/dmusingu/muk-english-digits-classification/tree/dcb1d14e3c2d0b0303a56f91721bddfb99d4944b).
+Use the audio processor to prepare `input_features` and an `attention_mask`
+for padded clips. The classifier returns one set of logits per clip without
+a vocabulary or tokenizer. GPTQ and AWQ pack the eight attention and MLP
+projections per layer, keeping convolutions, projector and classifier dense.
+AWQ uses direct packing without scale folding.
+
 ### Wav2Vec2-BERT encoder
 
 Use `"architectures": ["Wav2Vec2BertModel"]` in the checkpoint configuration
