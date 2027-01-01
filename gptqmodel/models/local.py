@@ -333,6 +333,11 @@ def local_model_loader_for_config(payload):
 
         return sew_definition(payload.get("architectures")).loader
 
+    if payload.get("model_type") == "deformable_detr" and payload.get("architectures") == ["DeformableDetrModel"]:
+        from .definitions.deformable_detr import DeformableDetrFeaturesQModel
+
+        return DeformableDetrFeaturesQModel.loader
+
     if payload.get("model_type") == "sew-d":
         from .definitions.sew_d import sewd_definition
 

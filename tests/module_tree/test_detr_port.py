@@ -444,6 +444,10 @@ def test_panoptic_reference_masks_on_rectangular_padded_batch():
 
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
 def test_deformable_features_reload(tmp_path, recipe):
+    from gptqmodel.models.local import local_model_loader_for_config
+
+    loader = local_model_loader_for_config({"model_type": "deformable_detr", "architectures": ["DeformableDetrModel"]})
+    assert loader.model_class.endswith(".DeformableDetrModel")
     source = tmp_path / "source"
     source.mkdir()
     shutil.copy(_RELEASE.with_name("deformable_detr") / "preprocessor_config.json", source)
