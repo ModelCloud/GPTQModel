@@ -583,13 +583,16 @@ def test_gguf_pack_bounds_rounding_scratch(packer, center, offset):
         np.testing.assert_array_equal(actual[4095:4097, 2] & 15, [14, 14])
 
 
-def test_gguf_q5_1_pack_bounds_rounding_scratch():
+@pytest.mark.parametrize("pack,center", [
+    (gguf_qlinear._gguf_quantize_q4_1, 8),
+    (gguf_qlinear._gguf_quantize_q5_1, 16),
+])
+def test_gguf_affine_pack_bounds_rounding_scratch(pack, center):
     blocks = np.random.default_rng(57).standard_normal((32769, 32), dtype=np.float32)
     blocks[::257] = -3
-    # Scale 1, minimum -16. Half steps round to codes 16 and 17.
-    blocks[4095:4097, :4] = [-16, -0.5, 0.5, 15]
+    # Unit scale puts half steps on either side of the center code.
+    blocks[4095:4097, :4] = [-center, -0.5, 0.5, center - 1]
     blocks.flags.writeable = False
-    pack = gguf_qlinear._gguf_quantize_q5_1
     expected = np.concatenate([pack(part) for part in np.array_split(blocks, 17)])
 
     tracemalloc.start()
@@ -604,6 +607,9 @@ def test_gguf_q5_1_pack_bounds_rounding_scratch():
     assert peak - baseline < 4 * 1024 * 1024
     np.testing.assert_array_equal(actual, expected)
     boundary = actual[4095:4097]
-    np.testing.assert_array_equal(boundary[:, :4].view(np.float16), [[1, -16]] * 2)
-    np.testing.assert_array_equal(boundary[:, 4] & 15, [14, 14])
-    np.testing.assert_array_equal(boundary[:, 8:12] & 15, [[0, 0, 1, 15]] * 2)
+    np.testing.assert_array_equal(boundary[:, :4].view(np.float16), [[1, -center]] * 2)
+    if center == 8:
+        np.testing.assert_array_equal(boundary[:, 4:8] & 15, [[0, 8, 9, 15]] * 2)
+    else:
+        np.testing.assert_array_equal(boundary[:, 4] & 15, [14, 14])
+        np.testing.assert_array_equal(boundary[:, 8:12] & 15, [[0, 0, 1, 15]] * 2)
