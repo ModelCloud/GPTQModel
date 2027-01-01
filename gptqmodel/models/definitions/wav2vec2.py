@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize the six Transformer linears per block of a Wav2Vec2 acoustic encoder."""
 
+from dataclasses import replace
+
 import torch
 from torch import nn
 
@@ -66,6 +68,16 @@ class Wav2Vec2ClassificationQModel(Wav2Vec2CTCQModel):
     lm_head = "classifier"
 
 
+class Wav2Vec2XVectorQModel(Wav2Vec2ClassificationQModel):
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        Wav2Vec2ClassificationQModel.loader,
+        model_class="gptqmodel.models.ports.wav2vec2.xvector.Wav2Vec2ForXVector",
+    )
+
+
 class Wav2Vec2EncoderQModel(Wav2Vec2CTCQModel):
     TRAITS = frozenset({caps.TRAIT.AUDIO})
     SUPPORTS = caps.SDPA
@@ -93,4 +105,6 @@ def wav2vec2_definition(architectures):
         return Wav2Vec2EncoderQModel
     if "Wav2Vec2ForSequenceClassification" in (architectures or ()):
         return Wav2Vec2ClassificationQModel
+    if "Wav2Vec2ForXVector" in (architectures or ()):
+        return Wav2Vec2XVectorQModel
     return Wav2Vec2CTCQModel

@@ -165,7 +165,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SeamlessM4T v1 speech-to-text](#seamlessm4t-v1-speech-to-text) | `seamless_m4t` |
 | [SeamlessM4T v2 speech-to-text](#seamlessm4t-v2-speech-to-text) | `seamless_m4t_v2` |
 | [SpeechT5 ASR](#speecht5-asr) | `speecht5` |
-| [Wav2Vec2 encoder](#wav2vec2-encoder), Wav2Vec2 and HuBERT CTC, [Wav2Vec2 keyword spotting](#wav2vec2-keyword-spotting), [HuBERT frame features](#hubert-frame-features), [HuBERT audio classification](#hubert-audio-classification) | `wav2vec2`, `hubert` |
+| [Wav2Vec2 encoder](#wav2vec2-encoder), Wav2Vec2 and HuBERT CTC, [Wav2Vec2 keyword spotting](#wav2vec2-keyword-spotting), [Wav2Vec2 XVector](#wav2vec2-xvector), [HuBERT frame features](#hubert-frame-features), [HuBERT audio classification](#hubert-audio-classification) | `wav2vec2`, `hubert` |
 | [LASR CTC](#lasr-ctc) | `lasr_ctc` |
 | [Wav2Vec2-BERT encoder](#wav2vec2-bert-encoder), CTC and [frame classification](#wav2vec2-bert-frame-classification) | `wav2vec2-bert` |
 | Wav2Vec2-Conformer CTC | `wav2vec2-conformer` |
@@ -5895,6 +5895,16 @@ The processor exposes the chunk sizes in both frames and samples. Use a
 centered first chunk and overlap subsequent raw audio windows by
 `n_fft - hop_length` samples. Generation processes each chunk as the iterator
 supplies it. The acoustic K/V and convolution states retain bounded context.
+
+### Wav2Vec2 XVector
+
+Load the [SUPERB speaker verification checkpoint](https://huggingface.co/anton-l/wav2vec2-base-superb-sv/tree/eb0be47779dda10620d068ab579fca970ee7e417)
+with `model = GPTQModel.load("anton-l/wav2vec2-base-superb-sv", convert_bin=True)`.
+Pass 16 kHz mono recordings to `model.processor` and use
+`model(**inputs).embeddings` for speaker comparisons. Include the attention
+mask when padding a batch. GPTQ and plain AWQ pack six projections per
+encoder layer and preserve the time-delay network and speaker head in
+floating point. No tokenizer is required.
 
 ### Wav2Vec2 keyword spotting
 

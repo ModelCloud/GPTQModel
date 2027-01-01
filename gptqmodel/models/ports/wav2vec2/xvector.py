@@ -94,3 +94,7 @@ class XVectorModel(Wav2Vec2UtteranceModel):
             loss=None if labels is None else self.objective(logits, labels),
             logits=logits, embeddings=embeddings, hidden_states=output.hidden_states, attentions=output.attentions,
         )
+
+
+class Wav2Vec2ForXVector(XVectorModel):
+    """Speaker verification with the original Wav2Vec2 waveform encoder."""

@@ -21,7 +21,11 @@ from gptqmodel import (
 from gptqmodel.models.definitions.hubert import HubertClassificationQModel, HubertCTCQModel
 from gptqmodel.models.definitions.unispeech import UniSpeechClassificationQModel
 from gptqmodel.models.definitions.unispeech_sat import UniSpeechSatCTCQModel
-from gptqmodel.models.definitions.wav2vec2 import Wav2Vec2ClassificationQModel, Wav2Vec2CTCQModel
+from gptqmodel.models.definitions.wav2vec2 import (
+    Wav2Vec2ClassificationQModel,
+    Wav2Vec2CTCQModel,
+    Wav2Vec2XVectorQModel,
+)
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.hubert.configuration import HubertConfig
 from gptqmodel.models.ports.hubert.modeling import HubertForCTC, HubertForSequenceClassification
@@ -32,6 +36,7 @@ from gptqmodel.models.ports.wav2vec2.checkpoint import checkpoint_key
 from gptqmodel.models.ports.wav2vec2.configuration import Wav2Vec2Config
 from gptqmodel.models.ports.wav2vec2.modeling import Wav2Vec2ForCTC, Wav2Vec2ForSequenceClassification
 from gptqmodel.models.ports.wav2vec2.processing import Wav2Vec2FeatureExtractor
+from gptqmodel.models.ports.wav2vec2.xvector import Wav2Vec2ForXVector
 
 
 @pytest.mark.parametrize(("stable", "count", "digest"), [
@@ -242,6 +247,9 @@ def test_acoustic_ctc_round_trip(tmp_path, checkpoint, method):
     # superb/wav2vec2-base-superb-ks at 372e0486cd83e6f0c05c20a27262e9ca09450d24
     (Wav2Vec2ForSequenceClassification, Wav2Vec2ClassificationQModel, 12,
      "5a73baf3e9f05bca4b68e8e02068b36f81b67f9396995a2f03aa7aaac56cbd7e"),
+    # anton-l/wav2vec2-base-superb-sv at eb0be47779dda10620d068ab579fca970ee7e417
+    (Wav2Vec2ForXVector, Wav2Vec2XVectorQModel, 1211,
+     "249d87d1273283364355facf5f68b14c742f278e761c9a9e349c164d0e78e666"),
     # superb/hubert-base-superb-er at bac0e14e92f7f9fd56671c5060e572e883cad667
     (HubertForSequenceClassification, HubertClassificationQModel, 4,
      "b305499f9d822175d95958f64e1d771ddf8c290ca37d94e752085dbdda10d44e"),
@@ -251,7 +259,7 @@ def test_audio_classification_release_inventory(model_class, definition, labels,
     with torch.device("meta"):
         model = model_class(config)
     shapes = {name: list(weight.shape) for name, weight in model.state_dict().items()}
-    assert len(shapes) == 216
+    assert len(shapes) == (229 if model_class is Wav2Vec2ForXVector else 216)
     assert hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest() == digest
     plan = ModulePlan.from_tree(definition.module_tree)
     assert definition.awq_fold_declarations(None, model.base_model.encoder.layers[0]) == []
@@ -292,6 +300,23 @@ def test_audio_classification(tmp_path, method, weighted, model_class, definitio
     torch.testing.assert_close(output.logits, expected)
     torch.testing.assert_close(output.loss, torch.nn.functional.cross_entropy(expected, labels))
 
+    check_classifier_reload(tmp_path, model, extractor, batch, method, definition)
+
+
+@pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
+@torch.no_grad()
+def test_speaker_reload(tmp_path, method):
+    config = Wav2Vec2Config(**settings(
+        architectures=["Wav2Vec2ForXVector"], num_labels=3, use_weighted_layer_sum=True,
+        tdnn_dim=(12, 16), tdnn_kernel=(3, 3), tdnn_dilation=(1, 2), xvector_output_dim=8,
+    ))
+    model = Wav2Vec2ForXVector(config).eval()
+    extractor = Wav2Vec2FeatureExtractor(return_attention_mask=True, do_normalize=False)
+    batch = extractor(waveforms())
+    check_classifier_reload(tmp_path, model, extractor, batch, method, Wav2Vec2XVectorQModel)
+
+
+def check_classifier_reload(tmp_path, model, extractor, batch, method, definition):
     source = tmp_path / "classifier"
     model.save(source)
     extractor.save(source)
@@ -313,7 +338,11 @@ def test_audio_classification(tmp_path, method, weighted, model_class, definitio
         if not name.startswith(f"{model.base_model_prefix}."):
             torch.testing.assert_close(param, model.get_parameter(name).to(param), atol=0, rtol=0)
     batch.input_values = batch.input_values.bfloat16()
-    torch.testing.assert_close(packed(**batch).logits, wrapped(**batch).logits, atol=0, rtol=0)
+    restored, expected = packed(**batch), wrapped(**batch)
+    torch.testing.assert_close(restored.logits, expected.logits, atol=0, rtol=0)
+    if definition is Wav2Vec2XVectorQModel:
+        assert restored.embeddings.shape == (2, 8)
+        torch.testing.assert_close(restored.embeddings, expected.embeddings, atol=0, rtol=0)
 
 
 @torch.no_grad()
