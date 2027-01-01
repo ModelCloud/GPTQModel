@@ -20,6 +20,8 @@ These tests pin:
 
 from __future__ import annotations
 
+import weakref
+
 import pytest
 import torch
 
@@ -271,3 +273,43 @@ def test_fp4_wide_forward_tiles_match_dense_oracle(monkeypatch, device, bias_dty
 
     assert actual.dtype is x.dtype and actual.shape == (m, n)
     torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+
+
+@pytest.mark.parametrize("nvfp4", [False, True])
+def test_wide_forward_releases_consumed_weight_tile(monkeypatch, nvfp4):
+    n, k = 7, 64
+    weight = torch.full((n, k // 2), 0x22, dtype=torch.uint8)  # Two E2M1 ones.
+    scales = torch.full((n, k // 16), 0x38, dtype=torch.uint8)  # E4M3 one.
+    if nvfp4:
+        module = NVFP4Linear(
+            bits=4, in_features=k, out_features=n, bias=False,
+            register_buffers=True, dtype=torch.bfloat16,
+        )
+        module.weight.copy_(weight)
+        module.weight_scale.copy_(scales)
+        module.weight_scale_2.fill_(1)
+        monkeypatch.setattr(nvfp4_module, "_DECODE_TILE_BYTES", 3 * k * 4)
+        name = "_decode_tile"
+    else:
+        module = TorchFP4Linear(
+            in_features=k, out_features=n, weight=weight,
+            weight_scale=scales.view(torch.float8_e4m3fn),
+            weight_block_size=16, orig_dtype=torch.bfloat16, bias=None,
+        )
+        monkeypatch.setattr(fp4_module, "_WIDE_DECODE_TILE_BYTES", 3 * k * 4)
+        name = "_wide_weight_tile"
+
+    decode = getattr(module, name)
+    tiles = []
+
+    def track(*args):
+        assert all(ref() is None for ref in tiles)
+        tile = decode(*args)
+        tiles.append(weakref.ref(tile))
+        return tile
+
+    monkeypatch.setattr(module, name, track)
+    x = torch.arange(1, 6, dtype=torch.float32)[:, None].expand(-1, k)
+    actual = module._wide_forward(x, None)
+    assert len(tiles) == 3
+    assert torch.equal(actual, x[:, :1].expand(-1, n) * k)
