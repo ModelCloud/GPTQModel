@@ -313,3 +313,21 @@ def test_vptq_load_quant_result_bounds_finite_check_plane():
     quantized_weight[-1, -1] = float("inf")
     with pytest.raises(ValueError, match="non-finite"):
         module.load_quant_result(result)
+
+
+@pytest.mark.parametrize("bits", [16, 24])
+@pytest.mark.parametrize("dtype", [torch.int32, torch.int64])
+def test_vptq_unpack_residual_uses_private_shift(bits, dtype):
+    rows, columns = 128, 1024
+    codes = torch.arange(rows * columns).reshape(rows, columns) * 37 % (1 << bits)
+    residual = (codes + 15) % 256
+    packed = pack_vptq_indices(codes, bits, res_indices=residual, res_bits=8).to(dtype)
+    original = packed.clone()
+    probe = LiveBytes(ignore=(packed,))
+    with probe:
+        main, extra = unpack_vptq_indices(packed, bits, columns, res_bits=8)
+    assert torch.equal(packed, original)
+    assert torch.equal(main, codes)
+    assert torch.equal(extra, residual)
+    # Two INT64 fields, plus an INT32 gather and small offset vectors.
+    assert probe.peak < 21 * codes.numel(), probe.peak
