@@ -1127,6 +1127,8 @@ class TorchInt8Linear(GPTQQuantLinear):
                 )
                 if not torch.equal(rebuilt, weight[:, start:stop]):
                     return False
+                # Drop the verified words before constructing the next tile.
+                del rebuilt
         except Exception:
             return False
         # Publish the descriptor before dropping the buffer so a concurrent
