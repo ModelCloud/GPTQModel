@@ -45,9 +45,9 @@ NUM_EXPERTS = 4
 EXPERT_TARGETS = {
     f"mlp.experts.{index}.{suffix}"
     for index in range(NUM_EXPERTS)
-    for suffix in ("gate_proj", "up_proj")
+    for suffix in ("gate", "up")
 }
-SHARED_TARGETS = {"mlp.shared_expert.gate_proj", "mlp.shared_expert.up_proj"}
+SHARED_TARGETS = {"mlp.shared_expert.gate", "mlp.shared_expert.up"}
 
 CONFIG = {
     "vocab_size": 64,
@@ -166,7 +166,7 @@ def test_empty_root_keeps_the_declared_moe_fold(model_type):
 def test_excluded_reader_stays_in_the_group_and_only_a_full_fold_is_neutral(model_type):
     """An uncaptured reader must remain in the fold; folding around it drifts."""
 
-    excluded = {"mlp.experts.0.gate_proj", "mlp.experts.0.up_proj"}
+    excluded = {"mlp.experts.0.gate", "mlp.experts.0.up"}
     layer, nodes, reference, forward = _layer_plan(model_type, empty_root=True, excluded=excluded)
     group = _norm_group(layer, nodes)
     assert group is not None, "the empty-root MoE gate/up fold was dropped"
