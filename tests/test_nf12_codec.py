@@ -1241,7 +1241,7 @@ def test_nf12_encode_bounds_group_scratch_and_preserves_escape_indices(exp_base)
     assert torch.equal(escapes, raw[::2])
     decoded = nf12_codec.decode(packed, escapes, base)
     assert torch.equal(decoded.view(torch.int16), weight.view(torch.int16))
-    assert probe.peak <= 12 * weight.numel(), probe.peak
+    assert probe.peak <= 7 * weight.numel(), probe.peak
 
 
 def test_nf12_rowmajor_pack_bounds_scratch_and_preserves_lane_order():
