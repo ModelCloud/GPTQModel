@@ -566,14 +566,6 @@ class TurboQuantLayer(CacheLayerMixin):
                 self._mse_signs,
             )
         del key_rms
-        value_rms = self._packed_field("v_rms")
-        values = _dequantize_mse(
-            _unpack_codes(self._packed_field("v_indices"), self._value_bits, self.head_dim),
-            value_rms,
-            self._value_centroids,
-            self._mse_signs,
-        )
-        del value_rms
         if self._mu_k is not None:
             mean = self._mu_k.unsqueeze(-2)
             if scale is None:
@@ -582,7 +574,18 @@ class TurboQuantLayer(CacheLayerMixin):
                 # Restore the mean in the residual's units before scaling up.
                 keys.addcmul_(mean, scale).mul_(scale.reciprocal())
         limit = torch.finfo(self.dtype).max
-        return keys.clamp_(-limit, limit).to(self.dtype), values.clamp_(-limit, limit).to(self.dtype)
+        # Keep only the final key dtype live across the dense value gather.
+        keys = keys.clamp_(-limit, limit).to(self.dtype)
+        del scale
+        value_rms = self._packed_field("v_rms")
+        values = _dequantize_mse(
+            _unpack_codes(self._packed_field("v_indices"), self._value_bits, self.head_dim),
+            value_rms,
+            self._value_centroids,
+            self._mse_signs,
+        )
+        del value_rms
+        return keys, values.clamp_(-limit, limit).to(self.dtype)
 
     @torch.no_grad()
     def update(
