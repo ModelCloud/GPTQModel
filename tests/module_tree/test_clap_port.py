@@ -230,3 +230,16 @@ def test_clap_attention_matches_reference(dtype):
     atol = 1e-5 if dtype == torch.float32 else 0.0
     for name in ("audio_embeds", "text_embeds", "logits_per_audio", "logits_per_text"):
         torch.testing.assert_close(actual[name], expected[name], atol=atol, rtol=0)
+
+
+@pytest.mark.parametrize("padding", ["pad", "repeat", "repeatpad"])
+def test_clap_waveform_padding(padding):
+    audio = torch.linspace(-0.5, 0.5, 145000)
+    if padding == "repeat":
+        expected = audio.repeat(4)[:480000]
+    else:
+        copies = audio.repeat(3) if padding == "repeatpad" else audio
+        expected = torch.nn.functional.pad(copies, (0, 480000 - copies.numel()))
+    reference = ClapFeatureExtractor()(expected).input_features
+    torch.testing.assert_close(ClapFeatureExtractor(padding=padding)(audio).input_features, reference)
+    torch.testing.assert_close(ClapFeatureExtractor()(audio, padding=padding).input_features, reference)

@@ -12,13 +12,19 @@ from ..runtime.audio_utils import make_list_of_audio_chat_template, mel_filter_b
 class ClapFeatureExtractor(SequenceFeatureExtractor):
     model_input_names = ["input_features", "is_longer"]
 
-    def __init__(self, feature_size=64, sampling_rate=48000, padding_value=0.0, truncation="rand_trunc", **kwargs):
+    def __init__(self, feature_size=64, sampling_rate=48000, padding_value=0.0, truncation="rand_trunc",
+                 padding="repeatpad", **kwargs):
         super().__init__(feature_size=feature_size, sampling_rate=sampling_rate, padding_value=padding_value, **kwargs)
         self.truncation = truncation
+        self.padding = padding
         if sampling_rate != 48000 or feature_size != 64:
             raise ValueError("CLAP requires 48 kHz audio and 64 mel bins")
 
-    def __call__(self, audio, *, sampling_rate=None, return_tensors="pt"):
+    def __call__(self, audio, *, sampling_rate=None, return_tensors="pt", padding=None):
+        if padding is None or padding is True:
+            padding = self.padding
+        if padding not in ("pad", "repeat", "repeatpad"):
+            raise ValueError("CLAP padding must be pad, repeat or repeatpad")
         if sampling_rate not in (None, 48000):
             raise ValueError("CLAP expects 48000 Hz audio")
         signals = list(audio) if getattr(audio, "ndim", None) == 2 else make_list_of_audio_chat_template(audio)
@@ -36,8 +42,12 @@ class ClapFeatureExtractor(SequenceFeatureExtractor):
             if signal.ndim != 1 or not signal.size or (not fused and signal.size > 480000):
                 raise ValueError("Supply nonempty mono audio (up to ten seconds for unfused CLAP)")
             if signal.size < 480000:
-                repeated = np.tile(signal, 480000 // signal.size)
-                signal = np.pad(repeated, (0, 480000 - repeated.size))
+                if padding == "repeat":
+                    signal = np.resize(signal, 480000)
+                else:
+                    if padding == "repeatpad":
+                        signal = np.tile(signal, 480000 // signal.size)
+                    signal = np.pad(signal, (0, 480000 - signal.size))
             mel = spectrogram(signal, window_function(1024, "hann"), 1024, 480,
                               power=2.0, mel_filters=filters, log_mel="dB").T
             longer.append(len(mel) > 1001)
@@ -74,7 +84,11 @@ class ClapProcessor(ProcessorMixin):
     def __call__(self, audio=None, text=None, *, sampling_rate=None, return_tensors="pt", padding=True, **kwargs):
         if audio is None:
             return self.tokenizer(text, padding=padding, return_tensors=return_tensors, **kwargs)
-        inputs = self.feature_extractor(audio, sampling_rate=sampling_rate, return_tensors=return_tensors)
+        audio_padding = padding if padding in ("pad", "repeat", "repeatpad") else None
+        inputs = self.feature_extractor(audio, sampling_rate=sampling_rate, return_tensors=return_tensors,
+                                        padding=audio_padding)
+        if audio_padding is not None:
+            padding = True
         if text is not None:
             inputs.update(self.tokenizer(text, padding=padding, return_tensors=return_tensors, **kwargs))
         return inputs
