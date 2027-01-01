@@ -797,6 +797,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [ViTPose Base Simple](docs/supported-models.md#vitpose-base-simple), [ViTPose++ Small](docs/supported-models.md#vitpose-small) | `vitpose` |
 | [ViTPose backbone](docs/supported-models.md#vitpose-backbone) | `vitpose_backbone` |
 | [SAM ViT-B](docs/supported-models.md#sam-vit-b) | `sam` |
+| [SAM vision encoder](docs/supported-models.md#sam-vision-encoder) | `sam_vision_model` |
 | [SAM HQ ViT-B](docs/supported-models.md#sam-hq-vit-b) | `sam_hq` |
 | [SAM 2.1 Hiera Tiny](docs/supported-models.md#sam-21-hiera-tiny) | `sam2_video` |
 | [SAM 2.1 vision](docs/supported-models.md#sam-21-vision) | `sam2_vision_model` |

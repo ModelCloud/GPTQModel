@@ -42,3 +42,17 @@ class SamHQQModel(SamQModel):
         processor_class="gptqmodel.models.ports.sam.processing.SamProcessor",
         checkpoint_key_for_load=checkpoint_key,
     )
+
+
+class SamVisionQModel(SamQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
+    modality = []
+    lm_head = "neck"
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.sam.configuration.SamVisionConfig",
+        model_class="gptqmodel.models.ports.sam.modeling.SamVisionModel",
+        processor_class=SamQModel.loader.processor_class,
+        checkpoint_key_for_load=checkpoint_key,
+    )

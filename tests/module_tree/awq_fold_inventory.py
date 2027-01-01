@@ -139,6 +139,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "convnextv2": {"default": _released("convnextv2/config.json")},
     "hiera": {"default": _released("hiera/config.json")},
     "sam": {"default": _released("sam/config.json")},
+    "sam_vision_model": {"default": _released("sam/config.json", "vision_config")},
     "sam_hq": {"default": _released("sam_hq/config.json")},
     "sam2_video": {"default": _released("sam2_video/config.json")},
     "sam2_vision_model": {"default": _released("sam2_vision_model/config.json")},

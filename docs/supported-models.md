@@ -256,6 +256,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [ViTPose Base Simple](#vitpose-base-simple), [ViTPose++ Small](#vitpose-small) | `vitpose` |
 | [ViTPose backbone](#vitpose-backbone) | `vitpose_backbone` |
 | [SAM ViT-B](#sam-vit-b) | `sam` |
+| [SAM vision encoder](#sam-vision-encoder) | `sam_vision_model` |
 | [SAM HQ ViT-B](#sam-hq-vit-b) | `sam_hq` |
 | [SAM 2.1 Hiera Tiny](#sam-21-hiera-tiny) | `sam2_video` |
 | [SAM 2.1 vision](#sam-21-vision) | `sam2_vision_model` |
@@ -2916,6 +2917,19 @@ Check mask overlap on held-out prompts before packing every block. To keep
 the early feature grid dense, start with FP16 compute, group size 16 and
 `dynamic={r"-:^encoder[.]layers[.][0-9][.]": {}}`. This packs eight
 projections across the final two blocks.
+
+### SAM vision encoder
+
+For standalone [SAM ViT-B](#sam-vit-b) features, use a local checkpoint
+with the nested `vision_config` as its top-level config, `model_type`
+set to `sam_vision_model` and `architectures` set to `["SamVisionModel"]`.
+Keep the `vision_encoder.*` tensors and `preprocessor_config.json`.
+Pass the processor's padded 1024 × 1024 RGB batch as `pixel_values`.
+The `last_hidden_state` output has shape [batch, 256, 64, 64].
+
+GPTQ and plain AWQ pack 48 projections across 12 image blocks. The
+patch embedding, relative positions, norms and convolutional neck stay dense.
+Use the full SAM checkpoint for prompt-conditioned masks.
 
 ### SAM ViT-B
 
