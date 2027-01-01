@@ -21,6 +21,7 @@ except ImportError:
 _SOURCE = Path(__file__).resolve().parents[4] / "gptqmodel_ext/paro/ste.cu"
 _TYPES = (ctypes.c_void_p,) * 8 + (ctypes.c_longlong,) * 2 + (ctypes.c_float,) * 2
 _CHUNK_ELEMS = 2 * 1024 * 1024
+_CUDA_CHUNK_ELEMS = 4 * 1024 * 1024
 
 
 @functools.cache
@@ -84,18 +85,22 @@ def _chunked_backward(ctx, grad_output):
         bounded = scale[rows]
         upstream = grad[rows]
         scaled = weight[rows] / bounded
-        neg_scaled_over_scale = -scaled / bounded
+        neg_scaled_over_scale = torch.empty_like(scaled)
+        torch.neg(scaled, out=neg_scaled_over_scale)
+        torch.div(neg_scaled_over_scale, bounded, out=neg_scaled_over_scale)
         scaled.round_()
         if zero is not None:
             scaled.add_(zero[rows])
         scaled.clamp_(ctx.qmin, ctx.qmax)
         if zero is not None:
             scaled.sub_(zero[rows])
-        mul = (upstream * scaled).sum(dim=1, keepdim=True)
+        torch.mul(upstream, scaled, out=scaled)
+        mul = scaled.sum(dim=1, keepdim=True)
         del scaled
         grad_scaled = upstream * bounded
         torch.div(grad_scaled, bounded, out=grad_weight[rows])
-        div = (grad_scaled * neg_scaled_over_scale).sum(dim=1, keepdim=True)
+        torch.mul(grad_scaled, neg_scaled_over_scale, out=grad_scaled)
+        div = grad_scaled.sum(dim=1, keepdim=True)
         grad_scale[rows] = mul + div
     return grad_weight.reshape_as(grad_output), grad_scale
 
@@ -125,14 +130,39 @@ class _AffineQuantDequantCudaSTE(torch.autograd.Function):
     @staticmethod
     def backward(ctx, grad_output):
         weight, scale, zero = ctx.saved_tensors
-        grad = grad_output.reshape_as(weight).contiguous().resolve_neg()
+        grad = grad_output.reshape_as(weight).resolve_neg()
         gw = torch.empty_like(weight)
-        partial = torch.empty_like(weight)
-        args = weight, scale, zero, gw, ctx.group_size, ctx.qmin, ctx.qmax
-        _launch(2, *args, grad=grad, partial=partial)
-        gs = partial.sum(dim=1, keepdim=True)
-        _launch(3, *args, grad=grad, partial=partial)
-        gs = gs + partial.sum(dim=1, keepdim=True)
+        rows = weight.shape[0]
+        gs = torch.empty_like(scale)
+        if rows:
+            step = max(1, _CUDA_CHUNK_ELEMS // ctx.group_size)
+            partial = torch.empty(
+                (min(step, rows), ctx.group_size),
+                dtype=weight.dtype,
+                device=weight.device,
+            )
+            for start in range(0, rows, step):
+                stop = min(start + step, rows)
+                chunk_rows = slice(start, stop)
+                count = stop - start
+                partial_chunk = partial[:count]
+                grad_chunk = grad[chunk_rows].contiguous()
+                zero_chunk = None if zero is None else zero[chunk_rows]
+                args = (
+                    weight[chunk_rows],
+                    scale[chunk_rows],
+                    zero_chunk,
+                    gw[chunk_rows],
+                    ctx.group_size,
+                    ctx.qmin,
+                    ctx.qmax,
+                )
+                _launch(2, *args, grad=grad_chunk, partial=partial_chunk)
+                mul = partial_chunk.sum(dim=1, keepdim=True)
+                _launch(3, *args, grad=grad_chunk, partial=partial_chunk)
+                gs[chunk_rows] = mul + partial_chunk.sum(dim=1, keepdim=True)
+        else:
+            gs.zero_()
         return gw.reshape_as(grad_output), gs, torch.zeros_like(gs), None, None, None
 
 
