@@ -23311,3 +23311,137 @@ compares the windowed projected system and RHS against a direct pairwise FP64
 reference with a dead group. On the base tree the peak assertions fail
 (46.4 > 38 and 76.4 > 56 MiB); on the change both pass and the 2048-square
 peak measures 30.5 MiB native and 46.4 MiB eager.
+
+## ReCast and CDQuant processor replay scratch
+
+The ReCast and CDQuant processors own the capture-to-pack transition: ReCast
+shapes a block with differentiable FP32 weights and prefix grids, then packs
+the result, while CDQuant runs its affine solver and optionally builds the
+EoRA `w - wq` difference.  Their transient peak previously came from five
+independent allocations:
+
+1. `ReCastProcessor._clone_for_autograd` deep-copied the whole block and
+   converted every parameter and buffer to FP32 for the current block and
+   every prefix layer, even for target projection weights that were replaced
+   immediately by trainable parameters or packed prefix modules.
+2. The same path converted with `to(...).clone()` and `_clone_to`/`_fresh_value`
+   copied before moving, holding two FP32 planes for one conversion and two
+   copies for one replay argument.  Publishing shaped tensors copied the
+   staged device tensors onto CPU while the staging list kept the source
+   planes alive.
+3. The shaping loop evaluated `recast_grid_penalty` with autograd for every
+   current projection before backward, retaining the full `[rows, columns]`
+   intermediate planes for all projections together.
+4. `ReCastPrefixLinear.forward` decoded the complete FP32 prefix weight for
+   each projection; autograd kept every decoded prefix plane until backward.
+   ReCast `process()` also cloned the weight and materialized the Hessian
+   before the shaped result, and kept those solver locals alive while the
+   replay weight was cast back to the module dtype.
+5. `CDQuantProcessor.process` built `w_wq_diff` as
+   `module.weight.data.to(float32) - replay_wq.to(float32)`, materializing both
+   FP32 operand casts and the result beside the retained `wq` CPU snapshot,
+   and moved the code/scale/offset payloads to CPU after that subtraction.
+
+The processor paths now skip deep-copying weights that are replaced, perform
+each device/dtype conversion once, bound the penalty and prefix-replay
+intermediates with non-reentrant checkpointing, transfer shaped tensor
+ownership instead of copying it twice, release the ReCast solver/task state
+before casting the replay weight, and compute the CDQuant difference in one
+FP32 plane after moving the payload to CPU.  Checkpointing recomputes the same
+deterministic forward during backward, so payload fields and gradients remain
+bitwise identical; the extra penalty/prefix forward is measured below and
+stays within the host noise floor.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Old: unmanaged processor replay scratch"]
+        A1["_clone_for_autograd deep-copy"] --> B1["FP32 copy of every parameter and buffer"]
+        B1 --> C1["Current block: target weights copied then replaced"]
+        B1 --> D1["Prefix blocks: target weights copied then replaced by ReCastPrefixLinear"]
+        E1["recast_grid_penalty for each projection"] --> F1["Autograd keeps all penalty planes until backward"]
+        G1["ReCastPrefixLinear.forward"] --> H1["Decode full FP32 prefix weight"]
+        H1 --> I1["Autograd keeps every prefix plane until backward"]
+        J1["Publish shaped tensors"] --> K1["Device staging planes stay beside CPU copies"]
+        L1["ReCast process solver locals"] --> M1["Task weight and Hessian stay live while replay weight casts"]
+        N1["CDQuant diff"] --> O1["Two FP32 operand casts plus result"]
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW["New: bounded processor replay scratch"]
+        A2["_clone_for_autograd skip_weight_paths"] --> B2["Copy only live parameters and buffers once"]
+        B2 --> C2["Current block: fresh FP32 target weight only"]
+        B2 --> D2["Prefix blocks: packed ReCastPrefixLinear only"]
+        E2["recast_grid_penalty checkpoint"] --> F2["One penalty plane set live; recomputed in backward"]
+        G2["ReCastPrefixLinear checkpoint"] --> H2["One decoded prefix plane live; recomputed in backward"]
+        J2["Publish shaped tensors"] --> K2["Transfer ownership to CPU payload and drop staging refs"]
+        L2["ReCast process release"] --> M2["Drop weight, Hessian, grid and task before replay cast"]
+        N2["CDQuant _result_to_cpu first"] --> O2["One FP32 diff plane via copy and sub_"]
+    end
+```
+
+| Scratch | Before | After |
+| --- | --- | --- |
+| ReCast block clone | `deepcopy` of the full block plus FP32 conversion for current and every prefix layer | Target weights skipped; live parameters converted once with `to(copy=True)` |
+| ReCast target weight | `to(float32)` then `clone()` produced two FP32 planes | Single `to(dtype, copy=True)` plane |
+| ReCast replay kwargs and targets | `clone().to(device)` and move-then-clone | One `to(device, copy=True)` or cast copy |
+| ReCast penalty | Autograd retained all projections' `[rows, columns]` intermediates together | Per-projection non-reentrant checkpoint keeps one penalty graph live |
+| ReCast prefix decode | Every prefix projection kept its decoded FP32 weight until backward | Per-projection checkpoint keeps one decoded plane live and recomputes it |
+| ReCast shaped publish | Staging list kept device planes beside the CPU payload | Ownership transferred to `_recast_shaped`; staging entries cleared |
+| ReCast `process` | Solver weight, Hessian and task stayed live through CPU cast and replay-weight cast | Solver locals and task released before result casts; RTN shaped path skips Hessian materialization |
+| CDQuant `w_wq_diff` | Two FP32 casts and a result plane (3 planes) beside the `wq` snapshot | One FP32 copy updated with `sub_`; result moved to CPU before the diff |
+
+### Measured impact
+
+Measured with an alternating process harness on the shared host (`AMD Eng
+Sample: 100-000001458-01`, 640 logical CPUs, Torch `2.15.0+cu132`,
+`torch.set_num_threads(8)`), five rounds per arm with the arm order reversed
+each round.  CPU runs used `CUDA_VISIBLE_DEVICES=""`; GPU runs used
+`CUDA_VISIBLE_DEVICES=0` on an NVIDIA GeForce RTX 4090 (SM89, 48 GiB, driver
+615.71.10, shared device with no exclusive lock, 0% utilization between
+rounds).  The host was shared with other workers, so latency is reported with
+the measured per-scenario IQR noise floor.  Peak is the live-storage probe
+peak for one call; GPU peak is `torch.cuda.max_memory_allocated()` after
+`reset_peak_memory_stats`.
+
+```bash
+# Base worktree at b8c6981 and this branch, alternating rounds:
+cd /tmp
+OMP_NUM_THREADS=8 MKL_NUM_THREADS=8 CUDA_VISIBLE_DEVICES="" \
+  PYTHONPATH=<base-or-branch> /root/venv/bin/python \
+  tests/benchmark/bench_recast_cdquant_processor_scratch.py \
+  --device cpu --threads 8 --json-out /tmp/result.json
+# Repeat with --device cuda and CUDA_VISIBLE_DEVICES=0.
+```
+
+| Device / scenario | Peak before | Peak after | Peak change | Median before | Median after | Noise floor | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| CPU, ReCast shape layer (2048 x 2048 block, 3 projections, 1 step) | 498.62 MiB | 307.09 MiB | -191.53 MiB (-38.4%) | 840.2 ms | 831.2 ms | 13.4% | within noise |
+| CPU, ReCast prefix layer (width 1, 2 layers) | 602.21 MiB | 314.63 MiB | -287.58 MiB (-47.8%) | 1016.1 ms | 962.6 ms | 15.5% | within noise |
+| CPU, CDQuant diff (1024 x 4096, BF16) | 48.00 MiB | 24.00 MiB | -24.00 MiB (-50.0%) | 0.425 ms | 0.510 ms | 37.2% | within noise |
+| RTX 4090, ReCast shape layer | 498.62 MiB | 307.09 MiB | -191.53 MiB (-38.4%) | 465.4 ms | 427.1 ms | 11.9% | within noise |
+| RTX 4090, ReCast prefix layer | 599.22 MiB | 311.64 MiB | -287.58 MiB (-48.0%) | 435.9 ms | 410.7 ms | 12.0% | within noise |
+| RTX 4090, CDQuant diff | 48.00 MiB | 16.00 MiB | -32.00 MiB (-66.7%) | 0.545 ms | 0.524 ms | 7.0% | within noise |
+
+The CDQuant CPU probe peak includes the retained CPU `wq` snapshot beside the
+diff plane; the RTX 4090 peak is the device allocation (16 MiB diff plus the
+CPU snapshot is 27 MiB in the shared probe).  The RTX 4090 latency noise floor
+was measured from five alternating rounds; CPU latency spread is larger on the
+shared host.  The extra checkpoint recomputation did not exceed either noise
+floor in this harness.
+
+The regressions are in
+[`tests/test_cdquant_recast_quant_memory.py`](../tests/test_cdquant_recast_quant_memory.py):
+`test_recast_shape_layer_bounds_clone_and_penalty_scratch` bounds the shaped
+layer peak below 100 MiB on CPU and CUDA (base 124.70 MiB on both), with
+`test_recast_shape_layer_steps_zero_matches_grid_and_dead_columns` checking
+dead-column masking, grid parity and empty-input handling as the control;
+`test_recast_prefix_linear_bounds_decoded_weight_planes` bounds the prefix
+replay peak below 26 MiB on CPU and CUDA (base 32.04 MiB) and compares outputs
+and gradients bitwise with an explicit decode-then-linear reference, including
+an empty batch; and `test_cdquant_processor_diff_scratch_and_parity` bounds the
+diff below 40 MiB on CPU and CUDA (base 48.00 MiB) while checking bitwise diff,
+`wq` snapshot and weight parity across BF16, FP16 and FP32.  On the base tree
+the bound assertions fail at the quoted peaks; the dead-column/empty control
+and FP32 diff parity pass unchanged.

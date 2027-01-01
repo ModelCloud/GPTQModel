@@ -67,6 +67,17 @@ unchanged. See
 [CDQuant and ReCast quantization scratch](kernel-scratch-lifecycle.md#cdquant-and-recast-quantization-scratch)
 for the old/new tensor lifecycle and measurements.
 
+The processor replay path also bounds its scratch. Block shaping skips copying
+target projection weights that are immediately replaced, converts each live
+tensor once, checkpoints the grid-attention penalty per projection, and
+checkpoints each `ReCastPrefixLinear` decode so only one FP32 prefix weight
+plane is live at a time. Publishing shaped grids transfers CPU ownership
+instead of copying device staging planes, and `process()` releases the solver
+weight, Hessian and task before casting the replay weight back to the module
+dtype. These changes keep the quantized payload bitwise identical. See
+[ReCast and CDQuant processor replay scratch](kernel-scratch-lifecycle.md#recast-and-cdquant-processor-replay-scratch)
+for the old/new flow and measurements.
+
 ## Storage and decode
 
 `recast_codes` stores row-major uniform codes. Signed and asymmetric modes pack

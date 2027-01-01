@@ -100,15 +100,16 @@ class CDQuantProcessor(GPTQProcessor):
             task.free()
 
         replay_wq = self._replay_weight(module, result.quantized_weight)
+        result = self._result_to_cpu(result)
         if self.calculate_w_wq_diff:
-            w_wq_diff = (
-                module.weight.data.to(dtype=torch.float32)
-                - replay_wq.to(dtype=torch.float32)
+            # One FP32 plane, cast in place from the original weight, instead
+            # of materializing both operands and their difference together.
+            w_wq_diff = module.weight.data.to(
+                dtype=torch.float32, copy=True
             )
+            w_wq_diff.sub_(replay_wq)
         else:
             w_wq_diff = None
-
-        result = self._result_to_cpu(result)
 
         with self.lock:
             module.state["cdquant_result"] = result

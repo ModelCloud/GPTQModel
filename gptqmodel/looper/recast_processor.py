@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import torch
 import torch.nn as nn
+import torch.utils.checkpoint as torch_checkpoint
 
 from ..looper.named_module import NamedModule
 from ..models import BaseQModel
@@ -84,7 +85,7 @@ def _move_value(value: Any, device: torch.device) -> Any:
 
 def _clone_to(value: Any, device: torch.device) -> Any:
     if torch.is_tensor(value):
-        return value.detach().clone().to(device=device)
+        return value.detach().to(device=device, copy=True)
     if isinstance(value, dict):
         return {key: _clone_to(item, device) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
@@ -295,29 +296,57 @@ class ReCastProcessor(GPTQProcessor):
         return targets
 
     @staticmethod
-    def _clone_for_autograd(block: nn.Module, device: torch.device) -> nn.Module:
+    def _clone_for_autograd(
+        block: nn.Module,
+        device: torch.device,
+        *,
+        skip_weight_paths: Optional[List[str]] = None,
+    ) -> nn.Module:
+        """Clone a block into FP32 without copying weights that are replaced.
+
+        The current block replaces every target projection weight with a fresh
+        trainable parameter and the prefix window replaces each packed
+        projection with a :class:`ReCastPrefixLinear`.  Deep-copying those
+        source weights first only allocates full-block FP32 planes that are
+        immediately discarded.
+        """
+
         with torch.inference_mode(False):
-            clone = copy.deepcopy(block)
+            skip: Dict[int, Any] = {}
+            for path in skip_weight_paths or ():
+                try:
+                    child = block.get_submodule(path)
+                except AttributeError:
+                    continue
+                weight = getattr(child, "weight", None)
+                if torch.is_tensor(weight):
+                    skip[id(weight)] = None
+            clone = copy.deepcopy(block, skip)
             for module in clone.modules():
                 for name, parameter in list(module._parameters.items()):
                     if parameter is None:
                         continue
                     if parameter.is_floating_point():
                         module._parameters[name] = nn.Parameter(
-                            parameter.detach().to(device=device, dtype=torch.float32).clone(),
+                            parameter.detach().to(
+                                device=device,
+                                dtype=torch.float32,
+                                copy=True,
+                            ),
                             requires_grad=False,
                         )
                     else:
                         module._parameters[name] = nn.Parameter(
-                            parameter.detach().clone(), requires_grad=False
+                            parameter.detach().clone(),
+                            requires_grad=False,
                         )
                 for name, buffer in list(module._buffers.items()):
                     if buffer is None:
                         continue
                     if buffer.is_floating_point():
                         module._buffers[name] = buffer.detach().to(
-                            device=device, dtype=torch.float32
-                        ).clone()
+                            device=device, dtype=torch.float32, copy=True
+                        )
                     else:
                         module._buffers[name] = buffer.detach().clone()
         return clone
@@ -467,9 +496,10 @@ class ReCastProcessor(GPTQProcessor):
         )
 
         # Collect the pristine current-layer input moments per projection.
+        target_paths = [local_name for local_name, _, _ in targets]
         energies = self._collect_input_energies(
             pristine,
-            [local_name for local_name, _, _ in targets],
+            target_paths,
             inputs,
             kwargs_list,
             state.get("attention_masks") or [],
@@ -478,7 +508,11 @@ class ReCastProcessor(GPTQProcessor):
         )
 
         # Build the differentiable current block with trainable float weights.
-        current_block = self._clone_for_autograd(pristine, device)
+        current_block = self._clone_for_autograd(
+            pristine,
+            device,
+            skip_weight_paths=target_paths,
+        )
         current_params: List[torch.Tensor] = []
         current_specs: List[Dict[str, Any]] = []
         for local_name, named, module_config in targets:
@@ -489,7 +523,9 @@ class ReCastProcessor(GPTQProcessor):
             source = getattr(named.module, "weight", None)
             if source is None:
                 continue
-            weight = source.detach().to(device=device, dtype=torch.float32).clone()
+            weight = source.detach().to(
+                device=device, dtype=torch.float32, copy=True
+            )
             bits = int(module_config.bits)
             h = energies.get(local_name)
             if h is None:
@@ -509,11 +545,15 @@ class ReCastProcessor(GPTQProcessor):
                 mode=mode,
                 clip_ratios=clip_ratios,
             )
-            scales = grid.scales.to(dtype=torch.float32).clone().requires_grad_(True)
+            scales = grid.scales.to(
+                dtype=torch.float32, copy=True
+            ).requires_grad_(True)
             if mode == "asymmetric":
-                zeros = grid.zeros.to(dtype=torch.float32).clone().requires_grad_(True)
+                zeros = grid.zeros.to(
+                    dtype=torch.float32, copy=True
+                ).requires_grad_(True)
             else:
-                zeros = grid.zeros.to(dtype=torch.float32).clone()
+                zeros = grid.zeros.to(dtype=torch.float32, copy=True)
             current_params.append(scales)
             if zeros.requires_grad:
                 current_params.append(zeros)
@@ -549,7 +589,11 @@ class ReCastProcessor(GPTQProcessor):
             for index in reversed(indices):
                 layer_pristine = self._recast_pristine[index]
                 results = self._recast_results_by_layer[index]
-                block = self._clone_for_autograd(layer_pristine, device)
+                block = self._clone_for_autograd(
+                    layer_pristine,
+                    device,
+                    skip_weight_paths=list(results),
+                )
                 for local_name, (full_name, result) in results.items():
                     try:
                         child = block.get_submodule(local_name)
@@ -630,9 +674,11 @@ class ReCastProcessor(GPTQProcessor):
                     )
                 # Pristine replay outputs may carry inference-mode flags; clone
                 # them outside inference mode so autograd can retain them.
-                target = _fresh_value(_move_value(target_raw, device))
+                target = target_raw.detach().to(device=device, copy=True)
                 values = [
-                    _fresh_value(tensor).to(device=device, dtype=torch.float32)
+                    tensor.detach().to(
+                        device=device, dtype=torch.float32, copy=True
+                    )
                     if torch.is_tensor(tensor) and tensor.is_floating_point()
                     else _fresh_value(tensor)
                     for tensor in start_inputs[source_index]
@@ -734,15 +780,28 @@ class ReCastProcessor(GPTQProcessor):
             penalty_count = 0
             for spec in current_specs:
                 zeros = spec["zeros"]
-                penalty = recast_grid_penalty(
-                    spec["weight"],
-                    spec["scales"],
-                    zeros,
-                    spec["h"],
-                    bits=spec["bits"],
-                    group_size=group_size,
-                    mode=mode,
-                )
+                if torch.is_grad_enabled():
+                    penalty = torch_checkpoint.checkpoint(
+                        recast_grid_penalty,
+                        spec["weight"],
+                        spec["scales"],
+                        zeros,
+                        spec["h"],
+                        bits=spec["bits"],
+                        group_size=group_size,
+                        mode=mode,
+                        use_reentrant=False,
+                    )
+                else:
+                    penalty = recast_grid_penalty(
+                        spec["weight"],
+                        spec["scales"],
+                        zeros,
+                        spec["h"],
+                        bits=spec["bits"],
+                        group_size=group_size,
+                        mode=mode,
+                    )
                 if penalty is not None:
                     penalty_sum = penalty_sum + penalty
                     penalty_count += 1
@@ -774,6 +833,7 @@ class ReCastProcessor(GPTQProcessor):
 
         with torch.inference_mode(False), torch.enable_grad():
             optimizer.run(loss_fn, project=project)
+        del optimizer, params, current_params, prefix_params
 
         # Publish shaped grids for the current layer's process() pass.
         with self._recast_lock:
@@ -790,13 +850,31 @@ class ReCastProcessor(GPTQProcessor):
                         ((zeros_fp16 >= 0) & (zeros_fp16 <= max_code)).all()
                     )
                 if not valid:
+                    spec["weight"] = None
+                    spec["scales"] = None
+                    spec["zeros"] = None
+                    spec["dead_columns"] = None
                     continue
                 self._recast_shaped[spec["full_name"]] = {
-                    "weight": spec["weight"].detach().to(device=CPU, dtype=torch.float32).clone(),
-                    "scales": spec["scales"].detach().to(device=CPU, dtype=torch.float32).clone(),
-                    "zeros": spec["zeros"].detach().to(device=CPU, dtype=torch.float32).clone(),
-                    "dead_columns": spec["dead_columns"].detach().to(device="cpu").clone(),
+                    "weight": spec["weight"].detach().to(
+                        device=CPU, dtype=torch.float32
+                    ),
+                    "scales": spec["scales"].detach().to(
+                        device=CPU, dtype=torch.float32
+                    ),
+                    "zeros": spec["zeros"].detach().to(
+                        device=CPU, dtype=torch.float32
+                    ),
+                    "dead_columns": spec["dead_columns"].detach().to(device=CPU),
                 }
+                # The shaped payload owns these CPU tensors now.  Drop the
+                # staging references so the next projection cannot hold a
+                # second full FP32 weight plane beside the published copy.
+                spec["weight"] = None
+                spec["scales"] = None
+                spec["zeros"] = None
+                spec["dead_columns"] = None
+        current_specs.clear()
 
         # Round the temporary prefix grids before replaying them.
         prefix_updates = []
@@ -850,7 +928,10 @@ class ReCastProcessor(GPTQProcessor):
             with torch.no_grad():
                 for index, source in enumerate(start_inputs):
                     values = [
-                        _fresh_value(tensor).to(device=device, dtype=torch.float32)
+                        tensor.detach().to(
+                            device=device, dtype=torch.float32,
+                            copy=True,
+                        )
                         if torch.is_tensor(tensor) and tensor.is_floating_point()
                         else _fresh_value(tensor)
                         for tensor in source
@@ -918,24 +999,35 @@ class ReCastProcessor(GPTQProcessor):
         start = time.time()
         qcfg = task.qcfg
         weight_module = getattr(task, "module", module.module)
-        weight = task.clone_module(device=getattr(weight_module.weight, "device", None))
+        device_weight = getattr(weight_module.weight, "device", None)
         bits = int(qcfg.bits)
         group_size = int(qcfg.group_size)
         mode = str(getattr(qcfg, "recast_mode", None) or getattr(module, "state", {}).get("recast_mode", "signed"))
-        device_weight = weight.device
-        try:
-            hessian = task.finalize_hessian(target_device=device_weight)
-            nsamples = max(1, int(task.nsamples))
-        except Exception:
-            hessian = None
-            nsamples = 1
+        quantizer = str(getattr(qcfg, "quantizer", "gptq"))
         shaped = self._recast_shaped.pop(module.full_name, None)
+        # A shaped payload already carries its solved grid and weights.  Only
+        # the GPTQ solver needs the calibration Hessian in that case.
+        if shaped is not None and quantizer != "gptq":
+            hessian = None
+            nsamples = max(1, int(task.nsamples))
+        else:
+            try:
+                hessian = task.finalize_hessian(target_device=device_weight)
+                nsamples = max(1, int(task.nsamples))
+            except Exception:
+                hessian = None
+                nsamples = 1
+        weight = None
+        grid = None
+        h = None
         if shaped is not None:
             work_weight = shaped["weight"].to(device=device_weight, dtype=torch.float32)
             scales = shaped["scales"].to(device=device_weight, dtype=torch.float32)
             zeros = shaped["zeros"].to(device=device_weight, dtype=torch.float32)
             dead_columns = shaped.get("dead_columns")
+            shaped = None
         else:
+            weight = task.clone_module(device=device_weight)
             if hessian is not None and hessian.ndim == 2:
                 # GPTQ's Hessian is twice the mean input Gram matrix.
                 h = torch.diagonal(hessian).detach().to(device=device_weight, dtype=torch.float32) * 0.5
@@ -960,10 +1052,9 @@ class ReCastProcessor(GPTQProcessor):
             work_weight = weight
             scales = grid.scales
             zeros = grid.zeros
-        quantizer = str(getattr(qcfg, "quantizer", "gptq"))
         hessian_for_solver = None
         if quantizer == "gptq":
-            if hessian is not None and hessian.ndim == 2 and hessian.shape[-1] == weight.shape[1]:
+            if hessian is not None and hessian.ndim == 2 and hessian.shape[-1] == work_weight.shape[1]:
                 hessian_for_solver = hessian.detach().to(device=device_weight, dtype=torch.float32)
             else:
                 quantizer = "rtn"
@@ -982,10 +1073,21 @@ class ReCastProcessor(GPTQProcessor):
             work_dtype=torch.float32,
             dead_columns=dead_columns,
         )
-        result.scales = result.scales.detach().to(device=CPU, dtype=torch.float16).clone()
-        result.codes = result.codes.detach().to(device=CPU).clone()
+        # Release the solver planes and task capture before casting the result.
+        work_weight = scales = zeros = hessian_for_solver = hessian = None
+        weight = grid = h = shaped = dead_columns = None
+        try:
+            task.free()
+        except Exception:
+            pass
+        result.scales = result.scales.detach().to(
+            device=CPU, dtype=torch.float16, copy=True
+        )
+        result.codes = result.codes.detach().to(device=CPU, copy=True)
         if result.zeros is not None:
-            result.zeros = result.zeros.detach().to(device=CPU, dtype=torch.float16).clone()
+            result.zeros = result.zeros.detach().to(
+                device=CPU, dtype=torch.float16, copy=True
+            )
         replay_weight = result.quantized_weight
         result.quantized_weight = None
         with self._recast_lock:
@@ -995,15 +1097,14 @@ class ReCastProcessor(GPTQProcessor):
             self._recast_shaped.pop(module.full_name, None)
         module.state["recast_result"] = result
         duration = time.time() - start
-        try:
-            task.free()
-        except Exception:
-            pass
         original_weight = getattr(module.module, "weight", None)
         if original_weight is not None:
-            module.module.weight.data = replay_weight.to(
+            target_weight = replay_weight.to(
                 device=original_weight.device, dtype=original_weight.dtype
             )
+            module.module.weight.data = target_weight
+            del target_weight
+        del replay_weight, original_weight
         self.record_stat_row(
             module,
             loss=0.0,
