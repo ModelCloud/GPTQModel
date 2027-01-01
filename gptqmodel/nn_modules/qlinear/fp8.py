@@ -137,6 +137,30 @@ _FP8_W8A8_BLOCK_SCRATCH_BYTES = 64 * 1024 * 1024
 #: bounded independently of the token count.
 _FP8_W8A8_EPILOGUE_SCRATCH_BYTES = 24 * 1024 * 1024
 
+#: Per-call budget for one FP32 activation row slice in the block-scale
+#: W8A16 FP32-decode fallback.  Activation rows are independent in the block
+#: decode and FP32 matmul, so the output stays whole while the decoded weight
+#: panel and activation slice stay bounded.
+_FP8_BLOCK_FALLBACK_ACT_BYTES = 64 * 1024 * 1024
+
+#: Full-plane activation, weight and product budget below which the block-scale
+#: W8A16 FP32 fallback keeps its original single-GEMM path.  Larger
+#: projections tile so the decoded weight and product never scale with the
+#: layer shape.
+_FP8_BLOCK_FALLBACK_FULL_BYTES = 96 * 1024 * 1024
+
+#: Working-plane budget for one row chunk of a decoded block panel.  The
+#: compute plane, expanded scale plane and target plane coexist for the chunk,
+#: so this bounds their sum while keeping the chunk wide enough to amortise
+#: kernel launches.
+_FP8_BLOCK_PANEL_CHUNK_BYTES = 24 * 1024 * 1024
+
+#: Combined decoded-panel plus FP32 product budget for the FP32 block fallback.
+#: A 5120-column panel and its product fit when the product is narrow; wider
+#: prefill products step down to 4096-column panels while the 24 MiB row chunks
+#: bound the decode planes independently.
+_FP8_BLOCK_FALLBACK_PANEL_BYTES = 96 * 1024 * 1024
+
 #: Budget for the W8A8 block wide fallback's FP64 activation and product row
 #: slice.  The fallback splits rows only when the whole FP64 activation plane
 #: exceeds this, and keeps slices aligned to 1024 rows so the FP64 GEMM stays
@@ -148,6 +172,12 @@ _FP8_W8A8_WIDE_ROW_BYTES = 128 * 1024 * 1024
 #: unchanged; above it the per-token block product tiles rows and columns so
 #: neither plane scales with the prefill token count.
 _FP8_W8A8_BLOCK_FULL_BYTES = 64 * 1024 * 1024
+
+#: Full-plane activation, weight and product budget below which the portable
+#: W8A8 block fallback keeps the original single-GEMM path instead of paying
+#: column-tiling overhead.  Larger projections tile so the decoded weight never
+#: scales with the layer shape.
+_FP8_W8A8_BLOCK_FULL_FALLBACK_BYTES = 128 * 1024 * 1024
 
 #: Per-call budget for one FP32 activation row slice in the tiled W8A8 block
 #: fast branch.  Rows are independent in the block decode and per-token scale,
@@ -391,6 +421,19 @@ def _w8a8_block_row_chunk(rows: int, in_features: int) -> int:
         return 0
     row_bytes = max(1, in_features * 4)
     budget_rows = max(1, _FP8_W8A8_BLOCK_ACT_BYTES // row_bytes)
+    aligned = (budget_rows // 256) * 256
+    if aligned > 0:
+        budget_rows = aligned
+    return min(rows, budget_rows)
+
+
+def _block_fallback_row_chunk(rows: int, in_features: int) -> int:
+    """Rows of one FP32 activation slice under the W8A16 block fallback budget."""
+
+    if rows <= 0:
+        return 0
+    row_bytes = max(1, in_features * 4)
+    budget_rows = max(1, _FP8_BLOCK_FALLBACK_ACT_BYTES // row_bytes)
     aligned = (budget_rows // 256) * 256
     if aligned > 0:
         budget_rows = aligned
@@ -1212,8 +1255,10 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
 
         FP8 codes are widened exactly, the stored scale is applied in
         ``compute_dtype``, and the chunk is rounded once into ``target_dtype``.
-        A compact block-scale grid is mapped per element inside the chunk so a
-        non-divisible checkpoint never expands a full ``N x K`` scale plane.
+        A padded block-scale grid divides aligned full blocks in place and
+        broadcasts only the partial trailing row or column scale, so a
+        non-divisible checkpoint never expands a full ``N x K`` or chunk-sized
+        scale plane.  Unaligned chunks keep the expanded-chunk fallback.
         """
 
         weight = self.weight if weight is None else weight
@@ -1261,10 +1306,10 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
             if self.weight_block_size is None:
                 raise ValueError("TorchFP8Linear block scaling requires `weight_block_size`.")
             block_rows, block_cols = self.weight_block_size
+            if scale_inv.device != target_device or scale_inv.dtype != compute_dtype:
+                scale_inv = scale_inv.to(device=target_device, dtype=compute_dtype)
             if scale_inv.shape == (rows, cols):
                 scale_chunk = scale_inv[start:stop]
-                if scale_chunk.device != target_device or scale_chunk.dtype != compute_dtype:
-                    scale_chunk = scale_chunk.to(device=target_device, dtype=compute_dtype)
                 if multiply:
                     deq.mul_(scale_chunk)
                 else:
@@ -1276,8 +1321,6 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
                     and start % block_rows == 0
                     and (stop - start) % block_rows == 0
                 ):
-                    if scale_inv.device != target_device or scale_inv.dtype != compute_dtype:
-                        scale_inv = scale_inv.to(device=target_device, dtype=compute_dtype)
                     view = deq.view(
                         (stop - start) // block_rows,
                         block_rows,
@@ -1290,17 +1333,155 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
                     else:
                         view.div_(scale_chunk[:, None, :, None])
                 else:
-                    scale_chunk = self._expanded_scale_chunk(
-                        start,
-                        stop,
-                        target_device=target_device,
-                        compute_dtype=compute_dtype,
-                    )
-                    if multiply:
-                        deq.mul_(scale_chunk)
+                    # A padded block grid still divides most of the chunk as
+                    # full block views.  Only the partial trailing row or
+                    # column block needs a broadcast edge scale, so a padded
+                    # checkpoint never expands a full same-shape scale plane.
+                    nrows = stop - start
+                    first_block = start // block_rows
+                    full_rows, rem_rows = divmod(nrows, block_rows)
+                    full_cols, rem_cols = divmod(cols, block_cols)
+                    need_rows = full_rows + (1 if rem_rows else 0)
+                    need_cols = full_cols + (1 if rem_cols else 0)
+                    if (
+                        start % block_rows == 0
+                        and cols > 0
+                        and first_block + need_rows <= scale_inv.shape[0]
+                        and need_cols <= scale_inv.shape[1]
+                    ):
+                        scale_block = scale_inv[
+                            first_block : first_block + need_rows, :need_cols
+                        ]
+                        main_rows = full_rows * block_rows
+                        main_cols = full_cols * block_cols
+                        if full_rows and full_cols:
+                            view = deq[:main_rows, :main_cols].view(
+                                full_rows, block_rows, full_cols, block_cols
+                            )
+                            scale_view = scale_block[:full_rows, :full_cols]
+                            if multiply:
+                                view.mul_(scale_view[:, None, :, None])
+                            else:
+                                view.div_(scale_view[:, None, :, None])
+                        if rem_cols and full_rows:
+                            edge = deq[:main_rows, main_cols:]
+                            edge_scale = scale_block[
+                                :full_rows, full_cols
+                            ].repeat_interleave(block_rows, dim=0)
+                            if multiply:
+                                edge.mul_(edge_scale[:, None])
+                            else:
+                                edge.div_(edge_scale[:, None])
+                        if rem_rows:
+                            tail = deq[main_rows:]
+                            tail_scale = scale_block[full_rows, :need_cols]
+                            if block_cols > 1:
+                                tail_scale = tail_scale.repeat_interleave(
+                                    block_cols, dim=0
+                                )[:cols]
+                            if multiply:
+                                tail.mul_(tail_scale[None, :])
+                            else:
+                                tail.div_(tail_scale[None, :])
                     else:
-                        deq.div_(scale_chunk)
+                        scale_chunk = self._expanded_scale_chunk(
+                            start,
+                            stop,
+                            target_device=target_device,
+                            compute_dtype=compute_dtype,
+                        )
+                        if multiply:
+                            deq.mul_(scale_chunk)
+                        else:
+                            deq.div_(scale_chunk)
         return deq.to(dtype=target_dtype)
+
+    def _decode_block_panel(
+        self,
+        start: int,
+        stop: int,
+        *,
+        target_device: torch.device,
+        target_dtype: torch.dtype,
+        compute_dtype: torch.dtype = torch.float32,
+        weight: torch.Tensor | None = None,
+        scale_inv: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Decode one output-column panel in row chunks as a GEMM operand.
+
+        Returns ``weight[start:stop]`` transposed into the GEMM orientation
+        ``(in_features, stop - start)``.  On CUDA the plane is contiguous so
+        cuBLAS selects the same fast GEMM layout as ``dequantize_weight``; on
+        CPU it is a transpose view of the ``(stop - start, in_features)``
+        decode plane, avoiding a transpose copy.  The internal compute, target
+        and any expanded block-scale planes are bounded to
+        ``_FP8_BLOCK_PANEL_CHUNK_BYTES`` per row chunk, so a padded or
+        non-divisible block-scale grid never expands beside the whole panel.
+        """
+
+        weight = self.weight if weight is None else weight
+        cols = weight.shape[1]
+        transpose = target_device.type != "cpu"
+        panel = torch.empty(
+            (cols, stop - start) if transpose else (stop - start, cols),
+            dtype=target_dtype,
+            device=target_device,
+        )
+        if stop <= start or cols == 0:
+            return panel if transpose else panel.t()
+        compute_bytes = torch.empty(0, dtype=compute_dtype).element_size()
+        target_bytes = torch.empty(0, dtype=target_dtype).element_size()
+        # A compact block grid divides in the compute dtype without an expanded
+        # scale plane; padded or element-wise scales add a same-size scale plane.
+        expanded = not self._block_scale_matches_weight()
+        per_weight = compute_bytes + (compute_bytes if expanded else 0)
+        if target_dtype != compute_dtype:
+            per_weight += target_bytes
+        cpu_fast = target_device.type == "cpu" and self.weight_scale_method == "block"
+        if cpu_fast:
+            # Match ``_dequantize_cpu``: one chunk holds the FP32 decode result
+            # beside its expanded block-scale plane.
+            chunk_rows = max(
+                1, _FP8_DECODE_SCRATCH_BYTES // max(1, cols * 8)
+            )
+        else:
+            chunk_rows = max(
+                1, _FP8_BLOCK_PANEL_CHUNK_BYTES // max(1, cols * per_weight)
+            )
+        for row_start in range(start, stop, chunk_rows):
+            row_stop = min(stop, row_start + chunk_rows)
+            if cpu_fast:
+                codes_cpu = to_cpu(weight[row_start:row_stop])
+                scale_chunk = self._expanded_scale_chunk(
+                    row_start,
+                    row_stop,
+                    target_device=torch.device("cpu"),
+                    compute_dtype=torch.float32,
+                )
+                tile = dequantize_fp8(
+                    codes_cpu,
+                    scale_inv=scale_chunk,
+                    scale_semantics=self.weight_scale_semantics,
+                    axis=None,
+                    target_dtype=target_dtype,
+                )
+                del codes_cpu, scale_chunk
+            else:
+                tile = self._decode_weight_chunk(
+                    row_start,
+                    row_stop,
+                    target_device=target_device,
+                    target_dtype=target_dtype,
+                    compute_dtype=compute_dtype,
+                    weight=weight,
+                    scale_inv=scale_inv,
+                )
+            if transpose:
+                panel[:, row_start - start : row_stop - start].copy_(tile.t())
+            else:
+                panel[row_start - start : row_stop - start].copy_(tile)
+            del tile
+        return panel if transpose else panel.t()
 
     def _dequantize_native(
         self, *, target_device: torch.device, target_dtype: torch.dtype, compute_dtype: torch.dtype = torch.float32
@@ -2065,10 +2246,13 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         The reference block decode casts the exact FP8 codes to the activation
         dtype and applies the block scale before the GEMM.  Output columns are
         independent, so a wide projection decodes and multiplies one bounded
-        panel at a time under the same 80 MiB combined budget as the single-pass
-        block decode.  Each panel keeps the exact block layout and the
-        mixed-dtype scale op, so the arithmetic matches the full-width path;
-        only the GEMM tile width can change the last reduction bits.
+        panel at a time under the ``_FP8_BLOCK_DECODE_SCRATCH_BYTES`` combined
+        budget.  Padded grids decode through ``_decode_block_panel``, which
+        bounds each chunk's internal planes independently; exact divisible
+        grids keep their block-view cast.  Each panel keeps the exact block
+        layout and mixed-dtype scale op, so the arithmetic matches the
+        full-width path; only the GEMM tile width can change the last
+        reduction bits.
         """
 
         device = x_flat.device
@@ -2110,6 +2294,16 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
             return bias[:, start:stop]
 
         def decode_panel(start: int, stop: int) -> torch.Tensor:
+            if not self._block_scale_matches_weight():
+                return self._decode_block_panel(
+                    start,
+                    stop,
+                    target_device=device,
+                    target_dtype=x_flat.dtype,
+                    compute_dtype=torch.float32,
+                    weight=weight,
+                    scale_inv=scale,
+                )
             codes = weight[start:stop].to(dtype=x_flat.dtype)
             blocks = codes.view(
                 (stop - start) // block_rows,
@@ -2124,11 +2318,11 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
                 blocks.mul_(scale_panel[:, None, :, None])
             else:
                 blocks.div_(scale_panel[:, None, :, None])
-            return codes
+            return codes.t()
 
         if tile_columns >= out_features:
-            codes = decode_panel(0, out_features)
-            return matmul_fp32_reduce(x_flat, codes.t(), bias=bias)
+            weight_panel = decode_panel(0, out_features)
+            return matmul_fp32_reduce(x_flat, weight_panel, bias=bias)
 
         needs_grad = torch.is_grad_enabled() and (
             x_flat.requires_grad
@@ -2144,11 +2338,11 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         )
         for start in range(0, out_features, tile_columns):
             stop = min(out_features, start + tile_columns)
-            codes = decode_panel(start, stop)
+            weight_panel = decode_panel(start, stop)
             part = matmul_fp32_reduce(
-                x_flat, codes.t(), bias=bias_tile(start, stop)
+                x_flat, weight_panel, bias=bias_tile(start, stop)
             )
-            del codes
+            del weight_panel
             if parts is not None:
                 parts.append(part)
             else:
@@ -2166,6 +2360,7 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         *,
         out_dtype: torch.dtype,
         out_device: torch.device,
+        portable: bool = False,
     ) -> torch.Tensor:
         """Per-token W8A8 block product with bounded activation/product planes.
 
@@ -2176,6 +2371,14 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         into the visible activation-dtype output.  When the whole planes
         already fit ``_FP8_W8A8_BLOCK_FULL_BYTES`` the original whole-plane
         path runs unchanged.
+
+        ``portable`` selects the Torch block decode for payloads whose native
+        decode is unavailable (non-divisible blocks, CPU, autocast or tracing).
+        Small whole-plane payloads keep the original single-GEMM path up to
+        ``_FP8_W8A8_BLOCK_FULL_FALLBACK_BYTES``; larger payloads decode each
+        output-column panel through ``_decode_block_panel``, whose internal
+        planes are bounded independently, and reuse one FP32 activation plane
+        across panels when only one row chunk is needed.
         """
 
         device = x_q.device
@@ -2198,7 +2401,10 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
                 (rows, out_features), dtype=out_dtype, device=out_device
             )
 
-        if _w8a8_block_fits_whole_plane(rows, in_features, out_features):
+        fits_whole_plane = _w8a8_block_fits_whole_plane(
+            rows, in_features, out_features
+        )
+        if not portable and fits_whole_plane:
             activations = x_q.float()
             product = self._forward_block_decode(activations)
             del activations
@@ -2212,15 +2418,49 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
 
         row_chunk = _w8a8_block_row_chunk(rows, in_features)
         col_tile = _block_decode_tile_columns(
-            out_features, in_features, row_chunk, torch.float32, block_rows
+            out_features,
+            in_features,
+            row_chunk,
+            torch.float32,
+            block_rows,
+            budget_bytes=(
+                _FP8_BLOCK_FALLBACK_PANEL_BYTES if portable else None
+            ),
         )
+        if portable and fits_whole_plane:
+            full_plane_bytes = 4 * (
+                rows * in_features
+                + out_features * in_features
+                + rows * out_features
+            )
+            if full_plane_bytes <= _FP8_W8A8_BLOCK_FULL_FALLBACK_BYTES:
+                activations = x_q.float()
+                weight = self.dequantize_weight(
+                    device=device, dtype=torch.float32
+                )
+                product = torch.mm(activations, weight)
+                del weight, activations
+                return _scale_per_token_output(
+                    product,
+                    scale_a,
+                    out_device=out_device,
+                    out_dtype=out_dtype,
+                    bias=bias_work,
+                )
         out = torch.empty((rows, out_features), dtype=out_dtype, device=out_device)
         row_chunks = (rows + row_chunk - 1) // row_chunk
         col_panels = (out_features + col_tile - 1) // col_tile
         # Row-outer repeats the weight decode once per row chunk; column-outer
         # repeats the FP8->FP32 activation conversion once per column panel.
         # Pick the cheaper order from the shape alone (never from tensor data).
-        row_outer = row_chunks * out_features <= col_panels * rows
+        # A single row chunk keeps its FP32 activation plane beside the panel
+        # and avoids repeating that conversion for every column panel.  A
+        # single column panel likewise decodes its weight only once.
+        row_outer = (
+            row_chunks > 1
+            and col_panels > 1
+            and row_chunks * out_features <= col_panels * rows
+        )
 
         def bias_slice(
             row_start: int, row_stop: int, col_start: int, col_stop: int
@@ -2244,21 +2484,34 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
                 return col
             return bias_work
 
+        def decode_weight(col_start: int, col_stop: int) -> torch.Tensor:
+            if portable:
+                return self._decode_block_panel(
+                    col_start,
+                    col_stop,
+                    target_device=device,
+                    target_dtype=torch.float32,
+                    compute_dtype=torch.float32,
+                    weight=weight,
+                    scale_inv=scale,
+                )
+            return fp8_block_decode(
+                weight[col_start:col_stop],
+                scale[col_start // block_rows : col_stop // block_rows],
+                block_size=block_size,
+                inverse=inverse,
+                dtype=torch.float32,
+            ).t()
+
         if row_outer:
             for row_start in range(0, rows, row_chunk):
                 row_stop = min(rows, row_start + row_chunk)
                 activations = x_q[row_start:row_stop].float()
                 for col_start in range(0, out_features, col_tile):
                     col_stop = min(out_features, col_start + col_tile)
-                    codes = fp8_block_decode(
-                        weight[col_start:col_stop],
-                        scale[col_start // block_rows : col_stop // block_rows],
-                        block_size=block_size,
-                        inverse=inverse,
-                        dtype=torch.float32,
-                    )
-                    part = matmul_fp32_reduce(activations, codes.t())
-                    del codes
+                    weight_panel = decode_weight(col_start, col_stop)
+                    part = matmul_fp32_reduce(activations, weight_panel)
+                    del weight_panel
                     _scale_per_token_output(
                         part,
                         scale_a[row_start:row_stop],
@@ -2272,20 +2525,21 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
                     del part
                 del activations
         else:
+            shared_activations = (
+                x_q.float() if row_chunks == 1 else None
+            )
             for col_start in range(0, out_features, col_tile):
                 col_stop = min(out_features, col_start + col_tile)
-                codes = fp8_block_decode(
-                    weight[col_start:col_stop],
-                    scale[col_start // block_rows : col_stop // block_rows],
-                    block_size=block_size,
-                    inverse=inverse,
-                    dtype=torch.float32,
-                )
+                weight_panel = decode_weight(col_start, col_stop)
                 for row_start in range(0, rows, row_chunk):
                     row_stop = min(rows, row_start + row_chunk)
-                    activations = x_q[row_start:row_stop].float()
-                    part = matmul_fp32_reduce(activations, codes.t())
-                    del activations
+                    if shared_activations is not None:
+                        activations = shared_activations
+                    else:
+                        activations = x_q[row_start:row_stop].float()
+                    part = matmul_fp32_reduce(activations, weight_panel)
+                    if shared_activations is None:
+                        del activations
                     _scale_per_token_output(
                         part,
                         scale_a[row_start:row_stop],
@@ -2297,7 +2551,8 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
                         out=out[row_start:row_stop, col_start:col_stop],
                     )
                     del part
-                del codes
+                del weight_panel
+            del shared_activations
         return out
 
     def _forward_block_gemv(
@@ -2594,10 +2849,13 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         # The decoded FP32 weight itself may already be infinite. Retry from
         # the stored codes so scaling, reduction and bias all stay in FP64.
         def retry(out, x, bias):
-            scale = self._expanded_scale_inv(target_device=x.device, target_dtype=torch.float64)
-            codes = self.weight.to(device=x.device, dtype=torch.float64)
-            weight = codes * scale if self.weight_scale_semantics == "multiplier" else codes / scale
-            return torch.nn.functional.linear(x.double(), weight, bias.double()).to(out.dtype)
+            return self._forward_wide_matmul(
+                x,
+                self.weight,
+                self.weight_scale_inv,
+                bias,
+                defer_scale=False,
+            )
 
         finite = torch.isfinite(output).all()
         if dynamo_is_compiling():
@@ -2698,6 +2956,219 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
             return parts[0]
         return torch.cat(parts, dim=1)
 
+    def _forward_block_fp32_matmul(
+        self, x_flat: torch.Tensor, bias: torch.Tensor | None = None
+    ) -> torch.Tensor:
+        """Bounded FP32 decode and matmul for block payloads the lean path declines.
+
+        The block decode is widened to FP32 before the reduction when the
+        activation dtype cannot hold the decoded weight (CPU, autocast or FP32
+        activations).  The original single-GEMM plane is kept when its
+        activation, weight and product fit ``_FP8_BLOCK_FALLBACK_FULL_BYTES``.
+        Larger projections tile activation rows under
+        ``_FP8_BLOCK_FALLBACK_ACT_BYTES`` and output columns under
+        ``_FP8_BLOCK_FALLBACK_PANEL_BYTES``.  Output columns and activation
+        rows are independent, so each output element keeps the original FP32
+        arithmetic and is rounded once into the activation dtype; a single row
+        chunk reuses its FP32 activation plane across column panels, and a
+        differentiable call concatenates row tiles then column tiles.
+        """
+
+        device = x_flat.device
+        weight = self.weight
+        if weight.device != device:
+            weight = weight.to(device=device)
+        rows, in_features = x_flat.shape
+        out_features = weight.shape[0]
+        if rows == 0 or out_features == 0:
+            return torch.empty(
+                (rows, out_features), dtype=x_flat.dtype, device=device
+            )
+        full_plane_bytes = 4 * (
+            rows * in_features
+            + out_features * in_features
+            + rows * out_features
+        )
+        if full_plane_bytes <= _FP8_BLOCK_FALLBACK_FULL_BYTES:
+            weight = self.dequantize_weight(device=device, dtype=torch.float32)
+            output = torch.matmul(x_flat.float(), weight)
+            if bias is not None:
+                bias = bias.to(device=device, dtype=torch.float32)
+                output = output + bias
+            output = output.to(x_flat.dtype)
+            if (
+                bias is not None
+                and device.type == "cpu"
+                and x_flat.dtype == torch.bfloat16
+            ):
+                return self._recover_cpu_bf16(output, x_flat, bias)
+            return output
+        block_rows = int(self.weight_block_size[0])
+        bias_work = (
+            None
+            if bias is None
+            else bias.to(device=device, dtype=torch.float32)
+        )
+        bias_tileable = (
+            bias_work is None
+            or bias_work.numel() == 1
+            or (bias_work.ndim == 1 and bias_work.shape[0] == out_features)
+            or (
+                bias_work.ndim == 2
+                and bias_work.shape[0] == 1
+                and bias_work.shape[1] == out_features
+            )
+        )
+        if bias_tileable:
+            row_chunk = _block_fallback_row_chunk(rows, in_features)
+            tile_columns = _block_decode_tile_columns(
+                out_features,
+                in_features,
+                row_chunk,
+                torch.float32,
+                block_rows,
+                budget_bytes=_FP8_BLOCK_FALLBACK_PANEL_BYTES,
+            )
+        else:
+            row_chunk = rows
+            tile_columns = out_features
+        row_chunks = (rows + row_chunk - 1) // row_chunk
+        col_panels = (out_features + tile_columns - 1) // tile_columns
+        row_outer = (
+            row_chunks > 1
+            and col_panels > 1
+            and row_chunks * out_features <= col_panels * rows
+        )
+
+        needs_grad = torch.is_grad_enabled() and (
+            x_flat.requires_grad
+            or self.weight.requires_grad
+            or self.weight_scale_inv.requires_grad
+            or (bias is not None and bias.requires_grad)
+        )
+        out = (
+            None
+            if needs_grad
+            else torch.empty((rows, out_features), dtype=x_flat.dtype, device=device)
+        )
+
+        def bias_tile(
+            row_start: int, row_stop: int, col_start: int, col_stop: int
+        ) -> torch.Tensor | None:
+            if bias_work is None or bias_work.numel() == 1 or bias_work.ndim == 0:
+                return bias_work
+            if bias_work.ndim == 1:
+                return (
+                    bias_work[col_start:col_stop]
+                    if bias_work.shape[0] == out_features
+                    else bias_work
+                )
+            if bias_work.ndim == 2:
+                col = (
+                    bias_work[:, col_start:col_stop]
+                    if bias_work.shape[-1] == out_features
+                    else bias_work
+                )
+                if col.shape[0] == rows and col.shape[0] != 1:
+                    return col[row_start:row_stop]
+                return col
+            return bias_work
+
+        def emit(
+            row_start: int,
+            row_stop: int,
+            col_start: int,
+            col_stop: int,
+            part: torch.Tensor,
+        ) -> torch.Tensor | None:
+            bias_chunk = bias_tile(row_start, row_stop, col_start, col_stop)
+            if bias_chunk is not None:
+                part.add_(bias_chunk)
+            if needs_grad:
+                return part.to(x_flat.dtype)
+            out[row_start:row_stop, col_start:col_stop].copy_(part)
+            return None
+
+        if row_outer:
+            row_outputs: list[torch.Tensor] = []
+            for row_start in range(0, rows, row_chunk):
+                row_stop = min(rows, row_start + row_chunk)
+                activations = x_flat[row_start:row_stop].float()
+                row_parts: list[torch.Tensor] = []
+                for col_start in range(0, out_features, tile_columns):
+                    col_stop = min(out_features, col_start + tile_columns)
+                    codes = self._decode_block_panel(
+                        col_start,
+                        col_stop,
+                        target_device=device,
+                        target_dtype=torch.float32,
+                        compute_dtype=torch.float32,
+                        weight=weight,
+                    )
+                    part = torch.matmul(activations, codes)
+                    del codes
+                    tile = emit(
+                        row_start, row_stop, col_start, col_stop, part
+                    )
+                    if tile is not None:
+                        row_parts.append(tile)
+                    del part
+                del activations
+                if needs_grad:
+                    row_outputs.append(torch.cat(row_parts, dim=1))
+            result = (
+                torch.cat(row_outputs, dim=0)
+                if needs_grad
+                else out
+            )
+        else:
+            shared_activations = (
+                x_flat.float() if row_chunks == 1 else None
+            )
+            col_outputs: list[torch.Tensor] = []
+            for col_start in range(0, out_features, tile_columns):
+                col_stop = min(out_features, col_start + tile_columns)
+                codes = self._decode_block_panel(
+                    col_start,
+                    col_stop,
+                    target_device=device,
+                    target_dtype=torch.float32,
+                    compute_dtype=torch.float32,
+                    weight=weight,
+                )
+                col_parts: list[torch.Tensor] = []
+                for row_start in range(0, rows, row_chunk):
+                    row_stop = min(rows, row_start + row_chunk)
+                    if shared_activations is not None:
+                        activations = shared_activations
+                    else:
+                        activations = x_flat[row_start:row_stop].float()
+                    part = torch.matmul(activations, codes)
+                    if shared_activations is None:
+                        del activations
+                    tile = emit(
+                        row_start, row_stop, col_start, col_stop, part
+                    )
+                    if tile is not None:
+                        col_parts.append(tile)
+                    del part
+                del codes
+                if needs_grad:
+                    col_outputs.append(torch.cat(col_parts, dim=0))
+            del shared_activations
+            result = (
+                torch.cat(col_outputs, dim=1)
+                if needs_grad
+                else out
+            )
+        if (
+            bias is not None
+            and device.type == "cpu"
+            and x_flat.dtype == torch.bfloat16
+        ):
+            return self._recover_cpu_bf16(result, x_flat, bias)
+        return result
+
     def _forward_dequant_matmul(
         self, x_flat: torch.Tensor, bias: torch.Tensor | None = None
     ) -> torch.Tensor:
@@ -2738,6 +3209,8 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
                             preserve_rng_state=False,
                         )
                     return self._forward_wide_matmul(*operands, defer_scale=defer_scale)
+                if self.weight_scale_method == "block":
+                    return self._forward_block_fp32_matmul(x_flat, bias=bias)
                 weight = self.dequantize_weight(device=x_flat.device, dtype=torch.float32)
                 output = torch.matmul(x_flat.float(), weight)
                 if bias is not None:
@@ -2747,6 +3220,16 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
                 if bias is not None and x_flat.device.type == "cpu" and x_flat.dtype == torch.bfloat16:
                     return self._recover_cpu_bf16(output, x_flat, bias)
                 return output
+        if self.weight_scale_method == "block":
+            decoded_bytes = self.weight.numel() * torch.empty(
+                0, dtype=x_flat.dtype
+            ).element_size()
+            if decoded_bytes <= _FP8_BLOCK_DECODE_SCRATCH_BYTES:
+                weight = self.dequantize_weight(
+                    device=x_flat.device, dtype=x_flat.dtype
+                )
+                return matmul_fp32_reduce(x_flat, weight, bias=bias)
+            return self._forward_portable_block_matmul(x_flat, bias=bias)
         weight = self.dequantize_weight(device=x_flat.device, dtype=x_flat.dtype)
         return matmul_fp32_reduce(x_flat, weight, bias=bias)
 
@@ -2858,10 +3341,14 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
                             out_dtype=x_flat.dtype,
                             out_device=x_flat.device,
                         )
-                    activations = x_q.float()
-                    weight = self.dequantize_weight(device=device, dtype=torch.float32)
-                    output = torch.mm(activations, weight)
-                    del weight, activations
+                    return self._forward_quantized_block_decode(
+                        x_q,
+                        scale_a,
+                        bias,
+                        out_dtype=x_flat.dtype,
+                        out_device=x_flat.device,
+                        portable=True,
+                    )
                 else:
                     rows, out_features = x_q.shape[0], self.out_features
                     if rows == 0 or out_features == 0:
