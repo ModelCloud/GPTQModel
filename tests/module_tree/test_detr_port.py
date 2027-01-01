@@ -260,7 +260,7 @@ def test_encoder_quantization_and_reload(tmp_path, method, release, detector):
         assert isinstance(model, DetrSegmentationQModel)
     else:
         model = GPTQModel.load(root, quantization=config, **options)
-    if detector is DetrModel:
+    if detector is DetrModel and method is AWQConfig:  # GPTQ defers materialization until calibration.
         torch.testing.assert_close(model.model.state_dict(), dense.bfloat16().state_dict(), atol=0, rtol=0)
     rows = [model.processor(torch.randint(256, (3, 96, 128), dtype=torch.uint8), do_resize=False) for _ in range(3)]
     model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
