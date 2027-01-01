@@ -34,7 +34,7 @@ import warnings
 from collections import deque
 from collections.abc import Callable
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import accumulate
 from typing import TYPE_CHECKING, Any, Optional, cast
 
@@ -218,6 +218,7 @@ class GenerationState:
     eos: torch.Tensor | None
     pad: torch.Tensor | None
     decoder_start: torch.Tensor | None
+    mask_length: int | None = None
 
 
 class StopCheck:
@@ -2264,7 +2265,7 @@ class GenerationMixin(ContinuousMixin):
         cache = model_kwargs.get("cache")
         # Base logic
         valid_hardware = self.device.type in ["cuda", "xpu", "neuron", "tpu", "mps"] or bool(
-            generation_config.compile_config is not None and generation_config.compile_config._compile_all_devices
+            generation_config.compile_config is not None and getattr(generation_config.compile_config, "compile_all_devices", False)
         )
         # Note: for some models that only use linear attention (e.g. Mamba), even a DynamicCache is compilable since all
         # Encoder-decoder models hold that cache in a subcache, so we unwrap it to check the cache the decoder actually generates with
@@ -2394,6 +2395,7 @@ class GenerationMixin(ContinuousMixin):
         negative_prompt_ids: torch.Tensor | None = None,
         negative_prompt_attention_mask: torch.Tensor | None = None,
         custom_generate: str | Callable | None = None,
+        prefill_mask_length: int | None = None,
         **kwargs,
     ) -> GenerateOutput | torch.LongTensor:
         r"""
@@ -2458,6 +2460,8 @@ class GenerationMixin(ContinuousMixin):
                 size. This is an experimental feature, subject to breaking API changes in future versions.
             negative_prompt_attention_mask (`torch.LongTensor` of shape `(batch_size, sequence_length)`, *optional*):
                 Attention_mask for `negative_prompt_ids`.
+            prefill_mask_length (`int`, *optional*):
+                Original decoder mask length when resuming a cached prompt without a materialized mask.
             custom_generate (`str` or `Callable`, *optional*):
                 One of the following:
                 - `str` (Hugging Face Hub repository name): runs the custom `generate` function defined at
@@ -2704,8 +2708,11 @@ class GenerationMixin(ContinuousMixin):
             and (model_kwargs["attention_mask"] == 1).all()
         ):
             # Record the length to slice correctly in `_prefill` if restarting from existing Cache
-            generation_config._mask_length = model_kwargs["attention_mask"].shape[1]
+            prefill_mask_length = model_kwargs["attention_mask"].shape[1]
             model_kwargs["attention_mask"] = None
+
+        if prefill_mask_length is not None:
+            generation_state = replace(generation_state, mask_length=prefill_mask_length)
 
         if model_kwargs.get("encoder_outputs") is None or model_kwargs.get("mm_encoder_outputs") is None:
             # if model is encoder decoder encoder_outputs are created and added to `model_kwargs`
@@ -3013,6 +3020,7 @@ class GenerationMixin(ContinuousMixin):
             generation_config,
             model_kwargs,
             is_first_iteration=not generation_config.is_assistant,
+            mask_length=generation_state.mask_length,
         )
 
         # Decides whether we can defer the stopping criteria to avoid a synchronization point in between every `forward`.
@@ -3526,6 +3534,7 @@ class GenerationMixin(ContinuousMixin):
             generation_config,
             model_kwargs,
             is_first_iteration=not generation_config.is_assistant,
+            mask_length=generation_state.mask_length,
         )
 
         # 4. run the generation loop
@@ -4114,6 +4123,7 @@ class GenerationMixin(ContinuousMixin):
         generation_config: GenerationConfig,
         model_kwargs: dict,
         is_first_iteration: bool = True,
+        mask_length: int | None = None,
     ):
         """
         Perform the prefill stage of generation.
@@ -4143,7 +4153,7 @@ class GenerationMixin(ContinuousMixin):
                 mask_length = (
                     attention_mask.shape[1]
                     if attention_mask is not None
-                    else getattr(generation_config, "_mask_length", -1)
+                    else mask_length
                 )
                 # In this case we need to slice - if it's smaller than the mask, only the new inputs were passed -> no need to do anything
                 if mask_length == input_ids.shape[1]:

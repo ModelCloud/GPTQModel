@@ -1032,13 +1032,15 @@ class WhisperGenerationMixin(GenerationMixin):
                         generate_kwargs["encoder_outputs"], (0, 0, 0, 0, 0, batch_size - cur_bsz), value=0
                     )
 
+            prefill_mask_length = None
             if attention_mask is None and generate_kwargs.get("cache") is not None:
                 # This will force slicing of decoder_input_ids = decoder_input_ids[:, cache_length:] as the first tokens
                 # are already in the cache, but we do not have an `attention_mask` to give this info to `generate`
-                generation_config._mask_length = decoder_input_ids.shape[-1]
+                prefill_mask_length = decoder_input_ids.shape[-1]
 
             seek_outputs = super().generate(
                 segment_input,
+                prefill_mask_length=prefill_mask_length,
                 generation_config=generation_config,
                 logits_processor=logits_processor,
                 stopping_criteria=stopping_criteria,

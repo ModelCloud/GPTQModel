@@ -68,6 +68,7 @@ class UnlimitedOcrGenerationMixin(GenerationMixin):
         generation_config: GenerationConfig,
         model_kwargs: dict,
         is_first_iteration: bool = True,
+        mask_length: int | None = None,
     ):
         # A prefill can span several forward passes when chunked, which the cache layers cannot tell apart from
         # decode steps, so declare its length before the first one.
@@ -83,6 +84,7 @@ class UnlimitedOcrGenerationMixin(GenerationMixin):
             generation_config,
             model_kwargs,
             is_first_iteration=is_first_iteration,
+            mask_length=mask_length,
         )
 
     def _get_prefill_length(self, input_ids: torch.LongTensor, model_kwargs: dict) -> int:
