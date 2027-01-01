@@ -77,3 +77,16 @@ def test_patch_values_follow_image_options():
                          image_mean=[0., .25, .5], image_std=[.25] * 3, return_tensors="pt")
     torch.testing.assert_close(adjusted.pixel_values.view(-1, 3), torch.tensor([2., 1., 0.]).expand(900, -1))
     torch.testing.assert_close(pixels, torch.full_like(pixels, .25))
+
+
+def test_fuyu_patch_grid_resize_options():
+    from gptqmodel.models.ports.fuyu.processing import FuyuImageProcessor
+
+    pixels = torch.ones(3, 60, 60)
+    small = {"height": 30, "width": 30}
+    processor = FuyuImageProcessor(size=small)
+    assert processor(pixels, do_resize=False, return_tensors="pt").pixel_values.shape == (4, 2700)
+    assert processor(pixels, return_tensors="pt").pixel_values.shape == (1, 2700)
+    raw = FuyuImageProcessor(do_resize=False, size=small)
+    assert raw(pixels, return_tensors="pt").pixel_values.shape == (4, 2700)
+    assert FuyuImageProcessor()(pixels, size=small, return_tensors="pt").pixel_values.shape == (1, 2700)
