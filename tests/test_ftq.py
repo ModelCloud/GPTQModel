@@ -1391,6 +1391,23 @@ def test_ftq_fine_beam_scratch():
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device unavailable")
+def test_ftq_fine_residual_scratch():
+    lut = _builtin_lut(2, torch.device("cuda"))
+    emissions = _emission_table(lut)
+    # Avoid the extra ranking scratch for tied candidates on all-zero tiles.
+    generator = torch.Generator(device="cuda").manual_seed(44)
+    targets = torch.randn(1024, 128, 2, device="cuda", generator=generator)
+    delta = _canonical_fine_delta(*_rate_layout(31))
+    torch.cuda.reset_peak_memory_stats()
+    baseline = torch.cuda.memory_allocated()
+    symbols = _search_closed_path(targets, 31, delta, lut, emissions=emissions)
+    peak = torch.cuda.max_memory_allocated() - baseline
+    assert peak < 27 * MIB, f"Fine beam search allocated {peak} incremental bytes"
+    expected = _search_closed_path(targets[:1], 31, delta, lut, emissions=emissions)
+    assert torch.equal(symbols[:1], expected)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device unavailable")
 def test_ftq_wide_beam_candidate_storage():
     lut = _builtin_lut(0, torch.device("cuda"))
     emissions = _emission_table(lut)
@@ -1399,7 +1416,7 @@ def test_ftq_wide_beam_candidate_storage():
     baseline = torch.cuda.memory_allocated()
     symbols = _search_closed_path(targets, 23, 0, lut, emissions=emissions)
     peak = torch.cuda.max_memory_allocated() - baseline
-    assert peak < 31 * MIB, f"Six-bit candidate steps allocated {peak} incremental bytes"
+    assert peak < 27 * MIB, f"Six-bit candidate steps allocated {peak} incremental bytes"
     assert symbols.dtype == torch.int64
     assert torch.equal(symbols, symbols[:1].expand_as(symbols))
 
@@ -1417,3 +1434,16 @@ def test_ftq_underflowing_fine_step_preserves_exact_emission(device):
     targets = emissions[0].repeat(128).view(1, 128, 2)
     symbols = _search_closed_path(targets, 31, 1e-46, lut, emissions=emissions)
     assert torch.equal(symbols, torch.zeros_like(symbols))
+
+
+@pytest.mark.parametrize("rate", [23, 31])
+def test_ftq_beam_scoring_preserves_shared_inputs(rate):
+    lut = _builtin_lut(2, torch.device("cpu"))
+    emissions = _emission_table(lut)
+    targets = torch.linspace(-2, 2, 256).reshape(1, 128, 2).expand(3, -1, -1)
+    original_targets = targets.clone()
+    original_emissions = emissions.clone()
+    delta = _canonical_fine_delta(*_rate_layout(rate))
+    _search_closed_path(targets, rate, delta, lut, emissions=emissions)
+    assert torch.equal(targets, original_targets)
+    assert torch.equal(emissions, original_emissions)

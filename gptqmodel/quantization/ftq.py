@@ -182,9 +182,11 @@ def _search_closed_path(
                     # A custom step can underflow and produce 0/0. Preserve
                     # the original integer conversion for that case.
                     fine = fine.long()
-                error = error - fine.float().sub_(levels / 2).mul_(delta)
+                error.sub_(fine.float().sub_(levels / 2).mul_(delta))
                 del fine
-            cost = (scores.unsqueeze(-1) + error.square().sum(-1)).flatten(1)
+            # The residual is private to this step. Reuse it for squared
+            # distances instead of keeping another full candidate tensor.
+            cost = (scores.unsqueeze(-1) + error.square_().sum(-1)).flatten(1)
             del error
             scores, choice = deterministic_topk(cost, min(16, cost.shape[-1]), largest=False, prefer_direct=True)
             states = candidates.flatten(1).gather(1, choice)
