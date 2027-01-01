@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **528 registered model types**: **75 qualified** and **453 not
+accounts for all **529 registered model types**: **75 qualified** and **454 not
 qualified for the standard dense executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. The standard matrix
@@ -231,6 +231,7 @@ layout alone does not authorize it.
 | `chinese_clip_vision_model` | `ChineseCLIPVisionQModel` | ChineseCLIP has no qualified fusion profile for the standalone vision encoder. |
 | `clap` | `ClapQModel` | CLAP has no qualified fusion profile for the windowed audio encoder. |
 | `clap_audio_model` | `ClapAudioQModel` | CLAP Audio has no qualified fusion profile for the windowed audio encoder. |
+| `clap_text_model` | `ClapTextQModel` | CLAP has no qualified fusion profile for the standalone text encoder. |
 | `clip` | `CLIPQModel` | CLIP has no qualified fusion profile for the bidirectional vision encoder. |
 | `clip_text_model` | `CLIPTextQModel` | CLIP text has no qualified fusion profile for its causal text encoder. |
 | `clip_vision_model` | `CLIPVisionQModel` | CLIP has no qualified fusion profile for the bidirectional vision encoder. |

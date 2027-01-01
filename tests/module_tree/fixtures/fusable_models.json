@@ -301,6 +301,10 @@
       "definition": "ClapQModel",
       "reason": "CLAP has no qualified fusion profile for the windowed audio encoder."
     },
+    "clap_text_model": {
+      "definition": "ClapTextQModel",
+      "reason": "CLAP has no qualified fusion profile for the standalone text encoder."
+    },
     "clap_audio_model": {
       "definition": "ClapAudioQModel",
       "reason": "CLAP Audio has no qualified fusion profile for the windowed audio encoder."

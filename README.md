@@ -776,6 +776,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [CLAP fused and unfused](docs/supported-models.md#clap) | `clap` |
 | [CLIPSeg text encoder](docs/supported-models.md#clipseg-text-encoder) | `clipseg_text_model` |
 | [CLIPSeg vision encoder](docs/supported-models.md#clipseg-vision-encoder) | `clipseg_vision_model` |
+| [CLAP Text](docs/supported-models.md#clap-text) | `clap_text_model` |
 | [CLAP Audio](docs/supported-models.md#clap-audio) | `clap_audio_model` |
 | [CLIPSeg RD64 refined](docs/supported-models.md#clipseg-rd64-refined) | `clipseg` |
 | [SigLIP2 Base NaFlex](docs/supported-models.md#siglip2-base-naflex) | `siglip2` |

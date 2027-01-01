@@ -56,6 +56,7 @@
     "chinese_clip_vision_model": "ChineseCLIPVisionQModel",
     "clap": "ClapQModel",
     "clap_audio_model": "ClapAudioQModel",
+    "clap_text_model": "ClapTextQModel",
     "lxmert": "LxmertQModel",
     "layoutlm": "LayoutLMQModel",
     "layoutlmv3": "LayoutLMv3QModel",
@@ -1827,6 +1828,17 @@
         ["pre_mlp_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
+      ]
+    },
+    "ClapTextQModel/gptq": {
+      "layers": ["encoder.layer"],
+      "blocks": [
+        ["attention.self.q", "attention.self.k", "attention.self.v"],
+        ["attention.output.LayerNorm:!"],
+        ["attention.output.out"],
+        ["intermediate.up"],
+        ["output.LayerNorm:!"],
+        ["output.down"]
       ]
     },
     "ClapAudioQModel/gptq": {

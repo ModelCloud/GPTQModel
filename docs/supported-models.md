@@ -236,6 +236,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [CLAP fused and unfused](#clap) | `clap` |
 | [CLIPSeg text encoder](#clipseg-text-encoder) | `clipseg_text_model` |
 | [CLIPSeg vision encoder](#clipseg-vision-encoder) | `clipseg_vision_model` |
+| [CLAP Text](#clap-text) | `clap_text_model` |
 | [CLAP Audio](#clap-audio) | `clap_audio_model` |
 | [CLIPSeg RD64 refined](#clipseg-rd64-refined) | `clipseg` |
 | [SigLIP2 Base NaFlex](#siglip2-base-naflex) | `siglip2` |
@@ -2026,6 +2027,18 @@ Calibrate with audio-only rows from `dict(model.processor(audio=clip, sampling_r
 GPTQ and plain AWQ pack 12 attention and feed-forward projections in the
 last audio stage. The earlier stages, text encoder, projection heads and
 normalization layers stay dense. AWQ folds no scales.
+
+### CLAP Text
+
+To use the text tower separately, save the CLAP release's `text_config`
+as `config.json` with `model_type` set to `clap_text_model` and
+`architectures` set to `["ClapTextModel"]`. Save the `text_model.`
+weights without their prefix in `model.safetensors`. Pass pretokenized
+`input_ids` and `attention_mask` for calibration and inference. Tokenicer
+can prepare the inputs from the original RoBERTa tokenizer files.
+The encoder returns bidirectional token states in `last_hidden_state` and
+a pooled vector in `pooler_output`. Use eager attention. GPTQ and plain
+AWQ pack six projections per encoder block and keep the pooler dense.
 
 ### CLAP Audio
 

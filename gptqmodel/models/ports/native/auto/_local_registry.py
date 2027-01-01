@@ -318,6 +318,7 @@ CONFIG = vendored.CONFIG | _entries({
     "chinese_clip_vision_model": "chinese_clip.configuration.ChineseCLIPVisionConfig",
     "clap": "clap.configuration.ClapConfig",
     "clap_audio_model": "clap.configuration.ClapAudioConfig",
+    "clap_text_model": "clap.configuration.ClapTextConfig",
     "clipseg": "clipseg.configuration.CLIPSegConfig",
     "clipseg_vision_model": "clipseg.configuration.CLIPSegVisionConfig",
     "clipseg_text_model": "clipseg.configuration.CLIPSegTextConfig",

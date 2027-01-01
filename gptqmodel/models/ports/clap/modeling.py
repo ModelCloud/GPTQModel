@@ -12,7 +12,7 @@ from ..model_entry import TypedModelBase
 from ..native.roberta.modeling_roberta import RobertaModel
 from ..runtime import BaseModelOutputWithPooling, ModelOutput, can_return_tuple
 from ..swin.modeling import SwinEncoder
-from .configuration import ClapAudioConfig, ClapConfig
+from .configuration import ClapAudioConfig, ClapConfig, ClapTextConfig
 
 
 @dataclass
@@ -81,6 +81,8 @@ class ClapAudioEncoder(SwinEncoder):
 
 
 class ClapTextModel(RobertaModel):
+    config_class = ClapTextConfig
+    base_model_prefix = ""
     _supports_sdpa = False
     _supports_flash_attn = False
     _supports_flex_attn = False
