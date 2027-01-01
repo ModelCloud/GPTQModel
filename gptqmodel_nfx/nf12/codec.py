@@ -168,7 +168,7 @@ def encode(
     check_shape(n, k)
     if w.dtype != torch.bfloat16:
         raise TypeError(f"NF12 encodes bfloat16 weights, got {w.dtype}")
-    w = w.contiguous()
+    # _as_int16 normalizes strides. Let its copy die after grouping.
     # Exponent selection and byte packing share one permutation of the weight.
     gbits = to_groups(_as_int16(w))
     if exp_base is None:

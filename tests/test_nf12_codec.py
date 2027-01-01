@@ -1547,3 +1547,18 @@ def test_nf12_dense_escape_scratch_preserves_multibyte_ids():
         expected[:, 4 + byte] = (torch.arange(count) >> (8 * byte)) & 255
     assert torch.equal(groups, expected)
     assert probe.peak <= 12 * weight.numel(), probe.peak
+
+
+@pytest.mark.parametrize("layout", ["transpose", "step"])
+def test_nf12_strided_encode_releases_contiguous_copy(layout):
+    storage = torch.ones((512, 512), dtype=torch.bfloat16)
+    weight = storage.t() if layout == "transpose" else storage[:, 1::2]
+    weight[:, 4::8] = -1
+    assert not weight.is_contiguous()
+    expected = nf12_codec.encode(weight.contiguous())
+    with _PeakLiveBytes(ignore=(weight,)) as probe:
+        packed, escapes, base = nf12_codec.encode(weight)
+    assert base == expected[2]
+    assert torch.equal(packed, expected[0])
+    assert torch.equal(escapes, expected[1])
+    assert probe.peak < 10 * weight.numel(), probe.peak
