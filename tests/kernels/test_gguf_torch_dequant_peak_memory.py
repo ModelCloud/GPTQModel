@@ -171,3 +171,27 @@ def test_cuda_dequantize_weight_has_same_strides_as_contiguous_layout(
     assert actual.dtype == dtype
     assert actual.is_contiguous()
     assert actual.stride() == (out_features, 1)
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=requires_cuda)])
+def test_q6_k_scale_guard_preserves_signed_extremes(device):
+    module = _module("q6_k", in_features=256, out_features=1)
+    blocks = torch.zeros((3, 2, 210), dtype=torch.uint8, device=device)
+    # At d=16, 127 * 32 * d fits in FP16 but abs(-128) * 32 * d does not.
+    blocks[..., 208:].view(torch.float16).fill_(16)
+    blocks[..., 192:208].fill_(127)
+    assert not module._compute_k_scale_overflow(blocks, torch.float16)
+    blocks[-1, -1, 207] = 128
+    original = blocks.clone()
+    assert module._compute_k_scale_overflow(blocks, torch.float16)
+    assert torch.equal(blocks, original)
+
+
+@requires_cuda
+@pytest.mark.cuda
+def test_q6_k_scale_guard_peak_is_bounded():
+    module = _module("q6_k", in_features=256, out_features=1)
+    blocks = torch.zeros((4096, 16, 210), dtype=torch.uint8, device="cuda")
+    peak, _ = _peak_bytes(lambda: module._compute_k_scale_overflow(blocks, torch.float16))
+    # One FP32 subscale plane (4 MiB) plus block scales and reductions.
+    assert peak <= 6 * MIB
