@@ -53,6 +53,23 @@ def _element_size(dtype: torch.dtype) -> int:
     return torch.empty((), dtype=dtype).element_size()
 
 
+def pack_awq_int4_cpu(module) -> tuple[torch.Tensor, torch.Tensor]:
+    """Unpack AWQ lanes directly into ATen's contiguous [out, in] int32 operand."""
+    from gptqmodel_torch.awq import _derive_awq_shifts, _unpack_columnwise
+
+    words = module.qweight.t()
+    shifts = _derive_awq_shifts(words.device, module.bits).int()
+    # AWQ interleaves the output channels in each word. Applying the inverse
+    # order in the shifts avoids both a full column gather and a transpose copy.
+    codes = torch.empty((words.size(0), shifts.numel(), words.size(1)), device=words.device, dtype=torch.int32)
+    torch.bitwise_right_shift(words[:, None, :], shifts[:, None], out=codes)
+    codes.bitwise_and_(15)
+    packed = torch.ops.aten._convert_weight_to_int4pack_for_cpu(codes.flatten(0, 1), 1).contiguous()
+    del codes
+    zeros = _unpack_columnwise(module.qzeros, module.bits, dtype=torch.int32, shifts=shifts)
+    return packed, zeros.reshape_as(module.scales).to(torch.uint8)
+
+
 def pack_gptq_int4_cpu(module) -> torch.Tensor:
     """Decode into the CPU packer's int32 [out, in] operand without a byte plane."""
     words = module.qweight.t()
@@ -680,9 +697,8 @@ def rebuild_avx512_qweight(module) -> torch.Tensor:
 def rebuild_awq_qweight(module) -> torch.Tensor:
     """Rebuild the AWQ checkpoint ``qweight`` from the live int4pack words.
 
-    The transform unpacks with :func:`unpack_awq` and reorders with
-    :func:`reverse_awq_order`, so the inverse re-applies the AWQ column order
-    and packs the words back.
+    The transform extracts nibbles in natural column order, so the inverse
+    re-applies the AWQ column order and packs the words back.
     """
 
     from ...quantization.awq.utils.packing_utils import AWQ_ORDER, pack_awq_columns

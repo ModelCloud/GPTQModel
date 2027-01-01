@@ -26,7 +26,7 @@ from . import AWQuantLinear, detach_cpu_operand
 from ._adapter_output import finish_adapter
 from ._awq_decode import AwqDecodeRangeMixin
 from ._compile_support import COMPILE_LEVEL
-from ._cpu_int4pack_layout import runtime_int4pack_dense_weight
+from ._cpu_int4pack_layout import pack_awq_int4_cpu, runtime_int4pack_dense_weight
 from ._fused_train_state import (
     bind_runtime_qzeros,
     capture_fused_train_state,
@@ -294,12 +294,7 @@ class TorchFusedAwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
         return packed.contiguous()
 
     def transform_cpu_awq(self, dtype):
-        # Unpack AWQ weights directly to integer form
-        iweight, izeros = unpack_awq(self.qweight, self.qzeros, self.bits)
-        iweight, izeros = reverse_awq_order(iweight, izeros, self.bits)
-        max_val = (1 << self.bits) - 1
-        iweight = torch.bitwise_and(iweight, max_val)
-        izeros = torch.bitwise_and(izeros, max_val)
+        packed, izeros = pack_awq_int4_cpu(self)
 
         # Compute zeros: (zero_offset - izeros) * scales
         zero_offset = 1 << (self.bits - 1)
@@ -314,10 +309,7 @@ class TorchFusedAwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
             wide_bias=needs_wide_bias_epilogue(self.bias, dtype),
         )
 
-        # AWQ has no g_idx — weights are already in natural order, just transpose
-        # iweight: (in_features, out_features) -> (out_features, in_features) for int4pack
-        weight = iweight.t().contiguous()
-        self.qweight = torch.ops.aten._convert_weight_to_int4pack_for_cpu(weight.int(), 1).contiguous()
+        self.qweight = packed
 
         # Packed runtime metadata only: ``self.scales`` keeps the checkpoint
         # dtype so a later forward or save cannot persist a narrowed scale
