@@ -22912,6 +22912,152 @@ appears in both arms.  EoRA still materializes its own FP32 difference and
 adapter tensors; this change removes the extra host replay copy and the two
 transient FP32 operand casts in the QUIK processor.
 
+### QUIK replay-plane reuse, full-layer unpack and in-place rounding scratch
+
+Four residual full-plane operations remained after the bounded QUIK codec and
+forward changes:
+
+* `QUIK._clone_source_weight` now clones the module weight at its storage
+  dtype instead of the shared GPTQ FP32 clone, and
+  `QUIK._quantized_weight_and_loss` writes each decoded chunk back over that
+  source plane after taking the loss difference.  Previously the FP32 clone
+  and a second full decoded replay plane overlapped the FP64 loss operands.
+* `QUIK._calibrated_payload` kept `values` and `tail` views of the full FP32
+  working plane alive after `del working`; those views pinned the whole plane
+  through `_make_payload` and loss scoring.  The views are now released with
+  the factor before payload construction.
+* `quantize_codes` now rounds, clamps and divides one FP64 scratch copy in
+  place (`copy=True`, so a float64 input never aliases the caller), and
+  `unpack_validated_codes` uses in-place shifts with row-chunked output for
+  full-layer unpacks.  `QUIKLinear.dequantize_weight` decodes directly into
+  the requested dtype instead of materialising a full FP64 plane and casting.
+
+Old flow:
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: overlapping source, replay and working planes"]
+        S0["clone_module: FP32 source plane"] --> Q0["_rtn_payload / _calibrated_payload"]
+        Q0 --> W0["working FP32 plane"]
+        W0 --> K0["kept_weight copy"]
+        W0 -. "tail and values views still alive" .-> L0["_quantized_weight_and_loss"]
+        Q0 --> D0["separate decoded replay plane"]
+        D0 --> L0
+        L0 --> C0["dest.to(FP64) - weight.to(FP64)"]
+        C0 --> E0["pow_ and sum"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph OLD2["Old codec and export"]
+        U0["unpack_codes: full INT32 fields plane"] --> U1["cast full INT8 result"]
+        R0["quantize_codes: quotient, round, clamp planes"] --> R1["INT8 codes"]
+        X0["dequantize_weight: full FP64 decode"] --> X1["cast FP32 result"]
+    end
+```
+
+New flow:
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: reused source plane and released views"]
+        S1["_clone_source_weight: storage-dtype plane"] --> Q1["_rtn_payload / _calibrated_payload"]
+        Q1 --> W1["working FP32 plane"]
+        W1 --> R1["del factor, errors, tail, values"]
+        R1 --> K1["kept_weight copy; del working"]
+        Q1 --> L1["_quantized_weight_and_loss"]
+        L1 --> C1["chunk dest; diff = dest.to(FP64); diff.sub_(source)"]
+        C1 --> O1["diff.pow_(); sum; source chunk.copy_(dest)"]
+        O1 --> P1["source plane is the replay weight"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW2["New codec and export"]
+        U2["unpack_validated_codes: 4M-value row chunks"] --> U3["in-place shifts; copy into INT8/FP32/FP64 out"]
+        R2["quantize_codes: one FP64 copy, div_/round_/clamp_"] --> R3["INT8 codes"]
+        X2["dequantize_weight: decode dtype directly"] --> X3["requested dtype plane"]
+    end
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Source clone | `clone_module` widened the full layer to FP32 | `_clone_source_weight` keeps FP16/BF16/FP32 storage dtype |
+| Replay output | Separate full decoded plane beside the source clone | Each chunk writes over the source clone after its loss difference |
+| Loss difference | Two full-chunk FP64 operand casts plus the result | One FP64 chunk; `sub_` converts the narrow source directly |
+| Calibrated working plane | `tail` and `values` views pinned the full FP32 plane through loss | Views are deleted with the factor; working is released before scoring |
+| `quantize_codes` | Quotient, rounded and clamped FP64 planes | One FP64 copy mutated in place; input is never mutated |
+| `unpack_codes` / `unpack_validated_codes` | Full INT32 field plane for the whole layer | 4M-value row chunks with in-place shifts; single-chunk tiles keep the direct path |
+| `dequantize_weight` | Full FP64 decode followed by an FP32 cast | Decode directly into the requested dtype |
+
+All payload tensors and the reported loss remain bitwise identical to the
+base commit at `1024 x 1024` FP16 (`codes`, `scales`, `kept_weight`, `perm`,
+`inv_perm`, `rows_sum`, `quantized_weight`, and loss for both RTN and
+calibrated QUIK), and `quantize_codes`, `unpack_codes`, and every
+`dequantize_weight` target dtype are bitwise identical on boundary fixtures
+(tie half-steps, signed zero, clamp endpoints, negative/positive extrema, and
+padding-bit rejection).
+
+Measured with `scripts/bench_quik_scratch_ab.py` on one process per GPU with
+both arms alternating through `scripts/bench_ab.py`; peak is
+`torch.cuda.max_memory_allocated` delta around one call excluding resident
+inputs, latency is the median of alternating rounds, and `--self-check`
+reported a 3.0% A/A noise floor on both GPUs.  Host was shared (load average
+25-107), Torch `2.15.0+cu132`, Python 3.14.4, `4096 x 4096` FP16 with
+`bits=4`, `kept=256`, `M=1` decode and `M=8192` prefill controls.  Forward
+peaks and latency are unchanged within the noise floor on both GPUs.
+
+| Case | GPU | Peak before | Peak after | Peak change | Latency before | Latency after |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `codec_unpack` | RTX 4090 | 120.00 MiB | **46.99 MiB** | -60.8% | 0.250 ms | 0.120 ms |
+| `codec_unpack` | RTX 5090 | 120.00 MiB | **46.99 MiB** | -60.8% | 0.101 ms | 0.094 ms |
+| `codec_codes` | RTX 4090 | 111.01 MiB | **79.02 MiB** | -28.8% | 0.711 ms | 0.634 ms |
+| `codec_codes` | RTX 5090 | 111.01 MiB | **79.02 MiB** | -28.8% | 0.437 ms | 0.430 ms |
+| `dequantize_f32` | RTX 4090 | 235.03 MiB | **125.03 MiB** | -46.8% | 1.031 ms | 0.654 ms |
+| `dequantize_f32` | RTX 5090 | 235.03 MiB | **125.03 MiB** | -46.8% | 0.686 ms | 0.351 ms |
+| `quantize_rtn` | RTX 4090 | 235.08 MiB | **169.07 MiB** | -28.1% | 3.775 ms | 2.960 ms |
+| `quantize_rtn` | RTX 5090 | 235.08 MiB | **169.07 MiB** | -28.1% | 2.538 ms | 2.289 ms |
+| `quantize_calibrated` | RTX 4090 | 337.20 MiB | **256.12 MiB** | -24.0% | 232.6 ms | 233.3 ms |
+| `quantize_calibrated` | RTX 5090 | 337.20 MiB | **273.15 MiB** | -19.0% | 228.9 ms | 228.7 ms |
+
+The calibrated quantization latency is dominated by the shared Cholesky
+solve and stayed within the measured noise floor.  On the 5090 the candidate
+calibrated peak is 273.15 MiB rather than 256.12 MiB because the reduced
+candidate peak is now the hessian/working phase whose library workspace is
+larger on SM120; both remain below the base peak.
+
+```bash
+# Same-process alternating A/B measurements:
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=$PWD /root/venv/bin/python \
+  -m scripts.bench_quik_scratch_ab --device cuda:0 --size 4096 \
+  --ms 1,8192 --rounds 8 --iters 10 --quant-iters 3
+CUDA_VISIBLE_DEVICES=4 PYTHONPATH=$PWD /root/venv/bin/python \
+  -m scripts.bench_quik_scratch_ab --device cuda:0 --size 4096 \
+  --ms 1,8192 --rounds 6 --iters 8 --quant-iters 2
+
+# Regressions:
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=$PWD /root/venv/bin/python -m pytest \
+  tests/test_quik.py tests/test_quik_codec.py tests/test_quik_linear.py \
+  tests/test_quik_e2e.py tests/test_quik_memory.py -q -rs
+```
+
+The new regressions in [`tests/test_quik_memory.py`](../tests/test_quik_memory.py)
+cover bounded full-layer unpack, in-place `quantize_codes` rounding and
+non-mutation of float64 inputs, direct-dtype `dequantize_weight`, source-plane
+reuse and loss parity, plus the tightened RTN and calibrated peaks.  On base
+`91232c987` these 14 nodes fail at their peak/reuse assertions; all 37 nodes
+in the file pass on the branch.  Negative controls keep padding-bit rejection
+and reject overflowing decoded weights before the source plane is overwritten.
+
+Limitations: ROCm, MPS and other GPU architectures were not run.  The shared
+host had high CPU load, so the smallest latency differences (notably the
+calibrated solve) were within the measured noise floor; peak-memory reductions
+are deterministic.  The working FP32 plane used by calibrated GPTQ feedback
+remains a single bounded plane because its GEMM row-chunking would change
+FP32 accumulation order.
+
 ## MixLLM quantization and inference scratch
 
 MixLLM's global salience pass and output-channel mixed-precision quantizer

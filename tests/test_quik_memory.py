@@ -238,6 +238,114 @@ def test_decode_scratch_bounded_and_bitwise_parity(device):
     assert peak < limit, f"{device} decode peak {peak:.2f} MiB"
 
 
+@pytest.mark.parametrize("bits", [4, 8])
+@pytest.mark.parametrize("device", DEVICES)
+def test_unpack_codes_full_layer_scratch_bounded_and_parity(device, bits, monkeypatch):
+    monkeypatch.setattr(quik_codec, "_CHUNK_VALUES", 1 << 15, raising=False)
+    size = 512 if device == "cpu" else 1024
+    columns = size - 1
+    half = 1 << (bits - 1)
+    generator = torch.Generator().manual_seed(61 + bits)
+    codes = torch.randint(
+        -half, half, (size, columns), generator=generator, dtype=torch.int8
+    ).to(device)
+    boundary = torch.tensor(
+        [-half, half - 1, 0, -1, 1, -2, 2, 0], dtype=torch.int8, device=device
+    )
+    codes[:4, : boundary.numel()] = boundary
+    packed = pack_codes(codes, bits)
+
+    actual = unpack_codes(packed, size, columns, bits)
+    assert torch.equal(actual, codes)
+    peak = _measure_peak(
+        device,
+        lambda: unpack_codes(packed, size, columns, bits),
+        (packed,),
+    )
+    limit = 1.0 if device == "cpu" else 3.0
+    assert peak < limit, f"{device} unpack peak {peak:.2f} MiB"
+
+    # Nonzero unused padding bits are still rejected by the full-layer path.
+    tail_bit = (columns * bits) % 32
+    if tail_bit:
+        bad = packed.clone()
+        bad[0, -1] = bad[0, -1].to(torch.int64) | (1 << tail_bit)
+        bad = bad.to(torch.int32)
+        with pytest.raises(ValueError, match="padding"):
+            unpack_codes(bad, size, columns, bits)
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+@pytest.mark.parametrize("device", DEVICES)
+def test_quantize_codes_scratch_bounded_and_boundary_parity(device, bits):
+    size = 1024 if device == "cpu" else 2048
+    half = 1 << (bits - 1)
+    generator = torch.Generator().manual_seed(67 + bits)
+    weights = (torch.randn(size, size, generator=generator) * 0.2).to(
+        device=device, dtype=torch.float32
+    )
+    scales = (torch.rand(size, generator=generator) * 0.05 + 0.02).to(
+        device=device, dtype=torch.float32
+    )
+    # Exact half steps, signed zero, clamp endpoints and an overflowing value.
+    scales[:4] = 1.0
+    boundary = torch.tensor(
+        [0.5, 1.5, -0.5, -1.5, float(half - 1), float(-half), float(half), -0.0],
+        dtype=torch.float32,
+        device=device,
+    )
+    weights[:4, : boundary.numel()] = boundary
+
+    expected = (
+        torch.round(weights.to(torch.float64) / scales.to(torch.float64).unsqueeze(1))
+        .clamp(-half, half - 1)
+        .to(torch.int8)
+    )
+    weights_before = weights.clone()
+    actual = quantize_codes(weights, scales, bits)
+    assert torch.equal(actual, expected)
+    # The in-place rounding scratch must not alias a float64 input plane.
+    assert torch.equal(weights, weights_before)
+    peak = _measure_peak(
+        device,
+        lambda: quantize_codes(weights, scales, bits),
+        (weights, scales),
+    )
+    limit = 16.0 if device == "cpu" else 60.0
+    assert peak < limit, f"{device} quantize_codes peak {peak:.2f} MiB"
+
+    float64_weights = weights[:4].to(torch.float64).clone()
+    float64_before = float64_weights.clone()
+    _ = quantize_codes(float64_weights, scales[:4].to(torch.float64), bits)
+    assert torch.equal(float64_weights, float64_before)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_dequantize_weight_direct_dtype_scratch_and_parity(device):
+    size = 512 if device == "cpu" else 2048
+    kept = max(1, size // 16)
+    module, payload = _make_module(size, kept, 4, 16, torch.float16, device, seed=71)
+    codes, scales, kept_weight, perm = payload
+    expected = _expected_decoded(codes, scales, kept_weight, perm, size, size, torch.float32)
+    buffers = (
+        module.quik_qweight,
+        module.quik_scales,
+        module.quik_kept_weight,
+        module.quik_perm,
+        module.quik_inv_perm,
+        module.quik_rows_sum,
+    )
+    actual = module.dequantize_weight(torch.float32)
+    assert torch.equal(actual, expected)
+    peak = _measure_peak(
+        device,
+        lambda: module.dequantize_weight(torch.float32),
+        buffers,
+    )
+    limit = 4.0 if device == "cpu" else 65.0
+    assert peak < limit, f"{device} dequantize_weight peak {peak:.2f} MiB"
+
+
 @pytest.mark.parametrize("device", DEVICES)
 def test_chunked_codec_scratch_and_parity(device, monkeypatch):
     monkeypatch.setattr(quik_codec, "_CHUNK_VALUES", 1 << 16, raising=False)
@@ -333,7 +441,7 @@ def test_rtn_quantize_scratch_bounded_and_parity(device, monkeypatch):
     warm, _, _ = run()
     del warm
     peak = _measure_peak(device, run, (layer.weight,))
-    limit = 9.0 if device == "cpu" else (145.0 if size == 2048 else 20.0)
+    limit = 9.0 if device == "cpu" else (95.0 if size == 2048 else 20.0)
     assert peak < limit, f"{device} QUIK RTN quantize peak {peak:.2f} MiB"
 
     result, _, loss = run()
@@ -359,6 +467,42 @@ def test_rtn_quantize_scratch_bounded_and_parity(device, monkeypatch):
     assert math.isclose(chunked_loss, loss, rel_tol=1e-12, abs_tol=1e-15)
 
 
+@pytest.mark.parametrize("device", DEVICES)
+def test_quantized_weight_reuses_source_plane_and_preserves_loss(device):
+    size, kept = 64, 8
+    generator = torch.Generator().manual_seed(47)
+    codes = torch.randint(-8, 8, (size, size - kept), generator=generator, dtype=torch.int8).to(device)
+    scales = (torch.rand(size, generator=generator) * 0.05 + 0.01).to(device=device, dtype=torch.float16)
+    kept_weight = (torch.randn(size, kept, generator=generator) * 0.2).to(
+        device=device, dtype=torch.float16
+    )
+    perm = torch.randperm(size, generator=generator).to(device=device, dtype=torch.int32)
+    weight = (torch.randn(size, size, generator=generator) * 0.2).to(
+        device=device, dtype=torch.float16
+    )
+    original = weight.clone()
+
+    quantized, loss = QUIK._quantized_weight_and_loss(
+        codes, scales, kept_weight, perm, weight, torch.float16
+    )
+    assert quantized is weight
+    assert quantized.untyped_storage().data_ptr() == weight.untyped_storage().data_ptr()
+    expected = _expected_decoded(codes, scales, kept_weight, perm, size, size, torch.float16)
+    assert torch.equal(quantized, expected)
+    expected_loss = (expected.to(torch.float64) - original.to(torch.float64)).pow(2).mean().item()
+    assert math.isclose(loss, expected_loss, rel_tol=1e-12, abs_tol=1e-15)
+
+    # Overflowing decoded values are rejected before the source plane is
+    # overwritten, preserving the previous failure behavior.
+    overflow_weight = original.clone()
+    overflow_scales = torch.full((size,), 2e4, dtype=torch.float16, device=device)
+    with pytest.raises(ValueError, match="overflow"):
+        QUIK._quantized_weight_and_loss(
+            codes, overflow_scales, kept_weight, perm, overflow_weight, torch.float16
+        )
+    assert torch.equal(overflow_weight, original)
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA for calibrated quantize size")
 def test_calibrated_quantize_scratch_bounded_and_parity(monkeypatch):
     device = "cuda"
@@ -379,7 +523,7 @@ def test_calibrated_quantize_scratch_bounded_and_parity(monkeypatch):
     warm, _, _ = run()
     del warm
     peak = _measure_peak(device, run, (layer.weight, calibration))
-    assert peak < 195.0, f"CUDA QUIK quantize peak {peak:.2f} MiB"
+    assert peak < 125.0, f"CUDA QUIK quantize peak {peak:.2f} MiB"
 
     result, _, loss = run()
     monkeypatch.setattr(quik_codec, "_CHUNK_VALUES", 1 << 15, raising=False)

@@ -452,7 +452,7 @@ class QUIKLinear(WeightOnlyQuantLinear):
     # ------------------------------------------------------------------ decode
     def dequantize_weight(self, dtype: Optional[torch.dtype] = None) -> torch.Tensor:
         target = torch.float32 if dtype is None else dtype
-        decoded = decode_quik_weight(
+        return decode_quik_weight(
             self.quik_qweight,
             self.quik_scales,
             self.quik_kept_weight,
@@ -461,8 +461,8 @@ class QUIKLinear(WeightOnlyQuantLinear):
             in_features=self.in_features,
             out_features=self.out_features,
             bits=self.bits,
+            dtype=target,
         )
-        return decoded.to(dtype=target)
 
     def _decoded_rows(self, start: int, stop: int) -> torch.Tensor:
         return decode_quik_rows(
