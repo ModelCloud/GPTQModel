@@ -23,10 +23,11 @@ _DTYPES = (torch.float32, torch.float16, torch.bfloat16)
 
 
 @functools.cache
-def _kernel(device, scale, out, align, rows):
+def _kernel(device, scale, out, align, rows, neg_weight, neg_scales, neg_zeros):
     major, minor = torch.cuda.get_device_capability(device)
     return compile_cuda(_SOURCE, b"cutlass_paro_dequant", [
         f"-arch=sm_{major}{minor}", f"-DSCALE={_DTYPES.index(scale)}", f"-DOUT={_DTYPES.index(out)}",
+        f"-DNEG_WEIGHT={int(neg_weight)}", f"-DNEG_SCALES={int(neg_scales)}", f"-DNEG_ZEROS={int(neg_zeros)}",
         f"-DALIGN={align}", f"-DROWS={rows}", "--ftz=false",
     ])
 
@@ -39,7 +40,9 @@ def _decode(weight, scales, zeros, result, group, start, tile):
     grid = ((tile + 31) // 32, (row_blocks + planes - 1) // planes, planes)
     align = 16 if scales.data_ptr() % 16 == 0 else scales.element_size()
     with torch.cuda.device(weight.device):
-        _, kernel = _kernel(weight.device, scales.dtype, result.dtype, align, step)
+        _, kernel = _kernel(
+            weight.device, scales.dtype, result.dtype, align, step, weight.is_neg(), scales.is_neg(), zeros.is_neg(),
+        )
         stream = torch.cuda.current_stream(weight.device).cuda_stream
         args = (weight.data_ptr(), scales.data_ptr(), zeros.data_ptr(), result.data_ptr(), width, start, tile, rows, group)
         _check(driver.cuLaunchKernel(kernel, *grid, 128, 1, 1, 0, stream, (args, _TYPES), 0))

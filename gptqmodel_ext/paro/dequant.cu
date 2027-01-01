@@ -41,19 +41,22 @@ extern "C" __global__ void cutlass_paro_dequant(
     if (col >= tile || first >= rows) return;
     const int word = start + col;
     const long long meta = (first / group) * width + word;
-    const unsigned z = zeros[meta];
+    // Apply lazy negation to whole unsigned words before unpacking, including INT_MIN.
+    const unsigned z = NEG_ZEROS ? -zeros[meta] : zeros[meta];
     const auto s = scales[meta];
     #pragma unroll
     for (int r = 0; r < ROWS; ++r) {
         if (first + r >= rows) break;
-        const unsigned w = weight[(first + r) * width + word];
+        const unsigned raw = weight[(first + r) * width + word];
+        const unsigned w = NEG_WEIGHT ? -raw : raw;
         Word<OUT, 16> decoded;
         #pragma unroll
         for (int i = 0; i < 8; ++i) {
             // AWQ stores even columns in the low half and odd columns in the high half.
             const int shift = (i >> 1) * 4 + (i & 1) * 16;
             int diff = int((w >> shift) & 15) - int((z >> shift) & 15);
-            float value = diff * load<SCALE>(s.values[i]);
+            const float scale = load<SCALE>(s.values[i]);
+            float value = diff * (NEG_SCALES ? -scale : scale);
             // FP16 scales round the product in half. BF16 scales promote to FP32.
             if constexpr (SCALE == 1 && OUT != 1) value = load<1>(cast<1>(value));
             decoded.values[i] = cast<OUT>(value);

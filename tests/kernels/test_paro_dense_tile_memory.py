@@ -694,3 +694,20 @@ def test_paro_triton_mismatch_peak(rows, limit_mib):
     with torch.inference_mode():
         peak = _peak_delta(lambda: module._forward_triton_dense(x))
     assert peak < limit_mib * MIB, f"triton mismatch peak {peak / MIB:.1f} MiB exceeded {limit_mib} MiB"
+
+
+@requires_nvidia_cuda
+@pytest.mark.cuda
+@pytest.mark.parametrize("fallback", [False, True])
+def test_paro_dequantize_negative_tile_peak(monkeypatch, fallback):
+    from gptqmodel.quantization.paro.modules import dequant
+
+    if fallback:
+        pytest.importorskip("triton")
+        monkeypatch.setattr(dequant, "driver", None)
+    weight = torch._neg_view(torch.ones((4096, 2048), dtype=torch.int32, device="cuda"))
+    scales = torch._neg_view(torch.ones((128, 16384), dtype=torch.float16, device="cuda"))
+    zeros = torch._neg_view(torch.ones((128, 2048), dtype=torch.int32, device="cuda"))
+    peak = _peak_delta(lambda: dequant.paro_dequantize(weight, scales, zeros, col_start=8, col_stop=72))
+    # The output is 512 KiB. Even copying just the packed zeros would add 1 MiB.
+    assert peak <= MIB
