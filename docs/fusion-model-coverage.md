@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **530 registered model types**: **75 qualified** and **455 not
+accounts for all **531 registered model types**: **75 qualified** and **456 not
 qualified for the standard dense executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. The standard matrix
@@ -624,6 +624,7 @@ layout alone does not authorize it.
 | `wavlm` | `WavLMCTCQModel` | WavLM CTC keeps split projections alongside its content-dependent relative position gate. |
 | `whisper` | `WhisperDecoderQModel` | Definition does not opt this model type into projection fusion. |
 | `xclip` | `XCLIPQModel` | XCLIP has no qualified fusion profile for the bidirectional vision encoder. |
+| `xclip_text_model` | `XCLIPTextQModel` | XCLIP has no qualified fusion profile for the causal text encoder. |
 | `xclip_vision_model` | `XCLIPVisionQModel` | XCLIP has no qualified fusion profile for the bidirectional vision encoder. |
 | `xglm` | `XGLMQModel` | Definition does not opt this model type into projection fusion. |
 | `xing4_0` | `Xing4_0QModel` | Only the opt-in routed expert gate/up path with frozen Torch GPTQ LoRA is qualified. |

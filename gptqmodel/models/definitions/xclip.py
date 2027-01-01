@@ -6,6 +6,7 @@ from gptqmodel import capabilities as caps
 
 from ..local import LocalModelLoader
 from ..ports.clipseg.checkpoint import checkpoint_key as clip_key
+from .clip import CLIPTextQModel, text_checkpoint_key
 from .vit import ViTQModel
 from .vit_msn import ViTMSNQModel
 
@@ -63,3 +64,16 @@ class XCLIPVisionQModel(ViTMSNQModel):
         flags = example.get("interpolate_pos_encoding")
         interpolate = bool(flags.all()) if flags is not None else False
         return self.model(example["pixel_values"], interpolate_pos_encoding=interpolate)
+
+
+class XCLIPTextQModel(CLIPTextQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.xclip.modeling.XCLIPTextConfig",
+        model_class="gptqmodel.models.ports.xclip.modeling.XCLIPTextModel",
+        tokenizer_class=XCLIPQModel.loader.tokenizer_class,
+        tokenicer_options=XCLIPQModel.loader.tokenicer_options,
+        checkpoint_key_for_load=text_checkpoint_key,
+    )

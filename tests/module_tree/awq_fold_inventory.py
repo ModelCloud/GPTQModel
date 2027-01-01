@@ -162,6 +162,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "clip_vision_model": {"default": _released("clip_vision_model/config.json")},
     "xclip": {"default": _released("xclip/config.json")},
     "xclip_vision_model": {"default": _released("xclip_vision_model/config.json")},
+    "xclip_text_model": {"default": _released("xclip_text_model/config.json")},
     "siglip": {"default": _released("siglip/config.json")},
     "siglip_text_model": {"default": _released("siglip_text_model/config.json")},
     "siglip2_text_model": {"default": _released("siglip2_text_model/config.json")},
