@@ -132,6 +132,14 @@ class VitsEncoder(TypedModelBase):
         self.layers = nn.ModuleList(VitsEncoderLayer(config) for _ in range(config.layers_hidden))
         self.gradient_checkpointing = False
 
+    def _init_weights(self, module):
+        if isinstance(module, VitsRelativePositions):
+            std = module.keys.size(-1) ** -0.5
+            init.normal_(module.keys, std=std)
+            init.normal_(module.values, std=std)
+        else:
+            super()._init_weights(module)
+
     @capture_outputs
     def forward(self, embeddings, *, attention_mask, padding_mask, **kwargs):
         mask = create_bidirectional_mask(self.config, embeddings, attention_mask=attention_mask)
@@ -179,14 +187,6 @@ class VitsModel(TypedModelBase):
         self.noise_scale_duration = config.noise_scale_duration
         self.samples_per_frame = math.prod(config.upsample_rates)
         self.post_init()
-
-    def _init_weights(self, module):
-        if isinstance(module, VitsRelativePositions):
-            std = module.keys.size(-1) ** -0.5
-            init.normal_(module.keys, std=std)
-            init.normal_(module.values, std=std)
-        else:
-            super()._init_weights(module)
 
     def get_input_embeddings(self):
         return self.text_encoder.token_embedding
