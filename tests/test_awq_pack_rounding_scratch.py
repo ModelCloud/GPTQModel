@@ -919,3 +919,20 @@ def test_unpack_reorder_pack_tiles_full_groups_before_tail(bits, monkeypatch):
 
     assert torch.equal(actual, expected)
     assert probe.peak_bytes <= actual.nbytes + tile_bytes + 256
+
+
+@pytest.mark.parametrize("bits", [2, 4, 8])
+def test_pack_awq_columns_bounds_lane_scratch(bits, monkeypatch):
+    from gptqmodel_torch import awq
+
+    lanes = 32 // bits
+    order = AWQ_ORDER if bits == 4 else None
+    values = torch.randint(-512, 512, (lanes * 32 + 1, 11), dtype=torch.int32).t()
+    expected = _pack_columns_oracle(values, bits, order=order)
+    tile_bytes = 3 * 32 * 4
+    monkeypatch.setattr(awq, "_AWQ_COLUMN_TILE_BYTES", tile_bytes)
+    with _AllocationProbe([values]) as probe:
+        actual = pack_awq_columns(values, bits, order=order)
+
+    assert torch.equal(actual, expected)
+    assert probe.peak_bytes <= actual.nbytes + tile_bytes
