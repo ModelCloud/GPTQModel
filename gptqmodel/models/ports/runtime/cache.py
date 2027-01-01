@@ -358,6 +358,13 @@ class DynamicSlidingWindowLayer(DynamicLayer):
             self.cumulative_length = self.keys.shape[-2]
 
 
+def _transform_compression_history(history, transform):
+    """Keep recorded group boundaries and raw candidates aligned with live batch rows."""
+    for records in history.values():
+        for i, (size, counts, groups) in enumerate(records):
+            records[i] = (size, transform(counts), transform(groups))
+
+
 class DynamicCompressedLayer(DynamicLayer):
     """
     Dynamic KV cache with compressed state streams. Note that a state is not necessarily only the key but
@@ -493,6 +500,7 @@ class DynamicCompressedLayer(DynamicLayer):
         for stream in (self.compressed_states, self.compression_tails):
             for name, tensor in stream.items():
                 stream[name] = tensor.index_select(0, beam_idx.to(tensor.device))
+        _transform_compression_history(self.compression_history, lambda t: t.index_select(0, beam_idx.to(t.device)))
 
     def batch_repeat_interleave(self, repeats):
         super().batch_repeat_interleave(repeats)
@@ -500,6 +508,7 @@ class DynamicCompressedLayer(DynamicLayer):
         for stream in (self.compressed_states, self.compression_tails):
             for name, tensor in stream.items():
                 stream[name] = tensor.repeat_interleave(repeats, dim=0)
+        _transform_compression_history(self.compression_history, lambda t: t.repeat_interleave(repeats, dim=0))
 
     def batch_select_indices(self, indices):
         super().batch_select_indices(indices)
@@ -507,6 +516,7 @@ class DynamicCompressedLayer(DynamicLayer):
         for stream in (self.compressed_states, self.compression_tails):
             for name, tensor in stream.items():
                 stream[name] = tensor[indices]
+        _transform_compression_history(self.compression_history, lambda t: t[indices])
 
 
 # Compression and sliding-window methods compose through cooperative super() calls
@@ -926,6 +936,7 @@ class StaticCompressedLayer(StaticLayer):
         for stream in (self.compressed_states, self.compression_tails):
             for tensor in stream.values():
                 tensor.copy_(tensor.index_select(0, beam_idx.to(tensor.device)))
+        _transform_compression_history(self.compression_history, lambda t: t.index_select(0, beam_idx.to(t.device)))
 
 
 # Compression and sliding-window methods compose through cooperative super() calls
@@ -976,6 +987,12 @@ class StaticSlidingWindowCompressedLayer(StaticCompressedLayer, StaticSlidingWin
         self.cumulative_length.fill_(self.get_seq_length())
         self.keys_history.clear()
         self.values_history.clear()
+
+    def reorder_cache(self, beam_idx):
+        super().reorder_cache(beam_idx)
+        for history in (self.keys_history, self.values_history):
+            for i, tensor in enumerate(history):
+                history[i] = tensor.index_select(0, beam_idx.to(tensor.device))
 
     def reset(self):
         super().reset()
