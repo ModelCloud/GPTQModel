@@ -438,6 +438,13 @@ def test_single_page_cuda_bf16_normalized_tail(width):
         huge = torch.full_like(value, 2.0 ** 125)[:, :length]
         assert torch.equal(decode_single(q, k, huge, None), torch.full_like(q, 2.0 ** 125))
 
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        result = decode_single(q, key, value, 0.17)
+    torch.cuda.current_stream().wait_stream(stream)
+    torch.testing.assert_close(result.double(), expected, atol=1e-5, rtol=0.005)
+
     assert decode_single(q, key[:, :3].contiguous(), value[:, :3], None) is None
     assert decode_single(q, key, torch._neg_view(value), None) is None
     assert decode_single(q.requires_grad_(), key, value, None) is None
