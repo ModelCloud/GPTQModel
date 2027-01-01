@@ -21,7 +21,7 @@ from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelCo
 
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
-from ...quantization.duquant import _inverse_weight_inplace, _transform_activation_rows
+from ...quantization.duquant import _iter_effective_weight_chunks, _transform_activation_rows
 from ...quantization.duquant_codec import (
     DEFAULT_CLIP_RATIO_ACTIVATION,
     LAYOUT_VERSION,
@@ -492,11 +492,11 @@ class DuQuantLinear(WeightOnlyQuantLinear):
         if not hasattr(self, "dq_codes"):
             self._allocate_buffers(bias=self._bias_enabled)
         device = self.dq_codes.device
-        self.dq_codes.data.copy_(result.codes.to(device=device))
-        self.dq_delta.data.copy_(result.delta.to(device=device))
-        self.dq_zero.data.copy_(result.zero.to(device=device))
-        self.dq_smooth_scale.data.copy_(result.smooth_scale.to(device=device))
-        self.dq_perm.data.copy_(result.perm.to(device=device))
+        self.dq_codes.data.copy_(result.codes)
+        self.dq_delta.data.copy_(result.delta)
+        self.dq_zero.data.copy_(result.zero)
+        self.dq_smooth_scale.data.copy_(result.smooth_scale)
+        self.dq_perm.data.copy_(result.perm)
         rotations_target = rotations.to(device=device, dtype=torch.float16).contiguous()
         self.rotation_groups = int(rotations_target.shape[0])
         if tuple(self.dq_rotations.shape) != tuple(rotations_target.shape):
@@ -599,20 +599,43 @@ class DuQuantLinear(WeightOnlyQuantLinear):
             dtype = getattr(torch, dtype)
         dtype = torch.float32 if dtype is None else dtype
         self._validate_loaded_state()
-        weight = self.dequantize_weight(torch.float32)
-        rotations = self.dq_rotations.to(torch.float32)
-        permutation_rounds = rotations.shape[0] >= 2
-        inverse = torch.argsort(self.dq_perm, stable=True).long() if permutation_rounds else None
-        scale = self.dq_smooth_scale.to(torch.float32)
-        weight = _inverse_weight_inplace(
-            weight,
-            rotations,
-            inverse,
-            scale,
-            self.block_size,
-            permutation_rounds,
+        weight = torch.empty(
+            (self.out_features, self.in_features),
+            dtype=dtype,
+            device=self.dq_codes.device,
         )
-        return weight.to(dtype)
+        for start, stop, chunk in _iter_effective_weight_chunks(
+            self.dq_codes,
+            self.dq_delta,
+            self.dq_zero,
+            self.dq_rotations,
+            self.dq_perm,
+            self.dq_smooth_scale,
+            in_features=self.in_features,
+            out_features=self.out_features,
+            block_size=self.block_size,
+            permutation_rounds=self.dq_rotations.shape[0] >= 2,
+        ):
+            weight[start:stop].copy_(chunk.to(dtype=dtype))
+            del chunk
+        return weight
+
+    def iter_effective_weight_chunks(self):
+        """Yield ``(start, stop, chunk)`` FP32 effective-weight row chunks."""
+
+        self._validate_loaded_state()
+        return _iter_effective_weight_chunks(
+            self.dq_codes,
+            self.dq_delta,
+            self.dq_zero,
+            self.dq_rotations,
+            self.dq_perm,
+            self.dq_smooth_scale,
+            in_features=self.in_features,
+            out_features=self.out_features,
+            block_size=self.block_size,
+            permutation_rounds=self.dq_rotations.shape[0] >= 2,
+        )
 
     @torch.no_grad()
     def forward(self, x: torch.Tensor) -> torch.Tensor:

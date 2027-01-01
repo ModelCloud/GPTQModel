@@ -137,20 +137,28 @@ activation transform and per-token affine grid run in 4M-element row chunks
 inside a 16M-element activation row tile; each weight output tile is decoded
 by a trusted row-chunked path after one module-level tensor validation, and
 the codec's quantize/dequantize steps reuse one fresh FP32 plane in place.
-`fit_duquant` builds the scaled weight and calibration planes in chunks,
-rewrites rotations and permutation in place, encodes packed codes by chunk,
-releases the scaled planes before diagnostics, and scores the effective-weight
-MSE by row chunks instead of materializing a full decoded weight beside a full
-difference and squared-difference plane. The packed `duquant-v1` layout, FP32
-transform order, FP16 readback, deterministic tie handling and forward dtype
-contract are unchanged.
+`fit_duquant` stages raw calibration rows on the weight device and validates
+them there in bounded chunks, rewrites rotations and permutation in place,
+streams the weight scale, transform and encode through row chunks instead of
+materializing a full scaled weight plane, and scores the effective-weight MSE
+by rewriting each decoded row chunk in place. The processor checks captured
+batch finiteness in row chunks, keeps sampled rows on CPU until fit staging,
+and streams the optional EoRA weight diff from the replay module into bounded
+CPU buffers. The packed `duquant-v1` layout, FP32 transform order, FP16
+readback, deterministic tie handling and forward dtype contract are unchanged.
 
 On a 4096 x 4096 projection, `DuQuantLinear.forward` at `M = 8192` drops the
 CUDA peak scratch delta from 480.24 to 172.05 MiB (RTX 4090) while forward
 median latency drops from 13.76 to 10.83 ms; `fit_duquant` with 2048
-calibration rows drops from 448.06 to 150.09 MiB. See
+calibration rows drops from 448.06 to 150.09 MiB. The processor and capture
+cleanup further drops a 4096 x 4096 no-rotation fit from 97.09 to 57.09 MiB
+live peak, `effective_weight(fp16)` from 96.02 to 68.02 MiB, the EoRA processor
+diff from 208.10 to 180.12 MiB live and 96.03 to 36.04 MiB CUDA peak, and an
+8192-row capture from 160.00 to 64.00 MiB. See
 [DuQuant fit and forward scratch](kernel-scratch-lifecycle.md#duquant-fit-and-forward-scratch)
-for the diagrams, full table and validation commands.
+and
+[DuQuant processor, capture and effective-weight scratch](kernel-scratch-lifecycle.md#duquant-processor-capture-and-effective-weight-scratch)
+for the diagrams, full tables and validation commands.
 
 The processor samples up to 2048 calibration rows per projection on CPU. Its
 stride grows in powers of two with the cumulative row count. Given the same
@@ -204,6 +212,9 @@ not provided because the checkpoint stores the transformed packed payload.
 * `tests/test_duquant_linear.py` checks the independent FP64 oracle, tile
   boundaries, row-chunk scratch ceilings, dtype lock, packing validation and
   absence of a dense weight.
+* `tests/test_duquant_processor_memory.py` checks bounded capture, CPU-row
+  quantization staging, replay payload placement and chunked processor diff
+  and effective-weight scratch against full-plane references.
 * `tests/test_duquant_e2e.py` covers quantization, save, reload, resave and
   metadata round-trip.
 * `scripts/benchmark_quantization_quality_gate.py` includes `duquant4` and

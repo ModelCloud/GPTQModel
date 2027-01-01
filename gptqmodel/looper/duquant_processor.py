@@ -126,11 +126,44 @@ class DuQuantProcessor(GPTQProcessor):
             clip_ratio_activation=result.clip_ratio_activation,
             layout_version=result.layout_version,
         )
+        target = linear.weight.device
+        if replay.dq_codes.device != target:
+            replay = replay.to(target)
         replay.pack(linear=linear, duquant_result=result)
-        replay = replay.to(linear.weight.device)
         module.state["dq_original_forward"] = linear.__dict__.get("forward")
         linear._dq_replay = replay
         linear.forward = MethodType(self._packed_replay_forward, linear)
+
+    @staticmethod
+    def _effective_weight_diff(weight: torch.Tensor, replay: DuQuantLinear):
+        """Stage ``weight - replay_effective_weight`` in bounded row chunks."""
+
+        expected = (replay.out_features, replay.in_features)
+        if tuple(weight.shape) != expected:
+            effective = replay.effective_weight().to(device=CPU)
+            return (
+                weight.to(dtype=torch.float32, device=CPU) - effective,
+                effective.to(dtype=weight.dtype, copy=True),
+            )
+        diff = torch.empty(expected, dtype=torch.float32, device=CPU)
+        wq = torch.empty(expected, dtype=weight.dtype, device=CPU)
+        effective_buf = None
+        source_buf = None
+        for start, stop, chunk in replay.iter_effective_weight_chunks():
+            rows = stop - start
+            if effective_buf is None or effective_buf.shape[0] < rows:
+                effective_buf = torch.empty(
+                    (rows, replay.in_features), dtype=torch.float32, device=CPU
+                )
+                source_buf = torch.empty_like(effective_buf)
+            effective = effective_buf[:rows]
+            source = source_buf[:rows]
+            effective.copy_(chunk)
+            source.copy_(weight[start:stop])
+            torch.sub(source, effective, out=diff[start:stop])
+            wq[start:stop].copy_(effective)
+            del chunk
+        return diff, wq
 
     @staticmethod
     def _remove_replay(module: NamedModule) -> None:
@@ -189,9 +222,9 @@ class DuQuantProcessor(GPTQProcessor):
         with self.lock:
             module.state["duquant_result"] = result
             if self.calculate_w_wq_diff:
-                effective = module.module._dq_replay.effective_weight().to(device=CPU)
-                module.state["w_wq_diff"] = module.weight.data.to(dtype=torch.float32, device=CPU) - effective
-                module.state["wq"] = effective.to(dtype=module.weight.dtype, copy=True)
+                diff, wq = self._effective_weight_diff(module.weight.data, module.module._dq_replay)
+                module.state["w_wq_diff"] = diff
+                module.state["wq"] = wq
 
         self.record_stat_row(
             module,

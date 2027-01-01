@@ -23853,6 +23853,106 @@ run. The reference `duquant_forward` and `duquant_effective_weight` APIs still
 return full tensors by contract; their internal decode, rotation, permutation
 and scale work is row-chunked, but the returned output remains full size.
 
+## DuQuant processor, capture and effective-weight scratch
+
+The DuQuant processor path still materialized full-layer FP32 planes after the
+fit and forward cleanup: `DuQuant.add_batch` checked finiteness over the whole
+captured batch, `DuQuant.quantize` copied every sampled calibration row to the
+weight device before validation, `fit_duquant` held a full scaled weight plane
+beside the activation plane and built a full squared-difference diagnostic
+plane, and the processor's optional EoRA weight diff decoded a full FP32
+effective weight on the accelerator before transferring it to the CPU. The
+effective-weight API also decoded a full FP32 plane before casting to its
+destination dtype.
+
+The processor, capture and effective-weight paths now stage every transient
+plane in row chunks and reuse two bounded CPU staging buffers for the EoRA
+diff. The packed `duquant-v1` payload, FP32 transform arithmetic, FP16
+readback and deterministic ordering are unchanged.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: full-plane capture, fit and replay diff"]
+        A1["DuQuant.add_batch"] --> B1["torch.isfinite on the full captured batch"]
+        B1 --> C1["combined device and dtype copy of sampled rows"]
+        C1 --> D1["DuQuant.quantize copies all sampled rows to weight device"]
+        D1 --> E1["fit_duquant holds full scaled weight plane and squared-difference plane"]
+        E1 --> F1["DuQuantProcessor.process calls replay.effective_weight full FP32 plane then to CPU"]
+        F1 --> G1["full CPU weight cast minus effective and full wq cast"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: bounded capture, fit and replay diff"]
+        A2["DuQuant.add_batch"] --> B2["_all_finite_rows checks input in bounded row chunks"]
+        B2 --> C2["selected sample rows copied to CPU then cast to FP32"]
+        C2 --> D2["DuQuant.quantize keeps sampled rows on CPU"]
+        D2 --> E2["fit_duquant stages raw activations chunk-wise and validates finiteness on the weight device"]
+        E2 --> F2["in-place activation scale, streamed weight transform and encode, in-place squared MSE"]
+        F2 --> G2["_iter_effective_weight_chunks yields FP32 row chunks"]
+        G2 --> H2["effective_weight fills destination chunks; processor diff reuses two CPU buffers"]
+    end
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Capture finite check | `torch.isfinite(inp)` over the whole batch allocated a full-size bool and cast plane | `_all_finite_rows` validates 4M-element row chunks |
+| Capture sample copy | One combined device and dtype conversion could stage an extra FP32 plane | Sampled rows transfer to CPU then cast in place on CPU |
+| Calibration staging | `DuQuant.quantize` copied all sampled rows to the weight device and `fit_duquant` scanned them there | Sampled rows stay on CPU; `fit_duquant` copies raw chunks into the activation plane and validates finiteness on the weight device |
+| Fit activation scaling | A full divided plane was allocated per chunk | Raw chunks are staged once and divided in place after smoothing scales are computed from the staged plane |
+| Fit weight scaling | A full FP32 scaled weight plane was held beside the activation plane | Weight rows are scaled, rotated, permuted, finite-checked and encoded per bounded chunk |
+| Fit diagnostics | A full difference and squared-difference plane were materialized per row chunk | The decoded chunk is subtracted, squared and reduced in place before release |
+| Effective weight | `effective_weight` and `duquant_effective_weight` decoded a full FP32 weight before casting to the destination dtype | Both fill the destination tensor from bounded FP32 row chunks; `iter_effective_weight_chunks` exposes the stream |
+| Processor weight diff | The processor decoded the full FP32 effective weight on the accelerator and transferred it beside a full CPU source cast | `_effective_weight_diff` reuses bounded CPU staging buffers, writes the FP32 diff with `torch.sub(..., out=...)`, and casts the effective chunk directly into `wq` |
+| Replay payload | Replay buffers were filled on the default device and then moved to the weight device | The replay module is moved first and `pack` copies payload tensors directly into the destination buffers |
+
+Regression coverage is in
+[`tests/test_duquant_processor_memory.py`](../tests/test_duquant_processor_memory.py)
+and the updated fit/effective-weight ceilings in
+[`tests/test_duquant_linear.py`](../tests/test_duquant_linear.py). The tests
+assert bitwise equality of the processor diff and `wq` against the full-plane
+reference, bitwise equality of chunked effective weights against
+`dequantize_weight`, bitwise equality of CPU-staged and accelerator-staged
+`fit_duquant` payloads, bounded capture and fit peaks, non-finite rejection
+after the last chunk, and that the source weight is not mutated.
+
+Measured with
+[`tests/benchmark/bench_duquant_processor_scratch.py`](../tests/benchmark/bench_duquant_processor_scratch.py)
+on a shared host with torch 2.15.0+cu132. Both worktrees ran alternating
+process invocations on the same GPU with `--repeats 5`; live peak is the
+`TorchDispatchMode` storage probe and CUDA peak is the
+`torch.cuda.max_memory_allocated` delta above resident tensors. The host was
+idle apart from other round-20 agents and shared-GPU contention caused
+latency spread; the 4090 median runs are reported below with the latency noise
+floor noted per row. Peak values were stable across every round.
+
+| GPU | Scenario | Layer N x K | Live peak before (MiB) | Live peak after (MiB) | CUDA peak before (MiB) | CUDA peak after (MiB) | Median before (ms) | Median after (ms) | Latency verdict |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| RTX 4090 | `fit_duquant` no rotation, 64 calibration rows | 4096 x 4096 | 97.09 | 57.09 | 97.09 | 57.09 | 5.52 | 5.16 | within 13% shared-host noise |
+| RTX 4090 | `fit_duquant` rotation, 512 rows, 2 steps | 4096 x 4096 | 126.09 | 100.15 | 126.09 | 100.15 | 43.13 | 42.59 | within noise |
+| RTX 4090 | `effective_weight(fp16)` | 4096 x 4096 | 96.02 | 68.02 | 96.02 | 68.02 | 1.23 | 0.85 | faster |
+| RTX 4090 | processor EoRA diff | 4096 x 4096 | 208.10 | 180.12 | 96.03 | 36.04 | 121.58 | 131.81 | about 8% slower, 16% host spread |
+| RTX 4090 | `DuQuant.quantize`, 2048 CPU rows | 4096 x 4096 | 160.09 | 88.09 | 160.09 | 88.09 | 9.40 | 9.03 | within noise |
+| RTX 4090 | `DuQuant.add_batch`, 8192 batch rows | 4096 columns | 160.00 | 64.00 | 160.00 | 20.00 | 45.90 | 39.46 | within 14% host spread |
+
+On the RTX 5090 the live and CUDA peaks were identical; two alternating rounds
+gave the same memory reductions and a similar latency spread (for example
+`fit_duquant` no rotation 5.06 to 4.82 ms, `effective_weight` 1.17 to 0.81 ms,
+and processor diff 123.44 to 145.04 ms). The processor diff pays a small
+latency cost for chunked accelerator-to-CPU transfers in exchange for
+28 MiB lower live peak and 60 MiB lower CUDA peak scratch on the optional EoRA path. Other scenarios are
+within the shared-host noise floor; the CPU-only capture finite check and the
+streamed weight encode are faster or neutral.
+
+Scope limits: measured Torch paths run on NVIDIA SM89 (RTX 4090) and SM120
+(RTX 5090). No AMD/ROCm hardware was available; the chunked operations are
+device-agnostic Torch code, but HIP was not run. The returned full-tensor
+contracts of `effective_weight`, `duquant_effective_weight`,
+`dequantize_weight` and `duquant_forward` still allocate their destination
+output; only their transient decode, transform and diagnostic planes are
+bounded.
+
 ## Astro preprocessing scratch
 
 `astro_preprocess` preconditions a working copy of each linear weight before
