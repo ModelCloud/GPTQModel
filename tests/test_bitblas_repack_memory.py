@@ -921,7 +921,7 @@ def test_bitblas_awq_direct_pack_scratch():
     scratch = torch.cuda.max_memory_allocated() - base - packed.nbytes
     expected, _ = _oracle_awq_weight(source.qweight, source.qzeros, 4)
     assert torch.equal(packed.cpu(), expected)
-    assert scratch <= MiB, scratch
+    assert scratch <= MiB // 4, scratch
 
 
 def test_bitblas_awq_pack_transformed_weights_receive_uncompressed_codes():
@@ -946,3 +946,15 @@ def test_bitblas_transform_unpack_single_word_owns_result(bits):
     assert torch.equal(codes.view(torch.uint8), expected)
     codes.zero_()
     assert (words == -2).all()
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_bitblas_awq_direct_pack_strided_words(device):
+    words = torch.randint(-(2**31), 2**31 - 1, (9, 67), dtype=torch.int32, device=device).t()[1:]
+    original = words.clone()
+    zeros = torch.zeros_like(words[:1])
+    codes, _ = _oracle_awq_codes_and_zeros(words, zeros, 4)
+    expected = _oracle_compress(codes, 4)
+    packed = bitblas_awq_module._pack_awq_weight_direct(words, 4)
+    assert torch.equal(packed.cpu(), expected)
+    assert torch.equal(words, original)
