@@ -471,6 +471,7 @@ class NVFP4Linear(WeightOnlyQuantLinear):
             # A block scale can exceed FP32 even when its code-scaled values fit.
             decoded = self._decode_tile(start, stop, torch.float64)
             weight[start:stop].copy_(cast_fp64_to_dtype(decoded, target_dtype))
+            del decoded
         return weight
 
     def post_init(self, **kwargs):
