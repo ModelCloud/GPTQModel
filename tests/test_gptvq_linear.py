@@ -128,6 +128,16 @@ class _ScalarReadRecorder(TorchDispatchMode):
         return func(*args, **(kwargs or {}))
 
 
+class _MatmulRecorder(TorchDispatchMode):
+    def __init__(self):
+        self.calls = 0
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        if str(func) in ("aten.mm.default", "aten.addmm.default"):
+            self.calls += 1
+        return func(*args, **(kwargs or {}))
+
+
 def test_kernel_selection_and_declarations():
     kernel = select_quant_linear(
         bits=2,
@@ -273,6 +283,51 @@ def test_pack_and_forward_match_oracle_on_device(device, dtype):
     out = module(x)
     assert out.dtype == dtype
     torch.testing.assert_close(out, expected, rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+def test_prefill_chunked_forward_matches_fp64_oracle(device, dtype):
+    out_features, in_features = 128, 4096
+    module, linear, result = _packed_module(
+        out_features=out_features,
+        in_features=in_features,
+        bias=True,
+        seed=29,
+        device=device,
+    )
+    rows = 1024
+    x = torch.randn(
+        (rows, in_features),
+        generator=torch.Generator(device=device).manual_seed(31),
+        dtype=dtype,
+        device=device,
+    )
+    decoded64 = _oracle_decode(
+        result.indices,
+        result.codebook,
+        result.codebook_scale,
+        out_features,
+        in_features,
+        torch.float64,
+    )
+    expected = (
+        x.to(torch.float64) @ decoded64.transpose(0, 1)
+        + linear.bias.detach().to(torch.float64)
+    ).to(dtype)
+    recorder = _MatmulRecorder()
+    with torch.no_grad():
+        with recorder:
+            out = module(x)
+    # Low-precision prefill splits the 1024-row batch into two 512-row chunks;
+    # FP32 input needs no widening and keeps one GEMM.
+    assert recorder.calls == (1 if dtype == torch.float32 else 2)
+    assert out.shape == (rows, out_features)
+    assert out.dtype == dtype
+    if dtype == torch.float32:
+        torch.testing.assert_close(out, expected, rtol=1e-4, atol=5e-4)
+    else:
+        torch.testing.assert_close(out, expected, rtol=1e-2, atol=1e-2)
 
 
 @pytest.mark.parametrize("tile_values", [2048, 1 << 20])

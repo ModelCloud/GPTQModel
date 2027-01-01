@@ -96,6 +96,15 @@ class GPTVQProcessor(GPTQProcessor):
             return weight.t()
         return weight
 
+    @staticmethod
+    def _w_wq_diff(weight: torch.Tensor, replay_wq: torch.Tensor) -> torch.Tensor:
+        """Build the FP32 ``w - wq`` difference in one owned plane."""
+        # ``to`` is a no-op for an FP32 input, so ask for an owned copy before
+        # the in-place subtraction; otherwise the module weight is mutated.
+        diff = weight.to(dtype=torch.float32, copy=True)
+        diff.sub_(replay_wq)
+        return diff
+
     def process(
         self,
         module: NamedModule,
@@ -118,7 +127,7 @@ class GPTVQProcessor(GPTQProcessor):
 
         replay_wq = self._replay_weight(module, result.quantized_weight)
         if self.calculate_w_wq_diff:
-            w_wq_diff = module.weight.data.to(dtype=torch.float32) - replay_wq.to(dtype=torch.float32)
+            w_wq_diff = self._w_wq_diff(module.weight.data, replay_wq)
         else:
             w_wq_diff = None
 
@@ -128,7 +137,13 @@ class GPTVQProcessor(GPTQProcessor):
             module.state["gptvq_result"] = result
             if self.calculate_w_wq_diff:
                 module.state["w_wq_diff"] = w_wq_diff
-                module.state["wq"] = replay_wq.detach().to(device=CPU, copy=True)
+                # EoRA consumes the replay tensor before the layer leaves the
+                # device and moves its final copy to CPU itself. Keep the
+                # replay storage instead of materializing a second full CPU
+                # weight while the device copy is still live. When EoRA is not
+                # requested, submodule_finalize pops this entry and moves the
+                # replay tensor to CPU before packing.
+                module.state["wq"] = replay_wq.detach()
 
         self.record_stat_row(
             module,
@@ -142,14 +157,19 @@ class GPTVQProcessor(GPTQProcessor):
 
     def submodule_finalize(self, module: NamedModule, model: BaseQModel, **kwargs):
         del kwargs
+        with self.lock:
+            module.state.pop("w", None)
+            module.state.pop("w_wq_diff", None)
+            wq = module.state.pop("wq") if self.calculate_w_wq_diff else None
+
         if self.calculate_w_wq_diff:
-            module.weight.data = module.state.pop("wq").to(CPU)
+            # Release the EoRA difference before materializing the CPU weight.
+            module.weight.data = wq.to(CPU)
+            del wq
         else:
             module.weight.data = move_to(module.weight.data, device=CPU)
 
         with self.lock:
-            module.state.pop("w", None)
-            module.state.pop("w_wq_diff", None)
             result = module.state.pop("gptvq_result")
 
         layers = {module.full_name: model.model.get_submodule(module.full_name)}

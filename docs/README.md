@@ -407,6 +407,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [VQRound solver scratch](kernel-scratch-lifecycle.md#vqround-solver-scratch)
 - [AQLM and GPTVQ inference scratch](kernel-scratch-lifecycle.md#aqlm-and-gptvq-inference-scratch)
 - [AQLM processor and inference scratch](kernel-scratch-lifecycle.md#aqlm-processor-and-inference-scratch)
+- [GPTVQ processor and prefill scratch](kernel-scratch-lifecycle.md#gptvq-processor-and-prefill-scratch)
 - [Portable Torch helper scratch](kernel-scratch-lifecycle.md#portable-torch-helper-scratch)
 - [Portable helper wide-plane checks and activation tiles](kernel-scratch-lifecycle.md#portable-helper-wide-plane-checks-and-activation-tiles)
 - [Portable helper ternary scale and E2M1 rounding scratch](kernel-scratch-lifecycle.md#portable-helper-ternary-scale-and-e2m1-rounding-scratch)

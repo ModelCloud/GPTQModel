@@ -13,9 +13,13 @@ import torch
 import torch.nn as nn
 from torch.utils._python_dispatch import TorchDispatchMode
 
+from gptqmodel.looper.gptvq_processor import GPTVQProcessor
+from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.quantization import gptvq_codec as codec
+from gptqmodel.quantization.config import CalibrationConfig, GPTVQConfig
 from gptqmodel.quantization.gptvq import (
     GPTVQ,
+    GPTVQQuantResult,
     select_gptvq_indices,
     solve_gptvq_weight,
 )
@@ -90,6 +94,17 @@ def _qcfg(**overrides):
     }
     values.update(overrides)
     return SimpleNamespace(**values)
+
+
+def _bit_equal(actual: torch.Tensor, expected: torch.Tensor) -> bool:
+    if actual.shape != expected.shape or actual.dtype != expected.dtype:
+        return False
+    if actual.numel() == 0:
+        return True
+    return torch.equal(
+        actual.detach().cpu().contiguous().reshape(-1).view(torch.uint8),
+        expected.detach().cpu().contiguous().reshape(-1).view(torch.uint8),
+    )
 
 
 def _oracle_decode(packed, table, scale, out_features, in_features, dtype):
@@ -370,3 +385,152 @@ def test_gptvq_task_quantize_bounded_scratch_and_replay(device):
         0.5 * (residual * (residual @ expected_hessian.to(torch.float64).transpose(0, 1))).sum().item()
     )
     assert result.stats["loss"] == pytest.approx(oracle_loss, rel=1e-10, abs=1e-10)
+
+
+def _processor_task(replay, indices, codebook, scale):
+    class _Task:
+        nsamples = 1
+
+        def quantize(self):
+            result = GPTVQQuantResult(
+                indices=indices,
+                codebook=codebook,
+                codebook_scale=scale,
+                quantized_weight=replay,
+                in_features=replay.shape[1],
+                out_features=replay.shape[0],
+                bits=2,
+                group_size=2048,
+                group_rows=8,
+                group_columns=256,
+                vector_size=2,
+                index_bits=4,
+                layout_version=codec.GPTVQ_LAYOUT_VERSION,
+                stats={"damp": 0.01},
+            )
+            return result, 0.0, 0.0
+
+        def free(self):
+            pass
+
+    return _Task()
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_gptvq_processor_diff_and_replay_staging_scratch_is_bounded(device):
+    rows = 2048
+    generator = torch.Generator(device=device).manual_seed(73)
+    weight = torch.randn((rows, rows), generator=generator, dtype=torch.float16, device=device)
+    replay = torch.randn((rows, rows), generator=generator, dtype=torch.float16, device=device)
+    linear = nn.Linear(rows, rows, bias=False, dtype=torch.float16, device=device)
+    with torch.no_grad():
+        linear.weight.copy_(weight)
+    source = linear.weight.data.clone()
+    named = NamedModule(linear, name="proj", full_name="proj", layer_index=0)
+
+    groups = codec.gptvq_group_count(rows, rows)
+    indices = torch.zeros((groups, codec.GPTVQ_GROUP_BYTES), dtype=torch.uint8)
+    codebook = torch.zeros((groups, codec.GPTVQ_CODEBOOK_SIZE, 2), dtype=torch.int8)
+    scale = torch.ones((groups,), dtype=torch.float32)
+    processor = GPTVQProcessor(
+        tokenizer=None,
+        qcfg=GPTVQConfig(kmeans_iters=1),
+        calibration=CalibrationConfig(),
+        calculate_w_wq_diff=True,
+    )
+    processor.draw_progress = lambda *args, **kwargs: None
+    processor.record_stat_row = lambda *args, **kwargs: None
+    processor.tasks["proj"] = _processor_task(replay, indices, codebook, scale)
+
+    def run():
+        named.weight.data.copy_(source)
+        processor.process(named)
+
+    probe = _LiveBytesProbe(
+        ignore=(source, linear.weight.data, replay, indices, codebook, scale)
+    )
+    with probe:
+        run()
+    peak_mib = probe.peak / _MIB
+    # Base: 48 MiB from two widening copies beside the difference.  The
+    # candidate owns one 16 MiB FP32 plane and no second CPU weight copy.
+    assert peak_mib < 20.0, f"{device} GPTVQ processor diff peak {peak_mib:.2f} MiB"
+
+    expected_diff = source.to(torch.float32) - replay.to(torch.float32)
+    assert _bit_equal(named.state["w_wq_diff"], expected_diff)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_gptvq_processor_fp32_diff_does_not_mutate_source(device):
+    rows, cols = 16, 256
+    generator = torch.Generator(device=device).manual_seed(79)
+    source = torch.randn((rows, cols), generator=generator, dtype=torch.float32, device=device)
+    replay = torch.randn((rows, cols), generator=generator, dtype=torch.float32, device=device)
+    source_bits = source.clone()
+    replay_bits = replay.clone()
+    expected = source_bits - replay_bits
+
+    linear = nn.Linear(cols, rows, bias=False, dtype=torch.float32, device=device)
+    with torch.no_grad():
+        linear.weight.copy_(source_bits)
+    original_weight = linear.weight.data
+    original_bits = linear.weight.data.clone()
+    named = NamedModule(linear, name="proj", full_name="proj", layer_index=0)
+    groups = codec.gptvq_group_count(rows, cols)
+    indices = torch.zeros((groups, codec.GPTVQ_GROUP_BYTES), dtype=torch.uint8)
+    codebook = torch.zeros((groups, codec.GPTVQ_CODEBOOK_SIZE, 2), dtype=torch.int8)
+    scale = torch.ones((groups,), dtype=torch.float32)
+    processor = GPTVQProcessor(
+        tokenizer=None,
+        qcfg=GPTVQConfig(kmeans_iters=1),
+        calibration=CalibrationConfig(),
+        calculate_w_wq_diff=True,
+    )
+    processor.draw_progress = lambda *args, **kwargs: None
+    processor.record_stat_row = lambda *args, **kwargs: None
+    processor.tasks["proj"] = _processor_task(replay, indices, codebook, scale)
+
+    processor.process(named)
+    assert _bit_equal(original_weight, original_bits), "process mutated the FP32 source storage"
+    assert _bit_equal(source, source_bits), "process mutated the source weight"
+    assert _bit_equal(replay, replay_bits), "process mutated the replay weight"
+    assert _bit_equal(named.state["w_wq_diff"], expected)
+    assert (
+        named.weight.data.untyped_storage().data_ptr()
+        == replay.untyped_storage().data_ptr()
+    )
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_gptvq_processor_stages_replay_weight_on_device(device):
+    rows, cols = 16, 256
+    generator = torch.Generator(device=device).manual_seed(83)
+    weight = torch.randn((rows, cols), generator=generator, dtype=torch.float16, device=device)
+    replay = torch.randn((rows, cols), generator=generator, dtype=torch.float16, device=device)
+    linear = nn.Linear(cols, rows, bias=False, dtype=torch.float16, device=device)
+    with torch.no_grad():
+        linear.weight.copy_(weight)
+    named = NamedModule(linear, name="proj", full_name="proj", layer_index=0)
+    groups = codec.gptvq_group_count(rows, cols)
+    indices = torch.zeros((groups, codec.GPTVQ_GROUP_BYTES), dtype=torch.uint8)
+    codebook = torch.zeros((groups, codec.GPTVQ_CODEBOOK_SIZE, 2), dtype=torch.int8)
+    scale = torch.ones((groups,), dtype=torch.float32)
+    processor = GPTVQProcessor(
+        tokenizer=None,
+        qcfg=GPTVQConfig(kmeans_iters=1),
+        calibration=CalibrationConfig(),
+        calculate_w_wq_diff=True,
+    )
+    processor.draw_progress = lambda *args, **kwargs: None
+    processor.record_stat_row = lambda *args, **kwargs: None
+    processor.tasks["proj"] = _processor_task(replay, indices, codebook, scale)
+
+    processor.process(named)
+    staged_wq = named.state["wq"]
+    # EoRA consumes the device replay tensor before submodule_finalize moves
+    # the same storage to CPU, so no second full CPU weight is staged here.
+    assert staged_wq.device == named.weight.device
+    assert (
+        staged_wq.untyped_storage().data_ptr()
+        == named.weight.data.untyped_storage().data_ptr()
+    )
