@@ -320,3 +320,33 @@ def test_kronq_forward_bounds_live_scratch(device):
     # while remaining below the legacy peak.
     peak_mib = probe.peak / MIB
     assert peak_mib < 128.0, f"KronQ forward peak scratch {peak_mib:.1f} MiB exceeds 128 MiB"
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("rows,limit_mib", [(1, 13.0), (128, 16.0)])
+def test_kronq_grouped_decode_bounds_forward_scratch(device, rows, limit_mib):
+    device = torch.device(device)
+    module = _build_module(
+        device,
+        in_features=4096,
+        out_features=4096,
+        group_size=128,
+        rotation="hadamard",
+        dtype=torch.bfloat16,
+    ).eval()
+    x = torch.randn(rows, 4096, dtype=torch.bfloat16, device=device)
+    with torch.inference_mode():
+        expected = _reference_forward(module, x)
+        probe = _LiveBytesProbe([x, *module.buffers()])
+        with probe:
+            actual = module(x)
+    # The 4096-wide random fixture has large outputs whose BF16 step is wider
+    # than 2e-3; compare within one BF16 rounding step.
+    torch.testing.assert_close(actual, expected, rtol=1.5e-2, atol=1e-2)
+    # The previous grouped affine decode expanded the FP16 grid to full
+    # [rows, columns] FP32 scale and zero planes on every tile; the base peaks
+    # at 17.1 MiB for one row and 21.1 MiB for 128 rows.
+    peak_mib = probe.peak / MIB
+    assert peak_mib < limit_mib, (
+        f"KronQ grouped forward peak scratch {peak_mib:.1f} MiB exceeds {limit_mib} MiB"
+    )

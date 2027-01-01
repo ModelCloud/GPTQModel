@@ -436,20 +436,21 @@ class KronQLinear(WeightOnlyQuantLinear):
                 )
         if not hasattr(self, "kronq_codes"):
             self._allocate_buffers(bias=bias is not None)
-        device = self.kronq_codes.device
-        self.kronq_codes.data.copy_(kronq_result.codes.to(device=device))
-        self.kronq_scale.data.copy_(kronq_result.scale.to(device=device))
-        self.kronq_zero.data.copy_(kronq_result.zero.to(device=device))
-        self.kronq_input_mul.data.copy_(kronq_result.input_mul.to(device=device))
-        self.kronq_output_mul.data.copy_(kronq_result.output_mul.to(device=device))
+        # Copy directly into the destination buffers so cross-device packing
+        # does not stage a second full payload copy on the target device.
+        self.kronq_codes.data.copy_(kronq_result.codes)
+        self.kronq_scale.data.copy_(kronq_result.scale)
+        self.kronq_zero.data.copy_(kronq_result.zero)
+        self.kronq_input_mul.data.copy_(kronq_result.input_mul)
+        self.kronq_output_mul.data.copy_(kronq_result.output_mul)
         if grouped:
             if kronq_result.gid is None:
                 raise ValueError(
                     f"KronQLinear `{self.name}`: grouped layout requires a gid tensor."
                 )
-            self.kronq_gid.data.copy_(kronq_result.gid.to(device=device))
+            self.kronq_gid.data.copy_(kronq_result.gid)
         if stored_bias is not None:
-            self.bias.data.copy_(stored_bias.to(device=device))
+            self.bias.data.copy_(stored_bias)
         self.clear_weight_cache()
 
     # ------------------------------------------------------------------ validation

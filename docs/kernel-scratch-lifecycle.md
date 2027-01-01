@@ -24447,3 +24447,129 @@ GPU architectures were not re-run.  The CUDA forward rounding may differ from
 the unchunked path in the last output bit as noted above.  Full-model GPTVQ
 quantize/save/reload was exercised by `tests/test_gptvq_e2e.py`; EoRA was not
 run end-to-end on GPTVQ in this round.
+
+## KronQ processor, replay and codec scratch
+
+`KronQProcessor` and the portable `KronQLinear` path still held whole-layer
+temporaries outside the solver: the processor materialized two FP32 weight
+casts beside the required FP32 difference and copied the replay weight to CPU
+while its device storage was still live; `KronQ.quantize` cloned the source
+weight even though the solver only borrows it; `KronQLinear.pack` staged a
+second payload copy on the target device; and the affine codec expanded both
+scale and zero grids to `[rows, columns]` at once.  These changes bound those
+stages without changing packed payloads, checkpoint layout, forward dtype or
+inference results.
+
+```mermaid
+flowchart TD
+    subgraph OLD_KRONQ_R20["Before: full planes and extra copies"]
+        W0["module.weight FP16 or BF16"] --> C0["to(float32): full FP32 plane"]
+        R0["replay_wq"] --> C1["to(float32): full FP32 plane"]
+        C0 --> D0["subtract: full FP32 w_wq_diff"]
+        C1 --> D0
+        R0 --> CPU0["to(CPU, copy=True): full CPU copy"]
+        T0["KronQ.quantize"] --> K0["clone_module: FP32 copy"]
+        K0 --> S0["solve_kronq_weight"]
+        P0["KronQLinear.pack payload"] --> ST0["to(device): staged target copy"]
+        ST0 --> B0["copy into buffer"]
+        E0["scale and zero"] --> SX0["expand scale to rows x columns"]
+        E0 --> ZX0["expand zero to rows x columns"]
+        SX0 --> Q0["decode or encode"]
+        ZX0 --> Q0
+    end
+    style C0 fill:#ffccc7,stroke:#cf1322
+    style C1 fill:#ffccc7,stroke:#cf1322
+    style CPU0 fill:#ffccc7,stroke:#cf1322
+    style K0 fill:#ffccc7,stroke:#cf1322
+    style ST0 fill:#ffccc7,stroke:#cf1322
+    style SX0 fill:#ffccc7,stroke:#cf1322
+    style ZX0 fill:#ffccc7,stroke:#cf1322
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW_KRONQ_R20["After: bounded staging and shared storage"]
+        W1["module.weight"] --> CH1["row-chunk copy_ and sub_"]
+        R1["replay_wq"] --> CH1
+        CH1 --> D1["required FP32 w_wq_diff"]
+        R1 --> WQ1["state wq shares replay storage"]
+        WQ1 --> CPU1["submodule_finalize moves to CPU once"]
+        T1["KronQ.quantize"] --> DW1["borrowed source weight"]
+        DW1 --> N1["device and layout normalization"]
+        N1 --> S1["solve_kronq_weight"]
+        T1 -.->|"TP padding, other dtype or FP64 metadata"| C1["clone_module fallback"]
+        C1 --> S1
+        P1["KronQLinear.pack payload"] --> B1["copy_ directly into target buffer"]
+        E1["compact scale and zero grids"] --> IX1["one group or gid column map"]
+        IX1 --> O1["expand one grid at a time"]
+        O1 --> F1["in-place sub and mul, or div and round"]
+    end
+    style D1 fill:#d9f7be,stroke:#237804
+    style WQ1 fill:#d9f7be,stroke:#237804
+    style B1 fill:#d9f7be,stroke:#237804
+    style O1 fill:#d9f7e8,stroke:#237804
+    style F1 fill:#d9f7e8,stroke:#237804
+    style C1 stroke-dasharray: 5 5
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Processor difference | Two full FP32 casts and a full subtraction plane beside the result (`kronq_processor.py:132-135`) | Row-chunked `copy_` and `sub_` into the required FP32 result slice; no cast planes (`_w_wq_diff`) |
+| Replay staging | `replay_wq.detach().to(device=CPU, copy=True)` materialized a second full CPU weight (`kronq_processor.py:145`) | `state["wq"]` shares the replay storage; `submodule_finalize` moves it to CPU once |
+| Quantizer working weight | `clone_module` always copied and widened the source weight (`kronq.py:1349`) | Borrowed source weight is normalized in place only when it already has a working dtype; solver leaves borrowed inputs untouched. TP padding, other dtypes and FP64 metadata keep the clone fallback |
+| Pack staging | Each payload tensor was `.to(device=device)` before `copy_`, staging a full copy on the target (`qlinear/kronq.py:439-452`) | Destination buffers receive `copy_` directly; bias is stored in FP32 before the copy |
+| Grouped affine grids | `scale.index_select` and `zero.index_select` both expanded to `[rows, columns]` (`kronq_codec.py:239-264`) | One compact column map and one expanded grid at a time, folded in place; single-group grids stay broadcast |
+| Validation scans | Full-grid finite checks and two full-grid zero masks | Chunked finiteness with one accumulated verdict; used-group mask for `gid` zero checks; range check via `aminmax` |
+| Grouped forward decode | Every output tile expanded both FP16 grids to full FP32 planes | The bounded codec path expands one grid at a time; grouped forward peaks drop without changing outputs |
+
+Measured on an idle NVIDIA GeForce RTX 4090 (`CUDA_VISIBLE_DEVICES=3`,
+driver 615.71.10, torch 2.15.0+cu132) on a shared host.  GPU peak is the
+median allocator delta around one call; CPU peak is the live tensor-storage
+bytes from a `TorchDispatchMode` probe.  Latency is the median of alternating
+base/candidate process runs: four rounds on GPU and three rounds on CPU with
+four Torch threads.  The shared host was busy with other round-20 agents, so
+CPU timings had wide run-to-run spread; the peak figures were stable.
+
+| Case | Device | Peak before | Peak after | GPU median before | GPU median after | Noise |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Processor diff/replay 2048x2048 FP16 | RTX 4090 | 50.02 MiB | **18.02 MiB** | 0.794 ms | **0.276 ms** | 6.0% |
+| Processor diff/replay 2048x2048 FP16 | CPU | 50.02 MiB | **18.02 MiB** | n/a | n/a | n/a |
+| Codec decode grouped 1024x4096 | RTX 4090 | 64.00 MiB | **32.28 MiB** | 0.335 ms | **0.270 ms** | 3.0% |
+| Codec decode grouped 1024x4096 | CPU | 64.00 MiB | **32.28 MiB** | n/a | n/a | n/a |
+| Codec encode grouped 1024x4096 | RTX 4090 | 68.00 MiB | **32.28 MiB** | 0.378 ms | **0.316 ms** | 3.0% |
+| Codec encode grouped 1024x4096 | CPU | 68.00 MiB | **32.28 MiB** | n/a | n/a | n/a |
+| Forward grouped M=1, 4096-square BF16 | RTX 4090 | 17.09 MiB | **12.16 MiB** | 4.973 ms | 4.978 ms | 3.0% |
+| Forward grouped M=1, 4096-square BF16 | CPU | 17.09 MiB | **9.13 MiB** | n/a | n/a | n/a |
+| Forward grouped M=128, 4096-square BF16 | RTX 4090 | 21.06 MiB | **16.13 MiB** | 5.124 ms | 5.055 ms | 4.9% |
+| Forward grouped M=128, 4096-square BF16 | CPU | 21.06 MiB | **13.09 MiB** | n/a | n/a | n/a |
+| Forward grouped M=2048, 4096-square BF16 | RTX 4090 | 81.06 MiB | **76.13 MiB** | 7.725 ms | 7.758 ms | 5.6% |
+| Forward grouped M=2048, 4096-square BF16 | CPU | 81.06 MiB | **73.09 MiB** | n/a | n/a | n/a |
+| Forward ungrouped M=1, 4096-square BF16 | RTX 4090 | 12.16 MiB | 12.16 MiB | 3.723 ms | 3.661 ms | 3.0% |
+| Forward ungrouped M=1, 4096-square BF16 | CPU | 9.03 MiB | **5.03 MiB** | n/a | n/a | n/a |
+| Forward ungrouped M=2048, 4096-square BF16 | CPU | 73.00 MiB | **69.00 MiB** | n/a | n/a | n/a |
+| Task quantize 512x256 FP32 | RTX 4090 | **3.20 MiB** | **2.70 MiB** | 33.99 ms | 34.49 ms | 9.9% |
+| Task quantize 512x256 FP32 | CPU | 3.64 MiB | **3.14 MiB** | n/a | n/a | n/a |
+| Cross-device pack 2048-square | RTX 4090 | **2.00 MiB** | **0.00 MiB** | 0.270 ms | 0.252 ms | 8.1% |
+| Cross-device pack 2048-square | CPU | 0.01 MiB | 0.01 MiB | n/a | n/a | n/a |
+
+The pack row's zero is the absence of a staged target-device payload rather
+than a freed persistent buffer; the test bound allows at most 0.25 MiB.  CPU
+latency was not used for verdicts: codec decode and grouped small-batch
+forward improved in the alternating harness (decode 24.7 -> 10.7 ms, grouped
+M=1 forward 29.2 -> 18.8 ms), while several rows moved within the wide
+shared-host spread.  Large-M forward GPU timings stayed inside the measured
+noise floor; the grouped peak reductions come from the codec expansion change.
+
+Parity is checked by an explicit Torch reference over row, grouped and `gid`
+layouts, FP32/FP64 and CPU/CUDA (`tests/test_kronq_codec.py`); unused `gid`
+groups retain the old ignored-group behavior.  Processor differences are
+bitwise equal to the two-cast FP32 reference and the replay state shares the
+replay storage (`tests/test_kronq_quant_memory.py`).  Grouped forward outputs
+match the independent oracle at M=1 and M=128 while the new peak bounds hold
+on CPU and CUDA (`tests/kernels/test_kronq_forward_scratch.py`).
+
+Limitations: measured on one RTX 4090 and CPU only; RTX 5090, ROCm, XPU and
+other accelerators were not run.  The shared host's load made CPU latency
+noisy, and the codec/forward rows are memory bounds rather than a full-model
+throughput claim.  No full-model KronQ quantization was executed beyond the
+existing tiny end-to-end test.
