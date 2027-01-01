@@ -823,3 +823,27 @@ def test_fp8_w8a8_row_slices_are_cuda_graph_capturable(monkeypatch):
         torch.cuda.synchronize()
         expected = module(changed)
     assert torch.equal(captured.view(torch.uint8), expected.view(torch.uint8))
+
+
+@_CUDA
+@pytest.mark.parametrize("biased", [False, True])
+def test_fp8_per_token_epilogue_releases_previous_slice(monkeypatch, biased):
+    # Two full FP64 slices and a short tail, writing to an existing destination.
+    monkeypatch.setattr(fp8_module, "_FP8_W8A8_EPILOGUE_SCRATCH_BYTES", _MIB)
+    product = torch.randn((257, 1024), device="cuda")
+    scale = torch.rand((257, 1), device="cuda")
+    out = torch.empty_like(product, dtype=torch.bfloat16)
+    bias = torch.randn(1024, device="cuda") if biased else None
+
+    def run():
+        return fp8_module._scale_per_token_output(
+            product, scale, out_device=out.device, out_dtype=out.dtype, out=out, bias=bias
+        )
+
+    peak = _peak_cuda_bytes(run)
+    expected = product.double() * scale
+    if biased:
+        expected += bias
+    assert torch.equal(out, expected.bfloat16())
+    # Only the out-of-place bias addition needs a second FP64 buffer.
+    assert peak <= (2 if biased else 1) * _MIB, peak

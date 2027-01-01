@@ -463,7 +463,7 @@ def _scale_per_token_output(
         # would add a second output-sized transient beside the FP64 slice.
         source = part if part.device == out.device else part.to(device=out.device)
         out[start:stop].copy_(source)
-        del part
+        del source, part
     return out
 
 #: ``KernelConfig.fp8_scaled_mm``: ``None`` (default) measures the contract,
