@@ -24,6 +24,7 @@ from gptqmodel.models.definitions.wavlm import (
     WavLMCTCQModel,
     WavLMEncoderQModel,
     WavLMFrameClassificationQModel,
+    WavLMSequenceClassificationQModel,
     WavLMXVectorQModel,
 )
 from gptqmodel.models.module_plan import ModulePlan
@@ -37,7 +38,12 @@ from gptqmodel.models.ports.wav2vec2.checkpoint import checkpoint_key as acousti
 from gptqmodel.models.ports.wav2vec2.processing import Wav2Vec2FeatureExtractor
 from gptqmodel.models.ports.wavlm.checkpoint import checkpoint_key, encoder_checkpoint_key
 from gptqmodel.models.ports.wavlm.configuration import WavLMConfig
-from gptqmodel.models.ports.wavlm.modeling import WavLMForAudioFrameClassification, WavLMForCTC, WavLMForXVector
+from gptqmodel.models.ports.wavlm.modeling import (
+    WavLMForAudioFrameClassification,
+    WavLMForCTC,
+    WavLMForSequenceClassification,
+    WavLMForXVector,
+)
 
 
 def test_released_base_ctc_checkpoint_inventory():
@@ -376,6 +382,7 @@ def test_frame_logits(weighted, frame_model):
     (WavLMForXVector, WavLMXVectorQModel),
     (UniSpeechSatForXVector, UniSpeechSatXVectorQModel),
     (WavLMForAudioFrameClassification, WavLMFrameClassificationQModel),
+    (WavLMForSequenceClassification, WavLMSequenceClassificationQModel),
     (UniSpeechSatForAudioFrameClassification, UniSpeechSatFrameClassificationQModel),
 ])
 def test_speaker_round_trip(tmp_path, method, speaker_model, definition):
@@ -420,7 +427,8 @@ def test_speaker_round_trip(tmp_path, method, speaker_model, definition):
     expected = model(**batch)
     torch.testing.assert_close(output.logits, expected.logits, atol=0, rtol=0)
     if not xvector:
-        assert output.logits.shape == (2, 39, 5)
+        expected_shape = (2, 5) if speaker_model is WavLMForSequenceClassification else (2, 39, 5)
+        assert output.logits.shape == expected_shape
         assert torch.isfinite(output.logits).all()
         return
     torch.testing.assert_close(output.embeddings, expected.embeddings, atol=0, rtol=0)
@@ -435,3 +443,14 @@ def test_unispeech_sat_encoder_round_trip(tmp_path, method):
 
     config = UniSpeechSatConfig(**acoustic_settings(architectures=["UniSpeechSatModel"]))
     check_encoder_round_trip(tmp_path, method, UniSpeechSatModel, unispeech_sat.UniSpeechSatEncoderQModel, "unispeech_sat", config)
+
+
+@torch.no_grad()
+def test_wavlm_sequence_classifier_pools_only_valid_frames():
+    model = WavLMForSequenceClassification(speaker_config(WavLMForSequenceClassification)).eval()
+    inputs = Wav2Vec2FeatureExtractor(return_attention_mask=True)(waveforms(), sampling_rate=16000)
+    output = model(**inputs, output_hidden_states=True)
+    frames = model.projector(output.hidden_states[-1])
+    # Two valid convolutions with kernels 5 and 3, both strided by two.
+    pooled = torch.stack([frames[0, :39].mean(0), frames[1, :24].mean(0)])
+    torch.testing.assert_close(output.logits, model.classifier(pooled))
