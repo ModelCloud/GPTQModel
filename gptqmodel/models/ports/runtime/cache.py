@@ -1253,6 +1253,10 @@ class Fp8QuantizedLayer(BaseQuantizedLayer):
 
     def lazy_initialization(self, key_states: torch.Tensor, value_states: torch.Tensor) -> None:
         super().lazy_initialization(key_states, value_states)
+        # Early initialization supplies a zero-token shape. Only real
+        # observations can calibrate the frozen per-tensor scales.
+        if key_states.numel() == 0:
+            return
         self._quantized_keys = self._quantize(key_states)
         self._quantized_values = self._quantize(value_states)
 
@@ -1282,7 +1286,7 @@ class Fp8QuantizedLayer(BaseQuantizedLayer):
         """
         self.cumulative_length += key_states.shape[-2]
 
-        if not self.is_initialized:
+        if self._quantized_keys is None:
             self.lazy_initialization(key_states, value_states)
             return key_states, value_states
 
@@ -1298,7 +1302,7 @@ class Fp8QuantizedLayer(BaseQuantizedLayer):
         return keys_to_return, values_to_return
 
     def batch_repeat_interleave(self, repeats: int) -> None:
-        if self.is_initialized:
+        if self._quantized_keys is not None:
             keys, _ = self._quantized_keys
             rows = torch.arange(keys.size(0), device=keys.device).repeat_interleave(repeats)
             self.reorder_cache(rows)
@@ -1308,7 +1312,7 @@ class Fp8QuantizedLayer(BaseQuantizedLayer):
 
     def reorder_cache(self, beam_idx: torch.LongTensor) -> None:
         """Reorders the cache for beam search. The per-tensor scale lets the FP8 states be reordered as-is."""
-        if not self.is_initialized:
+        if self._quantized_keys is None:
             return
 
         quantized_keys, key_scale = self._quantized_keys
