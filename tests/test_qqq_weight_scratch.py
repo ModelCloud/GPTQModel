@@ -311,3 +311,19 @@ def test_chunked_fallback_bounds_forward_scratch(monkeypatch, chunked_fallback):
         assert probe.peak < 3 * weight_bytes, f"peak {probe.peak / MIB:.1f} MiB"
     assert output.shape == (4, module.out_features)
     assert output.dtype is torch.float16
+
+
+@pytest.mark.parametrize("group_size", [128, -1])
+def test_qqq_cpu_checkpoint_inverse_bounds_scratch(group_size):
+    """Cold cache verification and export must rebuild exact words in slices."""
+
+    module = _build(in_features=2304, out_features=2048, group_size=group_size)
+    original = module.B.clone()
+    with torch.inference_mode():
+        cached = module._packed_weight_for_cpu()
+        assert module.B is None
+        with _LiveBytesProbe(ignore=cached) as probe:
+            rebuilt = module.state_dict()["B"]
+    assert torch.equal(original, rebuilt)
+    # One packed output plus a 2 Mi-element code slice and its transforms.
+    assert probe.peak < original.nbytes + 8 * MIB, probe.peak

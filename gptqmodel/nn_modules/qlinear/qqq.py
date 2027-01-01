@@ -1799,14 +1799,14 @@ class QQQTorchLinear(QQQLinear):
             self.out_features,
         )
 
-    def _pack_weight_codes(self, codes: torch.Tensor) -> torch.Tensor:
+    def _pack_weight_codes_into(self, codes: torch.Tensor, packed: torch.Tensor) -> None:
         """Repack UINT8 codes into the checkpoint ``B`` word layout.
 
         Exact inverse of :meth:`QQQLinear._unpack_weight_codes`; the packing is
         a pure nibble permutation, so no value is rounded.
         """
         tile = self.tile
-        in_features, out_features = self.in_features, self.out_features
+        in_features, out_features = codes.shape
         perm = self._perm.to(device=codes.device)
         transformed = (
             codes.reshape(in_features // tile, tile, out_features // tile, tile)
@@ -1816,14 +1816,10 @@ class QQQTorchLinear(QQQLinear):
         transformed = transformed.reshape(-1, perm.numel()).index_select(1, perm).reshape(
             in_features // tile, out_features * tile
         )
-        packed = torch.zeros(
-            (in_features // tile, out_features * 2),
-            dtype=torch.int32,
-            device=codes.device,
-        )
         for lane in range(8):
-            packed.bitwise_or_((transformed[:, lane::8].to(torch.int32) & 0xF) << (4 * lane))
-        return packed
+            field = transformed[:, lane::8].to(torch.int32)
+            packed.bitwise_or_(field.bitwise_left_shift_(4 * lane))
+            del field
 
     def _rebuild_checkpoint_B(self) -> torch.Tensor:
         """Rebuild the checkpoint ``B`` words from the packed CPU cache."""
@@ -1835,11 +1831,24 @@ class QQQTorchLinear(QQQLinear):
         from .torch_cpu_avx512 import unpack_hf_int4
 
         packed = cached[0]
-        codes = unpack_hf_int4(packed, self.out_features, self.in_features).t().contiguous()
-        if self.group_size == self.in_features:
-            # The kernel-facing cache stores channel-wise codes biased by 8.
-            codes = codes ^ 8
-        return self._pack_weight_codes(codes)
+        # Each 16-row tile contains whole 1024-code permutations since
+        # out_features is a multiple of 64. Write directly into its final
+        # words so verification and export never need a full code plane.
+        checkpoint = packed.new_zeros(
+            (self.in_features // self.tile, self.out_features * 2), dtype=torch.int32
+        )
+        rows = self._int8_weight_chunk_rows()
+        for start in range(0, self.in_features, rows):
+            stop = min(start + rows, self.in_features)
+            codes = unpack_hf_int4(
+                packed, self.out_features, self.in_features, row_start=start, row_stop=stop
+            ).t()
+            if self.group_size == self.in_features:
+                # The kernel-facing cache stores channel-wise codes biased by 8.
+                codes.bitwise_xor_(8)
+            self._pack_weight_codes_into(codes, checkpoint[start // self.tile:stop // self.tile])
+            del codes
+        return checkpoint
 
     def _rebuild_checkpoint_scales(self, name: str, shape, dtype) -> torch.Tensor:
         cached = self._torch_packed_cache
@@ -2022,6 +2031,7 @@ class QQQTorchLinear(QQQLinear):
                     .contiguous()
                 )
             cached = (pack_hf_int4(codes), s_group, s_channel)
+            del codes
             self._torch_packed_cache = cached
             self._torch_packed_cache_key = key
             self._maybe_drop_checkpoint_tensors()
