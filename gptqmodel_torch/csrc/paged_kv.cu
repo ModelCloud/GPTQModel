@@ -92,7 +92,7 @@ extern "C" __global__ void cutlass_paged_decode(
             }
             hadamard(acc);
         }
-        const void* const* p = table + page * 2;
+        const void* const* p = tail ? nullptr : table + page * 2;
         for (int t = warp; t < (tail ? length : 16); t += Warps) {
             int row = h * 16 + t;
             float dot = 0, dense_values[N];

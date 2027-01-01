@@ -104,3 +104,49 @@ def decode(q, pages, length, scale, tables=None, layer=None):
         stream = torch.cuda.current_stream(q.device).cuda_stream
         _check(driver.cuLaunchKernel(kernel, q.size(0), 1, 1, 256, 1, 1, 0, stream, (args, _TYPES), 0))
         return out
+
+
+@functools.cache
+def _single_kernel(device, width):
+    if torch.cuda.get_device_capability(device)[0] < 8:
+        return None
+    with _COMPILE_LOCK:
+        return _kernel(device, width, True, False)[1]
+
+
+_RAW_STREAM = getattr(torch._C, "_cuda_getCurrentRawStream", None)
+
+
+def decode_single(q, k, v, scale, *, length=None):
+    """Use the normalized BF16 decoder with only its tail and no page table."""
+    if not q.is_cuda or q.dtype != torch.bfloat16 or q.ndim != 3 or k.ndim != 3:
+        return None
+    queries, steps, width = q.shape
+    heads, capacity, channels = k.shape
+    length = capacity if length is None else length
+    if (width not in (64, 128) or not heads or not queries or queries % heads
+            or steps != 1 or q.stride(-1) != 1 or q.is_neg()
+            or not 1 <= length <= capacity <= 16 or channels != width
+            or v.shape != k.shape or heads * 16 * width >= 2**31
+            or (scale is not None and not isinstance(scale, (int, float)))
+            or torch.is_grad_enabled() and (q.requires_grad or k.requires_grad or v.requires_grad)):
+        return None
+    device = q.device
+    strides = (16 * width, width, 1)
+    for x in (k, v):
+        if x.dtype != torch.bfloat16 or x.device != device or x.is_neg() or x.stride() != strides:
+            return None
+    if device.index != torch.cuda.current_device():
+        with torch.cuda.device(device):
+            return decode_single(q, k, v, scale)
+    if torch.cuda.is_current_stream_capturing():
+        return None
+    kernel = _single_kernel(device, width)
+    if kernel is None:
+        return None
+    out = torch.empty_like(q, memory_format=torch.contiguous_format)
+    args = (q.data_ptr(), 0, k.data_ptr(), v.data_ptr(), 0, 0, out.data_ptr(),
+            0, length, q.stride(0), width ** -0.5 if scale is None else float(scale), queries // heads)
+    stream = _RAW_STREAM(device.index) if _RAW_STREAM else torch.cuda.current_stream().cuda_stream
+    _check(driver.cuLaunchKernel(kernel, queries, 1, 1, 256, 1, 1, 0, stream, (args, _TYPES), 0))
+    return out
