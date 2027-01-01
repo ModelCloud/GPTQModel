@@ -140,7 +140,9 @@ class GSQDistributed:
                 target = target.narrow(dimension, 0, 1)
         if target.numel() == 0:
             return
-        if target.is_contiguous():
+        # All ranks must schedule the same row-major tiles regardless of
+        # local strides. Only bypass tiling when the payload fits in one call.
+        if target.is_contiguous() and target.nbytes <= _BROADCAST_CHUNK_BYTES:
             flat = target.reshape(-1).view(torch.uint8)
             for start in range(0, flat.numel(), _BROADCAST_CHUNK_BYTES):
                 destination = flat[start:start + _BROADCAST_CHUNK_BYTES]
