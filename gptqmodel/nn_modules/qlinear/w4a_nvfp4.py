@@ -229,13 +229,17 @@ class W4ANVFP4Linear(W4AFP8Linear):
         tile_columns = max(1, _NVFP4_WEIGHT_PACK_ELEMENTS // self.in_features)
         for start in range(0, self.out_features, tile_columns):
             stop = min(self.out_features, start + tile_columns)
-            centered = unpack_int4_codes(self.qweight[:, start:stop]).to(torch.int16) - 8
-            high = torch.div(centered + 2, 4, rounding_mode="floor")
-            low = centered - 4 * high
+            # Centered codes lie in [-8, 7] and both digits fit signed bytes.
+            low = unpack_int4_codes(self.qweight[:, start:stop]).to(torch.int8).sub_(8)
+            high = torch.div(low + 2, 4, rounding_mode="floor")
+            # Reuse the private centered codes for the low base-4 digit.
+            low.sub_(high, alpha=4)
             low_bytes = _pack_k(_fp4_balanced_codes(low)).view(torch.uint8)
-            high_bytes = _pack_k(_fp4_balanced_codes(high)).view(torch.uint8)
             planes[start:stop].copy_(low_bytes.T)
+            del low, low_bytes
+            high_bytes = _pack_k(_fp4_balanced_codes(high)).view(torch.uint8)
             planes[self.out_features + start:self.out_features + stop].copy_(high_bytes.T)
+            del high, high_bytes
         both_bytes = planes.T
         self._weight_both = both_bytes.view(torch.float4_e2m1fn_x2)
         unit = torch.ones(
