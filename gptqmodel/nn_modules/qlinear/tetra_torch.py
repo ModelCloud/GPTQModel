@@ -670,8 +670,10 @@ class TetraLinear(WeightOnlyQuantLinear):
                 words = self._unpack_words(self.codes[start:stop].to(compute_device))
                 scales = self.row_scales[start:stop].to(device=compute_device, dtype=torch.float64)
                 scales = scales.repeat_interleave(self.nblocks)
-                blocks, _ = self.decode_words(words, scales, gains, tables, dtype=torch.float64)
+                blocks, points = self.decode_words(words, scales, gains, tables, dtype=torch.float64)
+                del words, scales, points
                 decoded = blocks.reshape(rows, self.nblocks * DIM)
+                del blocks
                 if self.tail_len:
                     decoded = torch.cat((decoded, self.tail[start:stop].to(compute_device)), dim=1)
             else:
@@ -682,6 +684,8 @@ class TetraLinear(WeightOnlyQuantLinear):
                 rotated = (rotated.transpose(1, 2) @ small).transpose(1, 2)
             restored = _wht(rotated, inplace=True).reshape(rows, self.in_features) * signs
             weight[start:stop].copy_(cast_fp64_to_dtype(restored, target_dtype))
+            # Drop all FP64 views before the next tile allocates its lattice points.
+            del decoded, rotated, restored
         return weight
 
     def _rotate_activations(self, x: torch.Tensor) -> torch.Tensor:
