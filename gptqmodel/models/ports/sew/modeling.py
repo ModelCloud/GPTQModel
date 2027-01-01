@@ -12,6 +12,7 @@ from ..wav2vec2.modeling import (
     Wav2Vec2Encoder,
     Wav2Vec2FeatureProjection,
     Wav2Vec2ForCTC,
+    Wav2Vec2ForSequenceClassification,
     Wav2Vec2Model,
     Wav2Vec2PositionEmbedding,
 )
@@ -66,6 +67,12 @@ class SEWModel(Wav2Vec2Model):
 
 
 class SEWForCTC(Wav2Vec2ForCTC):
+    config_class = SEWConfig
+    base_model_prefix = "sew"
+    acoustic_model_class = SEWModel
+
+
+class SEWForSequenceClassification(Wav2Vec2ForSequenceClassification):
     config_class = SEWConfig
     base_model_prefix = "sew"
     acoustic_model_class = SEWModel

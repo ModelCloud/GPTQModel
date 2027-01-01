@@ -18,12 +18,12 @@ from gptqmodel import (
     OffloadConfig,
     PlacementConfig,
 )
-from gptqmodel.models.definitions.sew import SEWCTCQModel, SEWEncoderQModel
+from gptqmodel.models.definitions.sew import SEWCTCQModel, SEWClassificationQModel, SEWEncoderQModel
 from gptqmodel.models.local import local_model_loader_for_config
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.sew.checkpoint import checkpoint_key
 from gptqmodel.models.ports.sew.configuration import SEWConfig
-from gptqmodel.models.ports.sew.modeling import SEWForCTC, SEWModel
+from gptqmodel.models.ports.sew.modeling import SEWForCTC, SEWForSequenceClassification, SEWModel
 from gptqmodel.models.ports.wav2vec2.processing import Wav2Vec2FeatureExtractor
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
@@ -236,3 +236,49 @@ def test_standalone_encoder_features_and_packed_reload(tmp_path, released_names,
     assert torch.isfinite(actual).all()
     assert actual[:, -1].count_nonzero() == 0
     torch.testing.assert_close(actual, wrapped(**batch).last_hidden_state, atol=0, rtol=0)
+
+
+def test_keyword_checkpoint_inventory():
+    config = SEWConfig(num_hidden_layers=24, num_conv_pos_embeddings=31, num_labels=12)
+    with torch.device("meta"):
+        model = SEWForSequenceClassification(config)
+    weights = {name: list(weight.shape) for name, weight in model.state_dict().items()}
+    assert len(weights) == 415
+    assert hashlib.sha256(json.dumps(weights, sort_keys=True).encode()).hexdigest() == (
+        "1fa675b853839e4e43788fe25cfbfc83cdffdefcc8b1a396fb3d32732185d07a"
+    )
+    verify_block_plan(SEWClassificationQModel, model.sew)
+
+
+@pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
+def test_keyword_masked_pooling_and_packed_reload(tmp_path, method):
+    config = SEWConfig(**settings(architectures=["SEWForSequenceClassification"], num_labels=3))
+    model = SEWForSequenceClassification(config).eval()
+    weights = model.state_dict()
+    weights["sew.encoder.upsample.projection.weight"] = weights.pop("sew.encoder.upsample.weight")
+    model.save(tmp_path, state_dict=weights)
+    Wav2Vec2FeatureExtractor(return_attention_mask=True).save(tmp_path)
+    cpu = PlacementConfig(device="cpu")
+    quant = method(bits=4, group_size=16, placement=cpu, offload=OffloadConfig(enabled=False), fallback=None)
+    loader = dict(dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    wrapped = GPTQModel.load(tmp_path, quantization=quant, **loader)
+    assert type(wrapped) is SEWClassificationQModel
+    batch = wrapped.processor(waveforms(), sampling_rate=16000)
+    with torch.no_grad():
+        frames = model.projector(model.sew(**batch).last_hidden_state)
+        expected = model.classifier(torch.stack([frames[0, :39].mean(0), frames[1, :25].mean(0)]))
+        torch.testing.assert_close(model(**batch).logits, expected)
+    rows = [wrapped.processor(signal, sampling_rate=16000) for signal in waveforms()]
+    wrapped.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    destination = tmp_path / "packed"
+    wrapped.save(destination)
+    packed = GPTQModel.load(destination, placement=cpu, **loader)
+    assert type(packed) is SEWClassificationQModel
+    assert {name for name, module in packed.model.named_modules() if isinstance(module, BaseQuantLinear)} == {
+        f"sew.{name}" for name in encoder_linears()
+    }
+    for name in ("classifier.weight", "projector.weight", "sew.encoder.upsample.weight"):
+        value = packed.model.get_parameter(name)
+        assert torch.equal(value, model.get_parameter(name).to(value))
+    batch.input_values = batch.input_values.bfloat16()
+    torch.testing.assert_close(packed(**batch).logits, wrapped(**batch).logits, atol=0, rtol=0)

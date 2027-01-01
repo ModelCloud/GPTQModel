@@ -350,7 +350,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Qwen3 ASR | `qwen3_asr` |
 | [Fun-ASR-Nano](#fun-asr-nano) | `fun_asr_nano` |
 | [Granite Speech 5.0 TurboCTC](#granite-speech-50-turboctc) | `granite_speech5_ctc` |
-| [SEW CTC and encoder features](#sew-ctc) | `sew` |
+| [SEW CTC, classification and encoder features](#sew-ctc) | `sew` |
 | [SEW-D CTC and encoder features](#sew-d-ctc) | `sew-d` |
 | [WavLM encoder](#wavlm-encoder), [WavLM CTC](#wavlm-ctc), [WavLM XVector](#wavlm-xvector), [WavLM sequence classification](#wavlm-sequence-classification), [WavLM frame classification](#wavlm-frame-classification) | `wavlm` |
 | Whisper audio-to-text, standalone decoder and audio classification | `whisper` |
@@ -5291,6 +5291,14 @@ local copy and pass its directory to `GPTQModel.load`. Both bare weights and
 `model(**inputs).last_hidden_state` for the restored frame sequence. An
 incomplete final squeeze window yields zero-padded frames. The standalone
 export omits the CTC head and keeps the same six packed projections per layer.
+
+For keyword spotting, load a `SEWForSequenceClassification` checkpoint such as
+[SEW Mid](https://huggingface.co/anton-l/sew-mid-100k-ft-keyword-spotting)
+with `GPTQModel.load`. For legacy weights, opt in with
+`convert_bin=True`. Process waveforms at 16 kHz and
+read `model(**inputs).logits` for one prediction per clip. The audio processor
+requires no vocabulary. GPTQ and plain AWQ keep the projector and classifier
+dense and pack 144 encoder projections on this 24-layer checkpoint.
 
 ### SEW-D CTC
 
