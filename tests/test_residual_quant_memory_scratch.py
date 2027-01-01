@@ -453,6 +453,27 @@ def test_mdbf_last_path_reuses_only_private_residual(device, monkeypatch):
         assert torch.equal(actual[name], expected[name])
 
 
+def test_mdbf_admm_iterations_release_previous_projection(device):
+    generator = torch.Generator(device=device).manual_seed(51)
+    matrix = torch.randn(8192, 256, generator=generator, device=device)
+    fixed = torch.randn(256, 256, generator=generator, device=device)
+    current = torch.randn(matrix.shape, generator=generator, device=device)
+
+    def peak(iterations):
+        config = MDBFConfig(envelope_rank=2, admm_inner_iters=iterations)
+        rng = torch.Generator(device=device).manual_seed(52)
+        return _peak_mib(
+            device,
+            lambda: mdbf._admm_update(matrix, fixed, current, config, rng),
+            matrix, fixed, current,
+        )
+
+    # The 8 MiB projection and 2 MiB mask should not overlap their replacements.
+    first = peak(1)
+    repeated = peak(3)
+    assert repeated < first + 4, f"MDBF scratch grew from {first:.2f} to {repeated:.2f} MiB"
+
+
 def test_mdbf_encode_bounded_peak_and_deterministic(device):
     generator = torch.Generator(device=device).manual_seed(9)
     weight = torch.randn(64, 128, generator=generator, device=device)
