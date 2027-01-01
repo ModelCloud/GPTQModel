@@ -1360,3 +1360,17 @@ def test_ftq_export_streams_decoded_rows(device):
         # The result occupies 16 MiB. Retaining all chunks for cat needs 32 MiB.
         assert torch.cuda.max_memory_allocated() - baseline < 28 * MIB
     assert torch.equal(actual, expected)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device unavailable")
+def test_ftq_closed_path_compact_history():
+    lut = _builtin_lut(0, torch.device("cuda"))
+    emissions = _emission_table(lut)
+    targets = torch.zeros(1024, 128, 2, device="cuda")
+    torch.cuda.reset_peak_memory_stats()
+    baseline = torch.cuda.memory_allocated()
+    symbols = _search_closed_path(targets, 8, 0, lut, emissions=emissions)
+    peak = torch.cuda.max_memory_allocated() - baseline
+    assert peak < 24 * MIB, f"Beam search allocated {peak} incremental bytes"
+    assert symbols.dtype == torch.int64
+    assert torch.equal(symbols, symbols[:1].expand_as(symbols))

@@ -174,15 +174,21 @@ def _search_closed_path(
             scores, choice = deterministic_topk(cost, min(16, cost.shape[-1]), largest=False, prefer_direct=True)
             states = candidates.flatten(1).gather(1, choice)
             if close:
-                parents.append((choice // symbols.shape[-1], states & ((1 << width) - 1)))
+                # The beam has at most 16 slots and each symbol spans at most
+                # six bits. Keep both histories in bytes until traceback.
+                parent = torch.empty_like(choice, dtype=torch.uint8)
+                symbol = torch.empty_like(states, dtype=torch.uint8)
+                torch.floor_divide(choice, symbols.shape[-1], out=parent)
+                torch.bitwise_and(states, (1 << width) - 1, out=symbol)
+                parents.append((parent, symbol))
         boundary = states[:, :1]
 
     path = []
     slot = torch.zeros_like(boundary)
     for parent, symbols in reversed(parents):
         path.append(symbols.gather(1, slot))
-        slot = parent.gather(1, slot)
-    return torch.cat(path[::-1], dim=1)
+        slot = parent.gather(1, slot).long()
+    return torch.cat(path[::-1], dim=1).long()
 
 
 def _encode_tiles(
