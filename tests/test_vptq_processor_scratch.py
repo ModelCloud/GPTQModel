@@ -19,7 +19,7 @@ from torch.utils._python_dispatch import TorchDispatchMode
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.vptq_processor import VPTQProcessor
 from gptqmodel.quantization.config import CalibrationConfig, VPTQConfig
-from gptqmodel.quantization.vptq import VPTQQuantResult
+from gptqmodel.quantization.vptq import VPTQ, VPTQQuantResult
 
 
 def _iter_tensors(value):
@@ -185,3 +185,23 @@ def test_vptq_processor_rejects_non_finite_weight_before_state():
     assert "vptq_result" not in named.state
     assert "w_wq_diff" not in named.state
     assert torch.equal(named.weight.data, original)
+
+
+def test_vptq_solver_bounds_hessian_finite_checks(monkeypatch):
+    """Check the final chunk for non-finite values without a full Hessian mask."""
+    width = 3072
+    solver = VPTQ(torch.nn.Linear(width, 16))
+    hessian = torch.eye(width, dtype=torch.float64)
+    hessian[-1, -1] = torch.nan
+    isfinite = torch.isfinite
+
+    def bounded_isfinite(tensor):
+        assert tensor.numel() <= 1 << 23
+        return isfinite(tensor)
+
+    monkeypatch.setattr(torch, "isfinite", bounded_isfinite)
+    with pytest.raises(ValueError, match="Hessian contains non-finite"):
+        solver.quantize_weight(solver.layer.weight, hessian)
+    assert not solver._hessian_is_usable(hessian)
+    hessian[-1, -1] = 1
+    assert solver._hessian_is_usable(hessian)
