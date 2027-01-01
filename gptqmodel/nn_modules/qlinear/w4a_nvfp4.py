@@ -55,19 +55,15 @@ def _fp4_codes(value: torch.Tensor) -> torch.Tensor:
     return code | ((value < 0).to(torch.uint8) << 3)
 
 
-def _fp4_balanced_codes(value: torch.Tensor) -> torch.Tensor:
-    """Map balanced base-4 digits in ``[-2, 2]`` to E2M1 codes.
+def _fp4_balanced_codes_(value: torch.Tensor) -> torch.Tensor:
+    """Consume a private INT8 base-4 digit tile and return its E2M1 byte view.
 
-    The centered INT4 decomposition writes ``centered = 4 * high + low`` with
-    ``low`` in ``[-2, 2]`` and ``high`` in ``[-2, 1]``.  Both are directly
-    representable E2M1 magnitudes, so a small integer comparison replaces the
-    INT64 index plane of the former whole-layer mapping.
+    For centered codes in [-8, 7], high lies in [-2, 2] and low in [-2, 1].
+    The three magnitudes 0, 1 and 2 encode as 0, 2 and 4. Save the sign
+    before overwriting each digit, then add it in bit 3.
     """
-    magnitude = value.abs()
-    code = torch.zeros_like(value, dtype=torch.uint8)
-    code = torch.where(magnitude == 1, 2, code)
-    code = torch.where(magnitude == 2, 4, code)
-    return code | ((value < 0).to(torch.uint8) << 3)
+    negative = value < 0
+    return value.abs_().mul_(2).add_(negative, alpha=8).view(torch.uint8)
 
 
 def _pack_k(codes: torch.Tensor) -> torch.Tensor:
@@ -234,10 +230,10 @@ class W4ANVFP4Linear(W4AFP8Linear):
             high = torch.div(low + 2, 4, rounding_mode="floor")
             # Reuse the private centered codes for the low base-4 digit.
             low.sub_(high, alpha=4)
-            low_bytes = _pack_k(_fp4_balanced_codes(low)).view(torch.uint8)
+            low_bytes = _pack_k(_fp4_balanced_codes_(low)).view(torch.uint8)
             planes[start:stop].copy_(low_bytes.T)
             del low, low_bytes
-            high_bytes = _pack_k(_fp4_balanced_codes(high)).view(torch.uint8)
+            high_bytes = _pack_k(_fp4_balanced_codes_(high)).view(torch.uint8)
             planes[self.out_features + start:self.out_features + stop].copy_(high_bytes.T)
             del high, high_bytes
         both_bytes = planes.T
