@@ -419,3 +419,32 @@ def test_vptq_pack_nibbles_without_wide_accumulator(remainder):
         expected.append(0xFEDCBA98 & ((1 << (4 * remainder)) - 1))
     assert torch.equal(packed, torch.tensor(expected, dtype=torch.int32).expand(rows, -1))
     assert probe.peak < 1024 * 1024
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA allocation stats")
+def test_vptq_load_cpu_indices_directly_into_cuda_buffer():
+    module = VPTQLinear(
+        bits=4,
+        in_features=4096,
+        out_features=1024,
+        bias=False,
+        vector_lens=(-1, 4),
+        num_centroids=(-1, 16),
+        num_res_centroids=(-1, -1),
+        group_size=4096,
+        dtype=torch.float16,
+    ).cuda()
+    indices = torch.arange(4096, dtype=torch.int32).remainder_(16).repeat(256, 1)
+    result = VPTQQuantResult(
+        centroids={1: torch.ones(16, 4, dtype=torch.float16)},
+        indices={1: indices},
+        quantized_weight=None,
+    )
+    torch.cuda.synchronize()
+    torch.cuda.reset_peak_memory_stats()
+    before = torch.cuda.memory_allocated()
+    module.load_quant_result(result)
+    torch.cuda.synchronize()
+    scratch = torch.cuda.max_memory_allocated() - before
+    assert torch.equal(module.indices[0].cpu(), pack_vptq_indices(indices, 4))
+    assert scratch < module.indices.nbytes

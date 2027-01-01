@@ -869,7 +869,9 @@ class VPTQLinear(WeightOnlyQuantLinear):
             self.outlier_centroids.weight.data.copy_(outlier_codebook_buffer)
             self.outlier_indices.data.copy_(outlier_indices_buffer)
         for group, packed in enumerate(index_rows):
-            self.indices[group].copy_(packed.to(device=device, dtype=torch.int32))
+            # pack_vptq_indices already returns int32. Transfer directly into
+            # the registered row without staging another copy on the device.
+            self.indices[group].copy_(packed)
         if weight_scale_buffer is not None:
             self.weight_scale.data.copy_(weight_scale_buffer)
             self.weight_bias.data.copy_(weight_bias_buffer)
