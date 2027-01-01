@@ -74,7 +74,10 @@ def _first_tensor(value: Any) -> Optional[torch.Tensor]:
 
 def _move_value(value: Any, device: torch.device) -> Any:
     if torch.is_tensor(value):
-        return value if value.device == device else value.to(device=device)
+        moved = value if value.device == device else value.to(device=device)
+        if moved.is_inference():
+            moved = moved.clone()
+        return moved
     if isinstance(value, dict):
         return {key: _move_value(item, device) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
@@ -211,19 +214,21 @@ class FlatQuantProcessor(GPTQProcessor):
         attention_mask: Optional[torch.Tensor],
         position_ids: Optional[torch.Tensor],
         device: torch.device,
+        clone: bool = True,
     ) -> Dict[str, Any]:
+        prepare = _clone_to if clone else _move_value
         additional: Dict[str, Any] = {"use_cache": False}
         for key, value in (captured or {}).items():
             if key in _REPLAY_KWARG_BLOCKLIST or key in _REPLAY_MANAGED_KWARGS:
                 continue
-            additional[key] = _clone_to(value, device)
+            additional[key] = prepare(value, device)
         if attention_mask is not None:
-            additional["attention_mask"] = _clone_to(attention_mask, device)
+            additional["attention_mask"] = prepare(attention_mask, device)
         if position_ids is not None:
-            additional["position_ids"] = _clone_to(position_ids, device)
-        prepare = getattr(self.gptq_model, "prepare_layer_replay_kwargs", None)
-        if callable(prepare):
-            additional = prepare(
+            additional["position_ids"] = prepare(position_ids, device)
+        prepare_kwargs = getattr(self.gptq_model, "prepare_layer_replay_kwargs", None)
+        if callable(prepare_kwargs):
+            additional = prepare_kwargs(
                 layer=block,
                 layer_input=layer_input,
                 additional_inputs=additional,
@@ -310,14 +315,14 @@ class FlatQuantProcessor(GPTQProcessor):
         pristine: nn.Module,
         anchor_paths: List[str],
         clean_inputs: List[List[torch.Tensor]],
-        layer_kwargs: List[Dict[str, Any]],
+        batch_kwargs: List[Dict[str, Any]],
         attention_masks,
-        position_ids,
         device: torch.device,
     ) -> Dict[str, torch.Tensor]:
         peaks: Dict[str, torch.Tensor] = {}
         handles = []
         current_keep = [None]
+        tile_elements = 1 << 20
 
         def _make_hook(path: str):
             def hook(_module, inp):
@@ -326,13 +331,28 @@ class FlatQuantProcessor(GPTQProcessor):
                 rows = inp[0].detach()
                 if rows.ndim < 2:
                     return
-                rows = rows.reshape(-1, rows.shape[-1]).float()
-                keep = current_keep[0]
-                if torch.is_tensor(keep) and keep.numel() == rows.shape[0]:
-                    rows = rows[keep.reshape(-1).to(device=rows.device, dtype=torch.bool)]
-                if rows.numel() == 0:
+                columns = int(rows.shape[-1])
+                if columns <= 0:
                     return
-                peak = rows.abs().amax(dim=0)
+                flat = rows.reshape(-1, columns)
+                row_count = int(flat.shape[0])
+                keep = current_keep[0]
+                keep_mask = None
+                if torch.is_tensor(keep) and keep.numel() == row_count:
+                    keep_mask = keep.reshape(-1).to(device=flat.device, dtype=torch.bool)
+                rows_per_chunk = max(1, tile_elements // columns)
+                peak = None
+                for start in range(0, row_count, rows_per_chunk):
+                    stop = min(start + rows_per_chunk, row_count)
+                    chunk = flat[start:stop]
+                    if keep_mask is not None:
+                        chunk = chunk[keep_mask[start:stop]]
+                    if chunk.numel() == 0:
+                        continue
+                    chunk_peak = chunk.float().abs().amax(dim=0)
+                    peak = chunk_peak if peak is None else torch.maximum(peak, chunk_peak)
+                if peak is None:
+                    return
                 previous = peaks.get(path)
                 peaks[path] = peak if previous is None else torch.maximum(previous, peak)
 
@@ -344,26 +364,13 @@ class FlatQuantProcessor(GPTQProcessor):
         try:
             with torch.no_grad():
                 for index, batch in enumerate(clean_inputs):
-                    values = [_clone_to(tensor, device) for tensor in batch]
+                    values = [_move_value(tensor, device) for tensor in batch]
                     current_keep[0] = (
                         CapturedAttnMasks.keep_for_batch(attention_masks, index)
                         if attention_masks is not None
                         else None
                     )
-                    kwargs = self._replay_kwargs(
-                        block=pristine,
-                        layer_input=values,
-                        captured=(layer_kwargs[index] if index < len(layer_kwargs) else {}),
-                        attention_mask=(
-                            attention_masks[index]
-                            if attention_masks is not None and index < len(attention_masks)
-                            else None
-                        ),
-                        position_ids=(
-                            position_ids[index] if position_ids is not None and index < len(position_ids) else None
-                        ),
-                        device=device,
-                    )
+                    kwargs = batch_kwargs[index] if index < len(batch_kwargs) else {}
                     pristine(*values, **kwargs)
         finally:
             for handle in handles:
@@ -377,12 +384,23 @@ class FlatQuantProcessor(GPTQProcessor):
         anchor_paths: List[str],
     ) -> Dict[str, torch.Tensor]:
         peaks: Dict[str, torch.Tensor] = {}
+        tile_elements = 1 << 20
         for path in anchor_paths:
             linear = pristine.get_submodule(path)
             weight = getattr(linear, "weight", None)
             if weight is None:
                 raise RuntimeError(f"FlatQuantProcessor: anchor projection `{path}` has no weight.")
-            peaks[path] = weight.detach().float().abs().amax(dim=0)
+            detached = weight.detach()
+            rows, columns = int(detached.shape[0]), int(detached.shape[1])
+            rows_per_chunk = max(1, tile_elements // max(1, columns))
+            peak = None
+            for start in range(0, rows, rows_per_chunk):
+                stop = min(start + rows_per_chunk, rows)
+                chunk_peak = detached[start:stop].float().abs().amax(dim=0)
+                peak = chunk_peak if peak is None else torch.maximum(peak, chunk_peak)
+            if peak is None:
+                peak = torch.zeros(columns, dtype=torch.float32, device=detached.device)
+            peaks[path] = peak
         return peaks
 
     def _normalize_targets(self, outputs: List[Any]) -> List[torch.Tensor]:
@@ -411,7 +429,6 @@ class FlatQuantProcessor(GPTQProcessor):
         clean_inputs = self._fq_clean_layer_inputs.get(layer_index)
         if clean_inputs is None:
             clean_inputs = inputs
-        clean_inputs = [[_clone_to(tensor, tensor.device) for tensor in batch] for batch in clean_inputs]
         device = _module_device(pristine)
 
         target_specs: List[FlatQuantTargetSpec] = []
@@ -444,7 +461,7 @@ class FlatQuantProcessor(GPTQProcessor):
         qcfg = by_name[anchor_paths[0]][1]["qcfg"]
         batch_kwargs = []
         for index, batch in enumerate(clean_inputs):
-            values = [_clone_to(tensor, device) for tensor in batch]
+            values = [_move_value(tensor, device) for tensor in batch]
             batch_kwargs.append(
                 self._replay_kwargs(
                     block=pristine,
@@ -461,6 +478,7 @@ class FlatQuantProcessor(GPTQProcessor):
                         else None
                     ),
                     device=device,
+                    clone=False,
                 )
             )
 
@@ -472,9 +490,8 @@ class FlatQuantProcessor(GPTQProcessor):
                 pristine=pristine,
                 anchor_paths=anchor_paths,
                 clean_inputs=clean_inputs,
-                layer_kwargs=state.get("kwargs") or [],
+                batch_kwargs=batch_kwargs,
                 attention_masks=state.get("attention_masks"),
-                position_ids=state.get("position_ids"),
                 device=device,
             )
             weight_peaks = self._weight_peaks(pristine=pristine, anchor_paths=anchor_paths)

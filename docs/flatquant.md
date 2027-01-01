@@ -282,3 +282,8 @@ it does not publish fixed quality or performance numbers.
 * Inference and codec scratch is call-local and bounded by row/output tiles;
   outputs are bitwise identical to the previous full-plane path.  See
   [FlatQuant codec and forward scratch](kernel-scratch-lifecycle.md#flatquant-codec-and-forward-scratch).
+* Processor replay and trainer fake quantization reuse prepared inputs and
+  replay kwargs, bound activation/weight peak scans and fake-quant planes by
+  row chunks, and checkpoint chunked fake quantization only when gradients are
+  enabled.  Peak storage is bounded without changing values or gradients; see
+  [FlatQuant trainer and processor scratch](kernel-scratch-lifecycle.md#flatquant-trainer-and-processor-scratch).

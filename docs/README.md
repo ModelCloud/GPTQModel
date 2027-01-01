@@ -300,6 +300,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Alternating LPCD scratch](kernel-scratch-lifecycle.md#alternating-lpcd-scratch)
 - [AffineQuant codec, forward and trainer scratch](kernel-scratch-lifecycle.md#affinequant-codec-forward-and-trainer-scratch)
 - [FlatQuant codec and forward scratch](kernel-scratch-lifecycle.md#flatquant-codec-and-forward-scratch)
+- [FlatQuant trainer and processor scratch](kernel-scratch-lifecycle.md#flatquant-trainer-and-processor-scratch)
 - [DuQuant fit and forward scratch](kernel-scratch-lifecycle.md#duquant-fit-and-forward-scratch)
 - [Looper native-capture handoff scratch](kernel-scratch-lifecycle.md#looper-native-capture-handoff-scratch)
 - [Looper capture all-kept scratch](kernel-scratch-lifecycle.md#looper-capture-all-kept-scratch)
