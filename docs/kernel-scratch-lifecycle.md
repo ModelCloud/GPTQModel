@@ -2364,7 +2364,7 @@ Reproduce with
 `scripts/bench_exl3_python_scratch.py` on the base and change checkouts:
 
 ```bash
-CUDA_VISIBLE_DEVICES=0 PYTHONPATH=. /root/venv/bin/python \
+CUDA_VISIBLE_DEVICES=1 PYTHONPATH=. /root/venv/bin/python \
     scripts/bench_exl3_python_scratch.py --device cuda:0 --label after
 PYTHONPATH=. /root/venv/bin/python scripts/bench_exl3_python_scratch.py \
     --device cpu --dim 1024 --pack-tiles 1024 --encode-tiles 4 \
@@ -12002,6 +12002,143 @@ Contracts:
   both sender and receiver; contiguous dense results keep their existing
   transport path and peak.
 - No persistent dense cache, public API change or environment switch is added.
+
+## GSQ residual validation, packed-grid and refinement scratch
+
+The residual GSQ quantization paths still materialized full-plane validation
+and decode intermediates after the earlier candidate-bank, Paro and affine
+export fixes.  On CUDA, `torch.isfinite(t).all()` materialized a full-size
+reduction workspace (56 MiB for a 32 MiB FP32 tensor), so every validator over
+a weight, Hessian or activation plane temporarily held several copies.  The
+QQQ producer-weight reconstruction built raw, logical, weight, division and
+recovery planes beside the output, the grouped candidate decode built a full
+`[out, in]` ratio plane beside its value plane, the affine relaxation built a
+full `[out, in, choices]` FP32 code plane, a cloned Gumbel score plane and
+cloned metric copies, the affine training adapter masked the complete logit
+bank for `hard_codes`, and no-mask Llama collation built a full per-document
+`zeros[length, length]` plane before copying it into the output mask.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-plane validation and staging"]
+        W0["weight, Hessian or input plane"] --> V0["torch.isfinite(t).all()<br/>full reduction workspace"]
+        P0["qqq_codes_to_packer_weight"] --> R0["raw, logical, weight,<br/>rounded and recovered planes"]
+        C0["qqq_candidate_values grouped"] --> Q0["ratio[:, indices] full plane"]
+        A0["refine_affine_scalar"] --> M0["hessian clone and<br/>inputs.T.contiguous().clone()"]
+        A0 --> F0["FP32 code plane and cloned score plane"]
+        H0["GSQAffineTrainingModule.hard_codes"] --> L0["full masked logit bank<br/>and full argmax plane"]
+        B0["collate_llama_documents"] --> Z0["per-document zeros plane<br/>and staged device copies"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded validation, chunks and reused planes"]
+        W1["weight, Hessian or input plane"] --> V1["_all_finite: 1M-element scans<br/>one device-side bool flag"]
+        P1["qqq_codes_to_packer_weight"] --> R1["4M-element row chunks<br/>required output plane only"]
+        C1["qqq_candidate_values grouped"] --> Q1["per-group slice multiply<br/>in-place round and clamp"]
+        A1["refine_affine_scalar"] --> M1["single contiguous metric plane<br/>no clone or extra copy"]
+        A1 --> F1["uint8 partial-grid codes<br/>noise plane reused as scores"]
+        H1["hard_codes"] --> L1["2M-element row chunks"]
+        B1["collate_llama_documents"] --> Z1["zero_ or copy_ directly into mask"]
+    end
+```
+
+`gsq_scalar._all_finite` is the shared bounded predicate used by
+`gsq_scalar`, `gsq_qqq`, `gsq_paro`, `gsq_training_affine` and
+`gsq_distributed`.  It scans contiguous or strided tensors in 1M-element
+chunks and combines each `isfinite(...).all()` flag on the device before one
+final host read, so the validation result is unchanged without a full-plane
+reduction workspace or per-chunk synchronization.  `qqq_codes_to_packer_weight`
+now fills the required output weight row chunk by row chunk and accumulates the
+finite and code-recovery checks for the same error priority as the full-plane
+path.  The grouped `qqq_candidate_values` branch multiplies one group column
+slice at a time and rounds in place, removing the expanded ratio plane.
+
+In `refine_affine_scalar` the Hessian clone and the extra `.T.contiguous().clone()`
+copy of the input metric are removed; the metric remains a single contiguous
+FP32 plane.  Partial candidate grids store codes in a compact `uint8` plane
+whose mixed-dtype arithmetic still promotes to FP32 exactly, and the Gumbel
+noise plane is reused as the score plane instead of allocating a clone or
+masked logits plane.  `GSQAffineTrainingModule.hard_codes` evaluates masked
+argmax, gather and zero-point addition in bounded row chunks and writes the
+required output plane.  `collate_llama_documents` zeroes or copies into the
+attention-mask slices directly and copies positions and rotary values into
+their destination slices without per-document staging planes.
+
+Measured with
+[`scripts/bench_gsq_residual_scratch.py`](../scripts/bench_gsq_residual_scratch.py)
+on GPU 1, an NVIDIA GeForce RTX 4090 (SM 89, 48 GiB) on a shared host, torch
+2.15.0+cu132, Python 3.14.4.  The host was shared with other jobs; no exclusive
+GPU lock was held.  Baseline and candidate ran in one process from the clean
+base commit `e787ac4` and the candidate tree, alternating arm order through
+`scripts/bench_ab.py`.  Peak is the synchronized
+`torch.cuda.max_memory_allocated()` delta around one call excluding preallocated
+inputs; latency is the interleaved median.  The A/A self-check reported a 3.0%
+noise floor; the harness alternated 6 rounds of 10 iterations (5 iterations for
+the refinement and hard-code rows).
+
+```bash
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_gsq_residual_scratch.py \
+  --baseline-root /root/gptqmodel-agents/r23/gsq_residual_base \
+  --device cuda:0 --rounds 6 --iters 10
+```
+
+| Path | Shape | Peak before | Peak after | Saved | Latency before | Latency after | Digest |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `qqq_codes_to_packer_weight` grouped | 2048x4096, FP16 out | 120.0 MiB | **76.0 MiB** | 44.0 MiB | 0.530 ms | 0.559 ms | equal |
+| `qqq_codes_to_packer_weight` channelwise | 2048x4096, FP16 out | 120.0 MiB | **68.0 MiB** | 52.0 MiB | 0.634 ms | 0.549 ms | equal |
+| `qqq_candidate_values` grouped 2-D | 2048x4096 | 96.0 MiB | **32.7 MiB** | 63.3 MiB | 0.478 ms | 0.335 ms | equal |
+| `refine_affine_scalar` input metric | 1x2048, tokens 4096 | 64.0 MiB | **40.5 MiB** | 23.5 MiB | 2.620 ms | 2.753 ms | equal |
+| `refine_affine_scalar` Hessian metric | 1x2048, Hessian 2048 | 48.0 MiB | **32.0 MiB** | 16.0 MiB | 3.199 ms | 3.311 ms | equal |
+| `refine_affine_scalar` Hessian refinement | 256x4096, Hessian 4096 | 304.7 MiB | **228.7 MiB** | 76.0 MiB | 6.082 ms | 6.069 ms | equal |
+| `refine_affine_scalar` input refinement | 256x4096, tokens 2048 | 204.7 MiB | **192.7 MiB** | 12.0 MiB | 3.076 ms | 3.101 ms | equal |
+| `GSQAffineTrainingModule.hard_codes` | 2048x4096, W4 | 224.0 MiB | **112.0 MiB** | 112.0 MiB | 1.358 ms | 0.810 ms | equal |
+| `collate_llama_documents` | 2x4096, no mask | 96.6 MiB | **64.6 MiB** | 32.0 MiB | 0.229 ms | 0.130 ms | equal |
+
+The grouped producer-weight reconstruction trades about 0.03 ms on this
+8M-element shape for 44 MiB of peak reduction because its finite checks run
+inside the bounded row chunks; its channelwise branch is faster.  The two
+metric-construction rows trade 3-5% for 16-24 MiB, while grouped candidate
+decode, `hard_codes` and no-mask collation are faster.  The refinement rows
+stay within the 3.0% noise floor.  No inference kernel, checkpoint layout or
+dispatch rule is changed.
+
+Audited residual paths with no new full-plane scratch: `gsq_cuda_relaxation.py`
+already saves only the required FP32 probability and expected tensors and has
+no full `scale_terms` plane; `gsq_distributed.py` already streams bounded
+reduction and broadcast tiles; `qqq_calibration_moments` still needs one full
+deployed FP32 plane for its two moment GEMMs; and `refine_paro_export` peaks in
+the existing bounded refinement candidate planes rather than in metric copies.
+
+The regression is
+[tests/test_gsq_residual_scratch.py](../tests/test_gsq_residual_scratch.py).
+On the unmodified base `e787ac4`, all nine GPU peak tests fail at the intended
+assertions: producer weight 120.0 MiB over 96 MiB (both group modes), grouped
+decode 96.0 MiB over 64 MiB, affine input metric 64.0 MiB over 52 MiB and
+204.7 MiB over 200 MiB, affine Hessian 48.0 MiB over 40 MiB and 304.7 MiB over
+260 MiB, `hard_codes` 224.0 MiB over 160 MiB, and collation 96.6 MiB over
+80 MiB.  On the candidate tree all nine pass, together with the bitwise
+reference, explicit-mask control and chunk-boundary comparisons.
+
+Contracts:
+
+- Finiteness validation is bounded to 1M-element scans with one device-side
+  accumulator; finite verdicts, error messages and bitwise outputs are
+  unchanged, including strided and empty tensors.
+- Producer-weight reconstruction is bitwise identical across grouped and
+  channelwise layouts, group sizes, output dtypes and chunk boundaries; the
+  finite-weight, finite-inverse and code-preservation error order is unchanged.
+- Grouped candidate decode keeps the exact per-element arithmetic order and
+  remains bitwise identical to the full-plane formula and the FP64 oracle.
+- Metric construction keeps one contiguous FP32 metric plane; refinement codes,
+  weights, scales and scores remain bitwise identical, including partial
+  candidate grids and both `uint8` promotion and reused Gumbel score planes.
+- `hard_codes` row chunks preserve argmax tie order and output dtype; collation
+  zero/copy operations preserve the exact mask, position and rotary values.
+- No environment switch, monkeypatch, persistent dense cache or inference
+  kernel change is added.
 
 ## Paro STE calibration scratch
 

@@ -33,6 +33,45 @@ from .quantizer import _finite_code_bounds
 log = setup_logger()
 
 
+# Bounded finiteness scan: CUDA ``torch.isfinite`` materializes a full-size
+# reduction workspace, so validating a large weight, Hessian or activation
+# plane directly costs several full-plane temporaries. Every GSQ validator
+# uses this chunked predicate instead.
+_FINITE_CHUNK_ELEMENTS = 1024 * 1024
+
+
+def _finite_chunks(tensor):
+    budget = _FINITE_CHUNK_ELEMENTS
+    if tensor.numel() == 0:
+        return
+    if tensor.is_contiguous():
+        flat = tensor.view(-1)
+        for start in range(0, flat.numel(), budget):
+            yield flat[start:start + budget]
+        return
+    if tensor.numel() <= budget:
+        yield tensor
+        return
+    dimension = max(range(tensor.ndim), key=lambda index: tensor.shape[index])
+    other = tensor.numel() // tensor.shape[dimension]
+    step = max(1, budget // max(1, other))
+    for start in range(0, tensor.shape[dimension], step):
+        part = tensor.narrow(
+            dimension, start, min(step, tensor.shape[dimension] - start),
+        )
+        yield from _finite_chunks(part)
+
+
+def _all_finite(tensor):
+    if tensor.numel() == 0 or not (tensor.is_floating_point() or tensor.is_complex()):
+        return True
+    finite = None
+    for part in _finite_chunks(tensor):
+        flag = torch.isfinite(part).all()
+        finite = flag if finite is None else finite.logical_and_(flag)
+    return bool(finite)
+
+
 # Sweep cap for the hard code search. Real layers converge within a handful of
 # sweeps, so this bounds the added cost to a small multiple of one quantization
 # pass instead of running the configured step budget with no effect.
@@ -242,7 +281,7 @@ def asymmetric_error_term(weight_error, teacher, cross_moment, alpha=1.0):
         raise ValueError("Asymmetric GSQ cross moment must be [in,in]")
     if any(t.device != teacher.device for t in (weight_error, cross_moment)):
         raise ValueError("Asymmetric GSQ tensors must share a device")
-    if not all(t.is_floating_point() and torch.isfinite(t).all()
+    if not all(t.is_floating_point() and _all_finite(t)
                for t in (weight_error, teacher, cross_moment)) or not torch.isfinite(torch.tensor(alpha)):
         raise ValueError("Asymmetric GSQ requires finite floating inputs")
     return -2 * alpha * (weight_error * (teacher @ cross_moment)).sum()
@@ -378,7 +417,7 @@ def refine_gptq_scalar(
     tensors = (weight, target, scales, zeros, g_idx, hessian)
     if any(t.device != weight.device for t in tensors):
         raise ValueError("GSQ tensors must share a device")
-    if not all(t.is_floating_point() and bool(torch.isfinite(t).all()) for t in (weight, target, scales, zeros, hessian)):
+    if not all(t.is_floating_point() and _all_finite(t) for t in (weight, target, scales, zeros, hessian)):
         raise ValueError("GSQ weights, target, scales, zeros and Hessian must be finite")
     if bool((scales <= 0).any()) or bool((zeros != zeros.round()).any()):
         raise ValueError("GSQ requires positive scales and integer zero-points")
@@ -399,7 +438,7 @@ def refine_gptq_scalar(
         native_correction_precision(weight.device, hessian.device),
     ):
         group = g_idx.detach().long().clone()
-        factor = _metric_factor(hessian.detach().float())
+        factor = _metric_factor(hessian.detach())
         refined_weights = []
         refined_scales = []
         before_sum = 0.0
@@ -749,18 +788,18 @@ def refine_affine_scalar(
     tensors = (weight, target, scales, zeros, g_idx)
     if any(t.device != weight.device for t in tensors):
         raise ValueError("scalar GSQ tensors must share a device")
-    if not all(t.is_floating_point() and torch.isfinite(t).all() for t in tensors[:-1]):
+    if not all(t.is_floating_point() and _all_finite(t) for t in tensors[:-1]):
         raise ValueError("scalar GSQ weights, target, scales and zeros must be finite floating point")
     if (scales <= 0).any() or (zeros != zeros.round()).any() or (zeros < 0).any() or (zeros > 2**bits-1).any():
         raise ValueError("scalar GSQ requires positive scales and in-range integer zero-points")
     if hessian is not None and inputs is not None:
         raise ValueError("supply inputs or hessian, not both")
-    if hessian is not None and (hessian.shape not in ((k, k), (k,)) or not torch.isfinite(hessian).all()):
+    if hessian is not None and (hessian.shape not in ((k, k), (k,)) or not _all_finite(hessian)):
         raise ValueError("scalar GSQ Hessian must be finite [in,in] or diagonal [in]")
     if hessian is not None and hessian.ndim == 1 and (hessian < 0).any():
         raise ValueError("scalar GSQ diagonal Hessian must be nonnegative")
     if inputs is not None and (inputs.ndim != 2 or inputs.shape[1] != k or inputs.shape[0] == 0
-                               or not torch.isfinite(inputs).all()):
+                               or not _all_finite(inputs)):
         raise ValueError("scalar GSQ inputs must be finite nonempty [tokens,in]")
     count = min(2**bits, config.candidates)
     bytes_per_row = count * k * 4
@@ -783,10 +822,10 @@ def refine_affine_scalar(
         ):
             if _metric is None:
                 if hessian is not None:
-                    h = hessian.detach().to(device=weight.device, dtype=torch.float32).clone()
-                    _metric = (None, h.sqrt()) if h.ndim == 1 else (_metric_factor(h), None)
+                    h = hessian.detach().to(device=weight.device)
+                    _metric = (None, h.float().sqrt()) if h.ndim == 1 else (_metric_factor(h), None)
                 elif inputs is not None:
-                    _metric = (inputs.detach().to(device=weight.device, dtype=torch.float32).T.contiguous().clone(), None)
+                    _metric = (inputs.detach().to(device=weight.device, dtype=torch.float32).T.contiguous(), None)
                 else:
                     _metric = (None, None)
             results = []
@@ -836,13 +875,13 @@ def refine_affine_scalar(
         if _metric is not None:
             factor, diagonal = _metric
         elif hessian is not None:
-            h = hessian.detach().to(device=weight.device, dtype=torch.float32).clone()
+            h = hessian.detach()
             if h.ndim == 1:
-                diagonal = h.sqrt()
+                diagonal = h.to(device=weight.device, dtype=torch.float32).sqrt()
             else:
-                factor = _metric_factor(h)
+                factor = _metric_factor(h.to(device=weight.device))
         elif inputs is not None:
-            factor = inputs.detach().to(device=weight.device, dtype=torch.float32).T.contiguous().clone()
+            factor = inputs.detach().to(device=weight.device, dtype=torch.float32).T.contiguous()
         def project(matrix):
             if diagonal is not None:
                 return matrix * diagonal
@@ -896,14 +935,19 @@ def refine_affine_scalar(
             zero, groups, bits, packing=packing, scale_dtype=base_storage,
         ).float()
         if count == 2**bits:
-            codes = torch.arange(count, device=weight.device).float().expand(n, k, count)
+            codes = torch.arange(count, device=weight.device, dtype=torch.uint8).expand(n, k, count)
             # The full grid is entirely valid; keep no all-true boolean plane.
             valid = None
         else:
             offsets = torch.tensor([0] + [((-1)**i) * ((i+1)//2) for i in range(1, count)], device=weight.device)
-            codes = base_codes.unsqueeze(-1) + offsets
-            valid = (codes >= 0) & (codes < 2**bits)
-            codes = codes.clamp(0, 2**bits-1)
+            codes_fp = base_codes.unsqueeze(-1) + offsets
+            valid = (codes_fp >= 0) & (codes_fp < 2**bits)
+            codes_fp.clamp_(0, 2**bits-1)
+            # Codes are small integers; a compact uint8 plane avoids holding a
+            # full FP32 candidate tensor beside logits, probabilities and Adam
+            # state while mixed-dtype arithmetic still promotes to FP32.
+            codes = codes_fp.to(torch.uint8)
+            del codes_fp
         # A scalar grid has a distance structure: distant codes must not start
         # as equally plausible alternatives to adjacent rounding choices. Use
         # the author's quadratic-distance prior, without its random initial
@@ -944,8 +988,13 @@ def refine_affine_scalar(
             noise = torch.rand(logits.shape, device=weight.device, generator=rng)
             noise.clamp_(1e-6, 1-1e-6)
             noise.log_().neg_().log_().neg_()
-            scores = logits.clone() if valid is None else logits.masked_fill(~valid, -torch.inf)
-            scores.add_(noise).div_(tau)
+            # Reuse the Gumbel draw as the score plane: add the logits and
+            # divide by tau in place, then mask invalid entries. The elementwise
+            # values and softmax inputs are unchanged, without a second plane.
+            scores = noise
+            scores.add_(logits).div_(tau)
+            if valid is not None:
+                scores.masked_fill_(~valid, -torch.inf)
             probabilities = scores.softmax(-1)
             del scores, noise
             current_scales = base_scales * scale_delta.exp()

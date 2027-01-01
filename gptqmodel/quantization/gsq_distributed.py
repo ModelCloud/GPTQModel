@@ -12,6 +12,8 @@ from collections.abc import Mapping
 import torch
 import torch.distributed as dist
 
+from .gsq_scalar import _all_finite
+
 
 _BROADCAST_CHUNK_BYTES = 16 * 1024 * 1024
 _REDUCE_CHUNK_ELEMENTS = 4 * 1024 * 1024
@@ -326,7 +328,8 @@ class GSQDistributed:
                 dist.all_reduce(reduced, op=dist.ReduceOp.SUM, group=self.group)
                 destination.copy_(reduced)
                 finite.logical_and_(
-                    torch.isfinite(destination).all().to(self._collective_device))
+                    torch.tensor(_all_finite(destination), dtype=torch.bool,
+                                 device=self._collective_device))
                 del reduced
 
         for gradient in gradients:

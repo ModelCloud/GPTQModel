@@ -133,13 +133,18 @@ def collate_llama_documents(documents, *, device=None, implicit_causal=False):
         elif captured_mask is None:
             # Eager Llama applies no causal restriction without an explicit
             # mask. Preserve the actual decoder call, not an assumed policy.
-            captured_mask = torch.zeros(length, length, device=device, dtype=first.dtype)
+            captured_mask = None
         elif captured_mask.shape == (1, 1, length, length) and captured_mask.is_floating_point():
-            captured_mask = captured_mask[0, 0].to(device)
+            captured_mask = captured_mask[0, 0]
         else:
             raise ValueError('GSQ batching requires an additive square attention mask')
         if mask is not None:
-            mask[index, 0, :length, :length] = captured_mask
+            if captured_mask is None:
+                mask[index, 0, :length, :length].zero_()
+            else:
+                # copy_ handles a cross-device source without materializing a
+                # full [length, length] staging plane.
+                mask[index, 0, :length, :length].copy_(captured_mask)
             # Give padded queries a finite attention destination; their outputs are excluded.
             mask[index, 0, length:, 0] = 0
         position = kwargs.get('position_ids')
@@ -147,7 +152,7 @@ def collate_llama_documents(documents, *, device=None, implicit_causal=False):
             position = torch.arange(length, device=device).unsqueeze(0)
         if position.shape != (1, length):
             raise ValueError('GSQ batching requires aligned captured positions')
-        positions[index, :length].copy_(position[0].to(device), non_blocking=True)
+        positions[index, :length].copy_(position[0], non_blocking=True)
         embeddings = kwargs.get('position_embeddings')
         if not isinstance(embeddings, (tuple, list)) or len(embeddings) != 2:
             raise ValueError('GSQ batching requires captured rotary embeddings')
@@ -158,7 +163,7 @@ def collate_llama_documents(documents, *, device=None, implicit_causal=False):
         for destination, value in zip(rotary, embeddings):
             if value.shape != (1, length, destination.shape[-1]):
                 raise ValueError('GSQ batching requires aligned rotary embeddings')
-            destination[index, :length].copy_(value[0].to(device), non_blocking=True)
+            destination[index, :length].copy_(value[0], non_blocking=True)
     # A full fixed-length batch needs no output selection. Keeping the dense
     # boolean mask makes autograd scatter the complete stage output back into
     # an equally sized zero tensor, which is particularly expensive at the

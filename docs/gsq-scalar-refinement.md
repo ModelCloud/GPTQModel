@@ -72,6 +72,13 @@ small. Previously an absolute FP32 epsilon skipped valid scale updates even
 for normal-range basis energy. The stored-grid acceptance still evaluates
 the actual candidate after scale rounding.
 
+Scratch construction is bounded as well: `refine_affine_scalar` validates
+weight, target, Hessian and input finiteness in 1M-element chunks, keeps one
+contiguous FP32 metric plane instead of cloning the Hessian or
+`.T.contiguous().clone()`-ing the input matrix, stores partial-grid codes in a
+compact `uint8` plane and reuses the Gumbel noise plane as the score plane.
+See [GSQ residual validation, packed-grid and refinement scratch](kernel-scratch-lifecycle.md#gsq-residual-validation-packed-grid-and-refinement-scratch).
+
 ## Why the relaxation was removed from the code path
 
 The previous version optimized `sum(p * codes)`, the expectation of a code
