@@ -60,7 +60,7 @@ def test_muse_glimmer_packed_media_and_dispatch(tmp_path, mode, device):
 
     torch.manual_seed(37)
     config = MuseGlimmerConfig.from_dict(_tiny_config())
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     oracle = MuseGlimmerForConditionalGeneration(config).eval()
     source = tmp_path / "source"
     oracle.save(dst=source)

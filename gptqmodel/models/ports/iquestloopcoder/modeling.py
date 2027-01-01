@@ -90,7 +90,7 @@ class IQuestLoopCoderAttn(nn.Module):
         self.query_gate = QueryGate(self.attn_heads, self.head_dim)
 
     def _backend(self):
-        backend = self.config._attn_implementation
+        backend = self.config.resolved_attn
         if backend not in ("eager", "sdpa"):
             raise ValueError(f"IQuestLoopCoder supports eager and sdpa attention, got {backend!r}")
         return backend

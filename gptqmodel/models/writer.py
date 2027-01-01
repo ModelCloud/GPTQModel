@@ -352,6 +352,9 @@ _CONFIG_MERGE_SKIP_KEYS = frozenset(
     {
         "attn_implementation",
         "_attn_implementation",
+        "_attn_implementation_internal",
+        "resolved_attn",
+        "attention_plan",
         "quantization_config",
         "quantize_config",
     }
@@ -3425,11 +3428,12 @@ def ModelWriter(cls):
                 )
             def strip_attn_impl_fields(target: Any) -> Dict[str, Any]:
                 removed: Dict[str, Any] = {}
-                for attr in ("attn_implementation", "_attn_implementation"):
+                for attr in ("attn_implementation", "resolved_attn"):
                     if hasattr(target, attr):
-                        removed[attr] = getattr(target, attr)
+                        original = getattr(target, attr)
                         try:
                             delattr(target, attr)
+                            removed[attr] = original
                         except AttributeError:
                             # Some config properties, including Qwen2's
                             # attention implementation, have no deleter.

@@ -20,7 +20,7 @@ def capture_awq_staged_teacher(processor, layer, modules, fallback_names, projec
         raise ValueError('Staged AWQ GSQ requires every declared projection without fallback')
     if any(module.state.get('tp_pad_info') for module in modules.values()):
         raise ValueError('Staged AWQ GSQ does not support tensor-parallel padding')
-    if layer.self_attn.config._attn_implementation != 'eager':
+    if layer.self_attn.config.resolved_attn != 'eager':
         raise ValueError('Staged AWQ GSQ requires eager attention')
     return prepare_llama_gsq_capture(layer, processor.inputs_cache)
 

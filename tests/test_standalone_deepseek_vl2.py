@@ -32,8 +32,8 @@ def _reference_config(layout):
         language_config=language,
         global_view_pos="tail" if layout == "corrected" else "head",
     )
-    config._attn_implementation = "sdpa"
-    config.language_config._attn_implementation = "sdpa"
+    config.resolved_attn = "sdpa"
+    config.language_config.resolved_attn = "sdpa"
     return config
 
 

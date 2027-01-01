@@ -322,7 +322,7 @@ def test_independent_t5_reference(model_type, gated, scale):
     native_config = config_class(**settings)
     reference_config._attn_implementation = "eager"
     torch_reference = reference_class(reference_config).eval()
-    native_config._attn_implementation = "eager"
+    native_config.resolved_attn = "eager"
     native = native_class(native_config).eval()
     state = {checkpoint_key(name): tensor for name, tensor in torch_reference.state_dict().items()}
     native.load_state_dict(state, strict=True)

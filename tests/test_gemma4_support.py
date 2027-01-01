@@ -327,7 +327,7 @@ def _tiny_gemma4_conditional_generation():
         audio_config=Gemma4AudioConfig.from_dict(audio_payload),
         vision_config=None,
     )
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     torch.manual_seed(0)
     return Gemma4ForConditionalGeneration(config).eval()
 

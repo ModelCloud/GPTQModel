@@ -330,7 +330,7 @@ def test_awq_folds_preserve_the_full_model_output():
         mamba_expand=2,
         layer_types=["linear_attention", "full_attention"],
     )
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     device = torch.device("cpu")
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(7)

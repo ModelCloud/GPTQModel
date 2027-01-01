@@ -70,7 +70,7 @@ class MiniCPMVConfig(ModelingConfig):
         native = self._decoder_config_class()(**deepcopy(kwargs))
         super().__init__(**native.to_dict())
         self.model_type = "minicpmv"
-        self._attn_implementation = native._attn_implementation
+        self.resolved_attn = native.resolved_attn
 
     def _decoder_config_class(self):
         return Qwen3Config if self.version == 4.5 else Qwen2Config if self.version == 2.6 else LlamaConfig
@@ -81,5 +81,5 @@ class MiniCPMVConfig(ModelingConfig):
                      "quantization_config", "transformers_version"):
             payload.pop(name, None)
         result = self._decoder_config_class()(**payload)
-        result._attn_implementation = self._attn_implementation
+        result.resolved_attn = self.resolved_attn
         return result

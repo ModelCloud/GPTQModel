@@ -42,7 +42,7 @@ def tiny_config(attention="sliding_attention", mlp="moe", **overrides):
     }
     values.update(overrides)
     config = DeepseekV4Config(**values)
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     return config
 
 

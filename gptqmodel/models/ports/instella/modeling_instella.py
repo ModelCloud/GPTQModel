@@ -21,7 +21,6 @@ from ..model_entry import TypedModelBase
 from ..native.llama.modeling_llama import LlamaRMSNorm, apply_rotary_pos_emb, repeat_kv
 from ..native.qwen2.modeling_qwen2 import Qwen2MLP
 from ..runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     Cache,
     CausalLMOutputWithPast,
@@ -156,9 +155,7 @@ class InstellaAttn(nn.Module):
         if cache is not None:
             key_states, value_states = cache.update(key_states, value_states, self.layer_idx)
 
-        attn_interface: Callable = ALL_ATTN_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attn_forward
-        )
+        attn_interface: Callable = self.config.attention_plan.kernel or eager_attn_forward
         attn_output, attn_weights = attn_interface(
             self,
             query_states,

@@ -325,7 +325,7 @@ def test_dense_attention_matches_native_llama_oracle(dtype):
     from transformers.models.llama.modeling_llama import LlamaAttention, LlamaRotaryEmbedding
 
     model = DeepseekVLV2ForCausalLM(tiny_config(attn_implementation="eager")).eval().to(dtype)
-    assert model.language.config._attn_implementation == "eager"
+    assert model.language.config.resolved_attn == "eager"
     attn = model.language.model.layers[0].self_attn
     rotary = model.language.model.rotary_emb
     config = LlamaConfig(
@@ -626,7 +626,7 @@ def test_tf5_attention_backends_rope_parameters_and_static_cache(mla):
     eager = DeepseekVLV2ForCausalLM(eager_config).eval()
     sdpa = DeepseekVLV2ForCausalLM(tiny_config(mla, language=rope)).eval()
     sdpa.load_state_dict(eager.state_dict())
-    assert sdpa.language.config._attn_implementation == "sdpa"
+    assert sdpa.language.config.resolved_attn == "sdpa"
     ids = torch.tensor([[1, 4, 5, 6, 7], [1, 8, 9, 10, 11]])
     with torch.no_grad():
         torch.testing.assert_close(

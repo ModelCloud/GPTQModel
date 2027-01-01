@@ -379,7 +379,7 @@ def _write_quantizable_multimodal_checkpoint(model_type, directory, processor_fa
 
     payload = json.loads((_FIXTURES / f"{model_type}.json").read_text())["config"]
     config = transformers.CONFIG_MAPPING[model_type].from_dict(payload)
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     torch.manual_seed(0)
     transformers.AutoModelForImageTextToText.from_config(config).save_pretrained(directory)
     tokenizer = _tokenizer()

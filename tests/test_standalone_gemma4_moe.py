@@ -73,7 +73,7 @@ def _reference(directory, fmt, group_size, dtype, device="cpu"):
     from gptqmodel_torch.checkpoint import checkpoint_tensors
 
     config = Gemma4Config.from_dict(json.loads((directory / "config.json").read_text(encoding="utf-8")))
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     config._experts_implementation = "eager"
     # An independent code-unpacking path yields ordinary floating-point linear weights.
     weights = unpack_weights(dict(checkpoint_tensors(directory)), fmt, group_size, dtype)

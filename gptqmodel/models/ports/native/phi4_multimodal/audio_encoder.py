@@ -11,7 +11,6 @@ from torch.nn import functional as F
 from gptqmodel_torch.activations import ACT2FN
 
 from ...dbrx_ops import eager_attn_forward
-from ...runtime import ALL_ATTN_FUNCTIONS
 from ..auto import NativeModelBase
 from .configuration_phi4_multimodal import Phi4MultimodalAudioConfig
 
@@ -63,7 +62,7 @@ class Phi4MultimodalAudioAttn(nn.Module):
             proj(hidden_states).reshape(b, s, -1, self.head_dim).transpose(1, 2)
             for proj in (self.q, self.k, self.v)
         )
-        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attend = self.config.attention_plan.kernel or eager_attn_forward
         y, _ = attend(
             self,
             q,

@@ -14,7 +14,7 @@ from ..native.internvl.modeling_internvl import (
     InternVLVisionModel,
 )
 from ..native.llama.modeling_llama import LlamaRMSNorm, eager_attn_forward
-from ..runtime import ALL_ATTN_FUNCTIONS, can_return_tuple
+from ..runtime import can_return_tuple
 from .checkpoint import checkpoint_key, vision_checkpoint_key
 from .configuration import QianfanOCRConfig, QianfanOCRVisionConfig
 
@@ -52,9 +52,7 @@ class QianfanOCRVisionAttn(nn.Module):
 
     def forward(self, hidden_states, attention_mask=None, **kwargs):
         q, k, v = self.project_qkv(hidden_states)
-        attend = ALL_ATTN_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attn_forward,
-        )
+        attend = self.config.attention_plan.kernel or eager_attn_forward
         features, weights = attend(
             self, q, k, v, attention_mask,
             scaling=self.head_dim**-0.5,

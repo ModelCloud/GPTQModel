@@ -129,7 +129,7 @@ def _fixture_config(layout, **overrides):
     raw = json.loads((FIXTURES / layout / "config.json").read_text())
     raw.update(overrides)
     config = GigaChat4Config.from_dict(raw)
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     return config
 
 
@@ -327,7 +327,7 @@ def test_fully_masked_rows_have_finite_zero_attention_contribution(layout):
 def test_sdpa_fully_masked_rows_have_finite_zero_attention_contribution(layout):
     with deterministic_cpu(), torch.inference_mode():
         config = _fixture_config(layout)
-        config._attn_implementation = "sdpa"
+        config.resolved_attn = "sdpa"
         model = GigaChat4ForCausalLM(config)
         model.load_state_dict(_fixture_weights(layout), strict=True)
         model.eval()
@@ -375,7 +375,7 @@ def test_sdpa_matches_frozen_fixture(layout):
 
     with deterministic_cpu(), torch.inference_mode():
         config = _fixture_config(layout)
-        config._attn_implementation = "sdpa"
+        config.resolved_attn = "sdpa"
         model = GigaChat4ForCausalLM(config)
         model.load_state_dict(_fixture_weights(layout), strict=True)
         model.eval()
@@ -400,12 +400,12 @@ def test_sdpa_matches_frozen_fixture(layout):
 def test_dsa_rejects_incompatible_backend():
     with deterministic_cpu(), torch.inference_mode():
         model = _fixture_model("hybrid")
-        model.config._attn_implementation = "flex_attention"
+        model.config.resolved_attn = "flex_attention"
         with pytest.raises(ValueError, match="eager or sdpa"):
             model(torch.tensor([[1, 5, 7]]), use_cache=False)
 
         config = _fixture_config("hybrid")
-        config._attn_implementation = "flash_attention_2"
+        config.resolved_attn = "flash_attention_2"
         with pytest.raises(ValueError, match="Flash Attention"):
             GigaChat4ForCausalLM(config)
 
@@ -976,7 +976,7 @@ def test_dense_draft_without_indexer_respects_layernorm_mode(layernorm_type):
             layernorm_type=layernorm_type,
         )
     )
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     draft = GigaChat4MTPLayer(config).eval()
     assert not any(name.startswith("self_attn.indexer.") for name in draft.state_dict())
     norm_names = (
@@ -1535,7 +1535,7 @@ def test_fp8_block128_partial_edge_and_ignored_layer(tmp_path):
         first_k_dense_replace=1,
     )
     config = GigaChat4Config(**values)
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     torch.manual_seed(731)
     source = GigaChat4ForCausalLM(config).eval()
     quantized = {

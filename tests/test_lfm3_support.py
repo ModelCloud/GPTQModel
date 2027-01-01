@@ -219,7 +219,7 @@ def test_lfm3_replay_kwargs_rebuild_mask_and_rotary_per_layer_type(model_type):
 
     root_config = AutoConfig.from_pretrained(path, trust_remote_code=True)
     text_config = root_config.get_text_config()
-    text_config._attn_implementation = "eager"
+    text_config.resolved_attn = "eager"
     assert set(text_config.layer_types) >= {"conv", "full_attention", "sliding_attention"}
 
     definition = {"lfm3": LFM3QModel, "lfm3_vl": LFM3VLQModel, "lfm3_omni": LFM3OmniQModel}[model_type]

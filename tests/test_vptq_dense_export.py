@@ -47,7 +47,7 @@ def _source(tmp_path, *, bias=False):
         eos_token_id=2,
         attention_bias=bias,
     )
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     model = AutoModelForCausalLM.from_config(config).eval().half()
     model.save_pretrained(path)
     save_tokenizer(path)
@@ -75,7 +75,7 @@ def _fused_source(tmp_path, family):
     if family == "mixtral":
         kwargs.update(num_local_experts=2, num_experts_per_tok=1)
     config = AutoConfig.for_model(family, **kwargs)
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     model = AutoModelForCausalLM.from_config(config).eval().half()
     model.save_pretrained(path)
     save_tokenizer(path)
@@ -456,7 +456,7 @@ def _tiny_family_config(family):
         attention_types=[[["global"], 1]],
         sliding_window=32,
     )
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     return config
 
 

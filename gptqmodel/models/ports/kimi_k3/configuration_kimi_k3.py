@@ -168,7 +168,7 @@ class KimiK3VisionConfig(ModelingConfig):
         vt_intermediate_size: int = 4096,
         merge_kernel_size: tuple = (2, 2),
         merge_type: str = "sd2_tpool",
-        _attn_implementation: str = "eager",
+        resolved_attn: str = "eager",
         # MM Projector parameters
         mm_projector_type: str = "patchmergerv2",
         mm_hidden_size: int | None = None,
@@ -201,7 +201,7 @@ class KimiK3VisionConfig(ModelingConfig):
         self.vt_intermediate_size = vt_intermediate_size
         self.merge_kernel_size = merge_kernel_size
         self.merge_type = merge_type
-        self._attn_implementation = _attn_implementation
+        self.resolved_attn = resolved_attn
 
         # MM Projector config
         self.mm_projector_type = mm_projector_type
@@ -241,7 +241,7 @@ class KimiK3Config(ModelingConfig):
             vt_intermediate_size (int): Intermediate size in vision tower FFN.
             merge_kernel_size (tuple): Kernel size for patch merging.
             merge_type (str): Type of merge operation.
-            _attn_implementation (str): Attention implementation type.
+            resolved_attn (str): Attention implementation type.
 
         MM Projector Parameters (from MultiModalProjectorConfig):
             mm_projector_type (str): Type of multimodal projector.

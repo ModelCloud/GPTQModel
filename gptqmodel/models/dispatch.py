@@ -216,7 +216,7 @@ def resolve_dispatch_model(model, *, forward=None):
     mixed = (
         family == "llama"
         and rope.get("rope_type", "default") == "default"
-        and getattr(config, "_attn_implementation", None) in {"eager", "sdpa"}
+        and getattr(config, "resolved_attn", None) in {"eager", "sdpa"}
     )
     return DispatchModel(
         model,

@@ -140,7 +140,7 @@ CORE_ATTN_CLASSES = {"eager": CoreAttn, "sdpa": SdpaAttn}
 class SelfAttn(core.SelfAttn):
     def __init__(self, config, layer_number, device=None):
         super().__init__(config, layer_number, device=device)
-        self.core_attn = CORE_ATTN_CLASSES[config._attn_implementation](config, self.layer_number)
+        self.core_attn = CORE_ATTN_CLASSES[config.resolved_attn](config, self.layer_number)
 
     def forward(self, hidden_states, attention_mask, rotary_pos_emb, cache=None, **kwargs):
         # hidden_states: [b, sq, h]

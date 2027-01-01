@@ -19,7 +19,6 @@ from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
 from ..rotary import SPLIT_HALF, PatternRotaryEmbedding
 from ..runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     Cache,
     CausalLMOutputWithPast,
@@ -262,7 +261,7 @@ class Plamo3Attn(nn.Module):
         key = apply_rotary(key, key_cos.unsqueeze(1), key_sin.unsqueeze(1))
         query = apply_rotary(query, query_cos.unsqueeze(1), query_sin.unsqueeze(1))
 
-        backend = attn_backend_name(self.config._attn_implementation)
+        backend = attn_backend_name(self.config.resolved_attn)
         if backend == "sdpa" and attention_mask is not None and attention_mask.dtype != torch.bool:
             if attention_mask.is_floating_point():
                 visible = attention_mask > torch.finfo(attention_mask.dtype).min
@@ -273,9 +272,7 @@ class Plamo3Attn(nn.Module):
             # A decode tile must fit the sparse mask's 128-token blocks.
             kwargs.setdefault("kernel_options", {"BLOCK_M": 128, "BLOCK_N": 128})
 
-        attn = ALL_ATTN_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attn_forward
-        )
+        attn = self.config.attention_plan.kernel or eager_attn_forward
         context, weights = attn(
             self,
             query,

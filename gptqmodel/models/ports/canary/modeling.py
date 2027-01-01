@@ -17,7 +17,6 @@ from ..native.bart.modeling_bart import shift_tokens_right
 from ..native.dense_attention import DenseGqaAttn
 from ..native.parakeet.modeling_parakeet import ParakeetEncoder
 from ..runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPastAndCrossAttentions,
     DynamicCache,
     EncoderDecoderCache,
@@ -75,7 +74,7 @@ class CanaryAttn(DenseGqaAttn):
                 key, value = bank.update(key, value, self.layer_idx)
                 if cross:
                     cache.is_updated[self.layer_idx] = True
-        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_masked_grouped_attn)
+        attend = self.config.attention_plan.kernel or eager_masked_grouped_attn
         context, weights = attend(
             self, query, key, value, attention_mask, scaling=self.scaling,
             dropout=self.attention_dropout if self.training else 0.0, **kwargs,
@@ -174,8 +173,8 @@ class CanaryDecoder(CanaryModelBase):
 class CanaryModel(CanaryModelBase):
     def __init__(self, config):
         super().__init__(config)
-        config.encoder_config._attn_implementation = config._attn_implementation
-        config.decoder_config._attn_implementation = config._attn_implementation
+        config.encoder_config.resolved_attn = config.resolved_attn
+        config.decoder_config.resolved_attn = config.resolved_attn
         self.encoder = ParakeetEncoder(config.encoder_config)
         self.decoder = CanaryDecoder(config.decoder_config)
         self.post_init()

@@ -64,8 +64,8 @@ def _tiny_composite_config(attn_implementation):
 def test_composite_attention_backend_reaches_text_encoder(requested, expected):
     model = MusicgenForConditionalGeneration(_tiny_composite_config(requested))
 
-    assert model.config._attn_implementation == expected
-    assert model.decoder.config._attn_implementation == expected
+    assert model.config.resolved_attn == expected
+    assert model.decoder.config.resolved_attn == expected
     assert model.text_encoder.attn_implementation == expected
     assert all(layer.self_attn.attn_implementation == expected for layer in model.text_encoder.layers)
 
@@ -77,8 +77,8 @@ def test_switching_composite_backend_updates_text_encoder(attn_implementation):
 
     model.set_attn_implementation(other)
 
-    assert model.config._attn_implementation == other
-    assert model.decoder.config._attn_implementation == other
+    assert model.config.resolved_attn == other
+    assert model.decoder.config.resolved_attn == other
     assert model.text_encoder.attn_implementation == other
     assert all(layer.self_attn.attn_implementation == other for layer in model.text_encoder.layers)
 
@@ -91,7 +91,7 @@ def test_text_attention_matches_t5_reference(attn_implementation, dtype):
 
     config = _text_config()
     t5_config = transformers.T5Config(**config, is_decoder=False, has_relative_attention_bias=True)
-    t5_config._attn_implementation = attn_implementation
+    t5_config.resolved_attn = attn_implementation
 
     torch.manual_seed(41)
     reference = T5Attention(t5_config, has_relative_attention_bias=True, layer_idx=0).to(dtype).eval()
@@ -122,7 +122,7 @@ def test_text_attention_training_dropout_matches_t5_reference(attn_implementatio
 
     config = _text_config(dropout_rate=0.5)
     t5_config = transformers.T5Config(**config, is_decoder=False, has_relative_attention_bias=True)
-    t5_config._attn_implementation = attn_implementation
+    t5_config.resolved_attn = attn_implementation
 
     torch.manual_seed(1)
     reference = T5Attention(t5_config, has_relative_attention_bias=True, layer_idx=0).train()

@@ -64,7 +64,7 @@ def _tiny_config(**overrides):
     }
     values.update(overrides)
     config = JetNemotronConfig(**values)
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     return config
 
 

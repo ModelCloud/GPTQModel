@@ -87,7 +87,7 @@ def test_loaded_capabilities_and_cpu_diagnostics():
     wrapper = MODEL_MAP["llama"].__new__(MODEL_MAP["llama"])
     torch.nn.Module.__init__(wrapper)
     wrapper.model = torch.nn.Linear(2, 2)
-    wrapper.model.config = SimpleNamespace(model_type="llama", _attn_implementation="paged|sdpa")
+    wrapper.model.config = SimpleNamespace(model_type="llama", resolved_attn="paged|sdpa")
     assert wrapper.attn is ATTN.SDPA
     assert wrapper.supports(FEATURE.OMNI)
     assert TRAIT.ROPE in wrapper.traits

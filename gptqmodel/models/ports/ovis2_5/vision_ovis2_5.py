@@ -23,7 +23,6 @@ from ..model_entry import TypedModelBase
 from ..native.siglip.image_processing_pil_siglip import SiglipImageProcessorPil
 from ..rotary import VisionRotaryEmbedding
 from ..runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithNoAttention,
     GradientCheckpointingLayer,
     can_return_tuple,
@@ -174,9 +173,7 @@ class Siglip2Attn(nn.Module):
             queries = queries.squeeze(0)
             keys = keys.squeeze(0)
 
-        interface = ALL_ATTN_FUNCTIONS.get_interface(
-            "eager" if output_attentions else self.config._attn_implementation, eager_attn
-        )
+        interface = eager_attn if output_attentions else self.config.attention_plan.kernel or eager_attn
         dropout = self.dropout if self.training else 0.0
         outputs, weights = [], []
         cu = cu_seqlens.tolist()

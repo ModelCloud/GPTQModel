@@ -39,7 +39,7 @@ def test_biogpt_decoder_layer_matches_reference(device, implementation, dtype):
     options = _biogpt_options()
     local_config = BioGptConfig(**options)
     reference_config = transformers.BioGptConfig(**options)
-    local_config._attn_implementation = implementation
+    local_config.resolved_attn = implementation
     reference_config._attn_implementation = implementation
 
     torch.manual_seed(123)
@@ -96,7 +96,7 @@ def test_opt_attention_default_preserves_query_prescale(device, implementation, 
     }
     local_config = OPTConfig(**options)
     reference_config = transformers.OPTConfig(**options)
-    local_config._attn_implementation = implementation
+    local_config.resolved_attn = implementation
     reference_config._attn_implementation = implementation
 
     torch.manual_seed(123)

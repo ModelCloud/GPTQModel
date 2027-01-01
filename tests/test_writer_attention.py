@@ -79,7 +79,7 @@ class _DummyQuantizeConfig:
 class _DummyConfig:
     def __init__(self):
         self.attn_implementation = "flash_attention_2"
-        self._attn_implementation = "flash_attention_2"
+        self.resolved_attn = "flash_attention_2"
 
     def __deepcopy__(self, memo):
         clone = type(self)()
@@ -149,14 +149,14 @@ def test_save_quantized_strips_attention_before_serialization(tmp_path, monkeypa
     generation_snapshot = tracker["generation_snapshot"]
 
     assert "attn_implementation" not in config_snapshot
-    assert "_attn_implementation" not in config_snapshot
+    assert "resolved_attn" not in config_snapshot
     assert "attn_implementation" not in generation_snapshot
-    assert "_attn_implementation" not in generation_snapshot
+    assert "resolved_attn" not in generation_snapshot
 
     assert writer.model.config.attn_implementation == "flash_attention_2"
-    assert writer.model.config._attn_implementation == "flash_attention_2"
+    assert writer.model.config.resolved_attn == "flash_attention_2"
     assert writer.model.generation_config.attn_implementation == "flash_attention_2"
-    assert writer.model.generation_config._attn_implementation == "flash_attention_2"
+    assert writer.model.generation_config.resolved_attn == "flash_attention_2"
 
 
 def test_save_quantized_uses_live_generation_config_for_shell(tmp_path, monkeypatch):

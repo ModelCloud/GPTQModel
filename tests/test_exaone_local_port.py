@@ -264,7 +264,7 @@ def test_application_registered_attention_backend(monkeypatch):
     tokens = torch.tensor([[1, 3, 7, 8, 9]])
     expected = tiny_model(attn_implementation="sdpa")(tokens, use_cache=False).logits
     model = tiny_model(attn_implementation=name)
-    assert model.config._attn_implementation == name
+    assert model.config.resolved_attn == name
     actual = model(tokens, use_cache=False).logits
     assert len(calls) == model.config.num_hidden_layers
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)

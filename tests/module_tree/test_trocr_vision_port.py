@@ -124,7 +124,7 @@ def test_unmasked_sdpa_reads_all_image_patches():
     pixels = torch.sin(torch.arange(3 * 24**2).view(1, 3, 24, 24) / 41.0)
     expected = eager.encoder(pixels).last_hidden_state
     actual = sdpa.encoder(pixels).last_hidden_state
-    assert sdpa.encoder.config._attn_implementation == "sdpa"
+    assert sdpa.encoder.config.resolved_attn == "sdpa"
     torch.testing.assert_close(actual, expected, atol=2e-6, rtol=1e-4)
 
 

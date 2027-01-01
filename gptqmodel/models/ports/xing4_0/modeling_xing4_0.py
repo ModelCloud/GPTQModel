@@ -23,7 +23,6 @@ from ..native.deepseek_v3.modeling_deepseek_v3 import (
 )
 from ..rotary import RotaryEmbedding
 from ..runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     Cache,
     CausalLMOutputWithPast,
@@ -280,9 +279,7 @@ class Xing4_0Attn(nn.Module):
         if is_flash_attn_requested(self.config) and self.qk_head_dim != self.value_head_dim:
             value_states = F.pad(value_states, [0, self.qk_head_dim - self.value_head_dim])
 
-        attn_interface: Callable = ALL_ATTN_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attn_forward
-        )
+        attn_interface: Callable = self.config.attention_plan.kernel or eager_attn_forward
 
         attn_output, attn_weights = attn_interface(
             self,

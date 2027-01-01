@@ -26,7 +26,7 @@ def test_packed_dream_recomputes_bidirectional_canvas_and_interleaves_requests(t
     source = tmp_path / "dense"
     source.mkdir()
     config = tiny_config(use_cache=True, architectures=["DreamModel"])
-    config._attn_implementation = "sdpa"
+    config.resolved_attn = "sdpa"
     reference = DreamModel(config).eval()
     save_file(reference.state_dict(), source / "model.safetensors")
     config.to_json_file(source / "config.json")

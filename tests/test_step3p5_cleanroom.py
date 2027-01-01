@@ -1075,7 +1075,7 @@ def test_accelerated_attention_matches_frozen_logits(tmp_path, attn_implementati
     payload = _payload("hybrid", attention_dropout=0.25)
     source = _write_checkpoint(tmp_path / "model", payload=payload)
     model = _load(source, attn_implementation=attn_implementation)
-    assert model.config._attn_implementation == (attn_implementation or "sdpa")
+    assert model.config.resolved_attn == (attn_implementation or "sdpa")
     inputs = load_file(str(ROOT / "hybrid.inputs.safetensors"))
     expected = load_file(str(ROOT / "hybrid.expected.safetensors"))
 

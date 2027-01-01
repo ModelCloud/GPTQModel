@@ -115,9 +115,9 @@ def test_sdpa_matches_reference(mode):
     ref_config._attn_implementation = "sdpa"
     reference = transformers.Wav2Vec2ConformerForCTC(ref_config).eval()
     local_config = Wav2Vec2ConformerConfig(**options)
-    local_config._attn_implementation = "sdpa"
+    local_config.resolved_attn = "sdpa"
     model = Wav2Vec2ConformerForCTC(local_config).eval()
-    assert model.config._attn_implementation == "sdpa"
+    assert model.config.resolved_attn == "sdpa"
     weights = {checkpoint_key(name): value for name, value in reference.state_dict().items()}
     if mode == "rotary" and ROTARY_KEY not in weights:
         weights[ROTARY_KEY] = reference.wav2vec2_conformer.encoder.embed_positions.inv_freq

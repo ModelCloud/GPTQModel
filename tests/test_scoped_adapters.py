@@ -353,7 +353,7 @@ def test_mixed_lora_single_forward_and_independent_radix_roots(device, family, l
     }[family]
     config = config_cls(vocab_size=64, hidden_size=32, num_hidden_layers=1, intermediate_size=32,
                         num_attention_heads=4, num_key_value_heads=2, head_dim=8)
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     model = model_cls(config).eval()
     block = model.model.layers[0]
     # GQA has fewer KV channels, and Qwen2 also has a projection bias.

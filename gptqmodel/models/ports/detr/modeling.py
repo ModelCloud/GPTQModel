@@ -15,7 +15,7 @@ from ..d_fine.decoder import RegressionHead
 from ..d_fine.encoder import DFineFeedForward, DFineSelfAttn, FrozenBatchNorm
 from ..d_fine.modeling import DFineDetectionOutput
 from ..model_entry import TypedModelBase
-from ..runtime import ALL_ATTN_FUNCTIONS, can_return_tuple
+from ..runtime import can_return_tuple
 from .configuration import DetrConfig, TableTransformerConfig
 
 
@@ -67,7 +67,7 @@ class DetrAttn(DFineSelfAttn):
         def split(x):
             return x.unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
 
-        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, self.eager_attn_forward)
+        attend = self.config.attention_plan.kernel or self.eager_attn_forward
         q = split(self.q(query))
         scaling = self.head_dim**-0.5
         if self.config.scale_queries:

@@ -290,7 +290,7 @@ def _tiny_composite_config(model_type):
         ("head_dim", 8),
     ):
         setattr(text, key, value)
-    text._attn_implementation = "eager"
+    text.resolved_attn = "eager"
     # The invariant compares logits before/after a fold; a bf16 tiny model
     # would report the dtype's own rounding instead of fold error.
     for dtype_attr in ("dtype", "torch_dtype"):

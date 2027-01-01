@@ -10,7 +10,6 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.norm import gated_rms_norm, scan_gate_output, scan_precision
 
 from ...runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
     DynamicCache,
@@ -65,7 +64,7 @@ class FalconH1Attn(LlamaAttn):
         v = heads(self.v)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        backend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        backend = self.config.attention_plan.kernel or eager_attn_forward
         context, probs = backend(
             self,
             q,

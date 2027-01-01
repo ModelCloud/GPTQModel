@@ -24,7 +24,6 @@ from ..native.minimax.modeling_minimax import (
     MiniMaxRMSNorm,
     MiniMaxRotaryEmbedding,
 )
-from ..runtime import ALL_ATTN_FUNCTIONS
 from ..runtime import initialization as init
 from .configuration_minimax import MiniMaxText01Config
 
@@ -112,9 +111,7 @@ class MiniMaxText01Attn(MiniMaxAttn):
         query, key = _partial_rotate(query, cos, sin), _partial_rotate(key, cos, sin)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attn = ALL_ATTN_FUNCTIONS.get_interface(
-            self.config._attn_implementation or "eager", eager_masked_grouped_attn
-        )
+        attn = self.config.attention_plan.kernel or eager_masked_grouped_attn
         output, weights = attn(
             self,
             query,
@@ -248,9 +245,9 @@ class MiniMaxText01ForCausalLM(MiniMaxForCausalLM):
 
     def __init__(self, config):
         if not isinstance(config, MiniMaxText01Config):
-            implementation = config._attn_implementation
+            implementation = config.resolved_attn
             config = MiniMaxText01Config(**config.to_dict())
-            config._attn_implementation = implementation
+            config.resolved_attn = implementation
         MiniMaxModelBase.__init__(self, config)
         self.model = MiniMaxText01Model(config)
         self.vocab = config.vocab

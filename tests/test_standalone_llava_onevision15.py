@@ -42,7 +42,7 @@ def _onevision_source(tmp_path, device, *, publisher_names=False):
     options = configuration("LlavaOnevision15")
     options["vision_config"]["intermediate_size"] = 29
     config = LlavaOnevision15Config(**options, tie_word_embeddings=False, eos_token_id=None)
-    config._attn_implementation = "sdpa"
+    config.resolved_attn = "sdpa"
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(191)
         reference = LlavaOnevision15ForConditionalGeneration(config).eval()

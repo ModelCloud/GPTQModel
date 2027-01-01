@@ -33,7 +33,7 @@ def test_interleaved_native_decoder(family, spec, module, name, batch):
     base = f"gptqmodel.models.ports.native.{family}."
     config_class = getattr(importlib.import_module(base + spec["config_module"]), spec["config_class"])
     config = config_class.from_dict(spec["config"])
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     torch.manual_seed(128)
     model = getattr(importlib.import_module(base + module), name)(config).eval()
     dispatch = BaseQModel.continuous_dispatch(

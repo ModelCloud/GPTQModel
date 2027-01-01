@@ -33,7 +33,6 @@ from ..native.qwen2.modeling_qwen2 import eager_attn_forward
 from ..native.qwen2_moe.modeling_qwen2_moe import Qwen2MoeMLP
 from ..native.qwen3_moe.modeling_qwen3_moe import load_balancing_loss_func
 from ..runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPooling,
     GradientCheckpointingLayer,
     MoeModelOutputWithPast,
@@ -400,9 +399,7 @@ class InternS2MobiusVisionAttn(nn.Module):
         length = hidden_states.shape[0]
         q, k, v = self.project(hidden_states)
         q, k = apply_rotary_pos_emb_vision(q, k, *position_embeddings)
-        attn = ALL_ATTN_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attn_forward
-        )
+        attn = self.config.attention_plan.kernel or eager_attn_forward
         q, k, v = [tensor.transpose(0, 1).unsqueeze(0) for tensor in (q, k, v)]
         options = dict(scaling=self.scaling, is_causal=False, **kwargs)
         if is_flash_attn_requested(self.config):

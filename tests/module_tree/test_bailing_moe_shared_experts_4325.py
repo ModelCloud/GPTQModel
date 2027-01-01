@@ -105,7 +105,7 @@ def _tiny_bailing_hybrid(*, moe_intermediate_size):
         layer_types=["full_attention"],
         mlp_layer_types=["sparse"],
     )
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     torch.manual_seed(7)
     model = BailingHybridForCausalLM(config).eval()
     _convert_model_with_defuser(MODEL_MAP["bailing_hybrid"], model, cleanup_original=False)

@@ -52,7 +52,7 @@ def test_released_packed_projection_layout(name):
 @torch.inference_mode()
 def test_packed_generation_parity_and_committed_prefix(tmp_path, version, kind):
     reference = tiny_model(version, mask_token_id=35).eval()
-    reference.config._attn_implementation = "sdpa"
+    reference.config.resolved_attn = "sdpa"
     source = tmp_path / "source"
     source.mkdir()
     state = reference.state_dict()

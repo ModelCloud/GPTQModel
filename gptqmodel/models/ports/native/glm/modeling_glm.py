@@ -8,7 +8,6 @@ from torch import nn
 from gptqmodel_torch.activations import ACT2FN
 
 from ...runtime import (
-    ALL_ATTN_FUNCTIONS,
     GenerationMixin,
     GenericForSequenceClassification,
     GenericForTokenClassification,
@@ -77,7 +76,7 @@ class GlmAttn(nn.Module):
         value = project(self.v)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, self.eager_attn)
+        attn = self.config.attention_plan.kernel or self.eager_attn
         context, weights = attn(
             self,
             query,

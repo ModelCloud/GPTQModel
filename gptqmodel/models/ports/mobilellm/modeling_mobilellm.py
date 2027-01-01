@@ -29,7 +29,6 @@ from ..native.llama.modeling_llama import (
     eager_attn_forward,
 )
 from ..runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     Cache,
     CausalLMOutputWithPast,
@@ -154,7 +153,7 @@ class MobileLLMAttn(LlamaAttn):
         input_shape = hidden_states.shape[:-1]
         hidden_shape = (*input_shape, -1, self.head_dim)
         parts = self.config.pretraining_tp
-        sliced = parts > 1 and self.config._attn_implementation != "sdpa"
+        sliced = parts > 1 and self.config.resolved_attn != "sdpa"
 
         def project(module):
             return _column_sliced(hidden_states, module.weight, parts) if sliced else module(hidden_states)
@@ -170,9 +169,7 @@ class MobileLLMAttn(LlamaAttn):
             slot = self.layer_idx if cache_slot is None else cache_slot
             key_states, value_states = cache.update(key_states, value_states, slot)
 
-        attn_interface: Callable = ALL_ATTN_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attn_forward
-        )
+        attn_interface: Callable = self.config.attention_plan.kernel or eager_attn_forward
         attn_output, attn_weights = attn_interface(
             self,
             query_states,

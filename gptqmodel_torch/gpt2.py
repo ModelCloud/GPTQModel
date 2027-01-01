@@ -13,7 +13,7 @@ from .llama import _positive_float, _positive_int, _StandaloneDecoder, packed_gr
 
 
 def _backend_name(config):
-    implementation = config.get("_attn_implementation") or config.get("attn_implementation")
+    implementation = config.get("resolved_attn") or config.get("attn_implementation")
     return "sdpa" if implementation is None else implementation
 
 

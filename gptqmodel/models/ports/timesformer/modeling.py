@@ -11,7 +11,7 @@ from gptqmodel_torch.attention import eager_attn
 
 from ..depth_anything.modeling import DinoV2Embeddings
 from ..model_entry import TypedModelBase
-from ..runtime import ALL_ATTN_FUNCTIONS, BaseModelOutput, SequenceClassifierOutput, can_return_tuple, capture_outputs
+from ..runtime import BaseModelOutput, SequenceClassifierOutput, can_return_tuple, capture_outputs
 from ..runtime import initialization as init
 from ..vit.modeling import ViTEncoder, ViTLayer
 from .checkpoint import feature_key, normalize_checkpoint_state
@@ -45,7 +45,7 @@ class TimesformerAttn(nn.Module):
     def forward(self, hidden_states):
         shape = (*hidden_states.shape[:2], 3, self.config.attn_heads, self.head_dim)
         query, key, value = self.fused_qkv(hidden_states).reshape(shape).permute(2, 0, 3, 1, 4)
-        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn)
+        attend = self.config.attention_plan.kernel or eager_attn
         attended, weights = attend(
             self, query, key, value, None, scaling=self.head_dim ** -0.5,
             dropout=self.config.attention_dropout if self.training else 0.0,

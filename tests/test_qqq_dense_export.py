@@ -47,7 +47,7 @@ def source(tmp_path_factory):
         bos_token_id=1,
         eos_token_id=2,
     )
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     model = AutoModelForCausalLM.from_config(config).eval().half()
     model.save_pretrained(path)
     save_tokenizer(path)
@@ -153,7 +153,7 @@ def _source_with_bias(tmp_path):
         eos_token_id=2,
         attention_bias=True,
     )
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     model = AutoModelForCausalLM.from_config(config).eval().half()
     model.save_pretrained(source)
     save_tokenizer(source)

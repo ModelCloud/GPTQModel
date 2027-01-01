@@ -26,7 +26,7 @@ def test_ernie_eager_replay_preserves_captured_causality_without_batching():
         moe_intermediate_size=12, moe_k=2, moe_num_experts=3, moe_num_shared_experts=1,
         moe_layer_start_index=1,
     )
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(42)
         model = Ernie4_5_MoeForCausalLM(config).eval()

@@ -94,7 +94,7 @@ def test_gsq_method_checkpoint_roundtrip(tmp_path, method):
     config = LlamaConfig(vocab_size=128, hidden_size=hidden_size, intermediate_size=intermediate_size,
                          num_attention_heads=4, num_key_value_heads=4, num_hidden_layers=1,
                          attention_bias=False)
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     model = LlamaForCausalLM(config).half().eval()
     source = tmp_path / "dense"
     model.save(source)
@@ -292,7 +292,7 @@ def test_qqq_gsq_torch_checkpoint_roundtrip(tmp_path):
     torch.manual_seed(7)
     config = LlamaConfig(vocab_size=128, hidden_size=128, intermediate_size=256,
                          num_attention_heads=4, num_key_value_heads=4, num_hidden_layers=1)
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     model = LlamaForCausalLM(config).half().eval()
     source = tmp_path / "dense"
     model.save(source)

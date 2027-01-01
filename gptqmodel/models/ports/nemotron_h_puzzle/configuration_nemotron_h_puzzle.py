@@ -81,7 +81,7 @@ class NemotronHPuzzleConfig(NemotronHConfig):
             values.pop(key, None)
         values.update({k: v for k, v in blocks[layer_idx].items() if k != "block_type" and v is not None})
         config = NemotronHConfig.from_dict(values)
-        config._attn_implementation = self._attn_implementation
+        config.resolved_attn = self.resolved_attn
         return config
 
     def to_dict(self):

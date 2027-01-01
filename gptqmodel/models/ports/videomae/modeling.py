@@ -120,7 +120,7 @@ class VideoMAEDecoder(ViTEncoder):
             hidden_size=width, intermediate_size=config.decoder_intermediate_size,
             num_attention_heads=config.decoder_num_attention_heads, num_hidden_layers=config.decoder_num_hidden_layers,
             hidden_act=config.hidden_act, qkv_bias=config.qkv_bias, layer_norm_eps=config.layer_norm_eps,
-            attention_dropout=config.attention_dropout, attn_implementation=config._attn_implementation,
+            attention_dropout=config.attention_dropout, attn_implementation=config.resolved_attn,
         ))
         for layer in self.layers:
             layer.self_attn.k.register_parameter("bias", None)

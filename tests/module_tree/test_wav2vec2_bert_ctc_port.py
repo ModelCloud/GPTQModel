@@ -121,9 +121,9 @@ def test_sdpa_matches_reference():
     ref_config._attn_implementation = "sdpa"
     reference = transformers.Wav2Vec2BertForCTC(ref_config).eval()
     local_config = Wav2Vec2BertConfig(**options)
-    local_config._attn_implementation = "sdpa"
+    local_config.resolved_attn = "sdpa"
     model = Wav2Vec2BertForCTC(local_config).eval()
-    assert model.config._attn_implementation == "sdpa"
+    assert model.config.resolved_attn == "sdpa"
     weights = {checkpoint_key(name): tensor for name, tensor in reference.state_dict().items()}
     model.load_state_dict(weights, strict=True)
 
@@ -213,7 +213,7 @@ def test_bert_encoder_masked_features_and_states(adapter):
     transformers = pytest.importorskip("transformers")
     options = settings(architectures=["Wav2Vec2BertModel"], add_adapter=adapter)
     config = transformers.Wav2Vec2BertConfig(**options)
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     reference = transformers.Wav2Vec2BertModel(config).eval()
     model = Wav2Vec2BertModel(Wav2Vec2BertConfig(**options)).eval()
     key = Wav2Vec2BertEncoderQModel.checkpoint_key_for_load
@@ -260,7 +260,7 @@ def test_standalone_bert_encoder_round_trip(tmp_path, method):
     packed = GPTQModel.load(output, placement=PlacementConfig(device="cpu"), **options)
     assert type(packed.model) is Wav2Vec2BertModel
     assert wrapped.attn is packed.attn is ATTN.SDPA
-    assert packed.model.encoder.layers[0].self_attn.config._attn_implementation == "sdpa"
+    assert packed.model.encoder.layers[0].self_attn.config.resolved_attn == "sdpa"
     assert packed.tokenizer is None
     for block in packed.model.encoder.layers:
         assert sum(hasattr(module, "qweight") for module in block.modules()) == 8

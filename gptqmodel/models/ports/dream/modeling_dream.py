@@ -39,7 +39,6 @@ from ..native.qwen2.modeling_qwen2 import (
     repeat_kv,
 )
 from ..runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     Cache,
     DynamicCache,
@@ -128,9 +127,7 @@ class DreamAttn(nn.Module):
         if cache is not None:
             key_states, value_states = cache.update(key_states, value_states, self.layer_idx)
 
-        attn_interface = ALL_ATTN_FUNCTIONS.get_interface(
-            self.config._attn_implementation, dream_eager_attn_forward
-        )
+        attn_interface = self.config.attention_plan.kernel or dream_eager_attn_forward
         attn_output, attn_weights = attn_interface(
             self,
             query_states,
@@ -214,7 +211,7 @@ class DreamBaseModel(DreamModelBase):
         self.layers = nn.ModuleList(
             [DreamDecoderLayer(config, layer_idx) for layer_idx in range(config.layers_hidden)]
         )
-        self._attn_implementation = config._attn_implementation
+        self.resolved_attn = config.resolved_attn
         self.norm = DreamRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.rotary_emb = DreamRotaryEmbedding(config=config)
 

@@ -36,7 +36,7 @@ class _MoonVision(MoonViT, nn.Module):
             raise ValueError("MoonViT attention head width must be divisible by four")
         self.patch_size = geometry["patch_size"]
         self.width = geometry["hidden_size"]
-        self.build_vision(SimpleNamespace(**geometry, merge_kernel_size=(2, 2), _attn_implementation="sdpa"))
+        self.build_vision(SimpleNamespace(**geometry, merge_kernel_size=(2, 2), resolved_attn="sdpa"))
 
     def forward(self, pixel_values, grid_hws):
         if (

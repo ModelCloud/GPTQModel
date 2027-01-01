@@ -397,7 +397,7 @@ def test_loader_loads_package_tokenizer(work_dir):
 def test_greedy_generation_uses_cache_and_matches_manual_steps():
     torch.manual_seed(31)
     config = tiny_config(num_hidden_layers=2)
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     model = Phi3SmallForCausalLM(config).eval()
     randomize(model)
     ids = torch.tensor([[5, 7, 9, 11, 13, 15, 17, 19]])
@@ -437,7 +437,7 @@ def test_continuous_dispatch_matches_cached_generation():
 def test_output_hidden_states_and_sparse_attention_contract():
     torch.manual_seed(37)
     config = tiny_config(num_hidden_layers=4)
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     model = Phi3SmallForCausalLM(config).eval()
     randomize(model, seed=37)
     ids = torch.tensor([[3, 5, 7, 9, 11, 13, 15, 17]])
@@ -462,7 +462,7 @@ def test_dense_only_model_captures_causal_attention_weights():
     config = tiny_config(
         num_hidden_layers=2, dense_attention_every_n_layers=1
     )
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     model = Phi3SmallForCausalLM(config).eval()
     randomize(model, seed=41)
     ids = torch.tensor([[3, 5, 7, 9, 11, 13]])
@@ -493,7 +493,7 @@ def test_dense_only_model_captures_causal_attention_weights():
 def test_loss_matches_shifted_cross_entropy():
     torch.manual_seed(43)
     config = tiny_config(num_hidden_layers=2)
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     model = Phi3SmallForCausalLM(config).eval()
     randomize(model, seed=43)
     ids = torch.tensor([[3, 5, 7, 9, 11, 13]])
@@ -514,7 +514,7 @@ def test_tiny_awq_quantize_save_reload(work_dir, attention_backend):
 
     torch.manual_seed(47)
     config = tiny_config(num_hidden_layers=2, pad_token_id=None)
-    config._attn_implementation = attention_backend
+    config.resolved_attn = attention_backend
     model = Phi3SmallForCausalLM(config).eval()
     randomize(model, seed=47)
     source = work_dir / "source"
@@ -658,7 +658,7 @@ def test_sparse_attention_rejects_unsupported_query_key_length_pair():
         blocksparse_block_size=4,
         blocksparse_num_local_blocks=2,
     )
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     model = Phi3SmallForCausalLM(config).eval()
     with torch.inference_mode():
         prefill = model(
@@ -752,7 +752,7 @@ def test_sparse_attention_rejects_static_cache_before_writing():
 def test_embedding_replacement_is_used_for_input_ids():
     torch.manual_seed(53)
     config = tiny_config(num_hidden_layers=1)
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     model = Phi3SmallForCausalLM(config).eval()
     original = model.get_input_embeddings()
     assert original is model.model.token_embedding
@@ -783,7 +783,7 @@ def test_embedding_replacement_is_used_for_input_ids():
 def test_default_rope_phase_tables_and_logits_use_fp32():
     torch.manual_seed(59)
     config = tiny_config(num_hidden_layers=1)
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     model = Phi3SmallForCausalLM(config).eval().to(torch.bfloat16)
     ids = torch.tensor([[1, 2, 3, 4]])
     positions = torch.arange(ids.shape[1]).unsqueeze(0)

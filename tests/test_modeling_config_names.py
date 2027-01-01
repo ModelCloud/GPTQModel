@@ -108,7 +108,7 @@ def test_direct_native_constructor_normalizes_generic_config(omni_port):
     model = Lfm3Model(config=supplied).eval()
     assert reference.config is owned and type(model.config) is LocalConfig
     assert model.config.layers_hidden == len(model.layers) == 2 and model.config.vocab == 96
-    assert model.config._attn_implementation == "eager"
+    assert model.config.resolved_attn == "eager"
     assert supplied.to_dict() == original
     assert next(iter(inspect.signature(Lfm3Model).parameters)) == "config"
     model.load_state_dict(reference.state_dict(), strict=True)
@@ -184,7 +184,7 @@ def test_direct_native_construction_from_external_metadata(family):
     assert supplied.to_dict() == original
     assert model.config.vocab == 96
     assert model.config.layers_hidden == 2
-    assert model.config._attn_implementation == "eager"
+    assert model.config.resolved_attn == "eager"
 
 
 @pytest.mark.parametrize("causal_lm", [False, True], ids=["decoder", "causal_lm"])
@@ -192,7 +192,7 @@ def test_direct_native_constructor_rejects_foreign_config_before_serializing(cau
     from gptqmodel.models.ports.native.lfm3.modeling_lfm3 import Lfm3ForCausalLM, Lfm3Model
 
     class Foreign:
-        _attn_implementation = "eager"
+        resolved_attn = "eager"
         _experts_implementation = "eager"
 
         def to_dict(self):
@@ -221,7 +221,7 @@ def test_direct_native_constructor_preserves_nested_package_config_implementatio
             "vision_config": ConfigBase.from_dict(payload["vision_config"]),
         },
     )
-    supplied._attn_implementation = attn_implementation
+    supplied.resolved_attn = attn_implementation
     supplied._experts_implementation = experts_implementation
     original = supplied.to_dict()
 
@@ -231,7 +231,7 @@ def test_direct_native_constructor_preserves_nested_package_config_implementatio
     assert model.model.language_model.config._experts_implementation == "eager"
     assert model.config._experts_implementation == "grouped_mm"
     assert supplied.to_dict() == original
-    assert supplied.text_config._attn_implementation == "eager"
+    assert supplied.text_config.resolved_attn == "eager"
     assert supplied.text_config._experts_implementation == "eager"
 
     owned = Qwen3_5MoeConfig.from_dict(

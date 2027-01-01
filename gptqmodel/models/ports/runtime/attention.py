@@ -1,18 +1,20 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Attention backends selected by ``config._attn_implementation``.
+"""Attention backends selected by ``config.resolved_attn``.
 
-Modeling code calls ``ALL_ATTN_FUNCTIONS.get_interface(...)`` with its own
-eager implementation as the default. The SDPA and paged-eager backends live
+Native layers use the prebound kernel or their own eager implementation. The SDPA and paged-eager backends live
 here so a port never imports ``transformers.modeling_utils``; flex attention
 is package-owned and the optional flash kernels are loaded on demand.
 """
 
 import logging
+from collections.abc import Callable
+from dataclasses import dataclass
 
 import torch
 from torch import nn
 
+from gptqmodel.capabilities import ATTN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
 
 from .flash_attention import flash_attn_forward
@@ -192,7 +194,7 @@ def attn_backend_name(implementation: str | None) -> str | None:
 
 
 class AttnInterface(dict):
-    """Registry of attention backends keyed by ``config._attn_implementation``."""
+    """Registry of attention backends keyed by ``config.resolved_attn``."""
 
     _global_mapping = {
         "flash_attention_4": flash_attn_forward,
@@ -214,3 +216,27 @@ class AttnInterface(dict):
 
 
 ALL_ATTN_FUNCTIONS = AttnInterface()
+
+
+@dataclass(frozen=True, slots=True)
+class AttentionPlan:
+    """Immutable per-component dispatch. Each port supplies its own eager kernel."""
+
+    name: str | None
+    backend: ATTN | None
+    kernel: Callable | None
+    mask: Callable | None
+
+
+_BACKENDS = {backend.value: backend for backend in ATTN}
+
+
+def resolve_attention(name: str | None) -> AttentionPlan:
+    """Resolve both registries once during construction or an explicit switch."""
+    from .masking import ALL_MASK_ATTN_FUNCTIONS
+
+    backend = attn_backend_name(name) if isinstance(name, str) else None
+    kernel = ALL_ATTN_FUNCTIONS.get_interface(name, None) if backend else None
+    mask = ALL_MASK_ATTN_FUNCTIONS[backend] if backend in ALL_MASK_ATTN_FUNCTIONS._global_mapping else None
+    # Keep the full request for validation and paged-cache routing.
+    return AttentionPlan(name, _BACKENDS.get(backend), kernel, mask)

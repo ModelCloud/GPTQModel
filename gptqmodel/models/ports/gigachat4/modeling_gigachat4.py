@@ -27,7 +27,6 @@ from ..model_entry import TypedModelBase
 from ..rope_parameters import yarn_apply_mscale
 from ..rotary import RotaryEmbedding
 from ..runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     Cache,
     CausalLMOutputWithPast,
@@ -497,7 +496,7 @@ class GigaChat4Attn(nn.Module):
         if position_embeddings is None:
             raise ValueError("GigaChat4 attention requires position_embeddings")
         cos, sin = position_embeddings
-        backend = _attn_backend_name(self.config._attn_implementation)
+        backend = _attn_backend_name(self.config.resolved_attn)
         if self.is_dsa and backend not in (None, "eager", "sdpa"):
             raise ValueError(
                 f"GigaChat4 sparse attention requires eager or sdpa, got {backend!r}"
@@ -585,9 +584,7 @@ class GigaChat4Attn(nn.Module):
             else:
                 attention_mask = _additive_mask(allowed, query_states.dtype)
 
-        attn_interface = ALL_ATTN_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attn_forward
-        )
+        attn_interface = self.config.attention_plan.kernel or eager_attn_forward
         attn_output, attn_weights = attn_interface(
             self,
             query_states,

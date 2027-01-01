@@ -161,13 +161,13 @@ def ensure_decode_fast_path_is_available(
         xpu_available = is_torch_xpu_available()
         fa_xpu = is_flash_attn_requested(config, version=2) and xpu_available
         if fa_cuda or fa_xpu:  # Block table is only supported on these
-            flash_attn_with_kvcache = _flash_attn_with_kvcache(config._attn_implementation)
+            flash_attn_with_kvcache = _flash_attn_with_kvcache(config.resolved_attn)
             # Throw a warning only if the decode fast path was requested by the user
             if flash_attn_with_kvcache is None:
                 if user_requested:
                     logger.warning(
                         f"Although {cb_config.max_blocks_per_request = }, the decode fast path is not available "
-                        f"because `flash_attn_with_kvcache` is not available for {config._attn_implementation = }."
+                        f"because `flash_attn_with_kvcache` is not available for {config.resolved_attn = }."
                     )
                 cb_config.max_blocks_per_request = 0
         # Specific warning for unsupported attention implementation/device combinations
@@ -178,7 +178,7 @@ def ensure_decode_fast_path_is_available(
                     "because the attention implementation and device combination is not supported. Supported "
                     "combinations are Flash Attention 2/3 on CUDA, or Flash Attention 2 on XPU through "
                     "`kernels-community/flash-attn2`. "
-                    f"Got {config._attn_implementation = }, {cuda_available = }, {xpu_available = }."
+                    f"Got {config.resolved_attn = }, {cuda_available = }, {xpu_available = }."
                 )
             cb_config.max_blocks_per_request = 0
 

@@ -426,7 +426,7 @@ def test_cache_prefill_single_chunk_generation_and_safetensors(tmp_path, dtype, 
     m.save(tmp_path)
     assert list(tmp_path.glob("*.safetensors")) and not list(tmp_path.glob("*.bin"))
     loaded = NanbeigeForCausalLM.load(tmp_path, dtype=dtype, attn_implementation=attention)
-    assert loaded.config._attn_implementation == attention
+    assert loaded.config.resolved_attn == attention
     for key, value in m.state_dict().items():
         torch.testing.assert_close(loaded.state_dict()[key], value, atol=0, rtol=0)
     with torch.inference_mode():

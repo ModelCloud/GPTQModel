@@ -443,7 +443,7 @@ def _glm_vision_source(path, family):
     if hasattr(model_class, "_from_config"):
         model = model_class._from_config(config, attn_implementation="eager").half().eval()
     else:
-        config._attn_implementation = "eager"
+        config.resolved_attn = "eager"
         model = model_class(config).half().eval()
     if moe:
         model.set_experts_implementation("eager")
@@ -609,7 +609,7 @@ def _glm_vision_packed_reference(path, device, family):
     if hasattr(model_class, "_from_config"):
         model = model_class._from_config(config, attn_implementation="eager")
     else:
-        config._attn_implementation = "eager"
+        config.resolved_attn = "eager"
         model = model_class(config)
     model = model.to(device, torch.float16)
     if family == "glm4v_moe":

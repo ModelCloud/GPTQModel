@@ -14,7 +14,6 @@ from gptqmodel_torch.mla_config import typed_projection
 
 from ...dbrx_ops import apply_rotary_pos_emb, eager_attn_forward
 from ...runtime import (
-    ALL_ATTN_FUNCTIONS,
     DynamicCache,
     MoeCausalLMOutputWithPast,
     MoeModelOutputWithPast,
@@ -125,7 +124,7 @@ class DeepseekV3Attn(nn.Module):
         return torch.cat((q, qr), -1), key, value, latent_q
 
     def _attend(self, hidden_states, query, key, value, attention_mask, **kwargs):
-        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attend = self.config.attention_plan.kernel or eager_attn_forward
         result, weights = attend(
             self,
             query,

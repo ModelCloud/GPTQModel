@@ -468,8 +468,8 @@ def test_native_attention_backend_capability_and_numerical_parity(tmp_path, layo
         return
     sdpa = Ovis.load(tmp_path, attn_implementation="sdpa").eval()
     ids, pixels = inputs_for(source)
-    assert sdpa.llm.config._attn_implementation == "sdpa"
-    assert sdpa.visual_tokenizer.backbone.vision_model.config._attn_implementation == "sdpa"
+    assert sdpa.llm.config.resolved_attn == "sdpa"
+    assert sdpa.visual_tokenizer.backbone.vision_model.config.resolved_attn == "sdpa"
     with torch.no_grad():
         expected = source(ids, pixel_values=pixels, use_cache=False).logits
         actual = sdpa(ids, pixel_values=pixels, use_cache=False).logits

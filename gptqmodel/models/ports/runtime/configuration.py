@@ -539,7 +539,7 @@ class ConfigBase(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfig
 
         # Attention/Experts implementation to use, if relevant (it sets it recursively on sub-configs)
         self._output_attentions: bool | None = kwargs.pop("output_attentions", False)
-        self._attn_implementation: str | None = kwargs.pop("attn_implementation", None)
+        self.resolved_attn: str | None = kwargs.pop("attn_implementation", None)
         self._experts_implementation: str | None = kwargs.pop("experts_implementation", None)
 
         # HeterogeneousConfigMixin: `per_layer_config` should be applied last, as heterogeneity needs to have all of the other kwargs set
@@ -549,6 +549,8 @@ class ConfigBase(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfig
         ignored_keys = {
             "_attn_implementation",
             "_attn_implementation_internal",
+            "resolved_attn",
+            "attention_plan",
             "_experts_implementation",
             "_experts_implementation_internal",
         }
@@ -637,21 +639,27 @@ class ConfigBase(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfig
     @output_attentions.setter
     def output_attentions(self, value: bool):
         # If we set `output_attentions` explicitly before the attn implementation, dispatch eager
-        if value and self._attn_implementation is None:
-            self._attn_implementation = "eager"
-        if value and self._attn_implementation != "eager":
+        if value and self.resolved_attn is None:
+            self.resolved_attn = "eager"
+        if value and self.resolved_attn != "eager":
             raise ValueError(
                 "The `output_attentions` attribute is not supported when using the `attn_implementation` set to "
-                f"{self._attn_implementation}. Please set it to 'eager' instead."
+                f"{self.resolved_attn}. Please set it to 'eager' instead."
             )
         self._output_attentions = value
 
-    @property
-    def _attn_implementation(self):
-        return self._attn_implementation_internal
+    def bind_attention(self, name: str | None) -> None:
+        """Bind this component only, after resolving shared configuration owners."""
+        from .attention import resolve_attention
 
-    @_attn_implementation.setter
-    def _attn_implementation(self, value: str | dict | None):
+        self.attention_plan = resolve_attention(name)
+
+    @property
+    def resolved_attn(self):
+        return self.attention_plan.name
+
+    @resolved_attn.setter
+    def resolved_attn(self, value: str | dict | None):
         """We set it recursively on the sub-configs as well"""
         _keep = object()
 
@@ -684,10 +692,10 @@ class ConfigBase(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfig
                     continue
                 if isinstance(subconfig, ConfigBase):
                     _validate_scalar(subconfig, seen_cfgs)
-                elif not hasattr(subconfig, "_attn_implementation"):
+                elif not hasattr(subconfig, "resolved_attn"):
                     raise ValueError(
                         f"Sub-config {subconfig_key!r} of {type(cfg).__name__} does not support "
-                        f"setting `_attn_implementation` (got {type(subconfig).__name__})."
+                        f"setting `resolved_attn` (got {type(subconfig).__name__})."
                     )
 
         def _validate_mapping(cfg, mapping: dict, seen_dicts: set[int], seen_cfgs: set[int]) -> None:
@@ -712,10 +720,10 @@ class ConfigBase(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfig
                     target = getattr(cfg, key, None)
                     if target is None:
                         continue
-                    if not isinstance(target, ConfigBase) and not hasattr(target, "_attn_implementation"):
+                    if not isinstance(target, ConfigBase) and not hasattr(target, "resolved_attn"):
                         raise ValueError(
                             f"Sub-config {key!r} of {type(cfg).__name__} does not support "
-                            f"setting `_attn_implementation` (got {type(target).__name__})."
+                            f"setting `resolved_attn` (got {type(target).__name__})."
                         )
                     if isinstance(sub_value, dict):
                         if isinstance(target, ConfigBase):
@@ -732,13 +740,13 @@ class ConfigBase(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfig
         else:
             _validate_scalar(self, set())
         # Set if for current config
-        current_attn = getattr(self, "_attn_implementation", None)
+        current_attn = getattr(self, "resolved_attn", None)
         if isinstance(value, dict):
             unwrapped = _unwrap_root(self, value[""]) if "" in value else _keep
             attn_implementation = current_attn if unwrapped is _keep else unwrapped
         else:
             attn_implementation = value
-        self._attn_implementation_internal = attn_implementation
+        self.bind_attention(attn_implementation)
 
         # Set it recursively on the subconfigs
         for subconfig_key in self.sub_configs:
@@ -751,7 +759,7 @@ class ConfigBase(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfig
                     sub_implementation = _unwrap_root(subconfig, sub_implementation)
                     if sub_implementation is _keep:
                         continue
-                subconfig._attn_implementation = sub_implementation
+                subconfig.resolved_attn = sub_implementation
 
     @property
     def _experts_implementation(self):
@@ -796,10 +804,10 @@ class ConfigBase(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfig
         return super().__getattribute__(key)
 
     def validate_output_attentions(self):
-        if self.output_attentions and self._attn_implementation not in ["eager", None]:
+        if self.output_attentions and self.resolved_attn not in ["eager", None]:
             raise ValueError(
                 "The `output_attentions` attribute is not supported when using the `attn_implementation` set to "
-                f"{self._attn_implementation}. Please set it to 'eager' instead."
+                f"{self.resolved_attn}. Please set it to 'eager' instead."
             )
 
     def validate_architecture(self):
@@ -1527,7 +1535,7 @@ class ConfigBase(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfig
             "_is_quantized",
             "_auto_class",
             "_commit_hash",
-            "_attn_implementation_internal",
+            "attention_plan",
             "_experts_implementation_internal",
             "_post_init_done",
             "ignore_keys_at_rope_validation",

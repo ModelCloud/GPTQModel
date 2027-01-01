@@ -320,7 +320,7 @@ def test_gptqmodel_load_of_a_transformers_saved_moe_checkpoint(family, tmp_path)
 
     # Oracle: the native class given Defuser's own treatment, on the same attention backend.
     defuser.convert_model(reloaded_native, cleanup_original=True)
-    reloaded_native.set_attn_implementation(model.config._attn_implementation)
+    reloaded_native.set_attn_implementation(model.config.resolved_attn)
     ids = torch.randint(3, 30, (2, 7), generator=torch.Generator().manual_seed(0))
     with _serial_matmul(), torch.no_grad():
         _assert_native_logits(model(input_ids=ids).logits, reloaded_native(input_ids=ids).logits, family)

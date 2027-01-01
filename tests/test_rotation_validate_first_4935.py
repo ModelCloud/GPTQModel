@@ -84,7 +84,7 @@ def _build_qmodel(tmp_path: Path, quantization) -> LlamaQModel:
         eos_token_id=2,
         pad_token_id=0,
     )
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     torch.manual_seed(1234)
     model = LlamaForCausalLM(config).eval()
     model.save(source)

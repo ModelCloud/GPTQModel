@@ -202,7 +202,7 @@ def test_native_exact_owner_and_forward_cache(layout, kv_heads, bias):
 def test_media_native_parity_cache_and_greedy_beam(dtype, attention, kind):
     torch.manual_seed(7039)
     config = tiny_config()
-    config._attn_implementation = attention
+    config.resolved_attn = attention
     model = QwenDriveForConditionalGeneration(config).to(dtype).eval()
     reference = native_reference(model)
     inputs = {"input_ids": torch.tensor([[1, 7, 11, 13, 8]])} if kind == "text" else media_inputs(kind, dtype)

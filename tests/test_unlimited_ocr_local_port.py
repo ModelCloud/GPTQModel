@@ -146,7 +146,7 @@ def tiny_config(kv_heads=4, bias=False, dtype=torch.float32, layout="mixed"):
                                "image_size": 8, "patch_size": 1},
         }, image_token_id=3, dtype=dtype,
     )
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     return config
 
 

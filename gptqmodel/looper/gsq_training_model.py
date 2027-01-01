@@ -288,7 +288,7 @@ def quantize_llama_gsq_model(model, documents, *, bits, group_size, gsq=None, la
                          "validation_documents": (None if validation_documents is None else
                                                _checkpoint_documents_digest(validation_documents)),
                          "capture_batch_size": capture_batch_size,
-                         "attention_implementation": getattr(model.config, '_attn_implementation', None),
+                         "attention_implementation": getattr(model.config, 'resolved_attn', None),
                          "device": str(device),
                          "deterministic_algorithms": torch.are_deterministic_algorithms_enabled()}
         if distributed is not None:
@@ -696,7 +696,7 @@ def quantize_llama_gsq_public(wrapper, *, calibration, tokenizer, backend, unsup
     devices = {p.device for p in wrapper.model.parameters()}
     if len(devices) != 1 or next(iter(devices)).type not in ('cpu', 'cuda'):
         raise ValueError('Public staged GSQ requires a materialized model on one CPU/CUDA device')
-    if wrapper.model.config._attn_implementation != 'eager':
+    if wrapper.model.config.resolved_attn != 'eager':
         raise ValueError('Public staged GSQ requires eager attention')
     if tokenizer is not None:
         wrapper.tokenizer = tokenizer

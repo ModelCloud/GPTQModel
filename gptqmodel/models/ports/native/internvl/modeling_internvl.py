@@ -9,7 +9,6 @@ from torch import nn
 from gptqmodel_torch.activations import ACT2FN
 
 from ...runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutput,
     BaseModelOutputWithPooling,
     GenerationMixin,
@@ -108,7 +107,7 @@ class InternVLVisionAttn(nn.Module):
         q = heads(self.q_norm(self.q(hidden_states)))
         k = heads(self.k_norm(self.k(hidden_states)))
         v = heads(self.v(hidden_states))
-        fn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        fn = self.config.attention_plan.kernel or eager_attn_forward
         y, weights = fn(
             self,
             q,

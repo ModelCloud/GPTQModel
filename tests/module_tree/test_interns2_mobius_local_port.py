@@ -67,7 +67,7 @@ def _tiny_model():
         json.loads((FIXTURES / "tiny.json").read_text(encoding="utf-8"))
     )
     for current in (config, config.text_config, config.vision_config):
-        current._attn_implementation = "eager"
+        current.resolved_attn = "eager"
     model = InternS2MobiusForConditionalGeneration(config).eval()
     model.load_state_dict(
         {

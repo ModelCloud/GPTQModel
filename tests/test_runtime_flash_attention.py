@@ -25,7 +25,7 @@ def _reset_kernel_cache():
 
 
 class _Config:
-    _attn_implementation = "flash_attention_2"
+    resolved_attn = "flash_attention_2"
 
 
 class _Attn(nn.Module):
@@ -431,7 +431,7 @@ def test_requested_flash_generation_reaches_kernel_resolver(monkeypatch, version
 
     monkeypatch.setattr(flash_attention, "_import_kernel_module", resolve)
     module = _Attn()
-    module.config._attn_implementation = requested
+    module.config.resolved_attn = requested
     forward = runtime_attention.ALL_ATTN_FUNCTIONS.get_interface(requested, None)
     forward(module, *_qkv(), None)
     assert calls == [requested]

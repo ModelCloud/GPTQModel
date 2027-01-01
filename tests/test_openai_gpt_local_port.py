@@ -58,7 +58,7 @@ def test_openai_gpt_matches_reference_with_attention_outputs(device, dtype):
     torch.manual_seed(17)
     local = OpenAIGPTLMHeadModel(local_config)
     reference = transformers.OpenAIGPTLMHeadModel(reference_config)
-    assert local.config._attn_implementation == "eager"
+    assert local.config.resolved_attn == "eager"
     assert reference.config._attn_implementation == "eager"
     local.load_state_dict(_local_state_from_reference(reference), strict=True)
     local = local.to(device=device, dtype=dtype).eval()

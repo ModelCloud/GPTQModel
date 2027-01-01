@@ -28,7 +28,7 @@ def _reference(legacy):
     for key in ("model_type", "audio_processor", "embd_layer", "phi4mm_rope_type", "vision_lora", "speech_lora"):
         config.pop(key, None)
     native = Phi4MultimodalConfig(**config)
-    native._attn_implementation = "eager"
+    native.resolved_attn = "eager"
     return Phi4MultimodalForCausalLM(native).eval()
 
 

@@ -13,7 +13,6 @@ from ..d_fine.encoder import DFineFeedForward
 from ..d_fine.modeling import DFineDetectionOutput
 from ..dab_detr.modeling import anchor_embedding
 from ..depth_anything.modeling import DinoV2Embeddings, DinoV2Layer, DinoV2ModelBase
-from ..runtime import ALL_ATTN_FUNCTIONS
 from ..runtime.deformable import DeformableAttn, feature_centers
 from .checkpoint import normalize
 from .configuration import RfDetrConfig
@@ -125,7 +124,7 @@ class QueryAttn(nn.Module):
         q, k = F.linear(x + p, w_qk, b_qk).chunk(2, -1)
         v = F.linear(x, w_v, b_v)
         q, k, v = (a.unflatten(-1, (self.attn_heads, self.head_dim)).transpose(1, 2) for a in (q, k, v))
-        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, encoder_eager_attn)
+        attend = self.config.attention_plan.kernel or encoder_eager_attn
         attended, _ = attend(
             self,
             q,

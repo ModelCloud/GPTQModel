@@ -14,7 +14,6 @@ from gptqmodel_torch.nn import rotate_half as rotate_half
 from ...residual_paths import lpcd_gqa
 from ...rotary import RotaryEmbedding
 from ...runtime import (
-    ALL_ATTN_FUNCTIONS,
     GenerationMixin,
     GenericForQuestionAnswering,
     GenericForSequenceClassification,
@@ -58,7 +57,7 @@ class LlamaAttn(DenseGqaAttn):
                 return self.out(context.reshape(batch, length, -1)), None
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx, kwargs=kwargs)
-        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attn = self.config.attention_plan.kernel or eager_attn_forward
         context, weights = attn(
             self, query, key, value, attention_mask, scaling=self.scaling,
             dropout=self.attention_dropout if self.training else 0.0, **kwargs,

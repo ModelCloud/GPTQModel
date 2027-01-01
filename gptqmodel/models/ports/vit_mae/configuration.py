@@ -29,5 +29,5 @@ class ViTMAEConfig(ViTConfig):
             hidden_size=self.decoder_hidden_size, intermediate_size=self.decoder_intermediate_size,
             num_attention_heads=self.decoder_num_attention_heads, num_hidden_layers=self.decoder_num_hidden_layers,
             hidden_act=self.hidden_act, qkv_bias=self.qkv_bias, layer_norm_eps=self.layer_norm_eps,
-            attention_dropout=self.attention_dropout, attn_implementation=self._attn_implementation,
+            attention_dropout=self.attention_dropout, attn_implementation=self.resolved_attn,
         )

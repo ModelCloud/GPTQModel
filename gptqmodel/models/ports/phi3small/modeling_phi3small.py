@@ -391,7 +391,7 @@ class Phi3SmallAttn(nn.Module):
         **kwargs,
     ):
         batch, length, _ = hidden_states.shape
-        if self.is_dense and attention_mask is None and self.config._attn_implementation == "sdpa":
+        if self.is_dense and attention_mask is None and self.config.resolved_attn == "sdpa":
             if sdpa_mask is None:
                 position_ids = kwargs.get("position_ids")
                 if (
@@ -433,7 +433,7 @@ class Phi3SmallAttn(nn.Module):
 
         if self.is_dense:
             if (
-                self.config._attn_implementation == "sdpa"
+                self.config.resolved_attn == "sdpa"
                 and not kwargs.get("output_attentions", False)
                 and (
                     not self.training
@@ -744,7 +744,7 @@ class Phi3SmallModel(Phi3SmallModelBase):
                 allow_is_causal_skip=False,
             )
 
-        sdpa_dense = self.config._attn_implementation == "sdpa"
+        sdpa_dense = self.config.resolved_attn == "sdpa"
         unpadded = attention_mask is None or (
             attention_mask.ndim == 2 and bool(attention_mask.bool().all())
         )

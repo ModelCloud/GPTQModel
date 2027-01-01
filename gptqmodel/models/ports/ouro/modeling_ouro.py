@@ -19,7 +19,6 @@ from ..native.qwen2.modeling_qwen2 import (
     eager_attn_forward,
 )
 from ..runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
     DynamicCache,
@@ -112,10 +111,8 @@ class OuroAttn(nn.Module):
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, current_ut * self.config.layers_hidden + self.layer_idx)
-        # Masks are built for config._attn_implementation, so the kernel must match it.
-        attn_interface = ALL_ATTN_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attn_forward
-        )
+        # Masks are built for config.resolved_attn, so the kernel must match it.
+        attn_interface = self.config.attention_plan.kernel or eager_attn_forward
         result, weights = attn_interface(
             self,
             q,

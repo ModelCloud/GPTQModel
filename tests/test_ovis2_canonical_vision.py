@@ -31,7 +31,7 @@ def _native_model():
         vision_config={"hidden_size": 16, "intermediate_size": 32, "image_size": 6, "patch_size": 2,
                        "num_hidden_layers": 2, "num_attention_heads": 2, "vocab_size": 32, "hidden_stride": 2},
     )
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     return Ovis2ForConditionalGeneration(config).eval()
 
 
@@ -142,7 +142,7 @@ def test_native_ovis2_released_checkpoint_round_trip(tmp_path):
 
     model = _native_model()
     config = model.config.to_dict()
-    config["_attn_implementation"] = "eager"
+    config["resolved_attn"] = "eager"
     released = {Ovis2QModel.checkpoint_key_for_save(name): value for name, value in model.state_dict().items()}
     source = tmp_path / "source"
     _write_source(source, config, released)

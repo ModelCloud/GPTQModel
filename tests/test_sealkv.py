@@ -1698,7 +1698,7 @@ def test_fused_attention_matches_packed_cache(kb, vb, dtype, mask_kind, codebook
     layer = cache.layers[0]
     module = SimpleNamespace(
         training=False,
-        config=SimpleNamespace(_attn_implementation="sdpa"),
+        config=SimpleNamespace(resolved_attn="sdpa"),
         _forward_hooks={},
         scaling=dim**-0.5,
         layer_idx=0,
@@ -2011,7 +2011,7 @@ def test_native_qwen3_fused_decode_uses_packed_cache(monkeypatch, seed):
         num_key_value_heads=2,
         intermediate_size=256,
     )
-    cfg._attn_implementation = "sdpa"
+    cfg.resolved_attn = "sdpa"
     model = Qwen3ForCausalLM(cfg).to(device="cuda", dtype=torch.bfloat16).eval()
     ids = torch.randint(64, (1, 401), device="cuda")
     fused, reference = (make_kv_quant_cache(cfg, SealKVConfig(bits=KVBitsConfig(4, 2))) for _ in range(2))
@@ -2354,7 +2354,7 @@ def test_sealkv_decode_reuses_attention_plan_across_steps():
     layer = cache.layers[0]
     module = SimpleNamespace(
         training=False,
-        config=SimpleNamespace(_attn_implementation="sdpa"),
+        config=SimpleNamespace(resolved_attn="sdpa"),
         _forward_hooks={},
         scaling=128**-0.5,
         layer_idx=0,

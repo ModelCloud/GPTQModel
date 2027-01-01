@@ -106,7 +106,7 @@ def test_exact_native_alias_forward_cache_generation_reload(tmp_path, model_type
     config_overrides = {"use_qk_norm": True} if model_type in ("cohere", "cohere2") else {}
     hostile_config(tmp_path, model_type, head_dim=8, attn_implementation=implementation, **config_overrides)
     config = load_model_config(tmp_path, trust_remote_code=True)
-    config._attn_implementation = implementation
+    config.resolved_attn = implementation
     model = LlamaQModel.loader.build(config).eval()
     assert type(model) is MODEL_FOR_CAUSAL_LM_MAPPING[config.model_type]
     if model_type in ("cohere", "cohere2"):

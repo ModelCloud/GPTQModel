@@ -397,7 +397,7 @@ def benchmark_paged_mode(
         raise ValueError("Continuous batching returned no results.")
     new_tokens_per_request = len(measured_results[0].generated_tokens)
     total_new_tokens = sum(len(item.generated_tokens) for item in measured_results)
-    resolved_attn_impl = str(getattr(model.config, "_attn_implementation", attn_implementation))
+    resolved_attn_impl = str(getattr(model.config, "resolved_attn", attn_implementation))
 
     del measured_results
     del warmup_results
@@ -530,7 +530,7 @@ def benchmark_mode(
     new_tokens_per_request = int(sequence_batch.shape[-1] - padded_prompt_len)
     total_new_tokens = batch_size * new_tokens_per_request
 
-    resolved_attn_impl = str(getattr(model.config, "_attn_implementation", attn_implementation))
+    resolved_attn_impl = str(getattr(model.config, "resolved_attn", attn_implementation))
 
     del sequence_batch
     del measured_output
@@ -678,7 +678,7 @@ def benchmark_stream_static_mode(
 
     peak_reserved = torch.cuda.max_memory_reserved(device_index)
     peak_allocated = torch.cuda.max_memory_allocated(device_index)
-    resolved_attn_impl = str(getattr(model.config, "_attn_implementation", attn_implementation))
+    resolved_attn_impl = str(getattr(model.config, "resolved_attn", attn_implementation))
 
     del tokenizer
     del model
@@ -789,7 +789,7 @@ def benchmark_stream_paged_mode(
         peak_reserved = torch.cuda.max_memory_reserved(device_index)
         peak_allocated = torch.cuda.max_memory_allocated(device_index)
 
-    resolved_attn_impl = str(getattr(model.config, "_attn_implementation", attn_implementation))
+    resolved_attn_impl = str(getattr(model.config, "resolved_attn", attn_implementation))
 
     del tokenizer
     del model

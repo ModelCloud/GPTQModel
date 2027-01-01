@@ -121,8 +121,8 @@ def test_groupvit_reference_parity(dtype):
 
 def test_groupvit_defaults_to_eager_and_rejects_sdpa():
     model = GroupViTModel(GroupViTConfig(**_PARITY_CONFIG))
-    assert model.config._attn_implementation == "eager"
-    assert model.text_model.config._attn_implementation == "eager"
+    assert model.config.resolved_attn == "eager"
+    assert model.text_model.config.resolved_attn == "eager"
     with pytest.raises(ValueError, match="does not support"):
         GroupViTModel(GroupViTConfig(**_PARITY_CONFIG, attn_implementation="sdpa"))
 

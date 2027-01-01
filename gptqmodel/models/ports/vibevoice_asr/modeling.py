@@ -44,8 +44,8 @@ class VibeVoiceAsrForConditionalGeneration(TypedModelBase, GenerationMixin):
 
     def __init__(self, config):
         super().__init__(config)
-        if config.text_config._attn_implementation is None:
-            config.text_config._attn_implementation = config._attn_implementation
+        if config.text_config.resolved_attn is None:
+            config.text_config.resolved_attn = config.resolved_attn
         self.model = VibeVoiceAsrModel(config)
         self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.post_init()

@@ -11,7 +11,6 @@ from gptqmodel_torch.nn import rms_norm
 
 from ...rope_parameters import ROPE_INIT_FUNCTIONS
 from ...runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
     DynamicCache,
@@ -140,7 +139,7 @@ class Lfm2Attn(nn.Module):
         q, k = q.to(v.dtype), k.to(v.dtype)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        fn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        fn = self.config.attention_plan.kernel or eager_attn_forward
         y, attn = fn(
             self,
             q,

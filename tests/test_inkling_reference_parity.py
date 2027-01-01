@@ -56,7 +56,7 @@ def test_log_scaling_matches_reference(dtype):
     reference_config = ReferenceConfig(**options)
     reference_config._attn_implementation = "eager"
     local_config = LocalConfig(**options)
-    local_config._attn_implementation = "eager"
+    local_config.resolved_attn = "eager"
 
     torch.manual_seed(7)
     local_source = LocalAttn(local_config, 1).eval()

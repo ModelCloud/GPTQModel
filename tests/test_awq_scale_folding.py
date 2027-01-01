@@ -539,7 +539,7 @@ def _tiny_lfm3_attn_model():
         eos_token_id=1,
         bos_token_id=0,
     )
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     model = Lfm3ForCausalLM(config).eval()
     layer = model.model.layers[0]
 

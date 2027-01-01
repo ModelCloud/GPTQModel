@@ -26,7 +26,7 @@ def _reference(config):
     from gptqmodel.models.ports.native.minimax_m3_vl.modeling_minimax_m3_vl import MiniMaxM3VLForCausalLM
 
     config = MiniMaxM3VLTextConfig(**config)
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     return MiniMaxM3VLForCausalLM(config).eval()
 
 

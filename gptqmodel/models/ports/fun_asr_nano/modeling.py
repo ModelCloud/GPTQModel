@@ -14,7 +14,6 @@ from gptqmodel_torch.attention import encoder_eager_attn
 from ..model_entry import TypedModelBase
 from ..native.qwen3.modeling_qwen3 import Qwen3Model
 from ..runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPooling,
     GenerationMixin,
     MultimodalCausalLMOutputWithPast,
@@ -53,9 +52,7 @@ class FunAsrNanoAttn(nn.Module):
         k = self.k(states).unflatten(-1, (self.attn_heads, self.head_dim)).transpose(1, 2)
         values = self.v(states)
         v = values.unflatten(-1, (self.attn_heads, self.head_dim)).transpose(1, 2)
-        attend = ALL_ATTN_FUNCTIONS.get_interface(
-            self.config._attn_implementation, encoder_eager_attn
-        )
+        attend = self.config.attention_plan.kernel or encoder_eager_attn
         context, _ = attend(
             self, q, k, v, attention_mask, scaling=self.scaling,
             dropout=self.dropout if self.training else 0.0, **kwargs,
@@ -175,8 +172,8 @@ class FunAsrNanoForConditionalGeneration(TypedModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         for subconfig in (config.audio_config, config.adaptor_config, config.text_config):
-            if subconfig._attn_implementation is None:
-                subconfig._attn_implementation = config._attn_implementation
+            if subconfig.resolved_attn is None:
+                subconfig.resolved_attn = config.resolved_attn
         self.model = FunAsrNanoBackbone(config)
         self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.post_init()

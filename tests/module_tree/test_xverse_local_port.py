@@ -26,7 +26,7 @@ INVENTORIES = read_port_json(PORT / "checkpoint_inventories.json")
 def test_exact_pinned_release_keys_and_available_header_shapes(release):
     inventory = INVENTORIES[release]
     raw = dict(inventory["config"])
-    raw.pop("_attn_implementation", None)
+    raw.pop("resolved_attn", None)
     config = XverseConfig(
         **raw,
         xverse_rope_persistent=any(k.endswith("inv_freq") for k in inventory["keys"]),

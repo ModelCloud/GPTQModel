@@ -242,7 +242,7 @@ class PaddleOCRVLConfig(ModelingConfig):
         if isinstance(vision_config, PaddleOCRVisionConfig):
             self.vision_config = vision_config
             if isinstance(requested_attn, str):
-                self.vision_config._attn_implementation = requested_attn
+                self.vision_config.resolved_attn = requested_attn
         else:
             vision_dict = _as_dict(vision_config)
             if isinstance(requested_attn, str):

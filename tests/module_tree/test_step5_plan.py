@@ -73,7 +73,7 @@ def _text_payload():
 
 def _tiny_text_model():
     config = Step5TextConfig(**_text_payload())
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     return config, Step5ForCausalLM(config).eval()
 
 
@@ -103,7 +103,7 @@ def _tiny_vl_model():
         projector_bias=False,
         vision_select_layer=-1,
     )
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     return config, Step5ForConditionalGeneration(config).eval()
 
 

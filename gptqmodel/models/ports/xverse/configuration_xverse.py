@@ -139,7 +139,7 @@ class XverseConfig(ModelingConfig):
     def _read_config_dict(cls, src, **kwargs):
         data, remaining = super()._read_config_dict(src, **kwargs)
         # Checkpoint metadata must not choose an execution backend.
-        data.pop("_attn_implementation", None)
+        data.pop("resolved_attn", None)
         if "xverse_rope_persistent" not in data:
             for name in ("model.safetensors.index.json", "pytorch_model.bin.index.json"):
                 index = read_optional_checkpoint_metadata(src, name, **kwargs)

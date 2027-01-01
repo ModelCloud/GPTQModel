@@ -145,8 +145,8 @@ def test_maskformer_backend_and_encoder_match_reference():
 
     config = MaskFormerConfig(**_TINY)
     model = MaskFormerForInstanceSegmentation(config).eval()
-    assert model.config._attn_implementation == "eager"
-    assert model.encoder.config._attn_implementation == "eager"
+    assert model.config.resolved_attn == "eager"
+    assert model.encoder.config.resolved_attn == "eager"
     with pytest.raises(ValueError):
         MaskFormerForInstanceSegmentation(MaskFormerConfig(**_TINY, attn_implementation="sdpa"))
 

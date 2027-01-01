@@ -85,7 +85,7 @@ def tiny_config(config_class=Ovis2_6_Moe_Config, kv=2, bias=False, **vision):
 def build(definition, config_class, *, dtype=torch.float32, implementation="eager", convert=True, **kwargs):
     torch.manual_seed(51)
     config = tiny_config(config_class, **kwargs)
-    config._attn_implementation = implementation
+    config.resolved_attn = implementation
     model = definition.loader.build(config, dtype=dtype).eval()
     if convert:
         _convert_model_with_defuser(definition, model, cleanup_original=False)
@@ -436,9 +436,9 @@ def test_public_image_calibrated_scaled_awq_pack_infer_two_reloads(definition, c
         state = {key: value.clone() for key, value in loaded.model.state_dict().items()}
         buffers = {key: value.clone() for key, value in loaded.model.named_buffers()}
         attention_backends = (
-            loaded.model.config._attn_implementation,
-            loaded.model.config.llm_config._attn_implementation,
-            loaded.model.config.vit_config._attn_implementation,
+            loaded.model.config.resolved_attn,
+            loaded.model.config.llm_config.resolved_attn,
+            loaded.model.config.vit_config.resolved_attn,
         )
         for cycle in range(2):
             target = tmp_path / f"quantized{cycle}"
@@ -453,9 +453,9 @@ def test_public_image_calibrated_scaled_awq_pack_infer_two_reloads(definition, c
                 if key in buffers and (key.startswith("visual_tokenizer.") or ".rotary_emb." in key):
                     torch.testing.assert_close(tensor, buffers[key], atol=0, rtol=0, msg=key)
             assert attention_backends == (
-                loaded.model.config._attn_implementation,
-                loaded.model.config.llm_config._attn_implementation,
-                loaded.model.config.vit_config._attn_implementation,
+                loaded.model.config.resolved_attn,
+                loaded.model.config.llm_config.resolved_attn,
+                loaded.model.config.vit_config.resolved_attn,
             )
             torch.testing.assert_close(
                 loaded.model(**calibration[0], use_cache=False).logits, expected, atol=0, rtol=0

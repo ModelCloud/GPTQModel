@@ -80,7 +80,7 @@ def test_featureless_awq_quantizes_and_packs_every_real_projection(
         kv_lora_rank=16, qk_nope_head_dim=8, qk_rope_head_dim=8, v_head_dim=16,
     ))
     config = load_model_config(tmp_path)
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     model = DeepSeekV3QModel.loader.build(config).eval().half()
     _convert_model_with_defuser(DeepSeekV3QModel, model, cleanup_original=True)
     wrapper = DeepSeekV3QModel(model=model, quantized=False, quantization=None)
@@ -148,7 +148,7 @@ def test_awq_scale_folds_preserve_real_mla_dense_and_moe_layers(tmp_path, model_
 
     poison_checkpoint(tmp_path, tiny_payload(model_type, q_lora_rank, n_shared_experts=2, num_experts_per_tok=4))
     config = load_model_config(tmp_path)
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     torch.manual_seed(3)
     model = DeepSeekV3QModel.loader.build(config).eval()
     assert _convert_model_with_defuser(DeepSeekV3QModel, model, cleanup_original=True)

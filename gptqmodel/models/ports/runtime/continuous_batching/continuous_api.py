@@ -756,7 +756,7 @@ class ContinuousBatchingManager:
         """Switch the attn implementation to one that is CB compatible. If auto_switch_to_flash is True, and the attn
         implementation is SDPA or eager, also switch to flash if it is supported and available."""
         # The self._original_attn_impl is set only if the attn implementation is changed (makes this fn idempotent)
-        original_attn_impl = model.config._attn_implementation
+        original_attn_impl = model.config.resolved_attn
         target_implem = original_attn_impl
 
         # Check if flash attention is supported and available

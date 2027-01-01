@@ -66,5 +66,5 @@ class LEDConfig(FairseqEncoderDecoderConfig):
         )
         self.decoder = LEDStackConfig.from_parent(
             self, decoder=True, max_positions=self.max_decoder_position_embeddings, scale_embedding=False,
-            is_encoder_decoder=True, attn_implementation=self._attn_implementation,
+            is_encoder_decoder=True, attn_implementation=self.resolved_attn,
         )

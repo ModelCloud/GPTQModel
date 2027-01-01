@@ -99,7 +99,7 @@ class DeepseekV32Attn(mla.DeepseekV3Attn):
     def indexed_mask(self, states, latent, rotary, mask, cache):
         indices = self.indexer(states, latent, rotary, mask, cache=cache)
         capacity = states.size(1) if mask.ndim == 1 else mask.shape[-1] - 1
-        return indexed_attn_mask(states, indices, capacity, self.config._attn_implementation)
+        return indexed_attn_mask(states, indices, capacity, self.config.resolved_attn)
 
 
 class DeepseekV32TopkRouter(mla.DeepseekV3TopkRouter):

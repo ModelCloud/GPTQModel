@@ -833,7 +833,7 @@ def test_streaming_whisper_encoder_and_cache_edits_use_transformers_cache_layers
                            encoder_ffn_dim=32, max_source_positions=64, decoder_layers=1,
                            decoder_attention_heads=2, vocab_size=10, pad_token_id=0, bos_token_id=1,
                            eos_token_id=2, decoder_start_token_id=1)
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     torch.manual_seed(0)
     encoder = MiniCPMWhisperEncoder(config).eval()
     first, second = torch.randn(1, 8, 8), torch.randn(1, 8, 8)

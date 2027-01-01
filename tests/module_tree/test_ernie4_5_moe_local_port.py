@@ -23,7 +23,7 @@ from tests.test_ernie4_5_moe_local_port import tiny_config
 
 def native_tiny_model(**overrides):
     config = NativeConfig(**tiny_config(**overrides).to_dict())
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     return NativeModel(config).eval()
 
 

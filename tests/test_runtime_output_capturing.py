@@ -34,7 +34,7 @@ def _config():
         bos_token_id=1,
         eos_token_id=2,
     )
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     return config
 
 

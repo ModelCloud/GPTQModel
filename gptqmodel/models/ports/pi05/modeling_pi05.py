@@ -88,7 +88,7 @@ class PI05ModelBase(NativeModelBase):
 class PI05Model(PI05ModelBase):
     def __init__(self, config):
         super().__init__(config)
-        config.dit_config._attn_implementation = config.dit_config._attn_implementation or config._attn_implementation
+        config.dit_config.resolved_attn = config.dit_config.resolved_attn or config.resolved_attn
         self.dit = PI05ActionTransformer(config.dit_config)
         self.vlm = PI05VisionLanguage(config.vlm_config)
         self.post_init()
@@ -114,7 +114,7 @@ class PI05Model(PI05ModelBase):
 
     @staticmethod
     def _attn_mask(visible, embeds, config):
-        if config._attn_implementation == "eager":
+        if config.resolved_attn == "eager":
             return torch.zeros_like(visible, dtype=embeds.dtype).masked_fill(~visible, torch.finfo(embeds.dtype).min)
         return visible
 

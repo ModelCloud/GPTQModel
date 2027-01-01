@@ -31,7 +31,7 @@ def bitnet_config(config):
             or config.get("sliding_window") is not None
             or (head_dim is not None and head_dim * config["attn_heads"] != config["hidden_size"])):
         raise ValueError("Unsupported BitNet attention, activation or online mode")
-    config["_attn_implementation"] = config.get("_attn_implementation") or "eager"
+    config["resolved_attn"] = config.get("resolved_attn") or "eager"
     return config
 
 

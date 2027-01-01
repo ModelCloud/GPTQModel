@@ -119,7 +119,7 @@ def test_hymba_checkpoint_flex_hint_loads_with_supported_attention(tmp_path):
     config = tiny_config(attn_implementation_new="flex")
     config.save(tmp_path)
     reloaded = HymbaConfig.load(tmp_path)
-    assert reloaded._attn_implementation == "sdpa"
+    assert reloaded.resolved_attn == "sdpa"
 
 
 def test_dtype_guard_accepts_fp32_widened_from_bf16():

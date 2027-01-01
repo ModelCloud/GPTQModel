@@ -69,7 +69,7 @@ def _tiny_qwen35_text(*, hidden_size=32, layer_types=("linear_attention", "full_
         linear_conv_kernel_dim=2,
         tie_word_embeddings=False,
     )
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     torch.manual_seed(7)
     return Qwen3_5TextModel(config).eval()
 
@@ -107,7 +107,7 @@ def test_minicpm_attention_and_mlp_folds_preserve_layer_output(model_type):
     from tests.test_minicpmv_local_port import tiny_config as minicpmv_config
 
     config = minicpmv_config() if model_type == "minicpmv" else minicpmo_config()
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     torch.manual_seed(7)
     definition = MODEL_MAP[model_type]
     model = definition.loader.build(config).eval()
@@ -178,7 +178,7 @@ def _tiny_diffusion_gemma_model():
         boi_token_id=61,
         eoi_token_id=62,
     )
-    config.text_config._attn_implementation = "eager"
+    config.text_config.resolved_attn = "eager"
     torch.manual_seed(7)
     model = AutoModelForMultimodalLM.from_config(config, dtype=torch.float32).eval()
     _convert_model_with_defuser(MODEL_MAP["diffusion_gemma"], model, cleanup_original=False)
@@ -233,8 +233,8 @@ def _ported_diffusion_gemma_model():
     with tempfile.TemporaryDirectory() as tmp:
         Path(tmp, "config.json").write_text(json.dumps(payload), encoding="utf-8")
         config = definition.loader.load_config(tmp)
-    config._attn_implementation = "eager"
-    config.text_config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
+    config.text_config.resolved_attn = "eager"
     torch.manual_seed(11)
     model = definition.loader.build(config, dtype=torch.float32).eval()
     _convert_model_with_defuser(definition, model, cleanup_original=False)
@@ -346,7 +346,7 @@ def test_qwen4_exp_shared_expert_folds_are_neutral():
         indexer_budget=8,
         indexer_compress_ratio=2,
     )
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     torch.manual_seed(7)
     model = Qwen4ExpForCausalLM(config).eval()
     definition = MODEL_MAP["qwen4_exp_text"]
@@ -413,7 +413,7 @@ def _tiny_granitemoehybrid_attn():
         num_experts_per_tok=2,
         shared_intermediate_size=16,
     )
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     torch.manual_seed(7)
     return MODEL_MAP["granitemoehybrid"].loader.build(config).eval()
 
@@ -454,7 +454,7 @@ def _tiny_lfm2_attn():
         # full-attention layer owns no `conv` mixer.
         layer_types=["full_attention", "full_attention"],
     )
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     torch.manual_seed(7)
     return MODEL_MAP["lfm2"].loader.build(config).eval()
 
@@ -507,7 +507,7 @@ def _tiny_nemotron_h_mixers():
         num_experts_per_tok=2,
         use_mamba_kernels=False,
     )
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     torch.manual_seed(7)
     return MODEL_MAP["nemotron_h"].loader.build(config).eval()
 

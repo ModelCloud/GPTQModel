@@ -79,7 +79,7 @@ def test_forward_cache_generation_and_safetensors_roundtrip(tmp_path, variant, b
     from gptqmodel.models.ports.k2_horizon import K2HorizonForCausalLM
 
     config = variant_config(variant)
-    config._attn_implementation = backend
+    config.resolved_attn = backend
     model = K2HorizonForCausalLM(config).eval()
     ids = torch.tensor([[1, 5, 9, 13, 17], [0, 0, 3, 7, 11]])
     mask = torch.tensor([[1, 1, 1, 1, 1], [0, 0, 1, 1, 1]])
@@ -148,13 +148,13 @@ def test_attention_implementation_is_switchable_through_tf5_interface(variant):
     from gptqmodel.models.ports.k2_horizon import K2HorizonForCausalLM
 
     config = variant_config(variant)
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     model = K2HorizonForCausalLM(config).eval()
     ids = torch.tensor([[1, 4, 8, 2]])
     with torch.no_grad():
         eager = model(ids, use_cache=False).logits
         model.set_attn_implementation("sdpa")
-        assert model.config._attn_implementation == "sdpa"
+        assert model.config.resolved_attn == "sdpa"
         torch.testing.assert_close(model(ids, use_cache=False).logits, eager, rtol=1e-5, atol=1e-5)
 
 
@@ -162,7 +162,7 @@ def test_output_capture_and_cache_failure_retry():
     from gptqmodel.models.ports.k2_horizon import K2HorizonForCausalLM
 
     config = variant_config("mova")
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     model = K2HorizonForCausalLM(config).eval()
     ids = torch.tensor([[1, 4, 8]])
     with pytest.raises(ValueError, match="exactly one"):
@@ -289,7 +289,7 @@ def test_logits_match_independent_source_derived_oracle(variant, backend):
     from gptqmodel.models.ports.k2_horizon import K2HorizonForCausalLM
 
     config = variant_config(variant)
-    config._attn_implementation = backend
+    config.resolved_attn = backend
     model = K2HorizonForCausalLM(config).eval()
     with torch.no_grad():
         for name, parameter in model.named_parameters():

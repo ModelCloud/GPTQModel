@@ -13,7 +13,6 @@ from gptqmodel_torch.qwen_delta import OffsetRMSNorm
 
 from ...rotary import PatternRotaryEmbedding
 from ...runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     DynamicCache,
     GenerationMixin,
@@ -77,7 +76,7 @@ class Gemma3Attn(DenseGqaAttn):
         value = project(self.v)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attend = self.config.attention_plan.kernel or eager_attn_forward
         context, weights = attend(self, query, key, value, attention_mask, scaling=self.scaling,
                                   sliding_window=self.sliding_window, softcap=self.attn_logit_softcapping,
                                   dropout=self.attention_dropout if self.training else 0.0, **kwargs)

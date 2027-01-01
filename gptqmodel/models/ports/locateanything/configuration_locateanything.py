@@ -97,19 +97,16 @@ class LocateAnythingConfig(ModelingConfig):
         **kwargs,
     ):
         requested = kwargs.pop("attn_implementation", None)
-        fallback = kwargs.pop("_attn_implementation", None)
-        if requested is None:
-            requested = fallback
         attn_implementation = normalize_attn_implementation(requested)
 
         super().__init__(**kwargs)
-        self._attn_implementation = attn_implementation or "sdpa"
+        self.resolved_attn = attn_implementation or "sdpa"
 
         vision = _as_dict(vision_config)
         if vision.get("model_type", "moonvit") != "moonvit":
             raise ValueError("LocateAnything requires MoonViT vision_config")
         vision.pop("model_type", None)
-        vision.pop("_attn_implementation", None)
+        vision.pop("resolved_attn", None)
         self.vision_config = MoonViTConfig(**vision)
 
         text = _as_dict(text_config)
@@ -119,12 +116,12 @@ class LocateAnythingConfig(ModelingConfig):
         if text_config_class is None:
             raise ValueError(f"Unsupported LocateAnything decoder: {architecture}")
         text["architectures"] = [architecture]
-        text.pop("_attn_implementation", None)
+        text.pop("resolved_attn", None)
         text.pop("model_type", None)
         self.text_config = normalize_block_config(text_config_class(**text))
 
-        self.vision_config._attn_implementation = self._attn_implementation
-        self.text_config._attn_implementation = self._attn_implementation
+        self.vision_config.resolved_attn = self.resolved_attn
+        self.text_config.resolved_attn = self.resolved_attn
 
         self.initializer_range = kwargs.get("initializer_range")
         if self.initializer_range is None:

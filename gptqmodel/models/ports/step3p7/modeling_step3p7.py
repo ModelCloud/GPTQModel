@@ -22,7 +22,6 @@ from gptqmodel_torch.norm import offset_rms
 from ..model_entry import TypedModelBase
 from ..rotary import PatternRotaryEmbedding
 from ..runtime import (
-    ALL_ATTN_FUNCTIONS,
     Cache,
     DynamicCache,
     FlashAttnKwargs,
@@ -492,9 +491,7 @@ class Step3p7Attn(nn.Module):
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
 
-        attend = ALL_ATTN_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attn_forward
-        )
+        attend = self.config.attention_plan.kernel or eager_attn_forward
         context, weights = attend(
             self,
             query,

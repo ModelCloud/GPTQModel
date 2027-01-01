@@ -117,7 +117,7 @@ def test_frame_boundaries_attention_windows_and_cached_generation(tmp_path, chec
     assert encoded.attention_mask.sum(1).tolist() == [5, 11]
 
     # Compare visible keys directly, including the asymmetric right bound and the padded row.
-    encoder.config._attn_implementation = "eager"
+    encoder.config.resolved_attn = "eager"
     weights = encoder(**audio, output_attentions=True).attentions
     keys = torch.arange(11)
     for idx, last_future in enumerate((2, 0)):
@@ -125,7 +125,7 @@ def test_frame_boundaries_attention_windows_and_cached_generation(tmp_path, chec
         expected = visible[None, None] & encoded.attention_mask[:, None, None]
         has_visible_key = expected.any(-1, keepdim=True)
         torch.testing.assert_close((weights[idx] > 0) & has_visible_key, expected.expand_as(weights[idx]))
-    encoder.config._attn_implementation = "sdpa"
+    encoder.config.resolved_attn = "sdpa"
 
     ids = torch.tensor([[1, 8, 7, 19], [1, 17, 20, 9]])
     before = encoded.last_hidden_state.clone()

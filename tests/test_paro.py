@@ -3900,7 +3900,7 @@ def test_paro_processor_builds_group_optim_layer_clone():
     class _ToyAttn(torch.nn.Module):
         def __init__(self):
             super().__init__()
-            self.config = SimpleNamespace(_attn_implementation="sdpa")
+            self.config = SimpleNamespace(resolved_attn="sdpa")
             self.q_proj = torch.nn.Linear(8, 8, bias=False)
             self.k_proj = torch.nn.Linear(8, 8, bias=False)
             self.v_proj = torch.nn.Linear(8, 8, bias=False)
@@ -3956,7 +3956,7 @@ def test_paro_processor_builds_group_optim_layer_clone():
     assert set(optim_modules) == {"self_attn.q_proj", "self_attn.k_proj"}
     assert layer_clone.self_attn.q_proj.weight.dtype == torch.float32
     assert layer_clone.self_attn.k_proj.weight.dtype == torch.float32
-    assert layer_clone.self_attn.config._attn_implementation == "eager"
+    assert layer_clone.self_attn.config.resolved_attn == "eager"
 
 
 def test_paro_processor_builds_group_optim_layer_from_pristine_snapshot():
@@ -3973,7 +3973,7 @@ def test_paro_processor_builds_group_optim_layer_from_pristine_snapshot():
     class _ToyAttn(torch.nn.Module):
         def __init__(self):
             super().__init__()
-            self.config = SimpleNamespace(_attn_implementation="sdpa")
+            self.config = SimpleNamespace(resolved_attn="sdpa")
             self.q_proj = torch.nn.Linear(8, 8, bias=False)
             self.k_proj = torch.nn.Linear(8, 8, bias=False)
             self.v_proj = torch.nn.Linear(8, 8, bias=False)
@@ -4048,7 +4048,7 @@ def test_paro_processor_reuses_cached_group_source_clone():
     class _ToyAttn(torch.nn.Module):
         def __init__(self):
             super().__init__()
-            self.config = SimpleNamespace(_attn_implementation="sdpa")
+            self.config = SimpleNamespace(resolved_attn="sdpa")
             self.q_proj = torch.nn.Linear(8, 8, bias=False)
             self.k_proj = torch.nn.Linear(8, 8, bias=False)
             self.v_proj = torch.nn.Linear(8, 8, bias=False)
@@ -4110,7 +4110,7 @@ def test_paro_processor_reuses_cached_group_source_clone_per_device():
     class _ToyAttn(torch.nn.Module):
         def __init__(self):
             super().__init__()
-            self.config = SimpleNamespace(_attn_implementation="sdpa")
+            self.config = SimpleNamespace(resolved_attn="sdpa")
             self.q_proj = torch.nn.Linear(8, 8, bias=False)
             self.k_proj = torch.nn.Linear(8, 8, bias=False)
             self.v_proj = torch.nn.Linear(8, 8, bias=False)
@@ -4171,7 +4171,7 @@ def test_paro_processor_device_group_source_cache_is_compute_block_only():
     class _ToyAttn(torch.nn.Module):
         def __init__(self):
             super().__init__()
-            self.config = SimpleNamespace(_attn_implementation="sdpa")
+            self.config = SimpleNamespace(resolved_attn="sdpa")
             self.q_proj = torch.nn.Linear(8, 8, bias=False)
             self.k_proj = torch.nn.Linear(8, 8, bias=False)
             self.v_proj = torch.nn.Linear(8, 8, bias=False)
@@ -4959,7 +4959,7 @@ def test_paro_muse_glimmer_replay_matches_dense_forward_and_gradients(
         bos_token_id=1,
         eos_token_id=2,
     )
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     model = modeling.MuseGlimmerTextModel(config).eval()
     root = torch.nn.Module()
     root.model = torch.nn.Module()
@@ -5612,7 +5612,7 @@ def test_paro_processor_force_layer_eager_attention_restores_shared_config():
 
     class _Config:
         def __init__(self):
-            self._attn_implementation = "flash_attention_2"
+            self.resolved_attn = "flash_attention_2"
             self.attn_implementation = "flash_attention_2"
 
     class _ToyAttn(torch.nn.Module):
@@ -5632,13 +5632,13 @@ def test_paro_processor_force_layer_eager_attention_restores_shared_config():
 
     overrides = processor._force_layer_eager_attn(layer)
 
-    assert shared_config._attn_implementation == "eager"
+    assert shared_config.resolved_attn == "eager"
     assert shared_config.attn_implementation == "eager"
     assert len(overrides) == 2
 
     processor._restore_layer_attn_impl(overrides)
 
-    assert shared_config._attn_implementation == "flash_attention_2"
+    assert shared_config.resolved_attn == "flash_attention_2"
     assert shared_config.attn_implementation == "flash_attention_2"
 
 
@@ -6285,7 +6285,7 @@ def test_paro_processor_layer_scope_restores_live_layer_dtype_after_fp32_trainin
 
     class _ToyConfig:
         def __init__(self):
-            self._attn_implementation = "flash_attention_2"
+            self.resolved_attn = "flash_attention_2"
             self.attn_implementation = "flash_attention_2"
             self.dtype = torch.bfloat16
 
@@ -6398,7 +6398,7 @@ def test_paro_processor_layer_scope_restores_live_layer_dtype_after_fp32_trainin
     assert layer.post_attn_layernorm.weight.dtype == torch.bfloat16
     assert layer.post_attn_layernorm.wide.dtype == torch.float32
     assert torch.all(layer.post_attn_layernorm.wide == 1 + 2**-20)
-    assert layer.config._attn_implementation == "flash_attention_2"
+    assert layer.config.resolved_attn == "flash_attention_2"
     assert layer(x).dtype == torch.bfloat16
 
 

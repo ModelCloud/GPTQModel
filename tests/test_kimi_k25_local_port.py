@@ -99,14 +99,14 @@ def tiny_config(q_lora_rank=8, first_k_dense_replace=1, image_token_id=30, video
         vision_start_token_id=28, vision_end_token_id=29, tie_word_embeddings=False,
         pad_token_id=text["pad_token_id"], bos_token_id=text["bos_token_id"], eos_token_id=text["eos_token_id"],
     )
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     return config
 
 
 def oracle_config(**overrides):
     # Transformers 5.23 itself is the numerical oracle for checkpoints.
     config = OracleConfig.from_dict(tiny_config(**overrides).to_dict())
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     return config
 
 

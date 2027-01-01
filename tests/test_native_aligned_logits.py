@@ -94,9 +94,9 @@ def test_whisper_causal_prompt_attends_to_all_audio_frames(cls):
     model = _model(cls)
     memory = BaseModelOutput(last_hidden_state=torch.randn(2, 12, 16))
     ids = torch.tensor([[2, 3, 5, 7], [2, 4, 6, 8]])
-    model.config._attn_implementation = "eager"
+    model.config.resolved_attn = "eager"
     expected = model(input_ids=ids, encoder_outputs=memory, use_cache=False).logits
-    model.config._attn_implementation = "sdpa"
+    model.config.resolved_attn = "sdpa"
     options = {"encoder_outputs": memory, "use_cache": True, "is_causal": True}
     prompt = model(input_ids=ids[:, :-1], **options)
     step = model(input_ids=ids[:, -1:], cache=prompt.cache, **options)

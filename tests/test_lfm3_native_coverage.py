@@ -68,7 +68,7 @@ def _fixture(kind, *, device="cpu", layout="native", dtype=torch.float32, fallba
         max_position_embeddings=64, pad_token_id=0, bos_token_id=1, eos_token_id=2,
         use_attention_gate=layout != "ungated", use_sandwich_norm=layout not in {"ungated", "unsandwiched"},
     )
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     with torch.device(device):
         if kind == "lfm3":
             model = Lfm3ForCausalLM(config)

@@ -537,7 +537,7 @@ def test_independent_kda_final_state_and_interleaved_cache_ownership(full_proj):
 def test_left_padded_prefill_and_continuation(implementation, layout):
     model = tiny_model(layer_types=layout, use_rope=True, use_gqa_gate=False)
     model.set_attn_implementation(implementation)
-    assert model.config._attn_implementation == implementation
+    assert model.config.resolved_attn == implementation
     ids = torch.tensor([[0, 0, 1, 7, 8, 9], [1, 5, 6, 7, 8, 9]])
     mask = ids.ne(0).long()
     positions = mask.cumsum(-1) - 1

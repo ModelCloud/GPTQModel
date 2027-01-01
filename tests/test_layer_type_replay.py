@@ -495,7 +495,7 @@ def test_qwen3_5_moe_quantize_batch_size_two_rebuilds_full_attention_mask(
         vision_end_token_id=59,
         tie_word_embeddings=False,
     )
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     torch.manual_seed(0)
     NativeForImageTextToText.build(config).eval().save(tmp_path)
 
@@ -904,7 +904,7 @@ def test_gemma4_batch_feature_replay_shares_patterns_and_handles_explicit_implic
     if not unified:
         text_config["hidden_size_per_layer_input"] = 0
     config = Config(text_config=text_config, vision_config=None, audio_config=None)
-    config._attn_implementation = "sdpa"
+    config.resolved_attn = "sdpa"
     model = Model(config).eval()
     qmodel = object.__new__(qmodel_cls)
     nn.Module.__init__(qmodel)

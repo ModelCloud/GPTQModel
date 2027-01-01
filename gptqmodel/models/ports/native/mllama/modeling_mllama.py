@@ -28,7 +28,6 @@ from gptqmodel_torch.mllama_vision import (
 )
 
 from ...runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutput,
     BaseModelOutputWithPast,
     GradientCheckpointingLayer,
@@ -70,7 +69,7 @@ class MllamaModelBase(NativeModelBase):
 
 class MllamaVisionAttn(SharedVisionAttn):
     def attend(self, q, k, v, mask, **kwargs):
-        fn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        fn = self.config.attention_plan.kernel or eager_attn_forward
         return fn(self, q, k, v, mask, scaling=self.head_dim ** -0.5, **kwargs)
 
 
@@ -113,7 +112,7 @@ class MllamaTextCrossAttn(MllamaTextSelfAttn):
 
     def forward(self, hidden_states, cross_attention_states=None, cache=None, attention_mask=None, **kwargs):
         q, k, v = cross_qkv(self, hidden_states, cross_attention_states, cache)
-        fn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        fn = self.config.attention_plan.kernel or eager_attn_forward
         y, w = fn(
             self,
             q,

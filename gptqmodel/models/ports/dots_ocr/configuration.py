@@ -32,9 +32,9 @@ class DotsVisionConfig(ModelingConfig):
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
-        if self._attn_implementation in (None, "flash_attention_2"):
+        if self.resolved_attn in (None, "flash_attention_2"):
             # Use the package's portable attention backend for the released vision config.
-            self._attn_implementation = "sdpa"
+            self.resolved_attn = "sdpa"
         self.validate_architecture()
 
     def validate_architecture(self):
@@ -100,10 +100,10 @@ class DotsOCRConfig(ModelingConfig):
         declared_vision_attn = None
         if isinstance(vision_config, dict):
             declared_vision_attn = vision_config.get(
-                "attn_implementation", vision_config.get("_attn_implementation")
+                "attn_implementation", vision_config.get("resolved_attn")
             )
         elif isinstance(vision_config, ConfigBase):
-            declared_vision_attn = vision_config._attn_implementation
+            declared_vision_attn = vision_config.resolved_attn
 
         rope_scaling = kwargs.get("rope_scaling")
         if rope_scaling is not None:
@@ -152,8 +152,8 @@ class DotsOCRConfig(ModelingConfig):
 
         # A parent config without an explicit backend propagates ``None`` into
         # sub-configs. Preserve the declared vision backend when supplied.
-        if self.vision_config._attn_implementation is None:
-            self.vision_config._attn_implementation = (
+        if self.vision_config.resolved_attn is None:
+            self.vision_config.resolved_attn = (
                 "sdpa" if declared_vision_attn in (None, "flash_attention_2") else declared_vision_attn
             )
 

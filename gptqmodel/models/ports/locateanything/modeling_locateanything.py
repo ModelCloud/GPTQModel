@@ -118,7 +118,7 @@ class LocateAnythingForConditionalGeneration(LocateAnythingModelBase):
     _tied_weights_keys = {"language_model.lm_head.weight": "language_model.model.token_embedding.weight"}
 
     def __init__(self, config: LocateAnythingConfig):
-        config._attn_implementation = normalize_attn_implementation(config._attn_implementation)
+        config.resolved_attn = normalize_attn_implementation(config.resolved_attn)
         super().__init__(config)
         architecture = config.text_config.architectures[0]
         self._no_split_modules = ["Qwen3DecoderLayer"] if "Qwen3" in architecture else ["Qwen2DecoderLayer"]

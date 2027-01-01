@@ -168,7 +168,7 @@ class SeamlessM4TModel(nn.Module):
 
     def __init__(self, config):
         super().__init__()
-        config.decoder._attn_implementation = config._attn_implementation
+        config.decoder.resolved_attn = config.resolved_attn
         self.encoder = self.speech_encoder_class(config.encoder)
         self.decoder = M2M100Decoder(config.decoder)
 

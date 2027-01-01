@@ -159,9 +159,9 @@ class Ovis(TypedModelBase, GenerationMixin):
         if config.disable_tie_weight:
             text.tie_word_embeddings = False
         # A serialized FA2 preference is not an instruction to import optional CUDA code.
-        selected = config._attn_implementation
-        text._attn_implementation = selected or "eager"
-        config.visual_tokenizer_config.backbone_config._attn_implementation = selected or "eager"
+        selected = config.resolved_attn
+        text.resolved_attn = selected or "eager"
+        config.visual_tokenizer_config.backbone_config.resolved_attn = selected or "eager"
         self.llm = {"llama": LlamaForCausalLM, "qwen2": Qwen2ForCausalLM, "gemma2": Gemma2ForCausalLM}[text.model_type](text)
         self.visual_tokenizer = VisualTokenizer(config)
         self.vte = VisualEmbedding(config.visual_tokenizer_config.vocab, config.hidden_size)

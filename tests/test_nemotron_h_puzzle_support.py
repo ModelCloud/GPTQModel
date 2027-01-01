@@ -91,7 +91,7 @@ def test_nemotron_h_puzzle_replay_drops_unsupported_use_cache():
 
 def test_nemotron_h_puzzle_replay_builds_attention_causal_mask():
     model_def = object.__new__(NemotronHPuzzleQModel)
-    mixer_config = SimpleNamespace(_attn_implementation="flash_attention_2")
+    mixer_config = SimpleNamespace(resolved_attn="flash_attention_2")
     layer = SimpleNamespace(block_type="attention", mixer=SimpleNamespace(config=mixer_config))
     hidden_states = torch.zeros((2, 4, 8), dtype=torch.bfloat16)
     padding_mask = torch.tensor(
@@ -116,7 +116,7 @@ def test_nemotron_h_puzzle_replay_builds_attention_causal_mask():
     causal_mask = replay_kwargs["attention_mask"]
     min_dtype = torch.finfo(torch.bfloat16).min
 
-    assert mixer_config._attn_implementation == "flash_attention_2"
+    assert mixer_config.resolved_attn == "flash_attention_2"
     assert causal_mask.shape == (2, 1, 4, 4)
     assert causal_mask.dtype == torch.bfloat16
     assert torch.all(causal_mask[0, 0, :, 0] == min_dtype)

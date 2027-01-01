@@ -217,7 +217,7 @@ def _glm_model_config():
         vocab_size=64,
         pad_token_id=0,
     )
-    config._attn_implementation = "sdpa"
+    config.resolved_attn = "sdpa"
     config._experts_implementation = "eager"
     return config
 

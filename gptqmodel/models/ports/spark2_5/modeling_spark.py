@@ -30,7 +30,6 @@ from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
 from ..runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     Cache,
     CausalLMOutputWithPast,
@@ -205,9 +204,7 @@ class Spark2_5Attn(nn.Module):
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
 
-        attn_interface = ALL_ATTN_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attn_forward
-        )
+        attn_interface = self.config.attention_plan.kernel or eager_attn_forward
         attn_output, attn_weights = attn_interface(
             self,
             q,

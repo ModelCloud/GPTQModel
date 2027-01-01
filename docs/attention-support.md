@@ -22,6 +22,21 @@ a task-specific definition. The default matrix covers registry keys. A loaded wr
 uses its actual definition and checkpoint spelling. A model without selectable attention can explicitly declare an
 empty feature set.
 
+## Switching native attention
+
+Use `attn=SDPAttn()` at load time. To switch an existing native model between
+requests, call `model.set_attn_implementation(ATTN.SDPA)` on the underlying
+native model. The runtime validates the requested backends across components
+before applying the change. It binds the attention kernel and mask builder
+together so forward passes can reuse them. Eager attention uses the model's
+own implementation.
+
+The bound plan is runtime state and is excluded from checkpoint configs.
+The private `_attn_implementation` field has no compatibility alias. Finish
+active forwards before switching and recapture CUDA graphs afterwards.
+
+## Load requests
+
 | Load request | Selection |
 |---|---|
 | Omitted or `AutoAttn()` | Existing loader and port defaults |

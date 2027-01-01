@@ -45,7 +45,7 @@ def _config(
         vocab_size=vocab_size,
         sliding_window=sliding_window,
         kv_lora_rank=kv_lora_rank,
-        _attn_implementation="eager",
+        resolved_attn="eager",
     )
 
 
@@ -229,7 +229,7 @@ def test_paged_attention_cache_module_does_not_import_transformers():
 
 def test_masking_accepts_package_paged_cache():
     cache = _cache()
-    config = SimpleNamespace(_attn_implementation="eager", layer_types=None, is_causal=True)
+    config = SimpleNamespace(resolved_attn="eager", layer_types=None, is_causal=True)
     embeds = torch.randn(1, 2, 8)
 
     assert masking.create_causal_mask(config, embeds, None, cache) is None

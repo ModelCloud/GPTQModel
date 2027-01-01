@@ -28,7 +28,6 @@ from gptqmodel_torch.minicpm_layers import (
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
 from ..runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
     DynamicCache,
@@ -68,7 +67,7 @@ class MiniCPMAttn(nn.Module):
         c = self.config
         batch, length, _ = hidden_states.shape
         # The source pretraining_tp simulation only exists on its eager path.
-        tp = c.pretraining_tp if c._attn_implementation == "eager" else 1
+        tp = c.pretraining_tp if c.resolved_attn == "eager" else 1
         projections = []
         for module, heads in ((self.q, c.attn_heads), (self.k, c.kv_heads),
                               (self.v, c.kv_heads)):
@@ -79,9 +78,7 @@ class MiniCPMAttn(nn.Module):
         q, k = _rotate(q, cos, sin), _rotate(k, cos, sin)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attn_interface: Callable = ALL_ATTN_FUNCTIONS.get_interface(
-            c._attn_implementation, eager_attn_forward
-        )
+        attn_interface: Callable = c.attention_plan.kernel or eager_attn_forward
         output, weights = attn_interface(
             self, q, k, v, attention_mask,
             dropout=0.0 if not self.training else self.attention_dropout, scaling=self.scaling, **kwargs,
@@ -180,7 +177,7 @@ class MiniCPMModel(MiniCPMModelBase):
         # dtype. MiniCPM4's longrope rotary is FP32 regardless of attention.
         trig_dtype = (
             torch.float32
-            if self.config._attn_implementation == "eager"
+            if self.config.resolved_attn == "eager"
             or self.config.rope_parameters["rope_type"] == "longrope"
             else hidden_states.dtype
         )

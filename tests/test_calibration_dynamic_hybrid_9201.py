@@ -70,7 +70,7 @@ def test_hybrid_plan_honors_concrete_dynamic_exclusions(tmp_path, monkeypatch):
         vision_end_token_id=59,
         tie_word_embeddings=False,
     )
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     torch.manual_seed(0)
     NativeForImageTextToText.build(config).eval().save(tmp_path)
 

@@ -154,7 +154,7 @@ def _vendored_moe_model(family: str):
         )
 
         config = MistralLarge4Config.load(str(fixture))
-        config._attn_implementation = "eager"
+        config.resolved_attn = "eager"
         return MistralLarge4ForConditionalGeneration(config)
     if family == "step3p7":
         from gptqmodel.models.ports.step3p7.configuration_step3p7 import Step3p7Config
@@ -163,7 +163,7 @@ def _vendored_moe_model(family: str):
         )
 
         config = Step3p7Config.load(str(fixture))
-        config._attn_implementation = "eager"
+        config.resolved_attn = "eager"
         return Step3p7ForConditionalGeneration(config)
     raise AssertionError(f"unexpected family: {family}")
 

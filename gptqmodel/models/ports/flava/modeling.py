@@ -90,8 +90,8 @@ class FlavaModel(TypedModelBase):
     def __init__(self, config):
         super().__init__(config)
         for subconfig in (config.image_config, config.text_config, config.multimodal_config):
-            if subconfig is not None and subconfig._attn_implementation is None:
-                subconfig._attn_implementation = config._attn_implementation
+            if subconfig is not None and subconfig.resolved_attn is None:
+                subconfig.resolved_attn = config.resolved_attn
         self.image_model = ManualViTBackbone(config.image_config)
         self.text_model = FlavaTextEncoder(config.text_config)
         self.image_projection = nn.Linear(config.image_config.hidden_size, config.projection_dim)

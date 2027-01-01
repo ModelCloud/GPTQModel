@@ -8,7 +8,6 @@ from ...runtime import create_bidirectional_mask
 from gptqmodel_torch.pixtral_layers import PixtralMLP, PixtralVisionRotaryEmbedding
 
 from ...runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPooling,
     GradientCheckpointingLayer,
     capture_outputs,
@@ -44,7 +43,7 @@ class PixtralAttn(nn.Module):
 
         q, k = rotate(self.q), rotate(self.k)
         v = self.v(hidden_states).reshape(shape).transpose(1, 2)
-        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attn = self.config.attention_plan.kernel or eager_attn_forward
         result, weights = attn(
             self,
             q,

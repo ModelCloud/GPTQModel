@@ -174,7 +174,7 @@ class MoonshineStreamingDecoder(MoonshineDecoder):
 class MoonshineStreamingModel(nn.Module):
     def __init__(self, config):
         super().__init__()
-        config.encoder_config._attn_implementation = config._attn_implementation
+        config.encoder_config.resolved_attn = config.resolved_attn
         self.encoder = MoonshineStreamingEncoder(config.encoder_config)
         self.decoder = MoonshineStreamingDecoder(config)
 

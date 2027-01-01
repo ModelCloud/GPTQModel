@@ -9,7 +9,6 @@ from torch.nn import functional as F
 from gptqmodel_torch.nn import rms_norm_with_float32_gain, topk_softmax
 
 from ...runtime import (
-    ALL_ATTN_FUNCTIONS,
     DynamicCache,
     MoeModelOutputWithPast,
     OutputRecorder,
@@ -139,7 +138,7 @@ class GptOssAttn(LlamaAttn):
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attend = self.config.attention_plan.kernel or eager_attn_forward
         out, weights = attend(
             self,
             q,

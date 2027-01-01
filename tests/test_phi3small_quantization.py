@@ -90,7 +90,7 @@ def _randomize(model, seed=47):
 def _source(tmp_path):
     torch.manual_seed(47)
     config = _config()
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     model = Phi3SmallForCausalLM(config).eval()
     _randomize(model)
     source = tmp_path / "source"

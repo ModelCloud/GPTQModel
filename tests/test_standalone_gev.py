@@ -77,7 +77,7 @@ def test_gev_folds_dense_adapter_and_scores_prepared_media(tmp_path, fmt):
 
     unpacked = unpack_weights(stored, fmt, 16, torch.float32)
     config = Gemma4Config.from_dict(json.loads((packed / "config.json").read_text(encoding="utf-8"))["text_config"])
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     config._experts_implementation = "eager"
     reference = Gemma4Model(config).eval()
     state = {key.removeprefix("backbone.model."): value for key, value in unpacked.items() if key.startswith("backbone.model.")}

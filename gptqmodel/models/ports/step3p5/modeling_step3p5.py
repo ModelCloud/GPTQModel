@@ -14,7 +14,6 @@ from gptqmodel_torch.nn import apply_rotary_prefix, rms_norm_with_float32_gain
 from ..native.auto import NativeModelBase
 from ..rotary import PatternRotaryEmbedding
 from ..runtime import (
-    ALL_ATTN_FUNCTIONS,
     DynamicCache,
     GenerationMixin,
     GradientCheckpointingLayer,
@@ -177,7 +176,7 @@ class Step3p5Attn(nn.Module):
     ):
         mask = self._layer_mask(attention_mask)
         if isinstance(mask, torch.Tensor) and mask.ndim == 4:
-            if self.config._attn_implementation == "sdpa":
+            if self.config.resolved_attn == "sdpa":
                 return mask
             return self._normalize_prepared_mask(mask, hidden_states.dtype)
         if self.layer_type == "sliding_attention":
@@ -252,9 +251,7 @@ class Step3p5Attn(nn.Module):
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
 
-        attn_interface = ALL_ATTN_FUNCTIONS.get_interface(
-            self.config._attn_implementation, _eager_attn_forward
-        )
+        attn_interface = self.config.attention_plan.kernel or _eager_attn_forward
         attn_output, attn_weights = attn_interface(
             self,
             q,

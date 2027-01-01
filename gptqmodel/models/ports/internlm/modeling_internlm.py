@@ -16,7 +16,6 @@ from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
 from ..native.qwen2.modeling_qwen2 import Qwen2MLP as InternLMMLP
 from ..runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
     DynamicCache,
@@ -166,9 +165,9 @@ class InternLMAttn(nn.Module):
         k_cos, k_sin = self.rotary_emb(key, key_positions, key.shape[-2])
         query, key = _rotate(query, q_cos, q_sin), _rotate(key, k_cos, k_sin)
         weights = None
-        if self.config._attn_implementation != "eager" and not output_attentions:
+        if self.config.resolved_attn != "eager" and not output_attentions:
             # The explicit additive mask covers the raw-key cache; never is_causal.
-            result, _ = ALL_ATTN_FUNCTIONS[self.config._attn_implementation](
+            result, _ = self.config.attention_plan.kernel(
                 self, query, key, value, attention_mask, scaling=self.scaling,
             )
         else:

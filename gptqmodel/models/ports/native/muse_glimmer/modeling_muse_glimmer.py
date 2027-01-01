@@ -11,7 +11,6 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.nn import rms_norm, rms_norm_with_float32_gain
 
 from ...runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     BaseModelOutputWithPooling,
     DynamicCache,
@@ -95,7 +94,7 @@ class MuseGlimmerTextAttn(nn.Module):
         v = heads(self.v)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        fn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        fn = self.config.attention_plan.kernel or eager_attn_forward
         y, attn = fn(
             self,
             q,
@@ -263,7 +262,7 @@ class MuseGlimmerVisionAttn(nn.Module):
             return layer(x).reshape(len(x), -1, self.head_dim)
 
         q, k = apply_rotary_pos_emb(heads(self.q), heads(self.k), *positions, unsqueeze_dim=1)
-        fn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        fn = self.config.attention_plan.kernel or eager_attn_forward
         groups = [a.transpose(0, 1).unsqueeze(0).split(sizes, dim=2) for a in (q, k, heads(self.v))]
         outputs = [
             fn(self, a, b, c, None, scaling=self.head_dim**-0.5, is_causal=False, **kwargs)[0]

@@ -1111,7 +1111,7 @@ def test_tiny_quantization_cpu_roundtrip(work_dir, monkeypatch, method):
 
 def test_sdpa_additive_mask_matches_eager_and_hidden_rows():
     config, eager = fixture_model("1")
-    config._attn_implementation = "sdpa"
+    config.resolved_attn = "sdpa"
     sdpa = Plamo3ForCausalLM(config).eval()
     weights = load_file(FIXTURE / "1-weights.safetensors")
     sdpa.load_state_dict({canonicalize_checkpoint_leaf(k): v for k, v in weights.items()}, strict=True)

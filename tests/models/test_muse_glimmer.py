@@ -155,7 +155,7 @@ def test_muse_glimmer_replay_matches_dense_text_forward():
         bos_token_id=1,
         eos_token_id=2,
     )
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     model = modeling.MuseGlimmerTextModel(config).eval()
 
     input_ids = torch.tensor([[1, 3, 4, 5, 6]])

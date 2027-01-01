@@ -1083,7 +1083,7 @@ def fit_llama_stages(layer, initializers, batches, *, bits, group_size, epochs, 
         if batch_size % distributed.world_size or microbatch_size > batch_size // distributed.world_size:
             raise ValueError('GSQ global batch must divide world size and local batch must fit a microbatch')
         batch_size //= distributed.world_size
-    attention_implementation = layer.self_attn.config._attn_implementation
+    attention_implementation = layer.self_attn.config.resolved_attn
     if attention_implementation not in ('eager', 'sdpa'):
         raise ValueError('Staged GSQ requires eager or SDPA decoder attention')
     if target_cache not in ('none', 'cpu', 'device'):

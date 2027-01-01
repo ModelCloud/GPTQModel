@@ -135,7 +135,7 @@ def raon_layout(config):
     for key, default in (("num_heads", layout.attn_heads), ("head_dim", default_dim), ("conv_kernel_size", 4)):
         _positive_int(rda.get(key, default), f"rda_config.{key}")
     layout.recurrent_attention = RaonDeltaAttnConfig.from_layout(rda, layout.rda_decay_rank, layout.attn_heads, default_dim)
-    layout._attn_implementation = "eager"
+    layout.resolved_attn = "eager"
     return layout
 
 

@@ -179,7 +179,7 @@ def tiny_k3(**kwargs):
         qkv_hidden_size=8,
         text_hidden_size=16,
         merge_kernel_size=(2, 2),
-        _attn_implementation="eager",
+        resolved_attn="eager",
     )
     return KimiK3Config(text_config=tiny_config(**kwargs), vision_config=vision, media_placeholder_token_id=31)
 
@@ -820,7 +820,7 @@ def test_mla_attention_against_float64_tensor_oracle(q_rank, gated):
     from gptqmodel.models.ports.kimi_k3.modeling_kimi_linear import KimiMLAAttn
 
     config = tiny_config("mla", q_lora_rank=q_rank, mla_use_output_gate=gated)
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     module = KimiMLAAttn(config, 0).eval()
     inputs = torch.randn(2, 5, 16)
     mask = torch.full((1, 1, 5, 5), -torch.inf).triu(1)

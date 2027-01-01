@@ -44,7 +44,7 @@ def oracle(request):
         text.update(max_position_embeddings=2048)
     torch.manual_seed(735)
     config = SenseNovaLoopConfig(**raw)
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     model = SenseNovaLoopForConditionalGeneration(config).eval()
     with torch.no_grad():
         for name, parameter in model.named_parameters():

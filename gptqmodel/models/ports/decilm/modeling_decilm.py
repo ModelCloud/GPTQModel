@@ -29,7 +29,6 @@ from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
 from ..rope_parameters import ROPE_INIT_FUNCTIONS
 from ..runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     Cache,
     CacheLayerMixin,
@@ -290,8 +289,7 @@ class DeciLMAttn(nn.Module):
             q, k, attention_mask, self.part.get("window_length"), self.part.get("num_sink_tokens"),
             self.part.get("unshifted_sink", False), self.part.get("use_prefill_window_in_sink_attention", False),
         )
-        attn_interface = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation,
-                                                                    eager_attn_forward)
+        attn_interface = self.config.attention_plan.kernel or eager_attn_forward
         output, weights = attn_interface(
             self, q, k, v, mask, dropout=self.config.attention_dropout if self.training else 0.0,
             scaling=self.scaling, **kwargs,

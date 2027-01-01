@@ -81,9 +81,9 @@ def test_locateanything_config_owns_rope_and_attention_policy(implementation):
 
     assert config.text_config.rope_parameters["rope_theta"] == 1_000_000.0
     expected = "sdpa" if implementation == "magi" else implementation
-    assert config._attn_implementation == expected
-    assert config.text_config._attn_implementation == expected
-    assert config.vision_config._attn_implementation == expected
+    assert config.resolved_attn == expected
+    assert config.text_config.resolved_attn == expected
+    assert config.vision_config.resolved_attn == expected
 
 
 @pytest.mark.parametrize("trust_remote_code", [False, True])
@@ -103,10 +103,10 @@ def test_locateanything_remote_compat_cannot_override_owned_config(
         owned_config_dir, trust_remote_code=trust_remote_code,
         local_files_only=True, attn_implementation="eager",
     )
-    assert config._attn_implementation == "eager"
+    assert config.resolved_attn == "eager"
 
     assert type(config) is LocateAnythingConfig
-    assert config._attn_implementation == "eager"
+    assert config.resolved_attn == "eager"
     assert config.text_config.rope_parameters["rope_theta"] == 1_000_000.0
 
 

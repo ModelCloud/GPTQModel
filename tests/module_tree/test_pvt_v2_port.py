@@ -148,7 +148,7 @@ def test_pvt_v2_defaults_to_eager_and_rejects_sdpa():
     with torch.device("meta"):
         model = PvtV2ForImageClassification(PvtV2Config(**_TINY))
     assert model._supports_sdpa is False
-    assert model.config._attn_implementation == "eager"
+    assert model.config.resolved_attn == "eager"
     with pytest.raises(ValueError, match="scaled_dot_product_attention"):
         PvtV2ForImageClassification(
             PvtV2Config(**_TINY, attn_implementation="sdpa")

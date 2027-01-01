@@ -98,7 +98,7 @@ def test_attention_forwards_kwargs_to_the_cache():
         eos_token_id=2,
         pad_token_id=0,
     )
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     attn = CohereAttn(config, layer_idx=0).eval()
 
     class KwargRequiringCache:

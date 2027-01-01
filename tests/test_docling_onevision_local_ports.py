@@ -60,7 +60,7 @@ def _matching_granite_docling_pair(dtype=torch.float32, **overrides):
     with torch.random.fork_rng():
         torch.manual_seed(384)
         upstream_config = transformers.GraniteDoclingConfig(**kwargs)
-        upstream_config._attn_implementation = "eager"
+        upstream_config.resolved_attn = "eager"
         upstream = transformers.GraniteDoclingForConditionalGeneration(
             upstream_config
         ).to(dtype).eval()
@@ -133,7 +133,7 @@ def test_granite_docling_fine_route_uses_inclusive_threshold():
 def test_black_box_multimodal_logits_cache_generate_and_checkpoint(tmp_path, family, fine, video, backend):
     kw = configuration(family, fine=fine)
     upstream_config = getattr(transformers, family + "Config")(**kw)
-    upstream_config._attn_implementation = backend
+    upstream_config.resolved_attn = backend
     with torch.random.fork_rng():
         torch.manual_seed(384)
         upstream = getattr(transformers, family + "ForConditionalGeneration")(upstream_config).eval()

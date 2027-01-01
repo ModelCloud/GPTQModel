@@ -84,7 +84,7 @@ def _fixture(case: str):
 def _config(case: str, backend: str = "eager") -> IQuestLoopCoderConfig:
     raw, _, _, _ = _fixture(case)
     config = IQuestLoopCoderConfig(**raw)
-    config._attn_implementation = backend
+    config.resolved_attn = backend
     return config
 
 
@@ -988,7 +988,7 @@ def test_causal_lm_tuple_config_keeps_decoder_output_accessible():
 def test_fp16_attention_preserves_finite_fp32_mask_bias(backend, standalone, device):
     if standalone:
         raw, _, weights, inputs = _fixture("dual")
-        model = StandaloneIQuestLoopCoder({**raw, "_attn_implementation": backend})
+        model = StandaloneIQuestLoopCoder({**raw, "resolved_attn": backend})
         model.load_state_dict(weights, strict=True)
     else:
         model, _, inputs, _, _ = _integrated("dual", backend)

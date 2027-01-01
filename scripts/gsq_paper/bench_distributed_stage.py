@@ -160,7 +160,7 @@ def _build_layer(args, device):
                              num_key_value_heads=math.gcd(heads, 8),
                              head_dim=args.hidden // heads, max_position_embeddings=args.sequence_length,
                              attention_dropout=0., rms_norm_eps=1e-5)
-    config._attn_implementation = 'sdpa'
+    config.resolved_attn = 'sdpa'
     dtype = getattr(torch, args.dtype)
     with torch.device('meta'):
         layer = LlamaDecoderLayer(config, layer_idx=args.layer_index).to(dtype=dtype)

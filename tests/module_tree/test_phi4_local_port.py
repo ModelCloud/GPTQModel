@@ -133,7 +133,7 @@ def test_complete_pinned_released_tensor_header_inventory():
     config = Phi4MMConfig(**released["config"])
     # The released config serializes `_attn_implementation: flash_attention_2`;
     # the port falls back to SDPA instead of rejecting its own checkpoint.
-    assert config._attn_implementation == "sdpa"
+    assert config.resolved_attn == "sdpa"
     with torch.device("meta"):
         model = Phi4MMForCausalLM(config)
     inventory = sorted(
@@ -149,9 +149,9 @@ def test_complete_pinned_released_tensor_header_inventory():
 def test_explicit_attention_implementation_still_wins_over_the_released_hint():
     released = json.loads((Path(__file__).parents[1] / "fixtures/ports/phi4/released_config.json").read_text())
     eager = Phi4MMConfig(**released["config"], attn_implementation="eager")
-    assert eager._attn_implementation == "eager"
+    assert eager.resolved_attn == "eager"
     requested = Phi4MMConfig(**released["config"], attn_implementation="flash_attention_2")
-    assert requested._attn_implementation == "flash_attention_2"
+    assert requested.resolved_attn == "flash_attention_2"
     with pytest.raises(ValueError, match="does not support Flash Attention"):
         Phi4MMForCausalLM(requested)
 

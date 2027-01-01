@@ -90,7 +90,7 @@ def write_checkpoint(path, payload):
     # The reference uses the native constructor directly, independently of the loader under test.
     # Transformers' own class is the numerical oracle the port must reproduce.
     config = NativeDeepseekV3Config.from_dict(dict(payload, model_type="deepseek_v3"))
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(42)
         reference = NativeDeepseekV3ForCausalLM(config).eval()
@@ -131,7 +131,7 @@ def test_native_checkpoint_cache_generation_and_safetensors_roundtrip(tmp_path, 
     payload = tiny_payload(model_type, q_lora_rank, n_shared_experts=2)
     reference, marker = write_checkpoint(tmp_path, payload)
     config = load_model_config(tmp_path)
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     model, info = DeepSeekV3QModel.loader.load(
         tmp_path, config=config, output_loading_info=True, trust_remote_code=True,
     )

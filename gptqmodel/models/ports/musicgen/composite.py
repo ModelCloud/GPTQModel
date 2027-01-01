@@ -67,7 +67,7 @@ class MusicgenForConditionalGeneration(TypedModelBase, GenerationMixin):
         super().__init__(config)
         text = _DEFAULT_TEXT | (config.text_encoder or {})
         audio = _DEFAULT_AUDIO | (config.audio_encoder or {})
-        self.text_encoder = MusicgenTextEncoder(text, attn_implementation=config._attn_implementation)
+        self.text_encoder = MusicgenTextEncoder(text, attn_implementation=config.resolved_attn)
         self.audio_encoder = MusicgenCodec(audio)
         self.decoder = self.decoder_class(config.decoder)
         dim = config.decoder.hidden_size

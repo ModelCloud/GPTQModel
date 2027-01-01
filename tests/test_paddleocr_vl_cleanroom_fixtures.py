@@ -874,8 +874,8 @@ def test_sdpa_configuration_reaches_vision(tmp_path):
     raw.pop("attn_implementation", None)
     assert raw["vision_config"]["attn_implementation"] == "eager"
     config = PaddleOCRVLConfig(**raw, attn_implementation="sdpa")
-    assert config._attn_implementation == "sdpa"
-    assert config.vision_config._attn_implementation == "sdpa"
+    assert config.resolved_attn == "sdpa"
+    assert config.vision_config.resolved_attn == "sdpa"
 
     model = PaddleOCRVLForConditionalGeneration(config)
     assert model.get_attn_implementation() == {"": "sdpa", "vision_config": "sdpa"}
@@ -888,9 +888,9 @@ def test_sdpa_configuration_reaches_vision(tmp_path):
         dtype=torch.float32,
         attn_implementation="sdpa",
     ).eval()
-    assert loaded.config._attn_implementation == "sdpa"
-    assert loaded.config.vision_config._attn_implementation == "sdpa"
-    assert loaded.visual.vision_model.config._attn_implementation == "sdpa"
+    assert loaded.config.resolved_attn == "sdpa"
+    assert loaded.config.vision_config.resolved_attn == "sdpa"
+    assert loaded.visual.vision_model.config.resolved_attn == "sdpa"
 
 
 @torch.inference_mode()

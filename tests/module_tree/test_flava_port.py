@@ -172,10 +172,10 @@ def test_flava_defaults_to_eager_and_rejects_sdpa():
     options = _options()
     options.pop("attn_implementation")
     model = FlavaModel(FlavaConfig(**options))
-    assert model.config._attn_implementation == "eager"
-    assert model.config.image_config._attn_implementation == "eager"
-    assert model.config.text_config._attn_implementation == "eager"
-    assert model.config.multimodal_config._attn_implementation == "eager"
+    assert model.config.resolved_attn == "eager"
+    assert model.config.image_config.resolved_attn == "eager"
+    assert model.config.text_config.resolved_attn == "eager"
+    assert model.config.multimodal_config.resolved_attn == "eager"
     with pytest.raises(ValueError, match="does not support"):
         FlavaModel(FlavaConfig(**options, attn_implementation="sdpa"))
 

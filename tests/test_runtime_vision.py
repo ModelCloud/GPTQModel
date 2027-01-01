@@ -75,11 +75,11 @@ def test_nearest_position_ids_and_merged_shape_match():
 
 
 class _FlashConfig:
-    _attn_implementation = "flash_attention_2"
+    resolved_attn = "flash_attention_2"
 
 
 class _SdpaConfig:
-    _attn_implementation = "sdpa"
+    resolved_attn = "sdpa"
 
 
 def test_max_seqlen_matches_the_framework():

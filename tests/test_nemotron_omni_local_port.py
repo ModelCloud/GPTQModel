@@ -87,7 +87,7 @@ def tiny_config(kv=2, bias=False, audio=True, **kwargs):
     config = NemotronOmniConfig(text_config=text, vision_config=vision, audio_config=sound,
                                vision_hidden_size=16, projector_hidden_size=64,
                                image_token_id=18, video_token_id=19, audio_token_id=20, **kwargs)
-    config._attn_implementation = "eager"
+    config.resolved_attn = "eager"
     return config
 
 

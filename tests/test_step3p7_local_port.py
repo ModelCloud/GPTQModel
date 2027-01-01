@@ -1215,8 +1215,8 @@ def test_step3p7_attention_honors_query_pre_attn_scalar(layer_idx, dtype, pre_at
     reference_config = ReferenceTextConfig(**raw)
     local_config = Step3p7TextConfig.from_dict(raw)
     layer_config = reference_config.per_layer_config[layer_idx]
-    layer_config._attn_implementation = "eager"
-    local_config._attn_implementation = "eager"
+    layer_config.resolved_attn = "eager"
+    local_config.resolved_attn = "eager"
     reference = ReferenceAttention(layer_config, layer_idx).eval().to(dtype)
     local = Step3p7Attn(local_config, layer_idx).eval().to(dtype)
     generator = torch.Generator().manual_seed(123)

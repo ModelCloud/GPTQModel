@@ -39,7 +39,6 @@ from ..native.qwen2.modeling_qwen2 import Qwen2Model
 from ..rope_parameters import ROPE_INIT_FUNCTIONS
 from ..rotary import VisionRotaryEmbedding
 from ..runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     Cache,
     CausalLMOutputWithPast,
@@ -66,12 +65,12 @@ def mimo_mask_config(config):
     # SDPA's mask optimizer can return None for causal prefill. Sink attention
     # uses eager equations even when SDPA was requested and needs that causal
     # mask explicitly; otherwise prefill can attend to future tokens.
-    if config._attn_implementation == "sdpa" and (
+    if config.resolved_attn == "sdpa" and (
         config.add_full_attention_sink_bias
         or config.add_swa_attention_sink_bias
     ):
         config = copy(config)
-        config._attn_implementation = "eager"
+        config.resolved_attn = "eager"
     return config
 
 
@@ -270,16 +269,14 @@ class MiMoV2Attn(nn.Module):
         if cache is not None:
             key_states, value_states = cache.update(key_states, value_states, self.layer_idx)
 
-        attn_implementation = self.config._attn_implementation
+        attn_implementation = self.config.resolved_attn
         if attn_implementation is not None and attn_implementation.startswith("paged|"):
             raise ValueError(
                 "MiMoV2 does not support paged attention cache. "
                 "Please use eager, sdpa, flex_attention, or flash_attention_2."
             )
 
-        attn_interface: Callable = ALL_ATTN_FUNCTIONS.get_interface(
-            attn_implementation, eager_attn_forward
-        )
+        attn_interface: Callable = self.config.attention_plan.kernel or eager_attn_forward
         if self.attn_sink_bias is not None and attn_implementation == "sdpa":
             logger.warning_once(
                 "MiMoV2 attention sink bias is not supported by SDPA; falling back to eager attention for correctness."

@@ -33,7 +33,6 @@ from ..native.solar_open.modeling_solar_open import (
     eager_attn_forward,
 )
 from ..runtime import (
-    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     Cache,
     CausalLMOutputWithPast,
@@ -358,9 +357,7 @@ class SolarOpen2Attn(nn.Module):
         if cache is not None:
             key_states, value_states = cache.update(key_states, value_states, self.layer_idx)
 
-        attn_interface = ALL_ATTN_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attn_forward
-        )
+        attn_interface = self.config.attention_plan.kernel or eager_attn_forward
 
         attn_output, attn_weights = attn_interface(
             self,

@@ -10,7 +10,7 @@ from torch import nn
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import encoder_eager_attn
 
-from ..runtime import ALL_ATTN_FUNCTIONS
+from ..runtime.attention import resolve_attention
 
 
 class TextAttn(nn.Module):
@@ -19,7 +19,7 @@ class TextAttn(nn.Module):
         width = config["d_model"]
         self.attn_heads = config["num_heads"]
         self.head_dim = config["d_kv"]
-        self.attn_implementation = attn_implementation
+        self.set_attention(attn_implementation)
         self.dropout = config.get("dropout_rate", 0.0)
         self.is_causal = False
         inner = self.attn_heads * self.head_dim
@@ -28,9 +28,13 @@ class TextAttn(nn.Module):
         self.v = nn.Linear(width, inner, bias=False)
         self.out = nn.Linear(inner, width, bias=False)
 
+    def set_attention(self, name):
+        self.attn_implementation = name
+        self.attend = resolve_attention(name).kernel or encoder_eager_attn
+
     def forward(self, x, bias):
         views = [p(x).unflatten(-1, (self.attn_heads, self.head_dim)).transpose(1, 2) for p in (self.q, self.k, self.v)]
-        attend = ALL_ATTN_FUNCTIONS.get_interface(self.attn_implementation, encoder_eager_attn)
+        attend = self.attend
         context, _ = attend(
             self, *views, None, scaling=1.0, dropout=self.dropout if self.training else 0.0,
             position_bias=bias,
@@ -88,7 +92,7 @@ class MusicgenTextEncoder(nn.Module):
     def set_attn_implementation(self, attn_implementation):
         self.attn_implementation = attn_implementation
         for layer in self.layers:
-            layer.self_attn.attn_implementation = attn_implementation
+            layer.self_attn.set_attention(attn_implementation)
 
     def position_bias(self, positions):
         relative = positions[None, :] - positions[:, None]

@@ -204,10 +204,10 @@ class MiniCPMO(MiniCPMOModelBase):
         self._round_history: List[Dict[str, Union[int, str, torch.Tensor, Optional[int]]]] = []
 
     def init_vision_module(self):
-        if self.config._attn_implementation == "flash_attention_2":
+        if self.config.resolved_attn == "flash_attention_2":
             raise ValueError("FlashAttention vision is not qualified for local MiniCPM-o; use eager or sdpa")
         else:
-            self.config.vision_config._attn_implementation = "eager"
+            self.config.vision_config.resolved_attn = "eager"
         model = SiglipVisionTransformer(self.config.vision_config)
         if self.config.drop_vision_last_layer:
             model.encoder.layers = model.encoder.layers[:-1]
@@ -227,16 +227,16 @@ class MiniCPMO(MiniCPMOModelBase):
         )
 
     def init_audio_module(self):
-        if self.config._attn_implementation == "eager":
-            self.config.audio_config._attn_implementation = "eager"
+        if self.config.resolved_attn == "eager":
+            self.config.audio_config.resolved_attn = "eager"
         else:
             # using flash_attention_2 will cause: RuntimeError: cu_seqlens_q must have shape (batch_size + 1)
-            self.config.audio_config._attn_implementation = "sdpa"
+            self.config.audio_config.resolved_attn = "sdpa"
 
         return MiniCPMWhisperEncoder(self.config.audio_config)
 
     def init_tts_module(self):
-        if self.config._attn_implementation == "flash_attention_2":
+        if self.config.resolved_attn == "flash_attention_2":
             self.config.tts_config.attn_implementation = "flash_attention_2"
         else:
             self.config.tts_config.attn_implementation = "eager"
