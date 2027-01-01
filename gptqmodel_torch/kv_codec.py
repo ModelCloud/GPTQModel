@@ -29,8 +29,12 @@ class KVBitsConfig:
                 raise ValueError("KV key and value widths must be integers from 2 through 4")
 
 
-def _hadamard(x: torch.Tensor) -> torch.Tensor:
-    """Unnormalized Walsh-Hadamard transform over the last dimension."""
+def _hadamard(x: torch.Tensor, *, consume: bool = False) -> torch.Tensor:
+    """Unnormalized Walsh-Hadamard transform over the last dimension.
+
+    Set consume only for private scratch that may serve as a butterfly buffer.
+    Differentiable inputs always follow the out-of-place path.
+    """
 
     dim = x.shape[-1]
     if dim <= 0 or dim & (dim - 1):
@@ -49,7 +53,7 @@ def _hadamard(x: torch.Tensor) -> torch.Tensor:
         return result
     if not result.is_contiguous():
         result = result.contiguous()
-    elif result.data_ptr() == x.data_ptr():
+    elif not consume and result.data_ptr() == x.data_ptr():
         # ``to(float32)`` returns the input for an FP32 tensor. Copy it once so
         # the ping-pong buffers below never write through to the caller's input.
         result = result.clone()
@@ -75,10 +79,10 @@ def _rotate(x: torch.Tensor, signs: torch.Tensor) -> torch.Tensor:
     return _hadamard(x * signs) / math.sqrt(x.shape[-1])
 
 
-def _unrotate(x: torch.Tensor, signs: torch.Tensor) -> torch.Tensor:
+def _unrotate(x: torch.Tensor, signs: torch.Tensor, *, consume: bool = False) -> torch.Tensor:
     """Apply ``D H / sqrt(d)``, the inverse of :func:`_rotate`."""
 
-    result = _hadamard(x)
+    result = _hadamard(x, consume=consume)
     if torch.is_grad_enabled() and result.requires_grad:
         return result * signs / math.sqrt(x.shape[-1])
     return result.mul_(signs).div_(math.sqrt(x.shape[-1]))

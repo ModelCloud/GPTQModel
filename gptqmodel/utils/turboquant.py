@@ -159,10 +159,10 @@ def _qjl_project(x: torch.Tensor, signs: torch.Tensor) -> torch.Tensor:
     return _hadamard(x * signs)
 
 
-def _qjl_inverse(x: torch.Tensor, signs: torch.Tensor) -> torch.Tensor:
+def _qjl_inverse(x: torch.Tensor, signs: torch.Tensor, *, consume: bool = False) -> torch.Tensor:
     """Apply ``D H``, the transpose of :func:`_qjl_project`."""
 
-    result = _hadamard(x)
+    result = _hadamard(x, consume=consume)
     if torch.is_grad_enabled() and result.requires_grad:
         return result * signs
     return result.mul_(signs)
@@ -240,7 +240,7 @@ def _dequantize_mse(
     centroids: torch.Tensor,
     signs: torch.Tensor,
 ) -> torch.Tensor:
-    return _restore_scale(_unrotate(centroids[indices], signs), rms)
+    return _restore_scale(_unrotate(centroids[indices], signs, consume=True), rms)
 
 
 def _dequantize_prod(
@@ -252,13 +252,13 @@ def _dequantize_prod(
     signs: torch.Tensor,
     qjl_signs: torch.Tensor,
 ) -> torch.Tensor:
-    mse_reconstruction = _unrotate(centroids[indices], signs)
-    qjl = qjl_bits.to(torch.float32)
+    mse_reconstruction = _unrotate(centroids[indices], signs, consume=True)
+    qjl = qjl_bits.to(torch.float32, copy=True)
     if torch.is_grad_enabled() and qjl.requires_grad:
         qjl = qjl * 2.0 - 1.0
     else:
         qjl = qjl.mul_(2.0).sub_(1.0)
-    residual = _qjl_inverse(qjl, qjl_signs)
+    residual = _qjl_inverse(qjl, qjl_signs, consume=True)
     if torch.is_grad_enabled() and (
         mse_reconstruction.requires_grad or residual.requires_grad or residual_norm.requires_grad
     ):
