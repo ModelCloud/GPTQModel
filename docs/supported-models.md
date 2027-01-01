@@ -231,7 +231,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [VisualBERT VQA](#visualbert-vqa), [VisualBERT NLVR2](#visualbert-nlvr2), [VisualBERT VCR](#visualbert-vcr) | `visual_bert` |
 | [LayoutLMv3 Base](#layoutlmv3-base), [FUNSD token classification](#layoutlmv3-funsd), [document QA](#layoutlmv3-document-qa) | `layoutlmv3` |
 | [BridgeTower retrieval and masked tokens](#bridgetower-retrieval) | `bridgetower` |
-| [ViLT VQA](#vilt-vqa), [ViLT NLVR2](#vilt-nlvr2), [ViLT retrieval](#vilt-retrieval) | `vilt` |
+| [ViLT encoder](#vilt-encoder), [ViLT VQA](#vilt-vqa), [ViLT NLVR2](#vilt-nlvr2), [ViLT retrieval](#vilt-retrieval) | `vilt` |
 | [GroupViT text](#groupvit-text) | `groupvit_text_model` |
 | [GroupViT vision](#groupvit-vision) | `groupvit_vision_model` |
 | [GroupViT scoring and segmentation](#groupvit-image-text-scoring) | `groupvit` |
@@ -2332,6 +2332,20 @@ Calibrate with the same tensor dictionaries. GPTQ and plain AWQ quantize six
 projections per joint encoder layer. Embeddings, region projection, pooler and
 answer head stay dense. AWQ applies no scale folds.
 
+
+### ViLT encoder
+
+Load a standalone ViLT checkpoint with `architectures` set to
+`["ViltModel"]`. To extract features from the VQA release below, change
+that field in a local copy. The loader accepts bare encoder weights and
+weights prefixed with `vilt.`.
+
+Pass `input_ids`, an optional text `attention_mask` and one unpadded RGB
+`pixel_values` tensor per example. The joint `last_hidden_state` contains
+the text sequence, image class token and all patch tokens in raster order.
+The `pooler_output` comes from the first text token. Use full patch grids
+and equal image shapes within a batch. GPTQ and plain AWQ pack the six
+linear projections per encoder layer and keep the pooler dense.
 
 ### ViLT VQA
 

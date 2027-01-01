@@ -444,7 +444,7 @@ from .definitions.lxmert import LxmertQModel  # noqa: E402
 from .definitions.visual_bert import VisualBertMultipleChoiceQModel, VisualBertQModel, VisualBertReasoningQModel  # noqa: E402
 from .definitions.layoutlmv3 import LayoutLMv3QAModel, LayoutLMv3QModel, LayoutLMv3TokenQModel  # noqa: E402
 from .definitions.bridgetower import BridgeTowerMaskedQModel, BridgeTowerQModel  # noqa: E402
-from .definitions.vilt import ViltPairQModel, ViltQModel, ViltRetrievalQModel  # noqa: E402
+from .definitions.vilt import ViltFeaturesQModel, ViltPairQModel, ViltQModel, ViltRetrievalQModel  # noqa: E402
 from .definitions.groupvit import GroupViTQModel, GroupViTTextQModel, GroupViTVisionQModel  # noqa: E402
 from .definitions.clipseg import CLIPSegQModel, CLIPSegTextQModel, CLIPSegVisionQModel  # noqa: E402
 from .definitions.siglip import SiglipQModel, SiglipTextQModel, SiglipVisionQModel  # noqa: E402
@@ -1423,6 +1423,8 @@ def select_model_definition(model_type: str, config) -> type:
         return LayoutLMv3TokenQModel
     if model_type == "vilt":
         architectures = getattr(config, "architectures", None) or ()
+        if "ViltModel" in architectures:
+            return ViltFeaturesQModel
         if "ViltForImagesAndTextClassification" in architectures:
             return ViltPairQModel
         if "ViltForImageAndTextRetrieval" in architectures:
