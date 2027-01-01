@@ -43,6 +43,8 @@ Check every launch it can reach:
   sibling path too: prefill, decode, split-K and fallbacks.
 - **Device and errors:** a device guard runs before any allocation, and a
   launch check runs after the last launch.
+- **Raw pointers:** check [logical signs](#logical-signs-at-raw-pointer-launches)
+  on each operand, including bias and cached page inputs.
 - **Degenerate shapes:** zero rows, zero batch and zero tokens. A new validator
   or launch check turns a zero-grid launch into an error. Return an empty
   output of the correct shape and dtype without launching.
@@ -62,6 +64,22 @@ On target hardware, call the public op with an empty input and with a rejected
 misaligned shape. Compare a decode call replayed from a `torch.cuda.graph`
 capture with an eager call. A source-text assertion shows only that the code is
 present, not that it works.
+
+### Logical signs at raw pointer launches
+
+For each supported floating operand, alternate a contiguous nonzero `x`,
+`torch._neg_view(x)` and `x` again on the same storage. Assert the view
+has `is_neg()`, the same pointer and the same strides at the public call.
+Even `.contiguous()` can leave the sign in metadata. Vary one operand at a
+time so two sign errors cannot cancel. Reuse the compiled path to catch
+stale specialization or pointer tables.
+
+Compare with a Torch oracle on materialized `-x`. For [activation quantization](../../../../tests/kernels/test_qqq_native_activation_scratch.py),
+check signed codes as well as scales. Absolute maxima hide sign loss.
+For [paged decode](../../../../tests/test_paged_kv.py), choose opposing keys
+and values so negating the query reverses the winning page. Verify actual
+native execution where promised. For a declined fast path, check the
+public fallback result and retain a native positive control.
 
 ### Non-finite and overflow guards
 

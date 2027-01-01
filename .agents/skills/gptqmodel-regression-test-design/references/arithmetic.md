@@ -52,6 +52,21 @@ calibration objectives and candidate ranking, use the
   use a ranking reversal to test assignment and a single cluster with
   unequal member scales to isolate the centroid update.
 
+#### Partitioned attention
+
+Compare with one dense FP32 softmax over all keys. Force the split and
+check the output on both sides of the boundary.
+
+- For [query chunks](../../../../tests/test_qep_qesc_memory.py), use a
+  nonconstant key bias with a singleton query axis and one excluded key.
+  Compare every query with the explicitly expanded reference. Repeat
+  with a query-dependent mask so always reusing the first row also fails.
+- For [KV pages](../../../../tests/test_paged_kv.py), split 17 equal scores
+  into 16 and 1 with values 0 through 16. Add `torch.finfo(torch.float32).min`
+  to every score. The expected mean is 8. FP32 can round each page's
+  log-sum-exp back to its maximum and lose the token count. Separately
+  exclude the first page with a Boolean mask and require the tail value.
+
 #### Token loss before normalization
 
 Make the FP32 sum overflow while the token mean fits. For example, two

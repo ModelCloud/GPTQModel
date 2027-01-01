@@ -30,6 +30,8 @@ SPDX-License-Identifier: Apache-2.0 -->
   catch a causal encoder even if cross-attention were correct, and vice versa?
   For [labeled scoring](../../gptqmodel-regression-test-design/references/model-ports.md#generation-and-labeled-logits),
   check which rows reach the head and which target each row scores.
+  Would dropping just the [accumulation count or aligned targets](../../gptqmodel-regression-test-design/references/model-ports.md#causal-loss-options)
+  change the expected loss through the outer wrapper?
 - For [nested assets](../../gptqmodel-regression-test-design/references/model-ports.md#nested-checkpoint-assets),
   trace the selection through each native loader and Hub read. Check whether
   consuming options for one child changes a sibling's lookup and whether a

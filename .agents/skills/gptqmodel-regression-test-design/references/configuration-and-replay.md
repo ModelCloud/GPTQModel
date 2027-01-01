@@ -105,6 +105,22 @@ the restored dense source at quantizer preprocessing, followed by final packing.
 Use a fused expert fixture with distinct gate/up rows, scales and bias to check
 the checkpoint-to-defused-source handoff.
 
+### Compatibility and kernel selection
+
+Drive `GPTQModel.compatibility` with equivalent explicit fields and a
+typed recipe. Compare the selected class and observe the exact values
+reaching real validation. Two requests can pick the same class after
+losing information.
+
+- In the [capability tests](../../../../tests/test_capability_resolver.py),
+  keep FITQ rates 2.5 and 3.5 distinct and reject 2.75 before selection.
+  For iterative GPTQ mirror mode, expect explicit zero points in the
+  exported layout and verify the caller's symmetric initialization survives.
+- Give two devices different capabilities so only the second qualifies.
+  Check that [ordinal 1 and `cuda:1`](../../../../tests/kernels/test_selection.py)
+  both select the requested kernel. Require a device issue and no kernel
+  for an unavailable ordinal. A homogeneous host hides family-wide checks.
+
 ### Optional dependency isolation
 
 Use a fresh interpreter for each case. A preloaded module bypasses import
