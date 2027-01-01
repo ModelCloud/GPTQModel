@@ -9,6 +9,14 @@ from ..ports.clipseg.checkpoint import checkpoint_key
 from .vit import ViTQModel
 
 
+def _capture_vision(encoder, example):
+    # One image geometry is shared by the dense batch. Only enable resizing
+    # when the request permits interpolation for every image.
+    flags = example.get("interpolate_pos_encoding")
+    interpolate = bool(flags.all()) if flags is not None else False
+    return encoder(example["pixel_values"], interpolate_pos_encoding=interpolate)
+
+
 class CLIPQModel(ViTQModel):
     TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA_FLEX | caps.FLASH
@@ -33,7 +41,7 @@ class CLIPQModel(ViTQModel):
         return self.model.text_model.embeddings.token_embedding
 
     def run_input_capture(self, example, use_cache, data_device):
-        return self.model.vision_model(example["pixel_values"])
+        return _capture_vision(self.model.vision_model, example)
 
 
 class CLIPVisionQModel(CLIPQModel):
@@ -76,4 +84,4 @@ class CLIPVisionFeaturesQModel(CLIPVisionQModel):
         return self.model.embeddings.patch_embedding
 
     def run_input_capture(self, example, use_cache, data_device):
-        return self.model(example["pixel_values"])
+        return _capture_vision(self.model, example)
