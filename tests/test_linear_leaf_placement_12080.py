@@ -23,3 +23,25 @@ def test_untied_head_weight_rule_aligns_hidden_state(bias):
     assert actual.device == x.device
     assert torch.equal(actual, expected.to(x.device))
     assert model.hf_device_map == plan
+
+
+def test_concrete_range_preserves_parameter_and_buffer_rules():
+    model = nn.Sequential(nn.Identity(), nn.Linear(8, 8, bias=False), nn.Linear(8, 8, bias=False))
+    for module in model[1:]:
+        module.register_buffer("scale", torch.ones(()))
+    placement = Placement({"": "cpu", "[1:].weight": "cuda:0", "[1:].scale": "cuda:0"})
+    placement.check(model)
+    expanded = Placement(placement.concrete_rules(model))
+    for name in ("1.weight", "2.weight", "1.scale", "2.scale"):
+        assert expanded.resolve(name) == placement.resolve(name)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_range_weight_dispatch_keeps_device_and_output():
+    model = nn.Sequential(nn.Identity(), nn.Linear(8, 8, bias=False, device="cuda:0"))
+    x = torch.randn(2, 8)
+    expected = model[1](x.cuda()).cpu()
+    simple_dispatch_model(model, Placement({"": "cpu", "[1:2].weight": "cuda:0"}))
+    assert model[1].weight.device == torch.device("cuda:0")
+    assert model.hf_device_map["1.weight"] == "cuda:0"
+    torch.testing.assert_close(model(x), expected)
