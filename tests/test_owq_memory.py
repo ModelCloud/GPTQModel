@@ -12,13 +12,18 @@ bounded peaks together with exact decode and quantized-weight parity.
 from __future__ import annotations
 
 import math
+import threading
 import weakref
+from types import SimpleNamespace
 
 import pytest
 import torch
+import torch.nn as nn
 from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel import OffloadConfig
+from gptqmodel.looper.named_module import NamedModule
+from gptqmodel.looper.owq_processor import OWQProcessor
 from gptqmodel.nn_modules.qlinear.owq import OWQLinear
 from gptqmodel.quantization.config import OWQConfig
 from gptqmodel.quantization.owq import OWQ, OWQQuantResult, fit_owq_row_grid
@@ -356,3 +361,88 @@ def test_codec_odd_tail_parity_all_dtypes(bits, dtype):
         dtype,
     )
     assert torch.equal(actual, expected)
+
+
+def _owq_processor_fixture(device, dtype, rows=2048, cols=2048):
+    torch.manual_seed(17)
+    linear = nn.Linear(cols, rows, bias=False, dtype=dtype, device=device)
+    weight = torch.randn(rows, cols, dtype=dtype, device=device)
+    linear.weight.data.copy_(weight)
+    replay = torch.randn(rows, cols, dtype=dtype, device=device)
+    named = NamedModule(
+        linear, "proj", "model.layers.0.self_attn.q_proj", layer_index=0
+    )
+    result = SimpleNamespace(
+        codes=torch.zeros((rows, cols // 8), dtype=torch.uint8, device=device),
+        scales=torch.ones((rows,), dtype=torch.float16, device=device),
+        zeros=torch.zeros((rows,), dtype=torch.uint8, device=device),
+        weak_indices=torch.zeros((2,), dtype=torch.int32, device=device),
+        weak_weight=torch.zeros((rows, 2), dtype=dtype, device=device),
+        quantized_weight=replay,
+        stats={},
+    )
+
+    class _Task:
+        nsamples = 1
+
+        def quantize(self):
+            return result, 0.0, 0.0
+
+        def free(self):
+            pass
+
+    processor = object.__new__(OWQProcessor)
+    processor.calculate_w_wq_diff = True
+    processor.tasks = {"proj": _Task()}
+    processor.lock = threading.RLock()
+    processor.draw_progress = lambda *args, **kwargs: None
+    processor.record_stat_row = lambda *args, **kwargs: None
+    return processor, named, weight, replay
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize(
+    "dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64]
+)
+def test_owq_processor_diff_matches_fp32_reference(device, dtype):
+    processor, named, weight, replay = _owq_processor_fixture(
+        device, dtype, rows=37, cols=29
+    )
+    expected = weight.to(dtype=torch.float32) - replay.to(dtype=torch.float32)
+    expected_replay = replay.clone()
+    OWQProcessor.process(processor, named)
+    assert named.state["w_wq_diff"].dtype == torch.float32
+    assert torch.equal(named.state["w_wq_diff"], expected)
+    assert torch.equal(named.weight.data, expected_replay)
+    assert named.state["wq"].device.type == "cpu"
+    assert torch.equal(named.state["wq"], expected_replay.cpu())
+    # The CPU replay snapshot stays independent of later parameter mutations.
+    named.weight.data.fill_(0)
+    assert torch.equal(named.state["wq"], expected_replay.cpu())
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("rows,cols", [(0, 7), (1, 1), (3, 5), (17, 129)])
+def test_owq_processor_diff_boundary_shapes(device, rows, cols):
+    processor, named, weight, replay = _owq_processor_fixture(
+        device, torch.float16, rows=rows, cols=cols
+    )
+    OWQProcessor.process(processor, named)
+    expected = weight.to(dtype=torch.float32) - replay.to(dtype=torch.float32)
+    assert torch.equal(named.state["w_wq_diff"], expected)
+    assert tuple(named.state["w_wq_diff"].shape) == (rows, cols)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_owq_processor_diff_and_replay_stay_bounded(device):
+    processor, named, _, replay = _owq_processor_fixture(
+        device, torch.float16, rows=2048, cols=2048
+    )
+    probe = _LiveBytesProbe([named.weight.data, replay])
+    with probe:
+        OWQProcessor.process(processor, named)
+    # Base: two full FP32 casts beside the FP32 result (48 MiB) plus the CPU
+    # replay copy.  The bounded path holds the result plane and one small chunk.
+    assert probe.peak <= 32 * MIB, (
+        f"OWQ processor held {probe.peak / MIB:.1f} MiB; expected bounded diff"
+    )

@@ -34,6 +34,10 @@ from ..utils.torch import CPU
 
 log = setup_logger()
 
+_SQUEEZELLM_DIFF_CHUNK_VALUES = 1 << 20
+_SQUEEZELLM_FISHER_CHECK_VALUES = 1 << 21
+_SQUEEZELLM_FISHER_EXACT_DTYPES = (torch.float16, torch.bfloat16, torch.float32)
+
 
 class SqueezeLLMProcessor(LoopProcessor):
     """Quantize SqueezeLLM projections using precomputed per-weight Fisher diagonals."""
@@ -113,11 +117,32 @@ class SqueezeLLMProcessor(LoopProcessor):
                 f"SqueezeLLM: Fisher shape {tuple(fisher.shape)} does not match "
                 f"`{module.full_name}` logical weight shape {(out_features, in_features)}."
             )
-        if not bool(torch.isfinite(fisher).all()) or bool((fisher < 0).any()):
-            raise ValueError(
-                f"SqueezeLLM: Fisher for `{module.full_name}` must be finite and non-negative."
-            )
+        rows, columns = int(fisher.shape[0]), int(fisher.shape[1])
+        if rows and columns:
+            rows_per_chunk = max(1, _SQUEEZELLM_FISHER_CHECK_VALUES // max(1, columns))
+            for start in range(0, rows, rows_per_chunk):
+                stop = min(start + rows_per_chunk, rows)
+                chunk = fisher[start:stop]
+                # A finite minimum and maximum bound every value in the chunk:
+                # NaN propagates through both reductions, and infinities are
+                # caught by the finite checks.  This avoids full-size bool
+                # planes from isfinite/<0 masks.
+                lo = chunk.amin()
+                hi = chunk.amax()
+                if (
+                    not bool(torch.isfinite(lo))
+                    or not bool(torch.isfinite(hi))
+                    or bool(lo < 0)
+                ):
+                    raise ValueError(
+                        f"SqueezeLLM: Fisher for `{module.full_name}` must be finite and non-negative."
+                    )
 
+        # FP16/BF16 widen to FP32 exactly and the solver already stages its
+        # working rows, so keep those dtypes instead of materializing a full
+        # FP32 Fisher copy.  Wider inputs retain the old FP32 narrowing.
+        if fisher.dtype in _SQUEEZELLM_FISHER_EXACT_DTYPES:
+            return fisher
         return fisher.to(dtype=torch.float32, copy=False)
 
     @staticmethod
@@ -132,10 +157,33 @@ class SqueezeLLMProcessor(LoopProcessor):
 
     @staticmethod
     def _replay_weight(module: NamedModule, weight: torch.Tensor, dtype) -> torch.Tensor:
-        replay = weight.to(dtype=dtype)
-        if isinstance(module.module, Conv1D):
-            replay = replay.t()
-        return replay.contiguous()
+        source = weight.t() if isinstance(module.module, Conv1D) else weight
+        if source.dtype == dtype and source.is_contiguous():
+            return source
+        # One destination buffer performs the transpose and dtype cast together
+        # instead of staging a transposed contiguous copy beside the cast.
+        replay = torch.empty(source.shape, dtype=dtype, device=source.device)
+        replay.copy_(source)
+        return replay
+
+    @staticmethod
+    def _w_wq_diff(weight: torch.Tensor, replay_wq: torch.Tensor) -> torch.Tensor:
+        """Build the FP32 ``w - wq`` difference with bounded row staging."""
+
+        if weight.dtype == torch.float32 and replay_wq.dtype == torch.float32:
+            return weight - replay_wq
+        rows, columns = int(weight.shape[0]), int(weight.shape[1])
+        diff = torch.empty((rows, columns), dtype=torch.float32, device=weight.device)
+        rows_per_chunk = max(1, _SQUEEZELLM_DIFF_CHUNK_VALUES // max(1, columns))
+        for start in range(0, rows, rows_per_chunk):
+            stop = min(start + rows_per_chunk, rows)
+            chunk = diff[start:stop]
+            chunk.copy_(weight[start:stop])
+            replay_chunk = replay_wq[start:stop]
+            if replay_chunk.dtype != torch.float32:
+                replay_chunk = replay_chunk.to(dtype=torch.float32)
+            chunk.sub_(replay_chunk)
+        return diff
 
     def process(
         self,
@@ -164,11 +212,11 @@ class SqueezeLLMProcessor(LoopProcessor):
             result.quantized_weight,
             module.module_dtype,
         )
+        # The decoded FP32 plane is consumed by the replay cast; release it
+        # before staging the EoRA diff when replay owns separate storage.
+        result.quantized_weight = None
         if self.calculate_w_wq_diff:
-            w_wq_diff = (
-                module.weight.data.to(dtype=torch.float32)
-                - replay_wq.to(dtype=torch.float32)
-            )
+            w_wq_diff = self._w_wq_diff(module.weight.data, replay_wq)
         else:
             w_wq_diff = None
 

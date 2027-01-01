@@ -35,6 +35,11 @@ flowchart TD
     N --> O["OWQLinear.forward"]
 ```
 
+The processor stages the optional EoRA residual in bounded FP32 row chunks
+instead of holding two full FP32 casts beside the result. The CPU replay
+snapshot stays independent so disk-offload rematerialization cannot overwrite
+it; see [OWQ, QQQ and SqueezeLLM processor EoRA staging](kernel-scratch-lifecycle.md#owq-qqq-and-squeezellm-processor-eora-staging).
+
 ```mermaid
 flowchart LR
     X["activation x"] --> A["Decode low-bit row tile in FP32"]

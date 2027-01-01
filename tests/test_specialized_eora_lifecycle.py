@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 import threading
+import weakref
 from types import MethodType, SimpleNamespace
 
 import pytest
@@ -150,3 +151,154 @@ def test_qqq_packs_uncorrected_weight_after_eora():
         processor.submodule_finalize(module, SimpleNamespace(model=model))
     assert torch.equal(module.weight, base)
     assert "wq" not in module.state
+
+
+
+MIB = 1024 * 1024
+
+
+class _QQQProcessorProbe:
+    """Track fresh storage bytes created by the QQQ processor call."""
+
+    def __init__(self, ignore=()):
+        self._refs = {}
+        self._ignore = {
+            tensor.untyped_storage().data_ptr()
+            for tensor in ignore
+            if isinstance(tensor, torch.Tensor) and tensor.numel() > 0
+        }
+        self.peak = 0
+
+    def __enter__(self):
+        from torch.utils._python_dispatch import TorchDispatchMode
+
+        outer = self
+
+        class _Mode(TorchDispatchMode):
+            def _clean(self):
+                for ptr in [
+                    ptr for ptr, (ref, _) in outer._refs.items() if ref() is None
+                ]:
+                    del outer._refs[ptr]
+
+            def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+                result = func(*args, **(kwargs or {}))
+                if isinstance(result, torch.Tensor):
+                    items = [result]
+                elif isinstance(result, (tuple, list)):
+                    items = [item for item in result if isinstance(item, torch.Tensor)]
+                else:
+                    items = []
+                self._clean()
+                for tensor in items:
+                    if tensor.numel() == 0:
+                        continue
+                    storage = tensor.untyped_storage()
+                    ptr = storage.data_ptr()
+                    if ptr in outer._refs or ptr in outer._ignore:
+                        continue
+                    outer._refs[ptr] = (weakref.ref(storage), storage.nbytes())
+                outer.peak = max(
+                    outer.peak, sum(size for _, size in outer._refs.values())
+                )
+                return result
+
+        self._mode = _Mode()
+        self._mode.__enter__()
+        return self
+
+    def __exit__(self, *exc):
+        self._mode.__exit__(*exc)
+
+
+def _qqq_processor_fixture(device, dtype, rows=2048, cols=2048):
+    torch.manual_seed(23)
+    linear = torch.nn.Linear(cols, rows, bias=False, dtype=dtype, device=device)
+    weight = torch.randn(rows, cols, dtype=dtype, device=device) * 0.5
+    linear.weight.data.copy_(weight)
+    wq = torch.randn(rows, cols, dtype=dtype, device=device) * 0.5
+    named = NamedModule(linear, "proj", "model.layers.0.proj", layer_index=0)
+    result = (
+        wq,
+        torch.ones((rows,), dtype=torch.float32, device=device),
+        torch.zeros((rows,), dtype=torch.int32, device=device),
+        torch.arange(cols, dtype=torch.int32, device=device),
+        0.0,
+        0.0,
+        0.0,
+        torch.ones((rows,), dtype=torch.float32, device=device),
+        1,
+    )
+
+    class _Task:
+        def quantize(self):
+            return result
+
+        def free(self):
+            pass
+
+    processor = object.__new__(QQQProcessor)
+    processor.calculate_w_wq_diff = True
+    processor.tasks = {"proj": _Task()}
+    processor.lock = threading.RLock()
+    processor.draw_progress = lambda *args, **kwargs: None
+    processor.record_stat_row = lambda *args, **kwargs: None
+    return processor, named, weight, wq
+
+
+@pytest.mark.parametrize(
+    "device", ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+)
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+def test_qqq_processor_diff_matches_reference(device, dtype):
+    processor, named, weight, wq = _qqq_processor_fixture(
+        device, dtype, rows=37, cols=29
+    )
+    expected_replay = wq.clone()
+    QQQProcessor.process(processor, named)
+    if dtype == torch.float16:
+        expected = weight - wq
+    else:
+        expected = weight.to(dtype=torch.float32) - wq.to(dtype=torch.float32)
+    assert torch.equal(named.state["w_wq_diff"], expected)
+    assert torch.equal(named.weight.data, expected_replay)
+    assert named.state["wq"].device.type == "cpu"
+    assert torch.equal(named.state["wq"], expected_replay.cpu())
+    named.weight.data.fill_(0)
+    assert torch.equal(named.state["wq"], expected_replay.cpu())
+
+
+@pytest.mark.parametrize("rows,cols", [(0, 7), (1, 1), (3, 5), (17, 129)])
+def test_qqq_processor_diff_boundary_shapes(rows, cols):
+    processor, named, weight, wq = _qqq_processor_fixture(
+        "cpu", torch.bfloat16, rows=rows, cols=cols
+    )
+    QQQProcessor.process(processor, named)
+    expected = weight.to(dtype=torch.float32) - wq.to(dtype=torch.float32)
+    assert torch.equal(named.state["w_wq_diff"], expected)
+
+
+def test_qqq_processor_fp16_diff_stays_fp16():
+    processor, named, weight, wq = _qqq_processor_fixture(
+        "cpu", torch.float16, rows=7, cols=11
+    )
+    QQQProcessor.process(processor, named)
+    assert named.state["w_wq_diff"].dtype == torch.float16
+    assert torch.equal(named.state["w_wq_diff"], weight - wq)
+
+
+@pytest.mark.parametrize(
+    "device", ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+)
+def test_qqq_processor_diff_stays_bounded(device):
+    processor, named, _, wq = _qqq_processor_fixture(
+        device, torch.bfloat16, rows=2048, cols=2048
+    )
+    probe = _QQQProcessorProbe([named.weight.data, wq])
+    with probe:
+        QQQProcessor.process(processor, named)
+    # Base: two full FP32 casts beside the FP32 result (48 MiB).  The bounded
+    # path holds only the result plane and one small chunk.
+    assert probe.peak <= 32 * MIB, (
+        f"QQQ processor held {probe.peak / MIB:.1f} MiB; expected bounded diff"
+    )

@@ -40,6 +40,9 @@ from ..utils.torch import CPU
 
 log = setup_logger()
 
+_QQQ_DIFF_CHUNK_VALUES = 1 << 20
+
+
 class QQQProcessor(SharedInputCaptureProcessor):
     """Captures activations and quantizes modules with the QQQ workflow."""
 
@@ -242,6 +245,25 @@ class QQQProcessor(SharedInputCaptureProcessor):
             q.add_batch(self.calibration_rows(inp[0].data), out.data)  # noqa: F821
         return tmp
 
+    @staticmethod
+    def _w_wq_diff_fp32(weight: torch.Tensor, wq: torch.Tensor) -> torch.Tensor:
+        """Build the FP32 ``w - wq`` difference with bounded row staging."""
+
+        if weight.dtype == torch.float32 and wq.dtype == torch.float32:
+            return weight - wq
+        rows, columns = int(weight.shape[0]), int(weight.shape[1])
+        diff = torch.empty((rows, columns), dtype=torch.float32, device=weight.device)
+        rows_per_chunk = max(1, _QQQ_DIFF_CHUNK_VALUES // max(1, columns))
+        for start in range(0, rows, rows_per_chunk):
+            stop = min(start + rows_per_chunk, rows)
+            chunk = diff[start:stop]
+            chunk.copy_(weight[start:stop])
+            replay_chunk = wq[start:stop]
+            if replay_chunk.dtype != torch.float32:
+                replay_chunk = replay_chunk.to(dtype=torch.float32)
+            chunk.sub_(replay_chunk)
+        return diff
+
     def _shared_input_task_enabled(self, task: QQQ) -> bool:
         # QQQ's GSQ path consumes its own calibration moments rather than the
         # GPTQ-style Hessian, so a plain H copy would not make the follower
@@ -311,7 +333,7 @@ class QQQProcessor(SharedInputCaptureProcessor):
                 w_wq_diff = module.weight.data - wq
             else:
                 # diff in float32
-                w_wq_diff = module.weight.data.to(dtype=torch.float32) - wq.to(dtype=torch.float32)
+                w_wq_diff = self._w_wq_diff_fp32(module.weight.data, wq)
 
             with self.lock:
                 module.state.update({

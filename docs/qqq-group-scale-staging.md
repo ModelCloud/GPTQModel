@@ -99,3 +99,11 @@ The kernel is bit-identical to the pre-fix kernel on hardware where the race
 does not fire, and `compute-sanitizer --tool racecheck` reports no shared
 memory hazards for the reduction path after the barrier. Introduced in
 [#4662](https://github.com/ModelCloud/GPTQModel/issues/4662).
+
+## Processor EoRA diff staging
+
+`QQQProcessor.process` keeps the existing FP16 `weight - wq` branch in FP16
+and builds the FP32 residual in bounded 4 MiB row chunks instead of holding two
+full FP32 casts beside the result. The CPU replay snapshot stays independent
+because disk-offload rematerialization can overwrite the live parameter
+storage; see [OWQ, QQQ and SqueezeLLM processor EoRA staging](kernel-scratch-lifecycle.md#owq-qqq-and-squeezellm-processor-eora-staging).

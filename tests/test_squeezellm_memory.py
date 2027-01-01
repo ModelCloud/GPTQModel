@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import threading
 import weakref
 from types import SimpleNamespace
 
@@ -14,6 +15,8 @@ import torch.nn as nn
 from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel import OffloadConfig
+from gptqmodel.looper.named_module import NamedModule
+from gptqmodel.looper.squeezellm_processor import SqueezeLLMProcessor
 from gptqmodel.quantization.squeezellm import (
     fit_squeezellm_weight,
     select_squeezellm_outliers,
@@ -23,6 +26,10 @@ from gptqmodel.quantization.squeezellm_grad import (
     SqueezeLLMGradientError,
     collect_squeezellm_fishers,
 )
+
+
+MIB = 1 << 20
+DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
 
 
 def _iter_tensors(value):
@@ -93,6 +100,42 @@ class LiveBytes(TorchDispatchMode):
             storages[(tensor.device, storage.data_ptr())] = storage.nbytes()
         live = sum(storages.values())
         self.peak = max(self.peak, live)
+        return output
+
+
+class _IgnoringLiveBytes(LiveBytes):
+    """LiveBytes probe that excludes already-existing input storages."""
+
+    def __init__(self, ignore=()):
+        super().__init__()
+        self._ignore = {
+            tensor.untyped_storage().data_ptr()
+            for tensor in ignore
+            if isinstance(tensor, torch.Tensor) and tensor.numel() > 0
+        }
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        output = func(*args, **(kwargs or {}))
+        self._drop_dead()
+        for tensor in _iter_tensors(output):
+            if (
+                tensor._base is None
+                and tensor.numel() > 0
+                and id(tensor) not in self._live
+                and tensor.untyped_storage().data_ptr() not in self._ignore
+            ):
+                self._live[id(tensor)] = weakref.ref(tensor)
+        self._drop_dead()
+        storages = {}
+        for ref in self._live.values():
+            tensor = ref()
+            if tensor is None:
+                continue
+            storage = tensor.untyped_storage()
+            if storage.data_ptr() in self._ignore:
+                continue
+            storages[(tensor.device, storage.data_ptr())] = storage.nbytes()
+        self.peak = max(self.peak, sum(storages.values()))
         return output
 
 
@@ -675,3 +718,168 @@ def test_fisher_store_releases_mapped_view_before_windows_unlink(tmp_path, monke
         assert not list(tmp_path.glob("*/*.safetensors"))
     finally:
         store.clear()
+
+
+def _squeezellm_processor_fixture(
+    device, dtype, rows=2048, cols=2048, *, conv1d=False, fisher_dtype=None
+):
+    torch.manual_seed(19)
+    if conv1d:
+        from gptqmodel_torch.conv1d import Conv1D
+
+        wrapped = Conv1D(nf=rows, nx=cols).to(device=device, dtype=dtype)
+        weight = torch.randn(cols, rows, dtype=dtype, device=device)
+        replay_shape = (rows, cols)
+    else:
+        wrapped = nn.Linear(cols, rows, bias=False, dtype=dtype, device=device)
+        weight = torch.randn(rows, cols, dtype=dtype, device=device)
+        replay_shape = (rows, cols)
+    wrapped.weight.data.copy_(weight)
+    decoded = torch.randn(replay_shape, dtype=torch.float32, device=device)
+    named = NamedModule(
+        wrapped, "proj", "model.layers.0.self_attn.q_proj", layer_index=0
+    )
+    named.state.setdefault("in_features", cols)
+    named.state.setdefault("out_features", rows)
+    fisher = torch.ones(
+        (rows, cols),
+        dtype=fisher_dtype or torch.float32,
+        device=device,
+    )
+    result = SimpleNamespace(
+        qweight=torch.zeros((cols // 32, rows), dtype=torch.int32, device=device),
+        codebook=torch.zeros((rows, 8), dtype=torch.float32, device=device),
+        rows=torch.zeros((rows + 1,), dtype=torch.int32, device=device),
+        cols=torch.zeros((0,), dtype=torch.int32, device=device),
+        vals=torch.zeros((0,), dtype=torch.float32, device=device),
+        quantized_weight=decoded,
+        in_features=cols,
+        out_features=rows,
+        bits=3,
+        nnz=0,
+        stats={},
+    )
+
+    class _Task:
+        nsamples = 1
+
+        def __init__(self, *, module, qcfg, fisher):
+            self.fisher = fisher
+
+        def quantize(self):
+            return result, 0.0, 0.0
+
+        def free(self):
+            self.fisher = None
+
+    processor = object.__new__(SqueezeLLMProcessor)
+    processor.calculate_w_wq_diff = True
+    processor.squeezellm_fishers = {"model.layers.0.self_attn.q_proj": fisher}
+    processor.task_cls = _Task
+    processor.lock = threading.RLock()
+    processor.draw_progress = lambda *args, **kwargs: None
+    processor.record_stat_row = lambda *args, **kwargs: None
+    named.state["squeezellm_cfg"] = SimpleNamespace()
+    return processor, named, weight, decoded
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize(
+    "dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64]
+)
+@pytest.mark.parametrize("conv1d", [False, True])
+def test_squeezellm_processor_diff_matches_fp32_reference(device, dtype, conv1d):
+    processor, named, weight, decoded = _squeezellm_processor_fixture(
+        device, dtype, rows=37, cols=29, conv1d=conv1d
+    )
+    expected_replay = (
+        decoded.t() if conv1d else decoded
+    ).to(dtype=dtype).clone()
+    expected_diff = weight.to(dtype=torch.float32) - expected_replay.to(
+        dtype=torch.float32
+    )
+    SqueezeLLMProcessor.process(processor, named)
+    assert named.state["w_wq_diff"].dtype == torch.float32
+    assert torch.equal(named.state["w_wq_diff"], expected_diff)
+    assert torch.equal(named.weight.data, expected_replay)
+    assert named.state["wq"].device.type == "cpu"
+    assert torch.equal(named.state["wq"], expected_replay.cpu())
+    named.weight.data.fill_(0)
+    assert torch.equal(named.state["wq"], expected_replay.cpu())
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize(
+    "rows,cols,conv1d", [(0, 7, False), (1, 1, False), (3, 5, True), (17, 129, True)]
+)
+def test_squeezellm_processor_diff_boundary_shapes(device, rows, cols, conv1d):
+    processor, named, weight, decoded = _squeezellm_processor_fixture(
+        device, torch.float16, rows=rows, cols=cols, conv1d=conv1d
+    )
+    expected_replay = (decoded.t() if conv1d else decoded).to(dtype=torch.float16)
+    SqueezeLLMProcessor.process(processor, named)
+    expected_diff = weight.to(dtype=torch.float32) - expected_replay.to(
+        dtype=torch.float32
+    )
+    assert torch.equal(named.state['w_wq_diff'], expected_diff)
+    assert tuple(named.state["w_wq_diff"].shape) == tuple(expected_diff.shape)
+
+
+@pytest.mark.parametrize(
+    "device", ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+)
+@pytest.mark.parametrize(
+    "conv1d,limit_mib",
+    [(False, 40.0), (True, 40.0)],
+)
+def test_squeezellm_processor_diff_and_replay_stay_bounded(
+    device, conv1d, limit_mib
+):
+    processor, named, _, decoded = _squeezellm_processor_fixture(
+        device, torch.bfloat16, rows=2048, cols=2048, conv1d=conv1d
+    )
+    ignore = {
+        named.weight.data.untyped_storage().data_ptr(),
+        decoded.untyped_storage().data_ptr(),
+    }
+    probe = _IgnoringLiveBytes(ignore)
+    with probe:
+        SqueezeLLMProcessor.process(processor, named)
+    # Base: replay cast plus transposed contiguous copy plus two full FP32
+    # casts beside the result; the bounded path holds one replay buffer, the
+    # FP32 result and one small diff chunk.
+    assert probe.peak <= limit_mib * MIB, (
+        f"SqueezeLLM processor held {probe.peak / MIB:.1f} MiB; expected bounded staging"
+    )
+
+
+@pytest.mark.parametrize(
+    "device", ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+)
+def test_squeezellm_fisher_validation_is_chunked(device):
+    rows, cols = 2048, 2048
+    fisher = torch.ones((rows, cols), dtype=torch.bfloat16, device=device)
+    module = nn.Linear(cols, rows, bias=False, dtype=torch.bfloat16, device=device)
+    named = NamedModule(module, "proj", "model.layers.0.proj", layer_index=0)
+    processor = object.__new__(SqueezeLLMProcessor)
+    processor.squeezellm_fishers = {"model.layers.0.proj": fisher}
+    probe = _IgnoringLiveBytes({fisher})
+    with probe:
+        taken = processor._take_fisher(named)
+    # Base allocated a full FP32 Fisher copy plus full-size bool planes.
+    assert probe.peak <= MIB, (
+        f"Fisher validation held {probe.peak / MIB:.1f} MiB; expected chunked checks"
+    )
+    assert taken.dtype == torch.bfloat16
+    assert taken.untyped_storage().data_ptr() == fisher.untyped_storage().data_ptr()
+
+    bad = torch.ones((rows, cols), dtype=torch.float32, device=device)
+    bad[-1, -1] = -1.0
+    processor.squeezellm_fishers = {"model.layers.0.proj": bad}
+    with pytest.raises(ValueError, match="finite and non-negative"):
+        processor._take_fisher(named)
+    nan = torch.ones((rows, cols), dtype=torch.float32, device=device)
+    nan[0, 0] = float("nan")
+    processor.squeezellm_fishers = {"model.layers.0.proj": nan}
+    with pytest.raises(ValueError, match="finite and non-negative"):
+        processor._take_fisher(named)
