@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.utils._pytree import tree_map_only
 from torch.utils.checkpoint import checkpoint as _checkpoint
 
 from ..nn_modules.qlinear._numerics import fp32_epilogue_context
@@ -1170,7 +1171,10 @@ class FlatQuantBlockTrainer:
         kwargs: Dict[str, Any],
         target: torch.Tensor,
     ) -> torch.Tensor:
-        output = self.working_block(*batch, **kwargs)
+        # Prepared batches are shared with the caller and across epochs. Give
+        # only the current replay writable inputs, including nested kwargs.
+        values, options = tree_map_only(torch.Tensor, torch.clone, (batch, kwargs))
+        output = self.working_block(*values, **options)
         if not torch.is_tensor(output):
             raise FlatQuantError("FlatQuant block forward must return a tensor during calibration.")
         if tuple(output.shape) != tuple(target.shape):

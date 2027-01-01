@@ -742,6 +742,32 @@ def _make_processor_case(*, device, hidden, rows, batches, diag_init, use_masks=
 
 
 @pytest.mark.parametrize("device", DEVICES)
+def test_flatquant_replay_preserves_inputs_across_inplace_updates(device):
+    def run(inplace):
+        processor, block, _, inputs, targets, _ = _make_processor_case(
+            device=torch.device(device), hidden=128, rows=32, batches=1, diag_init="smoothquant"
+        )
+        processor.qcfg_dynamic.epochs = 2
+        original = inputs[0][0].clone()
+
+        def scale_input(_block, args):
+            (x,) = args
+            return (x.mul_(2) if inplace else x * 2,)
+
+        block.register_forward_pre_hook(scale_input)
+        with torch.no_grad():
+            targets[0] = block(original.clone())
+        processor._optimize_and_prepare_layer(0)
+        assert torch.equal(inputs[0][0], original)
+        return processor._fq_results["proj"]
+
+    expected = run(False)
+    actual = run(True)
+    for key in ("codes", "scales", "left", "right", "diag"):
+        assert torch.equal(getattr(actual, key), getattr(expected, key)), key
+
+
+@pytest.mark.parametrize("device", DEVICES)
 def test_flatquant_processor_peak_memory(device):
     device = torch.device(device)
     processor, pristine, live, inputs, targets, resident = _make_processor_case(
