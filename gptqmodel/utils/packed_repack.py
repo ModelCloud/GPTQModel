@@ -58,9 +58,9 @@ def _decode_gptq_rows(
         device=packed.device,
     )
     for lane in range(pack_factor):
-        values = words >> (lane * bits)
+        values = decoded[lane::pack_factor]
+        torch.bitwise_right_shift(words, lane * bits, out=values)
         values.bitwise_and_(mask)
-        decoded[lane::pack_factor] = values
     offset = row_start - word_start * pack_factor
     return decoded[offset : offset + (row_stop - row_start)]
 
@@ -220,11 +220,14 @@ def validate_packed_narrow_products(
             stop = min(row + rows_per_chunk, group_stop)
             codes = _decode_gptq_rows(packed, bits, row, stop)
             if zero_row is None:
-                difference = codes - int(qtype.bias)
+                # Only the symmetric subtraction is guaranteed to stay INT32.
+                difference = codes.sub_(int(qtype.bias))
             else:
                 difference = codes - zero_row.unsqueeze(0)
+            del codes
             difference.abs_()
             chunk_max = difference.amax(dim=0)
+            del difference
             group_max = chunk_max if group_max is None else torch.maximum(group_max, chunk_max)
             row = stop
 
