@@ -33,6 +33,7 @@ from .bitblas import (
     BITBLAS_UNPACK_CHUNK_BYTES,
     BitblasBaseQuantLinear,
     BitblasQuantizationConfig,
+    _pack_bitblas_codes,
 )
 
 
@@ -49,7 +50,9 @@ def _awq_affine_codes_tiled(
     scales: torch.Tensor,
     zeros: torch.Tensor,
     group_size: int,
-    max_code: int,
+    bits: int,
+    *,
+    compress: bool,
 ) -> torch.Tensor:
     """Compute AWQ affine codes one bounded output-row tile at a time.
 
@@ -59,7 +62,10 @@ def _awq_affine_codes_tiled(
     transient plane to ``BITBLAS_AWQ_CODE_TILE_BYTES``.
     """
     rows, cols = weight.shape
-    codes = torch.empty((rows, cols), dtype=torch.int8, device=weight.device)
+    max_code = (1 << bits) - 1
+    # Native transforms need every code. Otherwise retain only packed bytes.
+    width = cols // (8 // bits) if compress else cols
+    codes = torch.empty((rows, width), dtype=torch.int8, device=weight.device)
     if rows == 0 or cols == 0:
         return codes
 
@@ -73,6 +79,8 @@ def _awq_affine_codes_tiled(
             group_size,
             max_code,
         )
+        if compress:
+            chunk = _pack_bitblas_codes(chunk, bits)
         codes[start:stop].copy_(chunk)
         del chunk
     return codes
@@ -287,12 +295,14 @@ class AWQBitBlasKernel(BitblasBaseQuantLinear):
 
         stored_scales = scale_to_storage_dtype(scales, self.compute_dtype, label="AWQ BitBLAS scales")
         weight = source_weight_out_in(linear)
-        maxq = (1 << self.bits) - 1
-
-        intweight = _awq_affine_codes_tiled(weight, stored_scales, zeros, self.group_size, maxq)
+        compress = self.bitblas_matmul.weight_transform is None
+        codes = _awq_affine_codes_tiled(
+            weight, stored_scales, zeros, self.group_size, self.bits, compress=compress,
+        )
 
         self._load_bitblas_quant_state(
-            intweight_out_in=intweight,
+            intweight_out_in=None if compress else codes,
+            qweight_out_in=codes if compress else None,
             scales_out_group=stored_scales,
             intzeros_group_out=_awq_zeros_group_out(zeros),
             bias=linear.bias.detach() if linear.bias is not None else None,
