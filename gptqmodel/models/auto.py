@@ -1898,6 +1898,7 @@ class GPTQModel:
         try:
             # Pass the same concrete ordinals to kernel selection. A bare
             # integer there means the entire active accelerator family.
+            _explicit_requested_devices(device, validate_families=False)
             targets = _selector_devices(device)
             for target in targets or ():
                 if target.type == "cuda":
