@@ -55,7 +55,8 @@ class FusedPatchEmbedding(DonutPatchEmbedding):
     def __init__(self, config):
         super().__init__(config)
         self.fusion_model = AudioFusion(config.embed_dim)
-        self.mel_conv2d = nn.Conv2d(1, config.embed_dim, (4, 12), stride=(4, 12))
+        kernel = (config.patch_size[0], 3 * config.patch_size[1])
+        self.mel_conv2d = nn.Conv2d(1, config.embed_dim, kernel, stride=kernel)
 
     def forward(self, pixels, longer):
         grid = self.proj(pixels[:, :1])
@@ -63,8 +64,8 @@ class FusedPatchEmbedding(DonutPatchEmbedding):
         if indices.numel():
             crops = pixels[indices, 1:].flatten(0, 1).unsqueeze(1)
             detail = self.mel_conv2d(crops).unflatten(0, (-1, 3))
-            # Three 21-column crops cover all but the right edge of the overview.
-            detail = F.pad(detail.movedim(1, -2).flatten(-2), (0, 1))
+            detail = detail.movedim(1, -2).flatten(-2)
+            detail = F.pad(detail, (0, grid.size(-1) - detail.size(-1)))
             grid = grid.index_copy(0, indices, self.fusion_model(grid[indices], detail))
         return self.norm(grid.flatten(2).transpose(1, 2)), *grid.shape[-2:]
 
