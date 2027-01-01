@@ -362,10 +362,12 @@ def _kurtosis_tiles(blocks: torch.Tensor) -> torch.Tensor:
         return flat.new_zeros(tiles)
     tiny = torch.finfo(flat.dtype).tiny
     scaled = flat / flat.abs().amax(dim=1, keepdim=True).clamp_min(tiny)
-    scaled = scaled - scaled.mean(dim=1, keepdim=True)
-    squared = scaled.pow(2)
+    # Reuse the private normalized tile for both moments during quantization.
+    # Autograd needs the bases of both powers intact for backward.
+    scaled.sub_(scaled.mean(dim=1, keepdim=True))
+    squared = scaled.pow(2) if scaled.requires_grad else scaled.pow_(2)
     variance = squared.mean(dim=1)
-    fourth = squared.pow(2).mean(dim=1)
+    fourth = (squared.pow(2) if squared.requires_grad else squared.pow_(2)).mean(dim=1)
     return fourth / variance.pow(2).clamp_min(tiny)
 
 

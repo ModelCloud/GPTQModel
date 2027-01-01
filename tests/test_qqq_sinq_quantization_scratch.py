@@ -486,3 +486,23 @@ def test_sinq_codebook_pack_uses_byte_source(codebook, bits):
     assert torch.equal(codes, original)
     assert torch.equal(module._unpack_weight_codes().T, original)
     assert probe.peak < 3 * MIB, probe.peak
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_sinq_kurtosis_reuses_scaled_tile(device, dtype):
+    blocks = torch.randn(64, 128, 128, generator=torch.Generator().manual_seed(11)).to(device=device, dtype=dtype)
+    blocks[0].zero_()
+    blocks[1].fill_(3)
+    original = blocks.clone()
+    flat = blocks.flatten(1).float()
+    tiny = torch.finfo(torch.float32).tiny
+    scaled = flat / flat.abs().amax(dim=1, keepdim=True).clamp_min(tiny)
+    centered = scaled - scaled.mean(dim=1, keepdim=True)
+    squared = centered.pow(2)
+    expected = squared.pow(2).mean(dim=1) / squared.mean(dim=1).pow(2).clamp_min(tiny)
+    peak = _measure_peak(device, lambda: sinq_module._kurtosis_tiles(blocks), ignore=(blocks,))
+    assert _bit_equal(sinq_module._kurtosis_tiles(blocks), expected)
+    assert torch.equal(blocks, original)
+    # One FP32 plane plus reductions and, for BF16 inputs, the FP32 conversion.
+    assert peak <= (5 if dtype == torch.float32 else 9), peak
