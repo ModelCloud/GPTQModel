@@ -78,6 +78,10 @@ class SiglipVisionEmbeddings(nn.Module):
         tokens = self.patch_embedding(pixel_values.to(self.patch_embedding.weight.dtype)).flatten(2).transpose(1, 2)
         if interpolate_pos_encoding:
             return tokens + self.interpolate_pos_encoding(tokens, *pixel_values.shape[-2:])
+        side = self.image_size // self.patch_size
+        height, width = pixel_values.shape[-2:]
+        if (height // self.patch_size, width // self.patch_size) != (side, side):
+            raise ValueError("A different SigLIP patch grid requires interpolate_pos_encoding=True")
         return tokens + self.position_embedding(self.position_ids)
 
 

@@ -119,3 +119,21 @@ def test_siglip_vision_reload(tmp_path, recipe):
         for key in ("last_hidden_state", "pooler_output"):
             assert after[key].isfinite().all()
             torch.testing.assert_close(before[key], after[key], rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("height,width", [(8, 8), (24, 96), (40, 64)])
+@torch.inference_mode()
+def test_siglip_changed_grid_requires_interpolation(height, width):
+    model = SiglipModel(SiglipConfig(**_config())).vision_model.eval()
+    pixels = torch.randn(1, 3, height, width)
+    with pytest.raises(ValueError, match="interpolate_pos_encoding=True"):
+        model(pixels)
+    embeddings = model.embeddings
+    positions = torch.nn.functional.interpolate(
+        embeddings.position_embedding.weight.T.reshape(1, 32, 6, 6),
+        size=(height // 8, width // 8), mode="bicubic", align_corners=False,
+    )
+    expected = (embeddings.patch_embedding(pixels) + positions).flatten(2).transpose(1, 2)
+    torch.testing.assert_close(embeddings(pixels, interpolate_pos_encoding=True), expected)
+    output = model(pixels, interpolate_pos_encoding=True)
+    assert output.last_hidden_state.shape == expected.shape
