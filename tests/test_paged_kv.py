@@ -365,3 +365,18 @@ def test_finite_padding_mask_preserves_page_mass(device):
     spans = [(key[:, i:i + 16], value[:, i:i + 16], mask[..., i:i + 16]) for i in (0, 16)]
     expected = (query @ key.transpose(-1, -2) + mask).softmax(-1) @ value
     torch.testing.assert_close(paged_attn(query, spans, 1.0), expected)
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA required",
+))])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_unmasked_large_equal_scores_preserve_page_mass(device, dtype):
+    from gptqmodel_torch.paged_kv import paged_attn
+
+    query = torch.full((1, 1, 64), 4096., device=device, dtype=dtype)
+    key = query.expand(1, 17, 64).contiguous()
+    value = torch.zeros_like(key)
+    value[:, -1] = 1
+    spans = [(key[:, :16], value[:, :16], None), (key[:, 16:], value[:, 16:], None)]
+    torch.testing.assert_close(paged_attn(query, spans, None), torch.full_like(query, 1 / 17))

@@ -503,7 +503,7 @@ class _BatchCache(CompressedCacheMixin):
             if decode and index:
                 result = decode(query[row], pages, offset + 1, scale, request.cuda_tables, layer_idx)
             if result is None:
-                result = paged_attn(query[row], spans(row, pages, request.position), scale)
+                result = paged_attn(query[row], spans(row, pages, request.position), scale, single_page=index == 0)
             output[row] = result
         return output
 
