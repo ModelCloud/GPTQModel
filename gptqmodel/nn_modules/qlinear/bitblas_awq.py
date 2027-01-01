@@ -183,9 +183,12 @@ def _unpack_awq_codes_chunked(
             )
             col_start = word_start * codes_per_word
             col_stop = word_stop * codes_per_word
-            chunk = codes.to(torch.int8).t().contiguous()
-            out[col_start:col_stop].copy_(chunk)
-            del chunk, codes
+            # Release the wide decode tile before allocating the contiguous
+            # transpose for transfer. Only the narrowed codes are needed now.
+            narrow = codes.to(torch.int8)
+            del codes
+            out[col_start:col_stop].copy_(narrow.t().contiguous())
+            del narrow
         return out
 
     out = torch.empty((rows, out_cols), dtype=torch.int8,
