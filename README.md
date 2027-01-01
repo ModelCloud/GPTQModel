@@ -853,7 +853,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | Qwen3 ASR | `qwen3_asr` |
 | [Fun-ASR-Nano](docs/supported-models.md#fun-asr-nano) | `fun_asr_nano` |
 | [Granite Speech 5.0 TurboCTC](docs/supported-models.md#granite-speech-50-turboctc) | `granite_speech5_ctc` |
-| [SEW CTC and encoder features](docs/supported-models.md#sew-ctc) | `sew` |
+| [SEW CTC, classification and encoder features](docs/supported-models.md#sew-ctc) | `sew` |
 | [SEW-D CTC and encoder features](docs/supported-models.md#sew-d-ctc) | `sew-d` |
 | [WavLM encoder](docs/supported-models.md#wavlm-encoder), [WavLM CTC](docs/supported-models.md#wavlm-ctc), [WavLM XVector](docs/supported-models.md#wavlm-xvector), [WavLM sequence classification](docs/supported-models.md#wavlm-sequence-classification), [WavLM frame classification](docs/supported-models.md#wavlm-frame-classification) | `wavlm` |
 | Whisper audio-to-text, standalone decoder and audio classification | `whisper` |
