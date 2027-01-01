@@ -284,7 +284,7 @@ def pack_vptq_indices(
         # Low 32 bits of `values << shifts`, then the bits that cross into the
         # next word. `shifts == 0` makes the second term zero.
         packed.scatter_add_(
-            1, word_offsets.expand_as(values), (values << shifts) & mask
+            1, word_offsets.expand_as(values), (values << shifts).bitwise_and_(mask)
         )
         packed.scatter_add_(1, next_word.expand_as(values), values >> spill)
 
@@ -308,16 +308,14 @@ def pack_vptq_indices(
         del main_block
         if flat_res_indices is not None:
             res_block = flat_res_indices[:, start:stop]
-            if res_block.dtype != torch.int64:
-                res_block = res_block.to(torch.int64)
-            add(
-                packed,
-                res_block << index_bits,
-                word_offsets,
-                next_word,
-                shifts,
-                spill,
-            )
+            # Only the widened copy is private. An int64 slice still aliases
+            # caller storage, so shift it out of place.
+            if res_block.dtype == torch.int64:
+                res_block = res_block << index_bits
+            else:
+                res_block = res_block.to(torch.int64).bitwise_left_shift_(index_bits)
+            add(packed, res_block, word_offsets, next_word, shifts, spill)
+            del res_block
 
     return packed[:, :words].to(torch.int32).reshape(*indices.shape[:-1], words)
 

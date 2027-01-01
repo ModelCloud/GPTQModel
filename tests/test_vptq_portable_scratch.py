@@ -148,11 +148,14 @@ def test_vptq_pack_does_not_widen_narrow_indices_full_size():
         packed = pack_vptq_indices(
             indices, 12, res_indices=residual, res_bits=4
         )
-    # The int64 accumulator plus bounded column-block conversions stay under
-    # 40 MiB; widening both full int32 inputs first would add another 16 MiB.
+    # Each word holds two independent 12+4 bit pairs, even across blocks.
+    expected = indices | (residual << 12)
+    assert torch.equal(packed, expected[:, ::2] | (expected[:, 1::2] << 16))
+    # Allow the 8 MiB accumulator, one widened 8 MiB input block, one
+    # 8 MiB shift result and metadata. A second shift buffer exceeds this.
     assert packed.shape == (rows, columns * 16 // 32)
     assert packed.dtype == torch.int32
-    assert probe.peak < 44 * 1024 * 1024, (
+    assert probe.peak < 26 * 1024 * 1024, (
         f"pack_vptq_indices live peak {probe.peak / 2**20:.1f} MiB exceeded "
         "the bounded column-block budget"
     )
