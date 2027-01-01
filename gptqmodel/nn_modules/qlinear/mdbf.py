@@ -55,6 +55,8 @@ def _decode_factor(signs, row_envelopes, rank_envelopes):
         sign = negative.float()
         sign.mul_(-2.0).add_(1.0)
         amplitude[start:stop].mul_(sign)
+        # Drop the sign tile and both views of its mask before unpacking the next chunk.
+        del sign, negative, bits
     return amplitude
 
 
