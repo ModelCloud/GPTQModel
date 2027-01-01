@@ -981,6 +981,7 @@ class TorchInt8Linear(GPTQQuantLinear):
         *,
         plan: dict,
         descriptor,
+        out: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
         """Rebuild one output-column slice of the checkpoint ``qweight`` words.
 
@@ -1017,7 +1018,11 @@ class TorchInt8Linear(GPTQQuantLinear):
         if plan["inverse_input_perm"] is not None:
             rows = rows.index_select(0, plan["inverse_input_perm"])
 
-        words = torch.zeros((word_rows, column_count), dtype=dtype, device=rows.device)
+        # Export writes directly into its final slice. Release verification
+        # still needs an independent tile to compare with the checkpoint.
+        if out is None:
+            out = torch.empty((word_rows, column_count), dtype=dtype, device=rows.device)
+        words = out.zero_()
         pack_factor = int(self.pack_factor)
         full_words = min(rows.shape[0] // pack_factor, word_rows)
         if full_words:
@@ -1068,12 +1073,12 @@ class TorchInt8Linear(GPTQQuantLinear):
         int8_weight = getattr(self, INT8_WEIGHT_BUFFER_NAME, None)
         shape, dtype = descriptor
         word_rows, out_features = int(shape[0]), int(shape[1])
-        words = torch.zeros((word_rows, out_features), dtype=dtype, device=int8_weight.device)
+        words = torch.empty((word_rows, out_features), dtype=dtype, device=int8_weight.device)
         tile = self._rebuild_tile_columns(plan, out_features)
         for start in range(0, out_features, tile):
             stop = min(start + tile, out_features)
-            words[:, start:stop] = self._rebuild_qweight_columns(
-                start, stop, plan=plan, descriptor=descriptor
+            self._rebuild_qweight_columns(
+                start, stop, plan=plan, descriptor=descriptor, out=words[:, start:stop]
             )
         return words
 
