@@ -1269,7 +1269,12 @@ class TorchInt8Linear(GPTQQuantLinear):
             ).to(self.dequant_dtype).bitwise_and_(self.maxq)
             weight = weight.flatten(0, 1)[:stop - first]
             index = groups[first:stop]
-            result[first:stop] = scales[index] * (weight - zeros[index])
+            # Center the private INT16 tile before expanding scales. Cast
+            # directly into the result slice to avoid another FP32 product.
+            weight.sub_(zeros[index])
+            decoded = result[first:stop]
+            decoded.copy_(weight)
+            decoded.mul_(scales[index])
             del weight
         return result
 
