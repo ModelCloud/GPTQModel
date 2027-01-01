@@ -355,6 +355,7 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | owlv2 | vision | Y | Y | - | - | - | - | - | - | - |
 | owlv2_vision_model | vision | Y | Y | - | - | - | - | - | - | - |
 | owlvit | vision | Y | Y | - | - | - | - | - | - | - |
+| owlvit_text_model | text | Y | Y | - | - | - | - | - | - | - |
 | owlvit_vision_model | vision | Y | Y | - | - | - | - | - | - | - |
 | paddleocr_vl | vision | Y | Y | - | - | - | - | - | - | - |
 | paligemma | vision | Y | Y | - | - | - | - | - | - | - |

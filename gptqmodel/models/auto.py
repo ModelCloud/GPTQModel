@@ -524,7 +524,7 @@ from .definitions.pp_doclayout_v2 import PPDocLayoutV2QModel  # noqa: E402
 from .definitions.pp_doclayout_v3 import PPDocLayoutV3QModel  # noqa: E402
 from .definitions.pp_doclayout_v4 import PPDocLayoutV4QModel  # noqa: E402
 from .definitions.rt_detr_v2 import RTDetrQModel, RTDetrV2QModel  # noqa: E402
-from .definitions.owlvit import OwlViTQModel, OwlViTVisionQModel  # noqa: E402
+from .definitions.owlvit import OwlViTQModel, OwlViTTextQModel, OwlViTVisionQModel  # noqa: E402
 from .definitions.owlv2 import Owlv2QModel, Owlv2VisionQModel  # noqa: E402
 from .definitions.yolos import YolosFeaturesQModel, YolosQModel  # noqa: E402
 from .definitions.d_fine import DFineQModel  # noqa: E402
@@ -728,6 +728,7 @@ MODEL_MAP = {
     "pp_doclayout_v4": PPDocLayoutV4QModel,
     "rt_detr_v2": RTDetrV2QModel,
     "owlvit": OwlViTQModel,
+    "owlvit_text_model": OwlViTTextQModel,
     "owlvit_vision_model": OwlViTVisionQModel,
     "owlv2": Owlv2QModel,
     "owlv2_vision_model": Owlv2VisionQModel,
