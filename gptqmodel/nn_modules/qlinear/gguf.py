@@ -2889,8 +2889,10 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
             tiny = d.reshape(-1) <= float(_FP16_MIN_SUBNORMAL) / 2.0
             if not bool(tiny.any()):
                 return False
-            nonzero = blocks[..., 4:260].contiguous().view(torch.int8) != 0
-            return bool((tiny & nonzero.reshape(-1, 256).any(dim=-1)).any())
+            # Signed and unsigned bytes share zero. Reduce the strided code
+            # view directly so neither codes nor a per-weight mask are copied.
+            nonzero = blocks[..., 4:260].any(dim=-1).bool()
+            return bool((tiny & nonzero.reshape(-1)).any())
         if self.gguf_tensor_qtype in ("Q4_0", "Q8_0"):
             d = blocks[..., :2].contiguous().view(torch.float16).float().abs()
             # Signed codes reach -8 in Q4_0 and -128 in Q8_0.
