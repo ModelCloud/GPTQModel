@@ -433,7 +433,7 @@ from .definitions.videomae import VideoMAEQModel, videomae_definition  # noqa: E
 from .definitions.vivit import VivitQModel, vivit_definition  # noqa: E402
 from .definitions.timesformer import TimesformerFeaturesQModel, TimesformerQModel  # noqa: E402
 from .definitions.vit_mae import ViTMAEFeaturesQModel, ViTMAEQModel  # noqa: E402
-from .definitions.clip import CLIPQModel, CLIPVisionQModel  # noqa: E402
+from .definitions.clip import CLIPQModel, CLIPVisionFeaturesQModel, CLIPVisionQModel  # noqa: E402
 from .definitions.xclip import XCLIPQModel  # noqa: E402
 from .definitions.flava import FlavaQModel  # noqa: E402
 from .definitions.altclip import AltCLIPQModel  # noqa: E402
@@ -1354,8 +1354,12 @@ def select_model_definition(model_type: str, config) -> type:
     # supplies an explicit model definition/module tree.
     definition = MODEL_MAP_CASEFOLD.get(model_type, BaseQModel)
 
-    if model_type == "clip_vision_model" and getattr(config, "architectures", None) != ["CLIPVisionModelWithProjection"]:
-        raise ValueError("Standalone CLIP vision checkpoints require CLIPVisionModelWithProjection")
+    if model_type == "clip_vision_model":
+        architectures = getattr(config, "architectures", None)
+        if architectures == ["CLIPVisionModel"]:
+            return CLIPVisionFeaturesQModel
+        if architectures != ["CLIPVisionModelWithProjection"]:
+            raise ValueError("Standalone CLIP vision checkpoints require CLIPVisionModel or CLIPVisionModelWithProjection")
     if model_type == "layoutlm" and getattr(config, "architectures", None) == ["LayoutLMForQuestionAnswering"]:
         return LayoutLMQuestionAnsweringQModel
     if model_type == "layoutlm" and getattr(config, "architectures", None) == ["LayoutLMForTokenClassification"]:

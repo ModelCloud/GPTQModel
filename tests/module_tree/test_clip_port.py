@@ -81,11 +81,13 @@ def test_clip_image_calibration_and_dual_reload(tmp_path, recipe):
 
 
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-def test_clip_projected_encoder(tmp_path, recipe):
+@pytest.mark.parametrize("projected", [False, True])
+def test_clip_vision_encoder(tmp_path, recipe, projected):
     from gptqmodel.models.ports.native.clip.configuration_clip import CLIPVisionConfig
-    from gptqmodel.models.ports.native.clip.modeling_clip import CLIPVisionModelWithProjection
+    from gptqmodel.models.ports.native.clip.modeling_clip import CLIPVisionModel, CLIPVisionModelWithProjection
 
-    native = CLIPVisionModelWithProjection(CLIPVisionConfig(**TINY["vision_config"], projection_dim=32)).eval()
+    model_class = CLIPVisionModelWithProjection if projected else CLIPVisionModel
+    native = model_class(CLIPVisionConfig(**TINY["vision_config"], projection_dim=32)).eval()
     native.save(tmp_path)
     options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "attn": EagerAttn(),
                "backend": BACKEND.TORCH, "hub": HubConfig(offline=True)}
@@ -98,13 +100,20 @@ def test_clip_projected_encoder(tmp_path, recipe):
     loaded.save(dst)
     packed = GPTQModel.load(dst, placement=PlacementConfig(device="cpu"), **options)
     assert {name for name, module in packed.model.named_modules() if isinstance(module, BaseQuantLinear)} == {
-        f"vision_model.encoder.layers.{i}.{path}" for i in range(2) for path in TARGETS
+        ("vision_model." if projected else "") + f"encoder.layers.{i}.{path}" for i in range(2) for path in TARGETS
     }
     with torch.inference_mode():
         pixels = packed.processor(images, return_tensors="pt").pixel_values.bfloat16()
         result = packed.model(pixels)
+        expected = loaded.model(pixels)
+        torch.testing.assert_close(result.last_hidden_state, expected.last_hidden_state, atol=0, rtol=0)
+        if not projected:
+            assert "image_embeds" not in result
+            torch.testing.assert_close(result.pooler_output, packed.model.final_layernorm(result.last_hidden_state[:, 0]))
+            torch.testing.assert_close(result.pooler_output, expected.pooler_output, atol=0, rtol=0)
+            return
         assert result.image_embeds.shape == (2, 32)
-        torch.testing.assert_close(result.image_embeds, loaded.model(pixels).image_embeds, atol=0, rtol=0)
+        torch.testing.assert_close(result.image_embeds, expected.image_embeds, atol=0, rtol=0)
         torch.testing.assert_close(packed.model.visual_projection.weight, native.visual_projection.weight.bfloat16())
 
 
@@ -123,5 +132,7 @@ def test_clip_vision_projected_plan():
     owners = {name.rpartition(".")[0] for name in model.vision_model.encoder.layers[0].state_dict()}
     assert {owner for owner in owners if plan.find(owner).quantize} == TARGETS
     config.architectures = ["CLIPVisionModel"]
+    assert select_model_definition(config.model_type, config).module_tree == definition.module_tree[1:]
+    config.architectures = ["CLIPTextModel"]
     with pytest.raises(ValueError, match="CLIPVisionModelWithProjection"):
         select_model_definition(config.model_type, config)
