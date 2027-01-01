@@ -64,6 +64,28 @@ output-column FP32 tiles instead of casting the whole layer at once, so a
 4096 x 11008 projection keeps a 32 MiB tile rather than a 172 MiB FP32 weight
 plane.  See [W4A replay linear weight staging](kernel-scratch-lifecycle.md#w4a-replay-linear-weight-staging).
 
+### Replay operand and fallback scratch
+
+Calibration replay consumes an FP32 GEMM carrier without materializing a
+second full-size cast plane.  `fp8_token_qdq_fp32` and
+`nvfp4_block_qdq_fp32` reuse a private cast plane or an owned FP32 plane, and
+the NVFP4 block search converts only its bounded chunk.  `_replay_norm`
+computes the inverse RMS in 32 MiB row chunks and hands its owned FP32 plane
+to the rounder; below 16 MiB the original single-pass formula remains.  The
+replay-layer residual add reuses its private cast plane, the stream residual
+add reuses an owned exact or decoded plane, and the portable FP8 pack fallback
+computes the row maximum with the infinity norm before scaling, clamping and
+casting one private FP32 copy.  No temporary plane or decoded weight survives
+the call.
+
+The before/after diagrams, peak/latency tables on RTX 4090 and RTX 5090, and
+bitwise parity coverage are in
+[W4A replay and fallback operand scratch](kernel-scratch-lifecycle.md#w4a-replay-and-fallback-operand-scratch).
+[Replay operand tests](../tests/kernels/test_w4a_replay_operands_scratch.py),
+[fallback tests](../tests/kernels/test_w4a_fallback_pack_scratch.py) and the
+[measurement script](../scripts/bench_w4a_replay_operand_scratch.py) reproduce
+the results.
+
 The code-preserving NVFP4 RMSNorm computes reciprocal RMS in FP32 and
 applies it as a per-token multiplier to the carrier on the same device.
 This internal norm path does not materialize a host scalar. The public

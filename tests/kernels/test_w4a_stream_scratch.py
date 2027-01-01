@@ -140,6 +140,25 @@ def _add_case(device: torch.device):
     return run, oracle, "reference"
 
 
+def _add_bf16_reference_case(device: torch.device):
+    """A first-layer carrier arrives with a model-dtype reference."""
+    generator = torch.Generator(device=device).manual_seed(4110)
+    left_reference = torch.randn(
+        (_ROWS, _WIDTH), generator=generator, device=device, dtype=torch.bfloat16
+    )
+    left = _fp8_carrier(torch.randn_like(left_reference), left_reference)
+    right = torch.randn((_ROWS, _WIDTH), generator=generator, device=device, dtype=torch.bfloat16)
+    owner = SimpleNamespace(_w4a_output_mode="w4afp8", _w4a_output_recipe=None)
+
+    def run():
+        return _add_stream(left, right, owner=owner, boundary="output")
+
+    def oracle():
+        return left_reference.float() + right.float()
+
+    return run, oracle, "reference"
+
+
 def _decode_case(device: torch.device):
     generator = torch.Generator(device=device).manual_seed(4103)
     carrier = pack_activation(
@@ -225,6 +244,7 @@ def _rescale_fp32_case(device: torch.device):
         pytest.param(_norm_first_layer_case, 68.0, id="norm-bf16-reference"),
         pytest.param(_norm_prefill_case, 96.0, id="norm-bf16-prefill"),
         pytest.param(_add_case, 48.0, id="residual"),
+        pytest.param(_add_bf16_reference_case, 48.0, id="residual-bf16-reference"),
         pytest.param(_decode_case, 40.0, id="decode"),
         pytest.param(_decode_narrow_case, 72.0, id="decode-bf16-prefill"),
         pytest.param(_rescale_case, 72.0, id="rescale"),

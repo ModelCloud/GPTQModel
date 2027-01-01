@@ -4814,6 +4814,126 @@ The tiled FP32 output differs from the original full-weight GEMM by at most
 one BF16 output ULP on the large shapes (0.001 or 0 on the decode shapes),
 and remains inside the FP64-oracle tolerance above.
 
+## W4A replay and fallback operand scratch
+
+W4A calibration replay consumes an FP32 GEMM carrier, but its pre-fix
+`round_w4a_replay_operand` cast the whole activation to FP32 before calling
+`fp8_token_qdq` or `nvfp4_block_qdq`; those helpers then allocated their own
+full-size work plane, and the NVFP4 search kept another full plane for the
+decoded quotient.  `_replay_norm` separately materialized a full square plane
+for the variance, a full product plane for the norm, and a third plane for
+the rounder.  The replay-layer and residual-stream adds each kept a separate
+FP32 sum plane beside a cast reference and decoded branch, while the FP8
+fallback packer allocated separate absolute-value, quotient and clamp planes.
+
+`fp8_token_qdq_fp32` and `nvfp4_block_qdq_fp32` return the same FP32 carrier
+arithmetic bitwise while consuming the source dtype directly: the cast plane
+is private and reused for the scale, clamp and dequantize steps, NVFP4 block
+searches convert only their bounded chunk, and a private contiguous FP32
+plane can be overwritten in place.  `_replay_norm` computes the inverse RMS
+in 32 MiB row chunks, reuses the private cast plane for the norm multiply,
+and passes the owned FP32 plane to the rounder without a second full plane.
+Below 16 MiB the original single-pass formula stays on its faster fused path.
+The replay-layer add mutates its private cast plane, the stream add mutates
+an owned exact or decoded plane when one exists, and the FP8 fallback reads
+the infinity norm without an absolute-value plane before scaling, clamping
+and casting one private FP32 copy.  No chunk, work plane or lookup table
+survives the call; replay still retains no decoded weight cache.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full FP32 cast and work planes"]
+        R0["model-dtype operand"] --> R1["x.float()<br/>full FP32 plane"]
+        R1 --> R2["fp8_token_qdq / nvfp4_block_qdq<br/>second full work plane"]
+        N0["replay RMSNorm input"] --> N1["square plane plus norm product"]
+        N1 --> N2["separate rounder plane"]
+        A0["residual operands"] --> A1["cast reference + decoded branch + sum"]
+        F0["FP8 fallback input"] --> F1["abs, quotient and clamp planes"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: reused private planes and bounded chunks"]
+        S0{"source already FP32?"} -- "No" --> C0["private cast plane"]
+        S0 -- "Yes, owned" --> I0["reuse caller plane"]
+        S0 -- "Yes, caller-owned" --> W0["private work plane"]
+        C0 --> Q0["chunked block QDQ"]
+        I0 --> Q0
+        W0 --> Q0
+        Q0 --> O0["FP32 replay carrier"]
+        N3{"plane over 16 MiB?"} -- "No" --> N4["fused single pass"]
+        N3 -- "Yes" --> N5["32 MiB row chunks, in-place norm multiply"]
+        N5 --> N6["owned plane reused by rounder"]
+        A3{"owned cast, exact or decode plane?"} -- "Yes" --> A4["add into the owned plane"]
+        A3 -- "No" --> A5["single promoted sum"]
+        F3["infinity norm, no abs plane"] --> F4["in-place scale and clamp"]
+        F4 --> F5["one E4M3 output"]
+    end
+```
+
+| Site | Previous transient | Current transient |
+| --- | --- | --- |
+| `round_w4a_replay_operand` FP8 | Model-dtype cast plane plus a full FP32 QDQ work plane | The private cast plane is the work plane; owned FP32 inputs reuse their plane |
+| `round_w4a_replay_operand` NVFP4 | Full FP32 cast plane plus a full FP32 output plane | Chunked search converts at most one bounded block slice; an owned FP32 plane is overwritten in place |
+| `_replay_norm` | Full square plane, full product plane and full rounder work plane | 32 MiB row-chunked inverse RMS, in-place norm multiply, and the owned product plane reused by the rounder |
+| `_replay_layer_forward` residual | Model-dtype reference cast and a separate FP32 sum plane | The private cast plane is mutated into the sum; the final residual add mutates that owned plane |
+| `_replay_mlp_forward` product | Activation plane plus a second model-dtype product plane | The fresh activation buffer owns the product when autograd is not needed |
+| `_fp8_pack_fallback` | FP32 cast, absolute-value plane, quotient plane and output plane | Infinity norm, then one private FP32 plane scaled and clamped in place |
+| `_add_stream` | Model-dtype reference cast, decoded branch and separate sum plane | Owned exact or decoded plane receives the addition in place |
+
+Audited and unchanged: the W4A NVFP4 portable decode and group accumulation
+fallbacks remain row-chunked from
+[W4A NVFP4 portable fallback scratch](#w4a-nvfp4-portable-fallback-scratch);
+the NVFP4 weight-scale swizzle touches only the scale payload; the packed
+INT4 unpackers already write one byte plane in place; and the native FP8
+weight path still consumes packed words without an E4M3 staging plane.
+
+Measured on idle RTX 4090 (GPU 4, SM 89) and RTX 5090 (GPU 2, SM 120),
+torch 2.15.0+cu132, CUDA 13.2, with `scripts/bench_ab.py` (A/A self-check
+1.00x within the 3.0% noise floor, 6 alternating rounds, 20 iterations,
+1.5 s GPU warmup).  Peak is the `torch.cuda.max_memory_allocated` delta above
+preallocated operands; latency is the interleaved median.  Shape is
+`rows x 4096`.
+
+| Device | Case | Peak before (MiB) | Peak after (MiB) | Before (ms) | After (ms) | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| RTX 4090 | replay round FP8, 2048 rows | 72.02 | 40.02 | 0.1370 | 0.1344 | within noise |
+| RTX 4090 | replay round NVFP4 nvidia, 2048 rows | 111.88 | 87.88 | 1.8019 | 1.8160 | within noise |
+| RTX 4090 | replay round NVFP4 least_squares, 2048 rows | 116.75 | 92.75 | 6.1675 | 6.1800 | within noise |
+| RTX 4090 | replay RMSNorm FP8, 2048 rows | 72.02 | 40.02 | 0.1956 | 0.2002 | within noise |
+| RTX 4090 | replay RMSNorm NVFP4 nvidia, 2048 rows | 111.88 | 79.88 | 1.8412 | 1.8454 | within noise |
+| RTX 4090 | replay RMSNorm NVFP4 least_squares, 2048 rows | 116.76 | 84.76 | 6.3460 | 6.3399 | within noise |
+| RTX 4090 | FP8 pack fallback, 2048 rows | 96.01 | 40.01 | 0.0897 | 0.0694 | 1.29x faster |
+| RTX 4090 | BF16-reference residual add, 2048 rows | 72.01 | 40.01 | 0.0635 | 0.0441 | 1.44x faster |
+| RTX 5090 | replay round FP8, 2048 rows | 72.02 | 40.02 | 0.1835 | 0.1559 | 1.18x faster |
+| RTX 5090 | replay round NVFP4 nvidia, 2048 rows | 111.88 | 87.88 | 1.7927 | 1.7977 | within noise |
+| RTX 5090 | replay round NVFP4 least_squares, 2048 rows | 116.75 | 92.75 | 6.2719 | 6.3357 | within noise |
+| RTX 5090 | replay RMSNorm FP8, 2048 rows | 72.02 | 40.02 | 0.2934 | 0.2460 | 1.19x faster |
+| RTX 5090 | replay RMSNorm NVFP4 nvidia, 2048 rows | 111.88 | 79.88 | 1.9216 | 1.8810 | within noise |
+| RTX 5090 | replay RMSNorm NVFP4 least_squares, 2048 rows | 116.76 | 84.76 | 6.3850 | 6.3412 | within noise |
+| RTX 5090 | FP8 pack fallback, 2048 rows | 96.01 | 40.01 | 0.1530 | 0.0830 | 1.84x faster |
+| RTX 5090 | BF16-reference residual add, 2048 rows | 72.01 | 40.01 | 0.1242 | 0.0563 | 2.21x faster |
+
+At the decode-sized 8 x 4096 operands the same peak drops appear without a
+latency regression: FP8 replay rounding 0.28 to 0.16 MiB, FP8 replay RMSNorm
+0.28 to 0.25 MiB, the FP8 pack fallback 0.38 to 0.16 MiB, and the BF16
+reference residual add 0.28 to 0.16 MiB; no decode-shape median regressed beyond the 3%
+noise floor on either device; the FP8 pack fallback improved by 1.12x on both.
+
+Outputs are bitwise equal to the original `x.float()` call chain and to
+independent FP8 formulas across the FP16, BF16 and FP32 dispatch domain for
+M = 1, 8, 17 and 129 and every NVFP4 recipe.  The FP8 fallback matches the
+original absolute-value formula for zero, subnormal, large and non-finite
+inputs, and neither the rounder nor the norm mutates caller-owned FP32
+inputs.  [Tests](../tests/kernels/test_w4a_replay_operands_scratch.py),
+[fallback tests](../tests/kernels/test_w4a_fallback_pack_scratch.py),
+[stream tests](../tests/kernels/test_w4a_stream_scratch.py) and the
+[measurement script](../scripts/bench_w4a_replay_operand_scratch.py) reproduce
+the numbers.  The forward dtype contract, deterministic ordering, kernel
+prefixes and persistent-cache policy are unchanged; no environment switch was
+added.
+
 ## AWQ transient buffers and historical GPTQ measurements
 
 The GPTQ TritonV2 results below predate its removal.
