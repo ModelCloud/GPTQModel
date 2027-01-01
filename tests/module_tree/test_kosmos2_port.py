@@ -78,8 +78,8 @@ def test_image_conditioning_and_cached_generation_match_reference():
     reference_out = reference(**batch, output_hidden_states=True, output_attentions=True)
     torch.testing.assert_close(native_out.logits, reference_out.logits, atol=2e-6, rtol=1e-5)
     torch.testing.assert_close(native_out.attentions, reference_out.attentions)
-    torch.testing.assert_close(native_out.image_outputs.pooler_output, reference_out.image_outputs.pooler_output)
-    torch.testing.assert_close(native_out.image_outputs.last_hidden_state, reference_out.image_outputs.last_hidden_state)
+    torch.testing.assert_close(native_out.image_outputs.pooler_output, reference_out.image_embeds)
+    torch.testing.assert_close(native_out.image_outputs.last_hidden_state, reference_out.vision_model_output.last_hidden_state)
     options = {"max_new_tokens": 3, "num_beams": 2}
     assert torch.equal(native.generate(**batch, **options), reference.generate(**batch, **options))
     unpadded = {k: v[:1] for k, v in batch.items()}

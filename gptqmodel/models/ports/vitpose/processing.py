@@ -10,6 +10,9 @@ from ..runtime import BatchFeature, TorchvisionBackend
 
 class VitPoseImageProcessor(TorchvisionBackend):
     do_resize = False
+    do_rescale = True
+    do_normalize = True
+    rescale_factor = 1 / 255
     image_mean = [0.485, 0.456, 0.406]
     image_std = [0.229, 0.224, 0.225]
 
@@ -32,13 +35,17 @@ class VitPoseImageProcessor(TorchvisionBackend):
                 v, u = torch.meshgrid(rows / (h - 1) * 2 - 1, cols / (w - 1) * 2 - 1, indexing="ij")
                 grid = torch.stack((u, v), -1)
                 crop = F.grid_sample(rgb.float(), grid[None], align_corners=True)
-                crops.append(crop.round().masked_fill((grid.abs() > 1).any(-1), 0))
+                if not rgb.is_floating_point():
+                    crop = crop.round()
+                crops.append(crop.masked_fill((grid.abs() > 1).any(-1), 0))
         if not crops:
             raise ValueError("ViTPose requires at least one person box")
-        pixels = torch.cat(crops) / 255
-        mean = pixels.new_tensor(self.image_mean)[:, None, None]
-        std = pixels.new_tensor(self.image_std)[:, None, None]
-        return BatchFeature({"pixel_values": (pixels - mean) / std}, tensor_type=return_tensors)
+        options = self._merge_and_standardize_kwargs(**kwargs)
+        pixels = self.rescale_and_normalize(
+            torch.cat(crops), options["do_rescale"], options["rescale_factor"], options["do_normalize"],
+            options["image_mean"], options["image_std"],
+        )
+        return BatchFeature({"pixel_values": pixels}, tensor_type=return_tensors)
 
 
 class VitPoseProcessor(Dinov2Processor):

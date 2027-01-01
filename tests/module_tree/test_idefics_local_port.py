@@ -318,7 +318,8 @@ def test_idefics_mixed_image_visibility_matches_reference(device, dtype):
     ids = torch.tensor([[1, 33, 5, 33, 7], [1, 2, 2, 5, 9]], device=device)
     visibility = torch.tensor([[[0, 0], [1, 0], [1, 0], [0, 1], [1, 1]], [[0, 0]] * 5], device=device)
     opts = {"input_ids": ids, "image_attention_mask": visibility, "perceiver_embeddings": latents, "use_cache": False}
-    torch.testing.assert_close(model(**opts).logits, reference(**opts).logits, atol=0, rtol=0)
+    reference_opts = {**opts, "perceiver_embeddings": latents.unflatten(0, (ids.size(0), visibility.size(-1)))}
+    torch.testing.assert_close(model(**opts).logits, reference(**reference_opts).logits, atol=0, rtol=0)
 
 
 def test_attn_gate_native_alias():

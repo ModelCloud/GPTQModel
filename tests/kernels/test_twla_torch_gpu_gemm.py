@@ -417,7 +417,8 @@ def _wide_activation_rows(columns):
 
 
 @pytest.mark.parametrize("layout", ["aligned", "offset", "strided", "transposed"])
-def test_narrow_rotated_activations_current_stream_and_capture(layout):
+@pytest.mark.parametrize("negative", [False, True])
+def test_narrow_rotated_activations_current_stream_and_capture(layout, negative):
     if not torch.cuda.is_available() or torch.version.hip or twla_cuda.driver is None:
         pytest.skip("requires native CUDA narrowing")
     with torch.cuda.stream(torch.cuda.Stream()):
@@ -429,12 +430,14 @@ def test_narrow_rotated_activations_current_stream_and_capture(layout):
         elif layout == "transposed":
             x = x.t().contiguous().t()
         x[0, :4] = torch.tensor([-0.0, 65504., -65504., 2.0**-24], device=x.device)
+        if negative:
+            x = torch._neg_view(x)
         before = twla_cuda._kernel.cache_info()
         actual = twla_cuda.narrow_rotated_activations(x)
         after = twla_cuda._kernel.cache_info()
         assert after.hits + after.misses == before.hits + before.misses + 1
         torch.testing.assert_close(actual, _narrow_reference(x), rtol=0, atol=0)
-        assert torch.signbit(actual[0][0, 0])
+        assert torch.signbit(actual[0][0, 0]) == torch.signbit(x[0, 0])
         graph = torch.cuda.CUDAGraph()
         with torch.cuda.graph(graph, stream=torch.cuda.current_stream()):
             replay = twla_cuda.narrow_rotated_activations(x)

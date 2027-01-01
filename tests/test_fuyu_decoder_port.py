@@ -3,6 +3,8 @@ import torch
 import transformers
 
 from gptqmodel.models.ports.fuyu import FuyuConfig, FuyuForCausalLM
+from gptqmodel_torch.attention_keys import canonicalize_attn_key
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
 
 
 def test_patch_prefill_cached_decode_and_generation():
@@ -11,13 +13,17 @@ def test_patch_prefill_cached_decode_and_generation():
                   "image_token_id": 40, "patch_size": 2, "attn_implementation": "eager"}
     ref = transformers.FuyuForCausalLM(transformers.FuyuConfig(**params)).eval()
     local = FuyuForCausalLM(FuyuConfig(**params)).eval()
-    local.load_state_dict(ref.state_dict(), strict=True)
+    weights = {canonicalize_checkpoint_leaf(canonicalize_attn_key(k)): v for k, v in ref.state_dict().items()}
+    local.load_state_dict(weights, strict=True)
     ids = torch.tensor([[1, 40, 40, 3]])
     image = torch.randn(2, 12)
     predictions = []
     for model in (ref, local):
         outputs = model(ids, pixel_values=image, use_cache=True)
-        next_token = model(ids[:, -1:], cache=outputs.cache)
+        if model is ref:
+            next_token = model(ids[:, -1:], past_key_values=outputs.past_key_values)
+        else:
+            next_token = model(ids[:, -1:], cache=outputs.cache)
         encoded = model.model.get_image_features(image)
         projected = model(ids, mm_encoder_outputs={"image": encoded})
         torch.testing.assert_close(projected.logits, outputs.logits)
@@ -77,3 +83,16 @@ def test_patch_values_follow_image_options():
                          image_mean=[0., .25, .5], image_std=[.25] * 3, return_tensors="pt")
     torch.testing.assert_close(adjusted.pixel_values.view(-1, 3), torch.tensor([2., 1., 0.]).expand(900, -1))
     torch.testing.assert_close(pixels, torch.full_like(pixels, .25))
+
+
+def test_fuyu_patch_grid_resize_options():
+    from gptqmodel.models.ports.fuyu.processing import FuyuImageProcessor
+
+    pixels = torch.ones(3, 60, 60)
+    small = {"height": 30, "width": 30}
+    processor = FuyuImageProcessor(size=small)
+    assert processor(pixels, do_resize=False, return_tensors="pt").pixel_values.shape == (4, 2700)
+    assert processor(pixels, return_tensors="pt").pixel_values.shape == (1, 2700)
+    raw = FuyuImageProcessor(do_resize=False, size=small)
+    assert raw(pixels, return_tensors="pt").pixel_values.shape == (4, 2700)
+    assert FuyuImageProcessor()(pixels, size=small, return_tensors="pt").pixel_values.shape == (1, 2700)

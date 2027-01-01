@@ -43,7 +43,10 @@ def test_released_tensor_owners_and_decoder_plan():
         model = Idefics3ForConditionalGeneration(config)
     owners = {name: list(tensor.shape) for name, tensor in model.state_dict().items()}
     assert len(owners) == 729
-    assert hashlib.sha256(json.dumps(owners, sort_keys=True).encode()).hexdigest() == (
+    # The release digest predates the native post_attn_layernorm rename.
+    released = {k.replace(".post_attn_layernorm.", ".post_attention_layernorm."): v for k, v in owners.items()}
+    assert {k.replace(".post_attention_layernorm.", ".post_attn_layernorm."): v for k, v in released.items()} == owners
+    assert hashlib.sha256(json.dumps(released, sort_keys=True).encode()).hexdigest() == (
         "d958bb875997413f27966aeecb28340b2bb5aef353c870efc0d43e1042b734bb"
     )
     assert config.image_sequence_length == 169
