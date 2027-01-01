@@ -367,3 +367,20 @@ def test_int8_checkpoint_inverse_peak(ragged):
     assert torch.equal(actual, expected)
     # Final words, signed rows and one widened lane, plus small permutation metadata.
     assert peak <= 3 * expected.nbytes + 65536, peak
+
+
+@pytest.mark.parametrize("ragged", [False, True])
+def test_int8_source_decode_bounds_affine_scratch(monkeypatch, ragged):
+    k, n = 1024, 512
+    checkpoint = _packed_checkpoint(k, n, 128, sym=False, ragged=ragged)
+    module = _build_checkpoint_module(checkpoint, k, n, 128, False, ragged)
+    # Force multiple tiles and a shorter final chunk.
+    monkeypatch.setattr("gptqmodel.nn_modules.qlinear.torch_int8._INT8_TRANSFORM_CHUNK_BYTES", 200 * n * 4)
+    peak, actual = _peak_bytes(module._dequantize_gptq_source_weight, ignore=module.buffers())
+    shifts = torch.arange(0, 32, 8)
+    codes = ((module.qweight[:, None, :] >> shifts[:, None]) & 255).reshape(k, n)
+    zeros = ((module.qzeros[..., None] >> shifts) & 255).reshape(-1, n)
+    groups = module.g_idx.long()
+    expected = module.scales.float()[groups] * (codes - zeros[groups])
+    assert torch.equal(actual, expected)
+    assert peak < 2 * actual.nbytes, peak
