@@ -223,3 +223,43 @@ def test_flava_image_tokens_are_initialized():
             embedder = FlavaModel(FlavaConfig(**_options())).image_model.embedder
         for weight in (embedder.class_embedding, embedder.position_embedding):
             assert 0.005 < weight.std().item() < 0.06
+
+
+@pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
+def test_flava_image_only(tmp_path, recipe):
+    from gptqmodel.models.ports.flava.configuration import FlavaImageConfig
+    from gptqmodel.models.ports.flava.image import FlavaImageModel
+
+    source = tmp_path / "image"
+    config = FlavaImageConfig(**_options()["image_config"], attn_implementation="eager")
+    model = FlavaImageModel(config).eval().bfloat16()
+    state = model.state_dict()
+    state["embeddings.mask_token"] = state.pop("embedder.mask_embedding")
+    state["encoder.layer.0.attention.attention.query.weight"] = state.pop("encoder.layers.0.self_attn.q.weight")
+    model.save(source, state_dict=state)
+    (source / "preprocessor_config.json").write_text(json.dumps({"size": 48}), encoding="utf-8")
+    options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16),
+                   "hub": HubConfig(offline=True)}
+    cpu = PlacementConfig(device="cpu")
+    quant = recipe(bits=4, group_size=16, placement=cpu, fallback=None)
+    working = GPTQModel.load(source, quantization=quant, **options)
+    images = torch.randn(5, 3, 48, 48, dtype=torch.bfloat16, generator=torch.Generator().manual_seed(31))
+    rows = [{"pixel_values": image[None]} for image in images[:4]]
+    working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    target = tmp_path / "packed"
+    working.save(target)
+    loaded = GPTQModel.load(target, placement=cpu, **options)
+    assert loaded.tokenizer is None
+    paths = {f"encoder.layers.{i}.{name}" for i in range(2) for name in _PROJECTIONS}
+    with safe_open(target / "model.safetensors", framework="pt") as tensors:
+        assert {name.removesuffix(".qweight") for name in tensors.keys() if name.endswith(".qweight")} == paths
+        for key, weight in model.state_dict().items():
+            if key.rpartition(".")[0] not in paths:
+                torch.testing.assert_close(tensors.get_tensor(key), weight, rtol=0, atol=0)
+    with torch.inference_mode():
+        args = {"pixel_values": images[-1:], "bool_masked_pos": torch.eye(1, 9, dtype=torch.bool)}
+        expected = working.model(**args)
+        actual = loaded.model(**args)
+    assert actual.last_hidden_state.shape == (1, 10, 32)
+    torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state, rtol=0, atol=0)
+    torch.testing.assert_close(actual.pooler_output, expected.pooler_output, rtol=0, atol=0)

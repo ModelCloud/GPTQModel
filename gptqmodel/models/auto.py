@@ -435,7 +435,7 @@ from .definitions.timesformer import TimesformerFeaturesQModel, TimesformerQMode
 from .definitions.vit_mae import ViTMAEFeaturesQModel, ViTMAEQModel  # noqa: E402
 from .definitions.clip import CLIPQModel, CLIPTextProjectionQModel, CLIPTextQModel, CLIPVisionFeaturesQModel, CLIPVisionQModel  # noqa: E402
 from .definitions.xclip import XCLIPQModel, XCLIPTextQModel, XCLIPVisionQModel  # noqa: E402
-from .definitions.flava import FlavaQModel  # noqa: E402
+from .definitions.flava import FlavaImageQModel, FlavaQModel  # noqa: E402
 from .definitions.altclip import AltCLIPQModel, AltCLIPTextQModel, AltCLIPVisionQModel  # noqa: E402
 from .definitions.chinese_clip import ChineseCLIPQModel, ChineseCLIPTextQModel, ChineseCLIPVisionQModel  # noqa: E402
 from .definitions.clap import ClapAudioProjectionQModel, ClapAudioQModel, ClapQModel, ClapTextProjectionQModel, ClapTextQModel  # noqa: E402
@@ -665,6 +665,7 @@ MODEL_MAP = {
     "xclip_vision_model": XCLIPVisionQModel,
     "xclip_text_model": XCLIPTextQModel,
     "flava": FlavaQModel,
+    "flava_image_model": FlavaImageQModel,
     "altclip": AltCLIPQModel,
     "altclip_text_model": AltCLIPTextQModel,
     "altclip_vision_model": AltCLIPVisionQModel,

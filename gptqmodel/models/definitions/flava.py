@@ -5,8 +5,9 @@
 from gptqmodel import capabilities as caps
 
 from ..local import LocalModelLoader
-from ..ports.flava.checkpoint import checkpoint_key
+from ..ports.flava.checkpoint import checkpoint_key, image_key
 from .vit import ViTQModel
+from .vit_msn import ViTMSNQModel
 
 
 class FlavaQModel(ViTQModel):
@@ -30,3 +31,17 @@ class FlavaQModel(ViTQModel):
 
     def run_input_capture(self, example, use_cache, data_device):
         return self.model.image_model(example["pixel_values"])
+
+
+class FlavaImageQModel(ViTMSNQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.flava.configuration.FlavaImageConfig",
+        model_class="gptqmodel.models.ports.flava.image.FlavaImageModel",
+        processor_class="gptqmodel.models.ports.vit.processing.ViTProcessor",
+        checkpoint_key_for_load=image_key,
+    )
+    checkpoint_key_for_load = staticmethod(image_key)
+    checkpoint_key_for_lazy_load = checkpoint_key_for_load
