@@ -279,6 +279,11 @@ def local_model_loader_for_config(payload):
 
         return BridgeTowerQModel.loader
 
+    if payload.get("model_type") == "maskformer" and payload.get("architectures") == ["MaskFormerModel"]:
+        from .definitions.maskformer import MaskFormerFeaturesQModel
+
+        return MaskFormerFeaturesQModel.loader
+
     if payload.get("model_type") == "hiera":
         from .definitions.hiera import hiera_definition
 

@@ -24,7 +24,7 @@ from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.mask2former.configuration import Mask2FormerConfig
 from gptqmodel.models.ports.mask2former.modeling import Mask2FormerForUniversalSegmentation
 from gptqmodel.models.ports.maskformer.configuration import MaskFormerConfig
-from gptqmodel.models.ports.maskformer.modeling import MaskFormerForInstanceSegmentation
+from gptqmodel.models.ports.maskformer.modeling import MaskFormerForInstanceSegmentation, MaskFormerModel
 from gptqmodel.models.ports.maskformer.processing import MaskFormerImageProcessor
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
@@ -67,7 +67,7 @@ _SECOND = {
 }
 _VARIANTS = pytest.mark.parametrize(
     ("model_cls", "options"),
-    [(MaskFormerForInstanceSegmentation, _TINY), (Mask2FormerForUniversalSegmentation, _SECOND)],
+    [(MaskFormerForInstanceSegmentation, _TINY), (MaskFormerModel, _TINY), (Mask2FormerForUniversalSegmentation, _SECOND)],
 )
 _TARGETS = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.up", "mlp.down"}
 
@@ -90,6 +90,10 @@ def test_maskformer_released_layout_and_plan():
     with torch.device("meta"):
         model = MaskFormerForInstanceSegmentation(config)
     assert len(model.state_dict()) == 432
+    with torch.device("meta"):
+        features = MaskFormerModel(config)
+    assert len(features.state_dict()) == 423
+    assert not hasattr(features, "class_predictor") and not hasattr(features, "mask_embedder")
     assert model.class_predictor.weight.shape == (151, 256)
     assert model.input_projection.weight.shape == (256, 768, 1, 1)
     plan = ModulePlan.from_tree(MaskFormerQModel.module_tree)
@@ -214,4 +218,25 @@ def test_maskformer_checkpoint_and_rectangular_logits(tmp_path, model_cls, optio
         "pixel_decoder_last_hidden_state",
         "transformer_decoder_last_hidden_state",
     ):
+        if model_cls is MaskFormerModel and key.endswith("logits"):
+            assert key not in actual
+            continue
         torch.testing.assert_close(actual[key], expected[key], atol=1e-4, rtol=1e-4)
+
+
+def test_maskformer_feature_loader_and_checkpoint_roots():
+    from gptqmodel.models.definitions.maskformer import MaskFormerFeaturesQModel
+    from gptqmodel.models.local import local_model_loader_for_config
+    from gptqmodel.models.ports.maskformer.checkpoint import normalize_checkpoint_state
+
+    payload = {"model_type": "maskformer", "architectures": ["MaskFormerModel"]}
+    assert local_model_loader_for_config(payload) is MaskFormerFeaturesQModel.loader
+    name = "pixel_level_module.decoder.mask_projection.weight"
+    query = "transformer_module.queries_embedder.weight"
+    for prefix in ("", "model."):
+        assert normalize_checkpoint_state({prefix + name: 1, prefix + query: 2}) == {
+            "mask_projection.weight": 1,
+            "queries_embedder.weight": 2,
+        }
+    with pytest.raises(ValueError, match="Duplicate"):
+        normalize_checkpoint_state({name: 1, "model." + name: 2})
