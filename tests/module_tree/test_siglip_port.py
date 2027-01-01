@@ -137,3 +137,24 @@ def test_siglip_changed_grid_requires_interpolation(height, width):
     torch.testing.assert_close(embeddings(pixels, interpolate_pos_encoding=True), expected)
     output = model(pixels, interpolate_pos_encoding=True)
     assert output.last_hidden_state.shape == expected.shape
+
+
+@pytest.mark.parametrize("size,patch,grid", [([32, 48], 8, (4, 6)), (48, (8, 4), (6, 12))])
+@torch.inference_mode()
+def test_siglip_two_axis_geometry(size, patch, grid):
+    config = _config()
+    config["vision_config"].update(image_size=size, patch_size=patch)
+    model = SiglipModel(SiglipConfig(**config)).vision_model.eval()
+    pixels = torch.randn(1, 3, *(size if isinstance(size, list) else (size, size)))
+    fixed = model(pixels).last_hidden_state
+    assert fixed.shape == (1, grid[0] * grid[1], 32)
+    torch.testing.assert_close(model(pixels, interpolate_pos_encoding=True).last_hidden_state, fixed)
+    emb = model.embeddings
+    resized = torch.randn(1, 3, 40, 40)
+    patches = emb.patch_embedding(resized)
+    positions = torch.nn.functional.interpolate(
+        emb.position_embedding.weight.T.reshape(1, 32, *grid),
+        size=patches.shape[-2:], mode="bicubic", align_corners=False,
+    )
+    expected = (patches + positions).flatten(2).transpose(1, 2)
+    torch.testing.assert_close(emb(resized, interpolate_pos_encoding=True), expected)
