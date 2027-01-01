@@ -88,3 +88,19 @@ def test_state_dict_load_clears_the_deferred_flag(monkeypatch):
     assert target._decode_dtype() == decode_dtype_for_scales(target.scales, BITS)
     assert target._decode_dtype() == torch.float32
     assert reductions, "a state-dict load must reduce the loaded scales"
+
+
+def test_eager_decode_warms_directly_populated_scales(monkeypatch):
+    reductions = _count_scale_reductions(monkeypatch)
+    module = _layer()
+    module.scales.copy_(_overflowing_scales(module))
+
+    assert module._forward_decode_dtype(torch.float16) == torch.float32
+    assert module._decode_dtype() == torch.float32
+    assert not module._decoded_weight_fits(torch.float16)
+    assert len(reductions) == 1
+
+    module.scales.fill_(0.5)
+    assert module._forward_decode_dtype(torch.float16) == torch.float16
+    assert module._decoded_weight_fits(torch.float16)
+    assert len(reductions) == 2
