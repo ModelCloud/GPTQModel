@@ -165,8 +165,12 @@ def _pack_awq_weight_direct(qweight: torch.Tensor, bits: int) -> torch.Tensor:
         odd = qweight[pair_start * 2 + 1 : pair_stop * 2 : 2]
         for lane, output_offset in enumerate(AWQ_ORDER):
             shift = bits * lane
-            packed = ((even >> shift) & 0xF) | (((odd >> shift) & 0xF) << 4)
+            # Both shifts produce private storage. Reuse it for the two nibbles.
+            packed = (even >> shift).bitwise_and_(0xF)
+            high = (odd >> shift).bitwise_and_(0xF).bitwise_left_shift_(4)
+            packed.bitwise_or_(high)
             out[output_offset::8, pair_start:pair_stop].copy_(packed.t())
+            del packed, high
     return out.view(torch.int8)
 
 
