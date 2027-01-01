@@ -104,19 +104,11 @@ def apply_ila_amp(model: BaseQModel, qcfg, batch) -> Optional[Dict]:
             ", ".join(sorted(str(device) for device in devices)),
         )
         return None
-    original_device = next(iter(devices))
-    device = original_device
-    if device.type == "cpu" and torch.cuda.is_available():
-        device = torch.device("cuda", torch.cuda.current_device())
-
+    device = next(iter(devices))
+    # Score on the model's existing device.  Promoting a CPU-resident model to
+    # CUDA would stage every parameter and buffer on the GPU for the search,
+    # then move them back, doubling the model footprint and risking an OOM.
     batch = (batch[0].to(device), batch[1].to(device))
-    moved = device != original_device
-    if moved:
-        try:
-            model.model.to(device)
-        except RuntimeError as exc:
-            log.warn("TWLA ILA-AMP: cannot place the model on %s (%s); skipping.", device, exc)
-            return None
     model.model.eval()
     candidates = tuple(int(value) for value in qcfg.ila_amp_candidates)
     baseline_bits = int(qcfg.ila_amp_baseline_bits)
@@ -127,75 +119,71 @@ def apply_ila_amp(model: BaseQModel, qcfg, batch) -> Optional[Dict]:
         for qmodule in by_layer[layer]:
             qmodule._set_activation_bits(bits)
 
-    try:
-        for layer in layers:
-            set_layer_bits(layer, baseline_bits)
-        baseline_nll = _nll(model, batch)
-        unary = torch.zeros((layer_count, len(candidates)), dtype=torch.float64)
-        pair = torch.zeros((layer_count, len(candidates), len(candidates)), dtype=torch.float64)
+    for layer in layers:
+        set_layer_bits(layer, baseline_bits)
+    baseline_nll = _nll(model, batch)
+    unary = torch.zeros((layer_count, len(candidates)), dtype=torch.float64)
+    pair = torch.zeros((layer_count, len(candidates), len(candidates)), dtype=torch.float64)
 
-        for layer_index, layer in enumerate(layers):
-            for candidate_index, bits in enumerate(candidates):
-                if bits == baseline_bits:
-                    continue
-                set_layer_bits(layer, bits)
-                unary[layer_index, candidate_index] = _nll(model, batch) - baseline_nll
-                set_layer_bits(layer, baseline_bits)
-
-        if float(qcfg.ila_amp_pair_beta) > 0.0:
-            for layer_index in range(1, layer_count):
-                previous, current = layers[layer_index - 1], layers[layer_index]
-                for prev_index, prev_bits in enumerate(candidates):
-                    for curr_index, curr_bits in enumerate(candidates):
-                        if prev_bits == baseline_bits and curr_bits == baseline_bits:
-                            continue
-                        set_layer_bits(previous, prev_bits)
-                        set_layer_bits(current, curr_bits)
-                        pair[layer_index, prev_index, curr_index] = (
-                            _nll(model, batch)
-                            - baseline_nll
-                            - unary[layer_index - 1, prev_index]
-                            - unary[layer_index, curr_index]
-                        )
-                        set_layer_bits(previous, baseline_bits)
-                        set_layer_bits(current, baseline_bits)
-
-        budget = int(round(float(qcfg.ila_amp_avg_bits) * layer_count))
-        try:
-            assignment, objective, used = ila_amp_dp(
-                unary,
-                pair,
-                candidates,
-                budget,
-                pair_beta=float(qcfg.ila_amp_pair_beta),
-            )
-        except ValueError as exc:
-            log.warn("TWLA ILA-AMP: %s; leaving activation bits unchanged.", exc)
-            return None
-        for layer, bits in zip(layers, assignment):
+    for layer_index, layer in enumerate(layers):
+        for candidate_index, bits in enumerate(candidates):
+            if bits == baseline_bits:
+                continue
             set_layer_bits(layer, bits)
-        summary = {
-            "baseline_bits": baseline_bits,
-            "budget": int(budget),
-            "used_budget": int(used),
-            "objective": float(objective),
-            "candidates": candidates,
-            "bits": {int(layer): int(bits) for layer, bits in zip(layers, assignment)},
-        }
-        model.twla_activation_bits = summary["bits"]
-        model.twla_ila_amp = summary
-        log.info(
-            "TWLA ILA-AMP: layers=%d budget=%d used=%d objective=%.6f bits=%s",
-            layer_count,
+            unary[layer_index, candidate_index] = _nll(model, batch) - baseline_nll
+            set_layer_bits(layer, baseline_bits)
+
+    if float(qcfg.ila_amp_pair_beta) > 0.0:
+        for layer_index in range(1, layer_count):
+            previous, current = layers[layer_index - 1], layers[layer_index]
+            for prev_index, prev_bits in enumerate(candidates):
+                for curr_index, curr_bits in enumerate(candidates):
+                    if prev_bits == baseline_bits and curr_bits == baseline_bits:
+                        continue
+                    set_layer_bits(previous, prev_bits)
+                    set_layer_bits(current, curr_bits)
+                    pair[layer_index, prev_index, curr_index] = (
+                        _nll(model, batch)
+                        - baseline_nll
+                        - unary[layer_index - 1, prev_index]
+                        - unary[layer_index, curr_index]
+                    )
+                    set_layer_bits(previous, baseline_bits)
+                    set_layer_bits(current, baseline_bits)
+
+    budget = int(round(float(qcfg.ila_amp_avg_bits) * layer_count))
+    try:
+        assignment, objective, used = ila_amp_dp(
+            unary,
+            pair,
+            candidates,
             budget,
-            used,
-            objective,
-            summary["bits"],
+            pair_beta=float(qcfg.ila_amp_pair_beta),
         )
-        return summary
-    finally:
-        if moved:
-            model.model.to(original_device)
+    except ValueError as exc:
+        log.warn("TWLA ILA-AMP: %s; leaving activation bits unchanged.", exc)
+        return None
+    for layer, bits in zip(layers, assignment):
+        set_layer_bits(layer, bits)
+    summary = {
+        "baseline_bits": baseline_bits,
+        "budget": int(budget),
+        "used_budget": int(used),
+        "objective": float(objective),
+        "candidates": candidates,
+        "bits": {int(layer): int(bits) for layer, bits in zip(layers, assignment)},
+    }
+    model.twla_activation_bits = summary["bits"]
+    model.twla_ila_amp = summary
+    log.info(
+        "TWLA ILA-AMP: layers=%d budget=%d used=%d objective=%.6f bits=%s",
+        layer_count,
+        budget,
+        used,
+        objective,
+        summary["bits"],
+    )
+    return summary
 
 
 class TwlaProcessor(GPTQProcessor):

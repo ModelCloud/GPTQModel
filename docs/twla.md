@@ -148,6 +148,9 @@ at a time (unary cost) and of adjacent layer pairs (interaction cost) relative
 to an 8-bit baseline, then solves the chain-structured objective exactly with
 dynamic programming over the cumulative budget.  The validation forward scores
 one sequence at a time so the logits of a long batch never materialize at once.
+The search runs on the model's existing single device; it does not promote a
+CPU-resident model to CUDA.  Place the model on a GPU before quantization when
+GPU scoring is wanted.  See [TWLA ILA-AMP validation search scratch](kernel-scratch-lifecycle.md#twla-ila-amp-validation-search-scratch).
 
 ## Control flow
 

@@ -19422,6 +19422,94 @@ The regressions are in
 the four memory bounds fail at 33.0, 50.0, 34.0 and 20.7 MiB against limits of
 12, 42, 28 and 16 MiB.
 
+## TWLA ILA-AMP validation search scratch
+
+`apply_ila_amp` scores unary and adjacent-pair NLL costs on the model's packed
+`TwlaTorchLinear` layers.  When a CPU-resident model was quantized on a host
+with an available CUDA device, the search used to promote the whole model with
+`model.model.to(cuda)` and move it back in a `finally` block.  Every parameter
+and buffer was therefore staged on the GPU for the search, doubling the model
+footprint and risking an out-of-memory failure on an otherwise CPU-only run.
+
+The search now runs on the model's existing single device.  Only the small
+validation batch moves to that device.  CPU-resident models score on CPU and
+GPU-resident models score on their CUDA device without a transfer.
+
+### Old flow
+
+```mermaid
+flowchart TD
+    subgraph OLD["Before: CPU model staged on CUDA for the search"]
+        M0["CPU-resident model"] --> C0{"CUDA available?"}
+        C0 -- Yes --> P0["move batch and whole model to CUDA"]
+        P0 --> S0["score validation rows on CUDA"]
+        S0 --> R0["move whole model back to CPU in finally"]
+        C0 -- No --> S1["score validation rows on CPU"]
+    end
+```
+
+### New flow
+
+```mermaid
+flowchart TD
+    subgraph NEW["After: score on the model's existing device"]
+        M1["model on one device"] --> B1["move validation batch to that device"]
+        B1 --> S1["score validation rows on the model device"]
+        S1 --> D1["solve ILA-AMP DP and assign activation bits"]
+    end
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Model placement | CPU model promoted with `model.model.to(cuda)` and restored in `finally` | No model transfer; scoring stays on the model's existing single device |
+| Validation batch | Moved to the chosen scoring device | Moved only to the model's existing device; no copy when already there |
+| Candidate scoring planes | `unary` `[layers, candidates]` and `pair` `[layers, candidates, candidates]` FP64 tables | Unchanged; fixed-size tables that do not grow with model weights |
+| Row NLL scoring | One row at a time with a cloned labels tensor | Unchanged; per-row forward logits stay owned by the model forward |
+| Native column feedback | CPU per-worker value/error vectors; CUDA static 5 KiB shared memory; wide blocks chunked at 1024 columns | Audited unchanged; no full-projection scratch was found |
+
+Scratch contract:
+
+- The search stages no model parameters or buffers on another device.  A
+  CPU-resident model keeps its parameters and buffers on CPU for the entire
+  search, and a GPU-resident model keeps them on its existing GPU.
+- The validation batch is the only caller-owned tensor moved to the scoring
+  device.  Its size is bounded by `ila_amp_rows` and `ila_amp_seq_len`.
+- Candidate scoring keeps only the fixed `unary` and `pair` tables; the DP
+  tables in `ila_amp_dp` scale with layer count and budget, not with weight
+  width or model parameter count.
+- To score on a GPU, place the model on that GPU before quantization.  The
+  search does not silently change the caller's placement.
+
+### Measured impact
+
+Measured with
+[`scripts/bench_twla_ila_amp_scratch.py`](../scripts/bench_twla_ila_amp_scratch.py)
+on a shared host with an NVIDIA GeForce RTX 4090 (`CUDA_VISIBLE_DEVICES=3`,
+device `cuda:0`, torch 2.15.0+cu132, CUDA 13.2).  GPU 3 was idle at 0%
+utilization before the run.  Both arms ran in one process through
+`scripts/bench_ab.py` with eight alternating rounds and three iterations per
+round; the standalone A/A self-check was 3.0% and the per-case noise floor was
+6.5%.  The model was two 16x16 `TwlaTorchLinear` layers plus 64 MiB of unused
+CPU parameters; peak is the CUDA allocator delta above the preallocated CPU
+model.
+
+| Case | Peak before (MiB) | Peak after (MiB) | Latency before | Latency after |
+| --- | ---: | ---: | ---: | ---: |
+| CPU model, two-layer ILA-AMP search | 65.0 | 0.0 | 51.0 ms | 8.6 ms |
+
+The baseline latency includes copying the 64 MiB parameter to CUDA and back.
+On a compute-heavy CPU-resident model the old implicit promotion could make
+the search faster than CPU scoring; this change trades that undeclared GPU
+staging for predictable device placement and bounded memory.
+
+The regressions are in [`tests/test_twla.py`](../tests/test_twla.py)
+(`test_ila_amp_scores_a_cpu_model_on_its_own_device`,
+`test_ila_amp_does_not_stage_a_cpu_model_on_cuda`).  On the base commit the
+first fails with the model's parameters observed on CUDA, and the second fails
+with a 65.0 MiB CUDA peak against the 8 MiB bound.  The controls
+`test_ila_amp_keeps_a_cuda_model_on_cuda` and
+`test_ila_amp_nll_handles_empty_and_multi_row_batches` pass on both trees.
+
 ## VPTQ CUDA dense decode scratch
 
 VPTQ's native dense path reconstructs weight rows from packed codebook indices

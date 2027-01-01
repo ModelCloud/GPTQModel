@@ -2419,6 +2419,159 @@ def test_ila_amp_validation_batch_preserves_a_one_dimensional_attention_mask():
     assert attention_mask.tolist() == [[1, 1, 0, 0]]
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
+def test_ila_amp_scores_a_cpu_model_on_its_own_device():
+    """The search must not promote a CPU-resident model to CUDA."""
+
+    seen_devices = []
+
+    class _RecordingToyLM(_ToyLM):
+        def forward(self, *args, **kwargs):
+            seen_devices.append(next(self.parameters()).device)
+            return super().forward(*args, **kwargs)
+
+    model = SimpleNamespace(
+        model=_RecordingToyLM([_toy_twla_linear(41), _toy_twla_linear(42)])
+    )
+    cfg = TWLAConfig(
+        ila_amp=True,
+        ila_amp_candidates=(2, 4, 8),
+        ila_amp_avg_bits=4.0,
+        ila_amp_rows=2,
+        ila_amp_seq_len=4,
+        offload=OffloadConfig(enabled=False),
+    )
+    generator = torch.Generator().manual_seed(43)
+    input_ids = torch.randint(0, 16, (2, 4), generator=generator)
+    batch = (input_ids, torch.ones_like(input_ids))
+
+    summary = apply_ila_amp(model, cfg, batch)
+
+    assert summary is not None
+    assert seen_devices, "the search never scored the model"
+    assert all(device.type == "cpu" for device in seen_devices), seen_devices
+    assert all(parameter.device.type == "cpu" for parameter in model.model.parameters())
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
+def test_ila_amp_does_not_stage_a_cpu_model_on_cuda():
+    """A CPU model must not allocate a model-sized CUDA transient."""
+
+    model_lm = _ToyLM([_toy_twla_linear(41), _toy_twla_linear(42)])
+    # 16M FP32 parameters = 64 MiB.  The model forward does not use it, but
+    # ``nn.Module.to`` would copy it to CUDA for the duration of the search.
+    model_lm.extra = nn.Parameter(torch.zeros(16 * 1024 * 1024))
+    model = SimpleNamespace(model=model_lm)
+    cfg = TWLAConfig(
+        ila_amp=True,
+        ila_amp_candidates=(2, 4, 8),
+        ila_amp_avg_bits=4.0,
+        ila_amp_rows=2,
+        ila_amp_seq_len=4,
+        offload=OffloadConfig(enabled=False),
+    )
+    generator = torch.Generator().manual_seed(43)
+    input_ids = torch.randint(0, 16, (2, 4), generator=generator)
+    batch = (input_ids, torch.ones_like(input_ids))
+
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    torch.cuda.reset_peak_memory_stats()
+    base_bytes = torch.cuda.memory_allocated()
+    summary = apply_ila_amp(model, cfg, batch)
+    torch.cuda.synchronize()
+    peak_bytes = torch.cuda.max_memory_allocated() - base_bytes
+
+    assert summary is not None
+    assert peak_bytes <= 8 * 1024 * 1024, (
+        f"ILA-AMP staged {peak_bytes / (1024 * 1024):.1f} MiB on CUDA for a CPU model"
+    )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
+def test_ila_amp_keeps_a_cuda_model_on_cuda():
+    """Control: a CUDA-resident model still scores on CUDA."""
+
+    model_lm = _ToyLM([_toy_twla_linear(41), _toy_twla_linear(42)]).to("cuda")
+    model = SimpleNamespace(model=model_lm)
+    cfg = TWLAConfig(
+        ila_amp=True,
+        ila_amp_candidates=(2, 4, 8),
+        ila_amp_avg_bits=4.0,
+        ila_amp_rows=2,
+        ila_amp_seq_len=4,
+        offload=OffloadConfig(enabled=False),
+    )
+    generator = torch.Generator().manual_seed(43)
+    input_ids = torch.randint(0, 16, (2, 4), generator=generator)
+    batch = (input_ids, torch.ones_like(input_ids))
+
+    summary = apply_ila_amp(model, cfg, batch)
+
+    assert summary is not None
+    assert all(
+        parameter.device.type == "cuda"
+        for parameter in model_lm.parameters()
+    )
+
+
+def test_ila_amp_nll_handles_empty_and_multi_row_batches():
+    """Empty batches and multi-row scoring follow the independent oracle."""
+
+    class _LinearLM(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embed = nn.Embedding(8, 4)
+            self.head = nn.Linear(4, 8)
+
+        def forward(self, input_ids, attention_mask, labels=None, use_cache=False):
+            logits = self.head(self.embed(input_ids))
+            loss = F.cross_entropy(
+                logits[:, :-1].reshape(-1, logits.shape[-1]),
+                labels[:, 1:].reshape(-1),
+                ignore_index=-100,
+                reduction="sum",
+            )
+            valid = (labels[:, 1:] != -100).sum()
+            return SimpleNamespace(loss=loss / valid.clamp_min(1))
+
+    generator = torch.Generator().manual_seed(47)
+    lm = _LinearLM()
+    with torch.no_grad():
+        for parameter in lm.parameters():
+            parameter.copy_(torch.randn(parameter.shape, generator=generator))
+    model = SimpleNamespace(model=lm)
+
+    empty_ids = torch.empty((0, 4), dtype=torch.long)
+    empty_mask = torch.empty((0, 4), dtype=torch.long)
+    assert _nll(model, (empty_ids, empty_mask)) == 0.0
+
+    input_ids = torch.randint(0, 8, (3, 5), generator=generator)
+    attention_mask = torch.tensor(
+        [[0, 1, 1, 1, 1], [1, 1, 1, 0, 0], [1, 1, 1, 1, 1]]
+    )
+    labels = input_ids.clone()
+    labels[attention_mask == 0] = -100
+    labels[:, 1:].masked_fill_(attention_mask[:, :-1] == 0, -100)
+    with torch.no_grad():
+        logits = lm.head(lm.embed(input_ids)).double()
+        expected_sum = 0.0
+        for row in range(input_ids.shape[0]):
+            targets = labels[row, 1:]
+            valid = targets != -100
+            if not bool(valid.any()):
+                continue
+            row_logits = logits[row, :-1][valid]
+            row_targets = targets[valid]
+            expected_sum += float(
+                F.cross_entropy(row_logits, row_targets, reduction="sum")
+            )
+    expected_tokens = int((labels[:, 1:] != -100).sum())
+    expected = expected_sum / max(expected_tokens, 1)
+    actual = _nll(model, (input_ids, attention_mask))
+    assert actual == pytest.approx(expected, rel=1e-6, abs=1e-7)
+
+
 def test_twla_plan_pins_deterministic_rocblas():
     """TWLA solves E2M Stage II against the calibration Hessian.
 
