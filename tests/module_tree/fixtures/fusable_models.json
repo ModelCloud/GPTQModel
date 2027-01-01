@@ -281,6 +281,10 @@
       "definition": "SiglipTextQModel",
       "reason": "Standalone SigLIP text blocks have no qualified fusion profile."
     },
+    "siglip2_text_model": {
+      "definition": "Siglip2TextQModel",
+      "reason": "Standalone SigLIP2 text blocks have no qualified fusion profile."
+    },
     "siglip_vision_model": {
       "definition": "SiglipVisionQModel",
       "reason": "Standalone SigLIP vision blocks have no qualified fusion profile."

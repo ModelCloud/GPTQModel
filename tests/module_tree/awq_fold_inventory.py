@@ -163,6 +163,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "xclip_vision_model": {"default": _released("xclip_vision_model/config.json")},
     "siglip": {"default": _released("siglip/config.json")},
     "siglip_text_model": {"default": _released("siglip_text_model/config.json")},
+    "siglip2_text_model": {"default": _released("siglip2_text_model/config.json")},
     "siglip_vision_model": {"default": _released("siglip_vision_model/config.json")},
     "siglip2_vision_model": {"default": _released("siglip2_vision_model/config.json")},
     "flava": {"default": _released("flava/config.json")},

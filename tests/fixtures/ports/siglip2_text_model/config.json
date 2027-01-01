@@ -1,0 +1,7 @@
+{
+  "model_type": "siglip2_text_model",
+  "vocab_size": 256000,
+  "architectures": [
+    "Siglip2TextModel"
+  ]
+}
