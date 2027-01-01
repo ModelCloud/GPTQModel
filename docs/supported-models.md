@@ -220,6 +220,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [FLAVA](#flava) | `flava` |
 | [AltCLIP](#altclip) | `altclip` |
 | [AltCLIP Vision](#altclip-vision) | `altclip_vision_model` |
+| [Chinese CLIP text](#chinese-clip-text) | `chinese_clip_text_model` |
 | [Chinese CLIP vision](#chinese-clip-vision) | `chinese_clip_vision_model` |
 | [Chinese CLIP](#chinese-clip) | `chinese_clip` |
 | [LayoutLM Base, document QA and token classification](#layoutlm-base) | `layoutlm` |
@@ -2110,6 +2111,19 @@ Calibrate with image-only rows from `dict(model.processor(images=image))`.
 GPTQ and plain AWQ pack Q, K, V, attention output and both feed-forward
 projections in each vision layer. The text tower, embedding layers, norms,
 feature projections and logit scale stay dense. AWQ folds no scales.
+
+### Chinese CLIP text
+
+Save the [Chinese CLIP](#chinese-clip) snapshot's `text_config` as
+`config.json` with model type `chinese_clip_text_model` and architecture
+`ChineseCLIPTextModel`. For this joint release set `add_pooling_layer`
+to `false` because the text tower has no pooler weights. Save the
+`text_model.` tensors without that prefix in `model.safetensors` and copy
+`vocab.txt` for Tokenicer. Supply pretokenized `input_ids`, `attention_mask`
+and optional `token_type_ids` to obtain bidirectional `last_hidden_state`.
+Standalone checkpoints with a trained pooler also return `pooler_output`.
+GPTQ and plain AWQ pack six attention and feed-forward projections in
+each block. Embeddings, layer norms and the optional pooler stay dense.
 
 ### Chinese CLIP vision
 

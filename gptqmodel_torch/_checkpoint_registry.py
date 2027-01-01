@@ -124,6 +124,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.chinese_clip.configuration.ChineseCLIPConfig": [
         "chinese_clip"
     ],
+    "gptqmodel.models.ports.chinese_clip.configuration.ChineseCLIPTextConfig": [
+        "chinese_clip_text_model"
+    ],
     "gptqmodel.models.ports.chinese_clip.configuration.ChineseCLIPVisionConfig": [
         "chinese_clip_vision_model"
     ],

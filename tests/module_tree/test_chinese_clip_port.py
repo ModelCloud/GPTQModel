@@ -173,3 +173,47 @@ def test_chinese_clip_vision_only(tmp_path, recipe):
         assert result.pooler_output.shape == (1, 32)
         for key in ("last_hidden_state", "pooler_output"):
             torch.testing.assert_close(result[key], expected[key], atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
+@pytest.mark.parametrize("pooling", [True, False])
+def test_chinese_clip_text_without_tokenizer(tmp_path, recipe, pooling):
+    from gptqmodel.models.ports.chinese_clip.configuration import ChineseCLIPTextConfig
+    from gptqmodel.models.ports.chinese_clip.modeling import ChineseCLIPTextModel
+
+    config = ChineseCLIPTextConfig(**_options()["text_config"], add_pooling_layer=pooling, attn_implementation="eager")
+    dense = ChineseCLIPTextModel(config).eval().bfloat16()
+    source = tmp_path / "text"
+    state = dense.state_dict()
+    state["embeddings.word_embeddings.weight"] = state.pop("embeddings.token_embedding.weight")
+    state["encoder.layer.0.attention.self.query.weight"] = state.pop("encoder.layer.0.attention.self.q.weight")
+    dense.save(source, state_dict=state)
+    args = {
+        "input_ids": torch.tensor([[2, 5, 6, 3], [2, 7, 3, 0]]),
+        "attention_mask": torch.tensor([[1, 1, 1, 1], [1, 1, 1, 0]]),
+        "token_type_ids": torch.tensor([[0, 1, 1, 1], [0, 0, 0, 0]]),
+    }
+    options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16),
+               "hub": HubConfig(offline=True)}
+    cpu = PlacementConfig(device="cpu")
+    loaded = GPTQModel.load(source, placement=cpu, **options)
+    with torch.inference_mode():
+        expected = dense(**args, position_ids=torch.arange(4)[None])
+        actual = loaded.model(**args)
+        torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state, atol=0, rtol=0)
+        torch.testing.assert_close(actual.pooler_output, expected.pooler_output, atol=0, rtol=0)
+    quant = recipe(bits=4, group_size=16, placement=cpu, fallback=None)
+    working = GPTQModel.load(source, quantization=quant, **options)
+    rows = [{key: value[i:i + 1] for key, value in args.items()} for i in range(2)]
+    working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    target = tmp_path / "packed"
+    working.save(target)
+    packed = GPTQModel.load(target, placement=cpu, **options)
+    assert packed.tokenizer is None
+    with safe_open(target / "model.safetensors", framework="pt") as tensors:
+        assert len([key for key in tensors.keys() if key.endswith(".qweight")]) == 12
+    with torch.inference_mode():
+        result = packed.model(**args)
+        assert result.last_hidden_state.shape == (2, 4, 32)
+        assert (result.pooler_output is not None) == pooling
+        torch.testing.assert_close(result.last_hidden_state, working.model(**args).last_hidden_state, atol=0, rtol=0)

@@ -18,3 +18,7 @@ def checkpoint_key(name):
 
 def vision_checkpoint_key(name):
     return vision_key(name.removeprefix("vision_model."))
+
+
+def text_checkpoint_key(name):
+    return checkpoint_key(name.removeprefix("text_model."))

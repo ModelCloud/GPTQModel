@@ -5,7 +5,8 @@
 from gptqmodel import capabilities as caps
 
 from ..local import LocalModelLoader
-from ..ports.chinese_clip.checkpoint import checkpoint_key, vision_checkpoint_key
+from ..ports.chinese_clip.checkpoint import checkpoint_key, text_checkpoint_key, vision_checkpoint_key
+from .visual_bert import VisualBertQModel
 from .vit import ViTQModel
 
 
@@ -48,3 +49,21 @@ class ChineseCLIPVisionQModel(ViTQModel):
     calibration_device_modules = ("embeddings", "pre_layrnorm")
     lm_head = "final_layernorm"
     module_tree = ViTQModel.module_tree[1:]
+
+
+class ChineseCLIPTextQModel(VisualBertQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.chinese_clip.configuration.ChineseCLIPTextConfig",
+        model_class="gptqmodel.models.ports.chinese_clip.modeling.ChineseCLIPTextModel",
+        tokenizer_class=ChineseCLIPQModel.loader.tokenizer_class,
+        checkpoint_key_for_load=text_checkpoint_key,
+    )
+    checkpoint_key_for_load = staticmethod(text_checkpoint_key)
+    checkpoint_key_for_lazy_load = checkpoint_key_for_load
+    require_load_tokenizer = False
+    calibration_device_modules = ("embeddings",)
+    lm_head = "pooler.dense"
+    module_tree = VisualBertQModel.module_tree[1:]
