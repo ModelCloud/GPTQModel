@@ -390,7 +390,8 @@ class SinqLinear(TorchLinear):
             weight = weight.flatten(1)
         if is_transformers_conv1d(linear):
             weight = weight.T
-        weight = weight.to(device=scales.device, dtype=torch.float32)
+        # Keep replay weights in their source dtype until each tile is consumed.
+        weight = weight.to(device=scales.device)
         scales = scales.detach().to(device=scales.device, dtype=torch.float32)
         zeros = zeros.detach().to(device=scales.device, dtype=torch.float32).T
         scales = scales.T
@@ -413,7 +414,8 @@ class SinqLinear(TorchLinear):
             group = g_idx[start:stop].long()
             step = scales[group]
             zero = zeros[group]
-            normalized = weight[:, start:stop].T / step + zero
+            normalized = weight[:, start:stop].T.float() / step + zero
+            del step, zero, group
             # Reuse the private distance tile and narrow on assignment.
             codes[:, start:stop] = (
                 normalized.unsqueeze(-1).sub(levels).abs_().argmin(dim=-1)
