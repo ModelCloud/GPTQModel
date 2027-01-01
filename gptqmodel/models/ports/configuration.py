@@ -266,8 +266,8 @@ class ModelingConfig(ConfigBase):
             cls._normalize_names(override, cls._constructor_fields)
             config_dict.update(override)
 
-        if "_commit_hash" in config_dict:
-            kwargs.setdefault("_commit_hash", config_dict["_commit_hash"])
+        config_dict.pop("_commit_hash", None)
+        kwargs.pop("_commit_hash", None)
         for key in _CONFIG_CONSTRUCTOR_FIELDS & kwargs.keys():
             value = kwargs.pop(key)
             if key not in {"dtype", "torch_dtype"} or value != "auto":

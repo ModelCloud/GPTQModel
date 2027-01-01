@@ -367,10 +367,6 @@ class GenerationConfig(PushToHubMixin):
 
     origin: GenerationOrigin
 
-    # Set at runtime to correctly slice inputs in `_prefill` in case we restart from an existing non-empty Cache, and the mask would
-    # otherwise be dropped due to containing only 1s. This allows to differentiate between restarting with full or sliced input_ids
-    _mask_length: int | None
-
     def __init__(self, **kwargs):
         # Snapshot of the attributes the caller explicitly provided (before the `kwargs.pop(...)` calls below
         # consume them). Used by `validate()` to restrict "minor issue" warnings to flags actually set by the user,
@@ -503,7 +499,7 @@ class GenerationConfig(PushToHubMixin):
 
     def _init_origin(self, kwargs):
         # Checkpoint metadata cannot override local provenance or save-time validation.
-        for key in ("origin", "_commit_hash", "_from_model_config", "_original_object_hash", "transformers_version"):
+        for key in ("origin", "_mask_length", "_commit_hash", "_from_model_config", "_original_object_hash", "transformers_version"):
             kwargs.pop(key, None)
         self.origin = GenerationOrigin(model_defaults=kwargs.pop("model_defaults", False))
 
@@ -1189,8 +1185,6 @@ class GenerationConfig(PushToHubMixin):
 
         # Fields to ignore at serialization time
         output.pop("origin", None)
-        if "_mask_length" in output:
-            del output["_mask_length"]
 
         # Transformers version when serializing this file
         output["transformers_version"] = config_format_version()
@@ -1662,19 +1656,20 @@ class CompileConfig:
     backend: str | Callable = "inductor"
     mode: str = "reduce-overhead"
     options: dict | None = None
-    # Used to flag our `generate` call to compile on e.g. CPU. Often not optimal, but useful for testing purposes.
-    _compile_all_devices = None
-
     enabled: bool = True
+    # Allow generation to opt into compilation on additional devices such as CPU.
+    compile_all_devices: bool = False
 
     def __post_init__(self):
+        if type(self.compile_all_devices) is not bool:
+            raise TypeError("CompileConfig.compile_all_devices must be bool")
         if type(self.enabled) is not bool:
             raise TypeError("CompileConfig.enabled must be bool")
 
     def to_dict(self) -> dict[str, Any]:
         """Return only arguments accepted by torch.compile."""
         return copy.deepcopy({
-            key: value for key, value in self.__dict__.items() if key not in ("_compile_all_devices", "enabled")
+            key: value for key, value in self.__dict__.items() if key not in ("compile_all_devices", "enabled")
         })
 
 

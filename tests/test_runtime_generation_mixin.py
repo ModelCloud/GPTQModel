@@ -557,3 +557,27 @@ def test_generation_state_is_request_local(paired_models):
     assert second.eos.data_ptr() != first.eos.data_ptr()
     assert config.to_dict() == before
     assert not any(isinstance(value, torch.Tensor) for value in vars(config).values())
+
+
+@pytest.mark.parametrize("full_prompt", [True, False])
+@torch.inference_mode()
+def test_resume_with_elided_mask(paired_models, full_prompt, monkeypatch):
+    model, _, ids = paired_models
+    expected = model.generate(ids, max_new_tokens=2, do_sample=False)
+    prefix = model(ids[:, :2], use_cache=True).cache
+    original = model._prefill
+    lengths = []
+
+    def prefill(input_ids, generation_config, model_kwargs, **kwargs):
+        assert "_mask_length" not in vars(generation_config)
+        assert model_kwargs["attention_mask"] is None
+        lengths.append(kwargs["mask_length"])
+        return original(input_ids, generation_config, model_kwargs, **kwargs)
+
+    monkeypatch.setattr(model, "_prefill", prefill)
+    result = model.generate(
+        ids if full_prompt else ids[:, 2:], cache=prefix, attention_mask=torch.ones_like(ids),
+        max_new_tokens=2, do_sample=False,
+    )
+    assert lengths == [ids.shape[1]]
+    assert torch.equal(result, expected if full_prompt else expected[:, 2:])

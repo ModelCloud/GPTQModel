@@ -244,3 +244,22 @@ def test_native_provenance_is_local_and_tracks_generation_edits(tmp_path):
     sidecar = GenerationConfig.from_dict({"origin": {}, "model_defaults": True, "custom_setting": 4})
     assert not sidecar.origin.model_defaults
     assert sidecar.custom_setting == 4
+
+
+def test_compile_device_policy_is_runtime_only():
+    options = CompileConfig(compile_all_devices=True)
+    assert options.compile_all_devices
+    assert options.to_dict() == CompileConfig().to_dict()
+    with pytest.raises(TypeError, match="compile_all_devices"):
+        CompileConfig(compile_all_devices="yes")
+    config = GenerationConfig.from_dict({"_mask_length": 9})
+    assert "_mask_length" not in vars(config)
+
+
+def test_checkpoint_commit_hash_is_not_forwarded_to_model():
+    from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+
+    config, unused = LlamaConfig.from_dict({"_commit_hash": "old"}, return_unused_kwargs=True, _commit_hash="other")
+    assert "_commit_hash" not in unused
+    assert "_commit_hash" not in vars(config)
+    assert "_commit_hash" not in config.to_dict()

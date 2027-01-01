@@ -70,3 +70,21 @@ flowchart LR
 ```
 
 The largest gather still scales with token count times top-k. Use grouped execution for large prefill batches.
+
+### Resuming generation
+
+| Input | Previous behavior | Request-local behavior |
+| --- | --- | --- |
+| All-ones mask | Save its length on the generation config | Carry the length in `GenerationState` |
+| Whisper with a cached decoder prefix | Write the decoder length on the shared config | Pass `prefill_mask_length` for this segment |
+| Compilation on CPU | Private device override | Set `CompileConfig(compile_all_devices=True)` to allow compilation when the cache supports it |
+
+```mermaid
+flowchart TD
+  A[generate] --> B[Prepare GenerationState]
+  B --> C[Keep original length if the mask is omitted]
+  C --> D[_prefill with a populated cache]
+  D --> E{Input spans the full mask?}
+  E -->|Yes| F[Skip the cached prefix]
+  E -->|No| G[Use the supplied suffix]
+```
