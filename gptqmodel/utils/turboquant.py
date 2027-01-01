@@ -156,7 +156,7 @@ def _sign_values(dim: int, seed: int) -> tuple[int, ...]:
 def _qjl_project(x: torch.Tensor, signs: torch.Tensor) -> torch.Tensor:
     """Apply the unnormalized Hadamard QJL sketch ``H D``."""
 
-    return _hadamard(x * signs)
+    return _hadamard(x * signs, consume=True)
 
 
 def _qjl_inverse(x: torch.Tensor, signs: torch.Tensor, *, consume: bool = False) -> torch.Tensor:
@@ -221,7 +221,9 @@ def _quantize_prod(
     """Quantize vectors with the MSE stage plus a one-bit QJL residual."""
 
     indices, rms, unit = _quantize_mse(x, bounds, signs)
-    residual = unit - _unrotate(centroids[indices], signs)
+    # The gather and signed projection are private butterfly buffers.
+    residual = unit - _unrotate(centroids[indices], signs, consume=True)
+    del unit
     residual_norm = residual.square().sum(dim=-1).sqrt()
     residual_norm = residual_norm.masked_fill(rms == 0.0, 0.0)
     qjl_bits = (_qjl_project(residual, qjl_signs) > 0.0).to(torch.uint8)
