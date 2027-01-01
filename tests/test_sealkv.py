@@ -1037,6 +1037,32 @@ def test_cuda_paired_replay_crosses_group_limit(key_bits, value_bits, dtype, mon
 
 
 @pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
+@pytest.mark.parametrize("bits", [2, 3, 4])
+def test_torch_replay_rows_bounds_window_scratch(bits):
+    from gptqmodel_torch.kv_codec import _rotate, _unpack_codes, replay_rows
+
+    width = 128
+    shape = (1, 4, 1024)
+    codes = torch.randint(256, (*shape, width * bits // 8), device="cuda", dtype=torch.uint8)
+    packed_mean = torch.randint(256, (1, 4, 1, width // 2), device="cuda", dtype=torch.uint8)
+    step = torch.rand(1, 4, 1, 1, device="cuda", dtype=torch.bfloat16)
+    scale = torch.rand(*shape, 1, device="cuda", dtype=torch.bfloat16)
+    signs = torch.randn(width, device="cuda").sign()
+    book = torch.randn(1024, device="cuda")
+    symbols = _unpack_codes(codes, bits, width)
+    windows = sum(symbols.roll(-i, -1) << (bits * i) for i in range((10 + bits - 1) // bits))
+    levels = _unpack_codes(packed_mean, 4, width) - 8
+    expected = _rotate(book[windows & 1023] * scale + levels * step.float(), signs)
+
+    peak, actual = _peak_delta(
+        lambda: replay_rows(codes, packed_mean, step, scale, bits, book, signs, torch.float32)
+    )
+    assert torch.equal(actual, expected)
+    # Allow symbols, the accumulating index and one rolled plane plus metadata.
+    assert peak <= 3 * symbols.nbytes / MIB + 0.25
+
+
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
 @pytest.mark.parametrize("width", [8, 16, 32, 64, 128, 256])
 @pytest.mark.parametrize("bits", [2, 3, 4])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
