@@ -1,6 +1,10 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+import shutil
+import subprocess
+from pathlib import Path
+
 import pytest
 import torch
 
@@ -544,3 +548,37 @@ def test_lu_uses_input_device_in_mixed_cuda_process(device):
         assert solved.result.device == inverted.inverse.device == operand_device
         torch.testing.assert_close(solved.result, rhs / 2, rtol=0, atol=0)
         torch.testing.assert_close(inverted.inverse, matrix / 4, rtol=0, atol=0)
+
+
+def test_non_register_lu_solve_kernels_have_no_local_stack(device):
+    if torch.version.hip:
+        pytest.skip("requires the NVIDIA CUDA toolkit")
+    from torch.utils.cpp_extension import CUDA_HOME
+
+    cuobjdump = shutil.which("cuobjdump")
+    if cuobjdump is None and CUDA_HOME:
+        candidate = Path(CUDA_HOME) / "bin" / "cuobjdump"
+        if candidate.is_file():
+            cuobjdump = str(candidate)
+    if cuobjdump is None:
+        pytest.skip("cuobjdump is not installed")
+    extension = native.load_kernel("lu", device)
+    result = subprocess.run(
+        [cuobjdump, "--dump-resource-usage", extension.__file__],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    lines = result.stdout.splitlines()
+    stacks = []
+    for index, line in enumerate(lines):
+        if (
+            line.lstrip().startswith("Function")
+            and "cutlass_lu_solve_kernel" in line
+            and "ELb0EEEv" in line
+        ):
+            for token in lines[index + 1].split():
+                if token.startswith("STACK:"):
+                    stacks.append(int(token.split(":", 1)[1]))
+    assert stacks, "expected non-register LU solve kernel resources"
+    assert max(stacks) == 0, f"non-register LU solve kernels use local stack: {stacks}"

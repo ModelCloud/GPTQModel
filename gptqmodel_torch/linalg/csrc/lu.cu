@@ -422,25 +422,52 @@ __global__ void cutlass_lu_solve_kernel(
     }
     if (lane < columns) {
         // One thread solves each RHS column by substitution through L and U.
-        // Write column-major output to match Torch's result layout.
-        scalar_t values[Capacity];
-        for (int row = 0; row < n; ++row) {
-            const int source = permutation[row];
-            if constexpr (Inverse) {
-                values[row] = source == lane ? scalar_t(1) : scalar_t(0);
-            } else {
-                values[row] = rhs[source * columns + lane];
+        // The register path keeps its per-thread local array; the shared-LU
+        // path stages the running solution in the output column, which
+        // already has one contiguous n-element slice per RHS, removing the
+        // local-memory stack from large-batch launches.
+        if constexpr (Registers) {
+            scalar_t values[Capacity];
+            for (int row = 0; row < n; ++row) {
+                const int source = permutation[row];
+                if constexpr (Inverse) {
+                    values[row] = source == lane ? scalar_t(1) : scalar_t(0);
+                } else {
+                    values[row] = rhs[source * columns + lane];
+                }
+                for (int col = 0; col < row; ++col) {
+                    values[row] = fma(-lu[row][col], values[col], values[row]);
+                }
             }
-            for (int col = 0; col < row; ++col) {
-                values[row] = fma(-lu[row][col], values[col], values[row]);
+            for (int row = n - 1; row >= 0; --row) {
+                for (int col = row + 1; col < n; ++col) {
+                    values[row] = fma(-lu[row][col], values[col], values[row]);
+                }
+                values[row] /= lu[row][row];
+                solution[lane * n + row] = values[row];
             }
-        }
-        for (int row = n - 1; row >= 0; --row) {
-            for (int col = row + 1; col < n; ++col) {
-                values[row] = fma(-lu[row][col], values[col], values[row]);
+        } else {
+            scalar_t* values = solution + lane * n;
+            for (int row = 0; row < n; ++row) {
+                const int source = permutation[row];
+                scalar_t value;
+                if constexpr (Inverse) {
+                    value = source == lane ? scalar_t(1) : scalar_t(0);
+                } else {
+                    value = rhs[source * columns + lane];
+                }
+                for (int col = 0; col < row; ++col) {
+                    value = fma(-lu[row][col], values[col], value);
+                }
+                values[row] = value;
             }
-            values[row] /= lu[row][row];
-            solution[lane * n + row] = values[row];
+            for (int row = n - 1; row >= 0; --row) {
+                scalar_t value = values[row];
+                for (int col = row + 1; col < n; ++col) {
+                    value = fma(-lu[row][col], values[col], value);
+                }
+                values[row] = value / lu[row][row];
+            }
         }
     }
 }

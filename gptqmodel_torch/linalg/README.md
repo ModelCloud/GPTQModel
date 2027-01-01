@@ -31,20 +31,27 @@ sources compiled on demand by the [GPU dispatcher](../../docs/gpu-linalg.md).
 
 `_gpu_dispatch.linalg_dispatch` calls `try_gpu` first. For `vector_norm`, when
 no measured native envelope matches, `_gpu_vector_norm.vector_norm_fallback`
-avoids full-plane temporaries for large non-last-axis inputs and FP64 outputs
-only where the native or tiled path measured at least as fast as Torch: the
-existing FP16/BF16 L2 path is unchanged; for `dtype=torch.float64`, the native
-`feature_norm` reads FP16/BF16/FP32 inputs for every order with an FP64
-accumulator, and the base one-million-element column tile remains only when
-the native kernel is unavailable on a low-precision input. Last-axis FP64
-output uses native `vector_norm` for ord 2/+inf (row tiles when alignment
-fails) and 4 Mi-element row tiles for ord 0/1/-inf; global FP64 output uses
-native `vector_norm` for ord 2/+inf and 4 Mi-element chunks for ord 0/1/3.
+avoids full-plane temporaries for large non-last-axis inputs and FP64 outputs:
+low-precision FP16/BF16 feature-axis inputs with `dtype=None` or `float32` use
+the native `feature_norm` kernel for every valid order (the non-L2 orders trade
+a small fixed latency increase for removing the full FP32 widening plane); for
+`dtype=torch.float64`, the native `feature_norm` reads FP16/BF16/FP32 inputs
+for every order with an FP64 accumulator, and the base one-million-element
+column tile remains only when the native kernel is unavailable on a
+low-precision input. Last-axis FP64 output uses native `vector_norm` for ord
+2/+inf (row tiles when alignment fails) and 4 Mi-element row tiles for ord
+0/1/-inf; global FP64 output uses native `vector_norm` for ord 2/+inf and 4
+Mi-element chunks for ord 0/1/3. Global `ord=0` counts in INT32 and the
+`ord=1`/`3` chunk loops release each FP64 plane before allocating the next.
 Other orders, FP64 inputs, N-D feature axes, middle axes and small inputs stay
 on Torch, as do `out`, autograd, autocast, compiled and functorch calls. CPU
 `range_safe_vector_norm_rows` chunks exceptional FP64 recomputation at one
 million elements. The blocked FP64 QR kernel keeps one `n * kPanelColumns` WY
 scratch panel and recomputes it during Q replay.
+The native LU shared-LU path stages each RHS substitution in the output column
+instead of a per-thread local stack array; the register path keeps its local
+array. See
+[native LU and vector-norm scratch](../../docs/kernel-scratch-lifecycle.md#native-lu-and-vector-norm-scratch).
 The compact CUDA/HIP QR path writes packed reflectors into the R storage for
 wide and complete tall shapes, or into the Q buffer for square and tall
 reduced shapes whose in-place Q formation fits the cooperative grid; tall
