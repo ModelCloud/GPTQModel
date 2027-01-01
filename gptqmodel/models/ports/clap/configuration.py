@@ -38,6 +38,11 @@ class ClapTextConfig(RobertaConfig):
     type_vocab_size: int = 1
     use_cache: bool = False
 
+    def __post_init__(self, **kwargs):
+        super().__post_init__(**kwargs)
+        if self.is_decoder or self.add_cross_attention:
+            raise ValueError("CLAP requires bidirectional text encoding")
+
 
 class ClapConfig(ModelingConfig):
     model_type = "clap"
@@ -45,8 +50,3 @@ class ClapConfig(ModelingConfig):
     audio_config: dict | ClapAudioConfig | None = None
     text_config: dict | ClapTextConfig | None = None
     projection_dim: int = 512
-
-    def __post_init__(self, **kwargs):
-        super().__post_init__(**kwargs)
-        if self.text_config.is_decoder or self.text_config.add_cross_attention:
-            raise ValueError("CLAP requires bidirectional text encoding")

@@ -438,7 +438,7 @@ from .definitions.xclip import XCLIPQModel, XCLIPVisionQModel  # noqa: E402
 from .definitions.flava import FlavaQModel  # noqa: E402
 from .definitions.altclip import AltCLIPQModel, AltCLIPVisionQModel  # noqa: E402
 from .definitions.chinese_clip import ChineseCLIPQModel, ChineseCLIPTextQModel, ChineseCLIPVisionQModel  # noqa: E402
-from .definitions.clap import ClapAudioQModel, ClapQModel  # noqa: E402
+from .definitions.clap import ClapAudioQModel, ClapQModel, ClapTextQModel  # noqa: E402
 from .definitions.layoutlm import LayoutLMQModel, LayoutLMQuestionAnsweringQModel, LayoutLMTokenQModel  # noqa: E402
 from .definitions.lxmert import LxmertQModel  # noqa: E402
 from .definitions.visual_bert import VisualBertMultipleChoiceQModel, VisualBertQModel, VisualBertReasoningQModel  # noqa: E402
@@ -662,6 +662,7 @@ MODEL_MAP = {
     "chinese_clip_vision_model": ChineseCLIPVisionQModel,
     "clap": ClapQModel,
     "clap_audio_model": ClapAudioQModel,
+    "clap_text_model": ClapTextQModel,
     "layoutlm": LayoutLMQModel,
     "lxmert": LxmertQModel,
     "layoutlmv3": LayoutLMv3QModel,

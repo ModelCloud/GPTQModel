@@ -136,6 +136,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.clap.configuration.ClapConfig": [
         "clap"
     ],
+    "gptqmodel.models.ports.clap.configuration.ClapTextConfig": [
+        "clap_text_model"
+    ],
     "gptqmodel.models.ports.clipseg.configuration.CLIPSegConfig": [
         "clipseg"
     ],

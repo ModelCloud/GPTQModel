@@ -244,3 +244,51 @@ def test_clap_waveform_padding(padding):
     reference = ClapFeatureExtractor()(expected).input_features
     torch.testing.assert_close(ClapFeatureExtractor(padding=padding)(audio).input_features, reference)
     torch.testing.assert_close(ClapFeatureExtractor()(audio, padding=padding).input_features, reference)
+
+
+@pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
+def test_clap_text_encoder_without_tokenizer(tmp_path, recipe):
+    from gptqmodel.models.ports.clap.configuration import ClapTextConfig
+    from gptqmodel.models.ports.clap.modeling import ClapTextModel
+
+    config = ClapTextConfig(
+        vocab_size=32, hidden_size=32, intermediate_size=64, max_position_embeddings=16,
+        num_attention_heads=4, num_hidden_layers=2, attn_implementation="eager",
+    )
+    source = tmp_path / "text"
+    dense = ClapTextModel(config).eval().bfloat16()
+    state = dense.state_dict()
+    state["embeddings.word_embeddings.weight"] = state.pop("embeddings.token_embedding.weight")
+    state["encoder.layer.0.attention.self.query.weight"] = state.pop("encoder.layer.0.attention.self.q.weight")
+    dense.save(source, state_dict=state)
+    options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16),
+               "hub": HubConfig(offline=True)}
+    cpu = PlacementConfig(device="cpu")
+    args = {
+        "input_ids": torch.tensor([[0, 7, 2, 1], [0, 4, 5, 2]]),
+        "attention_mask": torch.tensor([[1, 1, 1, 0], [1, 1, 1, 1]]),
+    }
+    loaded = GPTQModel.load(source, placement=cpu, **options)
+    with torch.inference_mode():
+        expected = dense(**args, position_ids=torch.tensor([[2, 3, 4, 1], [2, 3, 4, 5]]))
+        actual = loaded.model(**args)
+        for key in ("last_hidden_state", "pooler_output"):
+            torch.testing.assert_close(actual[key], expected[key], atol=0, rtol=0)
+    quant = recipe(bits=4, group_size=16, placement=cpu, fallback=None)
+    working = GPTQModel.load(source, quantization=quant, **options)
+    rows = [{key: value[i:i + 1] for key, value in args.items()} for i in range(2)]
+    working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    target = tmp_path / "packed"
+    working.save(target)
+    packed = GPTQModel.load(target, placement=cpu, **options)
+    assert packed.tokenizer is None
+    with safe_open(target / "model.safetensors", framework="pt") as tensors:
+        assert len([key for key in tensors.keys() if key.endswith(".qweight")]) == 12
+        torch.testing.assert_close(tensors.get_tensor("pooler.dense.weight"), dense.pooler.dense.weight, atol=0, rtol=0)
+    with torch.inference_mode():
+        result = packed.model(**args)
+        expected = working.model(**args)
+        assert result.last_hidden_state.shape == (2, 4, 32)
+        assert result.pooler_output.shape == (2, 32)
+        for key in ("last_hidden_state", "pooler_output"):
+            torch.testing.assert_close(result[key], expected[key], atol=0, rtol=0)

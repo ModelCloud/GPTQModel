@@ -4,7 +4,9 @@
 from gptqmodel import capabilities as caps
 
 from ..local import LocalModelLoader
+from ..ports.chinese_clip.checkpoint import text_checkpoint_key
 from ..ports.clap.checkpoint import audio_checkpoint_key, checkpoint_key
+from .chinese_clip import ChineseCLIPTextQModel
 from .swin import SwinQModel
 
 
@@ -47,3 +49,15 @@ class ClapAudioQModel(ClapQModel):
 
     def run_input_capture(self, example, use_cache, data_device):
         return self.model(example["input_features"], example.get("is_longer"))
+
+
+class ClapTextQModel(ChineseCLIPTextQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.EAGER
+
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.clap.configuration.ClapTextConfig",
+        model_class="gptqmodel.models.ports.clap.modeling.ClapTextModel",
+        tokenizer_class=ClapQModel.loader.tokenizer_class,
+        checkpoint_key_for_load=text_checkpoint_key,
+    )

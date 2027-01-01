@@ -231,6 +231,7 @@ layout alone does not authorize it.
 | `chinese_clip_vision_model` | `ChineseCLIPVisionQModel` | ChineseCLIP has no qualified fusion profile for the standalone vision encoder. |
 | `clap` | `ClapQModel` | CLAP has no qualified fusion profile for the windowed audio encoder. |
 | `clap_audio_model` | `ClapAudioQModel` | CLAP Audio has no qualified fusion profile for the windowed audio encoder. |
+| `clap_text_model` | `ClapTextQModel` | CLAP has no qualified fusion profile for the standalone text encoder. |
 | `clip` | `CLIPQModel` | CLIP has no qualified fusion profile for the bidirectional vision encoder. |
 | `clip_text_model` | `CLIPTextQModel` | CLIP text has no qualified fusion profile for its causal text encoder. |
 | `clip_vision_model` | `CLIPVisionQModel` | CLIP has no qualified fusion profile for the bidirectional vision encoder. |
