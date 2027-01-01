@@ -1042,7 +1042,11 @@ class AwqGEMMLinear(AWQuantLinear):
         def pack_rows(rows: slice) -> torch.Tensor:
             codes = awq_affine_codes(
                 weight[rows], stored_scales[rows], zeros[rows], self.group_size, (1 << self.bits) - 1,
-            ).t().to(torch.int32).contiguous()
+            ).t()
+            # The packer copies each strided lane into a private INT32 buffer.
+            # Cast there instead of materializing a full transposed INT32 tile.
+            if codes.device.type not in ("cpu", "cuda"):
+                codes = codes.to(torch.int32).contiguous()
             # MPS lacks the scalar left shift used by the packer.
             return _pack_awq_columns(to_cpu(codes) if "mps" in best_device else codes, self.bits)
 

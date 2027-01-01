@@ -680,7 +680,7 @@ def test_gemm_pack_bounds_affine_scratch_and_preserves_words(device):
         expected = (lanes << (4 * torch.arange(8, device=device))).sum(-1).int()
         assert torch.equal(actual, expected)
     assert torch.equal(module.scales, scales.T)
-    assert probe.peak_bytes <= (8 << 20) + module.qweight.nbytes
+    assert probe.peak_bytes <= (5 << 20) + module.qweight.nbytes
     assert probe.max_bytes <= 4 << 20, probe.peak_bytes
 
 
