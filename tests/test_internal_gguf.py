@@ -650,3 +650,33 @@ def test_gguf_pack_bounds_roundf_scratch(pack, width, chunk):
     else:
         # Q2_0 encodes the four lanes as 0, 1, 2, 2 from least significant to most.
         np.testing.assert_array_equal(actual[rows, 2], [0b10100100] * 3)
+
+
+@pytest.mark.parametrize("pack,first_byte", [
+    (gguf_qlinear._gguf_quantize_tq1_0, 55),
+    (gguf_qlinear._gguf_quantize_tq2_0, 0b10100100),
+])
+def test_gguf_ternary_pack_bounds_rounding_scratch(pack, first_byte):
+    blocks = np.random.default_rng(59).standard_normal((4097, 256), dtype=np.float32)
+    blocks[::257] = 0
+    # Unit scale, codes 0, 1, 2, 2, 1 across the first five 32-lane groups.
+    # TQ1 stores ceil(52 * 256 / 243), TQ2 packs the first four codes.
+    rows = [511, 512, -1]
+    blocks[rows] = 0
+    blocks[rows, :160:32] = [-0.5, 0, 0.5, 1, 0]
+    blocks.flags.writeable = False
+    expected = np.concatenate([pack(part) for part in np.array_split(blocks, 17)])
+
+    tracemalloc.start()
+    try:
+        baseline, _ = tracemalloc.get_traced_memory()
+        tracemalloc.reset_peak()
+        actual = pack(blocks)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert peak - baseline < 4 * 1024 * 1024
+    np.testing.assert_array_equal(actual, expected)
+    np.testing.assert_array_equal(actual[rows, -2:].view(np.float16), [[1]] * 3)
+    np.testing.assert_array_equal(actual[rows, 0], [first_byte] * 3)

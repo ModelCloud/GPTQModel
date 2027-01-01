@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import math
 from contextlib import nullcontext
-from typing import Optional
+from typing import Callable, Optional
 
 import numpy as np
 import torch
@@ -660,7 +660,24 @@ def _quantize_q2_0_chunk(blocks: np.ndarray) -> np.ndarray:
     return np.concatenate([d.astype(np.float16).view(np.uint8), packed], axis=-1)
 
 
+def _pack_ternary_blocks(
+    blocks: np.ndarray, qtype: str, encode: Callable[[np.ndarray], np.ndarray]
+) -> np.ndarray:
+    # Limit each FP32 rounding array to 512 blocks of 256 values (512 KiB).
+    chunk = 512
+    if len(blocks) <= chunk:
+        return encode(blocks)
+    packed = np.empty((len(blocks), _GGUF_TYPE_INFO[qtype]["type_size"]), dtype=np.uint8)
+    for start in range(0, len(blocks), chunk):
+        packed[start:start + chunk] = encode(blocks[start:start + chunk])
+    return packed
+
+
 def _gguf_quantize_tq1_0(blocks: np.ndarray) -> np.ndarray:
+    return _pack_ternary_blocks(blocks, "TQ1_0", _quantize_tq1_0_chunk)
+
+
+def _quantize_tq1_0_chunk(blocks: np.ndarray) -> np.ndarray:
     d = _clamp_fp16_scale(np.abs(blocks).max(axis=-1, keepdims=True))
     with np.errstate(divide="ignore"):
         inv_d = np.where(d == 0, 0, 1.0 / d)
@@ -683,6 +700,10 @@ def _gguf_quantize_tq1_0(blocks: np.ndarray) -> np.ndarray:
 
 
 def _gguf_quantize_tq2_0(blocks: np.ndarray) -> np.ndarray:
+    return _pack_ternary_blocks(blocks, "TQ2_0", _quantize_tq2_0_chunk)
+
+
+def _quantize_tq2_0_chunk(blocks: np.ndarray) -> np.ndarray:
     d = _clamp_fp16_scale(np.abs(blocks).max(axis=-1, keepdims=True))
     with np.errstate(divide="ignore"):
         inv_d = np.where(d == 0, 0, 1.0 / d)
