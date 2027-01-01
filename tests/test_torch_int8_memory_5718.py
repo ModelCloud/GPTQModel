@@ -11,6 +11,8 @@ inverse, so the checkpoint words are now rebuilt on ``state_dict()``/save (and
 before a re-transform) instead of being kept.
 """
 
+import weakref
+
 import torch
 
 from gptqmodel.nn_modules.qlinear.torch_int8 import TorchInt8Linear
@@ -156,15 +158,23 @@ def test_release_verification_walks_bounded_output_column_tiles(monkeypatch):
 
     module, _ = _build_resident()
     calls = []
+    overlapping_tiles = []
+    previous = None
     original = TorchInt8Linear._rebuild_qweight_columns
 
     def record(self, start, stop, **kwargs):
+        nonlocal previous
         calls.append((start, stop))
-        return original(self, start, stop, **kwargs)
+        if previous is not None and previous() is not None:
+            overlapping_tiles.append(start)
+        rebuilt = original(self, start, stop, **kwargs)
+        previous = weakref.ref(rebuilt)
+        return rebuilt
 
     monkeypatch.setattr(TorchInt8Linear, "_rebuild_qweight_columns", record)
     assert module._maybe_drop_checkpoint_qweight() is True
     assert len(calls) >= 2, calls
+    assert not overlapping_tiles, f"previous verification tile still live at columns {overlapping_tiles}"
     assert calls[0][0] == 0
     assert calls[-1][1] == module.out_features
     for start, stop in calls:
