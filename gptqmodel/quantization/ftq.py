@@ -129,8 +129,8 @@ def _decode_tiles(
     return coarse + delta * (fine.float() - ((1 << fine_bits) - 1) / 2)
 
 
-def _fine_codes(error: torch.Tensor, delta: float, levels: int) -> torch.Tensor:
-    return (error / delta).add_(levels / 2).round_().clamp_(0, levels).long()
+def _rounded_fine_codes(error: torch.Tensor, delta: float, levels: int) -> torch.Tensor:
+    return (error / delta).add_(levels / 2).round_().clamp_(0, levels)
 
 
 def _search_closed_path(
@@ -144,6 +144,7 @@ def _search_closed_path(
     """Find a ring by choosing a boundary, then running a beam constrained to close."""
     coarse_bytes, fine_bits = _rate_layout(rate)
     levels = (1 << fine_bits) - 1
+    subnormal_step = delta < torch.finfo(torch.float32).tiny
     device = target.device
     ends = [step * coarse_bytes // 8 for step in range(129)]
     # A 16-bit state gains at most six bits before masking. Keep even the
@@ -174,8 +175,14 @@ def _search_closed_path(
             # Drop full beam tensors before allocating the next stage's scratch.
             del coarse
             if fine_bits:
-                fine = _fine_codes(error, delta, levels).float()
-                error = error - fine.sub_(levels / 2).mul_(delta)
+                # Rounded codes in [0, 63] are exact in FP32. Only packing
+                # needs integer fields, so avoid an int64 beam-sized copy.
+                fine = _rounded_fine_codes(error, delta, levels)
+                if subnormal_step:
+                    # A custom step can underflow and produce 0/0. Preserve
+                    # the original integer conversion for that case.
+                    fine = fine.long()
+                error = error - fine.float().sub_(levels / 2).mul_(delta)
                 del fine
             cost = (scores.unsqueeze(-1) + error.square().sum(-1)).flatten(1)
             del error
@@ -232,7 +239,7 @@ def _encode_tiles(
         return ring
 
     coarse = _decode_coarse(ring, rate, lut, emissions=emissions)
-    fine = _fine_codes(tiles - coarse, delta, (1 << fine_bits) - 1)
+    fine = _rounded_fine_codes(tiles - coarse, delta, (1 << fine_bits) - 1).long()
     sections = [ring]
     for width, col, count, significance in _FINE_PLANES[fine_bits]:
         fields = (fine[:, :, col : col + count] >> significance) & ((1 << width) - 1)

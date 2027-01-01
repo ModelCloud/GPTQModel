@@ -1386,7 +1386,7 @@ def test_ftq_fine_beam_scratch():
     baseline = torch.cuda.memory_allocated()
     symbols = _search_closed_path(targets, 31, delta, lut, emissions=emissions)
     peak = torch.cuda.max_memory_allocated() - baseline
-    assert peak < 56 * MIB, f"Fine beam search allocated {peak} incremental bytes"
+    assert peak < 34 * MIB, f"Fine beam search allocated {peak} incremental bytes"
     assert torch.equal(symbols, symbols[:1].expand_as(symbols))
 
 
@@ -1402,3 +1402,18 @@ def test_ftq_wide_beam_candidate_storage():
     assert peak < 31 * MIB, f"Six-bit candidate steps allocated {peak} incremental bytes"
     assert symbols.dtype == torch.int64
     assert torch.equal(symbols, symbols[:1].expand_as(symbols))
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device unavailable")),
+    ],
+)
+def test_ftq_underflowing_fine_step_preserves_exact_emission(device):
+    lut = _builtin_lut(2, torch.device(device))
+    emissions = _emission_table(lut)
+    targets = emissions[0].repeat(128).view(1, 128, 2)
+    symbols = _search_closed_path(targets, 31, 1e-46, lut, emissions=emissions)
+    assert torch.equal(symbols, torch.zeros_like(symbols))
