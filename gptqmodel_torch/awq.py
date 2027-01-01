@@ -61,34 +61,12 @@ def _pack_contiguous(values: torch.Tensor, bits: int) -> torch.Tensor:
                 lanes[..., :field.shape[-1]].bitwise_or_(field)
         return words
     if bits in (2, 4) and count % (32 // bits) == 0:
-        # These widths tile the 32-bit words on code boundaries, so each
-        # output word combines a fixed number of consecutive codes. One
-        # output-sized lane buffer is enough; no full-width field plane is
-        # needed.
-        pack_num = 32 // bits
-        word_count = count // pack_num
-        leading = values.shape[:-1]
-        words = torch.empty((*leading, word_count), dtype=torch.int32, device=values.device)
-        if words.numel() == 0:
-            return words
-        s_last = values.stride(-1)
-        codes_view = torch.as_strided(
-            values,
-            (*leading, word_count, pack_num),
-            (*values.stride()[:-1], pack_num * s_last, s_last),
-            values.storage_offset(),
-        )
-        mask = (1 << bits) - 1
-        for lane in range(pack_num):
-            fields = codes_view[..., lane].to(dtype=torch.int32, copy=True)
-            fields.bitwise_and_(mask)
-            if lane:
-                fields.bitwise_left_shift_(lane * bits)
-                words.bitwise_or_(fields)
-            else:
-                words.copy_(fields)
-            del fields
-        return words
+        # Complete words match the column packer's natural lane order.
+        # Give a vector one row per word so its scratch is tiled as well.
+        if values.ndim == 1:
+            rows = values.reshape(-1, 32 // bits)
+            return pack_awq_columns(rows, bits).flatten()
+        return pack_awq_columns(values, bits)
 
     leading = values.shape[:-1]
     if count == 0:
