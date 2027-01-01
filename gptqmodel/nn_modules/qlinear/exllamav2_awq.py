@@ -317,6 +317,8 @@ class AwqExllamaV2Linear(AWQuantLinear):
                 from ...utils.exllamav2 import exllamav2_free_q_matrix
 
                 exllamav2_free_q_matrix(handle, awq=True)
+                # Release compact operands before the bias, adapter and output cast.
+                del temporaries
 
         if self.bias is not None:
             bias = fp32_bias_operand(self.bias, out.device)
