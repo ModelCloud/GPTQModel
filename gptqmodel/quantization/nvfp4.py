@@ -1267,11 +1267,13 @@ class NVFP4Task:
                 delta = (replay_rows - source_rows).double()
                 delta.square_()
                 error_sum += delta.sum()
+                # Release the FP64 residual before allocating the energy tile.
+                del delta
                 # The source can already be FP64, so widening alone may alias it.
                 source = source_rows.to(dtype=torch.float64, copy=True)
                 source.square_()
                 energy_sum += source.sum()
-                del delta, source
+                del source
             error = float(error_sum.item())
             energy = float(energy_sum.item())
         else:

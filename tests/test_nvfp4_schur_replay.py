@@ -760,12 +760,15 @@ def test_rtn_fallback_peak_allocation_is_row_bounded():
     torch.cuda.synchronize()
     peak = torch.cuda.max_memory_allocated() - before
 
-    weight_bytes = layer.weight.numel() * layer.weight.element_size()
     assert result.stats is None
-    assert peak < 4 * weight_bytes, (
-        f"RTN fallback peak {peak} bytes exceeds 4x the {weight_bytes}-byte source; "
-        "full-projection temporaries are retained"
+    payload = sum(
+        tensor.numel() * tensor.element_size()
+        for tensor in (result.weight, result.packed, result.scale_codes, result.global_scale)
     )
+    # Allow the FP32 residual, its FP64 conversion and small scale buffers.
+    # Two simultaneous FP64 tiles would require 16 bytes per element.
+    tile_elements = 256 * columns  # One 256-row tile at this width.
+    assert peak - payload <= 14 * tile_elements
 
 
 def test_finite_rounding_path_matches_the_public_rounding():
