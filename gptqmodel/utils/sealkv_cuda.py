@@ -2015,7 +2015,7 @@ def _packed_attn(
         else:
             partials = query.new_empty(entries * dim, dtype=torch.float32)
             lse = query.new_empty(entries * 2, dtype=torch.float32)
-        q = query.contiguous()
+        q = query.contiguous().resolve_neg()
         out = torch.empty_like(q)
         # Early rotation creates values finer than the BF16 input grid. Keep
         # them through the grouped dots and round only the output to BF16.
