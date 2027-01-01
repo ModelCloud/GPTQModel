@@ -228,3 +228,25 @@ def test_vilt_features_without_tokenizer(tmp_path, recipe, prefix):
         expected = loaded.model(**rows[0])
         torch.testing.assert_close(result.last_hidden_state, expected.last_hidden_state, atol=0, rtol=0)
         torch.testing.assert_close(result.pooler_output, expected.pooler_output, atol=0, rtol=0)
+
+
+def test_vilt_features_match_raster_order(monkeypatch):
+    reference = pytest.importorskip("transformers")
+    options = dict(**TINY["vision_config"], vocab_size=64, layer_norm_eps=1e-12)
+    oracle = reference.ViltModel(reference.ViltConfig(**options)).eval()
+    native = ViltModel(ViltConfig(**options)).eval()
+    state = native._normalize_checkpoint_state_dict(oracle.state_dict())
+    state["embedder.text_embeddings.position_ids"] = torch.arange(40)[None]
+    native.load_state_dict(state, strict=True)
+    pixels = torch.randn(2, 3, 64, 80)
+    ids = torch.tensor([[1, 2, 0], [1, 4, 2]])
+    # Fix the reference sampler's permutation so patch positions compare directly.
+    with torch.inference_mode():
+        actual = native(ids, pixels, attention_mask=ids.ne(0).long())
+        monkeypatch.setattr(
+            torch, "multinomial",
+            lambda input, num_samples, replacement=False, **kwargs: torch.arange(num_samples, device=input.device),
+        )
+        expected = oracle(input_ids=ids, pixel_values=pixels, attention_mask=ids.ne(0).long())
+        torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state)
+        torch.testing.assert_close(actual.pooler_output, expected.pooler_output)
