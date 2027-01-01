@@ -23,7 +23,7 @@ from ..models import BaseQModel
 from ..nn_modules.hooked_linear import StopForward
 from ..nn_modules.qlinear.aaac import AAACLinear
 from ..quantization.aaac import AAAC
-from ..quantization.aaac_codec import scale_type_for_group_size
+from ..quantization.aaac_codec import decode_weight_tile, padded_in_features, scale_type_for_group_size
 from ..quantization.config import FORMAT, METHOD
 from ..utils.logger import log_time_block, setup_logger
 from ..utils.model import move_to
@@ -33,6 +33,8 @@ from .module_coverage import record_runtime_dynamic_exclusion
 
 
 log = setup_logger()
+
+_COPY_TILE_ELEMENTS = 1 << 18
 
 
 class AAACProcessor(GPTQProcessor):
@@ -69,6 +71,10 @@ class AAACProcessor(GPTQProcessor):
             setattr(qcfg_clone, name, resolved_cfg.get(name, getattr(qcfg_clone, name)))
         qcfg_clone.scale_type = scale_type_for_group_size(qcfg_clone.group_size)
         task = self.task_cls(module=module, qcfg=qcfg_clone)
+        # The processor rebuilds the dense copies from bounded payload tiles
+        # when needed, so the solver skips the full decoded weight unless EoRA
+        # consumes it as a residual.
+        task.return_quantized_weight = bool(self.calculate_w_wq_diff)
         self.tasks[module.name] = task
 
     def _shared_input_task_enabled(self, task: Any) -> bool:
@@ -88,12 +94,6 @@ class AAACProcessor(GPTQProcessor):
             result.selection = move_to(result.selection, device=CPU)
         result.quantized_weight = None
         return result
-
-    @staticmethod
-    def _replay_weight(module: NamedModule, weight: torch.Tensor) -> torch.Tensor:
-        if isinstance(module.module, Conv1D):
-            return weight.t()
-        return weight
 
     @staticmethod
     @torch.inference_mode()
@@ -118,12 +118,71 @@ class AAACProcessor(GPTQProcessor):
             selection_group_size=result.selection_group_size,
             pack_dtype=task.qcfg.pack_dtype,
             dtype=module.module_dtype,
+            device=linear.weight.device,
         )
         replay.pack(linear=linear, aaac_result=result)
         # Resolve a registered child on each replica during calibration.
-        linear._aaac_replay = replay.to(linear.weight.device)
+        linear._aaac_replay = replay
         module.state["aaac_original_forward"] = linear.__dict__.get("forward")
         linear.forward = MethodType(self._packed_replay_forward, linear)
+
+    @staticmethod
+    @torch.no_grad()
+    def _decoded_copies(module: NamedModule, result):
+        """Build the FP32 residual and module-dtype copy from payload tiles."""
+
+        transposed = isinstance(module.module, Conv1D)
+        weight = module.weight.data
+        source = weight.t() if transposed else weight
+        decoded_full = result.quantized_weight
+        if decoded_full is not None:
+            diff = source.to(dtype=torch.float32, copy=True)
+            diff.sub_(decoded_full)
+            wq = decoded_full.to(device=CPU, dtype=module.module_dtype)
+            if transposed:
+                diff = diff.t()
+                wq = wq.t()
+            return diff, wq
+
+        selection = None if result.selection_group_size == result.group_size else result.selection
+        padded = padded_in_features(result.in_features, result.group_size)
+        # One 1 MiB FP32 tile keeps the residual and weight copies bounded
+        # independently of the layer size.
+        tile_rows = max(1, _COPY_TILE_ELEMENTS // max(1, padded))
+        diff = torch.empty(
+            (result.out_features, result.in_features),
+            dtype=torch.float32,
+            device=result.indices.device,
+        )
+        wq = torch.empty(
+            (result.out_features, result.in_features),
+            dtype=module.module_dtype,
+            device=CPU,
+        )
+        for start in range(0, result.out_features, tile_rows):
+            stop = min(start + tile_rows, result.out_features)
+            decoded = decode_weight_tile(
+                result.indices,
+                result.scales,
+                result.tables,
+                selection,
+                out_features=result.out_features,
+                in_features=result.in_features,
+                group_size=result.group_size,
+                selection_group_size=result.selection_group_size,
+                row_start=start,
+                row_end=stop,
+                dtype=torch.float32,
+            )
+            diff[start:stop].copy_(source[start:stop].to(dtype=torch.float32))
+            diff[start:stop].sub_(decoded)
+            tile_wq = decoded.to(dtype=module.module_dtype).to(device=CPU)
+            wq[start:stop].copy_(tile_wq)
+            del decoded, tile_wq
+        if transposed:
+            diff = diff.t()
+            wq = wq.t()
+        return diff, wq
 
     @staticmethod
     def _remove_packed_replay(module: NamedModule) -> None:
@@ -179,13 +238,10 @@ class AAACProcessor(GPTQProcessor):
             )
             return
 
-        result_weight = result.quantized_weight
+        w_wq_diff = None
+        wq = None
         if self.calculate_w_wq_diff:
-            replay_wq = self._replay_weight(module, result_weight.to(dtype=module.module_dtype))
-            w_wq_diff = (
-                module.weight.data.to(dtype=torch.float32)
-                - self._replay_weight(module, result_weight)
-            )
+            w_wq_diff, wq = self._decoded_copies(module, result)
 
         result = self._result_to_cpu(result)
         self._install_packed_replay(module, task, result)
@@ -194,7 +250,7 @@ class AAACProcessor(GPTQProcessor):
             module.state["aaac_result"] = result
             if self.calculate_w_wq_diff:
                 module.state["w_wq_diff"] = w_wq_diff
-                module.state["wq"] = replay_wq.detach().to(device=CPU, copy=True)
+                module.state["wq"] = wq
 
         self.record_stat_row(
             module,

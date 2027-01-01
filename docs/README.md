@@ -316,6 +316,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [VPTQ prefill product plane and windowed unpack scratch](kernel-scratch-lifecycle.md#vptq-prefill-product-plane-and-windowed-unpack-scratch)
 - [VPTQ processor staging and portable CUDA scratch](kernel-scratch-lifecycle.md#vptq-processor-staging-and-portable-cuda-scratch)
 - [AAAC solver, capture and linear scratch](kernel-scratch-lifecycle.md#aaac-solver-capture-and-linear-scratch)
+- [AAAC processor replay and normalized solver scratch](kernel-scratch-lifecycle.md#aaac-processor-replay-and-normalized-solver-scratch)
 - [BitsAndBytes CUDA 4-bit decode scratch](kernel-scratch-lifecycle.md#bitsandbytes-cuda-4-bit-decode-scratch)
 - [Swordfish wide-bias column tiling](kernel-scratch-lifecycle.md#swordfish-wide-bias-column-tiling)
 - [Swordfish prepack scratch](kernel-scratch-lifecycle.md#swordfish-prepack-scratch)

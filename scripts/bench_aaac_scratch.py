@@ -143,6 +143,71 @@ def _bench_solver(device: torch.device, iters: int):
     return _peak_and_median(device, run, iters=iters)
 
 
+def _bench_solver_large(device: torch.device, iters: int):
+    from gptqmodel.quantization.aaac import aaac_solve
+
+    n = 4096
+    generator = torch.Generator().manual_seed(0)
+    weight = torch.randn(n, n, dtype=torch.float32, generator=generator).to(device)
+    importance = (torch.rand(n, dtype=torch.float64, generator=generator) + 0.1).to(device)
+
+    def run():
+        return aaac_solve(
+            weight,
+            importance,
+            group_size=128,
+            selection_group_size=16,
+            outer_iters=1,
+            inner_iters=1,
+        )
+
+    return _peak_and_median(device, run, iters=iters)
+
+
+def _bench_processor(
+    device: torch.device,
+    calculate_w_wq_diff: bool,
+    iters: int,
+    *,
+    n: int = 2048,
+    k: int = 2048,
+    dtype: torch.dtype = torch.float16,
+):
+    import threading
+
+    from gptqmodel.looper.aaac_processor import AAACProcessor
+    from gptqmodel.looper.named_module import NamedModule
+    from gptqmodel.quantization.aaac import AAAC
+
+    torch.manual_seed(7)
+    linear = nn.Linear(k, n, bias=True).to(device=device, dtype=dtype)
+    named = NamedModule(linear, "projection", "projection", 0)
+    task = AAAC(named)
+    task.return_quantized_weight = bool(calculate_w_wq_diff)
+    generator = torch.Generator().manual_seed(9)
+    inputs = torch.randn(4, k, dtype=torch.float64, generator=generator).to(device)
+    task.add_batch(inputs)
+    importance = task.importance.detach().clone()
+    nsamples = task.nsamples
+    processor = AAACProcessor.__new__(AAACProcessor)
+    processor.tasks = {"projection": task}
+    processor.qcfg = task.qcfg
+    processor.calculate_w_wq_diff = calculate_w_wq_diff
+    processor.lock = threading.RLock()
+    processor.draw_progress = lambda *args, **kwargs: None
+    processor.record_stat_row = lambda *args, **kwargs: None
+
+    def run():
+        task._importance_chunks[device] = importance
+        task.nsamples = nsamples
+        processor.process(named)
+        processor._remove_packed_replay(named)
+        named.state.clear()
+        return None
+
+    return _peak_and_median(device, run, iters=iters)
+
+
 def _bench_add_batch(device: torch.device, iters: int):
     from gptqmodel.quantization.aaac import AAAC
 
@@ -178,6 +243,8 @@ def main() -> None:
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--iters", type=int, default=5)
     parser.add_argument("--skip-solver", action="store_true")
+    parser.add_argument("--skip-solver-large", action="store_true")
+    parser.add_argument("--skip-processor", action="store_true")
     parser.add_argument("--skip-add-batch", action="store_true")
     parser.add_argument("--skip-forward", action="store_true")
     parser.add_argument("--json", type=Path, default=None)
@@ -187,6 +254,11 @@ def main() -> None:
     results = {}
     if not args.skip_solver:
         results["solver_1024x1024_g128s16_o3i10"] = _bench_solver(device, args.iters)
+    if not args.skip_solver_large:
+        results["solver_4096x4096_g128s16_o1i1"] = _bench_solver_large(device, args.iters)
+    if not args.skip_processor:
+        results["processor_2048x2048_fp16"] = _bench_processor(device, False, args.iters)
+        results["processor_2048x2048_fp16_eora"] = _bench_processor(device, True, args.iters)
     if not args.skip_add_batch:
         results["add_batch_1024x4096"] = _bench_add_batch(device, args.iters)
     if not args.skip_forward:

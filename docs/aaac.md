@@ -88,6 +88,16 @@ for the old/new flow diagrams and before/after measurements.
 parity; `scripts/bench_aaac_scratch.py` reproduces the peak-memory and latency
 measurements for solver, calibration capture and decode/prefill forwards.
 
+The solver also reads its normalized weights as bounded row chunks of the
+source weight and scales instead of retaining a full FP64 normalized matrix.
+The processor's temporary calibration replay is allocated directly on the
+layer device, and the dense decoded weight, FP32 EoRA residual and CPU replay
+copy are materialized only when EoRA requests them: the residual is built in
+one owned FP32 plane and the CPU copy is written directly from bounded payload
+tiles.  See
+[AAAC processor replay and normalized solver scratch](kernel-scratch-lifecycle.md#aaac-processor-replay-and-normalized-solver-scratch)
+for the old/new flow and measurements.
+
 ## Configuration
 
 ```python
