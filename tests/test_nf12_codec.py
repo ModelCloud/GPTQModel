@@ -1516,3 +1516,17 @@ def test_nf12_logical_negative_roundtrip(device):
     decoded = nf12_codec.decode(packed, escapes, base)
     assert torch.equal(decoded.view(torch.int16), expected.view(torch.int16))
     assert torch.equal(nf12_codec.pack_bf16t(weight), nf12_codec.pack_bf16t(expected))
+
+
+def test_nf12_decode_bounds_word_scratch_and_preserves_bits():
+    # Alternating signs and every low byte, with a sparse escape per row.
+    raw = torch.arange(256, dtype=torch.int16).repeat(128, 1)
+    raw.bitwise_or_(0x3F00)
+    raw[1::2].bitwise_or_(-32768)
+    raw[:, 0] = -1
+    packed, escapes, base = nf12_codec.encode(raw.view(torch.bfloat16), exp_base=60)
+    assert 0 < escapes.numel() < raw.numel() // 8
+    with _PeakLiveBytes(ignore=(packed, escapes)) as probe:
+        result = nf12_codec.decode(packed, escapes, base)
+    assert torch.equal(result.view(torch.int16), raw)
+    assert probe.peak <= 8 * raw.numel(), probe.peak
