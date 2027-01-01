@@ -146,10 +146,13 @@ def _search_closed_path(
     levels = (1 << fine_bits) - 1
     device = target.device
     ends = [step * coarse_bytes // 8 for step in range(129)]
-    alphabet = torch.arange(1 << max(b - a for a, b in zip(ends, ends[1:])), device=device)
+    # A 16-bit state gains at most six bits before masking. Keep even the
+    # expanded candidate indices in int32 throughout the search.
+    max_width = max(b - a for a, b in zip(ends, ends[1:]))
+    alphabet = torch.arange(1 << max_width, dtype=torch.int32, device=device)
     if emissions is None:
         emissions = _emission_table(lut)
-    boundary = torch.zeros((target.shape[0], 1), dtype=torch.int64, device=device)
+    boundary = torch.zeros((target.shape[0], 1), dtype=torch.int32, device=device)
 
     for close in (False, True):
         states = boundary
@@ -157,13 +160,14 @@ def _search_closed_path(
         parents = []
         for step, (start, end) in enumerate(zip(ends, ends[1:])):
             width = end - start
-            symbols = alphabet[: 1 << width]
             # The suffix of the ring must equal the starting state.
             free = min(width, max(0, ends[-1] - 16 - start)) if close else width
             forced = width - free
-            suffix = (boundary >> (ends[-1] - end)) & ((1 << forced) - 1)
-            symbols = (symbols[: 1 << free] << forced) | suffix
-            candidates = ((states.unsqueeze(-1) << width) | symbols.unsqueeze(1)) & _STATE_MASK
+            symbols = alphabet[: 1 << free].unsqueeze(0)
+            if forced:
+                suffix = (boundary >> (ends[-1] - end)) & ((1 << forced) - 1)
+                symbols = (symbols << forced) | suffix
+            candidates = ((states.unsqueeze(-1) << width) | symbols.unsqueeze(1)).bitwise_and_(_STATE_MASK)
             coarse = emissions[candidates]
             pair = target[:, step, None, None, :]
             error = pair - coarse
@@ -189,7 +193,7 @@ def _search_closed_path(
         boundary = states[:, :1]
 
     path = []
-    slot = torch.zeros_like(boundary)
+    slot = torch.zeros_like(boundary, dtype=torch.int64)
     for parent, symbols in reversed(parents):
         path.append(symbols.gather(1, slot))
         slot = parent.gather(1, slot).long()
