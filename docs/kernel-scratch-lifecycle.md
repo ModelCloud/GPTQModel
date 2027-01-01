@@ -10751,10 +10751,11 @@ scratch described in the next section. The peak budget test covers CUDA only.
 
 Two GPTQ-family entry points bypass the block pass but still narrowed and
 reported an FP32 working plane.  `_fallback_quantize` cloned the module weight
-into FP32 `W`, allocated a separate FP32 `Q = empty_like(W)`, and then reduced
-`(Q - weight).abs().mean()` over the full plane.  The quantized columns can
-overwrite the owned clone, and the diagnostic mean-abs reduction streams
-bounded row chunks on device with one final host read.
+into FP32 `W` (or accepted a caller-supplied prepared working copy) and
+allocated a separate FP32 `Q = empty_like(W)`, then reduced
+`(Q - weight).abs().mean()` over the full plane.  The quantized columns now
+overwrite the owned working plane in both cases, and the diagnostic mean-abs
+reduction streams bounded row chunks on device with one final host read.
 
 `_quantize_embedding` cloned the token table into an FP32 `(dim, vocab)` plane,
 allocated a second FP32 output, copied the full plane for `desc_act` and
@@ -10804,7 +10805,7 @@ flowchart LR
 | Plane | Before | After | Lifetime |
 | --- | --- | --- | --- |
 | Fallback working `W` | FP32 clone | FP32 clone | Fallback call only |
-| Fallback output `Q` | Separate FP32 `empty_like(W)` | Processed columns overwrite the owned clone | Fallback call only |
+| Fallback output `Q` | Separate FP32 `empty_like(W)` | Processed columns overwrite the owned clone or supplied working copy | Fallback call only |
 | Fallback diagnostic | Full `(Q - weight)` and `abs` planes | At most 4M-element row chunk; one final host read | Diagnostic call only |
 | Embedding working plane | FP32 clone plus separate FP32 output | One FP32 working clone | Embedding call only |
 | Embedding permutation | Full `weight[:, perm]` and inverse copies | Bounded `_permutation_scratch` reuse | Each permutation only |
@@ -25868,7 +25869,7 @@ flowchart TD
 | Warm-start codes | FP32 replay tensor retained for every batch | 512-row `_initial_codes` chunks write INT8 codes; FP32 replay is released |
 | Retained Hessian | CPU kept the original FP32 Hessian beside the FP64 Gram | Any FP32 Hessian is rebuilt from the FP64 Gram only for a re-encode |
 | Native scale-fit projection | `rows x width` FP64 projected matrix | 1024-column (8-group) windows; native contraction is bitwise identical per window |
-| Eager scale-fit basis | Full `rows x width` FP64 `basis` and product temp | One group widened at a time; RHS loops per group; weight subtraction in place |
+| Eager scale-fit basis | Full `rows x width` FP64 `basis` and product temp | One group widened at a time; projected rows bounded while columns stay full width; RHS loops per group; weight subtraction in place |
 | Re-encode weight | Full decoded FP32 weight plus full permuted FP32 copy | 1024-row chunks decode and permute directly into a bounded work slice |
 | Re-encode factor | Cached FP32 factor held from the GPTQ pass through refinement | Built once on first re-encode from a permuted FP32 Hessian; released before final loss |
 | Row loss | Eager path allocated FP32 reconstruction, FP64 promotion and subtraction temporaries | Reconstruction widened in place, then weight subtracted in place |
@@ -25898,14 +25899,133 @@ measured within the host noise floor on the repeated runs above.
 
 The regressions are in
 [`tests/test_iterative_gptq_cuda.py`](../tests/test_iterative_gptq_cuda.py):
-`test_fit_scales_column_windows_bound_scratch` pins the native and eager
-scale-fit peak below 38 MiB and 56 MiB at the 2048-square shape (the old
-paths measure 46.4 MiB and 76.4 MiB) and requires bitwise-equal results across
-both paths, while `test_fit_scales_projection_windows_match_direct_system`
-compares the windowed projected system and RHS against a direct pairwise FP64
-reference with a dead group. On the base tree the peak assertions fail
-(46.4 > 38 and 76.4 > 56 MiB); on the change both pass and the 2048-square
-peak measures 30.5 MiB native and 46.4 MiB eager.
+`test_fit_scales_column_windows_bound_scratch` pins both scale-fit peaks below
+40 MiB at the 2048-square shape (the eager path measured 46.4 MiB before the
+residual row-window change below), while
+`test_fit_scales_projection_windows_match_direct_system` compares the windowed
+projected system and RHS against a direct pairwise FP64 reference with a dead
+group. On the base tree the eager peak assertion fails (46.4 > 40 MiB); on the
+change both paths measure 30.5 MiB.
+
+## Residual GPTQ fallback and Iterative-GPTQ row scratch
+
+Three residual full-plane temporaries remained after the earlier block,
+fallback, Hessian and refinement scratch changes:
+
+1. `GPTQ._fallback_quantize` reused the cloned working plane as `Q` only when
+   `weight` was `None`. A caller-supplied prepared working copy (MagR, Astro,
+   OSAQ or a low-sample preprocessed fallback) still allocated a separate FP32
+   `Q = empty_like(W)` beside it.
+2. The Iterative-GPTQ `_fit_scales` eager path (CPU, HIP or a layout without the
+   native group-dot kernel) still materialized the full
+   `rows x remaining_width` FP64 projected matrix for each group. The earlier
+   change removed the full `basis` copy but left that product plane.
+3. `_refine_rows` materialized a full FP64 weight copy beside the full FP64
+   weight-Gram product, and `_row_loss` materialized full FP64 error and
+   `error @ gram` planes for every row.
+
+`_fallback_quantize` now overwrites the supplied working copy in place, the
+eager scale fit projects bounded row windows while keeping the full column
+width (so each dot product preserves the full-row reduction order), and the
+weight-Gram product and row loss process balanced row chunks. The row loss and
+product use a 2M-element window; the eager scale fit uses a 4M-element window
+capped at 1024 rows. The integer codes, stored scales, zero points, group
+indices, reported loss and quantized payloads remain bit-identical on the
+measured CUDA fixtures.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: residual full planes"]
+        direction TB
+        F0["fallback weight supplied"] --> FQ["empty_like Q FP32"]
+        E0["_fit_scales eager"] --> EP["rows x remaining_width FP64 projected"]
+        R0["_refine_rows"] --> RW["full FP64 weight copy"]
+        RW --> RP["full FP64 weight-Gram product"]
+        L0["_row_loss"] --> LE["full FP64 error plane"]
+        LE --> LP["full FP64 error-Gram product"]
+    end
+    style FQ fill:#ffccc7,stroke:#cf1322
+    style EP fill:#ffccc7,stroke:#cf1322
+    style RW fill:#ffccc7,stroke:#cf1322
+    style LE fill:#ffccc7,stroke:#cf1322
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded row windows and in-place output"]
+        direction TB
+        F1["fallback weight supplied"] --> FQ1["quantized columns overwrite the working copy"]
+        E1["_fit_scales eager"] --> EP1["bounded row window, full column width"]
+        R1["_refine_rows"] --> RW1["bounded FP64 weight rows"]
+        RW1 --> RP1["full product filled by row chunks"]
+        L1["_row_loss"] --> LE1["bounded FP64 error rows"]
+        LE1 --> LP1["bounded error-Gram product"]
+    end
+    style FQ1 fill:#d9f7be,stroke:#237804
+    style EP1 fill:#d9f7be,stroke:#237804
+    style RW1 fill:#d9f7be,stroke:#237804
+    style LE1 fill:#d9f7be,stroke:#237804
+```
+
+| Scratch | Before | After |
+| --- | --- | --- |
+| Fallback supplied working copy | Separate FP32 `empty_like(W)` output plane beside the copy | Quantized columns overwrite the supplied copy in place |
+| Eager scale-fit projection | Full `rows x remaining_width` FP64 plane per group | Balanced row windows with the full column width kept for stable reduction order |
+| Weight-Gram product | Full FP64 weight copy plus the full product plane | Full product plane filled from bounded FP64 row chunks |
+| Row loss | Full FP64 reconstruction, error and error-Gram planes | Balanced row chunks for the error and error-Gram planes |
+| Row chunk boundaries | None | Balanced split avoids tiny tail chunks; empty and odd-row inputs keep their shape |
+
+Measured on 2027-01-01 on a shared host (load average 52, RTX 4090 on
+`CUDA_VISIBLE_DEVICES=1`, CUDA 13.2, Torch 2.15.0+cu132) with
+`scripts/bench_gptq_iterative_scratch.py`.  Stage cases alternate the legacy
+full-plane helpers and the production bounded helpers in one process through
+`scripts/bench_ab.py` (five rounds, two iterations); full cases alternate the
+base `91232c987` worktree and this branch in separate worker processes (five
+rounds).  Peaks are synchronized allocator deltas above the already live
+inputs; noise floors are the measured per-case IQR ratios floored at 3%.
+
+| Case | Peak before | Peak after | Saved | Median latency before | Median latency after | Noise floor |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Eager scale fit 2048 x 2048 | 46.38 MiB | **29.38 MiB** | 17.00 MiB (36.7%) | 8.53 ms | 9.39 ms | 3.0% |
+| Eager scale fit 4096 x 4096 | 173.12 MiB | **74.84 MiB** | 98.28 MiB (56.8%) | 66.27 ms | 65.64 ms | 3.0% |
+| Row loss 2048 x 2048 | 72.12 MiB | **40.14 MiB** | 31.98 MiB (44.4%) | 13.82 ms | 13.82 ms | 3.0% |
+| Row loss 4096 x 4096 | 264.12 MiB | **40.16 MiB** | 223.96 MiB (84.8%) | 111.02 ms | 110.72 ms | 3.0% |
+| `_refine_rows` initial product/loss 2048 x 4096 | 202.02 MiB | **129.89 MiB** | 72.13 MiB (35.7%) | 262.8 ms | 248.8 ms | 13.3% |
+| GPTQ fallback supplied weight 14336 x 4096 | 339.95 MiB | **131.95 MiB** | 208.00 MiB (61.2%) | 155.7 ms | 156.1 ms | 10.1% |
+| GPTQ fallback supplied weight 4096 x 4096 | 97.14 MiB | **49.14 MiB** | 48.00 MiB (49.4%) | 153.2 ms | 149.8 ms | 3.4% |
+| Full Iterative-GPTQ solver width 2048, mirror, 2 rounds | 122.94 MiB | 122.94 MiB | 0 | 447.0 ms | 461.5 ms | 6.3% |
+| Full Iterative-GPTQ solver width 4096, mirror, 2 rounds | 454.01 MiB | **446.65 MiB** | 7.36 MiB (1.6%) | 874.3 ms | 832.5 ms | 3.4% |
+
+All full-case payload digests matched between the base and candidate trees.
+The 2048-square eager scale-fit path pays about 10% for splitting into two
+row windows; the 4096-square path stays within the measured noise floor. The
+full CUDA solver peak at 2048 is still set by the native 1024-column scale-fit
+window and the retained inverse factor, so the stage reductions do not lower
+that whole-call peak.  CPU production batches already cap refinement at 256
+rows, so the row windows are inactive for ordinary CPU widths.
+
+The regressions are in
+[`tests/test_iterative_gptq_cuda.py`](../tests/test_iterative_gptq_cuda.py),
+[`tests/test_iterative_gptq_solver.py`](../tests/test_iterative_gptq_solver.py)
+and [`tests/test_legacy_quant_memory.py`](../tests/test_legacy_quant_memory.py).
+On unmodified base `91232c987` they fail at the intended assertions: eager
+scale-fit 46.38 > 40 MiB, row loss 72.12 > 56 MiB, initial refinement
+202.02 > 180 MiB, the supplied-weight allocation spy observes a second FP32
+plane, and the supplied-weight CUDA peak is 194.27 > 128.00 MiB.  The
+independent FP64 pairwise system and row-loss oracles, empty and boundary-row
+controls, and supplied-weight parity with the clone path pass on both trees.
+On the change all targeted nodes pass (18 selected nodes in the two solver
+files plus 27 GPTQ-fallback nodes).
+
+Commands:
+
+```bash
+CUDA_VISIBLE_DEVICES=1 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_gptq_iterative_scratch.py --cases stage --stage-sizes 2048,4096
+CUDA_VISIBLE_DEVICES=1 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_gptq_iterative_scratch.py --cases full \
+  --baseline-root /root/gptqmodel-agents/r24/gptq_iterative_base
+```
 
 ## ReCast and CDQuant processor replay scratch
 

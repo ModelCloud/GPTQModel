@@ -94,6 +94,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [ResComp compensation-aware error](rescomp.md)
 - [Iterative-GPTQ code and group-scale refinement](iterative-gptq.md)
 - [Iterative-GPTQ refinement scratch](kernel-scratch-lifecycle.md#iterative-gptq-refinement-scratch)
+- [Residual GPTQ fallback and Iterative-GPTQ row scratch](kernel-scratch-lifecycle.md#residual-gptq-fallback-and-iterative-gptq-row-scratch)
 - [JointQ joint scale-and-integer refinement](jointq.md)
 - [MagR weight-magnitude preprocessing](magr.md)
 - [Astro activation-guided weight preprocessing](astro.md)

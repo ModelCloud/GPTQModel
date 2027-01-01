@@ -495,6 +495,59 @@ def test_gptq_fallback_avoids_second_fp32_plane(monkeypatch, dtype, strategy):
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+def test_gptq_fallback_supplied_weight_reuses_plane(monkeypatch, dtype):
+    torch.manual_seed(17)
+    rows, columns = 7, 37
+    layer = nn.Linear(columns, rows, bias=False, dtype=dtype)
+    with torch.no_grad():
+        layer.weight.normal_(0, 0.1)
+    module_weight = layer.weight.detach().clone()
+    qcfg = QuantizeConfig(
+        bits=4,
+        group_size=16,
+        sym=True,
+        fallback=None,
+        mse=0,
+        offload=OffloadConfig(enabled=False),
+    )
+    supplied = layer.weight.detach().float().clone()
+    original_supplied = supplied.clone()
+
+    calls = []
+    real_empty_like = torch.empty_like
+
+    def spy(tensor, *args, **kwargs):
+        if (
+            isinstance(tensor, torch.Tensor)
+            and tuple(tensor.shape) == (rows, columns)
+            and tensor.dtype == torch.float32
+        ):
+            calls.append(tensor.dtype)
+        return real_empty_like(tensor, *args, **kwargs)
+
+    task = GPTQ(layer, qcfg=qcfg)
+    task.quantizer.configure(perchannel=True)
+    task.nsamples = 0
+    monkeypatch.setattr(torch, "empty_like", spy)
+    result = task._fallback_quantize(
+        FallbackStrategy.RTN, 128, target_device=layer.weight.device, weight=supplied,
+    )
+    assert calls == [], "GPTQ fallback with a supplied weight allocated a second FP32 plane"
+    assert not torch.equal(supplied, original_supplied), "the working copy was not consumed in place"
+    assert torch.equal(layer.weight.data, module_weight)
+
+    reference_task = GPTQ(layer, qcfg=qcfg)
+    reference_task.quantizer.configure(perchannel=True)
+    reference_task.nsamples = 0
+    reference = reference_task._fallback_quantize(
+        FallbackStrategy.RTN, 128, target_device=layer.weight.device,
+    )
+    for actual, expected in zip(result[:4], reference[:4], strict=True):
+        _assert_bitwise_equal(actual, expected)
+    assert result[5] == reference[5]
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
 @pytest.mark.parametrize("sym", [True, False])
 def test_gptq_fallback_matches_independent_oracle(dtype, sym):
     torch.manual_seed(41)
@@ -589,6 +642,43 @@ def test_gptq_fallback_cuda_peak_is_bounded():
     # and bounded diagnostic; the legacy path keeps a second FP32 output plane.
     assert peak <= int(3.2 * weight_bytes), (
         f"GPTQ fallback CUDA peak {peak / MIB:.2f} MiB exceeds {3.2 * weight_bytes / MIB:.2f} MiB"
+    )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
+def test_gptq_fallback_supplied_weight_cuda_peak_is_bounded():
+    device = torch.device("cuda", torch.cuda.current_device())
+    rows, columns = 8192, 4096
+    layer = nn.Linear(columns, rows, bias=False, dtype=torch.float16, device=device)
+    with torch.no_grad():
+        layer.weight.normal_(0, 0.1)
+    qcfg = QuantizeConfig(
+        bits=4,
+        group_size=128,
+        sym=True,
+        fallback=None,
+        mse=0,
+        offload=OffloadConfig(enabled=False),
+    )
+    task = GPTQ(layer, qcfg=qcfg)
+    task.quantizer.configure(perchannel=True)
+    task.nsamples = 0
+    weight = layer.weight.detach().float().clone()
+    torch.cuda.synchronize(device)
+    torch.cuda.reset_peak_memory_stats(device)
+    baseline = torch.cuda.memory_allocated(device)
+    task._fallback_quantize(
+        FallbackStrategy.RTN, 128, target_device=device, weight=weight,
+    )
+    torch.cuda.synchronize(device)
+
+    peak = torch.cuda.max_memory_allocated(device) - baseline
+    weight_bytes = rows * columns * 2
+    # The supplied FP32 working copy is quantized in place; the remaining
+    # transient is the narrowed replay plane and bounded diagnostics.
+    assert peak <= int(2.0 * weight_bytes), (
+        f"GPTQ supplied-weight fallback CUDA peak {peak / MIB:.2f} MiB exceeds "
+        f"{2.0 * weight_bytes / MIB:.2f} MiB"
     )
 
 
