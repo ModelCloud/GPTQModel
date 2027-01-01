@@ -532,3 +532,30 @@ def test_narrow_validation_releases_decoded_tiles(bits, symmetric):
     scales[0, -1] = torch.finfo(scales.dtype).max
     with pytest.raises(ValueError, match="not finite"):
         validate_packed_narrow_products(packed, qtype, scales, 512, zeros=zeros)
+
+
+@pytest.mark.parametrize("qtype", [scalar_types.uint4, scalar_types.uint8])
+@pytest.mark.parametrize("packed_dim", [0, 1])
+def test_unpack_signed_words_preserves_lane_order(qtype, packed_dim):
+    bits = qtype.size_bits
+    words = torch.tensor([[-1, -2147483648, 0], [0x12345678, -1985229329, 17]], dtype=torch.int32).t()
+    original = words.clone()
+    expected = [
+        [(word >> shift) & ((1 << bits) - 1) for word in row for shift in range(0, 32, bits)]
+        for row in original.movedim(packed_dim, -1).tolist()
+    ]
+    actual = unpack_quantized_values_into_int32(words, qtype, packed_dim)
+    torch.testing.assert_close(actual, torch.tensor(expected, dtype=torch.int32).movedim(-1, packed_dim))
+    assert torch.equal(words, original)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA allocator required")
+@pytest.mark.parametrize("qtype", [scalar_types.uint4, scalar_types.uint8])
+def test_unpack_zero_points_cuda_scratch(qtype):
+    words = torch.full((256, 4096), -1, dtype=torch.int32, device="cuda")
+    torch.cuda.reset_peak_memory_stats()
+    start = torch.cuda.memory_allocated()
+    codes = unpack_quantized_values_into_int32(words, qtype, packed_dim=1)
+    peak = torch.cuda.max_memory_allocated() - start
+    assert peak <= codes.nbytes + 64 * 1024
+    assert torch.all(codes == (1 << qtype.size_bits) - 1)
