@@ -208,3 +208,16 @@ def test_convnext_rejects_mismatched_feature_architecture():
         ConvNextConfig(architectures=["ConvNextV2Model"])
     with pytest.raises(ValueError, match="ConvNextV2ForImageClassification"):
         ConvNextV2Config(architectures=["ConvNextModel"])
+
+
+@pytest.mark.parametrize("side", [383, 384, 512])
+def test_convnext_resize_preserves_edges_at_high_resolution(tmp_path, side):
+    image = torch.zeros(3, 384, 768, dtype=torch.uint8)
+    image[:, :, :128] = 255
+    processor = ConvNextImageProcessor(size=side, do_rescale=False, do_normalize=False)
+    processor.save(tmp_path)
+    for candidate in (processor, ConvNextImageProcessor.load(tmp_path)):
+        pixels = candidate(image, return_tensors="pt").pixel_values
+        assert pixels.shape == (1, 3, side, side)
+        assert (pixels[..., 0] == (255 if side >= 384 else 0)).all()
+        assert (pixels[..., -1] == 0).all()
