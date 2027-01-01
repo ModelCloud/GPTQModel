@@ -1,0 +1,7 @@
+{
+  "model_type": "siglip_vision_model",
+  "patch_size": 16,
+  "architectures": [
+    "SiglipVisionModel"
+  ]
+}

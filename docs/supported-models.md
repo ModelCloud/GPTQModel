@@ -211,6 +211,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [CLIP image features](#clip-image-features), [CLIP ViT-H/14 image projection](#clip-vit-h14-image-projection) | `clip_vision_model` |
 | [X-CLIP Base](#x-clip-base) | `xclip` |
 | [SigLIP Base](#siglip-base) | `siglip` |
+| [SigLIP vision encoder](#siglip-vision-encoder) | `siglip_vision_model` |
 | [FLAVA](#flava) | `flava` |
 | [AltCLIP](#altclip) | `altclip` |
 | [AltCLIP Vision](#altclip-vision) | `altclip_vision_model` |
@@ -1897,6 +1898,16 @@ Calibrate with image-only rows such as `dict(model.processor(image))`.
 GPTQ and plain AWQ pack the four attention and two MLP projections in each
 of 12 vision blocks. The text tower, embedding layers, norms, both output
 projections and logit scale stay dense. No AWQ scales are folded.
+
+### SigLIP vision encoder
+
+For image-only patch states and pooled features, use a local copy of the
+[SigLIP Base release](https://huggingface.co/google/siglip-base-patch16-224/tree/7fd15f0689c79d79e38b1c2e2e2370a7bf2761ed).
+Replace the copy’s `config.json` with its `vision_config` object and set
+`architectures` to `["SiglipVisionModel"]`. Keep `preprocessor_config.json`
+and the vision weights. The loader accepts both `vision_model.` prefixes and
+bare encoder keys. GPTQ and plain AWQ pack six projections per block while
+keeping the pooling head dense. No tokenizer is needed.
 
 ### SigLIP Base
 
