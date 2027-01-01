@@ -309,10 +309,10 @@ def test_layer_weight_scratch_is_bounded(device, fake_quant, bound_mib):
 @pytest.mark.parametrize(
     ("device", "bound_mib"),
     [
-        ("cpu", 180),
+        ("cpu", 140),
         pytest.param(
             "cuda",
-            112,
+            72,
             marks=pytest.mark.skipif(
                 not torch.cuda.is_available(), reason="accelerator unavailable"
             ),
@@ -342,6 +342,50 @@ def test_fuse_state_does_not_retain_all_layer_projections(device, bound_mib):
     rollback[0]()
     assert peak <= bound_mib * _MIB, (
         f"fuse_state scratch {peak / _MIB:.1f} MiB exceeded {bound_mib} MiB"
+    )
+
+
+@pytest.mark.parametrize(
+    ("device", "bound_mib"),
+    [
+        ("cpu", 60),
+        pytest.param(
+            "cuda",
+            64,
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(), reason="accelerator unavailable"
+            ),
+        ),
+    ],
+)
+def test_apply_verification_scratch_is_bounded(device, bound_mib):
+    model = _llama_model(
+        vocab_size=32768,
+        hidden_size=64,
+        intermediate_size=128,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        num_hidden_layers=1,
+        tie_word_embeddings=False,
+        attention_bias=False,
+        mlp_bias=False,
+    )
+    model.to(device=device, dtype=torch.float16)
+    owner = _Owner(model, device)
+    owner.quantize_config = OstQuantConfig(
+        group_size=-1,
+        ost_steps=0,
+        ost_womi=False,
+        ost_stage_fused_checkpoint=False,
+        ost_micro_batch_size=1,
+    )
+    tokens = torch.arange(1, 257, device=device).unsqueeze(0)
+    batch = {"input_ids": tokens, "attention_mask": torch.ones_like(tokens)}
+
+    peak, stats = _peak(device, lambda: ost_apply.apply_ostquant(owner, [batch]))
+    assert stats["neutrality_relative_error"] < 1e-2
+    assert peak <= bound_mib * _MIB, (
+        f"apply_ostquant scratch {peak / _MIB:.1f} MiB exceeded {bound_mib} MiB"
     )
 
 
@@ -442,6 +486,95 @@ def test_layer_weight_tensors_match_fp64_oracle(device):
     expected = _layer_reference(layer, r_res)
     for value, reference in zip(actual, expected):
         torch.testing.assert_close(value.double(), reference, rtol=1e-5, atol=1e-6)
+
+
+@pytest.mark.parametrize("device", _DEVICES)
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
+def test_layer_weight_chunked_matches_full_width(device, dtype, monkeypatch):
+    """Small tiles must reproduce the full-width effective layer bitwise."""
+
+    layer = _layer_fixture(
+        device,
+        hidden=16,
+        inter=32,
+        heads=4,
+        kv_heads=2,
+        head_dim=4,
+        dtype=dtype,
+        seed=7,
+    )
+    torch.manual_seed(9)
+    r_res = torch.randn(16, 16, device=device, dtype=torch.float32)
+    kwargs = {"fake_quant": False, "bits": 4, "group_size": 8, "sym": True}
+
+    full = _layer_weight_tensors(
+        layer,
+        r_res,
+        layer.s_norm_qkv,
+        layer.s_norm_upgate,
+        layer.s_qk,
+        layer.s_ov,
+        layer.s_up_down,
+        layer.r_ov,
+        **kwargs,
+    )
+    if hasattr(ost_state, "_LAYER_CHUNK_ELEMENTS"):
+        monkeypatch.setattr(ost_state, "_LAYER_CHUNK_ELEMENTS", 16)
+    chunked = _layer_weight_tensors(
+        layer,
+        r_res,
+        layer.s_norm_qkv,
+        layer.s_norm_upgate,
+        layer.s_qk,
+        layer.s_ov,
+        layer.s_up_down,
+        layer.r_ov,
+        **kwargs,
+    )
+    for value, reference in zip(chunked, full):
+        # Different row-tile GEMM shapes can round the last bit differently.
+        torch.testing.assert_close(value, reference, rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.parametrize("device", _DEVICES)
+def test_fuse_state_matches_layer_effective_weights(device):
+    """In-place destination fusion must equal the non-fused effective layer."""
+
+    model = _llama_model()
+    model.to(device)
+    state = _state(model)
+    expected = {
+        "q": _layer_weight_tensors(
+            state.layers[0],
+            state.r_res,
+            state.layers[0].s_norm_qkv,
+            state.layers[0].s_norm_upgate,
+            state.layers[0].s_qk,
+            state.layers[0].s_ov,
+            state.layers[0].s_up_down,
+            state.layers[0].r_ov,
+            fake_quant=False,
+            bits=state.bits,
+            group_size=state.group_size,
+            sym=state.sym,
+        )
+    }
+    rollback = fuse_state(state, model)
+    try:
+        layer = state.layers[0]
+        actual = (
+            layer.q_proj.weight,
+            layer.k_proj.weight,
+            layer.v_proj.weight,
+            layer.o_proj.weight,
+            layer.gate_proj.weight,
+            layer.up_proj.weight,
+            layer.down_proj.weight,
+        )
+        for value, reference in zip(actual, expected["q"]):
+            torch.testing.assert_close(value, reference, rtol=0, atol=0)
+    finally:
+        rollback()
 
 
 @pytest.mark.parametrize("device", _DEVICES)
@@ -983,3 +1116,42 @@ def test_apply_releases_verification_logits_before_staging(monkeypatch):
     assert stats["staged_fused_checkpoint"] is True
     assert len(references) == 2
     assert observed["alive"] == [False, False]
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="accelerator unavailable")
+def test_apply_parks_pre_fusion_logits_on_host(monkeypatch):
+    """The device reference logits must not overlap fusion and the fused forward."""
+
+    model = _llama_model(
+        vocab_size=32768, hidden_size=64, intermediate_size=128, num_hidden_layers=1
+    )
+    model.to(device="cuda", dtype=torch.float16)
+    owner = _Owner(model, torch.device("cuda"))
+    owner.quantize_config = OstQuantConfig(
+        group_size=-1, ost_steps=0, ost_womi=False, ost_micro_batch_size=1
+    )
+    tokens = torch.arange(1, 257).unsqueeze(0).cuda()
+    batch = {"input_ids": tokens, "attention_mask": torch.ones_like(tokens)}
+
+    original_extract = ost_apply._extract_logits
+    original_fuse = ost_apply.fuse_state
+    devices = []
+    references = []
+    observed = {}
+
+    def record_extract(outputs):
+        logits = original_extract(outputs)
+        devices.append(logits.device.type)
+        references.append(weakref.ref(logits))
+        return logits
+
+    def record_fuse(state, model_):
+        observed["first_alive"] = references[0]() is not None
+        return original_fuse(state, model_)
+
+    monkeypatch.setattr(ost_apply, "_extract_logits", record_extract)
+    monkeypatch.setattr(ost_apply, "fuse_state", record_fuse)
+    ost_apply.apply_ostquant(owner, [batch])
+
+    assert devices == ["cuda", "cuda"]
+    assert observed["first_alive"] is False

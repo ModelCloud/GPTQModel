@@ -19756,6 +19756,86 @@ verification-logits liveness check. The remaining 26 parity and control nodes
 pass on base, except three new helper checks that require the added
 `_teacher_topk_bundle` / zero-valid-token guard. All 45 pass after the change.
 
+### Row-tiled projection fusion and verification logits
+
+Two full-plane scratch paths survived that pass. `_iter_layer_weight_tensors`
+widened one complete projection into FP32, rotated it into a second FP32 plane,
+then cast to storage dtype before fusion copied it into the parameter; so a
+2048x8192 gate/up projection held two full 64 MiB work planes beside the live
+weight. And `apply_ostquant` kept the pre-fusion verification logits on the
+compute device across `fuse_state` and the second verification forward, holding
+two full `[batch, sequence, vocab]` logit planes at once.
+
+Each projection is now transformed in bounded tiles of at most
+`_LAYER_CHUNK_ELEMENTS` (4M) work-dtype elements, with the row count or column
+width rounded to a whole head so per-head `R_ov` mixes stay inside one tile:
+q/k/gate/up tile rows, v tiles head-aligned rows, and o/down tile head-aligned
+columns. Fusion passes the live parameters as `destinations`, so each tile is
+cast and copied straight into the parameter and no full work plane or
+storage-dtype projection copy is materialized. `_layer_weight_tensors` keeps
+the existing concatenated output for training. `apply_ostquant` parks the
+pre-fusion logits on the host while fusion and the second forward run, and
+`_relative_error` moves one 1M-element chunk back to the compute device at a
+time.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-projection planes"]
+        A0["_iter_layer_weight_tensors"] --> A1["weight.to(FP32, copy): full plane"]
+        A1 --> A2["rotated result: second full FP32 plane"]
+        A2 --> A3["to(storage): full copy"]
+        A3 --> A4["fuse_state copy_ into parameter"]
+        B0["apply_ostquant"] --> B1["pre-fusion logits resident on device"]
+        B1 --> B2["fuse_state"]
+        B2 --> B3["fused logits beside pre-fusion logits"]
+    end
+    style A1 fill:#ffccc7,stroke:#cf1322
+    style A2 fill:#ffccc7,stroke:#cf1322
+    style B1 fill:#ffccc7,stroke:#cf1322
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded tiles and host-parked logits"]
+        C0["_iter_layer_weight_tensors"] --> C1["tile rows or head-aligned columns<br/>at most 4M elements"]
+        C1 --> C2{"destinations supplied?"}
+        C2 -- Yes --> C3["cast tile and copy_ into live parameter"]
+        C2 -- No --> C4["append storage-dtype tile for training"]
+        D0["apply_ostquant"] --> D1["pre-fusion logits.to(cpu)"]
+        D1 --> D2["fuse_state"]
+        D2 --> D3["fused logits on device"]
+        D3 --> D4["_relative_error streams 1M chunks back"]
+    end
+    style C3 fill:#d9f7be,stroke:#237804
+    style D1 fill:#d9f7be,stroke:#237804
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Layer projection scratch | Widened, rotated and cast each full projection into two FP32 planes plus a storage copy (`state.py` `_iter_layer_weight_tensors`) | Tiles each projection at 4M elements by rows or head-aligned columns; fusion writes each cast tile straight into the live parameter via `destinations` |
+| Fusion layer copy | Built the full effective layer in storage dtype before copying | No storage-dtype layer copy; each tile is copied into the parameter and released |
+| Verification logits | Pre-fusion logits stayed on the compute device across fusion and the second forward | Pre-fusion logits parked on host; `_relative_error` moves one bounded chunk back at a time |
+| Tiling parity | Full-width GEMM shapes | Row-tile GEMM shapes differ only in last-bit rounding; parity is within 1e-5 against the full-width path and matches the FP64 oracle |
+
+Measured on the same shared RTX 4090 host (`CUDA_VISIBLE_DEVICES=3`, Torch
+`2.15.0+cu132`) with `scripts/bench_ostquant_memory.py --baseline-root ...
+--rounds 4 --iters 1`:
+
+| Case | Live peak before -> after (MiB) | CUDA peak before -> after (MiB) | Latency before -> after |
+| --- | ---: | ---: | ---: |
+| `_layer_weight_tensors` 2048/8192 FP16, plain | 216.0 -> **153.0** | 224.1 -> **153.1** | 9.04 -> 8.66 ms (within 78.4% noise) |
+| `_layer_weight_tensors` 2048/8192 FP16, fake-quant | 216.0 -> **201.9** | 224.1 -> **201.9** | 11.50 -> 11.16 ms (within 3.0% noise) |
+| `fuse_state` one 2048/8192 layer FP16 | 316.1 -> **157.1** | 200.1 -> **41.1** | 46.6 -> 46.6 ms (within 3.0% noise) |
+| `apply_ostquant` tiny model, vocab 32768, hidden 64 FP16 | n/a | 72.0 -> **56.0** | n/a |
+
+Red evidence: the tightened fusion bound (CPU 140 MiB, CUDA 72 MiB), the new
+apply bound (CUDA 64 MiB) and the pre-fusion logits liveness test fail on base
+commit `37a887629` (fusion 172.0/104.1 MiB, apply 72.0 MiB, pre-fusion logits
+still alive at fusion). The tiling parity, chunked-vs-full-width and
+fusion-vs-effective-layer controls pass on both. All 67 nodes in
+[tests/test_ostquant_memory.py](../tests/test_ostquant_memory.py) pass after
+the change.
+
 ## Vendored Mamba and causal-conv1d reference scratch
 
 The Torch reference implementations in `gptqmodel/hf_kernels/` used to

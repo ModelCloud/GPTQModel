@@ -80,8 +80,12 @@ def ostquant_ready(owner) -> None:
 
 def _relative_error(actual: torch.Tensor, expected: torch.Tensor) -> float:
     dtype = torch.promote_types(expected.dtype, torch.float32)
-    squared_error = expected.new_zeros((), dtype=dtype)
-    squared_reference = expected.new_zeros((), dtype=dtype)
+    # Accumulate beside the fused logits. The pre-fusion reference may have
+    # been parked on the host so it does not overlap fusion and the second
+    # forward on the accelerator; move one bounded chunk at a time.
+    device = actual.device
+    squared_error = actual.new_zeros((), dtype=dtype)
+    squared_reference = actual.new_zeros((), dtype=dtype)
     # Widen in chunks so a large vocabulary does not require full FP32 logits.
     elements_per_chunk = 1 << 20
     for actual_chunk, reference_chunk in zip(
@@ -89,7 +93,8 @@ def _relative_error(actual: torch.Tensor, expected: torch.Tensor) -> float:
         expected.flatten().split(elements_per_chunk),
         strict=True,
     ):
-        reference_chunk = reference_chunk.to(dtype)
+        actual_chunk = actual_chunk.to(dtype=dtype)
+        reference_chunk = reference_chunk.to(device=device, dtype=dtype)
         difference = actual_chunk - reference_chunk
         squared_error.add_(torch.dot(difference, difference))
         squared_reference.add_(torch.dot(reference_chunk, reference_chunk))
@@ -209,6 +214,13 @@ def apply_ostquant(
             )
             with torch.no_grad():
                 pre_fusion_logits = _extract_logits(model(**verification))
+            if pre_fusion_logits.device.type != "cpu":
+                # Keep only the fused logits on the accelerator while fusion
+                # and the second verification forward run. The reference is
+                # needed again for the neutrality check, so park it on the
+                # host instead of holding two full logits planes in device
+                # memory.
+                pre_fusion_logits = pre_fusion_logits.to("cpu")
 
             rollback = fuse_state(state, model)
             with torch.no_grad():

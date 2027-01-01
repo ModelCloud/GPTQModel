@@ -386,6 +386,18 @@ fusion and WOMI medians stay within the measured noise floor, and training
 peak is unchanged. The retraction oracle and memory regressions are in
 [tests/test_ostquant_memory.py](../tests/test_ostquant_memory.py).
 
+A later pass tiles every projection transform at 4M elements (rows for
+q/k/gate/up, head-aligned rows for v, head-aligned columns for o/down) and
+fuses each tile straight into the live parameter, so fusion never builds a full
+FP32 or storage-dtype projection copy: one 2048/8192 fusion layer drops from
+316.1 to 157.1 MiB live (200.1 to 41.1 MiB CUDA), and the plain effective-layer
+peak drops from 216.0 to 153.0 MiB. `apply_ostquant` also parks the pre-fusion
+verification logits on the host across fusion and the second forward, moving
+one 1M-element chunk back at a time for the neutrality error; its peak drops
+from 72.0 to 56.0 MiB CUDA on a vocab-32768, hidden-64 model. The full table
+and diagrams are in
+[kernel scratch lifecycle](kernel-scratch-lifecycle.md#row-tiled-projection-fusion-and-verification-logits).
+
 ## Flow
 
 ### Before: GPTQ only
