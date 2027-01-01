@@ -102,12 +102,12 @@ def _pack_codes(codes: torch.Tensor, bits: int) -> torch.Tensor:
     if bits <= 4 and codes.device.type == "cuda" and codes.dtype in (torch.int64, torch.int32, torch.uint8, torch.bool):
         # Eight 4-bit codes fit in one int32 word. A signed high bit is
         # harmless since the uint8 cast takes only the low byte of each shift.
-        shifts = torch.arange(8, dtype=torch.int32, device=codes.device) * bits
+        shifts = torch.arange(0, 8 * bits, bits, dtype=torch.int32, device=codes.device)
         shifted = torch.empty_like(grouped, dtype=torch.int32)
         torch.bitwise_left_shift(grouped, shifts, out=shifted)
         packed = shifted.sum(dim=-1, dtype=torch.int32)
         del shifted
-        byte_shifts = torch.arange(bits, dtype=torch.int32, device=codes.device) * 8
+        byte_shifts = torch.arange(0, bits * 8, 8, dtype=torch.int32, device=codes.device)
         return torch.bitwise_right_shift(packed.unsqueeze(-1), byte_shifts).reshape(
             *codes.shape[:-1], num_groups * bits
         ).to(torch.uint8)
