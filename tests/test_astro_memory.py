@@ -8,17 +8,74 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import weakref
 from pathlib import Path
 
 import numpy as np
 import pytest
 import torch
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel.quantization import astro
 from gptqmodel.quantization.astro import astro_preprocess
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+class _LiveBytesProbe(TorchDispatchMode):
+    """Track peak live tensor storage allocated during one CPU call."""
+
+    def __init__(self, ignore=()):
+        super().__init__()
+        self._refs = {}
+        self.peak = 0
+        self._ignore = {
+            tensor.untyped_storage().data_ptr()
+            for tensor in ignore
+            if isinstance(tensor, torch.Tensor) and tensor.numel() > 0
+        }
+
+    def _clean(self):
+        for ptr in [p for p, (ref, _) in self._refs.items() if ref() is None]:
+            del self._refs[ptr]
+
+    def _track(self, result):
+        if isinstance(result, torch.Tensor):
+            items = [result]
+        elif isinstance(result, (tuple, list)):
+            items = [item for item in result if isinstance(item, torch.Tensor)]
+        else:
+            items = []
+        self._clean()
+        for tensor in items:
+            if tensor.numel() == 0:
+                continue
+            storage = tensor.untyped_storage()
+            ptr = storage.data_ptr()
+            if ptr in self._refs or ptr in self._ignore:
+                continue
+            self._refs[ptr] = (weakref.ref(storage), storage.nbytes())
+        self.peak = max(self.peak, self.live_bytes())
+
+    def live_bytes(self):
+        self._clean()
+        return sum(size for _, size in self._refs.values())
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        result = func(*args, **(kwargs or {}))
+        self._track(result)
+        return result
+
+
+@pytest.fixture
+def four_threads():
+    previous = torch.get_num_threads()
+    torch.set_num_threads(4)
+    try:
+        yield
+    finally:
+        torch.set_num_threads(previous)
 
 
 def _oracle_prox(v: np.ndarray, radius: float) -> np.ndarray:
@@ -274,3 +331,248 @@ def test_astro_peak_memory_bounded_cuda():
     peak = torch.cuda.max_memory_allocated(device) - before
     assert torch.isfinite(result).all()
     assert peak < 150 * 1024 * 1024, f"CUDA peak was {peak / 1048576:.1f} MiB"
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires an accelerator")
+def test_astro_large_hessian_spectral_scratch_bounded_cuda():
+    rows, columns = 4096, 2048
+    torch.manual_seed(23)
+    device = torch.device("cuda", torch.cuda.current_device())
+    weight = torch.randn((rows, columns), dtype=torch.float16, device=device)
+    factor = torch.randn((columns, columns), dtype=torch.float32, device=device)
+    hessian = factor.T @ factor + torch.eye(columns, device=device)
+    del factor
+    warm = astro_preprocess(
+        weight, hessian, beta=1e-3, iterations=1, group_size=128, device=device
+    )
+    del warm
+    torch.cuda.synchronize(device)
+    torch.cuda.empty_cache()
+    torch.cuda.reset_peak_memory_stats(device)
+    before = torch.cuda.memory_allocated(device)
+
+    result = astro_preprocess(
+        weight, hessian, beta=1e-3, iterations=2, group_size=128, device=device
+    )
+    torch.cuda.synchronize(device)
+    peak = torch.cuda.max_memory_allocated(device) - before
+    assert torch.isfinite(result).all()
+    assert peak < 96 * 1024 * 1024, f"CUDA peak was {peak / 1048576:.1f} MiB"
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires an accelerator")
+def test_astro_projection_scratch_bounded_cuda():
+    rows, columns, group_size = 4096, 1024, 128
+    device = torch.device("cuda", torch.cuda.current_device())
+    values = torch.randn((rows, columns), dtype=torch.float32, device=device)
+    radii = torch.linspace(
+        0.1, 0.5, columns // group_size, dtype=torch.float64, device=device
+    )
+    astro._apply_grouped_prox_(values, group_size, radii)
+    torch.cuda.synchronize(device)
+    torch.cuda.empty_cache()
+    torch.cuda.reset_peak_memory_stats(device)
+    before = torch.cuda.memory_allocated(device)
+
+    astro._apply_grouped_prox_(values, group_size, radii)
+    torch.cuda.synchronize(device)
+    peak = torch.cuda.max_memory_allocated(device) - before
+    assert peak < 10 * 1024 * 1024, f"projection peak was {peak / 1048576:.1f} MiB"
+
+
+def test_astro_projection_live_bytes_bounded_cpu():
+    rows, columns, group_size = 4096, 1024, 128
+    values = torch.randn((rows, columns), dtype=torch.float32)
+    radii = torch.linspace(
+        0.1, 0.5, columns // group_size, dtype=torch.float64
+    )
+    probe = _LiveBytesProbe(ignore=(values,))
+    with probe:
+        astro._apply_grouped_prox_(values, group_size, radii)
+    assert probe.peak < 10 * 1024 * 1024, (
+        f"projection live bytes were {probe.peak / 1048576:.1f} MiB"
+    )
+
+
+def test_astro_projection_chunking_is_bitwise_equal():
+    generator = torch.Generator().manual_seed(31)
+    values = torch.randn((257, 37), generator=generator, dtype=torch.float32)
+    radii = torch.tensor([0.1, 0.4, 0.7, 0.2, 0.9, 0.3], dtype=torch.float64)
+    small = values.clone()
+    large = values.clone()
+    astro._apply_grouped_prox_(small, 7, radii)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(astro, "_PROX_BATCH_BYTES", 1 << 30)
+        astro._apply_grouped_prox_(large, 7, radii)
+    assert torch.equal(small, large)
+
+
+@pytest.mark.parametrize(
+    "work_dtype", [torch.float32, torch.float64], ids=["fp32", "fp64"]
+)
+@pytest.mark.parametrize(
+    "group_size", [64, -1], ids=["grouped", "per-channel"]
+)
+def test_astro_lanczos_path_matches_fp64_oracle(
+    four_threads, work_dtype, group_size
+):
+    rows, columns, iterations = 3, 512, 2
+    generator = torch.Generator().manual_seed(211)
+    weight = torch.randn((rows, columns), generator=generator, dtype=torch.float64) * 0.5
+    samples = torch.randn((64, columns), generator=generator, dtype=torch.float32)
+    hessian = (samples.T @ samples) * (2.0 / samples.shape[0]) + torch.eye(columns) * 1e-3
+    source_weight = weight.to(work_dtype)
+    source_hessian = hessian if work_dtype is torch.float32 else hessian.double()
+    weight_before = source_weight.clone()
+    hessian_before = source_hessian.clone()
+    expected = _oracle_astro(
+        source_weight.double().numpy(),
+        source_hessian.numpy(),
+        beta=0.3,
+        iterations=iterations,
+        group_size=group_size,
+    )
+    actual = astro_preprocess(
+        source_weight,
+        source_hessian,
+        beta=0.3,
+        iterations=iterations,
+        group_size=group_size,
+        work_dtype=work_dtype,
+        device="cpu",
+    )
+    tolerance = 1e-5 if work_dtype is torch.float32 else 1e-10
+    torch.testing.assert_close(
+        actual.double(), torch.from_numpy(expected), atol=tolerance, rtol=tolerance
+    )
+    assert actual.dtype == source_weight.dtype
+    assert torch.equal(source_weight, weight_before)
+    assert torch.equal(source_hessian, hessian_before)
+
+
+def test_astro_lanczos_spectral_radius_controls(four_threads):
+    columns = 512
+    torch.manual_seed(37)
+    samples = torch.randn((96, columns))
+    hessian = (samples.T @ samples) * (2.0 / samples.shape[0]) + torch.eye(columns) * 1e-3
+    hessian64 = hessian.double()
+    expected = torch.linalg.eigvalsh(hessian64)[-1].item()
+    actual = astro._lanczos_lambda_max(hessian64, 1e-12)
+    assert actual is not None
+    assert abs(actual - expected) <= 1e-12 * abs(expected)
+
+    identity = torch.eye(columns, dtype=torch.float64)
+    assert astro._lanczos_lambda_max(identity, 1e-12) == pytest.approx(
+        1.0, rel=1e-12, abs=0.0
+    )
+
+    factor = torch.randn((12, columns))
+    rank_deficient = factor.T @ factor
+    expected_rank = torch.linalg.eigvalsh(rank_deficient.double())[-1].item()
+    actual_rank = astro._lanczos_lambda_max(rank_deficient.double(), 1e-12)
+    assert actual_rank is not None
+    assert abs(actual_rank - expected_rank) <= 1e-12 * abs(expected_rank)
+
+    diagonal = torch.linspace(1.0, 10.0, columns, dtype=torch.float64)
+    diagonal[-2] = 10.0 - 1e-9
+    clustered = torch.diag(diagonal)
+    assert astro._lanczos_lambda_max(clustered, 1e-12) is None
+
+    negative = -torch.eye(columns, dtype=torch.float64)
+    assert astro._lanczos_lambda_max(negative, 1e-12) is None
+
+
+def test_astro_lanczos_fallback_for_clustered_spectrum(four_threads):
+    columns = 512
+    generator = torch.Generator().manual_seed(41)
+    diagonal = torch.linspace(1.0, 10.0, columns, dtype=torch.float64)
+    diagonal[-2] = 10.0 - 1e-9
+    hessian = torch.diag(diagonal)
+    weight = torch.randn((2, columns), generator=generator, dtype=torch.float64) * 0.5
+    expected = _oracle_astro(
+        weight.numpy(), hessian.numpy(), beta=0.5, iterations=1, group_size=64
+    )
+    actual = astro_preprocess(
+        weight,
+        hessian,
+        beta=0.5,
+        iterations=1,
+        group_size=64,
+        work_dtype=torch.float64,
+    )
+    assert np.max(np.abs(actual.numpy() - expected)) <= 1e-10
+
+
+@pytest.mark.parametrize(
+    "work_dtype", [torch.float32, torch.float64], ids=["fp32", "fp64"]
+)
+def test_astro_lanczos_large_extreme_scale_hessian(four_threads, work_dtype):
+    columns, rows = 512, 3
+    generator = torch.Generator().manual_seed(43)
+    weight = torch.randn((rows, columns), generator=generator, dtype=torch.float64) * 0.5
+    diagonal = torch.ones(columns, dtype=work_dtype)
+    diagonal[0] = 2.0**127
+    hessian = torch.diag(diagonal)
+    expected = _oracle_astro(
+        weight.numpy(),
+        hessian.double().numpy(),
+        beta=0.3,
+        iterations=2,
+        group_size=64,
+    )
+    actual = astro_preprocess(
+        weight.to(work_dtype),
+        hessian,
+        beta=0.3,
+        iterations=2,
+        group_size=64,
+        work_dtype=work_dtype,
+    )
+    tolerance = 1e-5 if work_dtype is torch.float32 else 1e-10
+    assert np.max(np.abs(actual.double().numpy() - expected)) <= tolerance
+
+
+def test_astro_lanczos_repeats_are_bitwise_deterministic(four_threads):
+    columns = 512
+    generator = torch.Generator().manual_seed(47)
+    samples = torch.randn((64, columns), generator=generator, dtype=torch.float32)
+    hessian = (samples.T @ samples) * (2.0 / 64) + torch.eye(columns) * 1e-3
+    weight = torch.randn((4, columns), generator=generator, dtype=torch.float64)
+    kwargs = {
+        "beta": 0.4,
+        "iterations": 3,
+        "group_size": 64,
+        "work_dtype": torch.float64,
+        "device": "cpu",
+    }
+    first = astro_preprocess(weight, hessian, **kwargs)
+    second = astro_preprocess(weight, hessian, **kwargs)
+    assert torch.equal(first, second)
+
+
+def test_astro_lanczos_rejects_negative_large_hessian(four_threads):
+    columns = 512
+    hessian = -torch.eye(columns, dtype=torch.float64)
+    with pytest.raises(ValueError, match="positive"):
+        astro_preprocess(
+            torch.zeros((2, columns), dtype=torch.float64),
+            hessian,
+            beta=0.1,
+            iterations=1,
+            group_size=64,
+            work_dtype=torch.float64,
+        )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires an accelerator")
+def test_astro_lanczos_gpu_repeats_are_bitwise_deterministic():
+    columns = 512
+    device = torch.device("cuda", torch.cuda.current_device())
+    generator = torch.Generator().manual_seed(53)
+    samples = torch.randn((64, columns), generator=generator, dtype=torch.float32).cuda()
+    hessian = (samples.T @ samples) * (2.0 / 64) + torch.eye(columns, device=device) * 1e-3
+    weight = torch.randn((4, columns), generator=generator).cuda()
+    kwargs = {"beta": 0.4, "iterations": 3, "group_size": 64, "device": device}
+    first = astro_preprocess(weight, hessian, **kwargs)
+    second = astro_preprocess(weight, hessian, **kwargs)
+    assert torch.equal(first, second)

@@ -143,10 +143,27 @@ to the GPTQ sweep.
 `astro_preprocess` solves output rows in chunks. The Hessian product and the
 group l-infinity projection never mix rows. Each chunk's work planes are
 bounded, and projection batches are sized so the input, sorted copy and FP64
-prefix-sum temporaries stay within the projection scratch budget. The full
-FP64 Hessian used for the eigenvalue solve and the normalized Hessian remain
-full-size because every row consumes them; for large Hessians that workspace
-is the memory floor. Astro adds no persistent inference state.
+prefix-sum and active-set temporaries stay within a 10 MiB projection budget.
+The projection releases its sorted copy, prefix sum and active-set planes as
+soon as they are consumed, and the final chunk copy narrows directly into the
+result when the solver and weight share a device.
+
+The full FP64 Hessian remains full-size because every row consumes it, and the
+normalized working copy is allocated beside it. The largest-eigenvalue solve no
+longer materializes a full FP64 eigendecomposition: above 512 input columns,
+`_lanczos_lambda_max` uses a deterministic, fully reorthogonalized Lanczos
+recurrence whose basis is a bounded `min(columns, 192) x columns` FP64 plane.
+It accepts the largest Ritz value only when the residual meets the working
+dtype's tolerance (`1e-9` for FP32 work, `1e-12` for FP64 work). Below 512
+columns, on a non-positive or non-finite Ritz value, or when the residual gate
+is not reached, `astro_preprocess` falls back to the exact
+`torch_linalg_eigvalsh` path, which keeps the previous small-matrix behavior.
+
+The peak now comes from the FP64 Hessian and the normalized working copy
+coexisting during the dtype conversion, not from the eigensolver workspace.
+See [Astro preprocessing scratch](kernel-scratch-lifecycle.md#astro-preprocessing-scratch)
+for the old and new flows, measurements and regression tests. Astro adds no
+persistent inference state.
 
 ## Serialization and compatibility
 
@@ -165,10 +182,13 @@ Source map:
 
 - `gptqmodel/quantization/astro.py::astro_preprocess` and
   `gptqmodel/quantization/astro.py::prox_l_infinity_groups` implement the
-  solver.
+  solver; `gptqmodel/quantization/astro.py::_lanczos_lambda_max` computes the
+  bounded spectral radius and falls back to
+  `gptqmodel/utils/linalg_warmup.py::torch_linalg_eigvalsh` when needed.
 - `gptqmodel/quantization/gptq.py::_astro_preprocess_weight` hooks the
   preprocessor after Hessian finalization and before grid fitting or damping.
 - `gptqmodel/quantization/quantizer.py` is not modified; downstream code
   selection stays with the existing `Quantizer`.
 - Tests: `tests/test_astro.py`, `tests/test_astro_memory.py`,
   `tests/test_astro_gpu.py`, and `tests/qcfg/test_astro_config.py`.
+- Benchmark: `scripts/bench_astro_scratch.py`.

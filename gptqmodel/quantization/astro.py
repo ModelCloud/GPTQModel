@@ -32,11 +32,21 @@ from ..utils.p2p import safe_move_to
 from ..utils.torch import as_torch_device
 
 
-# Bound the solver work plane and projection scratch per call.  The paper's
-# Hessian and spectrum remain full-size because every row consumes them.
+# Bound the solver work plane, projection scratch and eigensolver scratch per
+# call.  The paper's Hessian remains full-size because every row consumes it.
 _WORK_CHUNK_BYTES = 8 * 1024 * 1024
-_PROX_BATCH_BYTES = 8 * 1024 * 1024
+_PROX_BATCH_BYTES = 10 * 1024 * 1024
 _FINITE_CHECK_BYTES = 4 * 1024 * 1024
+
+# A full FP64 eigendecomposition materializes several n x n planes of solver
+# workspace.  Above this dimension the spectral radius comes from a
+# deterministic Lanczos recurrence whose basis is a bounded n x steps plane;
+# the exact eigvalsh path remains the fallback for small matrices and for any
+# Ritz residual that does not meet the working dtype's tolerance.
+_LANCZOS_MIN_COLUMNS = 512
+_LANCZOS_MAX_STEPS = 192
+_LANCZOS_CHECK_STEPS = 16
+_LANCZOS_SEED = 0xA57A0
 
 
 def _validate_group_size(group_size: int, columns: int) -> int:
@@ -65,6 +75,73 @@ def _all_finite(tensor: torch.Tensor) -> bool:
         if not bool(torch.isfinite(tensor[start : start + step]).all()):
             return False
     return True
+
+
+def _lanczos_lambda_max(hessian: torch.Tensor, tolerance: float) -> Optional[float]:
+    """Return the largest eigenvalue of a symmetric matrix, or ``None``.
+
+    Uses a deterministic full-reorthogonalized Lanczos recurrence so the
+    solver scratch is ``O(steps * columns)`` instead of the full ``n x n``
+    eigendecomposition workspace.  The Ritz pair is accepted only when its
+    residual meets ``tolerance`` relative to the eigenvalue; callers fall back
+    to the exact eigensolver when this returns ``None``.
+    """
+
+    columns = hessian.shape[0]
+    steps = min(columns, _LANCZOS_MAX_STEPS)
+    generator = torch.Generator(device="cpu").manual_seed(_LANCZOS_SEED)
+    start = torch.randn(columns, generator=generator, dtype=torch.float64)
+    start /= torch.linalg.vector_norm(start)
+    basis = torch.empty((steps, columns), dtype=hessian.dtype, device=hessian.device)
+    basis[0] = start.to(hessian.device)
+    alphas = torch.empty(steps, dtype=hessian.dtype, device=hessian.device)
+    betas = torch.empty(steps, dtype=hessian.dtype, device=hessian.device)
+    previous = None
+    previous_beta = None
+    if hessian.device.type == "cuda":
+        # Warm the shared CUDA eigensolver path through the existing helper.
+        torch_linalg_eigvalsh(torch.eye(2, dtype=hessian.dtype,
+                                       device=hessian.device))
+    eps = torch.finfo(hessian.dtype).eps
+    for index in range(steps):
+        q = basis[index]
+        w = torch.mv(hessian, q)
+        alpha = torch.dot(q, w)
+        alphas[index] = alpha
+        if index:
+            w = w - alpha * q - previous_beta * previous
+        else:
+            w = w - alpha * q
+        block = basis[: index + 1]
+        w = w - block.T @ (block @ w)
+        w = w - block.T @ (block @ w)
+        beta = torch.linalg.vector_norm(w)
+        count = index + 1
+        invariant = float(beta) <= eps * max(abs(float(alpha)), 1.0)
+        if count % _LANCZOS_CHECK_STEPS == 0 or count == steps or invariant:
+            tridiagonal = torch.diag(alphas[:count])
+            if count > 1:
+                off_diagonal = betas[: count - 1]
+                tridiagonal = (
+                    tridiagonal
+                    + torch.diag(off_diagonal, 1)
+                    + torch.diag(off_diagonal, -1)
+                )
+            eigenvalues, eigenvectors = torch.linalg.eigh(tridiagonal)
+            lam = float(eigenvalues[-1])
+            if not math.isfinite(lam):
+                return None
+            residual = float(beta) * abs(float(eigenvectors[-1, -1]))
+            if lam > 0.0 and residual <= tolerance * lam:
+                return lam
+            if invariant:
+                return lam if lam > 0.0 else None
+        if count < steps:
+            betas[index] = beta
+            previous = q
+            previous_beta = beta
+            basis[index + 1] = w / beta
+    return None
 
 
 def _group_alpha(hessian_diagonal: torch.Tensor, width: int) -> torch.Tensor:
@@ -130,9 +207,9 @@ def prox_l_infinity_groups(
 
     # Sort in the input dtype so an FP32 experiment keeps its ordering, then
     # accumulate the active-set prefix sums in FP64 as the specification asks.
-    magnitudes = values.abs()
-    sorted_abs = torch.sort(magnitudes, dim=-1, descending=True, stable=True).values
+    sorted_abs = torch.sort(values.abs(), dim=-1, descending=True, stable=True).values
     sorted64 = sorted_abs.to(torch.float64)
+    del sorted_abs
     if values.dtype == torch.float64:
         # Leave room for both the largest prefix sum and the active-set product.
         # Each group scales independently, so ordinary and tiny groups keep
@@ -145,10 +222,15 @@ def prox_l_infinity_groups(
         1, values.shape[-1] + 1, dtype=torch.float64, device=values.device
     )
     prefix = sorted64.cumsum(dim=-1)
-    active = positions * sorted64 > prefix - radius64
+    scaled = positions * sorted64
+    del sorted64
+    active = scaled > prefix - radius64
+    del scaled
     rho = torch.where(active, positions, 0.0).max(dim=-1).values.clamp_min_(1.0)
+    del active
     index = (rho - 1.0).long().unsqueeze(-1)
     boundary_mass = prefix.gather(-1, index)
+    del prefix
     theta = ((boundary_mass - radius64) / rho.unsqueeze(-1)).clamp_min_(0.0)
     if values.dtype == torch.float64:
         theta.mul_(scale)
@@ -165,12 +247,15 @@ def _apply_grouped_prox_(values: torch.Tensor, group_size: int, radii: torch.Ten
     rows = values.shape[0] if values.ndim > 1 else 1
     width = columns if group_size <= 0 else min(int(group_size), columns)
     element_size = values.element_size()
+    # Peak live projection scratch: the input view, FP64 sorted copy, prefix
+    # sum, and the two FP64 active-set comparison planes (FP64 also holds the
+    # sort's int64 index plane).  Keep the batch inside the byte budget for
+    # all of them together.
+    bytes_per_element = 3 * element_size + 17
 
     if width >= columns:
         radius = radii[0] if radii.numel() == 1 else radii
-        # The projection holds the input, a same-dtype sorted copy and FP64
-        # prefix/active-set temporaries; budget all of them together.
-        bytes_per_row = columns * (2 * element_size + 17)
+        bytes_per_row = columns * bytes_per_element
         step = max(1, _PROX_BATCH_BYTES // max(1, bytes_per_row))
         for start in range(0, rows, step):
             block = values[start : start + step]
@@ -180,7 +265,7 @@ def _apply_grouped_prox_(values: torch.Tensor, group_size: int, radii: torch.Ten
     groups, tail = divmod(columns, width)
     full = values[..., : groups * width].unflatten(-1, (groups, width))
     full_radii = radii[:groups].reshape(1, groups, 1)
-    full_row_bytes = max(1, groups * width * (2 * element_size + 17))
+    full_row_bytes = max(1, groups * width * bytes_per_element)
     step = max(1, _PROX_BATCH_BYTES // full_row_bytes)
     for start in range(0, rows, step):
         block = full[start : start + step]
@@ -188,7 +273,7 @@ def _apply_grouped_prox_(values: torch.Tensor, group_size: int, radii: torch.Ten
     if tail:
         tail_values = values[..., -tail:]
         tail_radius = radii[groups]
-        tail_step = max(1, _PROX_BATCH_BYTES // max(1, tail * (2 * element_size + 17)))
+        tail_step = max(1, _PROX_BATCH_BYTES // max(1, tail * bytes_per_element))
         for start in range(0, rows, tail_step):
             block = tail_values[start : start + tail_step]
             block.copy_(prox_l_infinity_groups(block, tail_radius))
@@ -271,13 +356,21 @@ def astro_preprocess(
             return weight.detach().clone()
         raise ValueError("Astro requires a positive-semidefinite Hessian with nonzero diagonal.")
 
-    eigenvalues = torch_linalg_eigvalsh(hessian64)
-    lambda_max = eigenvalues[-1]
-    if not bool(torch.isfinite(eigenvalues).all()) or not bool(torch.isfinite(lambda_max)):
+    lambda_max = None
+    if columns >= _LANCZOS_MIN_COLUMNS:
+        tolerance = 1e-9 if work_dtype == torch.float32 else 1e-12
+        lambda_max = _lanczos_lambda_max(hessian64, tolerance)
+    if lambda_max is None:
+        eigenvalues = torch_linalg_eigvalsh(hessian64)
+        if not bool(torch.isfinite(eigenvalues).all()):
+            raise ValueError("Astro Hessian eigenvalue is non-finite.")
+        lambda_max = float(eigenvalues[-1])
+        del eigenvalues
+    if not math.isfinite(lambda_max):
         raise ValueError("Astro Hessian eigenvalue is non-finite.")
-    if float(lambda_max) <= 0.0:
+    if lambda_max <= 0.0:
         raise ValueError(
-            f"Astro requires a positive largest Hessian eigenvalue; got {float(lambda_max)!r}."
+            f"Astro requires a positive largest Hessian eigenvalue; got {lambda_max!r}."
         )
 
     if not math.isfinite(diagonal_total):
@@ -287,10 +380,10 @@ def astro_preprocess(
     alpha = _group_alpha(diagonal, width)
     if float(alpha.sum()) == 0.0:
         return weight.detach().clone()
-    radii = ((beta / hessian_scale) / float(lambda_max)) * alpha
+    radii = ((beta / hessian_scale) / lambda_max) * alpha
     if not bool(torch.isfinite(radii).all()):
         raise ValueError("Astro produced non-finite regularization radii.")
-    del eigenvalues, diagonal
+    del diagonal
 
     # The spectrum can exceed the iteration dtype even when every entry fits.
     # Normalize before narrowing to preserve the Hessian feedback in that case.
@@ -323,11 +416,19 @@ def astro_preprocess(
             _apply_grouped_prox_(u, width, radii)
         del delta, w0
 
-        out = safe_move_to(u, weight.device, dtype=weight.dtype)
-        if not _all_finite(out):
-            raise ValueError("Astro produced non-finite weights after preprocessing.")
-        result[start:stop].copy_(out)
-        del out, u
+        target = result[start:stop]
+        if u.device == target.device:
+            # copy_ narrows in place without materializing a second chunk plane.
+            target.copy_(u)
+            if not _all_finite(target):
+                raise ValueError("Astro produced non-finite weights after preprocessing.")
+        else:
+            out = safe_move_to(u, weight.device, dtype=weight.dtype)
+            if not _all_finite(out):
+                raise ValueError("Astro produced non-finite weights after preprocessing.")
+            target.copy_(out)
+            del out
+        del target, u
 
     del h
     return result
