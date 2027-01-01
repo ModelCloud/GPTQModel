@@ -176,3 +176,24 @@ def test_qqq_pack_host_scalar_reads_do_not_grow_with_chunks(device):
     single_chunk = pack_reads(512, 256)
     multiple_chunks = pack_reads(2048, 512)
     assert multiple_chunks == single_chunk
+
+
+@pytest.mark.parametrize("device", _DEVICES)
+def test_qqq_pack_scale_expansion_is_tile_local(device):
+    from tests.test_qqq_sinq_quantization_scratch import _measure_peak
+
+    k, n = 1152, 2112
+    linear = torch.nn.Linear(k, n, bias=False, device=device)
+    scales = torch.full((n, k // 128), 0.005, device=device)
+    extra = torch.ones(n, device=device)
+    module = QQQTorchLinear(
+        bits=4, group_size=128, desc_act=False, sym=True, in_features=k, out_features=n, bias=False,
+    )
+
+    def run():
+        module.pack(linear, scales, s_extra=extra)
+
+    peak = _measure_peak(device, run, ignore=(linear.weight, scales, extra))
+    assert torch.equal(module.B, _expected_packed_weight(module, linear, scales))
+    # One full-width 1024-row scale expansion alone would exceed 8 MiB.
+    assert peak < 7, peak
