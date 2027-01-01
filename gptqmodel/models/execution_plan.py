@@ -40,7 +40,8 @@ def _label(value):
 class ExecutionPlan:
     """Snapshot of the installed model in the current adapter context."""
 
-    def __init__(self, model, fusion=None):
+    def __init__(self, model, fusion=None, *, routes=None):
+        self.routes = routes
         from ..adapter.manager import _WeightedLora
         from ..nn_modules.qlinear._adapter_output import reduced_base_dtype
         from ..nn_modules.qlinear.torch import TorchLinear

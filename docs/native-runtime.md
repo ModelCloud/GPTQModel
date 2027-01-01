@@ -88,3 +88,37 @@ flowchart TD
   E -->|Yes| F[Skip the cached prefix]
   E -->|No| G[Use the supplied suffix]
 ```
+
+### Native generation routes
+
+Pass an immutable policy to a quantized native wrapper between requests.
+
+```python
+from gptqmodel import OptimizationConfig
+
+def configure(model):
+    model.optimize(OptimizationConfig(fusion=True, compile_decode=True))
+    model.execution_plan().routes.print()
+```
+
+| Decision | Earlier behavior | With an explicit policy |
+| --- | --- | --- |
+| Prefill | Usually eager, with separate handling for chunks | Independent opt-in for ordinary and chunked prefill |
+| Decode | Automatic compilation based on cache and kernel | Explicit request subject to device and cache checks |
+| Fusion | Compiling a parent bypassed fusion silently | Inspect eligibility and observed calls separately |
+| Option changes | Shared mutable cache key | Snapshot nested options and publish after successful construction |
+
+```mermaid
+flowchart TD
+    A[OptimizationConfig] --> B[Install or remove fusion groups]
+    B --> C[Invalidate generation caches]
+    C --> D{Phase}
+    D --> E[prefill_call]
+    D --> F[Decode eligibility checks]
+    E --> G[Compile if requested]
+    F --> G
+    G --> H[Tracing uses original projections]
+    G --> I[Eager calls check fusion guards]
+```
+
+The default policy leaves both phases eager. Calling `optimize()` without a policy still requests whole-model compilation. Per-call decode settings take priority. Disable compilation explicitly to skip policy prefill. The snapshot reports installed wrappers and fallback, not successful hardware capture. Check fused call counts after generation. The policy does not change standalone or paged execution.
