@@ -207,17 +207,25 @@ class HessianSketch:
                 _add_weight_gradient_panels(self.output, x, dy)
 
 
-def _capture_projection(sketch, statistics_mask):
+def _capture_projection(name, sketch, statistics_mask, calls):
     def capture(module, args, output):
         inputs = args[0].detach()
         mask = statistics_mask()
+        if name in calls:
+            calls[name] = []
+        else:
+            calls[name] = None
 
         def accumulate(gradient):
             x = inputs.reshape(1, -1, inputs.shape[-1])
             dy = gradient.reshape(1, -1, gradient.shape[-1])
             if mask is not None:
                 x, dy = x[:, mask], dy[:, mask]
-            sketch.add(x, dy)
+            pending = calls[name]
+            if pending is None:
+                sketch.add(x, dy)
+            else:
+                pending.append((x, dy))
 
         output.register_hook(accumulate)
 
@@ -233,6 +241,7 @@ def collect_hessian_sketches(model, projections, batches, *, device, seed, exclu
     requires_grad = [p.requires_grad for p in parameters]
     handles = []
     sketches = {}
+    calls = {}
     rng = torch.Generator(device=device).manual_seed(seed)
     training_modes = [(module, module.training) for module in model.modules()]
     samples = 0
@@ -243,7 +252,7 @@ def collect_hessian_sketches(model, projections, batches, *, device, seed, exclu
         for name, module in projections.items():
             sketch = HessianSketch.empty(module.in_features, module.out_features, device)
             sketches[name] = sketch
-            handles.append(module.register_forward_hook(_capture_projection(sketch, lambda: keep_statistics)))
+            handles.append(module.register_forward_hook(_capture_projection(name, sketch, lambda: keep_statistics, calls)))
         handles.append(model.get_input_embeddings().register_forward_hook(
             lambda _module, _args, output: output.requires_grad_(True)
         ))
@@ -277,6 +286,16 @@ def collect_hessian_sketches(model, projections, batches, *, device, seed, exclu
                         ])
                     cross_entropy(logits.float(), target, reduction="sum").backward()
                     del logits
+                    # Shared projections have one weight gradient per sequence.
+                    # Include cross terms by contracting all calls together.
+                    for name, pending in calls.items():
+                        if pending:
+                            sketches[name].add(
+                                torch.cat([x for x, _ in pending], dim=1),
+                                torch.cat([dy for _, dy in pending], dim=1),
+                            )
+                            pending.clear()
+                    calls.clear()
                     samples += 1
                     if samples % 16 == 0:
                         log.info(f"CPTC: collected two-sided Hessian sketches for {samples} sequences")

@@ -2205,3 +2205,36 @@ def test_yaqa_token_exclusion_iterator_survives_multiple_sequences():
     )["proj"]
     assert not sketch.input.count_nonzero()
     assert not sketch.output.count_nonzero()
+
+
+@pytest.mark.parametrize("factor", [-1, 1])
+def test_yaqa_shared_projection_matches_single_weight_gradient(factor):
+    class Teacher(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embedding = torch.nn.Embedding(8, 4)
+            self.proj = torch.nn.Linear(4, 8)
+            self.shared = False
+
+        def get_input_embeddings(self):
+            return self.embedding
+
+        def forward(self, input_ids, use_cache=False):
+            x = self.embedding(input_ids)
+            logits = self.proj(x)
+            other = self.proj(x) if self.shared else logits
+            return SimpleNamespace(logits=logits + factor * other)
+
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(42)
+        model = Teacher()
+    batches = [{"input_ids": torch.tensor([[1, 2, 3], [4, 5, 6]])}]
+
+    def collect():
+        return collect_hessian_sketches(model, {"proj": model.proj}, batches, device="cpu", seed=1)["proj"]
+
+    expected = collect()
+    model.shared = True
+    actual = collect()
+    torch.testing.assert_close(actual.input, expected.input)
+    torch.testing.assert_close(actual.output, expected.output)
