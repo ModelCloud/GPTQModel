@@ -509,3 +509,24 @@ def test_gguf_roundf_bounds_scratch_and_preserves_ties():
     assert peak - baseline < 2.5 * values.nbytes
     assert actual.dtype == values.dtype
     np.testing.assert_array_equal(actual, expected)
+
+
+def test_gguf_iq4_nl_pack_bounds_search_scratch():
+    blocks = np.random.default_rng(17).standard_normal((32769, 32), dtype=np.float32)
+    blocks[::257] = 0
+    blocks[1::257] *= np.float32(1e-37)
+    blocks.flags.writeable = False
+    expected = np.concatenate([gguf_qlinear._gguf_quantize_iq4_nl(part) for part in np.array_split(blocks, 17)])
+
+    tracemalloc.start()
+    try:
+        baseline, _ = tracemalloc.get_traced_memory()
+        tracemalloc.reset_peak()
+        actual = gguf_qlinear._gguf_quantize_iq4_nl(blocks)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    # A single full FP64 scaling plane would require more than 8 MiB.
+    assert peak - baseline < 5 * 1024 * 1024
+    np.testing.assert_array_equal(actual, expected)
