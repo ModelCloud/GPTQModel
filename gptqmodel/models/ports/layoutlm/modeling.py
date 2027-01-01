@@ -5,9 +5,10 @@
 import torch
 from torch import nn
 
-from ..native.roberta.modeling_roberta import RobertaModel, RobertaModelBase
+from ..native.roberta.modeling_roberta import RobertaLMHead, RobertaModel, RobertaModelBase
 from ..runtime import (
     BaseModelOutputWithPoolingAndCrossAttentions,
+    MaskedLMOutput,
     QuestionAnsweringModelOutput,
     SequenceClassifierOutput,
     TokenClassifierOutput,
@@ -101,4 +102,28 @@ class LayoutLMForSequenceClassification(LayoutLMClassifier):
         return SequenceClassifierOutput(
             logits=self.classifier(self.dropout(encoded.pooler_output)),
             hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
+
+
+class LayoutLMForMaskedLM(LayoutLMModel):
+    def __init__(self, config):
+        super().__init__(config)
+        if config.hidden_act != "gelu":
+            raise ValueError("LayoutLM masked prediction requires GELU")
+        self.lm_head = RobertaLMHead(config)
+        self._tied_weights_keys = {
+            "lm_head.decoder.weight": "layoutlm.embeddings.token_embedding.weight",
+            "lm_head.decoder.bias": "lm_head.bias",
+        }
+        self.post_init()
+
+    def get_output_embeddings(self):
+        return self.lm_head.decoder
+
+    def forward(self, input_ids, bbox=None, attention_mask=None, token_type_ids=None, position_ids=None, labels=None, **kwargs):
+        encoded = super().forward(input_ids, bbox, attention_mask, token_type_ids, position_ids, **kwargs)
+        logits = self.lm_head(encoded.last_hidden_state)
+        loss = nn.functional.cross_entropy(logits.flatten(0, 1), labels.flatten()) if labels is not None else None
+        return MaskedLMOutput(
+            loss=loss, logits=logits, hidden_states=encoded.hidden_states, attentions=encoded.attentions,
         )

@@ -439,7 +439,7 @@ from .definitions.flava import FlavaImageQModel, FlavaMultimodalQModel, FlavaQMo
 from .definitions.altclip import AltCLIPQModel, AltCLIPTextQModel, AltCLIPVisionQModel  # noqa: E402
 from .definitions.chinese_clip import ChineseCLIPQModel, ChineseCLIPTextQModel, ChineseCLIPVisionQModel  # noqa: E402
 from .definitions.clap import ClapAudioProjectionQModel, ClapAudioQModel, ClapQModel, ClapTextProjectionQModel, ClapTextQModel  # noqa: E402
-from .definitions.layoutlm import LayoutLMQModel, LayoutLMQuestionAnsweringQModel, LayoutLMSequenceQModel, LayoutLMTokenQModel  # noqa: E402
+from .definitions.layoutlm import LayoutLMMaskedQModel, LayoutLMQModel, LayoutLMQuestionAnsweringQModel, LayoutLMSequenceQModel, LayoutLMTokenQModel  # noqa: E402
 from .definitions.lxmert import LxmertFeaturesQModel, LxmertQModel  # noqa: E402
 from .definitions.visual_bert import (  # noqa: E402
     VisualBertFeaturesQModel,
@@ -1420,6 +1420,8 @@ def select_model_definition(model_type: str, config) -> type:
             return CLIPVisionFeaturesQModel
         if architectures != ["CLIPVisionModelWithProjection"]:
             raise ValueError("Standalone CLIP vision checkpoints require CLIPVisionModel or CLIPVisionModelWithProjection")
+    if model_type == "layoutlm" and getattr(config, "architectures", None) == ["LayoutLMForMaskedLM"]:
+        return LayoutLMMaskedQModel
     if model_type == "layoutlm" and getattr(config, "architectures", None) == ["LayoutLMForQuestionAnswering"]:
         return LayoutLMQuestionAnsweringQModel
     if model_type == "layoutlm" and getattr(config, "architectures", None) == ["LayoutLMForTokenClassification"]:

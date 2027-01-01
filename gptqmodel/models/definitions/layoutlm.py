@@ -57,3 +57,24 @@ class LayoutLMSequenceQModel(LayoutLMQModel):
         model_class="gptqmodel.models.ports.layoutlm.modeling.LayoutLMForSequenceClassification",
     )
     lm_head = "classifier"
+
+
+def masked_checkpoint_key(name):
+    if name.startswith("cls.predictions."):
+        suffix = name.removeprefix("cls.predictions.").removeprefix("transform.")
+        return "lm_head." + suffix.replace("LayerNorm.", "layer_norm.")
+    return checkpoint_key(name)
+
+
+class LayoutLMMaskedQModel(LayoutLMQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        LayoutLMQModel.loader,
+        model_class="gptqmodel.models.ports.layoutlm.modeling.LayoutLMForMaskedLM",
+        checkpoint_key_for_load=masked_checkpoint_key,
+    )
+    checkpoint_key_for_load = staticmethod(masked_checkpoint_key)
+    checkpoint_key_for_lazy_load = checkpoint_key_for_load
+    lm_head = "lm_head.decoder"
