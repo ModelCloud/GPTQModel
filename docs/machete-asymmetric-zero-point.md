@@ -139,3 +139,23 @@ on non-SM90 hosts; the SM90 real-model comparison remains
 native numeric delta as unmeasured until that test runs on Hopper hardware.
 
 Introduced in [PR #5914](https://github.com/ModelCloud/GPTQModel/pull/5914) for issue #5800.
+
+## GPTQ zero point unpacking
+
+Asymmetric Machete and Swordfish prepare logical zero points before inference. For 4-bit and 8-bit codes in INT32 words, unpacking preserves the low-to-high lane order along the packed dimension, including the sign bit. Other formats keep the existing loop.
+
+| Stage | Before | After |
+|---|---|---|
+| Shift | One packed-size temporary per iteration | Broadcast shifts into an explicit contiguous output |
+| Mask | Second packed-size temporary, then copy | In place on the output |
+
+```mermaid
+flowchart LR
+    A[Packed words] --> B[Shift one lane] --> C[Mask into temporary] --> D[Copy into strided slice]
+    D --> B
+```
+
+```mermaid
+flowchart LR
+    A[Packed words] --> B[Shift into output lanes] --> C[Mask output in place] --> D[Restore axis order]
+```

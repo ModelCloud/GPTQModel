@@ -938,6 +938,15 @@ def unpack_quantized_values_into_int32(
     new_shape = list(temp.shape)
     new_shape[-1] *= pack_factor
 
+    if tensor.dtype == torch.int32 and qtype.size_bits in (4, 8):
+        # Decode all lanes into the final storage. Only the shift vector is
+        # temporary, even for non-contiguous packed zero points.
+        shifts = torch.arange(0, 32, qtype.size_bits, dtype=torch.int32, device=tensor.device)
+        result = torch.empty(new_shape, dtype=torch.int32, device=tensor.device)
+        torch.bitwise_right_shift(temp.unsqueeze(-1), shifts, out=result.view(*temp.shape, pack_factor))
+        result.bitwise_and_(mask)
+        return result.permute(inv_perm)
+
     result = torch.zeros(new_shape, dtype=torch.int32, device=tensor.device)
     for i in range(pack_factor):
         result[..., i::pack_factor] = (temp >> (qtype.size_bits * i)) & mask
