@@ -10,6 +10,7 @@ from gptqmodel.utils.leapquant import (
     LeapQuantState,
     _check_finite,
     _pack_codes,
+    _thin_singular_pairs,
     _unpack_codes,
     mask_is_unpadded,
 )
@@ -68,6 +69,15 @@ def _oracle_kda(query, key, value, alpha, beta):
 
 def _relative(actual, expected):
     return ((actual - expected).norm() / expected.norm().clamp_min(1e-12)).item()
+
+
+def _peak_mib(fn):
+    torch.cuda.synchronize()
+    torch.cuda.reset_peak_memory_stats()
+    base = torch.cuda.memory_allocated()
+    fn()
+    torch.cuda.synchronize()
+    return (torch.cuda.max_memory_allocated() - base) / 2**20
 
 
 @pytest.mark.parametrize("device", _devices())
@@ -765,3 +775,97 @@ def test_cuda_step_odd_dimensions_and_partial_tiles(bits, dtype):
 def test_leapquant_rejects_retired_backend_switch():
     with pytest.raises(TypeError, match="use_triton"):
         LeapQuantConfig(use_triton=True)
+
+
+@pytest.mark.parametrize("device", _devices())
+@pytest.mark.parametrize("columns", [1, 2, 4, 6, 8, 9, 10, 12, 16])
+def test_thin_singular_pairs_match_fp64_oracle(device, columns):
+    generator = torch.Generator(device="cpu").manual_seed(columns)
+    matrix = torch.randn(2, 3, columns, 64, generator=generator).to(device)
+    vectors, values = _thin_singular_pairs(matrix)
+    expected = torch.linalg.svdvals(matrix.double()).float()
+    torch.testing.assert_close(values, expected, rtol=5e-4, atol=2e-4)
+    gram = vectors.transpose(-1, -2) @ vectors
+    eye = torch.eye(columns, dtype=matrix.dtype, device=device).expand_as(gram)
+    torch.testing.assert_close(gram, eye, rtol=5e-4, atol=5e-4)
+
+
+@pytest.mark.parametrize("device", _devices())
+def test_thin_singular_pairs_handles_rank_deficient_gram(device):
+    generator = torch.Generator(device="cpu").manual_seed(91)
+    base = torch.randn(2, 2, 4, 64, generator=generator).to(device)
+    matrix = torch.cat((base, base[:, :, :4], base[:, :, :4]), dim=-2)
+    vectors, values = _thin_singular_pairs(matrix)
+    expected = torch.linalg.svdvals(matrix.double()).float()
+    torch.testing.assert_close(
+        values, expected, rtol=1e-3, atol=1e-3 * expected.amax(),
+    )
+    assert torch.isfinite(vectors).all()
+    gram = vectors.transpose(-1, -2) @ vectors
+    eye = torch.eye(matrix.shape[-2], dtype=matrix.dtype, device=device).expand_as(gram)
+    torch.testing.assert_close(gram, eye, rtol=1e-3, atol=1e-3)
+
+
+@pytest.mark.parametrize("device", _devices())
+def test_quantize_does_not_mutate_source_state(device):
+    generator = torch.Generator(device="cpu").manual_seed(17)
+    source = torch.randn(2, 2, 8, 8, generator=generator).to(device) * 0.05
+    expected = source.clone()
+    state = LeapQuantState(2, 2, 8, 8, LeapQuantConfig(rank=2), gate_dim=1, device=device)
+    state.quantize_(source)
+    assert torch.equal(source, expected)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires a CUDA device")
+def test_compensator_fit_uses_bounded_workspace():
+    if not _cuda_ready("cuda"):
+        pytest.skip("native CUDA is unavailable")
+    generator = torch.Generator(device="cpu").manual_seed(5)
+    dense = torch.randn(8, 16, 128, 128, generator=generator).to("cuda") * 0.05
+    state = LeapQuantState(
+        8, 16, 128, 128, LeapQuantConfig(bits=8, window=16, rank=4),
+        gate_dim=1, device="cuda",
+    )
+    state._fit_compensator(dense)
+    omega = state._sketch(128, min(4 + state.config.lowrank_oversample, 128))
+    matmul_peak_mib = _peak_mib(lambda: dense @ omega)
+    peak_mib = _peak_mib(lambda: state._fit_compensator(dense))
+    assert peak_mib < matmul_peak_mib + 4.0, (
+        f"fit workspace peaked at {peak_mib:.3f} MiB above a "
+        f"{matmul_peak_mib:.3f} MiB matmul floor"
+    )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires a CUDA device")
+def test_fused_boundary_step_peak_is_bounded():
+    if not _cuda_ready("cuda"):
+        pytest.skip("native CUDA is unavailable")
+    generator = torch.Generator(device="cpu").manual_seed(23)
+    batch, heads, key_dim, value_dim = 8, 16, 128, 128
+    state = LeapQuantState(
+        batch, heads, key_dim, value_dim,
+        LeapQuantConfig(bits=8, window=2, rank=4),
+        gate_dim=1, device="cuda",
+    )
+    dense = torch.randn(batch, heads, key_dim, value_dim, generator=generator).to("cuda") * 0.05
+    state.quantize_(dense)
+    query = torch.randn(batch, heads, key_dim, generator=generator).to("cuda") * 0.1
+    key = torch.randn(batch, heads, key_dim, generator=generator).to("cuda") * 0.1
+    value = torch.randn(batch, heads, value_dim, generator=generator).to("cuda") * 0.1
+    alpha = torch.full((batch, heads, 1), 0.9, device="cuda")
+    beta = torch.full((batch, heads), 0.5, device="cuda")
+
+    state.step(query, key, value, alpha, beta)
+    # Warm the fused kernel before measuring the boundary allocation.
+    state.step(query, key, value, alpha, beta)
+    state.reset()
+    state.quantize_(dense)
+    state.step(query, key, value, alpha, beta)
+    omega = state._sketch(value_dim, min(4 + state.config.lowrank_oversample, value_dim))
+    matmul_peak_mib = _peak_mib(lambda: dense @ omega)
+    peak_mib = _peak_mib(lambda: state.step(query, key, value, alpha, beta))
+    state_mib = dense.numel() * dense.element_size() / 2**20
+    assert peak_mib < state_mib + matmul_peak_mib + 6.0, (
+        f"boundary step peaked at {peak_mib:.3f} MiB for a {state_mib:.3f} MiB "
+        f"state and {matmul_peak_mib:.3f} MiB matmul floor"
+    )

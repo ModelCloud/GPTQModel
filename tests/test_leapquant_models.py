@@ -634,22 +634,30 @@ def test_thin_singular_pairs_handles_rank_deficient_gram():
     _assert_thin_pairs_match_float64(_rank_deficient_gram_matrix())
 
 
-def test_thin_singular_pairs_retries_failed_eigh(monkeypatch):
-    # Platform-independent guard: the fallback must run after one backend
-    # failure and still produce the same retained subspace.
+def test_thin_singular_pairs_falls_back_when_svd_fails(monkeypatch):
+    # Platform-independent guard: the eigh fallback must run after one SVD
+    # backend failure and still produce the same retained subspace.
+    real_svd = torch.linalg.svd
     real_eigh = torch.linalg.eigh
-    calls = []
+    svd_calls = []
+    eigh_calls = []
 
-    def fail_once(matrix, *args, **kwargs):
-        calls.append(matrix.shape)
-        if len(calls) == 1:
-            raise torch.linalg.LinAlgError("linalg.eigh: simulated backend failure")
+    def fail_svd_once(matrix, *args, **kwargs):
+        svd_calls.append(matrix.shape)
+        if len(svd_calls) == 1:
+            raise torch.linalg.LinAlgError("linalg.svd: simulated backend failure")
+        return real_svd(matrix, *args, **kwargs)
+
+    def record_eigh(matrix, *args, **kwargs):
+        eigh_calls.append(matrix.shape)
         return real_eigh(matrix, *args, **kwargs)
 
-    monkeypatch.setattr(torch.linalg, "eigh", fail_once)
+    monkeypatch.setattr(torch.linalg, "svd", fail_svd_once)
+    monkeypatch.setattr(torch.linalg, "eigh", record_eigh)
     matrix = _rank_deficient_gram_matrix()
     left, singular = _thin_singular_pairs(matrix)
-    assert len(calls) == 2
+    assert len(svd_calls) == 1
+    assert len(eigh_calls) == 1
     assert torch.isfinite(left).all()
     assert torch.isfinite(singular).all()
 
@@ -658,7 +666,6 @@ def test_thin_singular_pairs_retries_failed_eigh(monkeypatch):
     assert torch.allclose(singular[..., 0].double(), top64, rtol=1e-5, atol=1e-7)
     overlap = (left[..., 0].double() * vectors64[..., -1]).sum(dim=-1).abs()
     assert torch.all(overlap > 1.0 - 1e-5)
-
 
 @pytest.mark.parametrize("device", _devices())
 def test_glm_quantized_attention_matches_fp32(device):

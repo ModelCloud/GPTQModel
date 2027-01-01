@@ -189,18 +189,22 @@ def _thin_singular_pairs(matrix: torch.Tensor) -> tuple[torch.Tensor, torch.Tens
     """Return the left singular vectors and values of a matrix with few rows.
 
     ``matrix`` has fewer rows than columns, so its Gram matrix is the small
-    side and the decomposition costs a fraction of a wide SVD.
+    side and the decomposition costs a fraction of a wide SVD.  The small
+    Gram matrix is decomposed with SVD rather than ``eigh``: batched ``eigh``
+    reserves a large cuSOLVER workspace for even an 8x8 matrix, while the
+    narrow SVD uses bounded workspace and returns the singular values in the
+    descending order the caller expects.
     """
 
     gram = matrix @ matrix.transpose(-1, -2)
     # A near-rank-deficient state produces Gram entries that underflow to
-    # subnormals; CUDA ``eigh`` returns NaN for that matrix. Normalize by the
-    # largest diagonal entry so the decomposition sees O(1) values, then
+    # subnormals; decompositions of that matrix can return NaN. Normalize by
+    # the largest diagonal entry so the decomposition sees O(1) values, then
     # rescale the singular values.
     scale = gram.diagonal(dim1=-2, dim2=-1).amax(dim=-1, keepdim=True).clamp_min(_EPS)
     normalized = gram / scale.unsqueeze(-1)
     try:
-        values, vectors = _metal_eigh(normalized)
+        vectors, values, _ = _metal_svd(normalized, full_matrices=False)
     except torch.linalg.LinAlgError:
         # Some LAPACK backends (NVPL on aarch64) fail instead of returning NaN
         # when a rank-deficient Gram matrix has leading subnormal eigenvalues.
@@ -209,7 +213,9 @@ def _thin_singular_pairs(matrix: torch.Tensor) -> tuple[torch.Tensor, torch.Tens
         # rounding, so batch elements that already converged are unchanged.
         eye = torch.eye(normalized.shape[-1], dtype=normalized.dtype, device=normalized.device)
         values, vectors = _metal_eigh(normalized + eye * _EIGH_JITTER)
-    return vectors.flip(-1), (values.flip(-1).clamp_min(0.0) * scale).sqrt()
+        vectors = vectors.flip(-1)
+        values = values.flip(-1)
+    return vectors, (values.clamp_min(0.0) * scale).sqrt()
 
 
 def normalize_qk(query: torch.Tensor, key: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -526,9 +532,7 @@ class LeapQuantState:
         return factors_key, factors_value
 
     @torch.no_grad()
-    def quantize_(self, state: torch.Tensor) -> None:
-        """Replace the packed checkpoint with a quantized copy of ``state``."""
-
+    def _quantize_state(self, state: torch.Tensor, *, consume: bool) -> None:
         state = self._check_state(state)
         _check_finite("state", state)
         qmax = self.config.qmax
@@ -536,9 +540,28 @@ class LeapQuantState:
             factors_key, factors_value = self._fit_compensator(state)
             factors_key = factors_key.to(torch.float16)
             factors_value = factors_value.to(torch.float16)
-            # Reuse the matmul output as the residual buffer.
-            residual = factors_key.float() @ factors_value.float().transpose(-1, -2)
-            torch.sub(state, residual, out=residual)
+            if self.rank == 0:
+                residual = state if consume else state.clone()
+            elif consume:
+                # ``consume`` is reserved for a transient state owned by the
+                # caller, such as the boundary state produced by ``step``.
+                # Subtract the compensator in place instead of allocating a
+                # second full-size residual tensor.
+                residual = state
+                batch = state.shape[0] * state.shape[1]
+                residual_flat = state.reshape(batch, self.key_dim, self.value_dim)
+                torch.baddbmm(
+                    residual_flat,
+                    factors_key.float().reshape(batch, self.key_dim, self.rank),
+                    factors_value.float().reshape(batch, self.value_dim, self.rank).transpose(-1, -2),
+                    beta=1.0,
+                    alpha=-1.0,
+                    out=residual_flat,
+                )
+            else:
+                # Reuse the matmul output as the residual buffer.
+                residual = factors_key.float() @ factors_value.float().transpose(-1, -2)
+                torch.sub(state, residual, out=residual)
 
         if self.config.smooth:
             if residual.device.type == "cuda":
@@ -573,6 +596,12 @@ class LeapQuantState:
         self.factors_key.copy_(factors_key)
         self.factors_value.copy_(factors_value)
         self._clear_window()
+
+    @torch.no_grad()
+    def quantize_(self, state: torch.Tensor) -> None:
+        """Replace the packed checkpoint with a quantized copy of ``state``."""
+
+        self._quantize_state(state, consume=False)
 
     def _codes_i8(self) -> torch.Tensor:
         """Return the logical signed codes; packed widths unpack transiently."""
@@ -683,7 +712,7 @@ class LeapQuantState:
                 if bool(bad.any()):
                     raise ValueError("LeapQuant input contains non-finite values")
                 if next_state is not None:
-                    self.quantize_(next_state)
+                    self._quantize_state(next_state, consume=True)
                 else:
                     self.buffer_keys[:, :, index].copy_(staged_key)
                     self.buffer_updates[:, :, index].copy_(staged_update)
@@ -712,7 +741,7 @@ class LeapQuantState:
         )
 
         if index + 1 == self.config.window:
-            self.quantize_(next_state)
+            self._quantize_state(next_state, consume=True)
         else:
             self.buffer_keys[:, :, index].copy_(buffered_key)
             self.buffer_updates[:, :, index].copy_(buffered_update)
