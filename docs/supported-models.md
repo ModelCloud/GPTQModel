@@ -5034,6 +5034,14 @@ waveform processor without a tokenizer. Pass mono audio to
 GPTQ and plain AWQ pack six linears per encoder layer. The frontend,
 positional convolutions, projector and classifier stay dense.
 
+### Data2Vec Audio frame classification
+
+For `Data2VecAudioForAudioFrameClassification`, use the same 16 kHz waveform
+processor as above. Logits have shape `[batch, frames, labels]` and include
+padded frames. The frame classifier and optional layer weights stay dense
+during GPTQ and plain AWQ. CPU validation used the pretrained base encoder
+with a seeded three-label head. Task accuracy remains unverified.
+
 ### Data2Vec Audio encoder
 
 For frame features, use a local copy of the

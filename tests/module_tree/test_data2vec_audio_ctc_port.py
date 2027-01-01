@@ -19,12 +19,15 @@ from gptqmodel import (
 )
 from gptqmodel.models.definitions.data2vec_audio import (
     Data2VecAudioClassificationQModel,
+    Data2VecAudioFrameQModel,
     Data2VecAudioCTCQModel,
     Data2VecAudioEncoderQModel,
 )
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.data2vec_audio.configuration import Data2VecAudioConfig
-from gptqmodel.models.ports.data2vec_audio.modeling import Data2VecAudioForCTC, Data2VecAudioForSequenceClassification
+from gptqmodel.models.ports.data2vec_audio.modeling import (
+    Data2VecAudioForAudioFrameClassification, Data2VecAudioForCTC, Data2VecAudioForSequenceClassification,
+)
 from gptqmodel.models.ports.wav2vec2.checkpoint import checkpoint_key
 from gptqmodel.models.ports.wav2vec2.processing import Wav2Vec2FeatureExtractor
 
@@ -208,12 +211,16 @@ def test_standalone_encoder_round_trip(tmp_path, encoder_checkpoint, method):
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 @torch.no_grad()
-def test_classifier_round_trip(tmp_path, method):
+@pytest.mark.parametrize(("task", "wrapper", "shape"), [
+    (Data2VecAudioForSequenceClassification, Data2VecAudioClassificationQModel, (2, 3)),
+    (Data2VecAudioForAudioFrameClassification, Data2VecAudioFrameQModel, (2, 39, 3)),
+])
+def test_classifier_round_trip(tmp_path, method, task, wrapper, shape):
     config = Data2VecAudioConfig(**settings(
-        architectures=["Data2VecAudioForSequenceClassification"], classifier_proj_size=16,
+        architectures=[task.__name__], classifier_proj_size=16,
         num_labels=3, use_weighted_layer_sum=True,
     ))
-    classifier = Data2VecAudioForSequenceClassification(config).eval()
+    classifier = task(config).eval()
     classifier.layer_weights.copy_(torch.tensor([1., 2., 3.]))
     classifier.save(tmp_path)
     Wav2Vec2FeatureExtractor(return_attention_mask=True).save(tmp_path)
@@ -221,18 +228,31 @@ def test_classifier_round_trip(tmp_path, method):
                    offload=OffloadConfig(enabled=False), fallback=None)
     options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH}
     model = GPTQModel.load(tmp_path, quantization=quant, **options)
-    assert type(model) is Data2VecAudioClassificationQModel
+    assert type(model) is wrapper
     rows = [model.processor(signal, sampling_rate=16000) for signal in waveforms()]
     model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     batch = model.processor(waveforms(), sampling_rate=16000)
     logits = model(**batch).logits
-    assert logits.shape == (2, 3) and torch.isfinite(logits).all()
+    assert logits.shape == shape and torch.isfinite(logits).all()
     model.save(tmp_path / "packed")
     packed = GPTQModel.load(tmp_path / "packed", placement=PlacementConfig(device="cpu"), **options)
-    assert type(packed) is Data2VecAudioClassificationQModel
+    assert type(packed) is wrapper
     for layer in packed.model.data2vec_audio.encoder.layers:
         assert sum(hasattr(module, "qweight") for module in layer.modules()) == 6
     for name, value in classifier.state_dict().items():
         if name.startswith(("classifier.", "projector.", "layer_weights")):
             torch.testing.assert_close(packed.model.state_dict()[name], value.bfloat16(), atol=0, rtol=0)
     torch.testing.assert_close(packed(**packed.processor(waveforms(), sampling_rate=16000)).logits, logits, atol=0, rtol=0)
+
+
+@torch.no_grad()
+def test_weighted_frame_scores_preserve_padded_steps():
+    transformers = pytest.importorskip("transformers")
+    options = settings(architectures=["Data2VecAudioForAudioFrameClassification"], num_labels=3,
+                       use_weighted_layer_sum=True)
+    reference = transformers.Data2VecAudioForAudioFrameClassification(transformers.Data2VecAudioConfig(**options)).eval()
+    reference.layer_weights.copy_(torch.tensor([2., 1., 3.]))
+    model = Data2VecAudioForAudioFrameClassification(Data2VecAudioConfig(**options)).eval()
+    model.load_state_dict({checkpoint_key(k): v for k, v in reference.state_dict().items()})
+    batch = Wav2Vec2FeatureExtractor(return_attention_mask=True)(waveforms(), sampling_rate=16000)
+    torch.testing.assert_close(model(**batch).logits, reference(**batch).logits, atol=1e-5, rtol=1e-4)
