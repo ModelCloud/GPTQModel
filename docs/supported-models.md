@@ -204,7 +204,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SwiftFormer L3 classification and features](#swiftformer-l3) | `swiftformer` |
 | [ConvNeXt V2 Tiny features and classification](#convnext-v2-tiny) | `convnextv2` |
 | [Data2Vec Vision Base](#data2vec-vision-base) | `data2vec-vision` |
-| [DeiT Tiny Distilled features and classification](#deit-tiny-distilled) | `deit` |
+| [DeiT features, classification and masked image modeling](#deit-tiny-distilled) | `deit` |
 | [VideoMAE Base](#videomae-video-classification), [VideoMAE features](#videomae-features), [VideoMAE reconstruction](#videomae-reconstruction) | `videomae` |
 | [ViViT B/16x2](#vivit-video-classification), [video features](#vivit-features) | `vivit` |
 | [TimeSformer Base](#timesformer-video-classification), [video features](#timesformer-video-features) | `timesformer` |
@@ -1755,6 +1755,18 @@ for `DeiTModel`. This packs 12 projections in the final two blocks and keeps
 the first ten blocks dense. On one held-out photo, cosine similarity to FP32
 features rose from 0.9075 to 0.9964 for GPTQ and from 0.7891 to 0.9952 for
 plain AWQ. Check this tradeoff on your own images.
+
+[DiT Base Manuscripts](https://huggingface.co/davanstrien/dit-base-manuscripts/tree/955fd885fe5ef3d6ffd67824cd1eb48437a53c9c)
+uses `DeiTForMaskedImageModeling`. Load it with `convert_bin=True` and pass
+the processor output with a boolean `bool_masked_pos` of shape `[batch, 196]`.
+Mark hidden patches true in row-major order on the 14 by 14 grid. The model
+returns `reconstruction` with shape `[batch, 3, 224, 224]` and the mean
+absolute error over hidden pixels as `loss`. Omit the mask to reconstruct
+all visible patches without computing a loss.
+
+Include masks with calibration images when targeting masked reconstruction.
+GPTQ and plain AWQ pack all 72 encoder projections. The mask embedding and
+pixel reconstruction decoder stay dense.
 
 ### VideoMAE reconstruction
 

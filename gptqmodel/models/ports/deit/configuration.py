@@ -13,5 +13,6 @@ class DeiTConfig(ViTConfig):
             ["DeiTForImageClassificationWithTeacher"],
             ["DeiTForImageClassification"],
             ["DeiTModel"],
+            ["DeiTForMaskedImageModeling"],
         ):
             raise ValueError(f"Unsupported DeiT architecture {self.architectures}")

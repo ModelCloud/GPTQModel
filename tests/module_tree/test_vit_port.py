@@ -23,7 +23,7 @@ from gptqmodel import (
 from gptqmodel.models.auto import select_model_definition
 from gptqmodel.models.definitions.beit import BeitQModel
 from gptqmodel.models.definitions.data2vec_vision import Data2VecVisionFeaturesQModel, Data2VecVisionQModel
-from gptqmodel.models.definitions.deit import DeiTQModel
+from gptqmodel.models.definitions.deit import DeiTMaskedQModel, DeiTQModel
 from gptqmodel.models.definitions.ijepa import IJepaQModel
 from gptqmodel.models.definitions.vit import ViTMaskedQModel, ViTQModel
 from gptqmodel.models.definitions.vit_msn import ViTMSNQModel
@@ -40,6 +40,7 @@ from gptqmodel.models.ports.deit.configuration import DeiTConfig
 from gptqmodel.models.ports.deit.modeling import (
     DeiTForImageClassification,
     DeiTForImageClassificationWithTeacher,
+    DeiTForMaskedImageModeling,
     DeiTModel,
 )
 from gptqmodel.models.ports.ijepa.configuration import IJepaConfig
@@ -168,7 +169,28 @@ def test_deit_released_projection_plan():
         owners = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
         assert {name for name in owners if plan.find(name).quantize} == _PROJECTIONS
     with pytest.raises(ValueError, match="Unsupported DeiT"):
-        DeiTConfig(architectures=["DeiTForMaskedImageModeling"])
+        DeiTConfig(architectures=["DeiTForSemanticSegmentation"])
+
+
+def test_deit_manuscripts_projection_plan():
+    config = DeiTConfig.load(Path(__file__).parents[1] / "fixtures/ports/deit/masked")
+    with torch.device("meta"):
+        model = DeiTForMaskedImageModeling(config)
+    plan = ModulePlan.from_tree(DeiTMaskedQModel.module_tree)
+    for layer in model.deit.encoder.layers:
+        owners = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
+        assert {name for name in owners if plan.find(name).quantize} == _PROJECTIONS
+    released = {
+        "embeddings.cls_token": (1, 1, 768),
+        "embeddings.distillation_token": (1, 1, 768),
+        "embeddings.mask_token": (1, 1, 768),
+        "embeddings.position_embeddings": (1, 198, 768),
+    }
+    _check_encoder_inventory(
+        model, released, deit_key, "d53409deae9446ad0f85517ae0fdfc59037c5284d274e70cc5474f954e25925e",
+        prefix="deit.",
+        head={"decoder.0.weight": (768, 768, 1, 1), "decoder.0.bias": (768,)},
+    )
 
 
 def test_deit_feature_inventory():
@@ -259,6 +281,7 @@ _MASKED = pytest.mark.parametrize(
     "config_cls,model_cls,key_fn,prefix,definition",
     [
         (ViTConfig, ViTForMaskedImageModeling, checkpoint_key, "vit.", ViTMaskedQModel),
+        (DeiTConfig, DeiTForMaskedImageModeling, deit_key, "deit.", DeiTMaskedQModel),
     ],
 )
 
@@ -446,7 +469,8 @@ def test_ijepa_released_projection_plan():
         assert {name for name in owners if plan.find(name).quantize} == _PROJECTIONS
 
 
-def _check_encoder_inventory(model, released, key_fn, expected_digest):
+def _check_encoder_inventory(task, released, key_fn, expected_digest, *, prefix="", head=None):
+    model = task.base_model
     for leaf in ("weight", "bias"):
         released[f"embeddings.patch_embeddings.projection.{leaf}"] = model.embedder.patch_embedding.get_parameter(leaf).shape
     slots = {
@@ -466,6 +490,9 @@ def _check_encoder_inventory(model, released, key_fn, expected_digest):
                 if leaf == "bias" and new == "self_attn.k" and layer.self_attn.k.bias is None:
                     continue
                 released[f"encoder.layer.{i}.{old}.{leaf}"] = layer.get_parameter(f"{new}.{leaf}").shape
-    assert {key_fn(k): shape for k, shape in released.items()} == {k: t.shape for k, t in model.state_dict().items()}
+    released = {prefix + name: shape for name, shape in released.items()}
+    if head:
+        released.update(head)
+    assert {key_fn(k): shape for k, shape in released.items()} == {k: t.shape for k, t in task.state_dict().items()}
     digest = hashlib.sha256(json.dumps(released, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     assert digest == expected_digest
