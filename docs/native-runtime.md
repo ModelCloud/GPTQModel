@@ -142,13 +142,31 @@ fallback. The fused call counter measures eager execution only. Each kernel
 declares its own packed layout. Unsupported layouts use ordinary projections.
 
 By default tracing uses the original projections. Experimental
-`trace_fusion=True` with `fusion=True` allows a guarded custom operator for
-eligible biased TorchLinear GPTQ INT4 groups in FP16 or BF16 inference. It
-decodes into a dense combined weight and can increase both latency and peak
-memory. Benchmark it for your workload before enabling it.
+`trace_fusion=True` with `fusion=True` allows eligible biased TorchLinear GPTQ
+INT4 groups in FP16 or BF16 inference to run inside the compiled graph.
+On NVIDIA CUDA (SM80 or newer), an NVRTC kernel reads packed views directly.
+Both paths combine decoding, FP32 accumulation and bias in one launch. Group
+indices stay on the device. Unsupported layouts and CPU inputs bypass this
+operator and use the original projections. Benchmark the actual model before
+enabling this option.
 
 `stream_workspace_bytes` limits the combined weight tile buffers for each
 streaming TorchLinear call. The minimum is 64 columns times input width,
 buffer count and activation element size. This setting does not enable
-streaming or limit outputs, other temporary tensors or the dense trace operator.
+streaming or limit outputs, other temporary tensors or the native projection output.
 Marlin lock buffers are reused per stream. QQQ scratch is local to each call.
+
+### Compiled INT4 projection
+
+| Field | Contract |
+| --- | --- |
+| Operation | For each output column, decode (code − zero) × scale using the source group map, multiply by the input, reduce over K, add the checkpoint bias once and round. |
+| Regimes | With M flattened tokens, K input columns and N combined outputs, M ≤ 256, K ≤ 128 and N ≤ 4096 use a scalar FMA loop. Other eligible shapes use warp MMA tiles of 16 × 8 × 16 with zero-filled tails. |
+| Dispatch | Explicit trace fusion during inference on two or three eligible biased TorchLinear INT4 projections. Requires contiguous activations, nonempty dimensions, K and each output width divisible by eight, M ≤ 1,048,560 and signed 32-bit indexing. See `_FusionGroup._trace_projection` for hook, adapter, scale and streaming exclusions. |
+| Layouts | INT32 packed weights along K and zeros along N, unit column stride, separate contiguous INT32 group maps, matching half or bfloat16 scales and biases. The contiguous combined output is split into views. |
+| Numerics | Round decoded weights to the input dtype. Accumulate and add bias in FP32. Compare with the independent double precision test reduction rounded to the output dtype using PyTorch default close tolerances. |
+| Determinism | Fixed order within each variant, no atomics or split K. Changing batch size can switch variants and rounding order. |
+| Architecture | NVIDIA SM80 and newer via NVRTC. Tested on NVIDIA PG506-230. |
+| Resources | No shared memory, dense weight or global scratch. The launch uses 32 or 128 threads per block. Register use depends on the compiled target. |
+| Runtime | The graph contains a GPTQModel custom operator. The driver launches on the input device and current stream. Warm the kernel before capture. No separate CUDA graph support claim. |
+| Selectability | Set `trace_fusion=False` to bypass this operator. The independent PyTorch oracle lives in `tests/test_execution_plan.py`. |

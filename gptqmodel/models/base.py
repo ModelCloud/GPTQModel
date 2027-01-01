@@ -6442,9 +6442,16 @@ class BaseQModel(nn.Module):
                 module.stream_workspace_bytes = config.stream_workspace_bytes
         for group in getattr(getattr(self, "_fusion_plan", None), "groups", ()):
             group.trace_fusion = config.trace_fusion
-            if config.trace_fusion and group.kernel.layout == "gptq":
+            if group.kernel.layout == "gptq":
                 for leaf in group.modules:
-                    leaf._ensure_decode_caches()
+                    if (config.trace_fusion and leaf.bits == 4 and leaf.qweight.is_cuda
+                            and not torch.version.hip and leaf.g_idx is not None):
+                        leaf._trace_group_indices = True
+                        leaf.g_idx = leaf.g_idx.to(leaf.qweight.device)
+                    else:
+                        vars(leaf).pop("_trace_group_indices", None)
+                    if config.trace_fusion:
+                        leaf._ensure_decode_caches()
             if changed_workspace.intersection(group.modules):
                 group.invalidate()
 

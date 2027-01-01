@@ -76,6 +76,15 @@ def test_traceable_projection(device, dtype, family):
     wrapper, _ = _wrapper(device=device, dtype=dtype, automatic=False)
     wrapper.optimize(OptimizationConfig(fusion=True, trace_fusion=True, compile_prefill=True, backend="eager"))
     group = next(group for group in wrapper._fusion_plan.groups if group.decision.family == family)
+    if device == "cpu":
+        x = torch.randn(1, 1, 64, dtype=dtype)
+        assert group._trace_projection(x) is None
+        if family == "gate_up":
+            compiled = torch.compile(group.parent, backend="eager", fullgraph=True)
+            torch.testing.assert_close(compiled(x), group.parent_forward(x))
+        return
+    if torch.version.hip or torch.cuda.get_device_capability()[0] < 8:
+        pytest.skip("Native INT4 projection requires NVIDIA SM80 or newer")
     graphs = []
 
     def backend(gm, example_inputs):
@@ -118,3 +127,37 @@ def test_replacing_projection_policy():
     wrapper.optimize(OptimizationConfig(fusion=True))
     assert leaf.stream_workspace_bytes is None
     assert not any(group.trace_fusion for group in wrapper._fusion_plan.groups)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason="NVIDIA CUDA")
+@pytest.mark.parametrize("k", [64, 264, 4096])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@torch.inference_mode()
+def test_compiled_projection_strided_groups(k, dtype):
+    from gptqmodel.nn_modules.qlinear._projection_op import project_int4_group
+
+    if torch.cuda.get_device_capability()[0] < 8:
+        pytest.skip("Native INT4 projection requires NVIDIA SM80 or newer")
+    torch.manual_seed(17)
+    x = torch.randn(35, k, device="cuda", dtype=dtype)
+    operands = []
+    for width in (72, 24, 40):
+        def words(rows, cols):
+            return torch.randint(-2**31, 2**31, (rows, cols + 8), device="cuda", dtype=torch.int32)[:, :cols]
+
+        operands.extend((
+            words(k // 8, width), words(5, width // 8),
+            torch.randn(5, width, device=x.device, dtype=x.dtype) / (512 if k == 4096 else 64),
+            torch.randint(0, 5, (k,), device=x.device, dtype=torch.int32),
+            torch.randn(width, device=x.device, dtype=x.dtype),
+        ))
+    compiled = torch.compile(project_int4_group, fullgraph=True)
+    expected = []
+    shifts = torch.arange(0, 32, 4, device=x.device)
+    for i in range(0, len(operands), 5):
+        w, z, scales, groups, bias = operands[i:i + 5]
+        codes = ((w[:, None, :] >> shifts[:, None]) & 15).reshape(k, -1)
+        zeros = ((z[..., None] >> shifts) & 15).reshape_as(scales)
+        weight = ((codes - zeros[groups]) * scales[groups].float()).to(dtype)
+        expected.append((x.double() @ weight.double() + bias.double()).to(dtype))
+    torch.testing.assert_close(compiled(x, operands), torch.cat(expected, dim=1))

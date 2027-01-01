@@ -24,7 +24,7 @@ from types import CellType, FunctionType, MethodType
 import torch
 
 from ..nn_modules.qlinear import _check_forward_dtype
-from ..nn_modules.qlinear._projection_op import project_int4_group
+from ..nn_modules.qlinear._projection_op import HAS_NATIVE_PROJECTION, project_int4_group
 from ..nn_modules.qlinear._runtime_cache import tensor_cache_key
 from ..utils.marlin import marlin_pad_dim, replace_parameter
 from ..utils.model import get_layers_with_prefixes
@@ -886,8 +886,12 @@ class _FusionGroup:
 
     def _trace_projection(self, x):
         if (not self.trace_fusion or self.kernel.layout != "gptq" or torch.is_grad_enabled()
-                or x.dtype not in (torch.float16, torch.bfloat16) or x.device.type not in ("cpu", "cuda")
-                or x.numel() == 0 or x.shape[-1] % 8):
+                or x.dtype not in (torch.float16, torch.bfloat16) or not x.is_cuda
+                or not HAS_NATIVE_PROJECTION or torch.cuda.get_device_capability(x.device)[0] < 8
+                or not x.is_contiguous() or len(self.modules) not in (2, 3)
+                or x.numel() == 0 or x.shape[-1] % 8 or x.numel() >= 2**31
+                or x.numel() // x.shape[-1] > 65535 * 16
+                or max(x.shape[-1], x.numel() // x.shape[-1]) * sum(self.widths) >= 2**31):
             return None
         operands = []
         for name, module in zip(self.names, self.modules):
@@ -903,12 +907,16 @@ class _FusionGroup:
                     or module.qzeros.shape != (module.scales.shape[0], module.out_features // 8)
                     or module.scales.shape[1] != module.out_features
                     or module.bias is None or module.bias.dtype != x.dtype or module.scales.dtype != x.dtype
-                    or module.g_idx.numel() != module.in_features or module.qweight.dtype != torch.int32
+                    or module.bias.shape != (module.out_features,) or not module.bias.is_contiguous()
+                    or module.g_idx.shape != (module.in_features,) or not module.g_idx.is_contiguous()
+                    or module.g_idx.dtype != torch.int32 or module.qweight.dtype != torch.int32
                     or module.qzeros.dtype != torch.int32 or module.out_features % 8
                     or not (module._decode_fit_cache or {}).get(x.dtype, False)):
                 return None
             tensors = (module.qweight, module.qzeros, module.scales, module.g_idx.to(x.device), module.bias)
             if any(t.device != x.device for t in tensors):
+                return None
+            if any(t.stride(1) != 1 or t.stride(0) * t.shape[0] >= 2**31 for t in tensors[:3]):
                 return None
             operands.extend(tensors)
         for module in self.modules:
@@ -1049,6 +1057,7 @@ class _FusionGroup:
         if self.installed_forward is not None and self.parent.forward is self.installed_forward:
             self.parent.forward = self.native_forward
         for module, clear, installed in zip(self.modules, self.original_clears, self.installed_clears):
+            vars(module).pop("_trace_group_indices", None)
             if vars(module).get("clear_weight_cache") is not installed:
                 continue
             if clear is None:

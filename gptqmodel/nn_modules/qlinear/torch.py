@@ -1862,7 +1862,7 @@ class TorchLinear(PackableQuantLinear):
         self._embedding_row_state = None
 
     def _maybe_offload_g_idx_to_cpu(self):
-        if self.training or self.g_idx is None:
+        if self.training or self.g_idx is None or getattr(self, "_trace_group_indices", False):
             return
         if self.g_idx.device.type not in {"cuda", "xpu", "npu"}:
             return
