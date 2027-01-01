@@ -17518,6 +17518,150 @@ both `test_trainer_large_block_peak_bounded_cuda` cases fail; after the change
 all 14 new nodes pass, and the full-plane oracle cases match outputs and every
 gradient bitwise.
 
+## OmniQuant processor capture and result scratch
+
+`OmniQuantProcessor` in
+[omniquant_processor.py](../gptqmodel/looper/omniquant_processor.py) runs
+before block training, during peak-statistic capture and after training while
+it folds and quantizes each projection.  Four residual copies survived the
+earlier trainer and LET-fold reductions:
+
+1. `_weight_peaks` computed `weight.float().abs().amax(dim=0)`, allocating a
+   full FP32 weight plane, a full FP32 `abs` plane, and (on CUDA) a dim-0
+   reduction workspace proportional to the input plane for every anchor.
+2. `_collect_activation_peaks` copied each activation plane to FP32, indexed
+   it with the keep mask into another full plane, then materialized a full
+   `abs` plane before the reduction.
+3. `_clone_to` called `.clone().to(device)`, so a cross-device replay value
+   allocated a same-device clone before the destination copy.
+4. `_optimize_and_prepare_layer` kept the `OmniQuantBlockTrainer` (and its
+   full float32 block copy) alive while building every folded/quantized
+   projection, retained the layer's calibration inputs and targets until the
+   method returned, and called `.clone()` after `.to()` for replay weights,
+   packer weights, scales, zeros, biases and `g_idx`, duplicating each plane
+   even when `.to()` had already produced a fresh tensor.
+
+### Old and new tensor lifecycle
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-plane peaks, retained trainer, duplicate result clones"]
+        W0["anchor weight"] --> F0["float() full plane"] --> A0["abs() full plane"] --> M0["amax(dim=0)<br/>device workspace"]
+        X0["activation rows"] --> XF0["float() full plane"] --> XK0["keep-mask copy"] --> XA0["abs() full plane"] --> XM0["amax(dim=0)"]
+        C0["cross-device value"] --> C1["clone() on source device"] --> C2["to(device) copy"]
+        B0["block training copy"] --> R0["results loop: trainer block still live"]
+        R0 --> Q0["fake_quant result plane"]
+        Q0 --> D0["to(dtype/device) then clone()<br/>for replay, pack, scales, zeros, bias"]
+        S0["layer state inputs + targets"] --> R0
+    end
+    style F0 fill:#ffccc7,stroke:#cf1322
+    style A0 fill:#ffccc7,stroke:#cf1322
+    style M0 fill:#ffccc7,stroke:#cf1322
+    style XF0 fill:#ffccc7,stroke:#cf1322
+    style XK0 fill:#ffccc7,stroke:#cf1322
+    style XA0 fill:#ffccc7,stroke:#cf1322
+    style C1 fill:#ffccc7,stroke:#cf1322
+    style D0 fill:#ffccc7,stroke:#cf1322
+    style R0 fill:#ffccc7,stroke:#cf1322
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: chunked reductions, single copy, released trainer and shared planes"]
+        W1["anchor weight"] --> WC1["512-row chunks"] --> WM1["1-D max/min per column"]
+        X1["activation rows"] --> XC1["512-row chunks<br/>mask applied per chunk"] --> XM1["1-D max/min per column"]
+        C3["cross-device value"] --> C4["to(device, copy=True)<br/>one copy"]
+        B1["block training copy"] --> T1["trainer.train"]
+        T1 --> E1["extract let_scales + lwc_factors"] --> R1["del trainer"]
+        R1 --> R2["clear layer inputs/targets"]
+        R2 --> Q1["per-projection fold + fake_quant"]
+        Q1 --> Q2["del folded + result"]
+        Q2 --> D1["to(target dtype/device) once<br/>no trailing clone"]
+        D1 --> SH1{"already CPU FP32?"}
+        SH1 -- yes --> SH2["replay_weight and pack_wq<br/>share the freshly allocated plane"]
+        SH1 -- no --> SH3["separate converted plane"]
+    end
+    style WC1 fill:#d9f7be,stroke:#237804
+    style WM1 fill:#d9f7be,stroke:#237804
+    style XC1 fill:#d9f7be,stroke:#237804
+    style XM1 fill:#d9f7be,stroke:#237804
+    style C4 fill:#d9f7be,stroke:#237804
+    style R1 fill:#d9f7be,stroke:#237804
+    style R2 fill:#d9f7be,stroke:#237804
+    style Q2 fill:#d9f7be,stroke:#237804
+    style D1 fill:#d9f7be,stroke:#237804
+    style SH2 fill:#d9f7be,stroke:#237804
+```
+
+`_column_abs_peak` reduces `[rows, columns]` in row chunks of at most 512
+rows, applies the keep mask inside each chunk, and folds chunk maxima and
+minima into 1-D vectors before taking `max(max, -min).abs().float()`.  This is
+bitwise equal to the full-plane `float().abs().amax(dim=0)` result for finite
+FP16, BF16, FP32 and FP64 inputs because min/max selection, negation, abs and
+monotonic float conversion commute with chunking.  Empty batches, zero rows,
+all-false masks, dead columns and negative-only columns are handled by the
+same path.  `_clone_to` copies once when source and destination devices differ
+and clones once when they match.  After training, the 1-D LET scales and LWC
+factors are detached copies, so the trainer and its full float32 block copy
+are released before the per-projection result planes are built.
+
+### Scratch contract
+
+| Plane or copy | Before | After | Lifetime |
+| --- | --- | --- | --- |
+| Weight peak cast | Full FP32 `[out, in]` plane per anchor | No full-plane cast; chunked min/max in source dtype | One anchor call |
+| Weight peak abs | Full FP32 `abs` plane plus CUDA dim-0 workspace | 1-D `max(max, -min)` reduction | One chunk |
+| Activation peak cast | Full FP32 activation plane | Chunked reduction in source dtype | One chunk |
+| Activation mask | Full `rows[keep]` plane | Per-chunk boolean selection | One chunk |
+| Activation abs/workspace | Full `abs` plane plus dim-0 reduction workspace | 1-D `max(max, -min)` reduction | One chunk |
+| Cross-device replay value | Same-device clone then destination copy | One destination copy | One replay call |
+| Training block copy | Retained through all projection results | Released after 1-D factors/scales are extracted | Until result loop starts |
+| Captured calibration buffers | Retained through result construction | Cleared before result construction | Until training completes |
+| Folded/projection result | Prior iteration's planes held by loop locals | `del folded, folded_bias, result` per projection | One projection |
+| Replay / pack / scale / zero / bias / `g_idx` | `.to(...).clone()` on freshly allocated tensors | Convert once; no trailing clone; CPU FP32 replay and pack share the same plane | Until `process()`/finalize |
+
+### Measured impact
+
+Measured with
+[scripts/bench_omniquant_scratch.py](../scripts/bench_omniquant_scratch.py),
+which loads the base checkout's `omniquant_processor.py` in the same process,
+alternates arms through [scripts/bench_ab.py](../scripts/bench_ab.py), and
+reports the `TorchDispatchMode` live-storage peak plus
+`torch.cuda.max_memory_allocated` delta above resident inputs.  Hardware:
+NVIDIA GeForce RTX 4090 (GPU 4, 1 MiB used / 0% before the run) and the same
+host's CPU, Python 3.14.4, torch 2.15.0+cu132.  The host was shared with other
+workers (load average 131-171 during the runs), so CPU wall-clock noise was
+large and is reported explicitly.  GPU cases used hidden 2048, MLP 4096,
+sequence 32, one epoch, 4 alternating rounds, 1 iteration per sample; micro
+cases used 4 rounds and 5 iterations.  Peak values are exact live/allocator
+measurements; latency is the median from `bench_ab`.
+
+| Case | Device | Peak before | Peak after | Change | Latency before | Latency after | Noise floor |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `_weight_peaks` 2048x2048 | RTX 4090 | 48.01 MiB CUDA / 16.01 MiB live | **0.05 MiB / 0.05 MiB** | -47.96 MiB (-99.9%) | 26.1 us | 85.3 us | 3.0%, 0.31x |
+| `_collect_activation_peaks` 2x512x2048 FP16 | RTX 4090 | 36.01 MiB CUDA / 20.01 MiB live | **4.03 MiB / 4.03 MiB** | -32.0 MiB (-88.8%) | 49.1 us | 85.2 us | 6.7%, 0.58x |
+| `_clone_to` CPU->GPU 2048x2048 FP32 | RTX 4090 | 16.00 MiB CUDA / 32.00 MiB live | **16.00 MiB / 16.00 MiB** | live -16.0 MiB (-50%) | 11.03 ms | 1.40 ms | 9.6%, 7.9x |
+| `_optimize_and_prepare_layer` 2048/4096 seq 32 FP32 | RTX 4090 | 519.78 MiB CUDA / 652.34 MiB live | **411.78 MiB / 454.80 MiB** | -108.0 MiB (-20.8%) CUDA | 931.2 ms | 617.3 ms | 49.0%, 1.51x |
+| `_optimize_and_prepare_layer` 2048/4096 seq 32 FP16 | RTX 4090 | 471.91 MiB CUDA / 604.46 MiB live | **460.41 MiB / 460.41 MiB** | -11.5 MiB (-2.4%) CUDA | 540.8 ms | 459.4 ms | 33.1%, within noise |
+| `_optimize_and_prepare_layer` 1024/2048 seq 16 FP32 | CPU | 187.29 MiB live | **127.39 MiB live** | -59.90 MiB (-32.0%) | 275.6 ms | 269.3 ms | 782.6%, within noise |
+| `_weight_peaks` 1024x1024 | CPU | 4.00 MiB live | **0.02 MiB live** | -3.98 MiB (-99.5%) | 20.6 ms | 33.8 ms | 19.5%, 0.61x |
+| `_collect_activation_peaks` 2x512x1024 FP32 | CPU | 8.00 MiB live | **4.02 MiB live** | -3.98 MiB (-49.8%) | 18.9 ms | 29.3 ms | 23.9%, 0.65x |
+
+The chunked peak reductions add tens of microseconds of Python/reduction
+launch overhead per anchor (absolute, not model-scale) while eliminating full
+planes and CUDA reduction workspaces; the absolute cost is negligible against
+the block optimizer's seconds-to-minutes per layer.  The processor result
+path saves 108-197 MiB at the 2048/4096 block and also reduces latency by
+avoiding redundant full-plane clones, though the shared host inflated the
+noise floor.  Inference decode/prefill kernels are untouched by this change,
+so no inference timing is claimed.  The regression lives in
+[tests/test_omniquant_memory.py](../tests/test_omniquant_memory.py): on the
+unmodified base, 19 new nodes fail at peak/share assertions (for example the
+1024x1024 FP16 weight-peak live assertion 8.00 > 0.25 MiB, activation-peak
+live 5.00 > 1.06 MiB, and processor result peak 9.01 > 7.5 MiB); on the change
+all 23 new nodes pass, with four mask/empty-batch parity controls passing on
+both.
+
 ## AWQ packing, affine rounding and repack scratch
 
 The AWQ checkpoint packers and standalone affine quantizer keep only the

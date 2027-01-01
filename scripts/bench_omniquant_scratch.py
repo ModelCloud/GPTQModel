@@ -23,9 +23,11 @@ from __future__ import annotations
 import argparse
 import gc
 import sys
+import threading
 import types
 import weakref
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Callable, Iterable
 
 
@@ -35,6 +37,7 @@ import torch
 import torch.nn as nn
 from torch.utils._python_dispatch import TorchDispatchMode
 
+from gptqmodel.looper.omniquant_processor import OmniQuantProcessor, _clone_to
 from gptqmodel.quantization.omniquant import OmniQuantBlockTrainer
 from scripts.bench_ab import ab, format_result
 
@@ -127,6 +130,100 @@ def _load_baseline(root: Path) -> types.ModuleType:
     return module
 
 
+def _load_baseline_processor(root: Path) -> types.ModuleType:
+    """Load the pre-change processor under ``gptqmodel.looper``."""
+
+    path = root / "gptqmodel/looper/omniquant_processor.py"
+    package = "gptqmodel.looper"
+    module = types.ModuleType(f"{package}._base_omniquant_processor")
+    module.__package__ = package
+    module.__file__ = str(path)
+    sys.modules[module.__name__] = module
+    exec(compile(path.read_text(), str(path), "exec"), module.__dict__)
+    return module
+
+
+class _Anchor(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.proj = nn.Identity()
+
+    def forward(self, x):
+        self.proj(x)
+        return x
+
+
+def _processor_fixture(cls, block, x, output):
+    roles = (
+        ("q", "self_attn.q"),
+        ("k", "self_attn.k"),
+        ("v", "self_attn.v"),
+        ("o", "self_attn.out"),
+        ("gate", "mlp.gate"),
+        ("up", "mlp.up"),
+        ("down", "mlp.down"),
+    )
+    qcfg = SimpleNamespace(
+        bits=4,
+        group_size=128,
+        lwc=True,
+        let=False,
+        alpha=0.5,
+        epochs=1,
+        lwc_lr=1e-2,
+        let_lr=1e-2,
+        weight_decay=0.0,
+    )
+    tasks = {}
+    for role, path in roles:
+        named = SimpleNamespace(
+            layer_index=0,
+            state={"projection_roles": (role,)},
+            name=path,
+            full_name=f"layers.0.{path}",
+        )
+        tasks[path] = {
+            "module": named,
+            "qcfg": SimpleNamespace(**vars(qcfg)),
+            "fwd_counter": 0,
+        }
+    inputs = [[x]]
+    outputs = [[output]]
+    state = {
+        "inputs": inputs,
+        "targets": outputs,
+        "kwargs": [{}],
+        "attention_masks": None,
+        "position_ids": None,
+        "layer": block,
+    }
+    plan = SimpleNamespace(
+        flagged=lambda kind: (
+            ("input_layernorm", "post_attn_layernorm") if kind == "norm" else ()
+        )
+    )
+    gptq_model = SimpleNamespace(
+        model=SimpleNamespace(
+            config=SimpleNamespace(
+                num_attention_heads=4,
+                num_key_value_heads=2,
+            )
+        ),
+        module_plan=lambda: plan,
+    )
+    processor = object.__new__(cls)
+    processor.qcfg = SimpleNamespace(lpcd=None)
+    processor.tasks = tasks
+    processor.gptq_model = gptq_model
+    processor._omni_lock = threading.Lock()
+    processor._omni_pristine = {0: block}
+    processor._omni_layer_state = {0: state}
+    processor._omni_results = {}
+    processor._omni_fold_meta = {}
+    processor._omni_clean_layer_inputs = {0: inputs}
+    return processor
+
+
 class _Block(nn.Module):
     def __init__(self, hidden: int, mlp: int):
         super().__init__()
@@ -195,6 +292,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--hidden", type=int, default=2048)
     parser.add_argument("--mlp", type=int, default=4096)
     parser.add_argument("--seq", type=int, default=32)
+    parser.add_argument(
+        "--cases",
+        choices=("all", "trainer", "processor"),
+        default="all",
+    )
+    parser.add_argument(
+        "--processor-dtype",
+        choices=("fp32", "fp16"),
+        default="fp32",
+    )
     args = parser.parse_args(argv)
     if args.rounds < 4:
         parser.error("--rounds must be at least 4")
@@ -231,46 +338,152 @@ def main(argv: list[str] | None = None) -> int:
         "post_attn_layernorm": ("mlp.gate", "mlp.up"),
     }
 
-    for let in (False, True):
-        def make_trainer(cls):
-            return cls(
-                block,
-                targets=targets,
-                norm_groups=norm_groups,
-                v_out=("self_attn.v", "self_attn.out"),
-                lwc=True,
-                let=let,
-                alpha=0.5,
-                group_size=128,
+    if args.cases in ("all", "trainer"):
+        for let in (False, True):
+            def make_trainer(cls):
+                return cls(
+                    block,
+                    targets=targets,
+                    norm_groups=norm_groups,
+                    v_out=("self_attn.v", "self_attn.out"),
+                    lwc=True,
+                    let=let,
+                    alpha=0.5,
+                    group_size=128,
+                )
+
+            def run(cls):
+                trainer = make_trainer(cls)
+                trainer.train(
+                    inputs=inputs,
+                    outputs=outputs,
+                    epochs=1,
+                    lwc_lr=1e-2,
+                    let_lr=1e-2,
+                    weight_decay=0.0,
+                )
+                return trainer
+
+            def base_fn():
+                return run(baseline.OmniQuantBlockTrainer)
+
+            def cand_fn():
+                return run(OmniQuantBlockTrainer)
+            ignore = (
+                list(block.parameters())
+                + list(block.buffers())
+                + [x]
+            )
+            _measure_case(
+                f"trainer_lwc{'_let' if let else ''}_{args.hidden}x{args.mlp}_seq{args.seq}",
+                base_fn,
+                cand_fn,
+                ignore,
+                device=device,
+                args=args,
+                iters=1,
+                sync=sync,
+                warm_device=warm_device,
             )
 
-        def run(cls):
-            trainer = make_trainer(cls)
-            trainer.train(
-                inputs=inputs,
-                outputs=outputs,
-                epochs=1,
-                lwc_lr=1e-2,
-                let_lr=1e-2,
-                weight_decay=0.0,
+    if args.cases in ("all", "processor"):
+        baseline_processor = _load_baseline_processor(args.baseline_root)
+        probe_processor = _processor_fixture(
+            OmniQuantProcessor, block, x, outputs[0][0]
+        )
+        base_peaks = _processor_fixture(
+            baseline_processor.OmniQuantProcessor, block, x, outputs[0][0]
+        )
+        weight_ignore = list(block.parameters()) + list(block.buffers())
+        _measure_case(
+            f"weight_peaks_{args.hidden}x{args.hidden}",
+            lambda: base_peaks._weight_peaks(
+                pristine=block, anchor_paths=["self_attn.v"]
+            ),
+            lambda: probe_processor._weight_peaks(
+                pristine=block, anchor_paths=["self_attn.v"]
+            ),
+            weight_ignore,
+            device=device,
+            args=args,
+            iters=5,
+            sync=sync,
+            warm_device=warm_device,
+        )
+
+        act_dtype = torch.float16 if device.type == "cuda" else torch.float32
+        act_x = torch.randn(2, 512, args.hidden, device=device, dtype=act_dtype)
+        anchor = _Anchor().to(device)
+        anchor_dev = torch.device(device)
+
+        def run_activation(processor_cls):
+            processor = object.__new__(processor_cls)
+            processor.gptq_model = None
+            return processor._collect_activation_peaks(
+                pristine=anchor,
+                anchor_paths=["proj"],
+                clean_inputs=[[act_x]],
+                layer_kwargs=[{}],
+                attention_masks=None,
+                position_ids=None,
+                device=anchor_dev,
             )
-            return trainer
 
-        def base_fn():
-            return run(baseline.OmniQuantBlockTrainer)
+        _measure_case(
+            f"activation_peaks_2x512x{args.hidden}_{str(act_dtype).split('.')[-1]}",
+            lambda: run_activation(baseline_processor.OmniQuantProcessor),
+            lambda: run_activation(OmniQuantProcessor),
+            [act_x],
+            device=device,
+            args=args,
+            iters=5,
+            sync=sync,
+            warm_device=warm_device,
+        )
 
-        def cand_fn():
-            return run(OmniQuantBlockTrainer)
-        ignore = (
-            list(block.parameters())
-            + list(block.buffers())
-            + [x]
+        if device.type == "cuda":
+            clone_x = torch.randn(2048, 2048)
+            _measure_case(
+                "clone_to_cpu_to_cuda_2048x2048_fp32",
+                lambda: baseline_processor._clone_to(clone_x, device),
+                lambda: _clone_to(clone_x, device),
+                [clone_x],
+                device=device,
+                args=args,
+                iters=2,
+                sync=sync,
+                warm_device=warm_device,
+            )
+
+        proc_dtype = (
+            torch.float16 if args.processor_dtype == "fp16" else torch.float32
+        )
+        proc_block = _Block(args.hidden, args.mlp).to(
+            device=device, dtype=proc_dtype
+        )
+        proc_x = torch.randn(
+            1, args.seq, args.hidden, device=device, dtype=proc_dtype
+        )
+        with torch.no_grad():
+            proc_output = proc_block(proc_x)
+
+        def run_optimize(cls):
+            processor = _processor_fixture(
+                cls, proc_block, proc_x, proc_output
+            )
+            processor._optimize_and_prepare_layer(0)
+            return processor
+
+        optimize_ignore = (
+            list(proc_block.parameters())
+            + list(proc_block.buffers())
+            + [proc_x, proc_output]
         )
         _measure_case(
-            f"trainer_lwc{'_let' if let else ''}_{args.hidden}x{args.mlp}_seq{args.seq}",
-            base_fn,
-            cand_fn,
-            ignore,
+            f"processor_optimize_{args.hidden}x{args.mlp}_seq{args.seq}_{args.processor_dtype}",
+            lambda: run_optimize(baseline_processor.OmniQuantProcessor),
+            lambda: run_optimize(OmniQuantProcessor),
+            optimize_ignore,
             device=device,
             args=args,
             iters=1,
