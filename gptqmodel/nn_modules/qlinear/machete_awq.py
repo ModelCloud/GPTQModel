@@ -219,6 +219,8 @@ class AwqMacheteLinear(AWQuantLinear):
             effective_group_size,
             zeros=qzeros_unpacked,
         )
+        # Only the narrow runtime table needs to survive the packed weight copies.
+        del qzeros_unpacked
         qweight_packed = qweight_packed.t().contiguous().t()
         prepacked = machete_prepack_B(
             qweight_packed,

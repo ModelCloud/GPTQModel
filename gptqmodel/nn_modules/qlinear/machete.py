@@ -296,6 +296,8 @@ class MacheteLinear(GPTQQuantLinear):
                 self.group_size,
                 zeros=qzeros_unpacked,
             )
+            # Only the narrow runtime table needs to survive the packed weight copies.
+            del qzeros_unpacked
 
         if self.desc_act:
             replace_parameter(

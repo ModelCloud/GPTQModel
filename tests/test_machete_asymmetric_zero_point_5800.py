@@ -11,6 +11,8 @@ here; the PR records that gap.
 
 from __future__ import annotations
 
+import gc
+import weakref
 from pathlib import Path
 from unittest.mock import patch
 
@@ -80,7 +82,7 @@ def test_forward_forwards_one_operand_dtype(
     assert module.qzeros.dtype == stored_dtype
 
 
-def _asymmetric_module(dtype, groups, cls=MacheteLinear):
+def _asymmetric_module(dtype, groups, cls=MacheteLinear, *, prepack=None):
     """Build a loaded asymmetric module from per-group ``(scale, code, zero)``."""
 
     in_features = 128 * len(groups)
@@ -118,7 +120,7 @@ def _asymmetric_module(dtype, groups, cls=MacheteLinear):
     with patch.object(
         module_module,
         "machete_prepack_B",
-        side_effect=lambda weight, **kwargs: weight.clone(),
+        side_effect=prepack or (lambda weight, **kwargs: weight.clone()),
     ):
         module.post_init()
     return module
@@ -238,3 +240,25 @@ def test_zero_point_must_be_exactly_representable():
     exact = zero_points_in_scale_dtype(scales[:, :2], zeros[:, :2])
     assert exact.dtype == torch.float8_e4m3fn
     assert exact.tolist() == [[0.0, 15.0]]
+
+
+@pytest.mark.parametrize("cls", [MacheteLinear, AwqMacheteLinear])
+def test_validation_zero_table_released_before_prepack(cls):
+    backend = machete if cls is MacheteLinear else machete_awq
+    validate = backend.validate_packed_narrow_products
+    tables = []
+
+    def track_validation(*args, zeros, **kwargs):
+        assert zeros.dtype == torch.int32
+        tables.append(weakref.ref(zeros))
+        return validate(*args, zeros=zeros, **kwargs)
+
+    def prepack(weight, **kwargs):
+        gc.collect()
+        assert len(tables) == 1
+        assert tables[0]() is None
+        return weight.clone()
+
+    with patch.object(backend, "validate_packed_narrow_products", track_validation):
+        module = _asymmetric_module(torch.float16, [(0.5, 14, 10)], cls, prepack=prepack)
+    assert torch.equal(module.qzeros, torch.full_like(module.qzeros, 10))
