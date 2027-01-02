@@ -19,6 +19,7 @@ from gptqmodel.models.definitions.bert_decoders import MegatronBertDecoderQModel
 from gptqmodel.models.definitions.megatron_bert import (
     MegatronBertEncoderQModel,
     MegatronBertMaskedLMQModel,
+    MegatronBertMultipleChoiceQModel,
     MegatronBertQuestionAnsweringQModel,
     MegatronBertSequenceQModel,
     MegatronBertTokenQModel,
@@ -28,6 +29,7 @@ from gptqmodel.models.ports.bert.checkpoint import checkpoint_key
 from gptqmodel.models.ports.megatron_bert.modeling import (
     MegatronBertConfig,
     MegatronBertForMaskedLM,
+    MegatronBertForMultipleChoice,
     MegatronBertForQuestionAnswering,
     MegatronBertForSequenceClassification,
     MegatronBertForTokenClassification,
@@ -51,6 +53,7 @@ def test_megatron_bert_encoder_selection():
 @pytest.fixture(params=[
     (MegatronBertModel, MegatronBertEncoderQModel),
     (MegatronBertForMaskedLM, MegatronBertMaskedLMQModel),
+    (MegatronBertForMultipleChoice, MegatronBertMultipleChoiceQModel),
     (MegatronBertForQuestionAnswering, MegatronBertQuestionAnsweringQModel),
     (MegatronBertForSequenceClassification, MegatronBertSequenceQModel),
     (MegatronBertForTokenClassification, MegatronBertTokenQModel),
@@ -68,7 +71,11 @@ def reference(tmp_path, request):
     return model, native, definition
 
 
-def _batch():
+def _batch(definition=None):
+    if definition is MegatronBertMultipleChoiceQModel:
+        batch = {k: torch.stack((v, v.flip(0), v), dim=1) for k, v in _batch().items()}
+        batch["input_ids"][:, 2, 1] = 12
+        return batch
     ids = torch.tensor([[2, 6, 5, 3, 7, 3], [2, 4, 3, 8, 3, 0]])
     return {"input_ids": ids, "attention_mask": ids.ne(0).long(),
             "token_type_ids": torch.tensor([[0, 0, 0, 0, 1, 1], [0, 0, 0, 1, 1, 0]]),
@@ -82,7 +89,7 @@ def test_megatron_bert_positions_and_bidirectional_attention(tmp_path, reference
     reference, native, definition = reference
     assert type(wrapper) is definition
     assert type(wrapper.model) is native
-    batch = _batch()
+    batch = _batch(definition)
     options = {"output_attentions": True, "output_hidden_states": True}
     if definition is MegatronBertMaskedLMQModel:
         assert wrapper.model.bert.pooler is None
@@ -91,6 +98,9 @@ def test_megatron_bert_positions_and_bidirectional_attention(tmp_path, reference
         assert wrapper.model.bert.pooler is None
         batch["start_positions"] = torch.tensor([[3], [8]])
         batch["end_positions"] = torch.tensor([[4], [9]])
+    elif definition is MegatronBertMultipleChoiceQModel:
+        assert wrapper.model.dropout.p == reference.dropout.p
+        batch["labels"] = torch.tensor([2, 1])
     elif definition is MegatronBertSequenceQModel:
         batch["labels"] = torch.tensor([0, 1])
     elif definition is MegatronBertTokenQModel:
@@ -112,11 +122,11 @@ def test_megatron_bert_encoder_reload(tmp_path, reference, method):
     options = {"backend": BACKEND.TORCH, "dtypes": DtypeConfig(compute=torch.bfloat16), "hub": HubConfig(offline=True)}
     quant = method(bits=4, group_size=16, placement=cpu, fallback=None)
     wrapper = GPTQModel.load(tmp_path, quantization=quant, **options)
-    batch = _batch()
+    reference, native, definition = reference
+    batch = _batch(definition)
     wrapper.quantize(CalibrationConfig(dataset=[batch], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     wrapper.save(tmp_path / "packed")
     packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
-    reference, native, definition = reference
     assert type(packed) is definition
     assert type(packed.model) is native
     if definition is MegatronBertMaskedLMQModel:

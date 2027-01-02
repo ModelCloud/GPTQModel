@@ -744,6 +744,15 @@ Choose an ordered span in the context using `start_logits` and `end_logits`.
 Supply both `start_positions` and `end_positions` to compute the loss.
 The two-output span head stays dense during GPTQ and AWQ.
 
+For multiple choice, load a `MegatronBertForMultipleChoice` checkpoint
+such as [GatorTron MedMCQA](https://huggingface.co/RUI525/GatorTron-finetune-MedMCQA-wo-context/tree/dac8bea5c25b33d1f9e20736714152253dfdcbe7)
+with `convert_bin=True` for the published PyTorch ZIP. Tokenize each
+prompt paired with each candidate and group the padded input tensors
+as `[batch, choices, tokens]` for calibration and inference. Read one
+score per choice from `logits` and pass one zero-based choice index
+per example in `labels` to compute the loss. The pooler and classifier
+stay dense during GPTQ and AWQ.
+
 For masked-token prediction, load a `MegatronBertForMaskedLM` checkpoint
 such as [KBLab Swedish Cased 600K](https://huggingface.co/KBLab/megatron-bert-base-swedish-cased-600k/tree/f1c26877cc1424c6679096a342f8bb2c9c050e5d).
 Read `logits` at each mask position. For loss, supply token-aligned
