@@ -139,11 +139,13 @@ def _orthonormal_basis(matrix):
 
     if matrix.shape[1] == 0:
         return matrix
-    gram = matrix.T @ matrix
+    factor = matrix.T @ matrix
     try:
-        lower = torch.linalg.cholesky(gram)
-        return torch.linalg.solve_triangular(lower, matrix.T, upper=False).T
+        # Replace the Gram matrix before allocating the tall solve output.
+        factor = torch.linalg.cholesky(factor)
+        return torch.linalg.solve_triangular(factor, matrix.T, upper=False).T
     except RuntimeError:
+        del factor
         # A rank-deficient matrix has no Cholesky factor; keep the exact
         # Householder fallback instead of emitting NaNs.
         return torch.linalg.qr(matrix).Q

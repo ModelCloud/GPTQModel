@@ -695,3 +695,17 @@ def test_mdbf_truncated_svd_releases_unscaled_left_factor(device):
     assert left.shape == right.shape == (2048, 128)
     # Each scaled output is 1 MiB and each unscaled factor is slightly larger.
     assert probe.peak < 4 * MIB
+
+
+@pytest.mark.parametrize("singular", [False, True])
+def test_mdbf_basis_releases_gram_before_solve_or_qr(device, singular):
+    generator = torch.Generator(device=device).manual_seed(111)
+    matrix = torch.randn(2048, 512, generator=generator, device=device)
+    if singular:
+        matrix[:, -1].zero_()
+    # Count tensor storage independently of backend solver workspaces.
+    with _LiveBytesProbe((matrix,)) as probe:
+        basis = mdbf._orthonormal_basis(matrix)
+    assert basis.shape == matrix.shape
+    # The 4 MiB output can overlap one 1 MiB triangular factor, but not the Gram.
+    assert probe.peak < 6 * MIB
