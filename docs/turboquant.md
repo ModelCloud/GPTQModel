@@ -491,11 +491,10 @@ of a packed cache for dense attention, both after prefill and with an
 initialized packed arena.
 
 CUDA replay writes groups of blocks directly into the dense output. It can
-read existing arena storage and consecutive prefill group views. Reordered
-or otherwise separate block records are stacked before replay. When one block
-remains, including after an arena prefix or full prefill group, replay adds a
-group dimension to each contiguous field as a view. It writes both operands
-after the preceding tokens without stacking the last block.
+read existing arena storage and consecutive prefill group views. For up to
+three separate blocks, one paired launch reads each block as a distinct group.
+Contiguous fields use views, and only strided fields need a copy. Larger
+fragmented groups are stacked to limit per-record launch preparation.
 
 ```mermaid
 flowchart TD
@@ -503,8 +502,8 @@ flowchart TD
     B --> C{Packed source}
     C --> D[Existing arena prefix]
     C --> E[Consecutive prefill group views]
-    C --> F[Stack separate or replaced blocks]
-    C --> H[View the last standalone block as one group]
+    C --> F[Stack four or more separate blocks]
+    C --> H[View up to three separate blocks as individual groups]
     H --> G
     D --> G[replay writes directly into dense output]
     E --> G

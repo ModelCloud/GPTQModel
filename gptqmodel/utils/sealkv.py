@@ -462,11 +462,15 @@ class SealKVLayer(TurboQuantLayer):
             while i < len(middle):
                 records = middle[i:i + group_size]
                 packed = _packed_group_view(records, fields)
-                if packed is None and len(records) == 1:
-                    # The last block can follow an arena or a full group.
-                    # Only strided fields need a copy for native replay.
-                    packed = {key: records[0][key].contiguous().unsqueeze(0) for key in fields}
-                if packed is None:
+                if packed is None and len(records) <= 3:
+                    # The paired launch accepts multiple equal-sized groups.
+                    # Up to three records, passing views costs less than
+                    # stacking eight fields. Larger groups amortize the copies.
+                    groups = tuple(
+                        {key: record[key].contiguous().unsqueeze(0) for key in fields}
+                        for record in records
+                    )
+                elif packed is None:
                     packed = {key: torch.stack([block[key] for block in records]) for key in fields}
                     groups = (packed,)
                 else:
@@ -486,7 +490,7 @@ class SealKVLayer(TurboQuantLayer):
                     groups, *widths, self.book, self.signs, self.dtype,
                     out=output, token_offset=start + i * self.block_size,
                 )
-                i += len(groups) * group_size
+                i += len(groups) * groups[0]["k_codes"].shape[0]
                 # Release stacked fields before staging the next fragmented group.
                 del groups, packed
         return output
