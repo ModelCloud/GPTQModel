@@ -877,7 +877,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [Pegasus-X long-document summarization](docs/supported-models.md#pegasus-x-long-document-summarization) | `pegasus_x` |
 | [MMS VITS speech synthesis](docs/supported-models.md#mms-vits-speech-synthesis) | `vits` |
 | M2M100 and dense NLLB | `m2m_100` |
-| X-MOD | `xmod` |
+| [X-MOD](docs/supported-models.md#x-mod-encoder) | `xmod` |
 | XGLM | `xglm` |
 | [Xing4.0 (29B-A4B)](https://huggingface.co/XingChen-AGI/Xing4.0-29B-A4B) | `xing4_0` |
 | XLM / XLM-RoBERTa / [XLM-RoBERTa XL](docs/supported-models.md#xlm-roberta-xl) | `xlm`, `xlm-roberta`, `xlm-roberta-xl` |

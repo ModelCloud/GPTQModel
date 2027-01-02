@@ -374,7 +374,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Kyutai Speech-to-Text](#kyutai-speech-to-text) | `kyutai_speech_to_text` |
 | [NVIDIA Nemotron ASR Streaming](#nvidia-nemotron-asr-streaming) | `nemotron_asr_streaming` |
 | Parakeet CTC, RNN-T, and TDT | `parakeet_ctc`, `parakeet_rnnt`, `parakeet_tdt` |
-| X-MOD | `xmod` |
+| [X-MOD](#x-mod-encoder) | `xmod` |
 | XGLM | `xglm` |
 | [Xing4.0 (29B-A4B)](https://huggingface.co/XingChen-AGI/Xing4.0-29B-A4B) | `xing4_0` |
 | XLM / XLM-RoBERTa / [XLM-RoBERTa XL](#xlm-roberta-xl) | `xlm`, `xlm-roberta`, `xlm-roberta-xl` |
@@ -874,6 +874,15 @@ The encoder applies the final normalization after its last block. Use
 `last_hidden_state` for token features or `pooler_output` for pooled features.
 GPTQ and AWQ pack six projections per block and keep the pooler dense.
 The original masked language release lacks pretrained pooling weights.
+
+### X-MOD encoder
+
+`XmodModel` returns token states and a pooled first-token representation.
+Provide one integer `lang_ids` entry per example during calibration and inference,
+or configure `default_language`. IDs index `config.languages` in checkpoint order.
+GPTQ and AWQ pack six shared projections per layer and keep the language adapters
+dense. Validation used all five adapters from [SwissBERT](https://huggingface.co/ZurichNLP/swissbert)
+with a newly initialized pooler.
 
 ### XLM-RoBERTa encoder
 

@@ -249,3 +249,9 @@ class XmodDecoderQModel(RobertaDecoderQModel):
     module_tree = _tree("roberta")
     # Different language routes see disjoint calibration samples.
     module_tree[-1]["output"] += ("adapter_modules:!", "adapter_layer_norm:!")
+
+    @classmethod
+    def encoder_tasks(cls):
+        from .xmod import XmodEncoderQModel
+
+        return {"XmodModel": XmodEncoderQModel}

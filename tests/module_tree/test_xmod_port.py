@@ -1,0 +1,62 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+import pytest
+import torch
+
+from gptqmodel.models.auto import select_model_definition
+from gptqmodel.models.definitions.bert_decoders import XmodDecoderQModel
+from gptqmodel.models.definitions.xmod import XmodEncoderQModel
+from gptqmodel.models.local import local_model_loader_for_config
+from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.models.ports.bert.checkpoint import checkpoint_key
+from gptqmodel.models.ports.xmod import XmodConfig, XmodModel
+
+
+_TINY = {
+    "vocab_size": 72, "hidden_size": 64, "intermediate_size": 128, "num_attention_heads": 4,
+    "num_hidden_layers": 2, "languages": ["de_CH", "fr_CH"], "architectures": ["XmodModel"],
+}
+
+
+def test_xmod_encoder_routes_and_preserves_adapters():
+    config = XmodConfig(**_TINY)
+    assert select_model_definition("xmod", config) is XmodEncoderQModel
+    assert local_model_loader_for_config(config.to_dict()) is XmodEncoderQModel.loader
+    decoder = XmodConfig(architectures=["XmodForCausalLM"], is_decoder=True)
+    assert select_model_definition("xmod", decoder) is XmodDecoderQModel
+    assert local_model_loader_for_config(decoder.to_dict()) is XmodDecoderQModel.loader
+    plan = ModulePlan.from_tree(XmodEncoderQModel.module_tree)
+    model = XmodModel(config)
+    for layer in model.encoder.layer:
+        assert not plan.find("output.adapter_modules").quantize
+        linears = {name for name, module in layer.named_modules()
+                   if isinstance(module, torch.nn.Linear) and not name.startswith("output.adapter_modules.")}
+        assert {name for name in linears if plan.find(name).quantize} == {
+            "attention.self.q", "attention.self.k", "attention.self.v", "attention.output.out",
+            "intermediate.up", "output.down",
+        }
+
+
+@pytest.mark.parametrize(("attention", "pre_norm"), [("eager", False), ("sdpa", True)])
+@torch.inference_mode()
+def test_xmod_mixed_language_batches(attention, pre_norm):
+    reference = pytest.importorskip("transformers", minversion="5.26.0")
+    options = _TINY | {"pre_norm": pre_norm, "adapter_layer_norm": pre_norm, "default_language": "de_CH"}
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(66)
+        oracle = reference.XmodModel(reference.XmodConfig(**options)).eval()
+        model = XmodModel(XmodConfig(**options, attn_implementation=attention)).eval()
+    model.load_state_dict({checkpoint_key(k): t for k, t in oracle.state_dict().items()}, strict=True)
+    ids = torch.tensor([[0, 4, 2, 1], [0, 5, 7, 2], [0, 6, 2, 1]])
+    batch = {"input_ids": ids, "attention_mask": ids.ne(1).long(), "output_hidden_states": True}
+    routes = torch.tensor([0, 1, 0])
+    expected = oracle(**batch, lang_ids=routes)
+    for lang_ids in (routes, routes[:, None]):
+        actual = model(**batch, lang_ids=lang_ids)
+        torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state)
+        torch.testing.assert_close(actual.pooler_output, expected.pooler_output)
+        torch.testing.assert_close(actual.hidden_states, expected.hidden_states)
+    torch.testing.assert_close(model(**batch).last_hidden_state, oracle(**batch).last_hidden_state)
+    with pytest.raises(ValueError, match="language ID"):
+        model(**batch, lang_ids=torch.tensor([0, -1, 0]))

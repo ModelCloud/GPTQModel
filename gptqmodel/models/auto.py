@@ -1690,6 +1690,7 @@ DEFINITION_ROUTES = {
     "whisper": by_head(whisper_definition),
     "xlm-roberta": by_decoder(),
     "xlm-roberta-xl": by_decoder(xlm_roberta_xl_definition),
+    "xmod": by_decoder(),
     "yolos": exact_head({
         "YolosModel": YolosFeaturesQModel,
     }),
