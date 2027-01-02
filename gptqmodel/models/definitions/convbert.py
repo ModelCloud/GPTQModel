@@ -69,7 +69,18 @@ class ConvBertTokenQModel(ConvBertSequenceQModel):
     )
 
 
+class ConvBertQuestionAnsweringQModel(ConvBertSequenceQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+    loader = replace(
+        ConvBertQModel.loader, model_class="gptqmodel.models.ports.convbert.ConvBertForQuestionAnswering",
+    )
+    lm_head = "qa_outputs"
+
+
 def convbert_definition(architectures):
+    if architectures == ["ConvBertForQuestionAnswering"]:
+        return ConvBertQuestionAnsweringQModel
     if architectures == ["ConvBertForTokenClassification"]:
         return ConvBertTokenQModel
     if architectures == ["ConvBertForSequenceClassification"]:

@@ -28,6 +28,7 @@ from ..native.roberta.modeling_roberta import (
 )
 from ..runtime import (
     BaseModelOutput,
+    GenericForQuestionAnswering,
     GradientCheckpointingLayer,
     MaskedLMOutput,
     SequenceClassifierOutput,
@@ -270,4 +271,20 @@ class ConvBertForTokenClassification(ConvBertTaskModel):
         return TokenClassifierOutput(
             logits=logits, loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
             hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
+
+
+class ConvBertForQuestionAnswering(GenericForQuestionAnswering, RobertaModelBase):
+    config_class = ConvBertConfig
+    base_model_class = ConvBertModel
+    base_model_prefix = "convbert"
+    no_split_modules = ConvBertModel.no_split_modules
+    _normalize_checkpoint_state_dict = staticmethod(ConvBertModel._normalize_checkpoint_state_dict)
+
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, start_positions=None, end_positions=None, **kwargs):
+        return super().forward(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            position_ids=position_ids, inputs_embeds=inputs_embeds, start_positions=start_positions,
+            end_positions=end_positions, **kwargs,
         )
