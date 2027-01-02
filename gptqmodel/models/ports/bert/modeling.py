@@ -46,12 +46,13 @@ class BertModel(RobertaModel):
 
 
 class BertModelBase(RobertaModelBase):
+    backbone_class = BertModel
     config_class = BertConfig
     base_model_prefix = "bert"
 
     def __init__(self, config, *, add_pooling_layer=True):
         super().__init__(config)
-        self.bert = BertModel(config, add_pooling_layer=add_pooling_layer)
+        self.bert = self.backbone_class(config, add_pooling_layer=add_pooling_layer)
 
     def get_input_embeddings(self):
         return self.bert.get_input_embeddings()

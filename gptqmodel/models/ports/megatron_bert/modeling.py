@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from ..bert.modeling import BertForMaskedLM
 from ..bert_decoders.configuration import MegatronBertConfig
 from ..bert_decoders.modeling import _Backbone
 from ..native.roberta.modeling_roberta import RobertaPooler
@@ -33,3 +34,8 @@ class MegatronBertModel(_Backbone):
             last_hidden_state=hidden, pooler_output=self.pooler(hidden) if self.pooler is not None else None,
             hidden_states=encoded.hidden_states, attentions=encoded.attentions,
         )
+
+
+class MegatronBertForMaskedLM(BertForMaskedLM):
+    config_class = MegatronBertConfig
+    backbone_class = MegatronBertModel

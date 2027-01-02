@@ -682,6 +682,15 @@ six attention and feed-forward projections per layer. The embeddings,
 normalization layers and pooler stay dense. For autoregressive generation
 use `MegatronBertForCausalLM` with `is_decoder` enabled.
 
+For masked-token prediction, load a `MegatronBertForMaskedLM` checkpoint
+such as [KBLab Swedish Cased 600K](https://huggingface.co/KBLab/megatron-bert-base-swedish-cased-600k/tree/f1c26877cc1424c6679096a342f8bb2c9c050e5d).
+Read `logits` at each mask position. For loss, supply token-aligned
+`labels` with `-100` at positions to ignore. GPTQ and AWQ leave the
+prediction head and its shared token embeddings in floating point.
+For dense BF16 inference with this FP32 release, set
+`dtypes=DtypeConfig(compute=torch.bfloat16, weights=torch.bfloat16)`
+to keep the tied prediction biases at the same precision.
+
 ### XLM-RoBERTa encoder
 
 Load an `XLMRobertaModel` checkpoint with `model = GPTQModel.load(path)`.

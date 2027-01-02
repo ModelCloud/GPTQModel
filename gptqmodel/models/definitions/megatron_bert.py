@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import replace
+
 from gptqmodel import capabilities as caps
 
 from ..local import DecoderCheckpointLoader
@@ -26,7 +28,22 @@ class MegatronBertEncoderQModel(MegatronBertDecoderQModel):
     lm_head = "pooler.dense"
 
 
+class MegatronBertMaskedLMQModel(MegatronBertEncoderQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        MegatronBertEncoderQModel.loader,
+        model_class="gptqmodel.models.ports.megatron_bert.modeling.MegatronBertForMaskedLM",
+    )
+    calibration_device_modules = ("bert.embeddings",)
+    module_tree = MegatronBertDecoderQModel.module_tree
+    lm_head = "cls.predictions.decoder"
+
+
 def megatron_bert_definition(architectures):
+    if architectures == ["MegatronBertForMaskedLM"]:
+        return MegatronBertMaskedLMQModel
     if architectures == ["MegatronBertModel"]:
         return MegatronBertEncoderQModel
     return MegatronBertDecoderQModel

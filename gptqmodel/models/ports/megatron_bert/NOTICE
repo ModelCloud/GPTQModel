@@ -2,3 +2,7 @@ Independent Megatron-BERT encoder using the shared BERT-family backbone.
 Verified against Transformers 5.26 with
 KBLab/megatron.bert-base.wordpiece-32k-pretok.25k-steps at revision
 999a74498c2fcb0abd6da53488547829a59cc240.
+
+Masked language modeling verified against Transformers 5.26 with
+KBLab/megatron-bert-base-swedish-cased-600k at revision
+f1c26877cc1424c6679096a342f8bb2c9c050e5d.
