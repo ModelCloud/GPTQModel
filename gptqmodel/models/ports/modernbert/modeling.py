@@ -6,6 +6,7 @@ from torch import nn
 
 from gptqmodel import capabilities as caps
 from gptqmodel_torch.attention import eager_masked_grouped_attn
+from gptqmodel_torch.execution_traits import Objective
 from gptqmodel_torch.nn import apply_rotary_pos_emb
 
 from ..model_entry import TypedModelBase
@@ -13,16 +14,20 @@ from ..modernbert_decoder import (
     ModernBertDecoderConfig,
     ModernBertDecoderLayer,
     ModernBertEmbeddings,
+    ModernBertPredictionHead,
     ModernBertRotaryEmbedding,
     _norm,
 )
-from ..runtime import BaseModelOutput, can_return_tuple, capture_outputs
+from ..runtime import BaseModelOutput, MaskedLMOutput, can_return_tuple, capture_outputs
+from ..runtime.loss import aligned_cross_entropy
 from .checkpoint import checkpoint_key
 
 
 class ModernBertConfig(ModernBertDecoderConfig):
     model_type = "modernbert"
     use_cache: bool = False
+    sparse_prediction: bool = False
+    sparse_pred_ignore_index: int = -100
 
 
 class ModernBertAttn(nn.Module):
@@ -103,3 +108,50 @@ class ModernBertModel(TypedModelBase):
             x = layer(x, position_embeddings=rotary, attention_mask=mask)
         x = self.final_norm(x)
         return BaseModelOutput(last_hidden_state=x)
+
+
+class ModernBertTaskModel(TypedModelBase):
+    config_class = ModernBertConfig
+    base_model_prefix = "model"
+    input_modalities = ("text",)
+    attn_features = caps.SDPA
+    no_split_modules = ModernBertModel.no_split_modules
+    _owns_checkpoint_key_normalization = True
+    _normalize_checkpoint_state_dict = staticmethod(ModernBertModel._normalize_checkpoint_state_dict)
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.model = ModernBertModel(config)
+        self.head = ModernBertPredictionHead(config)
+
+    def get_input_embeddings(self):
+        return self.model.get_input_embeddings()
+
+
+class ModernBertForMaskedLM(ModernBertTaskModel):
+    objective = Objective.MASKED_LM
+    _tied_weights_keys = {"decoder.weight": "model.embeddings.token_embedding.weight"}
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.decoder = nn.Linear(config.hidden_size, config.vocab, bias=config.decoder_bias)
+        self.post_init()
+
+    def get_output_embeddings(self):
+        return self.decoder
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, position_ids=None, inputs_embeds=None, labels=None, **kwargs):
+        encoded = self.model(
+            input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
+            inputs_embeds=inputs_embeds, **kwargs,
+        )
+        states = encoded.last_hidden_state
+        if self.config.sparse_prediction and labels is not None:
+            active = labels != self.config.sparse_pred_ignore_index
+            states, labels = states[active], labels[active]
+        logits = self.decoder(self.head(states))
+        return MaskedLMOutput(
+            logits=logits, loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
+            hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
