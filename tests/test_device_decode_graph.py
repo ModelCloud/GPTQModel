@@ -208,3 +208,82 @@ def test_full_width_projection_replay_and_tail():
     for x, result in zip(inputs, results, strict=True):
         with reference(True, x.size(1)):
             torch.testing.assert_close(result, mlp(x), rtol=0, atol=0)
+
+
+def _tiny_qwen3_moe():
+    from gptqmodel.models.ports.native.qwen3_moe.configuration_qwen3_moe import Qwen3MoeConfig
+    from gptqmodel.models.ports.native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeForCausalLM
+
+    config = Qwen3MoeConfig(hidden_size=256, num_hidden_layers=1, num_attention_heads=4, num_key_value_heads=2,
+                            head_dim=64, vocab_size=128, moe_intermediate_size=128, num_experts=4,
+                            num_experts_per_tok=2, max_position_embeddings=8192)
+    return Qwen3MoeForCausalLM(config).eval()
+
+
+def test_qwen3_moe_requires_fixed_shape_expert_decode():
+    model = _tiny_qwen3_moe()
+    model.set_experts_implementation("eager")
+    assert not model.supports_device_paged_decode
+    for backend in ("grouped_mm", "batched_mm"):
+        model.set_experts_implementation(backend)
+        assert model.supports_device_paged_decode
+    model.config.output_router_logits = True
+    assert not model.supports_device_paged_decode
+    model.config.output_router_logits = False
+    model.config.sliding_window = 64
+    assert not model.supports_device_paged_decode
+    model.config.sliding_window = None
+    model.model.layers[0].mlp.experts = torch.nn.ModuleList()
+    assert not model.supports_device_paged_decode
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip, reason="CUDA only")
+@torch.inference_mode()
+def test_qwen3_moe_decode_replays_changing_expert_routes(monkeypatch):
+    if torch.cuda.get_device_capability()[0] < 8:
+        pytest.skip("BF16 requires SM80")
+    pytest.importorskip("cuda.bindings.driver")
+    from gptqmodel.models.execution import OptimizationConfig
+    from gptqmodel.models.fusion import ContinuousProjections
+    from gptqmodel_torch.dispatch import ContinuousDispatch
+    from gptqmodel_torch.graph_workspace import GraphWorkspace
+    from gptqmodel_torch.kv_policy import BatchConfig, KVCacheConfig
+
+    torch.manual_seed(177)
+    model = _tiny_qwen3_moe().cuda().bfloat16()
+    model.set_experts_implementation("grouped_mm")
+    policy = OptimizationConfig(fusion=True, trace_fusion=True, compile_decode=True, mode="reduce-overhead")
+    model._execution_policy = policy
+    kv = KVCacheConfig(backend="paged", tokens_per_page=4096, quantization=SealKVConfig(bits=KVBitsConfig(4, 4)),
+                       attn="gather")
+
+    def dispatcher():
+        runner = ContinuousProjections(policy)
+        plan = DecodePlan.prepare(model, model.config, runner, kv, model.device)
+        return ContinuousDispatch(model, device=model.device, dtype=model.dtype, kv=kv, layer_count=1, model_masks=True,
+                                  batching=BatchConfig(batch=8), prefill_chunk_size=128, decode_plan=plan, projection_context=runner)
+
+    def generate(dispatch):
+        for i in range(8):
+            dispatch.submit(i, [1, 4 + i, 12 + i], max_new_tokens=i + 2)
+        return [dispatch.step() for _ in range(9)]
+
+    # Execute identical device attention and expert dispatch without CUDA capture.
+    with monkeypatch.context() as patch:
+        patch.setattr(GraphWorkspace, "capture", lambda self, launch: launch)
+
+        def direct(self, launch, result):
+            launch()
+            return self.buffers[result]
+
+        patch.setattr(GraphWorkspace, "replay", direct)
+        expected = generate(dispatcher())
+    dispatch = dispatcher()
+    assert generate(dispatch) == expected
+    assert generate(dispatch) == expected
+    assert dispatch.graph_stats()["decode"] == {"captures": 8, "replays": 16}
+    dispatch.submit(0, [4, 5], max_new_tokens=2)
+    dispatch.step()
+    model.set_experts_implementation("eager")
+    with pytest.raises(RuntimeError, match="execution policy changed"):
+        dispatch.step()

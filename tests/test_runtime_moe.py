@@ -279,3 +279,18 @@ def test_batched_mm_releases_up_gather_before_down(monkeypatch):
     actual = package.batched_mm_experts_forward(experts, *inputs)
     assert len(gathered) == 4
     assert torch.equal(actual, expected)
+
+
+def test_capture_follows_bound_expert_kernel_traits():
+    def custom(layer, inputs):
+        return inputs
+
+    custom.supports_device_routing = True
+
+    class Local(package.ExpertsInterface):
+        _global_mapping = {"batched_mm": lambda layer, x: x, "custom": custom}
+
+    assert package.resolve_experts("grouped_mm").capture_safe_decode
+    assert package.resolve_experts("custom", Local()).capture_safe_decode
+    assert not package.resolve_experts("batched_mm", Local()).capture_safe_decode
+    assert not package.resolve_experts("eager").capture_safe_decode

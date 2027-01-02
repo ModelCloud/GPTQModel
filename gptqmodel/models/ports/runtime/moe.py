@@ -575,6 +575,10 @@ def grouped_mm_experts_forward(
     return final_hidden_states.to(hidden_states.dtype)
 
 
+# The selected route count stays fixed as expert IDs change during replay.
+batched_mm_experts_forward.supports_device_routing = True
+
+
 class ExpertsInterface(GeneralInterface):
     """Interface for registering custom experts forward functions."""
 
@@ -617,6 +621,7 @@ class ExpertsPlan:
     kernel: Callable | None
     decode_kernel: Callable | None
     interface: ExpertsInterface
+    capture_safe_decode: bool
 
     def __deepcopy__(self, memo):
         # A copied config must still dispatch through its port's shared registry.
@@ -628,7 +633,7 @@ def resolve_experts(name, interface=ALL_EXPERTS_FUNCTIONS) -> ExpertsPlan:
     kernel = interface.get_interface(name, None) if name is not None else None
     backend = EXPERTS(name) if name in EXPERTS._value2member_map_ else name
     decode = interface.get("batched_mm", kernel) if backend == EXPERTS.GROUPED_MM else kernel
-    return ExpertsPlan(backend, kernel, decode, interface)
+    return ExpertsPlan(backend, kernel, decode, interface, getattr(decode, "supports_device_routing", False) is True)
 
 
 # The decorator records capability at import time, including in frozen packages.

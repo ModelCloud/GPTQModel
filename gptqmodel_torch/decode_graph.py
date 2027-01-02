@@ -76,6 +76,8 @@ class DecodePlan:
     def __init__(self, model, config, runner, device):
         self.model = model
         self.runner = runner
+        self.config = config
+        self.experts_plan = getattr(config, "experts_plan", None)
         self.device = device
         self.heads = config.num_attention_heads
         self.kv_heads = config.num_key_value_heads
@@ -100,7 +102,8 @@ class DecodePlan:
         )
 
     def run(self, requests, codec, forward):
-        if (self.model.training or self.model._execution_policy is not self.runner.policy
+        if (getattr(self.config, "experts_plan", None) is not self.experts_plan
+                or self.model.training or self.model._execution_policy is not self.runner.policy
                 or torch.nn.modules.module._global_forward_hooks or torch.nn.modules.module._global_forward_pre_hooks):
             raise RuntimeError("Model execution policy changed. Recreate the dispatcher.")
         batch = len(requests)
@@ -126,6 +129,8 @@ class DecodePlan:
 
 class DecodeState:
     """The page table is refreshed on admission, regrouping and page rollover."""
+
+    is_paged_dispatch_cache = True
 
     def __init__(self, plan, batch, codec):
         self.plan = weakref.proxy(plan)
