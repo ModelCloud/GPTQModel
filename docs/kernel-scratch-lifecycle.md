@@ -30375,3 +30375,125 @@ chunked penalty and its gradients.
 | Resources | Codec work planes bounded by 2M elements; penalty chunk and backward planes bounded by 1M elements plus the caller's weight gradient; no retained cache |
 | Runtime contract | Eager Torch only, no graph capture change, no environment switch, monkeypatch or global state; no Triton/CUDA kernel added |
 | Selectability | n/a: public quantization and module APIs unchanged |
+
+## NF57 residue prefill scratch
+
+`gptqmodel_nfx/_nf57_residues.py` drives the Ada NF57 residue prefill for
+`K=4096` with `M` in `{64, 128, 256, 512, 1024}` at `N=4096`, and for `M=64`
+at `N=8192`.  Previously each 128-output-row panel called `decode57_bits` to
+materialize a `128 × K` FP64 panel before `cutlass_encode` produced the 25
+signed residue planes.  At `K=4096` that decoded panel is 4 MiB, and the
+activation batch allowed up to 512 rows (`batch = min(m, 256 if m == 512 else
+512)`), so `M=1024` held a 50 MiB activation residue plane and 6.25 MiB of
+INT32 products beside the 32 MiB output.
+
+The weight decode is now fused into `cutlass_encode_packed`, which reads each
+packed 8-weight group directly, reconstructs the FP64 bit pattern including
+escaped groups and zeros, writes the 25 signed residue planes, and raises the
+existing invalid flag for exponents outside the exact fixed-scale domain.  The
+activation batch is capped at 256 rows, which still divides every supported
+`M`; `M=1024` now holds a 25 MiB activation plane and 3.125 MiB of products.
+The existing `residue_mm` INT8 GEMM and `cutlass_merge` CRT reconstruction are
+unchanged.  If `residue_mm` is unsupported or either operand is outside the
+exact domain, `residue_linear` returns `None` and the existing bounded
+packed-panel path handles the projection.  No decoded weight, residue plane or
+product buffer survives the call; only the compiled kernel handle is cached per
+device.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: decoded FP64 panel and 512-row activation batches"]
+        A0["residue_linear"] --> B0["batch = min(M, 512), or 256 when M=512"]
+        B0 --> C0["cutlass_encode activations into a"]
+        C0 --> D0["decode57_bits materializes a 128 x K FP64 panel"]
+        D0 --> E0["cutlass_encode panel into b"]
+        E0 --> F0["residue_mm produces 25 residue products"]
+        F0 --> G0["cutlass_merge writes output"]
+        G0 -->|"next output panel"| D0
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: fused packed-to-residue and 256-row activation batches"]
+        A1["residue_linear"] --> B1["batch = min(M, 256)"]
+        B1 --> C1["cutlass_encode activations into a"]
+        C1 --> D1["cutlass_encode_packed reads packed 128-row panel"]
+        D1 --> E1["reconstruct bits, escapes and 25 residue planes into b"]
+        E1 --> F1["residue_mm produces 25 residue products"]
+        F1 --> G1["cutlass_merge writes output"]
+        G1 -->|"next output panel"| D1
+        D1 -. "invalid exponent" .-> H1["atomicOr invalid flag"]
+        H1 --> I1["residue_linear returns None"]
+        F1 -. "unsupported INT8 GEMM" .-> I1
+        I1 --> J1["existing packed-panel projection"]
+    end
+```
+
+| Path | Previous transient storage | Current transient storage |
+| --- | --- | --- |
+| Weight panel | `decode57_bits` materialized `128 × K` FP64 (4 MiB at K=4096) per panel | `cutlass_encode_packed` reads the packed 57-byte groups directly; no FP64 panel |
+| Activation batch | Up to 512 rows (`a` 50 MiB and `products` 6.25 MiB at M=1024, K=4096) | At most 256 rows (`a` 25 MiB and `products` 3.125 MiB) |
+| Residue planes | 25 × 128 × K INT8 `b` plane (12.5 MiB at K=4096) | Same bounded panel |
+| Output | Preallocated `M × N` FP64 (32 MiB at M=1024, N=4096) | Same preallocated output |
+| Retained scratch | None; compiled kernel handles only | None; compiled kernel handles only |
+
+The fused kernel launches one thread per decoded weight element over a
+128-thread grid.  It decodes the 57-byte group layout with aligned 32-bit window
+reads and falls back to byte-wise extraction for the final groups near the
+buffer end, preserves the escape-table lookup and invalid-exponent flag, and
+writes each residue plane in the same element order as `cutlass_encode`.  Each
+output element is independent, so results are deterministic; `atomicOr` only
+sets the shared invalid flag.  `scripts/bench_nfx_nf57_residue_scratch.py` keeps
+the previous loop in the same process and alternates the two arms with
+`scripts/bench_ab.py`.
+
+Measured on a shared host with one RTX 4090 (GPU 0, SM89), Torch
+`2.15.0+cu132`, CUDA 13.2, `OMP_NUM_THREADS=8`, `MKL_NUM_THREADS=8`,
+`--self-check --rounds 12 --iters 10 --warmup 6`.  Peak is the
+`torch.cuda.max_memory_allocated` increment above resident layer and input
+bytes, including the output.  The A/A control measured 1189.4 vs 1185.8 us
+(3.0% protocol noise).  The per-case noise floor is the larger of the
+inter-quartile spread and the 3.0% protocol floor.  The previous and new loops
+produce bitwise-identical outputs for every case.
+
+| Case | M | N × K | Peak before (MiB) | Peak after (MiB) | Latency before (ms) | Latency after (ms) | Speedup | Noise | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| decode | 64 | 4096 × 4096 | 25.53 | **21.53** | 1.286 | **1.094** | 1.18× | 8.3% | effect |
+| decode | 128 | 4096 × 4096 | 35.00 | **31.00** | 1.174 | **1.014** | 1.16× | 3.0% | effect |
+| prefill | 256 | 4096 × 4096 | 53.63 | **49.63** | 1.358 | **1.191** | 1.14× | 3.0% | effect |
+| prefill | 512 | 4096 × 4096 | 62.50 | **58.50** | 2.671 | **2.370** | 1.13× | 3.0% | effect |
+| prefill | 1024 | 4096 × 4096 | 104.75 | **73.63** | 4.784 | 4.791 | 1.00× | 9.4% | within noise |
+| prefill | 64 | 8192 × 4096 | 27.53 | **23.53** | 2.282 | **1.967** | 1.16× | 3.0% | effect |
+
+At `M=1024, K=N=4096` the transient peak drops by 31.12 MiB (-29.7%);
+every measured shape saves at least the 4 MiB decoded panel.  The smaller
+decode and prefill cases are 13-18% faster; the largest prefill stays within
+its measured noise floor (a separate 12-round run without the self-check
+measured 1.02× with a 3.0% floor).
+
+The regression tests are in
+[`tests/test_nfx_nf57_residue_scratch.py`](../tests/test_nfx_nf57_residue_scratch.py).
+On the unmodified base `59102883329035ce840c7350812d6f1d5adf7a4d`,
+`test_residue_prefill_scratch_is_bounded` fails at its intended assertion
+with `104.75 MiB` against the `78.00 MiB` bound (32 MiB output plus 46 MiB
+scratch), and the packed-kernel parity test fails its missing-kernel
+assertion.  The two FP64 oracle controls pass on base.  On the candidate, all
+four tests pass: the bounded peak is 73.63 MiB, the residue prefill matches a
+CPU FP64 oracle within `rtol=1e-10, atol=2e-12` at both `M=64` and `M=1024`
+and repeats bitwise, and `cutlass_encode_packed` matches
+`decode57_bits` plus `cutlass_encode` bitwise on two panels with escapes,
+zero groups and an invalid exponent.
+
+| Field | Value |
+| --- | --- |
+| Operation | NF57 Ada residue prefill: packed-weight decode, 25-prime residue encode, INT8 GEMM and CRT merge |
+| Regimes | `K=4096`, `N=4096`, `M` in `{64, 128, 256, 512, 1024}`; `K=4096`, `N=8192`, `M=64` |
+| Dispatch domain | Unchanged `gptqmodel_nfx/cuda.py` eligibility; residue prefill caps its activation batch at 256 rows and returns `None` for out-of-domain operands |
+| Layouts | Unchanged 57-byte NF57 group and 8-value escape table; residue plane order unchanged |
+| Numerics | Bitwise identical to the pre-change residue path; CPU FP64 oracle agrees within `rtol=1e-10, atol=2e-12` (the oracle's own summation rounding) |
+| Determinism | One independent thread per output element; `atomicOr` only raises the invalid flag; no sort or top-k |
+| Arch coverage | NVIDIA RTX 4090 (SM89) measured and tested; RTX 5090 (SM120) and ROCm not exercised by this path (RDNA4 uses the separate digit path) |
+| Resources | Peak transient storage at `M=1024, K=N=4096` drops 104.75 → 73.63 MiB including the 32 MiB output; no retained scratch or dense cache |
+| Runtime contract | FP64 output dtype unchanged; no environment switch, monkeypatch, global state or Python regex; no new persistent weight copy |
+| Selectability | n/a: public APIs and `fp64_mode="auto"` dispatch unchanged |

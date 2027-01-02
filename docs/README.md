@@ -341,6 +341,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [SealKV encode scratch](kernel-scratch-lifecycle.md#sealkv-encode-scratch)
 - [SealKV arena growth and batch transforms](kernel-scratch-lifecycle.md#sealkv-arena-growth-and-batch-transforms)
 - [Native NFX CPU prefill scratch](kernel-scratch-lifecycle.md#native-nfx-cpu-prefill-scratch)
+- [NF57 residue prefill scratch](kernel-scratch-lifecycle.md#nf57-residue-prefill-scratch)
 - [Bounded checkpoint decode and tiled AVX512 unpack](kernel-scratch-lifecycle.md#bounded-checkpoint-decode-and-tiled-avx512-unpack)
 - [CPU int4pack residual packing and column unpack scratch](kernel-scratch-lifecycle.md#cpu-int4pack-residual-packing-and-column-unpack-scratch)
 - [FP8 lean output-column tiling](kernel-scratch-lifecycle.md#fp8-lean-output-column-tiling)

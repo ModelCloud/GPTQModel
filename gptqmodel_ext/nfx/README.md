@@ -31,7 +31,7 @@ Small batches decode groups inside the dot product. On x86 CPUs with AVX-512 VBM
 
 GPU layers accept `fast=False` to force the fused path or `fast_min_rows` to change the default prefill threshold of 64 rows. The prefill implementation depends on the GPU, shape and dtype.
 
-- NF28 on the RTX 4090 can overlap FP32 weight-panel decoding and GEMM. On Ada (sm_89), CUDA 13.4+ can select cuBLAS dynamic fixed-point emulation when K and N are each 4096 or 8192, and M≥256 or M=64 with bias. Large NF57 projections decode successive output panels and write directly into the output. For eligible FP64 inputs at K=N=4096 with M in {64, 128, 256, 512, 1024}, or at M=64, K=4096, N=8192, the Ada path encodes residues modulo 25 primes, uses INT8 GEMMs, and reconstructs the dot product in FP64. Selected other 4096/8192-wide prefills use signed INT8 digit products. The measured phase peaks below include temporary operand panels and intermediate products. Use `fp64_mode="native"` for native FP64 arithmetic.
+- NF28 on the RTX 4090 can overlap FP32 weight-panel decoding and GEMM. On Ada (sm_89), CUDA 13.4+ can select cuBLAS dynamic fixed-point emulation when K and N are each 4096 or 8192, and M≥256 or M=64 with bias. Large NF57 projections decode successive output panels and write directly into the output. For eligible FP64 inputs at K=N=4096 with M in {64, 128, 256, 512, 1024}, or at M=64, K=4096, N=8192, the Ada path encodes residues modulo 25 primes, uses INT8 GEMMs, and reconstructs the dot product in FP64. The residue path fuses packed-weight decoding into its residue encoder (`cutlass_encode_packed`) and caps its activation batch at 256 rows, so no FP64 weight panel is materialized; see [NF57 residue prefill scratch](../../docs/kernel-scratch-lifecycle.md#nf57-residue-prefill-scratch). Selected other 4096/8192-wide prefills use signed INT8 digit products. The measured phase peaks below include temporary operand panels and intermediate products. Use `fp64_mode="native"` for native FP64 arithmetic.
 - On the R9700 (gfx1201), the guarded INT8 digit path covers M=64, 128, 256, 512 and 1024 when N=4096 and K is 4096 or 8192. At N=8192 it covers M=64, 128 and 256 for K=4096, and M=64, 128, 256 and 512 for K=8192. It uses Triton and a zero-workspace hipBLASLt integer product. Unsupported ranges and unavailable emulation use the fused packed FP64 kernel for eligible 64- and 128-row projections or bounded native FP64 panels for larger batches. The digit path accepts zero or magnitudes from 2⁻²⁸ inclusive to 16 exclusive. `fp64_mode="native"` selects native FP64 and `fp64_mode="dd"` selects two-limb FP32 arithmetic.
 - GPU NF28 defaults to `fp32_mode="auto"`. On Ada and RDNA4, the layer starts with the canonical packed layout. For layers whose input and output widths are each 4096 or 8192, its first eligible eager prefill (16 through 1024 rows by default) prepares the compensated layout. A single-token warmup leaves this choice open. Starting graph capture before prefill keeps the native layout so replay can reuse its buffer addresses. After preparation all batch sizes share the same compressed weight until checkpoint reload. Use `fp32_mode="native"` for native arithmetic or `"compensated"` to request the tiled layout explicitly. Both decode the original FP32 bits. Compensated prefill uses three FP16 products with FP32 accumulation and can round differently. Preparation is a one-time cost at the first eligible prefill in auto mode. Ada and the larger RDNA4 projections stage the replacement layout in host RAM. During upload, host RAM also holds the original canonical bytes for recovery if allocation fails. The conversion waits for outstanding GPU work before releasing the old storage. Callers that retain checkpoint tensors on the GPU continue to own those allocations.
 
@@ -378,7 +378,7 @@ Each dense / NFX cell shows the absolute phase peak in MiB for an independently 
 
 5 of 11 measured configurations had strictly lower NFX peaks in every phase and reported metric.
 
-At K=N=4096 the updated NF57 residue path uses more allocated memory than dense FP64. The same path reduces both allocated and reserved peaks relative to the earlier NF57 implementation. Each entry below is the earlier NF57 peak → current NF57 peak, in MiB.
+At K=N=4096 the updated NF57 residue path uses more allocated memory than dense FP64. The same path reduces both allocated and reserved peaks relative to the earlier NF57 implementation. Each entry below is the earlier NF57 peak → current NF57 peak, in MiB. The later fused packed-to-residue kernel removes the 4 MiB decoded panel and caps activation batches at 256 rows, lowering the measured transient peak at `M=1024, K=N=4096` from 104.75 MiB to 73.63 MiB including the 32 MiB output; see [NF57 residue prefill scratch](../../docs/kernel-scratch-lifecycle.md#nf57-residue-prefill-scratch).
 
 | M | First allocated (MiB) | First reserved (MiB) | Warm allocated (MiB) | Warm reserved (MiB) |
 |---:|---:|---:|---:|---:|
@@ -594,6 +594,37 @@ The benchmark runs one fresh worker per row count, reports the peak RSS
 increment above the resident layer and input, and times warm forwards.  See
 [`tests/test_nfx_cpu_prefill_scratch.py`](../../tests/test_nfx_cpu_prefill_scratch.py)
 for the bounded-scratch and FP64-oracle regressions.
+
+## NF57 residue prefill scratch
+
+On Ada, `gptqmodel_nfx/_nf57_residues.py` runs the `K=4096` residue prefill
+over 128-output-column panels.  `cutlass_encode_packed` now reads each packed
+57-byte group directly and writes the 25 signed residue planes, replacing the
+`decode57_bits` FP64 panel allocation and its second `cutlass_encode` launch.
+The activation batch is capped at 256 rows, so the `a` activation residues and
+`products` INT32 plane stay bounded while every supported `M` still splits on a
+whole batch.  The existing `residue_mm` INT8 GEMM and `cutlass_merge` CRT
+reconstruction are unchanged, and an invalid exponent or unsupported GEMM
+returns `None` to the bounded packed-panel path.  Kernel handles are cached per
+device; no decoded plane or residue buffer is retained between calls.
+
+The kernel decodes aligned 32-bit windows for the common case and falls back to
+byte extraction at the buffer end, preserving escape groups and the exact
+element order of `cutlass_encode`.  It is one thread per output element, so the
+residue output is deterministic; `atomicOr` only records the shared invalid
+flag.  The full lifecycle diagrams and before/after measurements are in
+[NF57 residue prefill scratch](../../docs/kernel-scratch-lifecycle.md#nf57-residue-prefill-scratch).
+
+```sh
+PYTHONPATH=. python scripts/bench_nfx_nf57_residue_scratch.py \
+  --rounds 12 --iters 10 --warmup 6
+```
+
+The benchmark runs the old and new loops in one process with alternating arms
+and reports bitwise parity, peak allocated-memory deltas and the measured noise
+floor.  See
+[`tests/test_nfx_nf57_residue_scratch.py`](../../tests/test_nfx_nf57_residue_scratch.py)
+for the bounded-peak, FP64-oracle and packed-kernel bitwise parity regressions.
 
 ## Credits and prior work
 
