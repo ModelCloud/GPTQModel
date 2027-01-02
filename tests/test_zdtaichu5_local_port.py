@@ -249,6 +249,7 @@ def test_video_before_image_keeps_visual_payload_order(tmp_path):
 def test_public_load_never_executes_hostile_model_tokenizer_processor(tmp_path, monkeypatch, trust, bypass):
     from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
 
+    remote = RemoteCodeConfig() if trust is None else RemoteCodeConfig(model=trust, tokenizer=trust)
     if bypass is None:
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
     else:
@@ -272,7 +273,7 @@ def test_public_load_never_executes_hostile_model_tokenizer_processor(tmp_path, 
             value["tokenizer_class"] = "EvilTokenizer"
         p.write_text(json.dumps(value))
     loaded = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH,
-                           dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust))
+                           dtypes=DtypeConfig(compute=torch.float32), remote=remote)
     assert type(loaded.model) is ZDTaichu5_0_ForConditionalGeneration
     assert type(loaded.processor) is ZDTaichu5_0_Processor
     tok = getattr(loaded.tokenizer, "tokenizer", loaded.tokenizer)

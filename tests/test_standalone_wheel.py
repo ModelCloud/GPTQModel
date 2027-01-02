@@ -34,13 +34,12 @@ def test_standalone_wheel_contains_shared_runtime_and_minimal_dependencies(tmp_p
                 main_requirements[canonicalize_name(requirement.name)] = requirement
         assert "tqdm" not in main_requirements
         expected_extras = {
-            'timm>=1.0.22; extra == "gemma3n"', 'timm>=1.0.22; extra == "fastvlm"',
             'sacremoses>=0.2; extra == "moses"', 'rjieba; extra == "roformer"',
         }
         assert set(map(Requirement, metadata.get_all("Requires-Dist"))) == {
             *(main_requirements[name] for name in expected_base_names), *map(Requirement, expected_extras),
         }
-        assert set(metadata.get_all("Provides-Extra")) == {"engram", "fastvlm", "gemma3n", "moses", "roformer"}
+        assert set(metadata.get_all("Provides-Extra")) == {"engram", "moses", "roformer"}
         assert {name.split("/")[0] for name in files} == {"gptqmodel_torch", metadata_path.split("/")[0]}
         package = repo / "gptqmodel_torch"
         sources = {

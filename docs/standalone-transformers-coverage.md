@@ -665,7 +665,7 @@ The pinned release has 1,013 BF16 tensors across two shards. After expanding the
 
 ## Gemma 3n text, image, and audio
 
-The `gemma3n_text` decoder uses the base standalone wheel. Install the wheel with the `gemma3n` extra for the `gemma3n` conditional model's timm MobileNetV5 tower. Pass expanded token IDs with `pixel_values` for images or `input_features` and `input_features_mask` for audio. Continuous dispatch accepts the same prepared tensors per request and retains the decoder's shared KV pages during generation.
+The `gemma3n_text` decoder uses the base standalone wheel. The conditional model includes a native MobileNetV5 tower. Pass expanded token IDs with `pixel_values` for images or `input_features` and `input_features_mask` for audio. Continuous dispatch accepts the same prepared tensors per request and retains the decoder's shared KV pages during generation.
 
 ## Condition a BART-family decoder on prepared encoder states
 
@@ -2209,7 +2209,7 @@ The pinned X-MOD Base release contains a legacy PyTorch masked-LM checkpoint. It
 
 Fuyu uses the standalone Persimmon text decoder with a linear projection of flattened image patches. Pass the prepared patch tensor as `pixel_values` or `image_patches` alongside token IDs containing one placeholder per patch. Continuous dispatch projects each request's patches at prefill. The `Emu3` and `emu3_text_model` routes accept discrete token IDs and generate text or image token IDs. The image codec and composite Emu3 checkpoints have a separate runtime contract.
 
-The `llava_qwen2` route supports FastVLM and CLIP-based visual towers with a Qwen2 decoder. Install the `fastvlm` extra for the FastViTHD tower. It supplies timm for the image backbone. Pass the processor's image tensors and image sizes with the token IDs. The prefill adapter expands image placeholders and supplies only the resulting request-local text states and position metadata to paged decoding.
+The `llava_qwen2` route supports FastVLM and CLIP-based visual towers with a Qwen2 decoder. The wheel includes the FastViTHD tower. Pass the processor's image tensors and image sizes with the token IDs. The prefill adapter expands image placeholders and supplies only the resulting request-local text states and position metadata to paged decoding.
 
 Nemotron-H text uses separate recurrent, attention, dense MLP, and expert blocks in the order specified by the checkpoint. Requests retain Mamba2 state and KV pages only for the layers that use them. The 8B dense-text and sparse Nano checkpoint schemas were checked. The standalone route serves the causal language model without auxiliary MTP blocks.
 

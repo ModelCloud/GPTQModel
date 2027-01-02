@@ -310,7 +310,7 @@ layout alone does not authorize it.
 | `fsmt` | `FSMTQModel` | FSMT uses split post-norm decoder projections and has no fusion qualification. |
 | `fun_asr_nano` | `FunAsrNanoQModel` | SAN-M and adaptor use dense projections. Fused projection execution has not been qualified for the audio-conditioned Qwen3 decoder. |
 | `fuyu` | `FuyuQModel` | Definition does not opt this model type into projection fusion. |
-| `gemma3n` | `Gemma3nForConditionalGenerationGPTQ` | Multimodal constructor needs optional timm/torchvision; text-only MLP is qualified separately. |
+| `gemma3n` | `Gemma3nForConditionalGenerationGPTQ` | Only the text decoder MLP has been qualified for fusion. |
 | `gemma4_assistant` | `Gemma4AssistantQModel` | The assistant consumes shared keys and values from the parent model. |
 | `gemma4_unified_assistant` | `Gemma4UnifiedAssistantQModel` | The assistant consumes shared keys and values from the parent model. |
 | `gigachat3_5` | `GigaChat35QModel` | Hybrid MLA/GatedDeltaNet MoE with gated pre/post norms; no qualified fusion executor. |

@@ -1,18 +1,18 @@
 --- a/timm_wrapper/configuration_timm_wrapper.py
 +++ b/timm_wrapper/configuration_timm_wrapper.py
-@@ -20,17 +20,16 @@
+@@ -20,37 +20,20 @@
  
  from huggingface_hub.dataclasses import strict
  
 -from ...runtime import ConfigBase
--from ...runtime import auto_docstring, is_timm_available, requires_backends
-+from ...runtime import auto_docstring
- 
-+from gptqmodel.utils.dependency import require_timm_version
- 
+-from transformers.utils import is_timm_available
+-from ...runtime import auto_docstring, requires_backends
+-
+-
 -if is_timm_available():
 -    from timm.data import ImageNetInfo, infer_imagenet_subset
 +from ...configuration import ModelingConfig
++from ...runtime import auto_docstring
  
  
  @auto_docstring(checkpoint="resnet50")
@@ -22,30 +22,163 @@
      r"""
      architecture (`str`, *optional*, defaults to `"resnet50"`):
          The timm architecture to load.
-@@ -69,7 +68,9 @@
+     do_pooling (`bool`, *optional*, defaults to `True`):
+         Whether to do pooling for the last_hidden_state in `TimmWrapperModel` or not.
+     model_args (`dict[str, Any]`, *optional*):
+-        Additional keyword arguments to pass to the `timm.create_model` function. e.g. `model_args={"depth": 3}`
+-        for `timm/vit_base_patch32_clip_448.laion2b_ft_in12k_in1k` to create a model with 3 blocks. Defaults to `None`.
+-
+-    Example:
+-    ```python
+-    >>> from transformers import TimmWrapperModel
+-
+-    >>> # Initializing a timm model
+-    >>> model = TimmWrapperModel.from_pretrained("timm/resnet18.a1_in1k")
+-
+-    >>> # Accessing the model configuration
+-    >>> configuration = model.config
+-    ```
++        Options for the selected native vision backbone. Unsupported options raise at construction.
+     """
  
-         # if no labels added to config, use imagenet labeller in timm
-         if label_names is None and not is_custom_model:
+     model_type = "timm_wrapper"
+@@ -68,15 +51,10 @@
+         label_names = config_dict.get("label_names")
+         is_custom_model = "num_labels" in kwargs or "id2label" in kwargs
+ 
+-        # if no labels added to config, use imagenet labeller in timm
+-        if label_names is None and not is_custom_model:
 -            requires_backends(cls, ["timm"])
-+            require_timm_version()
-+            from timm.data import ImageNetInfo, infer_imagenet_subset
+-            imagenet_subset = infer_imagenet_subset(config_dict)
+-            if imagenet_subset:
+-                dataset_info = ImageNetInfo(imagenet_subset)
+-                synsets = dataset_info.label_names()
+-                label_descriptions = dataset_info.label_descriptions(as_dict=True)
+-                label_names = [label_descriptions[synset] for synset in synsets]
++        if label_names is None and not is_custom_model and config_dict.get("num_classes") == 1000:
++            from torchvision.models import ResNet50_Weights
 +
-             imagenet_subset = infer_imagenet_subset(config_dict)
-             if imagenet_subset:
-                 dataset_info = ImageNetInfo(imagenet_subset)
++            label_names = ResNet50_Weights.DEFAULT.meta["categories"]
+ 
+         if label_names is not None and not is_custom_model:
+             kwargs["id2label"] = dict(enumerate(label_names))
+@@ -94,7 +72,9 @@
+         num_labels_in_dict = config_dict.pop("num_classes", None)
+ 
+         # passed num_labels has priority over num_classes in config_dict
+-        kwargs["num_labels"] = num_labels_in_kwargs or num_labels_in_dict
++        count = num_labels_in_kwargs if num_labels_in_kwargs is not None else num_labels_in_dict
++        if count is not None:
++            kwargs["num_labels"] = count
+ 
+         # pop num_classes from "pretrained_cfg",
+         # it is not necessary to have it, only root one is used in timm
 --- a/timm_wrapper/image_processing_timm_wrapper.py
 +++ b/timm_wrapper/image_processing_timm_wrapper.py
-@@ -22,7 +22,8 @@
- from ...runtime import BaseImageProcessor, BatchFeature
- from ...runtime import to_pil_image
- from ...runtime import ImageInput, make_flat_list_of_images
+@@ -19,28 +19,31 @@
+ 
+ import torch
+ 
+-from ...runtime import BaseImageProcessor, BatchFeature
+-from ...runtime import to_pil_image
+-from ...runtime import ImageInput, make_flat_list_of_images
 -from ...runtime import TensorType, logging
-+from ...runtime import logging
-+from ...runtime import TensorType
- from ...runtime import is_timm_available, is_torch_available, requires
+-from transformers.utils.import_utils import is_timm_available
+-from ...runtime import is_torch_available, requires
++from ...runtime import (
++    BaseImageProcessor,
++    BatchFeature,
++    ImageInput,
++    TensorType,
++    logging,
++    make_flat_list_of_images,
++    requires,
++    to_pil_image,
++)
  
  
-@@ -127,12 +128,12 @@
+-if is_timm_available():
+-    import timm
++def _tensor(image):
++    from torchvision.transforms.functional import to_tensor
+ 
+-if is_torch_available():
+-    import torch
++    return image if isinstance(image, torch.Tensor) else to_tensor(image)
+ 
+ 
+ logger = logging.get_logger(__name__)
+ 
+ 
+-@requires(backends=("torch", "timm", "torchvision"))
++@requires(backends=("torch", "torchvision"))
+ class TimmWrapperImageProcessor(BaseImageProcessor):
+     """
+-    Wrapper class for timm models to be used within transformers.
++    Image transforms for supported vision checkpoint layouts.
+ 
+     Args:
+         pretrained_cfg (`dict[str, Any]`):
+@@ -60,18 +63,29 @@
+     ):
+         super().__init__(architecture=architecture)
+ 
+-        self.data_config = timm.data.resolve_data_config(pretrained_cfg, model=None, verbose=False)
+-        self.val_transforms = timm.data.create_transform(**self.data_config, is_training=False)
++        from torchvision import transforms as T
+ 
+-        # useful for training
+-        self.train_transforms = timm.data.create_transform(**self.data_config, is_training=True)
+-
+-        # If `ToTensor` is in the transforms, then the input should be numpy array or PIL image.
+-        # Otherwise, the input can be a tensor. In later timm versions, `MaybeToTensor` is used
+-        # which can handle both numpy arrays / PIL images and tensors.
+-        self._not_supports_tensor_input = any(
+-            transform.__class__.__name__ == "ToTensor" for transform in self.val_transforms.transforms
+-        )
++        shape = tuple(pretrained_cfg.get("input_size", (3, 224, 224)))
++        size = shape[-2:]
++        crop = pretrained_cfg.get("crop_pct") or 0.875
++        mode = pretrained_cfg.get("crop_mode") or "center"
++        interpolation = pretrained_cfg.get("interpolation") or "bicubic"
++        sampling = T.InterpolationMode(interpolation)
++        mean = tuple(pretrained_cfg.get("mean") or (0.485, 0.456, 0.406))
++        std = tuple(pretrained_cfg.get("std") or (0.229, 0.224, 0.225))
++        self.data_config = {"input_size": shape, "interpolation": interpolation, "mean": mean, "std": std,
++                                "crop_pct": crop, "crop_mode": mode}
++        scale = tuple(int(x / crop) for x in size)
++        if mode == "center" and size[0] == size[1]:
++            scale = scale[0]
++        elif mode != "squash":
++            raise ValueError(f"Unsupported image crop mode {mode!r} for size {size}")
++        normalize = [_tensor, T.Normalize(mean, std)]
++        self.val_transforms = T.Compose([T.Resize(scale, sampling), T.CenterCrop(size), *normalize])
++        self.train_transforms = T.Compose([
++            T.RandomResizedCrop(size, interpolation=sampling), T.RandomHorizontalFlip(),
++            T.ColorJitter(0.4, 0.4, 0.4), *normalize,
++        ])
+ 
+     def to_dict(self) -> dict[str, Any]:
+         """
+@@ -80,7 +94,6 @@
+         output = super().to_dict()
+         output.pop("train_transforms", None)
+         output.pop("val_transforms", None)
+-        output.pop("_not_supports_tensor_input", None)
+         return output
+ 
+     @classmethod
+@@ -112,9 +125,6 @@
+         if return_tensors != "pt":
+             raise ValueError(f"return_tensors for TimmWrapperImageProcessor must be 'pt', but got {return_tensors}")
+ 
+-        if self._not_supports_tensor_input and isinstance(images, torch.Tensor):
+-            images = images.cpu().numpy()
+-
+         # If the input is a torch tensor, then no conversion is needed
+         # Otherwise, we need to pass in a list of PIL images
+         if isinstance(images, torch.Tensor):
+@@ -128,12 +138,12 @@
  
          return BatchFeature({"pixel_values": images}, tensor_type=return_tensors)
  

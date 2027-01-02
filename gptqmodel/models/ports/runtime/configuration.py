@@ -189,27 +189,21 @@ def consolidate_backbone_kwargs_to_config(
     """Resolve a sub-config's ``backbone_config`` from the package registry."""
     from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
 
-    use_timm_backbone = kwargs.pop("use_timm_backbone", True)
+    use_timm_backbone = kwargs.pop("use_timm_backbone", timm_default_kwargs is not None)
     backbone_kwargs = kwargs.pop("backbone_kwargs", {}) or {}
     backbone = kwargs.pop("backbone") if kwargs.get("backbone") is not None else default_backbone
     kwargs.pop("use_pretrained_backbone", None)
 
-    if (
-        timm_default_kwargs is not None
-        and use_timm_backbone
-        and backbone is not None
-        and backbone_config is None
-        and not backbone_kwargs
-    ):
-        backbone_config = CONFIG_MAPPING["timm_backbone"](backbone=backbone, **timm_default_kwargs)
-    elif backbone is not None and backbone_config is None:
-        if hf_api().repo_exists(backbone):
-            config_dict, _ = ConfigBase.get_config_dict(backbone)
-            config_class = CONFIG_MAPPING[config_dict["model_type"]]
-            config_dict.update(backbone_kwargs)
-            backbone_config = config_class(**config_dict)
-        else:
-            backbone_config = CONFIG_MAPPING["timm_backbone"](backbone=backbone, **backbone_kwargs)
+    if use_timm_backbone or (isinstance(backbone_config, dict) and backbone_config.get("model_type") == "timm_backbone"):
+        raise ValueError("External timm backbones are unsupported. Provide a native backbone_config.")
+
+    if backbone is not None and backbone_config is None:
+        if not hf_api().repo_exists(backbone):
+            raise ValueError(f"Unknown backbone {backbone!r}. Provide a native backbone_config or a Hub repository.")
+        config_dict, _ = ConfigBase.get_config_dict(backbone)
+        config_class = CONFIG_MAPPING[config_dict["model_type"]]
+        config_dict.update(backbone_kwargs)
+        backbone_config = config_class(**config_dict)
     elif backbone_config is None and default_config_type is not None:
         logger.info(
             f"`backbone_config` is `None`. Initializing the config with the default `{default_config_type}` vision config."
@@ -285,7 +279,7 @@ class SubConfigSpec:
         if isinstance(subconfig, dict):
             subconfig = copy.deepcopy(subconfig)
 
-        # Vision model backbones have their own utility for BC/Timm
+        # Resolve vision backbones through native config declarations.
         if key == "backbone_config":
             backbone_config, kwargs = consolidate_backbone_kwargs_to_config(
                 backbone_config=subconfig,

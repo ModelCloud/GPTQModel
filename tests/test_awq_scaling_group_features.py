@@ -204,8 +204,6 @@ def _tiny_model_from_config(family, config):
 
 
 def _assert_feature_is_neutral(family, overrides, *, expect_plain=False):
-    if family == "gemma3n":
-        pytest.importorskip("timm", reason="Gemma 3n's vision tower needs timm")
     hf_model, qmodel, layers, tree = _tiny_model(family, _feature_config(family, overrides))
     plan = ModulePlan.from_tree(tree)
     ids = torch.randint(0, _vocab_size(hf_model.config), (1, 8))

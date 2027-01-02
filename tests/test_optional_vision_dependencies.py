@@ -8,12 +8,9 @@ import sys
 import textwrap
 import tomllib
 from pathlib import Path
-from types import ModuleType
 
 import pytest
 from packaging.requirements import Requirement
-
-from gptqmodel.utils.dependency import require_timm_version
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -55,7 +52,8 @@ def test_core_requirements_do_not_install_vision_backends():
     assert not {"pillow", "requests", "timm", "torchvision", "einops"}.intersection(req.name.lower() for req in core)
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())
     extras = project["project"]["optional-dependencies"]
-    assert {"requests>=2.34.2", "pillow>=13.0.0", "timm>=1.0.22", "torchvision>=0.29.2", "einops>=0.8.1"} <= set(extras["media"])
+    assert all(Requirement(item).name.lower() != "timm" for group in extras.values() for item in group)
+    assert {"requests>=2.34.2", "pillow>=13.0.0", "torchvision>=0.29.2", "einops>=0.8.1"} <= set(extras["media"])
 
 
 def test_core_import_and_real_cpu_text_forward_without_vision_backends():
@@ -105,91 +103,42 @@ def test_lazy_port_imports_do_not_require_vision_backends():
 
 
 BOUNDARIES = [
-    ("deepseek_vl_v2.siglip_vit", "import importlib; importlib.import_module('gptqmodel.models.ports.deepseek_vl_v2.siglip_vit')"),
-    ("llava_qwen2.fastvit", "from gptqmodel.models.ports.llava_qwen2.vision import MCi; MCi({})"),
-    ("openvla.backbone", "from gptqmodel.models.ports.openvla.modeling_prismatic import PrismaticVisionBackbone; PrismaticVisionBackbone(None)"),
+    ("deepseek_vl_v2.siglip_vit", """
+from gptqmodel.models.ports.deepseek_vl_v2.siglip_vit import VisionTransformer
+vision = VisionTransformer(img_size=16, patch_size=8, embed_dim=16, depth=1, num_heads=2, num_classes=3)
+assert torch.isfinite(vision.eval()(torch.randn(1, 3, 16, 16))).all()
+"""),
+    ("llava_qwen2.fastvit", "from gptqmodel.models.ports.llava_qwen2.vision import MCi; MCi(dict(layers=[1]*5, embed_dims=[16,16,16,32,32], mlp_ratios=[2]*5)).eval()(torch.ones(1,3,64,64))"),
+    ("openvla.backbone", "from tests.test_openvla_local_port import _model, _pixels; model = _model(); model.vision_backbone(_pixels(model.config))"),
     ("zdtaichu5.cradio", "import importlib; importlib.import_module('gptqmodel.models.ports.zdtaichu5.cradio_model')"),
-    ("interns1.droppath", "from gptqmodel.models.ports.interns1.modeling_interns1 import InternS1DropPath; InternS1DropPath(0.5)(torch.ones(2, 3))"),
+    ("interns1.droppath", "from gptqmodel.models.ports.interns1.modeling_interns1 import DropPath; DropPath(0.5)(torch.ones(2, 3))"),
     ("minicpmv.legacy", """
 from gptqmodel.models.ports.minicpmv.configuration_minicpm import MiniCPMVConfig
 from gptqmodel.models.ports.minicpmv.modeling_minicpmv import MiniCPMV
-config = MiniCPMVConfig(version=1.0, vocab_size=32, hidden_size=16, intermediate_size=32,
+config = MiniCPMVConfig(version=1.0, vocab_size=32, hidden_size=128, intermediate_size=256,
                        num_hidden_layers=1, num_attention_heads=2, num_key_value_heads=2,
-                       head_dim=8, max_position_embeddings=32)
-MiniCPMV(config)
+                       head_dim=64, max_position_embeddings=32)
+with torch.device("meta"):
+    MiniCPMV(config)
+"""),
+    ("gemma3n.imagenet_labels", """
+from gptqmodel.models.ports.native.gemma3n.configuration_gemma3n import Gemma3nVisionConfig
+Gemma3nVisionConfig.from_dict({})
+config = Gemma3nVisionConfig.from_dict({"label_names": ["cat", "dog"]})
+assert config.id2label == {0: "cat", 1: "dog"}
+"""),
+    ("timm_wrapper.imagenet_labels", """
+from gptqmodel.models.ports.native.timm_wrapper.configuration_timm_wrapper import TimmWrapperConfig
+TimmWrapperConfig.from_dict({})
+config = TimmWrapperConfig.from_dict({"num_classes": 1000})
+assert len(config.id2label) == 1000 and config.id2label[0] == "tench"
 """),
 ]
 
 
 @pytest.mark.parametrize("name,source", BOUNDARIES, ids=[item[0] for item in BOUNDARIES])
-def test_missing_timm_at_dependent_vision_boundary(name, source):
-    _missing_boundary(source, "timm")
-
-
-@pytest.fixture
-def timm_module(monkeypatch):
-    module = ModuleType("timm")
-    monkeypatch.setitem(sys.modules, "timm", module)
-    return module
-
-
-@pytest.mark.parametrize("version", ["1.0.16", "1.0.21", None, "unknown"])
-def test_timm_version_guard_rejects_unsupported_version(timm_module, version):
-    if version is not None:
-        timm_module.__version__ = version
-
-    with pytest.raises(ImportError, match=r"timm>=1\.0\.22") as exc:
-        require_timm_version()
-    assert "gptqmodel[media]" in str(exc.value)
-
-
-def test_timm_version_guard_accepts_declared_floor(timm_module):
-    timm_module.__version__ = "1.0.22"
-
-    assert require_timm_version() is timm_module
-
-
-TIMM_FLOOR_BOUNDARIES = [
-    item for item in BOUNDARIES if item[0] in {"openvla.backbone", "zdtaichu5.cradio", "minicpmv.legacy"}
-] + [
-    ("gemma3n.imagenet_labels", """
-from gptqmodel.models.ports.native.gemma3n.configuration_gemma3n import Gemma3nVisionConfig
-Gemma3nVisionConfig.from_dict({})
-"""),
-    ("timm_wrapper.imagenet_labels", """
-from gptqmodel.models.ports.native.timm_wrapper.configuration_timm_wrapper import TimmWrapperConfig
-TimmWrapperConfig.from_dict({})
-"""),
-]
-
-
-@pytest.mark.parametrize("name,source", TIMM_FLOOR_BOUNDARIES, ids=[item[0] for item in TIMM_FLOOR_BOUNDARIES])
-def test_outdated_timm_reports_the_declared_floor(name, source):
-    # Model the old import surface as well as the version. The port must report
-    # the floor before importing APIs that were missing in this release.
-    _run(
-        """
-from importlib.machinery import ModuleSpec
-from types import ModuleType
-
-timm = ModuleType('timm')
-timm.__spec__ = ModuleSpec('timm', loader=None, is_package=True)
-timm.__path__ = []
-timm.__version__ = '0.6.13'
-sys.modules['timm'] = timm
-
-import gptqmodel
-
-try:
-""" + textwrap.indent(source, "    ") + """
-except ImportError as exc:
-    assert "timm>=1.0.22" in str(exc), str(exc)
-    assert "gptqmodel[media]" in str(exc), str(exc)
-else:
-    raise AssertionError('outdated timm was accepted')
-""",
-        blocked="",
-    )
+def test_native_vision_boundary_without_timm(name, source):
+    _run("import torch\n" + source + "\nassert 'timm' not in sys.modules", blocked="timm")
 
 
 def _missing_boundary(source, blocked):
@@ -213,13 +162,13 @@ def test_missing_torchvision_at_processor_boundary(name, source):
     _missing_boundary(source, "torchvision")
 
 
-def test_interns1_inference_does_not_require_training_only_timm():
+def test_interns1_inference_without_timm():
     _run("""
         import torch
-        from gptqmodel.models.ports.interns1.modeling_interns1 import InternS1DropPath
+        from gptqmodel.models.ports.interns1.modeling_interns1 import DropPath
         hidden = torch.ones(2, 3)
-        assert InternS1DropPath(0).train()(hidden) is hidden
-        assert InternS1DropPath(0.5).eval()(hidden) is hidden
+        assert DropPath(0).train()(hidden) is hidden
+        assert DropPath(0.5).eval()(hidden) is hidden
         assert 'timm' not in sys.modules
     """)
 
@@ -267,3 +216,25 @@ def test_resampling_names_resolve_without_pillow_and_match_pillow():
         assert PI05ImageProcessor.resample == {int(pil_image.Resampling.BICUBIC)}
         assert 'PIL' not in sys.modules
     """, blocked="PIL,timm,torchvision")
+
+
+def test_runtime_has_no_external_timm_imports():
+    """A local install must not hide an accidental runtime dependency."""
+    import ast
+
+    violations = []
+    for package in ("gptqmodel", "gptqmodel_torch"):
+        for path in (ROOT / package).rglob("*.py"):
+            source = path.read_text(encoding="utf-8")
+            if "timm" not in source:
+                continue
+            for node in ast.walk(ast.parse(source)):
+                if isinstance(node, ast.ImportFrom) and not node.level:
+                    names = [node.module or ""]
+                elif isinstance(node, ast.Import):
+                    names = [alias.name for alias in node.names]
+                else:
+                    continue
+                if any(name.partition(".")[0] == "timm" for name in names):
+                    violations.append((path.relative_to(ROOT), node.lineno))
+    assert not violations

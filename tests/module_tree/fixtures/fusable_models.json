@@ -1604,7 +1604,7 @@
     },
     "gemma3n": {
       "definition": "Gemma3nForConditionalGenerationGPTQ",
-      "reason": "Multimodal constructor needs optional timm/torchvision; text-only MLP is qualified separately."
+      "reason": "Only the text decoder MLP has been qualified for fusion."
     },
     "gemma3n_text": {
       "definition": "Gemma3nTextQModel",

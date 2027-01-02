@@ -29,7 +29,6 @@ def build_vision_projector(config):
 class MCi(nn.Module):
     def __init__(self, config):
         super().__init__()
-        # timm primitives are optional and imported only for the MobileCLIP tower.
         from .fastvit import FastViT, GlobalPool2D, LayerNormChannel, RepCPE
 
         values = {

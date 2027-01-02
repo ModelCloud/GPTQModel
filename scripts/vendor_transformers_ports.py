@@ -224,6 +224,7 @@ HAND_WRITTEN = {f"{family}/modeling_{family}.py" for family in INDEPENDENT_FAMIL
     "qwen3_omni_moe/code2wav.py",
     "qwen3_omni_moe/talker.py",
     "qwen3_omni_moe/thinker.py",
+    "timm_wrapper/backbones.py",
 }
 SRC = MODELS = DEST = None
 
@@ -377,7 +378,6 @@ RUNTIME_MOVES = {
             "is_num2words_available",
             "is_numpy_array",
             "is_soundfile_available",
-            "is_timm_available",
             "is_torch_available",
             "is_torch_device",
             "is_torch_dtype",
@@ -559,7 +559,6 @@ RUNTIME_MOVES = {
             "is_mistral_common_available",
             "is_num2words_available",
             "is_soundfile_available",
-            "is_timm_available",
             "is_torch_available",
             "is_torch_flex_attn_available",
             "is_torch_greater_or_equal",

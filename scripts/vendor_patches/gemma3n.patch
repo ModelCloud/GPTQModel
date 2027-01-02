@@ -1,25 +1,23 @@
 --- a/gemma3n/configuration_gemma3n.py
 +++ b/gemma3n/configuration_gemma3n.py
-@@ -18,18 +18,20 @@
- from typing import Any
+@@ -19,18 +19,18 @@
  
  from huggingface_hub.dataclasses import strict
--
+ 
 -from ...runtime import ConfigBase
--from ...runtime import auto_docstring, is_timm_available, requires_backends
+-from transformers.utils import is_timm_available
+-from ...runtime import auto_docstring, requires_backends
 -
 -
 -if is_timm_available():
 -    from timm.data import ImageNetInfo, infer_imagenet_subset
-+from ...runtime import auto_docstring
-+
-+from gptqmodel.utils.dependency import require_timm_version
 +from gptqmodel_torch.gemma3n_altup_config import AltUpConfig
 +from gptqmodel_torch.gemma3n_conformer_config import ConformerAttnConfig, SubsamplingConvConfig
 +from gptqmodel_torch.gemma_ple_config import GemmaPleConfig
 +
 +from ...configuration import ModelingConfig
 +from ...configuration_group import GroupedConfigMixin
++from ...runtime import auto_docstring
  
  
  @auto_docstring(checkpoint="google/gemma-3n-E4B")
@@ -29,7 +27,7 @@
      r"""
      vocab_size_per_layer_input (`int`, *optional*, defaults to 262144):
          Vocabulary size of the per-layer text embeddings that augment the standard embeddings.
-@@ -69,21 +71,24 @@
+@@ -70,21 +70,24 @@
      ```
      """
  
@@ -62,7 +60,7 @@
          "layers": (["hidden_states", "attention_mask"], ["hidden_states"]),
          "norm": (["hidden_states"], ["hidden_states"]),
      }
-@@ -229,7 +234,7 @@
+@@ -230,7 +233,7 @@
  
  @auto_docstring(checkpoint="google/gemma-3n-E4B")
  @strict
@@ -71,7 +69,7 @@
      r"""
      vocab_offset (`int`, *optional*, defaults to 262272):
          Offset between the tokenizer vocab index for the token ids embedded by `Gemma3nMultimodalEmbedder` and the
-@@ -298,6 +303,9 @@
+@@ -299,6 +302,9 @@
      ```
      """
  
@@ -81,27 +79,74 @@
      model_type = "gemma3n_audio"
  
      vocab_size: int = 128
-@@ -329,7 +337,7 @@
+@@ -330,32 +336,18 @@
  
  @auto_docstring(checkpoint="google/gemma-3n-E4B")
  @strict
 -class Gemma3nVisionConfig(ConfigBase):
 +class Gemma3nVisionConfig(ModelingConfig):
      r"""
-     architecture (`str`, *optional*, defaults to `"resnet50"`):
-         The timm architecture to load.
-@@ -378,7 +386,9 @@
+-    architecture (`str`, *optional*, defaults to `"resnet50"`):
+-        The timm architecture to load.
+-    do_pooling (`bool`, *optional*, defaults to `True`):
+-        Whether to do pooling for the last_hidden_state in `TimmWrapperModel` or not.
++    architecture (`str`, *optional*, defaults to `"mobilenetv5_300m_enc"`):
++        Checkpoint identifier for the native MobileNetV5 encoder.
++    do_pooling (`bool`, *optional*, defaults to `False`):
++        Whether to return pooled vision features.
+     model_args (`dict[str, Any]`, *optional*):
+-        Additional keyword arguments to pass to the `timm.create_model` function. e.g. `model_args={"depth": 3}`
+-        for `timm/vit_base_patch32_clip_448.laion2b_ft_in12k_in1k` to create a model with 3 blocks. Defaults to `None`.
++        Encoder options such as `channel_multiplier` and `msfa_output_resolution`.
+     vocab_offset (`int`, *optional*, defaults to 262144):
+         Offset between the tokenizer vocab index for the token ids embedded by `Gemma3nMultimodalEmbedder` and the
+         0-indexed `Gemma3nMultimodalEmbedder.embedding` table.
  
-         # if no labels added to config, use imagenet labeller in timm
-         if label_names is None and not is_custom_model:
+-    Example:
+-    ```python
+-    >>> from transformers import Gemma3nVisionConfig, TimmWrapper
+-
+-    >>> # Initializing a TimmWrapper gemma3n_vision-E4B-style configuration
+-    >>> configuration = Gemma3nVisionConfig()
+-
+-    >>> # Initializing a gemma3n_vision-E4B-style TimmWrapper from the configuration
+-    >>> model = TimmWrapper(configuration)
+-
+-    >>> # Accessing the model configuration
+-    >>> configuration = model.config
+-    ```
+     """
+ 
+     model_type = "gemma3n_vision"
+@@ -377,16 +369,6 @@
+         label_names = config_dict.get("label_names")
+         is_custom_model = "num_labels" in kwargs or "id2label" in kwargs
+ 
+-        # if no labels added to config, use imagenet labeller in timm
+-        if label_names is None and not is_custom_model:
 -            requires_backends(cls, ["timm"])
-+            require_timm_version()
-+            from timm.data import ImageNetInfo, infer_imagenet_subset
-+
-             imagenet_subset = infer_imagenet_subset(config_dict)
-             if imagenet_subset:
-                 dataset_info = ImageNetInfo(imagenet_subset)
-@@ -422,7 +432,7 @@
+-            imagenet_subset = infer_imagenet_subset(config_dict)
+-            if imagenet_subset:
+-                dataset_info = ImageNetInfo(imagenet_subset)
+-                synsets = dataset_info.label_names()
+-                label_descriptions = dataset_info.label_descriptions(as_dict=True)
+-                label_names = [label_descriptions[synset] for synset in synsets]
+-
+         if label_names is not None and not is_custom_model:
+             kwargs["id2label"] = dict(enumerate(label_names))
+ 
+@@ -403,7 +385,9 @@
+         num_labels_in_dict = config_dict.pop("num_classes", None)
+ 
+         # passed num_labels has priority over num_classes in config_dict
+-        kwargs["num_labels"] = num_labels_in_kwargs or num_labels_in_dict
++        count = num_labels_in_kwargs if num_labels_in_kwargs is not None else num_labels_in_dict
++        if count is not None:
++            kwargs["num_labels"] = count
+ 
+         # pop num_classes from "pretrained_cfg",
+         # it is not necessary to have it, only root one is used in timm
+@@ -423,7 +407,7 @@
  
  @auto_docstring(checkpoint="google/gemma-3n-E4B")
  @strict

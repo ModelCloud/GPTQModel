@@ -31,8 +31,6 @@ from gptqmodel_torch.checkpoint_keys import native_checkpoint_key_mapping
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
-pytest.importorskip("timm")
-
 _RELEASE_CONFIG = Path(__file__).parents[1] / "fixtures" / "ports" / "fastvlm" / "config.json"
 _STEM = "model.vision_tower.timm_model.stem.0.reparam_conv.weight"
 _PARTS = ("self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.gate", "mlp.up", "mlp.down")
@@ -66,7 +64,10 @@ def test_published_fastvlm_inventory_and_plan():
     # The published inventory resolves all 922 weights and buffers. Its
     # omitted LM head shares the token embedding weight.
     assert schema.pop("lm_head.weight") == schema["model.language_model.token_embedding.weight"]
-    assert hashlib.sha256(json.dumps(schema, sort_keys=True).encode()).hexdigest() == "07283674a321085ede81f59c96d332968b8585d61e24433ee947144b6dc16888"
+    # The native Qwen2 decoder uses post_attn_layernorm for the checkpoint post_attention_layernorm.
+    assert all(f"model.language_model.layers.{i}.post_attn_layernorm.weight" in schema for i in range(24))
+    published = {k.replace(".post_attn_layernorm.", ".post_attention_layernorm."): v for k, v in schema.items()}
+    assert hashlib.sha256(json.dumps(published, sort_keys=True).encode()).hexdigest() == "07283674a321085ede81f59c96d332968b8585d61e24433ee947144b6dc16888"
     plan = ModulePlan.from_tree(FastVlmQModel.module_tree)
     assert sum(
         1 for i in range(24) for part in _PARTS
@@ -78,6 +79,7 @@ def test_published_fastvlm_inventory_and_plan():
 @torch.inference_mode()
 def test_fastvlm_spatial_tokens_and_cached_generation():
     reference = pytest.importorskip("transformers", minversion="5.26.0")
+    pytest.importorskip("timm", reason="Only the Transformers FastVLM oracle uses timm")
     options = _options()
     with torch.random.fork_rng():
         torch.manual_seed(5)

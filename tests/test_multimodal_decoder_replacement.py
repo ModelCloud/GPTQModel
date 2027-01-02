@@ -10,7 +10,6 @@ from test_locateanything_cleanroom_fixtures import load
 
 
 def _openvla(llm):
-    pytest.importorskip("timm")
     from test_openvla_local_port import _model
 
     return _model(llm=llm)
