@@ -102,6 +102,7 @@ class LlamaModel(DenseDecoderForward, LlamaModelBase):
 
 class LlamaForCausalLM(IndexedCausalLMForward, LlamaModelBase, GenerationMixin):
     supports_paged_prompt_chunks = True
+    supports_device_paged_decode = True
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()
 

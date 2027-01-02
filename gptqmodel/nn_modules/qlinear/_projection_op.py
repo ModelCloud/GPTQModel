@@ -180,6 +180,11 @@ class StripeLaunch:
                                      256, 1, 1, 0, stream, (params, types), 0))
         return self.down(hidden, buffers[2:] if buffers else None)
 
+    def prefill_into(self, x, out):
+        """Bound large-M launch. The staged weight tile dies inside _prefill."""
+        stream = torch.cuda.current_stream(self.device).cuda_stream
+        _prefill(x, out, self.args, self.k, self.n, x.numel() // self.k, stream, self.operands[2].dtype)
+
     def bind_down(self, down):
         _, self.activation = _kernel(self.device, self.dtype, self.dtype, "silu")
         self.down = down

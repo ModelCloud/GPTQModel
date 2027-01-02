@@ -7,6 +7,7 @@ from typing import Callable
 
 import torch
 
+from .graph_workspace import BufferSpec, GraphTraits, GraphWorkspace
 from .kv_codec import KVBitsConfig, _codec_tables, _unrotate, replay_rows, seal_rows
 
 
@@ -63,10 +64,13 @@ class PageCodec:
         self.config = config
         self.device = device
         self.tables = {}
+        self.compact_page_size = 16
+        self.capture_sealing = False
+        self.seal_workspace = None
 
     def _compact(self, tensor):
         return (tensor.is_cuda and torch.version.hip is None and tensor.size(-1) in (64, 128)
-                and tensor.ndim == 3 and tensor.size(1) == 16 and self.config.bits == KVBitsConfig(4, 4)
+                and tensor.ndim == 3 and tensor.size(1) == self.compact_page_size and self.config.bits == KVBitsConfig(4, 4)
                 and tensor.dtype in (torch.float16, torch.bfloat16))
 
     def pack_page(self, layers):
@@ -76,7 +80,7 @@ class PageCodec:
         totals = {}
         for name, rows in layers.items():
             if self._compact(rows):
-                size = rows.size(0) * 17 * (rows.size(-1) // 2 + 2)
+                size = rows.size(0) * (rows.size(1) + 1) * (rows.size(-1) // 2 + 2)
                 offset = totals.get(rows.device, 0)
                 sizes[name] = (offset, size)
                 totals[rows.device] = offset + size
@@ -87,18 +91,60 @@ class PageCodec:
             if name in sizes:
                 offset, size = sizes[name]
                 storage = buffers[rows.device].narrow(0, offset, size)
-            packed[name] = self.pack(rows, name[1], storage)
+            if (self.capture_sealing and storage is not None and self.backend is not None
+                    and self.backend.supports(rows, 4) and rows.is_contiguous() and not rows.is_neg()
+                    and not torch.is_grad_enabled()):
+                packed[name] = self._seal_graph(rows, storage)
+            else:
+                packed[name] = self.pack(rows, name[1], storage)
         return packed
 
-    def pack(self, tensor, slot, storage=None):
-        width = tensor.size(-1)
+    def _seal_graph(self, rows, storage):
+        # Both slots use the same 4-bit codec and codebook. Copy the result
+        # into the page allocation before reusing the private staging buffers.
+        if self.seal_workspace is None:
+            self.tables_for(rows.size(-1))
+            workspace = GraphWorkspace(
+                rows.device,
+                GraphTraits(device_lengths=False, device_page_table=False, writes_kv=False, output_borrowed=False),
+                source=BufferSpec(tuple(rows.shape), rows.dtype),
+                payload=BufferSpec(tuple(storage.shape), storage.dtype),
+            )
+            source, payload = workspace.buffers["source"], workspace.buffers["payload"]
+            source.copy_(rows)
+            layout = []
+
+            def encode():
+                result = self.pack(source, 0, payload)
+                layout[:] = [(x.nbytes, x.dtype, x.shape) for x in result.fields]
+
+            self.seal_graph = workspace.capture(encode)
+            self.seal_layout = layout
+            self.seal_workspace = workspace
+        workspace = self.seal_workspace
+        source = workspace.buffers["source"]
+        if source.shape != rows.shape or source.dtype != rows.dtype or source.device != rows.device:
+            return self.pack(rows, 0, storage)
+        source.copy_(rows)
+        workspace.replay(self.seal_graph, "payload", destination=storage)
+        chunks = storage.split([size for size, _, _ in self.seal_layout])
+        fields = tuple(chunk.view(dtype).view(shape)
+                       for chunk, (_, dtype, shape) in zip(chunks, self.seal_layout, strict=True))
+        signs, book = self.tables_for(rows.size(-1))
+        return SealedRows(fields, 4, book, signs, rows.dtype, rows.nbytes, storage, self.backend.decode)
+
+    def tables_for(self, width):
         if width < 8 or width & (width - 1):
             raise ValueError("SealKV requires power-of-two KV widths of at least 8")
         if width not in self.tables:
             self.tables[width] = tuple(t.to(self.device) for t in _codec_tables(
                 width, self.config.seed, self.config.codebook,
             ))
-        signs, book = self.tables[width]
+        return self.tables[width]
+
+    def pack(self, tensor, slot, storage=None):
+        width = tensor.size(-1)
+        signs, book = self.tables_for(width)
         bits = self.config.bits.value if slot else self.config.bits.key
         rows = _unrotate(tensor.float(), signs)
         backend = self.backend if self.backend is not None and self.backend.supports(tensor, bits) else None

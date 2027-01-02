@@ -61,11 +61,47 @@ class ContinuousProjections:
         self.replays = 0
         self.regions = WeakKeyDictionary()
         self.capture_stream = None
+        self.whole_decode = False
+        self.prefill_width = None
+        self.prefill_workspaces = {}
+        self.prefill_regions = WeakKeyDictionary()
         self.scratch = {}
+
+    def prompt(self, group, x):
+        from gptqmodel_torch.graph_workspace import BufferSpec, GraphTraits, GraphWorkspace
+
+        from ..nn_modules.qlinear._projection_op import _Unavailable
+
+        signature = (x.device, x.dtype, x.shape, group.widths)
+        entry = self.prefill_regions.get(group)
+        if entry is None or entry[0] != signature or not entry[1].guard():
+            launch = group._trace_projection(x, bind=True)
+            if launch is None:
+                return None
+            with torch.cuda.device(x.device):
+                workspace = self.prefill_workspaces.get(signature)
+                if workspace is None:
+                    workspace = GraphWorkspace(
+                        x.device,
+                        GraphTraits(device_lengths=False, device_page_table=False, writes_kv=False, output_borrowed=False),
+                        source=BufferSpec(tuple(x.shape), x.dtype),
+                        result=BufferSpec((*x.shape[:-1], launch.n), x.dtype),
+                    )
+                    self.prefill_workspaces[signature] = workspace
+                source = workspace.buffers["source"]
+                source.copy_(x)
+                try:
+                    graph = workspace.capture(lambda: launch.prefill_into(source, workspace.buffers["result"]))
+                except _Unavailable:
+                    return None
+                self.prefill_regions[group] = entry = (signature, launch, graph)
+        workspace = self.prefill_workspaces[signature]
+        workspace.buffers["source"].copy_(x)
+        return workspace.replay(entry[2], "result").split(group.widths, dim=-1)
 
     def native(self, launch, x, prefill):
         self.native_calls += 1
-        if self.policy.mode != "reduce-overhead" or torch.cuda.is_current_stream_capturing():
+        if self.whole_decode or self.policy.mode != "reduce-overhead" or torch.cuda.is_current_stream_capturing():
             return launch(x)
         # Native dispatch serializes steps on one stream. Copy results out before
         # the next layer reuses these buffers, including across phase boundaries.
@@ -1029,6 +1065,14 @@ class _FusionGroup:
             return self._trace_projection(x)
         if self.trace_fusion and (continuous := _continuous_projection.get()) is not None:
             runner, prefill, limit = continuous
+            if (prefill and runner.prefill_width is not None and limit > 2 and x.is_cuda and x.is_contiguous()
+                    and not x.is_neg() and not torch.is_grad_enabled() and x.shape[-1] >= 512
+                    and x.numel() // x.shape[-1] == limit == runner.prefill_width
+                    and not torch.cuda.is_current_stream_capturing()):
+                with self._lock:
+                    result = runner.prompt(self, x)
+                if result is not None:
+                    return result
             if (runner.policy.backend == "inductor" and runner.policy.mode in (None, "default", "reduce-overhead")
                     and x.is_cuda and x.is_contiguous() and not x.is_neg() and not torch.is_grad_enabled()
                     and x.shape[-1] >= 512 and 0 < x.numel() // x.shape[-1] <= min(2, limit)):

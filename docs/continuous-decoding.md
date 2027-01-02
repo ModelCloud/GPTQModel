@@ -433,7 +433,7 @@ packed and unpacked weight runs using identical page sizes and KV policy.
 
 Use this throughput profile as a starting point for two concurrent requests
 on one NVIDIA GPU. It targets the pinned GPTQ INT4 checkpoint below and
-requires a GPTQModel checkout containing #12739 and #12741, BF16 support,
+requires a GPTQModel checkout containing #12749, BF16 support,
 the CUDA toolkit and CUDA driver bindings. The library still defaults to
 token-wise prefill.
 
@@ -488,7 +488,10 @@ if torch.cuda.is_available() and not torch.version.hip and torch.cuda.is_bf16_su
         )
         model.optimize(optimization)
         pack_tied_bf16(model.model)
-        dispatch = model.continuous_dispatch(batching=batching, prefill_chunk_size="auto", kv=kv)
+        dispatch = model.continuous_dispatch(
+            batching=batching, prefill_chunk_size="auto", kv=kv,
+            prefill_graph=True, decode_graph=True,
+        )
         print("Selected chunk width", dispatch.prefill_chunk_size)
         prompts = ["The capital of France is", "The largest ocean is"]
         outputs = [[] for _ in prompts]
@@ -503,17 +506,18 @@ if torch.cuda.is_available() and not torch.version.hip and torch.cuda.is_bf16_su
                     remaining -= 1
         for tokens in outputs:
             print(tokenizer.decode(tokens))
+        print(dispatch.graph_stats())
 else:
     print("This profile requires an NVIDIA GPU with BF16 support.")
 ```
 
-The short prompts exercise scheduling and generation. A page seals once
+The short prompts exercise scheduling and generation. Use a prompt at least as long as the selected chunk to exercise full-width prefill replay. A page seals once
 it fills. Use prompts of at least 4,096 tokens to exercise compression.
 The BOS and EOS IDs here belong to this checkpoint.
 
 ### Measured performance and quality
 
-Two simultaneous synthetic prompts of 32,768 tokens each, followed by
+With both graph flags disabled, two synthetic prompts of 32,768 tokens each, followed by
 64 decode steps, ran on a shared NVIDIA PG506-230 with PyTorch 2.15.0+cu132.
 The rates below combine both requests. Warm up each width before timing
 to exclude initial compilation and graph capture. Prefill includes sealing
@@ -534,3 +538,73 @@ On 32,768 tokens of repository text, perplexity was 9.3529 at 128 and
 SealKV, so this comparison isolates chunk width. Validate quality on
 your own prompts before deployment. See the
 [benchmark and validation report](https://github.com/ModelCloud/GPTQModel/pull/12741).
+
+### One CUDA Graph per active decode batch
+
+The flags below belong to `model.continuous_dispatch()`. Both default
+to `False` and require their respective `OptimizationConfig` compilation
+switch, fusion, trace fusion and Inductor in `reduce-overhead` mode.
+
+| Flag | What gets captured | What stays outside |
+|---|---|---|
+| `prefill_graph=True` | Eligible fused INT4 projections at the configured full chunk width | Attention, shorter chunks and unsupported projections use their usual paths |
+| `decode_graph=True` | Embedding through greedy selection in one replay per eligible batch, plus a separate reusable graph for K4V4 sealing | Scheduling, page allocation, publication and delivery of token IDs |
+
+Use `prefill_chunk_size="auto"` or a positive width with prefill capture.
+The dispatcher bounds the width by the page size. Projection groups with
+the same shape share staging buffers and a stream. Captured operations
+unpack weight tiles on every replay. Capturing prefill reserves extra
+activation memory. Disable `prefill_graph` first on memory-limited devices.
+
+Call `dispatch.graph_stats()` between steps. Each entry contains cumulative
+`captures` and `replays` for that dispatcher. The `prefill` entry counts
+full-width projection graphs, `decode` counts whole forwards, `seal` counts
+individual K or V slots and `projection` counts the existing small-row
+projection graphs. A full page for 16 layers has 32 slots. The two-request
+Llama profile replaces 32 projection replays with one decoder replay.
+Warm each active batch size and at least one full page before timing.
+Confirm capture counts stay fixed during measurement. These counters do
+not include Dynamo compilation.
+
+```mermaid
+flowchart TD
+    A["Scheduler groups requests"] --> B{"Eligible single-token decode"}
+    B -->|No| C["Existing prompt or projection path"]
+    B -->|Yes| D["Stage token IDs and positions"]
+    D --> E["Refresh page addresses on admission, regrouping or rollover"]
+    E --> F["Replay one graph for the active batch size"]
+    F --> G["Seal completed pages and return greedy tokens"]
+```
+
+The device path requires an immutable, hook-free evaluation model with
+fixed rotary frequencies, capture-safe projections and BF16 on SM80 or
+newer. It uses 64-wide heads, 4,096-token K4V4 pages and disabled radix
+reuse. It processes one or two requests. Larger groups, adapter selections
+and prompt processing retain the ordinary dispatcher. Recreate the
+dispatcher after changing weights, hooks or execution policy.
+
+Each layer appends to a private dense tail and reads sealed pages directly
+through a device pointer table. The attention kernel combines 32 partial
+softmax results in FP32. Only the live request owns its pages. The table
+is invalidated when a page seals. Graphs and workspace live in the
+dispatcher and are never serialized. The graph uses packed-domain
+attention, so rounding can differ from reconstructing the full KV history.
+
+### Both graph flags enabled
+
+The following paired run used two 32,768-token repository-text prompts,
+2,048-token chunks and 256 timed decode steps per request on a shared
+NVIDIA PG506-230. Both configurations used the same compiled profile.
+The baseline ran first. A 4,096-token warmup covered initial compilation,
+capture and sealing before measuring each configuration.
+
+| Both flags | Prefill tokens/s | Decode tokens/s | Peak prefill MiB | Peak decode MiB |
+|---|---:|---:|---:|---:|
+| Off | 12,371 | 33.15 | 2,137 | 1,806 |
+| On | 13,876 | 72.57 | 2,246 | 1,758 |
+
+Rates combine both requests. Peak allocated memory includes the model.
+The first prediction and all 256 subsequent greedy tokens matched for
+both requests. A second run in reverse order also matched all 514 IDs.
+The extra prefill buffers raised peak allocation on this workload.
+The sample does not establish equivalence or speedups on other inputs.
