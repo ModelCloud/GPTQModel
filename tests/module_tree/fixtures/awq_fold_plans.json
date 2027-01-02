@@ -3891,6 +3891,15 @@
       }
     }
   },
+  "squeezebert": {
+    "default": {
+      "layers": {
+        "encoder.layer": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "modernbert": {
     "default": {
       "layers": {

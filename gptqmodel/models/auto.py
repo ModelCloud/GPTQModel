@@ -508,6 +508,7 @@ from .definitions.jetmoe import JetMoeClassificationQModel, JetMoeQModel  # noqa
 from .definitions.mamba_ssm import Mamba2QModel, MambaQModel  # noqa: E402
 from .definitions.mellum import MellumQModel  # noqa: E402
 from .definitions.luke import LukeQModel, luke_definition  # noqa: E402
+from .definitions.squeezebert import SqueezeBertQModel, squeezebert_definition  # noqa: E402
 from .definitions.modernbert import ModernBertQModel, modernbert_definition  # noqa: E402
 from .definitions.modernbert_decoder import ModernBertDecoderQModel, modernbert_decoder_definition  # noqa: E402
 from .definitions.xlm_roberta_xl import xlm_roberta_xl_definition  # noqa: E402
@@ -805,6 +806,7 @@ MODEL_MAP = {
     "minimax_m3_vl_text": MiniMaxM3VLTextQModel,
     "ministral": MinistralQModel,
     "luke": LukeQModel,
+    "squeezebert": SqueezeBertQModel,
     "modernbert": ModernBertQModel,
     "modernbert-decoder": ModernBertDecoderQModel,
     "moshi": MoshiQModel,
@@ -1587,6 +1589,7 @@ DEFINITION_ROUTES = {
     "mobilebert": by_head(mobilebert_definition),
     "mobilevit": by_head(mobilevit_definition),
     "luke": by_head(luke_definition),
+    "squeezebert": by_head(squeezebert_definition),
     "modernbert": by_head(modernbert_definition),
     "modernbert-decoder": by_head(modernbert_decoder_definition),
     "mpnet": by_head(mpnet_definition),

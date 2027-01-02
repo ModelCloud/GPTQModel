@@ -1187,6 +1187,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.speecht5.configuration.SpeechT5Config": [
         "speecht5"
     ],
+    "gptqmodel.models.ports.squeezebert.modeling.SqueezeBertConfig": [
+        "squeezebert"
+    ],
     "gptqmodel.models.ports.step3p5.configuration_step3p5.Step3p5Config": [
         "step3p5"
     ],

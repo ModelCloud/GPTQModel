@@ -135,6 +135,7 @@
     "kyutai_speech_to_text": "KyutaiSpeechToTextQModel",
     "moshi": "MoshiQModel",
     "luke": "LukeQModel",
+    "squeezebert": "SqueezeBertQModel",
     "modernbert": "ModernBertQModel",
     "modernbert-decoder": "ModernBertDecoderQModel",
     "ministral": "MinistralQModel",
@@ -2876,6 +2877,17 @@
         ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
+      ]
+    },
+    "SqueezeBertQModel/gptq": {
+      "layers": ["encoder.layer"],
+      "blocks": [
+        ["attention.self.q.0", "attention.self.q.1", "attention.self.q.2", "attention.self.q.3"],
+        ["attention.self.k.0", "attention.self.k.1", "attention.self.k.2", "attention.self.k.3"],
+        ["attention.self.v.0", "attention.self.v.1", "attention.self.v.2", "attention.self.v.3"],
+        ["attention.output.out"],
+        ["intermediate.up.0", "intermediate.up.1", "intermediate.up.2", "intermediate.up.3"],
+        ["output.down.0", "output.down.1", "output.down.2", "output.down.3"]
       ]
     },
     "ModernBertQModel/gptq": {

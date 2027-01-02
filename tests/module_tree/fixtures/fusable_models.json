@@ -6386,6 +6386,10 @@
       "definition": "LukeQModel",
       "reason": "Definition does not opt this model type into projection fusion."
     },
+    "squeezebert": {
+      "definition": "SqueezeBertQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
     "modernbert": {
       "definition": "ModernBertQModel",
       "reason": "Definition does not opt this model type into projection fusion."
