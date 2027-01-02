@@ -13,6 +13,8 @@ from typing import Any, Dict, Optional, Sequence, Tuple
 
 import torch
 
+from gptqmodel_torch.conv1d import ProjectionLayout, projection_layout
+
 from .config import MixLLMConfig
 from .mixllm_codec import HIGH_BITS, LAYOUT_ID, LOW_BITS, group_count
 
@@ -292,7 +294,7 @@ class MixLLM:
         self.module = getattr(module, "module", module)
         self.module_name = getattr(module, "full_name", getattr(module, "name", ""))
         weight = getattr(self.module, "weight", None)
-        if type(self.module).__name__ == "Conv1D":
+        if projection_layout(self.module) is ProjectionLayout.INPUT_OUTPUT:
             raise ValueError(f"MixLLM does not support Conv1D projections (`{self.module_name}`).")
         if not torch.is_tensor(weight) or weight.ndim != 2:
             raise ValueError(f"MixLLM requires a 2-D weight at `{self.module_name}`.")

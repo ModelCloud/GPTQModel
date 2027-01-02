@@ -28,6 +28,7 @@ import torch
 import torch.nn as nn
 
 from gptqmodel.kernel_capabilities import KERNEL_FEATURE
+from gptqmodel_torch.conv1d import is_conv1d, projection_layout
 from gptqmodel_torch.kv_policy import BatchConfig
 from gptqmodel_torch.tokenization import Tokenicer, render_chat
 
@@ -1128,7 +1129,7 @@ def _module_input_width(module) -> Optional[int]:
     weight = getattr(module, "weight", None)
     if not isinstance(weight, torch.Tensor) or weight.ndim != 2:
         return None
-    return int(weight.shape[0] if type(module).__name__ == "Conv1D" else weight.shape[1])
+    return int(weight.shape[projection_layout(module).input_axis])
 
 
 def generate_node_for_awq_scaling(inp, prev_op, module_kwargs, nodes_size, subset, module2inspect):
@@ -3398,8 +3399,6 @@ class BaseQModel(nn.Module):
         affected module.
         """
 
-        from gptqmodel.models.ports.runtime import Conv1D
-
         from ..nn_modules.qlinear.gguf import (
             _GGUF_BITS_ALIAS_TO_TENSOR_QTYPE,
             _GGUF_TYPE_INFO,
@@ -3417,10 +3416,10 @@ class BaseQModel(nn.Module):
             for relative_name, module in layer.named_modules():
                 if not relative_name:
                     continue
-                if isinstance(module, nn.Linear):
-                    in_features = int(module.in_features)
-                elif isinstance(module, Conv1D):
+                if is_conv1d(module):
                     in_features = int(module.weight.shape[0])
+                elif isinstance(module, nn.Linear):
+                    in_features = int(module.in_features)
                 else:
                     continue
                 spec = plan.find(relative_name)
@@ -7579,9 +7578,7 @@ class BaseQModel(nn.Module):
         if head is None:
             return None
 
-        from gptqmodel.models.ports.runtime import Conv1D
-
-        if not isinstance(head, (nn.Linear, nn.Embedding, Conv1D)):
+        if not isinstance(head, (nn.Linear, nn.Embedding)) and not is_conv1d(head):
             return None
         try:
             resolved = self._resolved_pre_lm_head_norm_candidates()

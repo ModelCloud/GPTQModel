@@ -26,6 +26,7 @@ from ...runtime import (
     slice_logits_to_keep,
 )
 from ...runtime import initialization as init
+from ...runtime.mixer_traits import MixerBuffer
 from ..auto import NativeModelBase
 from ..falcon_mamba.modeling_falcon_mamba import causal_conv1d_forward
 from ..gpt_neox.modeling_gpt_neox import apply_rotary_pos_emb
@@ -155,6 +156,10 @@ def _scan(signal, dt, b, c, module, initial):
 
 
 class FalconH1Mixer(nn.Module):
+    lazy_mixer_buffers = (
+        MixerBuffer("mup_vector", "D", lambda mixer: compute_mup_vector(mixer.config)),
+    )
+
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config

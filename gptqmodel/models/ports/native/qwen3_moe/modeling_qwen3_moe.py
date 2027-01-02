@@ -145,8 +145,7 @@ class Qwen3MoeDecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer):
         super().__init__()
         self.hidden_size = config.hidden_size
         self.self_attn = Qwen3MoeAttn(config, layer_idx)
-        sparse = (layer_idx not in config.mlp_only_layers and config.experts > 0
-                  and (layer_idx + 1) % config.decoder_sparse_step == 0)
+        sparse = config.routes_experts_at(layer_idx)
         self.mlp = Qwen3MoeSparseMoeBlock(config) if sparse else Qwen3MoeMLP(config)
         self.input_layernorm = Qwen3MoeRMSNorm(self.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = Qwen3MoeRMSNorm(self.hidden_size, config.rms_norm_eps)

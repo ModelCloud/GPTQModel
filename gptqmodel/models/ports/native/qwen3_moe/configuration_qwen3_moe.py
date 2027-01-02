@@ -16,11 +16,11 @@
 """Qwen3MoE model configuration"""
 
 from huggingface_hub.dataclasses import strict
-from ...runtime import auto_docstring
 
 from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 
 from ...rope_parameters import RopeParameters
+from ...runtime import auto_docstring
 from ..decoder_geometry import InferredHeadDim
 
 
@@ -108,6 +108,14 @@ class Qwen3MoeConfig(InferredHeadDim, TokenClassificationConfig):
     pad_token_id: int | None = None
     bos_token_id: int | None = None
     eos_token_id: int | list[int] | None = None
+
+    def routes_experts_at(self, layer_idx: int) -> bool:
+        return (
+            self.routes_experts
+            and self.experts > 0
+            and layer_idx not in self.mlp_only_layers
+            and (layer_idx + 1) % self.decoder_sparse_step == 0
+        )
 
     def __post_init__(self, **kwargs):
         self.sliding_window = self.sliding_window if self.use_sliding_window else None

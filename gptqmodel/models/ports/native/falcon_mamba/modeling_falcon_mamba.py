@@ -29,6 +29,7 @@ from ...runtime import (
     slice_logits_to_keep,
 )
 from ...runtime import initialization as init
+from ...runtime.mixer_traits import MixerBuffer
 from ..auto import NativeModelBase
 from ..llama.modeling_llama import LlamaRMSNorm
 from ..mamba_scan import mamba_steps, parallel_mamba_scan, should_parallel_mamba_scan
@@ -128,6 +129,12 @@ class FalconMambaTimeStepProj(nn.Linear):
 
 
 class FalconMambaMixer(nn.Module):
+    lazy_mixer_buffers = (
+        MixerBuffer("dt_layernorm.weight", "D", lambda mixer: torch.ones(mixer.intermediate_size)),
+        MixerBuffer("b_layernorm.weight", "D", lambda mixer: torch.ones(mixer.ssm_state_size)),
+        MixerBuffer("c_layernorm.weight", "D", lambda mixer: torch.ones(mixer.ssm_state_size)),
+    )
+
     def __init__(self, config, layer_idx):
         super().__init__()
         self.layer_idx = layer_idx

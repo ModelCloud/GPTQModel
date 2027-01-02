@@ -4,12 +4,27 @@
 
 from __future__ import annotations
 
+from enum import Enum
+
 import torch
 from torch import nn
 
 
+class ProjectionLayout(Enum):
+    """Logical axes of a dense projection's two-dimensional weight."""
+
+    OUTPUT_INPUT = "out_in"
+    INPUT_OUTPUT = "in_out"
+
+    @property
+    def input_axis(self):
+        return 0 if self is ProjectionLayout.INPUT_OUTPUT else 1
+
+
 class Conv1D(nn.Module):
     """1-D projection with GPT-2's ``[in_features, out_features]`` weight layout."""
+
+    projection_layout = ProjectionLayout.INPUT_OUTPUT
 
     def __init__(self, nf: int, nx: int):
         super().__init__()
@@ -28,14 +43,27 @@ class Conv1D(nn.Module):
         return x.view(size_out)
 
 
+def projection_layout(module: object) -> ProjectionLayout:
+    layout = getattr(module, "projection_layout", None)
+    if layout is not None:
+        if not isinstance(layout, ProjectionLayout):
+            raise TypeError("projection_layout must be a ProjectionLayout")
+        return layout
+
+    # External Transformers modules do not carry our declaration. Restrict this
+    # adapter to their GPT-2 ABI so similarly named modules keep their own layout.
+    if isinstance(module, nn.Module) and any(
+        base.__name__ == "Conv1D" for base in type(module).__mro__
+    ):
+        weight = getattr(module, "weight", None)
+        if isinstance(weight, torch.Tensor) and weight.ndim == 2 and getattr(module, "nf", None) == weight.shape[1]:
+            return ProjectionLayout.INPUT_OUTPUT
+    return ProjectionLayout.OUTPUT_INPUT
+
+
 def is_conv1d(module: object) -> bool:
-    """Detect GPT-2's transposed projection layout for external packing callers."""
-    if isinstance(module, Conv1D):
-        return True
-    if not isinstance(module, nn.Module) or not any(base.__name__ == "Conv1D" for base in type(module).__mro__):
-        return False
-    weight = getattr(module, "weight", None)
-    return isinstance(weight, torch.Tensor) and weight.ndim == 2 and getattr(module, "nf", None) == weight.shape[1]
+    """Whether the projection stores its input channels along the first axis."""
+    return projection_layout(module) is ProjectionLayout.INPUT_OUTPUT
 
 
-__all__ = ["Conv1D", "is_conv1d"]
+__all__ = ["Conv1D", "ProjectionLayout", "is_conv1d", "projection_layout"]

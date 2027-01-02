@@ -28,7 +28,6 @@ class MLlamaQModel(BaseQModel):
         model_class="gptqmodel.models.ports.native.auto.NativeForPreTraining",
         processor_class="gptqmodel.models.ports.native.auto.NativeProcessor",
     )
-    _cross_attn_decoder_layer = "MllamaCrossAttnDecoderLayer"
 
     require_load_processor = True
 
@@ -115,18 +114,11 @@ class MLlamaQModel(BaseQModel):
         return None, "", None
 
     @classmethod
-    def _is_cross_attn_decoder_layer(cls, layer):
-        return (
-            layer is not None
-            and layer.__class__.__name__.lower() in {cls._cross_attn_decoder_layer.lower(), "mllamacrossattentiondecoderlayer"}
-        )
-
-    @classmethod
     def should_quantize_layer(cls, layer, layer_name, layer_index, quantization):
         # Mllama cross-attention decoder layers consume vision features. They are
         # not quantized today, so their child modules must also stay dense when
         # loading or re-saving a quantized checkpoint.
-        if cls._is_cross_attn_decoder_layer(layer):
+        if getattr(layer, "keep_dense_during_quantization", False):
             return False
 
         return super().should_quantize_layer(layer, layer_name, layer_index, quantization)

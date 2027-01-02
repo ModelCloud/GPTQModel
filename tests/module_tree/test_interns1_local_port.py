@@ -367,11 +367,27 @@ def wrapper_for(layout, tokenizer_assets):
                          model_local_path=str(tokenizer_assets))
 
 
+def test_zero_experts_preserve_dense_decoder_and_quantization_plan():
+    config = tiny_config(True)
+    config.text_config.num_experts = 0
+    model = InternS1ForConditionalGeneration(config).eval()
+    assert all(not hasattr(layer.mlp, "experts") for layer in model.model.language_model.layers)
+    tree = InternS1QModel._resolve_effective_module_tree(model, AWQConfig(group_size=16))
+    assert "mlp" in tree[-1] and "mlp:moe:?" not in tree[-1]
+
+
 @pytest.mark.parametrize("layout", ["dense", "moe", "hybrid", "moe_dense_only"])
-def test_real_wrapper_tree_owns_weights_roles_and_quantizer_consumers(layout, tokenizer_assets):
+def test_real_wrapper_tree_owns_weights_roles_and_quantizer_consumers(layout, tokenizer_assets, monkeypatch):
     declaration = copy.deepcopy(InternS1QModel.module_tree)
     wrapper = wrapper_for(layout, tokenizer_assets)
     model = wrapper.model
+    if layout in ("dense", "moe_dense_only"):
+        from gptqmodel.models import moe_lifecycle
+
+        monkeypatch.setattr(moe_lifecycle.log, "error", pytest.fail)
+        layer = model.model.language_model.layers[0]
+        assert wrapper.moe_lifecycle_hooks.get_moe_block(layer, wrapper) is None
+    model.config.text_config.model_type = "renamed_text_backbone"
     tree = InternS1QModel._resolve_effective_module_tree(model, wrapper.quantize_config)
     model.gptqmodel_effective_module_tree = tree
     assert InternS1QModel._resolve_effective_module_tree(model, wrapper.quantize_config) == tree

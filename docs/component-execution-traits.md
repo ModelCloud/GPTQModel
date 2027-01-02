@@ -46,3 +46,51 @@ flowchart LR
   zero initialization. Omitted policies inherit checkpoint defaults.
 - MiniCPM-O reads `disabled_thinking_prefix` from its prompt configuration.
   Changing the decoder class does not change the streaming prefix.
+
+## Checkpoint variants and component policies
+
+Previously the loader scanned a chain of model names, then several runtime
+consumers inferred weight orientation, layer roles and mixer initialization
+from class names. Early-exit drafting temporarily rewrote the model depth.
+
+```mermaid
+flowchart LR
+    Metadata --> Family[Family default]
+    Family --> Route[Optional registered variant]
+    Route --> Model[Construct components]
+    Model --> Projection[Read weight axes]
+    Model --> Layer[Read dense and expert policies]
+    Model --> Mixer[Materialize missing buffers]
+    Request --> Draft[Bounded draft forward]
+    Model --> Draft
+    Draft --> Verify[Verify with scoped rollback]
+```
+
+- Register checkpoint variants in `DEFINITION_ROUTES`. Use `exact_head` for a
+  single declared architecture and `any_head` for ordered membership.
+  Use `by_head` or `by_decoder` to delegate validation to the model definition.
+  Use `when` for structural configuration predicates. The family default
+  remains in `MODEL_MAP`.
+- A projection with weights shaped `[input, output]` declares
+  `projection_layout = ProjectionLayout.INPUT_OUTPUT`. External Conv1D
+  callers retain the layout adapter. MixLLM rejects this orientation.
+- Cross-attention layers can declare `keep_dense_during_quantization` for
+  Mllama. InternS1 and its text decoder share `routes_experts_at(index)`.
+  A fully dense plan is valid when the model declares `moe_root_optional`.
+- Each Falcon mixer lists its `lazy_mixer_buffers`. A recipe specifies the
+  destination, device parameter and constructor. Existing live buffers survive
+  subsequent restoration.
+
+## Assisted generation
+
+A decoder advertising `draft_depth` must accept `draft_layers` and execute
+only that prefix. Pass `assistant_early_exit` to generation with a positive
+integer smaller than the decoder depth. Unsupported decoders reject the
+request. Verification uses the full decoder. Recording history belongs to
+the request and is restored on success and failure. Adaptive draft budgets
+also stay local to the request.
+
+Omit the assistant tokenizer only for shared token IDs. For translated
+token IDs, supply both `tokenizer` and `assistant_tokenizer`, even when
+the vocabulary sizes match. Sampled translation masks unmatched assistant
+tokens and padded rows while leaving both embedding tables untouched.

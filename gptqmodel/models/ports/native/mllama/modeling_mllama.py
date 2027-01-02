@@ -148,6 +148,8 @@ class MllamaSelfAttnDecoderLayer(LlamaDecoderLayer):
 
 
 class MllamaCrossAttnDecoderLayer(GradientCheckpointingLayer):
+    keep_dense_during_quantization = True
+
     def __init__(self, config, layer_idx):
         super().__init__()
         self.cross_attn = MllamaTextCrossAttn(config, layer_idx)

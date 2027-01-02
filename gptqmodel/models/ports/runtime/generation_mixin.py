@@ -1139,10 +1139,7 @@ class GenerationMixin(ContinuousMixin):
                     assistant_tokenizer,
                     self.config.get_text_config().vocab_size,
                     assistant_model=assistant_model,
-                    assistant_prune_lm_head=True,  # prune LM head of assistant model
                 )
-                # Since we prune the LM head, we cannot use the repetition penalty on the assistant model due to mismatches between token ids and logits index
-                assistant_model.generation_config.repetition_penalty = None
                 candidate_generator = UniversalSpeculativeDecodingGenerator(
                     input_ids=input_ids,
                     assistant_model=assistant_model,
@@ -1632,6 +1629,9 @@ class GenerationMixin(ContinuousMixin):
     def _validate_generation_mode(
         self: "ModelBase", generation_mode, generation_config, generation_mode_kwargs
     ):
+        if generation_config.assistant_early_exit is not None:
+            self._validate_draft_layers(generation_config.assistant_early_exit)
+
         supported_modes = getattr(self, "_supported_generation_modes", None)
         if supported_modes is not None and generation_mode not in supported_modes:
             raise ValueError(
@@ -1666,19 +1666,17 @@ class GenerationMixin(ContinuousMixin):
                         "Ensure you load the assistant with the correct encoder-decoder class, e.g. `AutoModelForSpeechSeq2Seq` for Whisper."
                     )
 
-            doc_reference = (
-                "(see https://huggingface.co/docs/transformers/en/generation_strategies#universal-assisted-decoding)"
-            )
-            if self.config.get_text_config().vocab_size == assistant_model.config.get_text_config().vocab_size:
-                if "assistant_tokenizer" in generation_mode_kwargs:
-                    raise ValueError(
-                        f"`assistant_tokenizer` is not required when the main and assistant models use the same tokenizer. Please omit `assistant_tokenizer` from `generate()` {doc_reference}."
-                    )
-            else:
-                if "tokenizer" not in generation_mode_kwargs or "assistant_tokenizer" not in generation_mode_kwargs:
-                    raise ValueError(
-                        f"The main and assistant models have different tokenizers. Please provide `tokenizer` and `assistant_tokenizer` to `generate()` {doc_reference}."
-                    )
+            # A supplied pair explicitly requests translation, even for equal-size vocabularies.
+            translated = "assistant_tokenizer" in generation_mode_kwargs
+            if translated and "tokenizer" not in generation_mode_kwargs:
+                raise ValueError("Pass tokenizer alongside assistant_tokenizer for assisted token translation.")
+            if not translated and self.config.get_text_config().vocab_size != assistant_model.config.get_text_config().vocab_size:
+                raise ValueError("Different vocabulary sizes require both tokenizer and assistant_tokenizer.")
+
+    def _validate_draft_layers(self, limit):
+        depth = getattr(self.base_model, "draft_depth", 0)
+        if type(limit) is not int or not 0 < limit < depth:
+            raise ValueError("assistant_early_exit requires a supported decoder and a positive strict layer prefix")
 
     def _validate_model_kwargs(self: "ModelBase", model_kwargs: dict[str, Any]):
         """Validates model kwargs for generation. Generate argument typos will also be caught here."""
@@ -1696,6 +1694,9 @@ class GenerationMixin(ContinuousMixin):
             # Keep extension-specific argument validation, including wrapped forwards.
             model_args |= set(inspect.signature(self.forward).parameters)
             model_args.update(self.forward_traits.accepted_inputs)
+            if "draft_layers" in model_kwargs:
+                self._validate_draft_layers(model_kwargs["draft_layers"])
+                model_args.add("draft_layers")
 
         # Encoder-Decoder models may also need Encoder arguments from `model_kwargs`
         if self.config.is_encoder_decoder:
@@ -3657,8 +3658,8 @@ class GenerationMixin(ContinuousMixin):
             `model.config.is_encoder_decoder=True`.
         """
         cache = model_kwargs.get("cache")
-        if cache is None:
-            raise RuntimeError("Assisted decoding requires a cache")
+        if cache is None or not getattr(cache, "supports_assisted_rollback", False):
+            raise ValueError("Assisted decoding requires a cache with assisted rollback support")
 
         # Same tensor the stopping criteria are built from
         eos_token_id = generation_state.eos
@@ -3676,8 +3677,17 @@ class GenerationMixin(ContinuousMixin):
             model_kwargs=model_kwargs,
         )
 
-        # Make sure we can record past on the cache
-        cache.activate_past_recording(recurrent_states_to_keep=candidate_generator.num_drafting_tokens)
+        with cache.assisted_recording(candidate_generator.num_drafting_tokens):
+            return self._verify_drafts(
+                input_ids, logits_processor, stopping_criteria, generation_config, eos_token_id,
+                synced_gpus, streamer, candidate_generator, model_kwargs,
+            )
+
+    def _verify_drafts(
+        self, input_ids, logits_processor, stopping_criteria, generation_config, eos_token_id,
+        synced_gpus, streamer, candidate_generator, model_kwargs,
+    ):
+        cache = model_kwargs["cache"]
 
         # init values
         do_sample = generation_config.do_sample
@@ -3941,14 +3951,6 @@ class GenerationMixin(ContinuousMixin):
         if streamer is not None:
             streamer.end()
 
-        if (
-            isinstance(candidate_generator, AssistedCandidateGenerator)
-            and not isinstance(candidate_generator, MTPCandidateGenerator)
-            and candidate_generator.assistant_model.generation_config.num_assistant_tokens_schedule == "heuristic"
-        ):
-            candidate_generator.assistant_model.generation_config.num_assistant_tokens = (
-                candidate_generator.num_assistant_tokens
-            )
         if return_dict_in_generate:
             cache = model_kwargs.get(self.cache_traits.transport.input_key)
             if self.config.is_encoder_decoder:

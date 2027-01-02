@@ -11,20 +11,14 @@ from gptqmodel.models.definitions.falcon_mamba import FalconMambaQModel
 
 
 def _build_mixer_with_meta_buffers():
-    def __init__(self):
-        nn.Module.__init__(self)
-        self.intermediate_size = 8
-        self.ssm_state_size = 4
-        self.D = nn.Parameter(torch.ones(8))
-        self.register_buffer("b_c_rms", torch.empty(4, device="meta"), persistent=False)
-        self.register_buffer("dt_rms", torch.empty(8, device="meta"), persistent=False)
-        for name, size in (("dt_layernorm", 8), ("b_layernorm", 4), ("c_layernorm", 4)):
-            norm = nn.Module()
-            norm.register_buffer("weight", torch.empty(size, device="meta"), persistent=False)
-            self.add_module(name, norm)
+    from gptqmodel.models.ports.native.falcon_mamba.configuration_falcon_mamba import FalconMambaConfig
+    from gptqmodel.models.ports.native.falcon_mamba.modeling_falcon_mamba import FalconMambaMixer
 
-    mixer_class = type("FalconMambaMixer", (nn.Module,), {"__init__": __init__})
-    return mixer_class()
+    class AlternateMixer(FalconMambaMixer):
+        pass
+
+    with torch.device("meta"):
+        return AlternateMixer(FalconMambaConfig(hidden_size=4, expand=2, state_size=4), 0)
 
 
 def test_falcon_mamba_restores_non_persistent_layernorm_weights():
@@ -41,8 +35,37 @@ def test_falcon_mamba_restores_non_persistent_layernorm_weights():
     assert torch.equal(mixer.dt_layernorm.weight, torch.ones(8))
     assert torch.equal(mixer.b_layernorm.weight, torch.ones(4))
     assert torch.equal(mixer.c_layernorm.weight, torch.ones(4))
-    assert torch.equal(mixer.b_c_rms, torch.ones(4))
-    assert torch.equal(mixer.dt_rms, torch.ones(8))
+    assert not hasattr(mixer, "b_c_rms")
+    assert not hasattr(mixer, "dt_rms")
+    mixer.dt_layernorm.weight.zero_()
+    FalconMambaQModel.__new__(FalconMambaQModel)._restore_falcon_mamba_rms_buffers(model)
+    assert not mixer.dt_layernorm.weight.any()
+
+
+def test_mup_restore_uses_mixer_configuration_and_preserves_existing_buffers():
+    from gptqmodel.models.definitions.falcon_h1 import FalconH1QModel
+    from gptqmodel.models.ports.native.falcon_h1.modeling_falcon_h1 import FalconH1Mixer, compute_mup_vector
+
+    class AlternateMixer(FalconH1Mixer):
+        def __init__(self):
+            nn.Module.__init__(self)
+            self.config = SimpleNamespace(mamba_d_ssm=4, mamba_n_groups=1, mamba_d_state=2,
+                                          mamba_n_heads=2, ssm_multipliers=[1, 2, 3, 4, 5])
+            self.D = nn.Parameter(torch.ones(2))
+            self.register_buffer("mup_vector", torch.empty(1, 1, 14, device="meta", dtype=torch.bfloat16),
+                                 persistent=False)
+
+    mixer = AlternateMixer()
+    unrelated = type("FalconH1Mixer", (nn.Module,), {})()
+    model = SimpleNamespace(layers=[SimpleNamespace(mamba=mixer), SimpleNamespace(mamba=unrelated)])
+    wrapper = FalconH1QModel.__new__(FalconH1QModel)
+    wrapper._restore_falcon_h1_mup_buffers(model)
+    torch.testing.assert_close(mixer.mup_vector, compute_mup_vector(mixer.config).bfloat16())
+    assert "mup_vector" not in mixer.state_dict()
+    assert not hasattr(unrelated, "mup_vector")
+    mixer.mup_vector.zero_()
+    wrapper._restore_falcon_h1_mup_buffers(model)
+    assert not mixer.mup_vector.any()
 
 
 def test_falcon_mamba_cached_chunks_match_full_forward():

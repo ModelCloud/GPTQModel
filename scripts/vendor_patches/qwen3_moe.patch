@@ -1,16 +1,14 @@
 --- a/qwen3_moe/configuration_qwen3_moe.py
 +++ b/qwen3_moe/configuration_qwen3_moe.py
-@@ -16,15 +16,17 @@
- """Qwen3MoE model configuration"""
+@@ -17,14 +17,16 @@
  
  from huggingface_hub.dataclasses import strict
-+from ...runtime import auto_docstring
  
 -from ...runtime import ConfigBase
 +from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 +
  from ...rope_parameters import RopeParameters
--from ...runtime import auto_docstring
+ from ...runtime import auto_docstring
 +from ..decoder_geometry import InferredHeadDim
  
  
@@ -70,3 +68,18 @@
      num_key_value_heads: int = 4
      hidden_act: str = "silu"
      max_position_embeddings: int = 32768
+@@ -105,6 +109,14 @@
+     bos_token_id: int | None = None
+     eos_token_id: int | list[int] | None = None
+ 
++    def routes_experts_at(self, layer_idx: int) -> bool:
++        return (
++            self.routes_experts
++            and self.experts > 0
++            and layer_idx not in self.mlp_only_layers
++            and (layer_idx + 1) % self.decoder_sparse_step == 0
++        )
++
+     def __post_init__(self, **kwargs):
+         self.sliding_window = self.sliding_window if self.use_sliding_window else None
+         self.mlp_only_layers = [] if self.mlp_only_layers is None else self.mlp_only_layers
