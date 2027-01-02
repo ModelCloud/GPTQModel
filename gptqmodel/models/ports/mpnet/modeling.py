@@ -19,6 +19,7 @@ from ..runtime import (
     BaseModelOutputWithPooling,
     MaskedLMOutput,
     SequenceClassifierOutput,
+    TokenClassifierOutput,
     can_return_tuple,
     capture_outputs,
     create_bidirectional_mask,
@@ -177,4 +178,26 @@ class MPNetForSequenceClassification(MPNetTaskModel):
         loss = None if labels is None else self.loss_function(labels=labels, pooled_logits=logits, config=self.config)
         return SequenceClassifierOutput(
             loss=loss, logits=logits, hidden_states=output.hidden_states, attentions=output.attentions,
+        )
+
+
+class MPNetForTokenClassification(MPNetTaskModel):
+    objective = Objective.TOKEN_CLASSIFICATION
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.dropout = nn.Dropout(config.hidden_dropout_prob)
+        self.classifier = nn.Linear(config.hidden_size, config.labels)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, position_ids=None, inputs_embeds=None, labels=None, **kwargs):
+        output = self.mpnet(
+            input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
+            inputs_embeds=inputs_embeds, **kwargs,
+        )
+        logits = self.classifier(self.dropout(output.last_hidden_state))
+        return TokenClassifierOutput(
+            loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
+            logits=logits, hidden_states=output.hidden_states, attentions=output.attentions,
         )
