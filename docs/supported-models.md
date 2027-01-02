@@ -19,7 +19,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | BART / PLBART | `bart`, `plbart` |
 | mBART and mBART-50 translation, sequence classification, question answering and standalone decoder | `mbart` |
 | Beam | `beam` |
-| BERT / BERT Generation / Megatron-BERT / RemBERT / RoCBert | `bert`, `bert-generation`, `megatron-bert`, `rembert`, `roc_bert` |
+| [BERT](#bert-next-sentence-prediction) / BERT Generation / Megatron-BERT / RemBERT / RoCBert | `bert`, `bert-generation`, `megatron-bert`, `rembert`, `roc_bert` |
 | BigBird / BigBird-Pegasus | `big_bird`, `bigbird_pegasus` |
 | [BioGPT](#biogpt) | `biogpt` |
 | BitNet | `bitnet` |
@@ -504,6 +504,16 @@ MusicGen uses cross-attention to the encoder states. MusicGen Melody consumes co
 | Decision scores | `gptqmodel.models.ports.jev.JevForDecision` |
 
 These entry points load safetensors locally with `load`. WavTokenizer and PI0.5 have task-specific inference coverage. The OmniASR encoder-decoder quantization definition targets the language decoder. See the [release-by-release model inventory](transformers5-model-ports.md#models-introduced-in-transformers-523-through-5251).
+
+### BERT next sentence prediction
+
+Load a `BertForNextSentencePrediction` checkpoint with `model = GPTQModel.load(path)`.
+Encode both sentences together with
+`inputs = model.tokenizer(first, text_pair=second, padding=True, return_tensors="pt")`.
+The two scores in `model(**inputs).logits` correspond to a continuation and
+an unrelated sentence, respectively. Supply the token IDs, segment IDs and
+attention masks together for calibration. GPTQ and AWQ pack six projections
+per encoder layer and leave the pooler and sentence classifier dense.
 
 ### BioGPT
 
