@@ -16,3 +16,10 @@ def normalize_checkpoint_state(state):
             raise ValueError(f"Multiple image encoder tensors resolve to {owner!r}")
         normalized[owner] = tensor
     return normalized
+
+
+def classifier_key(name):
+    # Saved MSN classifiers can omit the vit prefix on legacy encoder blocks only.
+    if name.startswith("encoder.layer."):
+        name = "vit." + name
+    return backbone_key(name)

@@ -417,6 +417,11 @@ def local_model_loader_for_config(payload):
 
         return CLIPVisionFeaturesQModel.loader
 
+    if payload.get("model_type") == "vit_msn":
+        from .definitions.vit_msn import vit_msn_definition
+
+        return vit_msn_definition(payload.get("architectures")).loader
+
     if payload.get("model_type") == "levit":
         from .definitions.levit import levit_definition
 
