@@ -448,6 +448,8 @@ class DistributedHelper:
             return None
         if device_mesh.mesh_dim_names is None:
             return None
+        if "pp" in device_mesh.mesh_dim_names and device_mesh["pp"].size() > 1:
+            raise ValueError("Pipeline parallel continuous batching requires DistributedScheduler")
         if "fsdp" in device_mesh.mesh_dim_names and device_mesh["fsdp"].size() > 1:
             raise ValueError(f"FSDP is not compatible with continuous batching but got {device_mesh = }.")
         return None
