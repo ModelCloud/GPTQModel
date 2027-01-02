@@ -208,7 +208,7 @@ def _codec_tables(width, seed, codebook):
     return signs, book.bfloat16().float()
 
 
-def seal_rows(rows, mean, bits, book, mlx_backend=None):
+def seal_rows(rows, mean, bits, book, mlx_backend=None, *, encoder=None):
     amax = mean.abs().amax(-1, keepdim=True)
     step = (amax / 7).bfloat16()
     step = torch.where(
@@ -251,7 +251,9 @@ def seal_rows(rows, mean, bits, book, mlx_backend=None):
         safe_rho = torch.where(rho == 0, torch.ones_like(rho), rho)
         normalized = 2 * conditioned / safe_rho
     scale = (rho * 0.5 / gain).bfloat16()
-    if mlx_backend and normalized.numel():
+    if encoder is not None and normalized.numel():
+        codes = encoder(normalized, bits, book)
+    elif mlx_backend and normalized.numel():
         codes = mlx_backend.encode_torch(normalized, bits, book)
     else:
         codes = _encode(normalized, bits, book)

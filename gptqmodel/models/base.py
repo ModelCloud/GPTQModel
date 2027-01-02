@@ -6103,7 +6103,7 @@ class BaseQModel(nn.Module):
 
     def continuous_dispatch(
         self, *, batching: BatchConfig | None = None, generation_kwargs=None, kv: KVCacheConfig | None = None,
-        group_adapters: bool = False,
+        group_adapters: bool = False, prefill_chunk_size: int | None = None,
     ):
         """Schedule native decoding with model-specific cache and generation semantics."""
         from gptqmodel_torch.conditional_dispatch import ConditionalDispatchAdapter
@@ -6133,6 +6133,8 @@ class BaseQModel(nn.Module):
                 "a bare `device=\"cuda\"` shards the model across every visible GPU."
             )
         device = next(iter(devices))
+        if prefill_chunk_size is not None and not getattr(model, "supports_paged_prompt_chunks", False):
+            raise ValueError("This model does not support chunked paged prefill")
         diffusion = supports_diffusion_dispatch(model)
         if policy and (diffusion or model.config.model_type in MUSICGEN_MODEL_TYPES | SPEECH_MODEL_TYPES):
             raise ValueError("kv requires a paged text dispatcher")
@@ -6165,9 +6167,14 @@ class BaseQModel(nn.Module):
             from .fusion import ContinuousProjections
 
             projections = ContinuousProjections(execution)
+        page_backend = None
+        if device.type == "cuda" and not torch.version.hip and policy is not None and policy.quantization is not None:
+            from ..utils.sealkv_trellis import CudaPageCodec
+
+            page_backend = CudaPageCodec()
         return ContinuousDispatch(
             adapter if adapter is not None else self.forward, device=device, dtype=model.dtype, vocab_size=getattr(config, "vocab_size", None),
-            projection_context=projections,
+            projection_context=projections, page_backend=page_backend, prefill_chunk_size=prefill_chunk_size,
             layer_count=getattr(config, "num_hidden_layers", 0), conditional=conditional, kv=policy,
             model_masks=encoder_decoder or adapter.model_masks, replay_prefix=bool(adapter and adapter.replay_prefix),
             independent_prefix_replay=bool(adapter and adapter.independent_prefix_replay),

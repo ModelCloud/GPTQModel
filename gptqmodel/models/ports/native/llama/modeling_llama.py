@@ -6,7 +6,8 @@ from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.attention import eager_masked_grouped_attn as eager_attn_forward
-from gptqmodel_torch.attention import repeat_kv, split_heads
+from gptqmodel_torch.attention import repeat_kv as repeat_kv
+from gptqmodel_torch.attention import split_heads
 from gptqmodel_torch.llama_layers import LlamaRMSNorm as TorchLlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
@@ -100,6 +101,7 @@ class LlamaModel(DenseDecoderForward, LlamaModelBase):
 
 
 class LlamaForCausalLM(IndexedCausalLMForward, LlamaModelBase, GenerationMixin):
+    supports_paged_prompt_chunks = True
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()
 

@@ -606,6 +606,8 @@ class ContinuousDispatch:
         layer_count=0,
         forward_context=nullcontext,
         projection_context=None,
+        page_backend=None,
+        prefill_chunk_size=None,
         adapter_manager=None,
         group_adapters=False,
         conditional=None,
@@ -656,6 +658,12 @@ class ContinuousDispatch:
         self.model_masks = model_masks
         self.forward_context = forward_context
         self.projection_context = projection_context
+        if prefill_chunk_size is not None:
+            if type(prefill_chunk_size) is not int or prefill_chunk_size < 1:
+                raise ValueError("prefill_chunk_size must be a positive integer")
+            if full_prefill or replay_prefix or requires_source or independent_prefix_replay or exact_text_prefill:
+                raise ValueError("Chunked prefill requires incremental text decoding")
+        self.prefill_chunk_size = prefill_chunk_size
         self.adapter_manager = adapter_manager
         self._prepared_adapters = WeakSet()
         if not isinstance(group_adapters, bool):
@@ -680,7 +688,7 @@ class ContinuousDispatch:
         if self.kv_config.quantization is not None:
             if self.full_prefill or replay_prefix or requires_source or sliding_window or self.layer_windows:
                 raise ValueError("Paged SealKV requires token-wise full attention")
-            self._codec = PageCodec(self.kv_config.quantization, self.device)
+            self._codec = PageCodec(self.kv_config.quantization, self.device, page_backend)
         radix = self.kv_config.radix
         self._partial = bool(radix and radix.partial_prefix and not (sliding_window or self.layer_windows))
         self._text_forwards = self._mixed_adapter_forwards = self._mixed_adapter_rows = 0
@@ -871,11 +879,12 @@ class ContinuousDispatch:
             total = req.position + length
             pages = (total + self.page_size - 1) // self.page_size - req.first_page
             req.pages.extend(_Page() for _ in range(pages - len(req.pages)))
+        options = {"logits_to_keep": 1} if self.prefill_chunk_size is not None else {}
         if self.model_masks or requests[0].context is not None:
             mask = ids.new_ones(len(requests), positions[0] + length)
             if requests[0].context is not None:
                 return self._conditioned_choices(requests[0], ids, mask, cache)
-            logits = self.forward(input_ids=ids, attention_mask=mask, cache=cache, use_cache=True).logits
+            logits = self.forward(input_ids=ids, attention_mask=mask, cache=cache, use_cache=True, **options).logits
         else:
             pos = torch.tensor(positions, device=device)[:, None]
             if self.sliding_window is None and length == 1:
@@ -895,7 +904,7 @@ class ContinuousDispatch:
                 mask = torch.zeros_like(valid, dtype=self.dtype).masked_fill_(~valid, torch.finfo(self.dtype).min)
                 mask = mask[:, None]
             logits = self.forward(
-                input_ids=ids, position_ids=pos, attention_mask=mask, cache=cache, use_cache=True
+                input_ids=ids, position_ids=pos, attention_mask=mask, cache=cache, use_cache=True, **options
             ).logits
         self._text_forwards += 1
         self._native_calls += cache.native_calls
@@ -933,7 +942,13 @@ class ContinuousDispatch:
         for ident, req in self._active.items():
             # Conditioned prompts prefill their media together. Exact text prefill and
             # continuation keep the same singleton projection shape across requests.
-            if req.context is not None or self.independent_prefix_replay or self._exact_prefix is not None:
+            if self.prefill_chunk_size is not None and req.context is None and req.position < req.prompt_length:
+                # Keep the prompt projection shape independent of the active cohort.
+                # Stop at page boundaries so sealing and radix publication see every page.
+                width = min(self.prefill_chunk_size, req.prompt_length - req.position,
+                            self.page_size - req.position % self.page_size)
+                group = ("prompt", ident, width)
+            elif req.context is not None or self.independent_prefix_replay or self._exact_prefix is not None:
                 group = ("private", ident)
             else:
                 group = (
@@ -944,13 +959,14 @@ class ContinuousDispatch:
                 )
             groups[group].append((ident, req))
         choices = {}
-        for rows in groups.values():
+        for group, rows in groups.items():
             first = rows[0][1]
-            length = (
-                first.prompt_length
-                if (first.context is not None or self.replay_prefix or self.full_prefill) and first.position == 0
-                else 1
-            )
+            if group[0] == "prompt":
+                length = group[2]
+            elif (first.context is not None or self.replay_prefix or self.full_prefill) and first.position == 0:
+                length = first.prompt_length
+            else:
+                length = 1
             try:
                 requests = [req for _, req in rows]
                 selections = [req.selection for req in requests] if first.group_rows else [first.selection]

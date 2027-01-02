@@ -374,3 +374,33 @@ def generate_with_image(model, processor, prompt, image):
   single-choice greedy text requests with an EOS token or token limit.
 
 [Dispatcher tests](../tests/test_continuous_dispatch.py) · [Model-family parity tests](../tests/test_continuous_dispatch_families.py)
+
+### Packed BF16 endpoints and chunked Llama prefill
+
+For a native quantized Llama decoder with tied BF16 embedding and head
+weights, call `pack_tied_bf16(model.model)` from
+`gptqmodel.utils.nf12_serving` after placement and optimization, before
+creating dispatchers. This in-place inference conversion shares one NF12
+table across the two endpoints. It also packs compatible BF16 RMSNorm
+gains, restoring each vector only when the norm runs. The INT4 projections
+and scales are unchanged. Use an evaluation model on one NVIDIA GPU with
+no hooks on the converted modules. Use the original checkpoint for saving,
+training or later device changes.
+
+Pass `prefill_chunk_size=128` to `model.continuous_dispatch` to process
+each prompt independently in chunks of at most 128 tokens. Chunks stop at
+each page boundary. This keeps the prompt matrix shape independent of other
+admitted requests and can cost prefill throughput. Decode still batches
+compatible requests. The default token-wise schedule is unchanged.
+Floating-point output equality across different decode shapes is not
+guaranteed.
+
+For example, with a 4,096-token page, an 8,192-token prompt is processed
+in 64 chunks and seals twice. Pass a paged KV policy with
+`SealKVConfig(bits=KVBitsConfig(key=4, value=4))` and `attn="gather"`.
+For contiguous codec inputs on NVIDIA SM80 or newer with the CUDA driver
+bindings, the integrated dispatcher uses native trellis encoding and
+reconstruction for 64-wide FP16/BF16 rows at four bits. The persistent
+fields are packed codes, packed mean, BF16 step and BF16 scale. Other
+widths and devices keep the existing codec. Sealing is lossy. Compare
+packed and unpacked weight runs using identical page sizes and KV policy.

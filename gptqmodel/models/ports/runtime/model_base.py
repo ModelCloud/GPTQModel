@@ -855,13 +855,24 @@ class ModelBase(_ParallelPlanMixin, PlacementPolicy, nn.Module):
 
     @property
     def device(self) -> torch.device:
-        return next(param.device for param in self.parameters())
+        param = next(self.parameters(), None)
+        if param is not None:
+            return param.device
+        buffer = next(self.buffers(), None)
+        return buffer.device if buffer is not None else torch.device("cpu")
 
     @property
     def dtype(self) -> torch.dtype:
         if (plan := getattr(self, "dtypes", None)) is not None:
             return plan.compute
-        return next(param.dtype for param in self.parameters() if param.is_floating_point())
+        for param in self.parameters():
+            if param.is_floating_point():
+                return param.dtype
+        # Packed integer payloads and floating scales do not specify compute precision.
+        dtype = getattr(self.config, "dtype", None)
+        if isinstance(dtype, torch.dtype) and dtype.is_floating_point:
+            return dtype
+        return next((buf.dtype for buf in self.buffers() if buf.is_floating_point()), torch.get_default_dtype())
 
     @property
     def loss_function(self):
