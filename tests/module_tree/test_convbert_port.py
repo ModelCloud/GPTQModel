@@ -103,3 +103,31 @@ def test_convbert_sentence_scores(labels):
     torch.testing.assert_close(actual.logits, expected.logits)
     torch.testing.assert_close(actual.loss, expected.loss)
     torch.testing.assert_close(actual.hidden_states, expected.hidden_states)
+
+
+@torch.inference_mode()
+def test_convbert_token_scores_and_ignored_labels():
+    from gptqmodel.models.definitions.convbert import ConvBertTokenQModel
+    from gptqmodel.models.ports.convbert import ConvBertForTokenClassification
+
+    reference = pytest.importorskip("transformers", minversion="5.26.0")
+    options = _TINY | {
+        "architectures": ["ConvBertForTokenClassification"], "num_labels": 7,
+        "embedding_size": 32, "classifier_dropout": 0.0,
+    }
+    config = ConvBertConfig(**options)
+    assert select_model_definition("convbert", config) is ConvBertTokenQModel
+    assert ConvBertTokenQModel.module_tree == ["convbert", *ConvBertQModel.module_tree]
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(63)
+        oracle = reference.ConvBertForTokenClassification(reference.ConvBertConfig(**options)).eval()
+        model = ConvBertForTokenClassification(config).eval()
+    model.load_state_dict({checkpoint_key(k): t for k, t in oracle.state_dict().items()}, strict=True)
+    assert model.dropout.p == oracle.dropout.p
+    ids = torch.tensor([[2, 4, 1, 0, 0], [2, 7, 2, 4, 1]])
+    labels = torch.tensor([[-100, 1, -100, -100, -100], [-100, 5, 6, 0, -100]])
+    batch = {"input_ids": ids, "attention_mask": ids.ne(0).long(), "labels": labels, "output_hidden_states": True}
+    actual, expected = model(**batch), oracle(**batch)
+    torch.testing.assert_close(actual.logits, expected.logits)
+    torch.testing.assert_close(actual.loss, expected.loss)
+    torch.testing.assert_close(actual.hidden_states, expected.hidden_states)
