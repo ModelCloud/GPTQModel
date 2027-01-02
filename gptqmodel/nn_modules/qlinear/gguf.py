@@ -33,12 +33,15 @@ from ...utils.host import to_cpu
 from ...utils.kernel import resolve_kernel_config
 from ...utils.logger import setup_logger
 from ...utils.mlx_runtime import mlx_quantization_available as _mlx_quantization_available
+from ...utils.rocm import IS_ROCM
 from ...utils.tensor import _weight_to_matrix
-from ...utils.torch import _torch_right_shift
+from ...utils.torch import _torch_right_shift, dynamo_is_compiling
 from . import WeightOnlyQuantLinear
 from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import (
+    _addmm_fp32_bias,
+    autocast_active,
     fp32_bias_operand,
     fp32_epilogue_context,
     linear_wide_bias,
@@ -218,6 +221,50 @@ _GGUF_PACK_CHUNK_ELEMENTS = 1 << 20
 _GGUF_SCAN_CHUNK_ELEMENTS = 1 << 20
 _GGUF_SIGN_ONLY_TORCH_CHUNK_BYTES = 12 * 1024 * 1024
 _GGUF_SIGN_ONLY_NUMPY_CHUNK_BYTES = 4 * 1024 * 1024
+
+# Dense fallback tiling. The full decoded weight plane is only materialized
+# for small layers; larger layers decode output-feature column tiles and row
+# chunks so the weight, activation and FP32 product stay bounded per call.
+_GGUF_DENSE_WIDE_TILE_BYTES = 24 * 1024 * 1024
+_GGUF_DENSE_NARROW_TILE_BYTES = 16 * 1024 * 1024
+_GGUF_DENSE_ROW_CHUNK_BYTES = 32 * 1024 * 1024
+_GGUF_DENSE_TILE_MIN_BYTES = 16 * 1024 * 1024
+_GGUF_DENSE_TILE_ALIGN = 64
+
+
+def _gguf_tile_width(
+    in_features: int,
+    out_features: int,
+    element_bytes: int,
+    budget_bytes: int | None = None,
+) -> int:
+    if budget_bytes is None:
+        budget_bytes = _GGUF_DENSE_WIDE_TILE_BYTES
+    per_column = max(1, in_features * element_bytes)
+    raw = max(1, budget_bytes // per_column)
+    if raw >= _GGUF_DENSE_TILE_ALIGN:
+        raw = (raw // _GGUF_DENSE_TILE_ALIGN) * _GGUF_DENSE_TILE_ALIGN
+    return max(1, min(out_features, raw))
+
+
+def _gguf_row_chunk_rows(rows: int, row_bytes: int, budget_bytes: int) -> int:
+    if rows <= 0:
+        return 0
+    budget_rows = max(1, budget_bytes // max(1, row_bytes))
+    if rows <= budget_rows:
+        return rows
+    chunks = min(4, max(1, (rows + budget_rows - 1) // budget_rows))
+    return (rows + chunks - 1) // chunks
+
+
+def _gguf_slice_bias(
+    bias: torch.Tensor | None, start: int, stop: int
+) -> torch.Tensor | None:
+    if bias is None:
+        return None
+    if bias.numel() == 1:
+        return bias
+    return bias[start:stop]
 
 
 def _gguf_quantize_weight_mlx_to_torch(weight: torch.Tensor, tensor_qtype: str) -> torch.Tensor:
@@ -2770,11 +2817,29 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
         weight.mul_(d.unsqueeze(-1).unsqueeze(-1))
         return weight.reshape(rows, num_blocks * 256)
 
-    def dequantize_weight(
+    def _dequantize_numpy_rows(
         self,
+        qweight: torch.Tensor,
+        fn,
+        *,
+        device: torch.device,
+        dtype: torch.dtype,
+    ) -> torch.Tensor:
+        packed = to_cpu(qweight.detach()).numpy()
+        weight = fn(packed)
+        tensor = torch.from_numpy(np.ascontiguousarray(weight))
+        if tensor.device != device or tensor.dtype != dtype:
+            tensor = tensor.to(device=device, dtype=dtype)
+        return tensor
+
+    def _dequantize_rows(
+        self,
+        qweight: torch.Tensor,
         *,
         device: torch.device | str | None = None,
         dtype: torch.dtype | None = None,
+        transpose: bool = True,
+        k_wide: bool | None = None,
     ) -> torch.Tensor:
         target_device, output_dtype = self._resolve_dequant_target(device=device, dtype=dtype)
         # Q4_K/Q5_K subtract a per-subblock minimum from a scale product. That
@@ -2785,41 +2850,130 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
         # keeps FP32 reconstruction to match the existing dense fallback.
         compute_dtype = torch.float32 if target_device.type == "cpu" else output_dtype
         dtype = compute_dtype
+        rows = qweight.shape[0]
+
+        def moved_rows() -> torch.Tensor:
+            if qweight.device == target_device:
+                return qweight
+            return qweight.to(device=target_device)
+
+        def block_view(rows_qweight: torch.Tensor) -> torch.Tensor:
+            num_blocks = qweight.shape[1] // self.gguf_type_size
+            return rows_qweight.contiguous().view(rows, num_blocks, self.gguf_type_size)
+
         if self.gguf_tensor_qtype == "Q4_0":
-            weight = self._dequantize_q4_0(device=device, dtype=dtype)
+            weight = self._dequantize_q4_0_blocks(block_view(moved_rows()), dtype)
         elif self.gguf_tensor_qtype == "Q8_0":
-            weight = self._dequantize_q8_0(device=device, dtype=dtype)
+            weight = self._dequantize_q8_0_blocks(block_view(moved_rows()), dtype)
         elif self.gguf_tensor_qtype in _GGUF_SIGN_ONLY_TYPE_INFO:
-            weight = self._dequantize_sign_only(device=device, dtype=dtype)
+            weight = _dequantize_sign_only_torch(
+                moved_rows().contiguous(),
+                block_size=self.gguf_block_size,
+                type_size=self.gguf_type_size,
+                device=target_device,
+                dtype=dtype,
+            ).reshape(rows, self.padded_in_features)
         elif self.gguf_tensor_qtype == "Q2_0":
-            weight = self._dequantize_numpy(_dequantize_q2_0_numpy, device=device, dtype=dtype)
+            weight = self._dequantize_numpy_rows(
+                qweight, _dequantize_q2_0_numpy, device=target_device, dtype=dtype
+            )
         elif self.gguf_tensor_qtype in ("Q4_K", "Q5_K"):
-            target_device, target_dtype = self._resolve_dequant_target(device=device, dtype=output_dtype)
-            blocks, _, _ = self._reshape_blocks(device=target_device)
+            blocks = block_view(moved_rows())
+            target_device, target_dtype = self._resolve_dequant_target(
+                device=device, dtype=output_dtype
+            )
             # Only widen when a scale product can actually leave range. CPU
             # keeps the FP32 dense fallback contract unconditionally.
-            wide = target_device.type == "cpu" or self._k_scale_overflows(blocks, target_dtype)
+            wide = (
+                k_wide
+                if k_wide is not None
+                else target_device.type == "cpu"
+                or self._k_scale_overflows(blocks, target_dtype)
+            )
             compute_dtype = torch.float32 if wide else target_dtype
             if self.gguf_tensor_qtype == "Q4_K":
-                weight = self._dequantize_q4_k_blocks(blocks, target_dtype, compute_dtype=compute_dtype)
+                weight = self._dequantize_q4_k_blocks(
+                    blocks, target_dtype, compute_dtype=compute_dtype
+                )
             else:
-                weight = self._dequantize_q5_k_blocks(blocks, target_dtype, compute_dtype=compute_dtype)
+                weight = self._dequantize_q5_k_blocks(
+                    blocks, target_dtype, compute_dtype=compute_dtype
+                )
         elif self.gguf_tensor_qtype == "Q6_K":
+            blocks = block_view(moved_rows())
             target_device, target_dtype = self._resolve_dequant_target(device=device, dtype=dtype)
-            blocks, _, _ = self._reshape_blocks(device=target_device)
             weight = self._dequantize_q6_k_blocks(blocks, target_dtype)
         else:
-            weight = self._dequantize_numpy(
-                lambda qweight: _dequantize_gguf_tensor_numpy(qweight, self.gguf_tensor_qtype),
-                device=device,
+            weight = self._dequantize_numpy_rows(
+                qweight,
+                lambda packed: _dequantize_gguf_tensor_numpy(packed, self.gguf_tensor_qtype),
+                device=target_device,
                 dtype=dtype,
             )
-
-        weight = weight[:, : self.in_features].transpose(0, 1)
+        weight = weight[:, : self.in_features]
+        if transpose:
+            weight = weight.transpose(0, 1)
+            if weight.dtype != output_dtype:
+                # One copy both casts and materializes the transposed view.
+                return weight.to(output_dtype, memory_format=torch.contiguous_format)
+            return weight.contiguous()
         if weight.dtype != output_dtype:
-            # One copy both casts and materializes the transposed view.
             return weight.to(output_dtype, memory_format=torch.contiguous_format)
         return weight.contiguous()
+
+    def dequantize_weight(
+        self,
+        *,
+        device: torch.device | str | None = None,
+        dtype: torch.dtype | None = None,
+    ) -> torch.Tensor:
+        return self._dequantize_rows(self.qweight, device=device, dtype=dtype)
+
+    def dequantize_weight_range(
+        self,
+        start: int,
+        stop: int,
+        *,
+        device: torch.device | str | None = None,
+        dtype: torch.dtype | None = None,
+        k_wide: bool | None = None,
+    ) -> torch.Tensor:
+        """Decode output-feature rows ``[start, stop)`` into ``[in, stop-start]``."""
+        start = int(start)
+        stop = int(stop)
+        if start < 0 or stop > self.out_features or start > stop:
+            raise ValueError(
+                f"Invalid output row range [{start}, {stop}) for out_features={self.out_features}."
+            )
+        if start == stop:
+            target_device, output_dtype = self._resolve_dequant_target(
+                device=device, dtype=dtype
+            )
+            return torch.empty(
+                (self.in_features, 0), dtype=output_dtype, device=target_device
+            )
+        if k_wide is None:
+            target_device, output_dtype = self._resolve_dequant_target(
+                device=device, dtype=dtype
+            )
+            k_wide = self._dense_k_wide(target_device, output_dtype)
+        return self._dequantize_rows(
+            self.qweight[start:stop],
+            device=device,
+            dtype=dtype,
+            k_wide=k_wide,
+        )
+
+    def _dense_k_wide(
+        self,
+        device: torch.device,
+        dtype: torch.dtype,
+    ) -> bool | None:
+        if self.gguf_tensor_qtype not in ("Q4_K", "Q5_K"):
+            return None
+        return device.type == "cpu" or self._k_scale_overflows(
+            None, dtype, device=device
+        )
 
     def _is_fused_k_forward_candidate(self, x_flat: torch.Tensor) -> bool:
         if x_flat.device.type == "cuda":
@@ -2876,6 +3030,220 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
         # Reconstruct them wide rather than rounding an out-of-range weight.
         return True
 
+    def _can_tile_dense(
+        self,
+        x_flat: torch.Tensor,
+        bias: torch.Tensor | None,
+        *,
+        weight_element_bytes: int,
+    ) -> bool:
+        if self.in_features <= 0 or self.out_features <= 0:
+            return False
+        if torch.is_grad_enabled() and (
+            x_flat.requires_grad or (bias is not None and bias.requires_grad)
+        ):
+            return False
+        if bias is not None and not (
+            bias.ndim == 1
+            and (bias.shape[0] == self.out_features or bias.numel() == 1)
+        ):
+            return False
+        full_bytes = (
+            self.in_features * self.out_features * weight_element_bytes
+        )
+        return full_bytes > _GGUF_DENSE_TILE_MIN_BYTES
+
+    def _forward_narrow_tiled(
+        self, x_flat: torch.Tensor, bias: torch.Tensor | None
+    ) -> torch.Tensor:
+        """Narrow dense matmul with output-column tiles and row chunks.
+
+        Each tile reconstructs only its own output-feature columns of the
+        packed weight and feeds the existing ``matmul_fp32_reduce`` epilogue,
+        so rounding, wide-bias and ROCm/CPU rules stay identical while the
+        decoded weight and product planes stay bounded.
+        """
+        rows, in_features = x_flat.shape
+        out_features = self.out_features
+        dtype = x_flat.dtype
+        result = torch.empty(
+            (rows, out_features), dtype=dtype, device=x_flat.device
+        )
+        if rows == 0 or out_features == 0:
+            return result
+        if bias is not None and bias.device != x_flat.device:
+            bias = bias.to(device=x_flat.device)
+        element_bytes = torch.empty(0, dtype=dtype).element_size()
+        tile_width = _gguf_tile_width(
+            in_features,
+            out_features,
+            element_bytes,
+            _GGUF_DENSE_NARROW_TILE_BYTES,
+        )
+        # ``matmul_fp32_reduce`` stages an FP32 product for CUDA low-precision
+        # operands; the public-dtype output tile is smaller.
+        product_bytes = max(4, element_bytes)
+        k_wide = self._dense_k_wide(x_flat.device, dtype)
+        chunk_rows = _gguf_row_chunk_rows(
+            rows,
+            max(1, tile_width) * product_bytes,
+            _GGUF_DENSE_ROW_CHUNK_BYTES,
+        )
+        for out_start in range(0, out_features, tile_width):
+            out_stop = min(out_start + tile_width, out_features)
+            weight_tile = self.dequantize_weight_range(
+                out_start,
+                out_stop,
+                device=x_flat.device,
+                dtype=dtype,
+                k_wide=k_wide,
+            )
+            bias_tile = _gguf_slice_bias(bias, out_start, out_stop)
+            direct = (
+                x_flat.device.type == "cuda"
+                and not IS_ROCM
+                and dtype in (torch.float16, torch.bfloat16)
+                and not autocast_active(x_flat.device.type)
+                and not dynamo_is_compiling()
+                and (
+                    bias_tile is None
+                    or (
+                        bias_tile.ndim == 1
+                        and bias_tile.shape[0] == out_stop - out_start
+                        and bias_tile.dtype
+                        in (torch.float16, torch.bfloat16, torch.float32)
+                    )
+                )
+            )
+            for row_start in range(0, rows, chunk_rows):
+                row_stop = min(row_start + chunk_rows, rows)
+                x_chunk = x_flat[row_start:row_stop]
+                if not x_chunk.is_contiguous():
+                    x_chunk = x_chunk.contiguous()
+                if direct:
+                    with fp32_epilogue_context(x_flat.device.type):
+                        if bias_tile is not None:
+                            product = torch.addmm(
+                                _addmm_fp32_bias(bias_tile, x_chunk),
+                                x_chunk,
+                                weight_tile,
+                                out_dtype=torch.float32,
+                            )
+                        else:
+                            product = torch.mm(
+                                x_chunk, weight_tile, out_dtype=torch.float32
+                            )
+                    # The copy casts the FP32 product straight into the
+                    # activation-dtype result, avoiding a second tile plane.
+                    result[row_start:row_stop, out_start:out_stop].copy_(product)
+                    del product
+                else:
+                    tile = matmul_fp32_reduce(x_chunk, weight_tile, bias=bias_tile)
+                    result[row_start:row_stop, out_start:out_stop].copy_(tile)
+                    del tile
+            del weight_tile
+        return result
+
+    def _forward_wide_dequant_tiled(
+        self, x_flat: torch.Tensor, bias: torch.Tensor | None
+    ) -> torch.Tensor:
+        """Wide FP32 reduction over bounded output-column and row tiles.
+
+        Every tile reproduces ``_forward_wide_dequant``: FP32 operands, the
+        stored bias promoted into the product dtype and added in place, one
+        final cast to the activation dtype, and the CPU non-finite repair
+        applied to the tile before it is copied into the result.
+        """
+        rows, in_features = x_flat.shape
+        out_features = self.out_features
+        result = torch.empty(
+            (rows, out_features), dtype=x_flat.dtype, device=x_flat.device
+        )
+        if rows == 0 or out_features == 0:
+            return result
+        if bias is not None and bias.device != x_flat.device:
+            bias = bias.to(device=x_flat.device)
+        bias_addend = None if bias is None else fp32_bias_operand(bias)
+        weight_dtype = torch.float32
+        compute_dtype = torch.promote_types(
+            torch.promote_types(x_flat.dtype, weight_dtype), torch.float32
+        )
+        if bias_addend is not None:
+            compute_dtype = torch.promote_types(compute_dtype, bias_addend.dtype)
+        compute_bytes = torch.empty(0, dtype=compute_dtype).element_size()
+        k_wide = self._dense_k_wide(x_flat.device, torch.float32)
+        tile_width = _gguf_tile_width(
+            in_features,
+            out_features,
+            torch.float32.itemsize,
+            _GGUF_DENSE_WIDE_TILE_BYTES,
+        )
+        chunk_rows = _gguf_row_chunk_rows(
+            rows,
+            max(in_features, tile_width) * compute_bytes,
+            _GGUF_DENSE_ROW_CHUNK_BYTES,
+        )
+        # Widen the activation once when every row fits in a single chunk.
+        # Repeated per-output-tile casts would multiply the activation traffic
+        # without changing the peak, because the widened activation is live
+        # beside one weight tile either way.
+        wide_x = (
+            x_flat.to(
+                compute_dtype, memory_format=torch.contiguous_format
+            )
+            if rows <= chunk_rows and compute_dtype != x_flat.dtype
+            else None
+        )
+        needs_repair = bias is not None and x_flat.device.type == "cpu"
+        with fp32_epilogue_context(x_flat.device.type):
+            for out_start in range(0, out_features, tile_width):
+                out_stop = min(out_start + tile_width, out_features)
+                weight_tile = self.dequantize_weight_range(
+                    out_start,
+                    out_stop,
+                    device=x_flat.device,
+                    dtype=torch.float32,
+                    k_wide=k_wide,
+                )
+                weight_compute = (
+                    weight_tile
+                    if weight_tile.dtype == compute_dtype
+                    else weight_tile.to(compute_dtype)
+                )
+                bias_add_tile = _gguf_slice_bias(bias_addend, out_start, out_stop)
+                bias_repair_tile = _gguf_slice_bias(bias, out_start, out_stop)
+                for row_start in range(0, rows, chunk_rows):
+                    row_stop = min(row_start + chunk_rows, rows)
+                    x_chunk = x_flat[row_start:row_stop]
+                    if not x_chunk.is_contiguous():
+                        x_chunk = x_chunk.contiguous()
+                    wide_chunk = (
+                        wide_x[row_start:row_stop]
+                        if wide_x is not None
+                        else x_chunk.to(compute_dtype)
+                    )
+                    product = torch.mm(wide_chunk, weight_compute)
+                    if bias_add_tile is not None:
+                        product.add_(bias_add_tile)
+                    if needs_repair:
+                        tile = product.to(x_flat.dtype)
+                        del product
+                        tile = repair_nonfinite_linear_output(
+                            tile, x_chunk, weight_tile, bias_repair_tile
+                        )
+                        result[row_start:row_stop, out_start:out_stop].copy_(tile)
+                        del tile
+                    else:
+                        # Copying the FP32 tile into the activation-dtype
+                        # result casts once, without a separate cast plane.
+                        result[row_start:row_stop, out_start:out_stop].copy_(
+                            product
+                        )
+                        del product
+                del weight_tile
+                del weight_compute
+        return result
+
     def _forward_dequant_matmul(
         self, x_flat: torch.Tensor, bias: torch.Tensor | None = None
     ) -> torch.Tensor:
@@ -2891,6 +3259,12 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
             return self._forward_wide_dequant(x_flat, bias)
         if self._use_fp32_gguf_weight(x_flat.dtype, device=x_flat.device):
             return self._forward_wide_dequant(x_flat, bias)
+        if self._can_tile_dense(
+            x_flat,
+            bias,
+            weight_element_bytes=torch.empty(0, dtype=x_flat.dtype).element_size(),
+        ):
+            return self._forward_narrow_tiled(x_flat, bias)
         weight = self.dequantize_weight(device=x_flat.device, dtype=x_flat.dtype)
         return matmul_fp32_reduce(x_flat, weight, bias=bias)
 
@@ -2918,6 +3292,10 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
             if bias is not None and x_flat.device.type == "cpu":
                 output = repair_nonfinite_linear_output(output, x_flat, weight, bias)
             return output
+        if self._can_tile_dense(
+            x_flat, bias, weight_element_bytes=torch.float32.itemsize
+        ):
+            return self._forward_wide_dequant_tiled(x_flat, bias)
 
         # Keep the temporary dense fallback wide until the output (including
         # bias) is rounded once, even under an ambient autocast.

@@ -173,3 +173,30 @@ inference forwards.
 
 This dense fallback correction was introduced in
 [PR #3671](https://github.com/ModelCloud/GPTQModel/pull/3671).
+
+## Bounded dense fallback tiles
+
+The dense fallback no longer materializes a full `[in_features, out_features]`
+weight for large layers.  When the full decoded plane would exceed 16 MiB and
+the call is inference-only with a sliceable 1-D or scalar bias,
+`GGUFTorchLinear._forward_dequant_matmul` and `_forward_wide_dequant` use
+output-feature tiles decoded by `dequantize_weight_range` and bounded row
+chunks.  The narrow path keeps `matmul_fp32_reduce`'s rounding and wide-bias
+rules; the wide path keeps FP32 operands, the stored bias promoted before one
+final cast, and CPU non-finite repair.  Small layers and grad-enabled calls keep
+the full-plane path, so no dense weight cache is introduced and the forward
+dtype contract is unchanged.
+
+On an RTX 4090 (SM89, torch 2.15.0+cu132), a 4096 x 4096 Q8_0 BF16 layer at
+512 rows fell from a 128.00 MiB peak to 60.00 MiB and 0.6685 ms to 0.6243 ms
+median latency; the FP16 narrow path fell from 64.00 MiB to 36.00 MiB at 512
+rows.  CPU rows 128 on the same shape fell from 128.00 MiB to 51.00 MiB (BF16)
+and 34.00 MiB (FP32 narrow).  Tiling can select a different cuBLAS GEMM kernel,
+so individual outputs may differ from the old full-plane result by one output
+dtype ULP while matching the independent FP64 oracle; decoded tile slices are
+bitwise equal to the full-plane decoder.
+
+The lifecycle diagrams, full measured table, and regression details are in
+[GGUF dense fallback output-column tiling scratch](kernel-scratch-lifecycle.md#gguf-dense-fallback-output-column-tiling).
+The regression is
+[`tests/kernels/test_gguf_dense_tiling_memory.py`](../tests/kernels/test_gguf_dense_tiling_memory.py).
