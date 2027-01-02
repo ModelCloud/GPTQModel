@@ -13,6 +13,7 @@ from ..runtime import (
     BaseModelOutputWithPooling,
     MaskedLMOutput,
     SequenceClassifierOutput,
+    TokenClassifierOutput,
     can_return_tuple,
     capture_outputs,
     create_bidirectional_mask,
@@ -173,10 +174,11 @@ class AlbertForMaskedLM(AlbertTaskModel):
         )
 
 
-class AlbertForSequenceClassification(AlbertTaskModel):
-    def __init__(self, config):
-        super().__init__(config, add_pooling_layer=True)
-        self.dropout = nn.Dropout(config.classifier_dropout_prob)
+class AlbertClassificationBase(AlbertTaskModel):
+    def __init__(self, config, *, add_pooling_layer):
+        super().__init__(config, add_pooling_layer=add_pooling_layer)
+        dropout = config.classifier_dropout_prob
+        self.dropout = nn.Dropout(config.hidden_dropout_prob if dropout is None else dropout)
         self.classifier = nn.Linear(config.hidden_size, config.labels)
         self.post_init()
 
@@ -187,6 +189,26 @@ class AlbertForSequenceClassification(AlbertTaskModel):
             input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
             position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
         )
+        return self._classify(encoded, labels)
+
+
+class AlbertForTokenClassification(AlbertClassificationBase):
+    def __init__(self, config):
+        super().__init__(config, add_pooling_layer=False)
+
+    def _classify(self, encoded, labels):
+        logits = self.classifier(self.dropout(encoded.last_hidden_state))
+        return TokenClassifierOutput(
+            loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
+            logits=logits, hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
+
+
+class AlbertForSequenceClassification(AlbertClassificationBase):
+    def __init__(self, config):
+        super().__init__(config, add_pooling_layer=True)
+
+    def _classify(self, encoded, labels):
         logits = self.classifier(self.dropout(encoded.pooler_output))
         loss = None if labels is None else self.loss_function(labels=labels, pooled_logits=logits, config=self.config)
         return SequenceClassifierOutput(

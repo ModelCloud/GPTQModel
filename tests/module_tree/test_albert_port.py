@@ -84,14 +84,14 @@ def test_albert_masked_lm(tmp_path, tied):
     torch.testing.assert_close(result, (expected.logits,))
 
 
-@pytest.mark.parametrize("num_labels, labels", [
-    (1, torch.tensor([0.1, -0.5])),
-    (3, torch.tensor([2, 0])),
-    (3, torch.tensor([[1., 0., 1.], [0., 0., 1.]])),
+@pytest.mark.parametrize("architecture, num_labels, labels", [
+    ("AlbertForTokenClassification", 3, torch.tensor([[-100, 2, -100, 1, -100], [-100, 0, -100, -100, -100]])),
+    ("AlbertForSequenceClassification", 1, torch.tensor([0.1, -0.5])),
+    ("AlbertForSequenceClassification", 3, torch.tensor([2, 0])),
+    ("AlbertForSequenceClassification", 3, torch.tensor([[1., 0., 1.], [0., 0., 1.]])),
 ])
 @torch.inference_mode()
-def test_albert_sequence_classification(tmp_path, num_labels, labels):
-    architecture = "AlbertForSequenceClassification"
+def test_albert_classification(tmp_path, architecture, num_labels, labels):
     reference, batch = checkpoint(tmp_path, architecture=architecture, num_labels=num_labels)
     model = albert_definition([architecture]).loader.load(tmp_path, attn_implementation="eager").eval()
     options = {"output_hidden_states": True, "output_attentions": True, "labels": labels}
@@ -103,7 +103,9 @@ def test_albert_sequence_classification(tmp_path, num_labels, labels):
     torch.testing.assert_close(result, (expected.logits,))
 
 
-@pytest.mark.parametrize("architecture", ["AlbertModel", "AlbertForMaskedLM", "AlbertForSequenceClassification"])
+@pytest.mark.parametrize("architecture", [
+    "AlbertModel", "AlbertForMaskedLM", "AlbertForSequenceClassification", "AlbertForTokenClassification",
+])
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_albert_group_replay_and_packing(tmp_path, method, monkeypatch, architecture):
     reference, batch = checkpoint(tmp_path, groups=2, inner=2, architecture=architecture)
