@@ -26,6 +26,7 @@ from gptqmodel.models.ports.convnext.modeling import (
     ConvNextBackbone,
     ConvNextForImageClassification,
     ConvNextModel,
+    ConvNextV2Backbone,
     ConvNextV2ForImageClassification,
     ConvNextV2Model,
     GlobalResponseNorm,
@@ -43,8 +44,9 @@ _VARIANTS = pytest.mark.parametrize(
         (ConvNextConfig, ConvNextBackbone),
         (ConvNextV2Config, ConvNextV2ForImageClassification),
         (ConvNextV2Config, ConvNextV2Model),
+        (ConvNextV2Config, ConvNextV2Backbone),
     ],
-    ids=["convnext", "features", "backbone", "convnextv2", "features-v2"],
+    ids=["convnext", "features", "backbone", "convnextv2", "features-v2", "backbone-v2"],
 )
 _TINY = {"image_size": 64, "hidden_sizes": [32, 32, 64, 64], "num_labels": 5}
 _TARGETS = {"mlp.up", "mlp.down"}
@@ -55,8 +57,8 @@ def test_convnext_released_layout_and_plan(config_cls, model_cls):
     variant = ConvNextV2QModel if config_cls is ConvNextV2Config else ConvNextQModel
     with torch.device("meta"):
         model = model_cls(config_cls.load(_PORTS / config_cls.model_type))
-    if model_cls is ConvNextBackbone:
-        assert len(model.state_dict()) == 180
+    if model_cls in (ConvNextBackbone, ConvNextV2Backbone):
+        assert len(model.state_dict()) == (198 if config_cls is ConvNextV2Config else 180)
         assert model.channels == [768]
     elif model_cls in (ConvNextModel, ConvNextV2Model):
         # The two Tiny checkpoint inventories without the classifier tensors.
@@ -112,7 +114,7 @@ def test_convnext_crops_resized_short_edge(family):
 def test_convnext_reference_including_partial_patches(config_cls, model_cls):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
     opts = dict(**_TINY, attn_implementation="eager")
-    if model_cls is ConvNextBackbone:
+    if model_cls in (ConvNextBackbone, ConvNextV2Backbone):
         opts["out_indices"] = [0, 2, -1]
     reference = getattr(oracle, model_cls.__name__)(getattr(oracle, config_cls.__name__)(**opts)).eval()
     if config_cls is ConvNextV2Config:
@@ -126,7 +128,7 @@ def test_convnext_reference_including_partial_patches(config_cls, model_cls):
         actual = native(pixels, output_hidden_states=True)
         expected = reference(pixels, output_hidden_states=True)
         torch.testing.assert_close(actual.hidden_states, expected.hidden_states, rtol=1e-5, atol=1e-6)
-        if model_cls is ConvNextBackbone:
+        if model_cls in (ConvNextBackbone, ConvNextV2Backbone):
             torch.testing.assert_close(actual.feature_maps, expected.feature_maps)
             torch.testing.assert_close(native(pixels, return_dict=False), (actual.feature_maps,))
         elif model_cls in (ConvNextModel, ConvNextV2Model):

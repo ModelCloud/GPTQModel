@@ -21,13 +21,15 @@ class ConvNextBaseConfig(ModelingConfig):
     num_channels: int = 3
     image_size: int = 224
     patch_size: int = 4
+    out_indices: list | None = None
+    out_features: list | None = None
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
         standalone = (
             self.model_type == "convnext" and self.architectures in (["ConvNextModel"], ["ConvNextBackbone"])
         ) or (
-            self.model_type == "convnextv2" and self.architectures == ["ConvNextV2Model"]
+            self.model_type == "convnextv2" and self.architectures in (["ConvNextV2Model"], ["ConvNextV2Backbone"])
         )
         if self.architectures and self._architecture not in self.architectures and not standalone:
             raise ValueError(f"ConvNeXt requires a {self._architecture} checkpoint")
@@ -35,22 +37,20 @@ class ConvNextBaseConfig(ModelingConfig):
             raise ValueError("ConvNeXt Tiny requires four stages with depths 3, 3, 9 and 3")
         if self.hidden_act != "gelu" or self.patch_size < 1:
             raise ValueError("ConvNeXt Tiny requires GELU and a positive patch size")
+        names = ["stem", "stage1", "stage2", "stage3", "stage4"]
+        self.out_indices = list(backbone_indices(names, self.out_features, self.out_indices))
+        self.out_features = [names[i] for i in self.out_indices]
 
 
 class ConvNextConfig(ConvNextBaseConfig):
     model_type = "convnext"
     _architecture = "ConvNextForImageClassification"
     layer_scale_init_value: float = 1e-6
-    out_indices: list | None = None
-    out_features: list | None = None
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
         if self.layer_scale_init_value <= 0:
             raise ValueError("ConvNeXt requires positive residual scales")
-        names = ["stem", "stage1", "stage2", "stage3", "stage4"]
-        self.out_indices = list(backbone_indices(names, self.out_features, self.out_indices))
-        self.out_features = [names[i] for i in self.out_indices]
 
 
 class ConvNextV2Config(ConvNextBaseConfig):
