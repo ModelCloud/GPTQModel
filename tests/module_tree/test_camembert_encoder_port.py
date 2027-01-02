@@ -8,10 +8,19 @@ import torch
 
 from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, PlacementConfig
 from gptqmodel.models.definitions.bert_decoders import CamembertDecoderQModel
-from gptqmodel.models.definitions.camembert import CamembertEncoderQModel, CamembertMaskedLMQModel
+from gptqmodel.models.definitions.camembert import (
+    CamembertEncoderQModel,
+    CamembertMaskedLMQModel,
+    CamembertSequenceClassificationQModel,
+)
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.bert.checkpoint import checkpoint_key
-from gptqmodel.models.ports.camembert.modeling import CamembertConfig, CamembertForMaskedLM, CamembertModel
+from gptqmodel.models.ports.camembert.modeling import (
+    CamembertConfig,
+    CamembertForMaskedLM,
+    CamembertForSequenceClassification,
+    CamembertModel,
+)
 from gptqmodel_torch.tokenization.engines.sentencepiece_model_pb2 import CONTROL, NORMAL, UNKNOWN, ModelProto
 from tests.module_tree.test_roberta_encoder_port import _PROJECTIONS, _options
 
@@ -19,6 +28,7 @@ from tests.module_tree.test_roberta_encoder_port import _PROJECTIONS, _options
 _CASES = [
     (CamembertModel, CamembertEncoderQModel, 199),
     (CamembertForMaskedLM, CamembertMaskedLMQModel, 204),
+    (CamembertForSequenceClassification, CamembertSequenceClassificationQModel, 201),
 ]
 
 
@@ -49,6 +59,9 @@ def checkpoint(tmp_path, request):
         intermediate_size=64, max_position_embeddings=32, type_vocab_size=1, attn_implementation="eager",
         bos_token_id=5, eos_token_id=6, pad_token_id=1,
     )
+    if request.param == "CamembertForSequenceClassification":
+        config.id2label = {0: "culture", 1: "sport", 2: "économie"}
+        config.label2id = {label: index for index, label in config.id2label.items()}
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(53)
         reference = getattr(oracle, request.param)(config).eval()
@@ -81,6 +94,9 @@ def test_camembert_reference(tmp_path, checkpoint):
         labels[:, 1] = batch["input_ids"][:, 1]
         batch["input_ids"][:, 1] = model.tokenizer.mask_token_id
         options["labels"] = labels
+    elif isinstance(model, CamembertSequenceClassificationQModel):
+        assert model.model.config.id2label == checkpoint.config.id2label
+        options["labels"] = torch.tensor([2, 0])
     actual = model.model(**batch, **options)
     expected = checkpoint(**batch, **options)
     assert actual.keys() == expected.keys()
@@ -99,9 +115,11 @@ def test_camembert_round_trip(tmp_path, checkpoint, recipe):
     model.save(tmp_path / "packed")
     packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
     assert type(packed) is CamembertDecoderQModel.for_architecture(checkpoint.config.architectures)
-    prefix = ""
+    prefix = "" if isinstance(packed, CamembertEncoderQModel) else "roberta."
+    if isinstance(packed, CamembertSequenceClassificationQModel):
+        assert packed.model.config.id2label == checkpoint.config.id2label
+        assert packed.model.config.label2id == checkpoint.config.label2id
     if isinstance(packed, CamembertMaskedLMQModel):
-        prefix = "roberta."
         head = packed.model.lm_head
         assert head.decoder.weight is packed.model.roberta.get_input_embeddings().weight
         assert head.decoder.bias is head.bias

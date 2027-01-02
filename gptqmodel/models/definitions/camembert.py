@@ -6,7 +6,11 @@ from dataclasses import replace
 from gptqmodel import capabilities as caps
 
 from .bert_decoders import CamembertDecoderQModel
-from .roberta import RobertaEncoderQModel, RobertaMaskedLMQModel
+from .roberta import (
+    RobertaEncoderQModel,
+    RobertaMaskedLMQModel,
+    RobertaSequenceClassificationQModel,
+)
 
 
 class CamembertEncoderQModel(RobertaEncoderQModel):
@@ -27,4 +31,14 @@ class CamembertMaskedLMQModel(RobertaMaskedLMQModel):
     loader = replace(
         CamembertEncoderQModel.loader,
         model_class="gptqmodel.models.ports.camembert.modeling.CamembertForMaskedLM",
+    )
+
+
+class CamembertSequenceClassificationQModel(RobertaSequenceClassificationQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        CamembertEncoderQModel.loader,
+        model_class="gptqmodel.models.ports.camembert.modeling.CamembertForSequenceClassification",
     )

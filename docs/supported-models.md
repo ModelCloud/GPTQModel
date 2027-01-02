@@ -787,6 +787,12 @@ as `almanach/camembert-base`. Include `<mask>` in the text and read
 `-100` at ignored positions to compute loss. GPTQ and AWQ keep the vocabulary
 decoder dense and preserve its weight tie to the token embeddings.
 
+For sequence classification, load a `CamembertForSequenceClassification`
+checkpoint and read `model(**inputs).logits`. The dense classifier uses the
+first token to score each sequence. For single-label tasks, map the highest
+scoring index through the checkpoint's `id2label` mapping. Supply one integer
+label per input to compute loss.
+
 ### BioGPT
 
 Use `GPTQModel.load(path)` with a fine-tuned `BioGptForSequenceClassification`
