@@ -50,12 +50,15 @@ def prepare_squeezebert(source, destination):
         SqueezeBertConfig,
         SqueezeBertForMaskedLM,
         SqueezeBertForSequenceClassification,
+        SqueezeBertForTokenClassification,
         SqueezeBertModel,
     )
 
     source, destination = Path(source), Path(destination)
     config = SqueezeBertConfig.load(str(source), local_files_only=True)
-    models = {cls.__name__: cls for cls in (SqueezeBertModel, SqueezeBertForMaskedLM, SqueezeBertForSequenceClassification)}
+    models = {cls.__name__: cls for cls in (
+        SqueezeBertModel, SqueezeBertForMaskedLM, SqueezeBertForSequenceClassification, SqueezeBertForTokenClassification,
+    )}
     weights = safetensors_load_file(source / "model.safetensors")
     # The original pretraining release carries both MLM and sentence-pair
     # parameters but does not declare an architecture.

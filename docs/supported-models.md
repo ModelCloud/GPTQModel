@@ -5807,6 +5807,10 @@ entity embeddings and the three extra pair-specific queries stay dense.
 
 ### SqueezeBERT
 
+For `SqueezeBertForTokenClassification`, read one vector of logits per input
+token. Supply integer labels aligned to the input IDs and use `-100` for
+padding and other positions to exclude from the loss.
+
 For `SqueezeBertForSequenceClassification`, use the pooled classifier logits
 for each input sentence or sentence pair. The pooler and classification head
 stay dense. For supervised loss, pass one class index per input for single-label
