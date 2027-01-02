@@ -8,6 +8,7 @@ from torch import nn
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.execution_traits import ForwardTraits, Objective
 from gptqmodel_torch.text_traits import PAGED_TEXT
+from gptqmodel_torch.visual_tokens import partition_media_groups, validate_media_groups
 
 from ..ctc import greedy_ctc_output
 from ..model_entry import TypedModelBase
@@ -18,7 +19,6 @@ from ..runtime import (
     CausalLMOutputWithPast,
     GenerationMixin,
     can_return_tuple,
-    torch_compilable_check,
 )
 from ..runtime.loss import ForCTCLoss
 from .audio import OmniASRAudioModel
@@ -93,6 +93,8 @@ class SpeechDecoderOutput(BaseModelOutputWithPast):
 class OmniASRModel(TypedModelBase):
     config_class = OmniASRConfig
     attn_features = SDPA
+    _CLIP_ERR = "Audio placeholders must respect clip boundaries in each prompt"
+    _COUNT_ERR = "Audio feature count must match audio placeholder count"
 
     def __init__(self, config):
         super().__init__(config)
@@ -106,6 +108,14 @@ class OmniASRModel(TypedModelBase):
 
     def set_input_embeddings(self, value):
         self.language_model.set_input_embeddings(value)
+
+    def _audio_positions(self, input_ids, inputs_embeds):
+        if input_ids is not None and (input_ids.numel() > 0 or inputs_embeds is None):
+            return input_ids == self.config.audio_token_id
+        if inputs_embeds is None:
+            raise ValueError("Provide exactly one of input_ids or inputs_embeds")
+        token = self.get_input_embeddings().weight[self.config.audio_token_id].to(inputs_embeds)
+        return (inputs_embeds == token).all(-1)
 
     @can_return_tuple
     def get_audio_features(self, input_values, padding_mask=None, **kwargs):
@@ -124,23 +134,12 @@ class OmniASRModel(TypedModelBase):
         audio = None
         if input_values is not None:
             audio = self.get_audio_features(input_values, padding_mask, return_dict=True)
-            if input_ids is None:
-                token = self.get_input_embeddings().weight[self.config.audio_token_id]
-                positions = (inputs_embeds == token).all(-1)
-            else:
-                positions = input_ids == self.config.audio_token_id
+            positions = self._audio_positions(input_ids, inputs_embeds)
             features = audio.pooler_output.to(inputs_embeds)
-            torch_compilable_check(positions.sum() == features.shape[0], "Audio feature count must match audio placeholder count")
-            if positions.size(0) > 1:
-                # Complete clips may share a prompt, but a row must never consume part of another clip.
-                ends = positions.sum(-1).cumsum(0)
-                if audio.attention_mask is None:
-                    frames = audio.last_hidden_state.size(1)
-                    aligned = (ends % max(frames, 1) == 0).all()
-                else:
-                    counts = audio.attention_mask.bool().sum(-1).to(ends.device)
-                    aligned = torch.isin(ends, torch.cat((counts.new_zeros(1), counts.cumsum(0)))).all()
-                torch_compilable_check(aligned, "Audio placeholders must respect clip boundaries in each prompt")
+            hidden = audio.last_hidden_state
+            lengths = (hidden.new_full((hidden.size(0),), hidden.size(1), dtype=torch.long)
+                       if audio.attention_mask is None else audio.attention_mask.bool().sum(-1))
+            validate_media_groups(positions, lengths, self._CLIP_ERR, total_message=self._COUNT_ERR)
             inputs_embeds = inputs_embeds.masked_scatter(positions.unsqueeze(-1), features)
         decoded = self.language_model(inputs_embeds=inputs_embeds, return_dict=True, **kwargs)
         return SpeechDecoderOutput(**decoded, audio_features=audio.last_hidden_state if audio is not None else None)
@@ -181,6 +180,26 @@ class OmniASRForConditionalGeneration(TypedModelBase, GenerationMixin):
                                   **kwargs) if labels is not None else None
         return CausalLMOutputWithPast(loss=loss, logits=logits, cache=decoded.cache,
                                       hidden_states=decoded.hidden_states, attentions=decoded.attentions)
+
+    def _expand_inputs_for_generation(self, expand_size=1, is_encoder_decoder=False, input_ids=None, **model_kwargs):
+        if expand_size == 1 or model_kwargs.get("input_values") is None:
+            return super()._expand_inputs_for_generation(expand_size, is_encoder_decoder, input_ids, **model_kwargs)
+        input_values, padding_mask = model_kwargs.pop("input_values"), model_kwargs.pop("padding_mask", None)
+        positions = self.model._audio_positions(input_ids, model_kwargs.get("inputs_embeds"))
+        frames = input_values.size(-1)
+        for k, s in zip(self.config.audio_config.conv_kernel, self.config.audio_config.conv_stride, strict=True):
+            frames = (frames - k) // s + 1
+        frames = max(frames, 0)
+        lengths = (input_values.new_full((input_values.size(0),), frames, dtype=torch.long) if padding_mask is None
+                   else self.model.audio_tower.feature_mask(padding_mask, frames).bool().sum(-1))
+        counts = partition_media_groups(positions, lengths, self.model._CLIP_ERR, total_message=self.model._COUNT_ERR)
+        input_ids, model_kwargs = super()._expand_inputs_for_generation(
+            expand_size, is_encoder_decoder, input_ids, **model_kwargs)
+        for key, tensor in (("input_values", input_values), ("padding_mask", padding_mask)):
+            if tensor is not None:
+                groups = [g.repeat(expand_size, *([1] * (g.ndim - 1))) for g in tensor.split(counts, dim=0) if g.size(0)]
+                model_kwargs[key] = torch.cat(groups, dim=0) if groups else tensor[:0]
+        return input_ids, model_kwargs
 
     def prepare_inputs_for_generation(self, input_ids, is_first_iteration=False, **kwargs):
         model_inputs = super().prepare_inputs_for_generation(input_ids, is_first_iteration=is_first_iteration, **kwargs)

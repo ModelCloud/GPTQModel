@@ -1051,10 +1051,30 @@ def test_window_norm_save_reload_replays_fixture(artifact_dir):
 @torch.inference_mode()
 def test_complete_image_groups_per_prompt(artifact_dir):
     model = _load_case("vision", artifact_dir / "vision")
-    pixels = _inputs("vision")["pixel_values"][:1]
-    token = model.config.image_token_id
-    ids = torch.tensor([[1, token, token, token, token], [1] * 5])
-    assert model(input_ids=ids, pixel_values=pixels, use_cache=False).logits.isfinite().all()
-    ids[0, 4], ids[1, 1] = 1, token
-    with pytest.raises(ValueError, match="complete image groups"):
-        model(input_ids=ids, pixel_values=pixels, use_cache=False)
+    inp, token = _inputs("vision"), model.config.image_token_id
+    pixels, crops = torch.stack((inp["pixel_values"][0], inp["pixel_values"][1] + 0.5)), inp["patch_pixel_values"][:2]
+    media, captured = {"pixel_values": pixels, "patch_pixel_values": crops, "num_patches": [0, 2]}, []
+    handle = model.model.register_forward_pre_hook(
+        lambda _m, _a, kw: captured.append(kw["inputs_embeds"].detach().clone()), with_kwargs=True)
+    try:
+        ids = torch.ones((2, 11), dtype=torch.long)
+        ids[0, 1:5], ids[1, 1:7] = token, token
+        assert model(input_ids=ids, use_cache=False, **media).logits.isfinite().all()
+        feat_0 = model.get_multimodal_embeddings(pixel_values=pixels[:1])
+        feat_1 = model.get_multimodal_embeddings(pixel_values=pixels[1:], patch_pixel_values=crops, num_patches=[2])
+        torch.testing.assert_close(captured[-1][0, 1:5], feat_0.to(captured[-1]))
+        torch.testing.assert_close(captured[-1][1, 1:7], feat_1.to(captured[-1]))
+        assert model.generate(input_ids=ids, max_new_tokens=1, num_beams=2, **media).shape[0] == 2
+        grouped, split = torch.ones((2, 11), dtype=torch.long), torch.ones((2, 11), dtype=torch.long)
+        grouped[1, 1:11], split[0, 1:6], split[1, 1:6] = token, token, token
+        assert model(input_ids=grouped, use_cache=False, **media).logits.isfinite().all()
+        torch.testing.assert_close(captured[-1][1, 1:11], torch.cat((feat_0, feat_1), dim=0).to(captured[-1]))
+        assert model.generate(input_ids=grouped, max_new_tokens=1, num_beams=2, **media).shape[0] == 2
+        captured.clear()
+        with pytest.raises(ValueError, match="complete image groups"):
+            model(input_ids=split, use_cache=False, **media)
+        with pytest.raises(ValueError, match="complete image groups"):
+            model.generate(input_ids=split, max_new_tokens=1, num_beams=2, **media)
+        assert not captured
+    finally:
+        handle.remove()

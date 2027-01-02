@@ -464,11 +464,16 @@ class StandaloneLegacyOvis(_ImageTokenDecoder):
             raise ValueError("Unknown Ovis negative placeholder")
         weight = self.get_input_embeddings().weight
         embeddings = F.embedding(ids.masked_fill(negative, 0), weight)
+        if not self.community and len(pixels) != ids.size(0):
+            raise ValueError("Ovis requires one pixel_values crop group per text row")
         crops = [group.to(device=vocab.weight.device) for group in pixels if group is not None and len(group)]
+        owned = None if self.community else [r for r, g in enumerate(pixels) if g is not None for _ in range(len(g))]
         marks = ids == self.atom
         if crops:
             features = visual(torch.cat(crops)) @ vocab.weight
-            self.validate_media_groups(marks, [features.size(1)] * features.size(0), "Ovis crops must match each prompt row")
+            self.validate_media_groups(
+                marks, [features.size(1)] * features.size(0), "Ovis crops must match each prompt row", owners=owned,
+            )
             embeddings = self.merge_features(embeddings, marks, features)
         elif marks.any():
             raise ValueError("Ovis image positions require prepared crops")

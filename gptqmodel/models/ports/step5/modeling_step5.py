@@ -11,7 +11,6 @@ from torch.nn import functional as F
 
 from gptqmodel_torch.cache_traits import MODEL_CACHE
 from gptqmodel_torch.execution_traits import TOKEN_FORWARD
-from gptqmodel_torch.llava import _ImageTokenDecoder
 from gptqmodel_torch.model_nodes import (
     describe_multimodal_model,
     describe_text_model,
@@ -20,6 +19,7 @@ from gptqmodel_torch.model_nodes import (
 from gptqmodel_torch.nn import rms_norm_with_float32_gain
 from gptqmodel_torch.norm import center_last, normalize_rms
 from gptqmodel_torch.text_traits import PAGED_TEXT
+from gptqmodel_torch.visual_tokens import partition_media_groups, validate_media_groups
 
 from ..native.auto import NativeModelBase
 from ..rotary import PatternRotaryEmbedding
@@ -1564,6 +1564,9 @@ class Step5ForConditionalGeneration(NativeModelBase, GenerationMixin):
             )
         return normalized
 
+    _GROUP_ERR = "Each prompt must contain complete image groups including crops"
+    _TOTAL_ERR = "Image feature count does not match placeholder count"
+
     def _project_vision(self, pixel_values: torch.Tensor) -> torch.Tensor:
         features = self.vision_model(pixel_values)
         return self.modality_projector(features)
@@ -1606,13 +1609,10 @@ class Step5ForConditionalGeneration(NativeModelBase, GenerationMixin):
         )
         overview_features = self._project_vision(overviews)
         crop_features = None if crops is None else self._project_vision(crops)
-        if slots is not None and slots.size(0) > 1:
-            overview = overview_features.size(1)
-            crop = crop_features.size(1) if crop_features is not None else 0
-            _ImageTokenDecoder.validate_media_groups(
-                slots, (overview + count * crop for count in counts),
-                "Each prompt must contain complete image groups including crops",
-            )
+        if slots is not None:
+            crop = 0 if crop_features is None else crop_features.size(1)
+            sizes = (overview_features.size(1) + count * crop for count in counts)
+            validate_media_groups(slots, sizes, self._GROUP_ERR, total_message=self._TOTAL_ERR)
         groups = []
         crop_offset = 0
         for index, count in enumerate(counts):
@@ -1624,33 +1624,6 @@ class Step5ForConditionalGeneration(NativeModelBase, GenerationMixin):
         if crop_offset != crop_count:
             raise ValueError("Crop grouping does not cover all crop images")
         return torch.cat(groups, dim=0)
-
-    def _partition_overviews(self, num_patches, placeholder_counts):
-        overview_count = len(num_patches)
-        prefix = [0]
-        for count in num_patches:
-            prefix.append(prefix[-1] + count)
-        image_len = self.config.image_token_len
-        patch_len = self.config.patch_token_len
-
-        def search(prompt_index, used, chosen):
-            if prompt_index == len(placeholder_counts):
-                return chosen if used == overview_count else None
-            for count in range(overview_count - used + 1):
-                crops = prefix[used + count] - prefix[used]
-                expected = count * image_len + crops * patch_len
-                if expected == placeholder_counts[prompt_index]:
-                    found = search(
-                        prompt_index + 1, used + count, chosen + [count]
-                    )
-                    if found is not None:
-                        return found
-            return None
-
-        partition = search(0, 0, [])
-        if partition is None:
-            raise ValueError("Image inputs do not match placeholder counts per prompt")
-        return partition
 
     def _image_slots(self, input_ids, inputs_embeds):
         image_token_id = self.config.image_token_id
@@ -1694,7 +1667,7 @@ class Step5ForConditionalGeneration(NativeModelBase, GenerationMixin):
         )
         if not any(value is not None for value in media.values()):
             return input_ids, model_kwargs
-        placeholder_counts = self._image_slots(original_ids, original_embeds).sum(dim=1).tolist()
+        original_slots = self._image_slots(original_ids, original_embeds)
         pixel_values = media.get("pixel_values")
         patch_values = media.get("patch_pixel_values")
         num_patches = media.get("num_patches")
@@ -1714,7 +1687,8 @@ class Step5ForConditionalGeneration(NativeModelBase, GenerationMixin):
             counts = self._parse_num_patches(
                 num_patches, overviews.shape[0], crop_count
             )
-            partition = self._partition_overviews(counts, placeholder_counts)
+            sizes = (self.config.image_token_len + count * self.config.patch_token_len for count in counts)
+            partition = partition_media_groups(original_slots, sizes, self._GROUP_ERR, total_message=self._TOTAL_ERR)
             prefix = [0]
             for count in counts:
                 prefix.append(prefix[-1] + count)
@@ -1770,6 +1744,7 @@ class Step5ForConditionalGeneration(NativeModelBase, GenerationMixin):
             if not isinstance(image_embeds, torch.Tensor) or image_embeds.ndim < 2:
                 raise ValueError("`image_embeds` must have at least two dimensions")
             image_embeds = image_embeds.reshape(-1, image_embeds.shape[-1])
+            placeholder_counts = original_slots.sum(dim=1).tolist()
             if sum(placeholder_counts) != image_embeds.shape[0]:
                 raise ValueError(
                     "`image_embeds` rows must match image placeholder counts"
