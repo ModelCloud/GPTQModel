@@ -22,7 +22,7 @@ from ..d_fine.encoder import (
 )
 from ..d_fine.modeling import DFineDetectionOutput, encoder_anchors
 from ..model_entry import TypedModelBase
-from ..runtime import can_return_tuple, merge_with_config_defaults
+from ..runtime import ModelOutput, can_return_tuple, merge_with_config_defaults
 from .configuration import RTDetrConfig, RTDetrV2Config
 
 
@@ -223,11 +223,14 @@ class RTDetrV2Detector(nn.Module):
                                       if config.denoising else None)
         self.weight_embedding = nn.Embedding(config.queries, width) if config.learn_initial_query else None
 
-    def forward(self, pixels):
+    def encode(self, pixels):
         features = [projection(source) for projection, source in zip(
             self.encoder_input_proj, self.backbone(pixels), strict=True,
         )]
-        encoded = self.encoder(features)
+        return self.encoder(features)
+
+    def forward(self, pixels):
+        encoded = self.encode(pixels)
         memory, spatial_shapes, queries, boxes, scores, _, _ = self.proposals(encoded)
         states, logits, predicted = self.decoder(queries, boxes.detach(), memory, spatial_shapes)
         return RTDetrV2DetectionOutput(
@@ -287,3 +290,45 @@ class RTDetrV2ForObjectDetection(TypedModelBase):
 
 class RTDetrForObjectDetection(RTDetrV2ForObjectDetection):
     config_class = RTDetrConfig
+
+
+@dataclass
+class RTDetrV2ModelOutput(ModelOutput):
+    last_hidden_state: torch.Tensor | None = None
+    intermediate_hidden_states: torch.Tensor | None = None
+    intermediate_logits: tuple | None = None
+    intermediate_reference_points: torch.Tensor | None = None
+    encoder_last_hidden_state: list[torch.Tensor] | None = None
+    init_reference_points: torch.Tensor | None = None
+    enc_topk_logits: torch.Tensor | None = None
+    enc_topk_bboxes: torch.Tensor | None = None
+    enc_outputs_class: torch.Tensor | None = None
+    enc_outputs_coord_logits: torch.Tensor | None = None
+
+
+class RTDetrV2Features(RTDetrV2Detector):
+    decoder_class = BoxRefinement
+
+    def forward(self, pixels):
+        encoded = self.encode(pixels)
+        memory, shapes, state, raw_boxes, scores, classes, coordinates = self.proposals(encoded, raw_boxes=True)
+        boxes = raw_boxes.sigmoid()
+        # Without detector heads, every decoder layer uses the initial proposals.
+        references = boxes.detach()
+        positions = self.decoder.query_pos_head(references)
+        states = []
+        for layer in self.decoder.layers:
+            state = layer(state, positions, memory, references, shapes)
+            states.append(state)
+        return RTDetrV2ModelOutput(
+            last_hidden_state=state, intermediate_hidden_states=torch.stack(states, dim=1),
+            intermediate_logits=(), intermediate_reference_points=references[:, None].expand(-1, len(states), -1, -1),
+            encoder_last_hidden_state=list(encoded), init_reference_points=raw_boxes.detach(),
+            enc_topk_logits=scores, enc_topk_bboxes=boxes, enc_outputs_class=classes,
+            enc_outputs_coord_logits=coordinates,
+        )
+
+
+class RTDetrV2Model(RTDetrV2ForObjectDetection):
+    def _build_model(self, config):
+        self.model = RTDetrV2Features(config)

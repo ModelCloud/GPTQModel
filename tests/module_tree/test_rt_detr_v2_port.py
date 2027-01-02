@@ -25,15 +25,19 @@ from gptqmodel import (
     PlacementConfig,
     SDPAttn,
 )
-from gptqmodel.models.definitions.rt_detr_v2 import RTDetrQModel, RTDetrV2QModel
+from gptqmodel.models.definitions.rt_detr_v2 import RTDetrQModel, RTDetrV2FeaturesQModel, RTDetrV2QModel
 from gptqmodel.models.module_plan import ModulePlan
-from gptqmodel.models.ports.rt_detr_v2.checkpoint import checkpoint_key
-from gptqmodel.models.ports.rt_detr_v2.modeling import RTDetrForObjectDetection, RTDetrV2ForObjectDetection
+from gptqmodel.models.ports.rt_detr_v2.checkpoint import base_checkpoint_key, checkpoint_key
+from gptqmodel.models.ports.rt_detr_v2.modeling import (
+    RTDetrForObjectDetection,
+    RTDetrV2ForObjectDetection,
+    RTDetrV2Model,
+)
 from gptqmodel.weight_loader import safe_open
 
 
 _CONFIGS = Path(__file__).parents[1] / "fixtures" / "ports"
-_DETECTORS = (RTDetrForObjectDetection, RTDetrV2ForObjectDetection)
+_DETECTORS = (RTDetrForObjectDetection, RTDetrV2ForObjectDetection, RTDetrV2Model)
 _TINY = {
     "num_labels": 5,
     "num_queries": 9,
@@ -60,11 +64,17 @@ _TINY = {
     "attn_implementation": "eager",
 }
 _PROJECTIONS = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.up", "mlp.down"}
+_BASE_FIELDS = (
+    "last_hidden_state", "intermediate_hidden_states", "intermediate_logits", "intermediate_reference_points",
+    "encoder_last_hidden_state", "init_reference_points", "enc_topk_logits", "enc_topk_bboxes",
+    "enc_outputs_class", "enc_outputs_coord_logits",
+)
 _FIELDS = ("logits", "pred_boxes", "enc_topk_logits", "enc_topk_bboxes",
            "intermediate_logits", "intermediate_reference_points")
 
 
 @pytest.mark.parametrize(("detector", "definition", "count", "expected_digest"), [
+    (RTDetrV2Model, RTDetrV2FeaturesQModel, 505, "390ca35068f9847a1960e64d2508b534dbcd279328df191e4b8782d77b38c130"),
     (RTDetrForObjectDetection, RTDetrQModel, 526, "00b2626ae1ddd35c90fd79ab9188b300268f5f48739e3e92e88bf6718163f3dd"),
     (RTDetrV2ForObjectDetection, RTDetrV2QModel, 529, "c3f3e1dea4f391e0e64a671039ff6448ad67e1b69fb3e9e747fcd4867565ea11"),
 ])
@@ -94,6 +104,7 @@ def rectangular_reference(tmp_path_factory, request):
     if Version(version) < Version("5.26.0"):
         pytest.skip("The reference detector requires Transformers 5.26.0")
     destination = tmp_path_factory.mktemp("rt-detr-v2-oracle") / "reference.pt"
+    fields = _BASE_FIELDS if request.param is RTDetrV2Model else _FIELDS
     subprocess.run([sys.executable, "-c", """
 import json
 import sys
@@ -107,9 +118,9 @@ model = detector(detector.config_class(**config)).eval()
 pixels = torch.rand(2, 3, 64, 96, generator=torch.Generator().manual_seed(41))
 with torch.inference_mode():
     output = model(pixel_values=pixels)
-state = {name: value for name, value in model.state_dict().items() if name.startswith("model.")}
+state = {name: value for name, value in model.state_dict().items() if name.startswith("model.") or detector is transformers.RTDetrV2Model}
 torch.save((state, pixels, {name: output[name] for name in fields}), sys.argv[1])
-""", str(destination)], input=json.dumps((_TINY, _FIELDS, request.param.__name__)), text=True, check=True)
+""", str(destination)], input=json.dumps((_TINY, fields, request.param.__name__)), text=True, check=True)
     return request.param, torch.load(destination, weights_only=True)
 
 
@@ -118,11 +129,16 @@ torch.save((state, pixels, {name: output[name] for name in fields}), sys.argv[1]
 def test_rectangular_detector_and_iterative_boxes_match_reference(attention, rectangular_reference):
     detector, (state, pixels, expected) = rectangular_reference
     native = detector(detector.config_class(**{**_TINY, "attn_implementation": attention})).eval()
-    source = {checkpoint_key(key): tensor for key, tensor in state.items()}
+    translate = base_checkpoint_key if detector is RTDetrV2Model else checkpoint_key
+    source = {translate(key): tensor for key, tensor in state.items()}
     native.load_state_dict(source, strict=True)
     result = native(pixel_values=pixels)
-    assert result.logits.shape == (2, _TINY["num_queries"], _TINY["num_labels"])
-    for field in _FIELDS:
+    if detector is RTDetrV2Model:
+        assert result.intermediate_logits == ()
+        assert result.last_hidden_state.shape == (2, _TINY["num_queries"], _TINY["d_model"])
+    else:
+        assert result.logits.shape == (2, _TINY["num_queries"], _TINY["num_labels"])
+    for field in expected:
         torch.testing.assert_close(result[field], expected[field], atol=2e-5, rtol=1e-5)
     with pytest.raises(ValueError, match="divisible by 32"):
         native(pixel_values=pixels[..., :-1])
@@ -181,5 +197,6 @@ def test_packed_detector_reloads_processor_scores_and_boxes(tmp_path, nested_che
     fresh = fresh.to(dtype=torch.bfloat16)
     with torch.inference_mode():
         before, after = model(**fresh), reloaded(**fresh)
-    torch.testing.assert_close(after.logits, before.logits, atol=0, rtol=0)
-    torch.testing.assert_close(after.pred_boxes, before.pred_boxes, atol=0, rtol=0)
+    fields = _BASE_FIELDS if type(dense) is RTDetrV2Model else _FIELDS
+    for field in fields:
+        torch.testing.assert_close(after[field], before[field], atol=0, rtol=0)
