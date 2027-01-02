@@ -2414,7 +2414,7 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
         # Smoothing, padding and MLX retain their whole-matrix preparation.
         if (
             smooth is None
-            and source.device.type == "cpu"
+            and source.device.type in ("cpu", "cuda")
             and source.dtype in (torch.float16, torch.bfloat16)
             and source.ndim == 2
             and source.shape[1] == self.padded_in_features

@@ -30942,3 +30942,26 @@ Per-format mechanisms and the contract table are in
 | Resources | No retained cache; each tile is released before the next and persistent storage remains the packed checkpoint plus published target tensor |
 | Runtime contract | Eager Torch only, no graph capture change, no environment switch, monkeypatch or global state; no new kernel or Python regex |
 | Selectability | n/a: public converter and module APIs unchanged |
+
+## GGUF host staging during packing
+
+At `gptqmodel/nn_modules/qlinear/gguf.py:2417`, extend the existing CPU row loop to Torch CUDA devices (including HIP). The NumPy encoder, block layout, and publication checks stay unchanged.
+
+| Source | Before | After |
+| --- | --- | --- |
+| Eligible GPU weights | Transfer and widen the whole matrix | Transfer and widen complete row chunks |
+| Eligible CPU weights | Row chunks | Row chunks |
+| Other inputs | Whole-matrix preparation | Whole-matrix preparation |
+
+```mermaid
+flowchart TD
+    A["_pack_weight_tensor"] --> B{"CPU or CUDA API, FP16 or BF16, aligned matrix<br/>over 1,048,576 elements, no smoothing or MLX?"}
+    B -->|Yes| C["to_cpu on complete rows, at least one"]
+    C --> D["_gguf_quantize into packed row slice"]
+    D -->|Release FP32 and repeat| C
+    D -->|Done| E["pack_original validates shape"]
+    B -->|No| F["Whole-matrix preparation and encoding"]
+    F --> E
+    E -->|Valid| G["Publish qweight"]
+    E -->|Invalid| H["Raise RuntimeError"]
+```
