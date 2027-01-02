@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+from dataclasses import replace
+
+from gptqmodel import capabilities as caps
+
+from .bert_decoders import RobertaPreLayerNormDecoderQModel
+from .roberta import RobertaEncoderQModel
+
+
+class RobertaPreLayerNormEncoderQModel(RobertaEncoderQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        RobertaEncoderQModel.loader,
+        config_class=RobertaPreLayerNormDecoderQModel.loader.config_class,
+        model_class="gptqmodel.models.ports.bert_decoders.roberta_prelayernorm.RobertaPreLayerNormModel",
+    )
+    module_tree = RobertaPreLayerNormDecoderQModel.module_tree[1:]
+
+
+def roberta_prelayernorm_definition(architectures, is_decoder=False, add_cross_attention=False):
+    if is_decoder or add_cross_attention:
+        return RobertaPreLayerNormDecoderQModel
+    if architectures == ["RobertaPreLayerNormModel"]:
+        return RobertaPreLayerNormEncoderQModel
+    return RobertaPreLayerNormDecoderQModel

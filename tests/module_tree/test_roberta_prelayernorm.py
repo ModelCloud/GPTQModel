@@ -1,0 +1,124 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+import json
+
+import pytest
+import torch
+
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+    SDPAttn,
+)
+from gptqmodel.models.definitions.bert_decoders import RobertaPreLayerNormDecoderQModel
+from gptqmodel.models.definitions.roberta_prelayernorm import (
+    RobertaPreLayerNormEncoderQModel,
+    roberta_prelayernorm_definition,
+)
+from gptqmodel.models.local import local_model_loader_for_config
+from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.models.ports.bert.checkpoint import checkpoint_key
+from gptqmodel.models.ports.bert_decoders.roberta_prelayernorm import (
+    RobertaPreLayerNormConfig,
+    RobertaPreLayerNormModel,
+)
+
+
+_PROJECTIONS = {"attention.self.q", "attention.self.k", "attention.self.v", "attention.output.out",
+                "intermediate.up", "output.down"}
+
+
+def test_prelayernorm_encoder_plan():
+    names = ["RobertaPreLayerNormModel"]
+    assert roberta_prelayernorm_definition(names) is RobertaPreLayerNormEncoderQModel
+    assert roberta_prelayernorm_definition(names, is_decoder=True) is RobertaPreLayerNormDecoderQModel
+    assert roberta_prelayernorm_definition(names, add_cross_attention=True) is RobertaPreLayerNormDecoderQModel
+    assert roberta_prelayernorm_definition(["RobertaPreLayerNormForCausalLM"]) is RobertaPreLayerNormDecoderQModel
+    with torch.device("meta"):
+        model = RobertaPreLayerNormModel(RobertaPreLayerNormConfig())
+    assert len(model.state_dict()) == 201
+    plan = ModulePlan.from_tree(RobertaPreLayerNormEncoderQModel.module_tree)
+    for layer in model.encoder.layer:
+        owners = {key.rpartition(".")[0] for key in layer.state_dict()}
+        assert {name for name in owners if plan.find(name).quantize} == _PROJECTIONS
+    with pytest.raises(ValueError, match="Bidirectional"):
+        RobertaPreLayerNormModel(RobertaPreLayerNormConfig(is_decoder=True))
+
+
+@pytest.fixture
+def checkpoint(tmp_path):
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    config = oracle.RobertaPreLayerNormConfig(
+        vocab_size=32, hidden_size=32, num_hidden_layers=2, num_attention_heads=4,
+        intermediate_size=64, max_position_embeddings=32, type_vocab_size=1, attn_implementation="eager",
+    )
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(53)
+        reference = oracle.RobertaPreLayerNormModel(config).eval()
+    reference.save_pretrained(tmp_path)
+    vocab = {"<s>": 0, "<pad>": 1, "</s>": 2, "<unk>": 3, "a": 4, "b": 5, "<mask>": 6}
+    (tmp_path / "vocab.json").write_text(json.dumps(vocab))
+    (tmp_path / "merges.txt").write_text("#version: 0.2\n")
+    (tmp_path / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "RobertaTokenizer"}))
+    return reference
+
+
+def _options(dtype):
+    return {"backend": BACKEND.TORCH, "dtypes": DtypeConfig(compute=dtype), "attn": EagerAttn(), "hub": HubConfig(offline=True)}
+
+
+def _batch(wrapper):
+    return wrapper.tokenizer(["ab", "a"], text_pair=["ba", "b"], padding=True, return_tensors="pt")
+
+
+@pytest.mark.parametrize("attn", [EagerAttn(), SDPAttn()])
+@torch.inference_mode()
+def test_prelayernorm_encoder_reference(tmp_path, checkpoint, attn):
+    options = _options(torch.float32)
+    options["attn"] = attn
+    wrapper = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), **options)
+    assert type(wrapper) is RobertaPreLayerNormEncoderQModel
+    assert local_model_loader_for_config(json.loads((tmp_path / "config.json").read_text())) is wrapper.loader
+    batch = _batch(wrapper)
+    outputs = {"output_hidden_states": True, "output_attentions": isinstance(attn, EagerAttn)}
+    actual = wrapper.model(**batch, **outputs)
+    expected = checkpoint(**batch, **outputs)
+    assert actual.keys() == expected.keys()
+    for key in expected:
+        torch.testing.assert_close(actual[key], expected[key])
+    embeddings = wrapper.model.get_input_embeddings()(batch.pop("input_ids"))
+    values = wrapper.model(**batch, inputs_embeds=embeddings, return_dict=False)
+    torch.testing.assert_close(values, checkpoint(**batch, inputs_embeds=embeddings, return_dict=False))
+
+
+@pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
+def test_prelayernorm_encoder_round_trip(tmp_path, checkpoint, recipe):
+    cpu = PlacementConfig(device="cpu")
+    options = _options(torch.bfloat16)
+    quant = recipe(bits=4, group_size=16, placement=cpu, fallback=None)
+    model = GPTQModel.load(tmp_path, quantization=quant, **options)
+    for layer in model.model.encoder.layer:
+        folds = model.awq_fold_declarations(layer)
+        assert [(fold.source, fold.targets) for fold in folds] == [("attention.self.v", ("attention.output.out",))]
+    batch = _batch(model)
+    model.quantize(CalibrationConfig(dataset=[dict(batch)], batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    model.save(tmp_path / "packed")
+    packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
+    assert type(packed) is RobertaPreLayerNormEncoderQModel
+    targets = {f"encoder.layer.{i}.{leaf}" for i in range(2) for leaf in _PROJECTIONS}
+    assert {key for key, layer in packed.model.named_modules() if hasattr(layer, "qweight")} == targets
+    weights = packed.model.state_dict()
+    for key, value in checkpoint.state_dict().items():
+        owner = checkpoint_key(key)
+        if owner.rpartition(".")[0] not in targets:
+            torch.testing.assert_close(weights[owner], value.bfloat16(), atol=0, rtol=0)
+    with torch.inference_mode():
+        torch.testing.assert_close(packed(**_batch(packed)).to_tuple(), model(**batch).to_tuple(), atol=0, rtol=0)
