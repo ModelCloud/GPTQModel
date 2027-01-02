@@ -370,7 +370,7 @@ from .definitions.bamba import BambaQModel  # noqa: E402
 from .definitions.albert import AlbertQModel, albert_definition  # noqa: E402
 from .definitions.beam import BeamQModel  # noqa: E402
 from .definitions.bert import bert_definition  # noqa: E402
-from .definitions.deberta import DebertaQModel  # noqa: E402
+from .definitions.deberta import DebertaQModel, deberta_definition  # noqa: E402
 from .definitions.deberta_v2 import DebertaV2QModel, deberta_v2_definition  # noqa: E402
 from .definitions.distilbert import DistilBertQModel, distilbert_definition  # noqa: E402
 from .definitions.bert_decoders import (  # noqa: E402
@@ -1528,6 +1528,7 @@ DEFINITION_ROUTES = {
     "dinov3_vit": exact_head({
         "DINOv3ViTBackbone": DINOv3ViTBackboneQModel,
     }),
+    "deberta": by_head(deberta_definition),
     "deberta-v2": by_head(deberta_v2_definition),
     "distilbert": by_head(distilbert_definition),
     "dpt": by_head(dpt_definition),

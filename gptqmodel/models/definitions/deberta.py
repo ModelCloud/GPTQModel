@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 
+from dataclasses import replace
+
 from gptqmodel import capabilities as caps
 
 from ..local import LocalModelLoader
@@ -32,3 +34,29 @@ class DebertaQModel(BertDecoderQModel):
     calibration_device_modules = ("embeddings", "encoder.rel_embeddings", "encoder.LayerNorm")
     lm_head = None
     awq_folds = ()
+
+
+class DebertaTaskQModel(DebertaQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.EAGER
+
+    module_tree = ["deberta", *DebertaQModel.module_tree]
+    calibration_device_modules = tuple("deberta." + name for name in DebertaQModel.calibration_device_modules)
+
+
+class DebertaMaskedQModel(DebertaTaskQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.EAGER
+
+    loader = replace(
+        DebertaQModel.loader,
+        model_class="gptqmodel.models.ports.deberta.modeling.DebertaForMaskedLM",
+    )
+
+
+def deberta_definition(architectures):
+    if architectures == ["DebertaForMaskedLM"]:
+        return DebertaMaskedQModel
+    if not architectures or architectures == ["DebertaModel"]:
+        return DebertaQModel
+    raise ValueError(f"Unsupported DeBERTa architecture {architectures}")

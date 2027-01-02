@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 
-from ..deberta_v2.modeling import DebertaV2Config, DebertaV2Model
+from ..deberta_v2.modeling import DebertaV2Config, DebertaV2ForMaskedLM, DebertaV2Model
 
 
 class DebertaConfig(DebertaV2Config):
@@ -21,3 +21,8 @@ class DebertaModel(DebertaV2Model):
         if getattr(config, "talking_head", False):
             raise ValueError("DeBERTa talking-head attention is unsupported")
         super().__init__(config)
+
+
+class DebertaForMaskedLM(DebertaV2ForMaskedLM):
+    config_class = DebertaConfig
+    encoder_class = DebertaModel

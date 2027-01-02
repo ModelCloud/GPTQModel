@@ -614,6 +614,10 @@ Load a standalone `DebertaModel` encoder with eager attention. GPTQ and AWQ quan
 query, key and value projection, attention output and both feed-forward projections.
 Relative position projections remain dense. Talking-head attention is unsupported.
 
+For masked language modeling, load a `DebertaForMaskedLM` checkpoint and pass inputs containing
+the tokenizer’s mask token. Both legacy and newer prediction heads stay dense. Use the logits
+at the masked positions to rank vocabulary entries.
+
 ### DeBERTa-v2 multiple choice
 
 Use `DebertaV2ForMultipleChoice` with eager attention and a non-convolutional encoder.
