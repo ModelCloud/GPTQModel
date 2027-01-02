@@ -10,7 +10,7 @@ from torch import nn
 
 from ..runtime import BaseModelOutput, can_return_tuple, capture_outputs
 from ..runtime import initialization as init
-from ..t5.modeling import T5Decoder, T5Encoder, T5ForConditionalGeneration, T5RelativeAttnBias
+from ..t5.modeling import T5Decoder, T5Encoder, T5ForConditionalGeneration, T5Model, T5RelativeAttnBias
 from .configuration import UdopConfig, UdopStackConfig
 
 
@@ -48,6 +48,9 @@ class UdopEncoder(T5Encoder):
         self.layout_bias = UdopLayoutBias(config.attn_heads)
         self.patches_per_side = config.image_size // config.patch_size
         self.post_init()
+
+    def _sequence_bias(self):
+        return self.layers[0].self_attn.relative_attn_bias
 
     def _init_weights(self, module):
         if isinstance(module, nn.Conv2d):
@@ -106,7 +109,8 @@ class UdopEncoder(T5Encoder):
             hidden, bbox, attention_mask = self._fuse_patches(
                 hidden, bbox, image_embeddings, visual_bbox, attention_mask,
             )
-        elif not bbox.is_floating_point():
+        elif not bbox.is_floating_point() or bbox.dtype == torch.bfloat16:
+            # BF16 rounds the final table index 1023 up to 1024 at the page edge.
             bbox = bbox.float()
         last_position = self.config.max_2d_position_embeddings - 1
         left, top, right, bottom = (bbox.clamp(0, 1) * last_position).long().unbind(-1)
@@ -117,7 +121,7 @@ class UdopEncoder(T5Encoder):
         if attention_mask is None:
             attention_mask = torch.ones(hidden.shape[:2], device=hidden.device, dtype=torch.bool)
         mask = self._prepare_attn_mask(hidden, attention_mask)
-        sequence_bias = self.layers[0].self_attn.relative_attn_bias
+        sequence_bias = self._sequence_bias()
         indices = torch.arange(hidden.shape[1], device=sequence_bias.weight.device)
         horizontal, vertical = self.layout_bias(bbox)
         bias = vertical + (horizontal + sequence_bias(indices, indices, consecutive=True).to(horizontal))
@@ -135,17 +139,24 @@ class UdopDecoder(T5Decoder):
         self.post_init()
 
 
-class UdopForConditionalGeneration(T5ForConditionalGeneration):
+class UdopFeatureEncoder(UdopEncoder):
+    def __init__(self, config):
+        super().__init__(config)
+        self.layout_bias.sequence = T5RelativeAttnBias(config)
+        self.post_init()
+
+    def _sequence_bias(self):
+        return self.layout_bias.sequence
+
+
+class UdopDocumentMixin:
     config_class = UdopConfig
     input_modalities = ("text", "image")
     _encoder_class = UdopEncoder
     _decoder_class = UdopDecoder
 
-    @can_return_tuple
-    def forward(self, input_ids=None, attention_mask=None, bbox=None, pixel_values=None, visual_bbox=None,
-                image_embeddings=None, decoder_input_ids=None, decoder_attention_mask=None, encoder_outputs=None,
-                cache=None, inputs_embeds=None, decoder_inputs_embeds=None, labels=None,
-                use_cache=None, logits_to_keep=0, **kwargs):
+    def _document(self, input_ids, attention_mask, bbox, pixel_values, visual_bbox, image_embeddings,
+                  encoder_outputs, inputs_embeds, **kwargs):
         if encoder_outputs is None:
             encoder_outputs = self.encoder(
                 input_ids=input_ids, attention_mask=attention_mask, bbox=bbox, pixel_values=pixel_values,
@@ -153,6 +164,44 @@ class UdopForConditionalGeneration(T5ForConditionalGeneration):
             )
         if isinstance(encoder_outputs, UdopEncoderOutput):
             attention_mask = encoder_outputs.attention_mask
+        return encoder_outputs, attention_mask
+
+
+class UdopModel(UdopDocumentMixin, T5Model):
+    _encoder_class = UdopFeatureEncoder
+
+    def __init__(self, config):
+        super().__init__(config)
+        # Standalone checkpoints preserve separate decoder patch and layout parameters.
+        self.decoder.patch_embedding = nn.Conv2d(config.channels, config.hidden_size, config.patch_size, config.patch_size)
+        self.decoder.layout_bias.sequence = T5RelativeAttnBias(config.encoder)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, bbox=None, pixel_values=None, visual_bbox=None,
+                image_embeddings=None, decoder_input_ids=None, decoder_attention_mask=None, encoder_outputs=None,
+                cache=None, inputs_embeds=None, decoder_inputs_embeds=None, use_cache=None, **kwargs):
+        encoder_outputs, attention_mask = self._document(
+            input_ids, attention_mask, bbox, pixel_values, visual_bbox, image_embeddings,
+            encoder_outputs, inputs_embeds, **kwargs,
+        )
+        return super().forward(
+            encoder_outputs=encoder_outputs, attention_mask=attention_mask, decoder_input_ids=decoder_input_ids,
+            decoder_attention_mask=decoder_attention_mask, decoder_inputs_embeds=decoder_inputs_embeds,
+            cache=cache, use_cache=use_cache, **kwargs,
+        )
+
+
+class UdopForConditionalGeneration(UdopDocumentMixin, T5ForConditionalGeneration):
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, bbox=None, pixel_values=None, visual_bbox=None,
+                image_embeddings=None, decoder_input_ids=None, decoder_attention_mask=None, encoder_outputs=None,
+                cache=None, inputs_embeds=None, decoder_inputs_embeds=None, labels=None,
+                use_cache=None, logits_to_keep=0, **kwargs):
+        encoder_outputs, attention_mask = self._document(
+            input_ids, attention_mask, bbox, pixel_values, visual_bbox, image_embeddings,
+            encoder_outputs, inputs_embeds, **kwargs,
+        )
         return super().forward(
             encoder_outputs=encoder_outputs, attention_mask=attention_mask, decoder_input_ids=decoder_input_ids,
             decoder_attention_mask=decoder_attention_mask, decoder_inputs_embeds=decoder_inputs_embeds,

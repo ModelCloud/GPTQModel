@@ -23,9 +23,12 @@ _LAYOUT = {
     },
 }
 
-LAZY_CHECKPOINT_ALIASES = (*T5_LAZY_ALIASES, *(
-    ("^" + _LAYOUT[key].replace(".", r"\.") + r"(?=\.|$)", key) for key in _LAZY_FALLBACKS
-))
+def _lazy_aliases(keys):
+    return (*T5_LAZY_ALIASES, *(("^" + _LAYOUT[key].replace(".", r"\.") + r"(?=\.|$)", key) for key in keys))
+
+
+LAZY_CHECKPOINT_ALIASES = _lazy_aliases(_LAZY_FALLBACKS)
+FEATURE_LAZY_ALIASES = _lazy_aliases(_PATCH_OWNERS[1:])
 
 
 def checkpoint_key(name):
@@ -39,3 +42,19 @@ def checkpoint_key_for_lazy_load(name):
     if module in _LAZY_FALLBACKS:
         return name
     return checkpoint_key(name) if module in _LAYOUT else t5_lazy_key(name)
+
+
+def feature_checkpoint_key(name):
+    module, _, leaf = name.rpartition(".")
+    if module == "decoder.embed_patches.proj":
+        return f"decoder.patch_embedding.{leaf}"
+    if module in _SEQUENCE_BIAS_ALIASES:
+        return f"{module.partition('.')[0]}.layout_bias.sequence.{leaf}"
+    return checkpoint_key(name)
+
+
+def feature_lazy_key(name):
+    module = name.rpartition(".")[0]
+    if module in _SEQUENCE_BIAS_ALIASES or module == "decoder.embed_patches.proj":
+        return feature_checkpoint_key(name)
+    return checkpoint_key_for_lazy_load(name)

@@ -20,11 +20,11 @@ from gptqmodel import (
     ModelConfig,
     PlacementConfig,
 )
-from gptqmodel.models.definitions.udop import UdopQModel
+from gptqmodel.models.definitions.udop import UdopFeaturesQModel, UdopQModel
 from gptqmodel.models.module_plan import ModulePlan
-from gptqmodel.models.ports.udop.checkpoint import checkpoint_key
+from gptqmodel.models.ports.udop.checkpoint import checkpoint_key, feature_checkpoint_key
 from gptqmodel.models.ports.udop.configuration import UdopConfig
-from gptqmodel.models.ports.udop.modeling import UdopForConditionalGeneration
+from gptqmodel.models.ports.udop.modeling import UdopForConditionalGeneration, UdopModel
 from gptqmodel.models.ports.udop.processing import UdopImageProcessor, UdopProcessor
 
 
@@ -54,15 +54,19 @@ def test_published_owners_and_decoder_plans(image_size):
     assert model.lm_head.weight is model.get_input_embeddings().weight
 
 
+@pytest.mark.parametrize("model_class, key_fn", [
+    (UdopForConditionalGeneration, checkpoint_key),
+    (UdopModel, feature_checkpoint_key),
+])
 @torch.no_grad()
-def test_native_multimodal_forward_and_generation_match_reference():
+def test_native_multimodal_forward_and_generation_match_reference(model_class, key_fn):
     transformers = pytest.importorskip("transformers")
-    reference = transformers.UdopForConditionalGeneration(
+    reference = getattr(transformers, model_class.__name__)(
         transformers.UdopConfig(**_geometry(), attn_implementation="eager"),
     ).eval()
-    native = UdopForConditionalGeneration(UdopConfig(**_geometry(), attn_implementation="eager")).eval()
-    state = {checkpoint_key(key): value for key, value in reference.state_dict().items()
-             if not key.startswith("decoder.embed_patches.")}
+    native = model_class(UdopConfig(**_geometry(), attn_implementation="eager")).eval()
+    state = {key_fn(key): value for key, value in reference.state_dict().items()
+             if model_class is UdopModel or not key.startswith("decoder.embed_patches.")}
     native.load_state_dict(state, strict=True)
 
     ids = torch.tensor([[5, 6, 7, 1], [9, 10, 1, 0]])
@@ -78,6 +82,11 @@ def test_native_multimodal_forward_and_generation_match_reference():
     expected = reference(**batch, decoder_input_ids=decoder)
     actual = native(**batch, decoder_input_ids=decoder)
     torch.testing.assert_close(actual.encoder_last_hidden_state, expected.encoder_last_hidden_state, atol=3e-6, rtol=3e-6)
+    if model_class is UdopModel:
+        torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state, atol=3e-6, rtol=3e-6)
+        reused = native(encoder_outputs=encoded, decoder_input_ids=decoder, use_cache=False)
+        torch.testing.assert_close(reused.last_hidden_state, actual.last_hidden_state)
+        return
     torch.testing.assert_close(actual.logits, expected.logits, atol=3e-6, rtol=3e-6)
     for beams in (1, 2):
         kwargs = {"num_beams": beams, "max_new_tokens": 3}
@@ -96,13 +105,18 @@ def _save_processor(path, *, selected=False):
 
 
 @pytest.fixture
-def checkpoint(tmp_path):
+def checkpoint(tmp_path, request):
+    model_class = getattr(request, "param", UdopForConditionalGeneration)
     root = tmp_path / "udop"
     with torch.random.fork_rng():
         torch.manual_seed(71)
-        model = UdopForConditionalGeneration(UdopConfig(**_geometry())).eval()
+        model = model_class(UdopConfig(**_geometry(), architectures=[model_class.__name__])).eval()
     names = {
         "encoder.token_embedding.weight": "shared.weight",
+        "decoder.patch_embedding.weight": "decoder.embed_patches.proj.weight",
+        "decoder.patch_embedding.bias": "decoder.embed_patches.proj.bias",
+        "encoder.layout_bias.sequence.weight": "encoder.relative_bias.biases.0.relative_attention_bias.weight",
+        "decoder.layout_bias.sequence.weight": "decoder.relative_bias.biases.0.relative_attention_bias.weight",
         "encoder.patch_embedding.weight": "patch_embed.proj.weight",
         "encoder.patch_embedding.bias": "patch_embed.proj.bias",
         "encoder.layout_bias.horizontal.weight": "encoder.relative_bias.biases.1.relative_attention_bias.weight",
@@ -164,12 +178,13 @@ def test_image_ocr_uses_tokenicer_alignment(checkpoint, monkeypatch):
     torch.testing.assert_close(dict(explicit), dict(ocr), atol=0, rtol=0)
 
 
+@pytest.mark.parametrize("checkpoint", [UdopForConditionalGeneration, UdopModel], indirect=True)
 @pytest.mark.parametrize("quantize", [GPTQConfig, AWQConfig])
 def test_published_checkpoint_owners_after_quantization(checkpoint, tmp_path, quantize):
     source, dense = checkpoint
     from gptqmodel import OffloadConfig
 
-    quant = quantize(bits=4, group_size=32, fallback=None, device="cpu", offload=OffloadConfig(enabled=True))
+    quant = quantize(bits=4, group_size=32, fallback=None, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=True))
     wrapper = GPTQModel.load(source, quantization=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     arguments = _page_arguments()
     arguments["images_kwargs"] = {"size": {"width": 8, "height": 8}}
@@ -185,6 +200,17 @@ def test_published_checkpoint_owners_after_quantization(checkpoint, tmp_path, qu
     for name in ("encoder.patch_embedding.weight", "encoder.patch_embedding.bias",
                  "encoder.layout_bias.horizontal.weight", "decoder.layout_bias.vertical.weight"):
         torch.testing.assert_close(packed.model.get_parameter(name), dense.get_parameter(name).bfloat16(), atol=0, rtol=0)
+    if isinstance(dense, UdopModel):
+        assert isinstance(packed, UdopFeaturesQModel)
+        for name in ("encoder.layout_bias.sequence.weight", "decoder.layout_bias.sequence.weight",
+                     "decoder.patch_embedding.weight", "decoder.patch_embedding.bias"):
+            torch.testing.assert_close(packed.model.get_parameter(name), dense.get_parameter(name).bfloat16(), atol=0, rtol=0)
+        with torch.inference_mode():
+            before = wrapper.model(**row, use_cache=False)
+            after = packed.model(**row, use_cache=False)
+        assert after.last_hidden_state.shape == (*target.shape, 32)
+        torch.testing.assert_close(after, before, atol=0, rtol=0)
+        return
     assert packed.model.lm_head.weight is packed.model.get_input_embeddings().weight
     assert packed.generate(**packed.processor(**arguments), max_new_tokens=2).shape[0] == 1
 
@@ -209,3 +235,24 @@ def test_partial_patch_checkpoint_keeps_the_provided_tensor(checkpoint, missing)
         assert torch.count_nonzero(patch.bias) == 0
     else:
         assert torch.count_nonzero(patch.weight) > 0
+
+
+def test_udop_feature_plan():
+    with torch.device("meta"):
+        model = UdopModel(UdopConfig(image_size=512))
+    assert len(model.state_dict()) == 521
+    assert not hasattr(model, "lm_head")
+    plan = ModulePlan.from_tree(UdopFeaturesQModel.module_tree)
+    for block in model.decoder.layers:
+        assert sum(plan.find(name.rpartition(".")[0]).quantize for name in block.state_dict()) == 10
+
+
+@torch.inference_mode()
+def test_udop_bfloat16_page_edge():
+    geometry = dict(_geometry(), max_2d_position_embeddings=1024)
+    encoder = UdopModel(UdopConfig(**geometry)).eval().bfloat16().encoder
+    ids = torch.tensor([[5, 1]])
+    boxes = torch.tensor([[[0.25, 0.5, 0.75, 1.0], [1., 1., 1., 1.]]])
+    expected = encoder(input_ids=ids, bbox=boxes)
+    actual = encoder(input_ids=ids, bbox=boxes.bfloat16())
+    torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state, atol=0, rtol=0)

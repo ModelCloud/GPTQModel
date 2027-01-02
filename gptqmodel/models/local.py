@@ -437,6 +437,11 @@ def local_model_loader_for_config(payload):
 
         return CLIPVisionFeaturesQModel.loader
 
+    if payload.get("model_type") == "udop":
+        from .definitions.udop import udop_definition
+
+        return udop_definition(payload.get("architectures")).loader
+
     if payload.get("model_type") == "vit_msn":
         from .definitions.vit_msn import vit_msn_definition
 
