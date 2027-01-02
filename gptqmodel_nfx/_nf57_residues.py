@@ -15,7 +15,7 @@ from gptqmodel_torch._nvrtc import _check, compile_cuda, driver
 
 from ._cuda_fixedpoint import _module
 from ._ext import source_root
-from ._nf57_cuda import _encode, _merge
+from ._nf57_cuda import _encode, _encode_packed, _merge
 
 
 _PRIMES = (251, 241, 239, 233, 229, 227, 223, 211, 199, 197, 193, 191, 181,
@@ -47,28 +47,33 @@ def _kernels(device):
     return module, encode, _check(driver.cuModuleGetFunction(module, b"cutlass_merge"))
 
 
+@cache
+def _packed_encode_kernel(device):
+    module, _, _ = _kernels(device)
+    return _check(driver.cuModuleGetFunction(module, b"cutlass_encode_packed"))
+
+
 def residue_linear(layer, x):
     """Return None when either operand exceeds the exact fixed-scale domain."""
     x = x.resolve_neg().contiguous()
     m, k = x.shape
     n = layer.out_features
-    batch = min(m, 256 if m == 512 else 512)
+    batch = min(m, 256)
     width = 128
     invalid = x.new_zeros(1, dtype=torch.int32)
     a = x.new_empty((25, batch, k), dtype=torch.int8)
     b = x.new_empty((25, width, k), dtype=torch.int8)
     products = x.new_empty((25, batch, width), dtype=torch.int32)
     output = x.new_empty((m, n))
-    decode = layer.load_kernel().decode57_bits
     matmul = _module().residue_mm
     _, encode, merge = _kernels(x.device)
+    encode_packed = _packed_encode_kernel(x.device)
     stream = torch.cuda.current_stream(x.device).cuda_stream
     for inputs, result in zip(x.split(batch), output.split(batch)):
         _encode(encode, stream, inputs, a, invalid)
         for start in range(0, n, width):
-            panel = decode(layer.packed[start:start+width], layer.escapes, layer.exp_base, width, k)
-            _encode(encode, stream, panel, b, invalid)
-            del panel
+            _encode_packed(encode_packed, stream, layer.packed[start:start+width], layer.escapes,
+                           layer.exp_base, width, k, b, invalid)
             if not matmul(a, b, products):
                 return None
             _merge(merge, stream, products, result, start, width)
