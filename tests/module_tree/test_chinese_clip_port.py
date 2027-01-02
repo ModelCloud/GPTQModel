@@ -88,6 +88,11 @@ def test_chinese_clip_packed_reload(tmp_path, recipe):
     )
     images = torch.randint(0, 256, (5, 3, 39, 51), generator=torch.Generator().manual_seed(45), dtype=torch.uint8)
     rows = [dict(working.processor(image, return_tensors="pt")) for image in images[:4]]
+    if recipe is GPTQConfig:
+        for row in rows:
+            pixels = row["pixel_values"]
+            row["pixel_values"] = torch.cat((pixels, pixels[:, :, :16]), dim=2)
+            row["interpolate_pos_encoding"] = torch.tensor([True])
     working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     target = tmp_path / "packed"
     working.save(target)
