@@ -600,3 +600,18 @@ def test_initialize_codes_releases_assignment_before_next_fit(monkeypatch, devic
     actual = AQLM._initialize_codes(None, weight, scales, **options)
     assert len(assignments) == 3
     torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_assign_centers_reuses_difference_scratch(device):
+    vectors = torch.randn(129, 8, device=device)
+    centers = torch.randn(256, 8, device=device)
+    centers[1].copy_(centers[0])
+    vectors[-1].copy_(centers[0])
+    expected = (vectors[:, None] - centers).square().sum(-1).argmin(-1)
+    probe = _LiveBytesProbe(ignore=(vectors, centers))
+    with probe:
+        actual = aqlm_module._assign_centers(vectors, centers, chunk_rows=64)
+    assert torch.equal(actual, expected)
+    # One difference tile plus distances and small output buffers.
+    assert probe.peak < 64 * 256 * 8 * 4 * 1.5
