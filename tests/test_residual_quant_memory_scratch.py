@@ -670,3 +670,17 @@ def test_mdbf_final_score_releases_dense_factors(device, monkeypatch, steps):
     config = MDBFConfig(target_bits=1.5, envelope_rank=2, paths=1, admm_steps=steps)
     mdbf.encode_mdbf(torch.randn(64, 128, device=device), 16, config)
     assert live == [2, 2] * steps + [0, 0]
+
+
+def test_mdbf_truncated_svd_releases_basis_before_scaling(device):
+    generator = torch.Generator(device=device).manual_seed(107)
+    matrix = torch.randn(8192, 4096, generator=generator, device=device)
+
+    def solve():
+        return mdbf._truncated_svd(matrix, 512, generator)
+
+    solve()  # Warm up solver and BLAS workspaces.
+    peak = _peak_mib(device, solve, matrix)
+    # The basis and unscaled left factor each take 16.25 MiB. Allow workspace,
+    # but exclude overlap of both with the 24 MiB scaled results.
+    assert peak < 55, f"MDBF truncated SVD peaked at {peak:.2f} MiB"
