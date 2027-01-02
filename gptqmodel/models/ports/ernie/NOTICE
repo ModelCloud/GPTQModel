@@ -5,3 +5,7 @@ revision e90c150a9c7fb55a67712a766d6820c55fb83cdd.
 Masked language modeling verified against Transformers 5.26 with the
 nghuyong/ernie-3.0-base-zh safetensors conversion at revision
 be1c25ce81315ef12b16b47aee74ab902a63bb93.
+
+Sequence classification verified against Transformers 5.26 with
+BitesBytesLab/ernie-3.0-mini-zh-finetune-dianping at revision
+8e027a25a09b2a6b02c461e076b0f85d29e50d27.
