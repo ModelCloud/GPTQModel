@@ -555,6 +555,12 @@ def local_model_loader_for_config(payload):
         from .definitions.data2vec_vision import data2vec_vision_definition
 
         return data2vec_vision_definition(payload.get("architectures")).loader
+    if payload.get("model_type") in ("camembert", "data2vec-text", "xlm-roberta"):
+        from .auto import MODEL_MAP_CASEFOLD
+
+        return MODEL_MAP_CASEFOLD[payload["model_type"]].for_architecture(
+            payload.get("architectures"), payload.get("is_decoder", False), payload.get("add_cross_attention", False),
+        ).loader
     if payload.get("model_type") == "roberta":
         from .definitions.roberta import roberta_definition
 
