@@ -6,6 +6,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.execution_traits import ForwardTraits, Objective
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
@@ -133,6 +134,7 @@ class MBartModel(TypedModelBase):
 
 
 class MBartForQuestionAnswering(BartForQuestionAnswering):
+    objective = Objective.QUESTION_ANSWERING
     config_class = MBartConfig
     backbone_class = MBartModel
     attn_features = SDPA
@@ -140,6 +142,7 @@ class MBartForQuestionAnswering(BartForQuestionAnswering):
 
 
 class MBartForSequenceClassification(TypedModelBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     config_class = MBartConfig
     base_model_prefix = "model"
     attn_features = SDPA
@@ -167,6 +170,7 @@ class MBartForSequenceClassification(TypedModelBase):
 
 
 class MBartForConditionalGeneration(BartVocabularyMixin, TypedModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True, inputs_embeds=True)
     text_traits = PAGED_TEXT
     config_class = MBartConfig
     base_model_prefix = "model"

@@ -9,6 +9,7 @@ from torch import nn
 
 from gptqmodel.capabilities import FEATURE
 from gptqmodel_torch.attention import encoder_eager_attn
+from gptqmodel_torch.execution_traits import Objective
 
 from ..runtime import OutputRecorder, create_bidirectional_padding_mask
 from ..sew.modeling import SEWEncoder, SEWForCTC, SEWModel, SEWPositionEmbedding
@@ -146,6 +147,7 @@ class SEWDModel(SEWModel):
 
 
 class SEWDForCTC(SEWForCTC):
+    objective = Objective.CTC
     config_class = SEWDConfig
     base_model_prefix = "sew_d"
     acoustic_model_class = SEWDModel
@@ -155,6 +157,7 @@ class SEWDForCTC(SEWForCTC):
 
 
 class SEWDForSequenceClassification(Wav2Vec2ForSequenceClassification):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     config_class = SEWDConfig
     base_model_prefix = "sew_d"
     acoustic_model_class = SEWDModel

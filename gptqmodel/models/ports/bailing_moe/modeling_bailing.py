@@ -27,6 +27,8 @@ from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
 from gptqmodel_torch.attention import expanded_eager_attn as eager_attn_forward
+from gptqmodel_torch.cache_traits import MODEL_CACHE
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.init_state import is_initialized
 from gptqmodel_torch.nn import rms_norm
 from gptqmodel_torch.text_traits import PAGED_TEXT
@@ -52,6 +54,8 @@ from .configuration_bailing import BailingConfig, LayerAttn, is_native_hybrid
 
 
 class RMSNorm(nn.Module):
+    initialize_unit_gain = True
+
     def __init__(self, size, eps=1e-6, groups=1):
         super().__init__()
         self.weight = nn.Parameter(torch.ones(size))
@@ -568,6 +572,8 @@ class BailingModel(BailingModelBase):
 
 
 class BailingForCausalLM(BailingModelBase, GenerationMixin):
+    cache_traits = MODEL_CACHE
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True, inputs_embeds=True)
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 

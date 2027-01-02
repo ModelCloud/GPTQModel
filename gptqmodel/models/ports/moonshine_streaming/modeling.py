@@ -9,6 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
@@ -80,6 +81,8 @@ class WaveformFrontend(nn.Module):
 
 
 class OffsetLayerNorm(nn.Module):
+    initialize_unit_gain = True
+
     def __init__(self, width):
         super().__init__()
         self.weight = nn.Parameter(torch.zeros(width))
@@ -183,6 +186,7 @@ class MoonshineStreamingModel(nn.Module):
 
 
 class MoonshineStreamingForConditionalGeneration(MoonshineForConditionalGeneration):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = MoonshineStreamingConfig
     backbone_class = MoonshineStreamingModel

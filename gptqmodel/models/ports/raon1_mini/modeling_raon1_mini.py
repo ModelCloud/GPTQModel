@@ -29,6 +29,8 @@ from torch import nn
 
 from gptqmodel.capabilities import SDPA
 from gptqmodel.models.dispatch import is_dispatch_cache
+from gptqmodel_torch.cache_traits import MODEL_CACHE
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.mx import decode_mxfp8_rows as dequantize_mxfp8
 from gptqmodel_torch.raon1_mini_ops import (
     Raon1MiniLayer,
@@ -365,8 +367,9 @@ class Raon1MiniPresencePenaltyLogitsProcessor:
 
 class Raon1MiniForCausalLM(Raon1MiniModelBase, GenerationMixin):
     """raon-1-mini causal language model with the untied ``lm_head``."""
+    forward_traits = TOKEN_FORWARD
     # RDA conv windows and recurrent state require the Raon hybrid cache.
-    supports_default_dynamic_cache = False
+    cache_traits = MODEL_CACHE
     text_traits = TextTraits(full_prefill=True)
 
     _tied_weights_keys = None

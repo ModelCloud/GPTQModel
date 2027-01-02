@@ -8,6 +8,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import FEATURE
+from gptqmodel_torch.execution_traits import Objective
 
 from ..backbone import BackboneOutput
 from ..donut.modeling import (
@@ -181,6 +182,7 @@ class Swinv2Model(SwinModel):
 
 
 class Swinv2ForImageClassification(SwinForImageClassification):
+    objective = Objective.IMAGE_CLASSIFICATION
     config_class = Swinv2Config
     encoder_class = Swinv2Encoder
     attn_features = SwinForImageClassification.attn_features - {FEATURE.ATTN_SDPA}

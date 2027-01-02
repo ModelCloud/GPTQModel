@@ -8,6 +8,7 @@ from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.apertus_layers import ApertusMLP
 from gptqmodel_torch.attention import eager_masked_grouped_attn as eager_attn_forward
 from gptqmodel_torch.attention import split_heads
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, CompileTraits, Objective
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.text_traits import PAGED_TEXT
@@ -80,7 +81,7 @@ class ApertusModelBase(NativeModelBase):
     supports_gradient_checkpointing = True
     no_split_modules = ["ApertusDecoderLayer"]
     attn_features = SDPA_FLEX | FLASH
-    supports_fullgraph = True
+    compile_traits = CompileTraits(fullgraph=True)
     _can_record_outputs = {"hidden_states": ApertusDecoderLayer, "attentions": ApertusAttn}
 
 
@@ -98,6 +99,7 @@ class ApertusModel(CausalMaskDecoderForward, ApertusModelBase):
 
 
 class ApertusForCausalLM(SlicedCausalLMForward, ApertusModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()
@@ -111,6 +113,7 @@ class ApertusForCausalLM(SlicedCausalLMForward, ApertusModelBase, GenerationMixi
 
 
 class ApertusForTokenClassification(GenericForTokenClassification, ApertusModelBase):
+    objective = Objective.TOKEN_CLASSIFICATION
     def __init__(self, config):
         ApertusModelBase.__init__(self, config)
         self.num_labels = config.labels

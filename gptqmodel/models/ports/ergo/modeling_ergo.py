@@ -9,6 +9,7 @@ from torch import nn
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.ergo_ops import ErgoFP32Linear, ErgoResidualGate, ErgoRMSNorm
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.nn import rms_norm_with_float32_gain
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -222,6 +223,8 @@ class ErgoDecoderLayer(GradientCheckpointingLayer):
 
 
 class ErgoModelBase(TypedModelBase):
+    supports_experts = True
+
     config_class = ErgoConfig
     base_model_prefix = "model"
     attn_features = SDPA
@@ -282,6 +285,7 @@ class ErgoOutputProjection(ErgoFP32Linear):
 
 
 class ErgoForCausalLM(ErgoModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 

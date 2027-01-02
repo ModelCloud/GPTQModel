@@ -12,6 +12,7 @@ import math
 
 from torch import nn
 
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..native.llama.modeling_llama import LlamaDecoderLayer, LlamaForCausalLM, LlamaModel
@@ -42,6 +43,7 @@ class MiniCPMModel(LlamaModel):
 
 
 class MiniCPMForCausalLM(LlamaForCausalLM):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     def __init__(self, config):
         super().__init__(config)

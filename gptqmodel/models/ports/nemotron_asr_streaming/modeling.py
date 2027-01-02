@@ -10,6 +10,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import ForwardTraits, Objective
 
 from ..native.parakeet.generation_parakeet import ParakeetRNNTDecoderCache, ParakeetRNNTGenerateOutput
 from ..native.parakeet.modeling_parakeet import (
@@ -286,13 +287,14 @@ class NemotronAsrStreamingEncoder(ParakeetModelBase):
 
 
 class NemotronAsrStreamingForRNNT(ParakeetForRNNT):
+    forward_traits = ForwardTraits(attention_mask=True)
     audio_generation = None  # Streaming encoder state requires a separate dispatcher.
     config_class = NemotronAsrStreamingConfig
     encoder_class = NemotronAsrStreamingEncoder
 
     def __init__(self, config):
         super().__init__(config)
-        self.loss_type = "ParakeetForRNNT"
+        self.objective = Objective.TRANSDUCER
 
     @can_return_tuple
     def forward(

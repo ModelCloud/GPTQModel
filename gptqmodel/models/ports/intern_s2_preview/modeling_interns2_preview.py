@@ -25,6 +25,7 @@ import torch.nn as nn
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import CompileTraits, ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
@@ -200,7 +201,7 @@ class InternS2PreviewTimeSeriesEncoder(TypedModelBase):
     no_split_modules = ["InternS2PreviewTimeSeriesEncoderLayer", "WhisperDecoderLayer"]
     attn_features = SDPA_FLEX | FLASH
 
-    supports_fullgraph = True
+    compile_traits = CompileTraits(fullgraph=True)
 
     def __init__(self, config: InternS2PreviewTimeSeriesConfig):
         super().__init__(config)
@@ -950,6 +951,7 @@ class InternS2PreviewModel(InternS2PreviewModelBase):
 
 
 class InternS2PreviewForConditionalGeneration(InternS2PreviewModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, position_ids=True, logits_to_keep=True)
     text_traits = PAGED_TEXT
     _checkpoint_conversion_mapping = {}
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}

@@ -6,6 +6,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 from gptqmodel_torch.visual_tokens import validate_media_groups
 
@@ -105,6 +106,7 @@ class HyperCLOVAXVisionV2Model(HyperCLOVAXVisionV2ModelBase):
 
 
 class HyperCLOVAXVisionV2ForConditionalGeneration(ImageTokenGeneration, HyperCLOVAXVisionV2ModelBase, GenerationMixin):
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     decoder_type = HyperCLOVAXVisionV2Model
     output_type = MultimodalCausalLMOutputWithPast

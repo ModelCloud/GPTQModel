@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from gptqmodel.capabilities import FEATURE
+from gptqmodel_torch.execution_traits import Objective
 
 from ..backbone import BackboneOutput, backbone_indices
 from ..runtime import can_return_tuple
@@ -11,6 +12,7 @@ from .configuration import PvtV2Config
 
 
 class PvtV2ForImageClassification(SegformerForImageClassification):
+    objective = Objective.IMAGE_CLASSIFICATION
     config_class = PvtV2Config
     attn_features = SegformerForImageClassification.attn_features - {FEATURE.ATTN_SDPA}
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)

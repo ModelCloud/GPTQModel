@@ -9,6 +9,7 @@ from torch.nn import functional as F
 
 from gptqmodel_torch.attention import softcapped_eager_attn
 from gptqmodel_torch.baichuan_layers import RMSNorm
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..runtime import OutputRecorder
@@ -168,6 +169,7 @@ class LongT5Encoder(T5Encoder):
 
 
 class LongT5ForConditionalGeneration(T5ForConditionalGeneration):
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True, inputs_embeds=True)
     text_traits = PAGED_TEXT
     config_class = LongT5Config
     _encoder_class = LongT5Encoder

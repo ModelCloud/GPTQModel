@@ -92,9 +92,7 @@ class Qwen3OmniMoeCode2WavTransformerLayer(Qwen3DecoderLayer):
 
 
 class Qwen3OmniMoeCode2WavTransformerModel(Qwen2Model, Qwen3OmniMoeModelBase):
-    @classmethod
-    def _can_set_experts_implementation(cls):
-        return True
+    supports_experts = True
 
     config_class = Qwen3OmniMoeCode2WavConfig
     _can_record_outputs = {
@@ -148,9 +146,7 @@ class Qwen3OmniMoeCode2WavDecoderBlock(Qwen3OmniMoeModelBase):
 
 
 class Qwen3OmniMoeCode2Wav(Qwen3OmniMoeModelBase):
-    @classmethod
-    def _can_set_experts_implementation(cls):
-        return True
+    supports_experts = True
 
     config_class = Qwen3OmniMoeCode2WavConfig
     main_input_name = "codes"

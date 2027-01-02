@@ -8,6 +8,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.router_loss import load_balancing_loss_func
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -37,9 +38,7 @@ class Qwen3OmniMoeTalkerOutputWithPast(MoeCausalLMOutputWithPast):
 class Qwen3OmniMoeTalkerCodePredictorModel(Qwen3Model, Qwen3OmniMoeModelBase):
     config_class = Qwen3OmniMoeTalkerCodePredictorConfig
 
-    @classmethod
-    def _can_set_experts_implementation(cls):
-        return True
+    supports_experts = True
 
     def __init__(self, config):
         super().__init__(config)
@@ -54,13 +53,12 @@ class Qwen3OmniMoeTalkerCodePredictorModel(Qwen3Model, Qwen3OmniMoeModelBase):
 
 
 class Qwen3OmniMoeTalkerCodePredictorModelForConditionalGeneration(Qwen3OmniMoeModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, position_ids=True, inputs_embeds=True)
     text_traits = PAGED_TEXT
     config_class = Qwen3OmniMoeTalkerCodePredictorConfig
     _tied_weights_keys = {}
 
-    @classmethod
-    def _can_set_experts_implementation(cls):
-        return True
+    supports_experts = True
 
     def __init__(self, config):
         super().__init__(config)
@@ -151,13 +149,12 @@ class Qwen3OmniMoeTalkerModel(Qwen3OmniMoeThinkerTextModel):
 
 
 class Qwen3OmniMoeTalkerForConditionalGeneration(Qwen3OmniMoeThinkerTextModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, position_ids=True, inputs_embeds=True)
     text_traits = PAGED_TEXT
     config_class = Qwen3OmniMoeTalkerConfig
     _tied_weights_keys = {}
 
-    @classmethod
-    def _can_set_experts_implementation(cls):
-        return True
+    supports_experts = True
 
     def __init__(self, config):
         super().__init__(config)

@@ -5,6 +5,7 @@ from dataclasses import replace
 import torch
 from torch import nn
 
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..configuration import ModelingConfig
@@ -129,6 +130,7 @@ class _Layer(GradientCheckpointingLayer):
 
 
 class XLMWithLMHeadModel(NativeModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, position_ids=True, logits_to_keep=True)
     text_traits = PAGED_TEXT
     base_model_prefix = "transformer"
     config_class = XLMConfig

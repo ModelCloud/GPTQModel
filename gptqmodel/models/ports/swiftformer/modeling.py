@@ -5,6 +5,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.execution_traits import Objective
+
 from ..model_entry import TypedModelBase
 from ..runtime import BaseModelOutput, ImageClassifierOutput, can_return_tuple
 from .checkpoint import normalize_checkpoint_state
@@ -142,6 +144,7 @@ class SwiftFormerModel(SwiftFormerBase):
 
 
 class SwiftFormerForImageClassification(SwiftFormerBase):
+    objective = Objective.IMAGE_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config)
         self.norm = nn.BatchNorm2d(config.hidden_sizes[-1], eps=config.batch_norm_eps)

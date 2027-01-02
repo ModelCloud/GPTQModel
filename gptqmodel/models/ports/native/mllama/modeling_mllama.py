@@ -6,6 +6,7 @@ from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.media_config import ConditionalInputTraits
 from gptqmodel_torch.mllama_layers import cross_qkv, gated_cross_residual, image_visibility
 from gptqmodel_torch.mllama_vision import (
@@ -245,6 +246,7 @@ class MllamaTextModel(MllamaModelBase):
 
 
 class MllamaForCausalLM(LlamaForCausalLM):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = MllamaTextConfig
     base_model_prefix = "language_model"
@@ -380,6 +382,7 @@ class MllamaModel(MllamaModelBase):
 
 
 class MllamaForConditionalGeneration(MllamaModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     @property
     def conditional_input_traits(self):

@@ -10,6 +10,7 @@ from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD, TOKEN_FORWARD, CompileTraits
 from gptqmodel_torch.gemma3n_layers import (
     Gemma3nRMSNorm,
     Gemma3nTextAltUp,
@@ -85,7 +86,7 @@ class Gemma3nModelBase(NativeModelBase):
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
     attn_features = SDPA_FLEX | FLASH
-    supports_fullgraph = True
+    compile_traits = CompileTraits(fullgraph=True)
     no_split_modules = ["Gemma3nTextDecoderLayer"]
     input_modalities = ("image", "text", "audio")
 
@@ -356,6 +357,7 @@ class Gemma3nTextModel(Gemma3nModelBase):
 
 
 class Gemma3nForCausalLM(Gemma3nModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = Gemma3nTextConfig
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
@@ -441,6 +443,7 @@ class Gemma3nModel(MediaInputs, Gemma3nModelBase):
 
 
 class Gemma3nForConditionalGeneration(Gemma3nModelBase, GenerationMixin):
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     accepts_loss_kwargs = False
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}

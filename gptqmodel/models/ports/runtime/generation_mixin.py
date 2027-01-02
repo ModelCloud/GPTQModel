@@ -42,6 +42,9 @@ import torch
 import torch.distributed as dist
 from torch import nn
 
+from gptqmodel_torch.cache_traits import RUNTIME_CACHE, CacheOwner
+from gptqmodel_torch.execution_traits import ForwardTraits
+
 from ....utils.hub import has_file
 from ....utils.remote_code import get_class_from_dynamic_module
 from .cache import (
@@ -392,11 +395,12 @@ class GenerationMixin(ContinuousMixin):
 
     To learn more about decoding strategies refer to the [text generation strategies guide](../generation_strategies).
     """
+    forward_traits = ForwardTraits(inputs_embeds=True)
 
 
     # Should be overwritten by models that can generate non-text output
     output_modalities = ("text",)
-    supports_default_dynamic_cache = True
+    cache_traits = RUNTIME_CACHE
     preserve_decoder_prefix = False
     provides_shared_kv_states = False
     consumes_shared_kv_states = False
@@ -685,9 +689,7 @@ class GenerationMixin(ContinuousMixin):
             if model_kwargs["inputs_embeds"] is None:
                 model_kwargs.pop("inputs_embeds")
             elif not self.config.is_encoder_decoder:
-                has_inputs_embeds_forwarding = "inputs_embeds" in set(
-                    inspect.signature(self.prepare_inputs_for_generation).parameters.keys()
-                )
+                has_inputs_embeds_forwarding = self.forward_traits.inputs_embeds
                 if not has_inputs_embeds_forwarding:
                     raise ValueError(
                         f"You passed `inputs_embeds` to `.generate()`, but the model class {self.__class__.__name__} "
@@ -1744,7 +1746,9 @@ class GenerationMixin(ContinuousMixin):
         # `kwargs`/`model_kwargs` is often used to handle optional forward pass inputs like `attention_mask`. If
         # `prepare_inputs_for_generation` doesn't accept them, then a stricter check can be made ;)
         if "kwargs" in model_args or "model_kwargs" in model_args:
+            # Keep extension-specific argument validation, including wrapped forwards.
             model_args |= set(inspect.signature(self.forward).parameters)
+            model_args.update(self.forward_traits.accepted_inputs)
 
         # Encoder-Decoder models may also need Encoder arguments from `model_kwargs`
         if self.config.is_encoder_decoder:
@@ -2063,13 +2067,9 @@ class GenerationMixin(ContinuousMixin):
         if generation_config.use_cache is False:
             return
 
-        # Quick escape route 3: model that supply it in `prepare_inputs_for_generation` (mamba, zamba, ...)
-        if not self.supports_default_dynamic_cache:
-            if generation_config.cache_implementation is not None:
-                logger.warning_once(
-                    "This model does not support `Cache` instances. `cache_implementation` (set to "
-                    f"{generation_config.cache_implementation}) will be ignored.",
-                )
+        policy = generation_config.cache_implementation
+        self.cache_traits.validate(policy, static=policy in ALL_STATIC_CACHE_IMPLEMENTATIONS)
+        if self.cache_traits.owner is CacheOwner.MODEL:
             return
 
         # Otherwise we NEED to prepare a cache, based on `generation_config.cache_implementation`
@@ -2100,11 +2100,8 @@ class GenerationMixin(ContinuousMixin):
                 model_kwargs=model_kwargs,
             )
         elif generation_config.cache_implementation == "quantized":
-            if self.config.is_encoder_decoder or not self.supports_default_dynamic_cache:
-                raise ValueError(
-                    "This model does not support the quantized cache. If you want your model to support quantized "
-                    "cache, please open an issue and tag @zucchini-nlp."
-                )
+            if self.config.is_encoder_decoder:
+                raise ValueError("Quantized cache requires a decoder-only model")
 
             # Copied, as `generate` may be called several times with the same `cache_config`, whose keys are consumed
             cache_config = (
@@ -2133,19 +2130,11 @@ class GenerationMixin(ContinuousMixin):
                 recurrent_states_to_keep=generation_config.num_assistant_tokens
             )
 
-    def _supports_logits_to_keep(self: "ModelBase") -> bool:
-        """
-        Return True if the current model supports the keyword argument `logits_to_keep` in forward()
-        to save memory. Checking it in this way allows to avoid using a new model attribute.
-        """
-        return "logits_to_keep" in set(inspect.signature(self.forward).parameters.keys())
+    def _supports_logits_to_keep(self) -> bool:
+        return self.forward_traits.logits_to_keep
 
-    def _supports_mm_encoder_outputs(self: "ModelBase") -> bool:
-        """
-        Return True if the current model supports the keyword argument `mm_encoder_outputs` in forward()
-        to pre-encoder multimodal data before prefill.
-        """
-        return "mm_encoder_outputs" in set(inspect.signature(self.forward).parameters.keys())
+    def _supports_mm_encoder_outputs(self) -> bool:
+        return self.forward_traits.mm_encoder_outputs
 
     def _prepare_special_tokens(
         self: "ModelBase",
@@ -2597,7 +2586,7 @@ class GenerationMixin(ContinuousMixin):
         logits_processor = logits_processor if logits_processor is not None else LogitsProcessorList()
         stopping_criteria = stopping_criteria if stopping_criteria is not None else StoppingCriteriaList()
 
-        accepts_attention_mask = "attention_mask" in set(inspect.signature(self.forward).parameters.keys())
+        accepts_attention_mask = self.forward_traits.attention_mask
         kwargs_has_attention_mask = model_kwargs.get("attention_mask", None) is not None
 
         # 3. Define model inputs
@@ -2652,7 +2641,7 @@ class GenerationMixin(ContinuousMixin):
                 raise ValueError("`attention_mask` passed to `generate` must be 2D.")
 
         kwargs_has_position_ids = model_kwargs.get("position_ids", None) is not None
-        accepts_position_ids = "position_ids" in set(inspect.signature(self.forward).parameters.keys())
+        accepts_position_ids = self.forward_traits.position_ids
         if not kwargs_has_position_ids and accepts_position_ids and not self.config.is_encoder_decoder:
             model_kwargs["position_ids"] = self._prepare_position_ids_for_generation(inputs_tensor, model_kwargs)
 
@@ -3618,18 +3607,13 @@ class GenerationMixin(ContinuousMixin):
             # beam search as a whole (as opposed to individual beams, i.e. `stopping_criteria`)
 
             # pluck the cache from the beam indices that will be used in the next iteration
-            # NOTE: we need to check if `self._reorder_cache` exists for special models like RAG, RecurrentGemma etc.
             if any(cache_key in model_kwargs for cache_key in ALL_CACHE_NAMES):
                 cache_key = next(cache_key for cache_key in ALL_CACHE_NAMES if cache_key in model_kwargs)
                 beam_idx = self._flatten_beam_dim(running_beam_indices[..., cur_len - decoder_prompt_len])
-                if hasattr(self, "_reorder_cache"):
-                    model_kwargs[cache_key] = self._reorder_cache(model_kwargs[cache_key], beam_idx)
-                elif hasattr(model_kwargs[cache_key], "reorder_cache"):
-                    model_kwargs[cache_key].reorder_cache(beam_idx)
-                else:
-                    raise ValueError(
-                        f"{self.__class__.__name__} cannot use beam search with a cache currently, as the cache cannot be reordered"
-                    )
+                cache = model_kwargs[cache_key]
+                if getattr(cache, "supports_beam_reorder", False) is not True:
+                    raise ValueError("Beam search requires a cache declaring beam reordering")
+                cache.reorder_cache(beam_idx)
 
             cur_len = cur_len + 1
             is_early_stop_heuristic_unsatisfied = self._check_early_stop_heuristic(

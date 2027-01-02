@@ -10,6 +10,7 @@ from torch import nn
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_masked_grouped_attn, split_heads
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.llama_layers import TwoProjectionMLP
 from gptqmodel_torch.log_mel_encoder import audio_sinusoids
 from gptqmodel_torch.text_traits import PAGED_TEXT
@@ -214,6 +215,7 @@ class CanaryModel(CanaryModelBase):
 
 
 class CanaryForConditionalGeneration(CanaryModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True)
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.decoder.token_embedding.weight"}
 

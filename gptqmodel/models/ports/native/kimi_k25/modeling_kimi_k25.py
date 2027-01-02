@@ -11,6 +11,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
@@ -73,6 +74,8 @@ class Kimi_K25VisionPatchEmbed(nn.Module):
 
 
 class Kimi_K25VisionRotaryEmbedding(nn.Module):
+    initialize_rotary_pair = True
+
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -338,6 +341,7 @@ class Kimi_K25Model(Kimi_K25ModelBase):
 
 
 class Kimi_K25ForConditionalGeneration(Kimi_K25ModelBase, GenerationMixin):
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
 

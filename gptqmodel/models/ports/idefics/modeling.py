@@ -10,6 +10,7 @@ from torch import nn
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.attention import eager_attn, image_attn_bias, split_heads
 from gptqmodel_torch.baichuan_layers import RMSNorm
+from gptqmodel_torch.execution_traits import ForwardTraits
 
 from ..model_entry import TypedModelBase
 from ..native.clip.modeling_clip import CLIPVisionModel
@@ -281,6 +282,7 @@ class IdeficsModel(IdeficsModelBase):
 
 
 class IdeficsForVisionText2Text(IdeficsModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, position_ids=True, logits_to_keep=True)
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):

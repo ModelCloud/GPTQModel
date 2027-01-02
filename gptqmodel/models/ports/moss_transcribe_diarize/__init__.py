@@ -8,6 +8,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import FEATURE
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..configuration import ModelingConfig
@@ -152,6 +153,7 @@ class MossTranscribeDiarizeModel(_MossModelBase):
 
 
 class MossTranscribeDiarizeForConditionalGeneration(_MossModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, position_ids=True, logits_to_keep=True)
     text_traits = PAGED_TEXT
     config_class = MossTranscribeDiarizeConfig
     base_model_prefix = "model"

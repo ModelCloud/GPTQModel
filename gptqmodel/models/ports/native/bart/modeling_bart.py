@@ -12,6 +12,7 @@ from torch.nn import functional as F
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import encoder_eager_attn as _eager_attn
+from gptqmodel_torch.execution_traits import ForwardTraits, Objective
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
@@ -351,6 +352,7 @@ class BartVocabularyMixin:
 
 
 class BartForConditionalGeneration(BartVocabularyMixin, BartModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True, inputs_embeds=True)
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.shared.weight"}
 
@@ -393,6 +395,7 @@ class BartDecoderWrapper(BartModelBase):
 
 
 class BartForCausalLM(BartModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True, inputs_embeds=True)
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.decoder.token_embedding.weight"}
 
@@ -443,6 +446,7 @@ class BartClassificationHead(nn.Module):
 
 
 class BartForSequenceClassification(BartModelBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config)
         self.model = BartModel(config)
@@ -464,6 +468,7 @@ class BartForSequenceClassification(BartModelBase):
 
 
 class BartForQuestionAnswering(BartModelBase):
+    objective = Objective.QUESTION_ANSWERING
     backbone_class = BartModel
 
     def __init__(self, config):

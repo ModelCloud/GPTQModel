@@ -24,6 +24,8 @@ def _get_interleave(n):
 
 
 class RMSNorm(nn.Module):
+    initialize_unit_gain = True
+
     def __init__(self, hidden_size, eps):
         super().__init__()
         self.weight = nn.Parameter(torch.ones(hidden_size))

@@ -4,6 +4,7 @@
 
 from torch import nn
 
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from .._qwen2_multimodal import MultimodalTextModel
@@ -65,6 +66,7 @@ class Qwen2_5OmniThinkerModel(OmniThinkerModel, Qwen2_5OmniModelBaseForCondition
 
 
 class Qwen2_5OmniThinkerForConditionalGeneration(OmniThinkerHead, Qwen2_5OmniModelBaseForConditionalGeneration):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = Qwen2_5OmniThinkerConfig
     composite_class = Qwen2_5OmniThinkerModel

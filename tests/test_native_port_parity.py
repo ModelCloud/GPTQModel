@@ -1080,7 +1080,7 @@ def test_dense_parent_expert_cache_keeps_moe_dispatch(family, dense, monkeypatch
         for base in local.__mro__[1:]:
             if base.__module__.endswith(f".modeling_{dense}"):
                 monkeypatch.setattr(base, "supports_experts", False, raising=False)
-        assert local._can_set_experts_implementation() == reference._can_set_experts_implementation()
+        assert local.supports_experts == reference._can_set_experts_implementation()
 
 
 @pytest.mark.parametrize(("family", "top_k"), [("qwen3_vl_moe", 4), ("qwen3_5_moe", 2)])

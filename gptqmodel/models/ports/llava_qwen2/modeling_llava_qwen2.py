@@ -5,6 +5,7 @@
 import torch
 from torch import nn
 
+from gptqmodel_torch.execution_traits import CompileTraits, ForwardTraits
 from gptqmodel_torch.fastvlm.vision import build_vision_projector
 from gptqmodel_torch.text_traits import PAGED_TEXT
 from gptqmodel_torch.visual_prompt import VisualPreparation
@@ -34,10 +35,11 @@ class LlavaQwen2Model(Qwen2Model):
 
 
 class LlavaQwen2ForCausalLM(LlavaMultimodalMixin, Qwen2ForCausalLM):
+    forward_traits = ForwardTraits(attention_mask=True, position_ids=True, inputs_embeds=True)
     visual_preparation = VisualPreparation.IMAGE_TOKEN_EXPANSION
     text_traits = PAGED_TEXT
     config_class = LlavaConfig
-    supports_fullgraph = False
+    compile_traits = CompileTraits(fullgraph=False)
 
     def __init__(self, config):
         # Keep the original flat model.layers and root lm_head ownership.

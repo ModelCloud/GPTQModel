@@ -10,6 +10,7 @@ import torch.nn.functional as F
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 from gptqmodel_torch.mixtral import apply_experts
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_split_rotary
@@ -52,6 +53,8 @@ class Xing4_0RMSNorm(Float32GainRMSNorm):
 
 
 class Xing4_0UnweightedRMSNorm(nn.Module):
+    initialize_unit_gain = True
+
     def __init__(self, eps: float = 1.0e-6):
         super().__init__()
         self.eps = eps
@@ -489,6 +492,7 @@ class Xing4_0Model(Xing4_0ModelBase):
 
 
 class Xing4_0ForCausalLM(Xing4_0ModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()

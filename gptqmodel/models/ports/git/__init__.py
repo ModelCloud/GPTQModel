@@ -4,6 +4,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..native.clip.configuration_clip import CLIPVisionConfig
@@ -137,6 +138,7 @@ class GitModel(RobertaModelBase):
 
 
 class GitForCausalLM(RobertaModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = GitConfig
     base_model_prefix = "git"

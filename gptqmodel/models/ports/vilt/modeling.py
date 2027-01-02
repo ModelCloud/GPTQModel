@@ -6,6 +6,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import EAGER
+from gptqmodel_torch.execution_traits import Objective
 
 from ..depth_anything.modeling import DinoV2Embeddings
 from ..model_entry import TypedModelBase
@@ -149,6 +150,7 @@ class ViltForImageAndTextRetrieval(ViltTask):
 
 
 class ViltForQuestionAnswering(ViltTask):
+    objective = Objective.QUESTION_ANSWERING
     def __init__(self, config):
         super().__init__(config)
         d = config.hidden_size

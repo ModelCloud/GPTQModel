@@ -9,6 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.execution_traits import Objective
 
 from ..model_entry import TypedModelBase
 from ..native.clip.modeling_clip import CLIPMLP, CLIPVisionEmbeddings
@@ -186,6 +187,7 @@ class MaskedTokenHead(nn.Module):
 
 
 class BridgeTowerForMaskedLM(BridgeTowerEncoder):
+    objective = Objective.MASKED_LM
     unused_head = "itm_score."
 
     def __init__(self, config):

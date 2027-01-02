@@ -8,6 +8,7 @@ from torch import nn
 from gptqmodel.capabilities import FLASH, FLEX
 from gptqmodel_torch.attention import repeat_kv
 from gptqmodel_torch.attention import softcapped_eager_attn as eager_attn_forward
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, CompileTraits, Objective
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
 from gptqmodel_torch.qwen_delta import OffsetRMSNorm
@@ -109,7 +110,7 @@ class Gemma2ModelBase(NativeModelBase):
     supports_gradient_checkpointing = True
     no_split_modules = ["Gemma2DecoderLayer"]
     attn_features = FLEX | FLASH
-    supports_fullgraph = True
+    compile_traits = CompileTraits(fullgraph=True)
     _can_record_outputs = {"hidden_states": Gemma2DecoderLayer, "attentions": Gemma2Attn}
 
 
@@ -140,6 +141,7 @@ class Gemma2Model(Gemma2ModelBase):
 
 
 class Gemma2ForCausalLM(Gemma2ModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()
@@ -166,6 +168,7 @@ class Gemma2ForCausalLM(Gemma2ModelBase, GenerationMixin):
 
 
 class Gemma2ForSequenceClassification(GenericForSequenceClassification, Gemma2ModelBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     def __init__(self, config):
         Gemma2ModelBase.__init__(self, config)
         self.num_labels = config.labels
@@ -175,6 +178,7 @@ class Gemma2ForSequenceClassification(GenericForSequenceClassification, Gemma2Mo
 
 
 class Gemma2ForTokenClassification(GenericForTokenClassification, Gemma2ModelBase):
+    objective = Objective.TOKEN_CLASSIFICATION
     def __init__(self, config):
         Gemma2ModelBase.__init__(self, config)
         self.num_labels = config.labels

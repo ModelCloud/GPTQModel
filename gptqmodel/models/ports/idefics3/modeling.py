@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Condition a native Llama decoder on projected image patch groups."""
 
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..native.idefics2.modeling_idefics2 import Idefics2ForConditionalGeneration, Idefics2Model
@@ -27,6 +28,7 @@ class Idefics3Model(Idefics2Model):
 
 
 class Idefics3ForConditionalGeneration(Idefics2ForConditionalGeneration):
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     config_class = Idefics3Config
     decoder_type = Idefics3Model

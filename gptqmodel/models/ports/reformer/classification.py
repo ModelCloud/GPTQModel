@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from gptqmodel_torch.execution_traits import Objective
+
 from ..native.auto import NativeModelBase
 from ..native.bart.modeling_bart import BartClassificationHead
 from ..runtime import SequenceClassifierOutput, can_return_tuple
@@ -8,6 +10,7 @@ from . import ReformerConfig, ReformerModel
 
 
 class ReformerForSequenceClassification(NativeModelBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     config_class = ReformerConfig
     base_model_prefix = "reformer"
     no_split_modules = ReformerModel.no_split_modules

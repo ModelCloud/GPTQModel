@@ -5,6 +5,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import FEATURE
+from gptqmodel_torch.execution_traits import Objective
 
 from ..backbone import BackboneOutput
 from ..depth_anything.modeling import DinoV2Attn, DinoV2Embeddings, DinoV2Encoder, DinoV2ModelBase
@@ -93,10 +94,12 @@ class Dinov2ClassifierMixin:
 
 
 class Dinov2ForImageClassification(Dinov2ClassifierMixin, Dinov2Model):
+    objective = Objective.IMAGE_CLASSIFICATION
     pass
 
 
 class Dinov2WithRegistersForImageClassification(Dinov2ClassifierMixin, Dinov2WithRegistersModel):
+    objective = Objective.IMAGE_CLASSIFICATION
     pass
 
 

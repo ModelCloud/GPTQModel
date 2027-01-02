@@ -1,12 +1,15 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from gptqmodel_torch.execution_traits import Objective
+
 from ..native.bart.modeling_bart import BartClassificationHead, _head_fields
 from ..runtime import Seq2SeqSequenceClassifierOutput, can_return_tuple
 from .modeling import T5Model
 
 
 class T5ForSequenceClassification(T5Model):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config)
         self.classification_head = BartClassificationHead(

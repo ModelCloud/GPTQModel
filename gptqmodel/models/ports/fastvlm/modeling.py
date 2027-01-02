@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Compose the FastViT spatial features with the existing LLaVA decoder."""
 
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..native.llava.modeling_llava import LlavaForConditionalGeneration, LlavaModel
@@ -31,6 +32,7 @@ class FastVlmModel(LlavaModel):
 
 
 class FastVlmForConditionalGeneration(LlavaForConditionalGeneration):
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     config_class = FastVlmConfig
     decoder_type = FastVlmModel

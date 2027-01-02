@@ -8,6 +8,7 @@ from torch import nn
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.attention import expand_single_head_kv as repeat_kv  # noqa: F401 - model module export
 from gptqmodel_torch.attention import qwen_eager_attn as eager_attn_forward
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, CompileTraits, Objective
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
@@ -102,7 +103,7 @@ class Qwen2ModelBase(NativeModelBase):
     supports_gradient_checkpointing = True
     no_split_modules = ["Qwen2DecoderLayer"]
     attn_features = SDPA_FLEX | FLASH
-    supports_fullgraph = True
+    compile_traits = CompileTraits(fullgraph=True)
     _can_record_outputs = {"hidden_states": Qwen2DecoderLayer, "attentions": Qwen2Attn}
 
 
@@ -145,6 +146,7 @@ class Qwen2Model(Qwen2ModelBase):
 
 
 class Qwen2ForCausalLM(Qwen2ModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()
@@ -168,6 +170,7 @@ class Qwen2ForCausalLM(Qwen2ModelBase, GenerationMixin):
 
 
 class Qwen2ForSequenceClassification(GenericForSequenceClassification, Qwen2ModelBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     def __init__(self, config):
         Qwen2ModelBase.__init__(self, config)
         self.num_labels = config.labels
@@ -177,6 +180,7 @@ class Qwen2ForSequenceClassification(GenericForSequenceClassification, Qwen2Mode
 
 
 class Qwen2ForTokenClassification(GenericForTokenClassification, Qwen2ModelBase):
+    objective = Objective.TOKEN_CLASSIFICATION
     def __init__(self, config):
         Qwen2ModelBase.__init__(self, config)
         self.num_labels = config.labels
@@ -187,6 +191,7 @@ class Qwen2ForTokenClassification(GenericForTokenClassification, Qwen2ModelBase)
 
 
 class Qwen2ForQuestionAnswering(GenericForQuestionAnswering, Qwen2ModelBase):
+    objective = Objective.QUESTION_ANSWERING
     base_model_prefix = "transformer"
 
     def __init__(self, config):

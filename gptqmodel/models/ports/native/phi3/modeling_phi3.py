@@ -9,6 +9,7 @@ from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_grouped_attn as eager_attn_forward
 from gptqmodel_torch.attention import repeat_kv
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, CompileTraits, Objective
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_partial_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
@@ -136,7 +137,7 @@ class Phi3ModelBase(NativeModelBase):
     supports_gradient_checkpointing = True
     no_split_modules = ["Phi3DecoderLayer"]
     attn_features = SDPA_FLEX | FLASH
-    supports_fullgraph = True
+    compile_traits = CompileTraits(fullgraph=True)
     _can_record_outputs = {"hidden_states": Phi3DecoderLayer, "attentions": Phi3Attn}
 
 
@@ -191,6 +192,7 @@ class Phi3Model(Phi3ModelBase):
 
 
 class Phi3ForCausalLM(SlicedCausalLMForward, Phi3ModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()
@@ -231,6 +233,7 @@ class Phi3ForCausalLM(SlicedCausalLMForward, Phi3ModelBase, GenerationMixin):
 
 
 class Phi3ForSequenceClassification(GenericForSequenceClassification, Phi3ModelBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     def __init__(self, config):
         Phi3ModelBase.__init__(self, config)
         self.num_labels = config.labels
@@ -240,6 +243,7 @@ class Phi3ForSequenceClassification(GenericForSequenceClassification, Phi3ModelB
 
 
 class Phi3ForTokenClassification(GenericForTokenClassification, Phi3ModelBase):
+    objective = Objective.TOKEN_CLASSIFICATION
     def __init__(self, config):
         Phi3ModelBase.__init__(self, config)
         self.num_labels = config.labels

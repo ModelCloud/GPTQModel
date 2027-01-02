@@ -24,6 +24,7 @@ import torch.nn as nn
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.llama_layers import LlamaRMSNorm, TwoProjectionMLP
 from gptqmodel_torch.router_loss import masked_load_balancing_loss as load_balancing_loss_func
 from gptqmodel_torch.text_traits import PAGED_TEXT
@@ -742,6 +743,7 @@ class InternS1CausalLMOutputWithPast(ModelOutput):
 
 
 class InternS1ForConditionalGeneration(InternS1ModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = InternS1Config
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}

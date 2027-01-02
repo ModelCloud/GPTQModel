@@ -26,6 +26,7 @@ import torch.nn.functional as F
 from gptqmodel.capabilities import FEATURE
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.mimo_v2_config import mimo_expert_selection
 from gptqmodel_torch.mixtral import apply_experts
@@ -396,6 +397,8 @@ class MiMoV2DecoderLayer(GradientCheckpointingLayer):
 
 
 class MiMoV2RotaryEmbedding(nn.Module):
+    initialize_rotary_pair = True
+
     inv_freq: torch.Tensor
 
     def __init__(self, config, is_swa: bool, device=None):
@@ -1058,6 +1061,7 @@ class MiMoV2Model(MiMoV2ModelBase):
 
 
 class MiMoV2ForCausalLM(MiMoV2ModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     base_model_prefix = "model"
     attn_features = MiMoV2ModelBase.attn_features | {FEATURE.ATTN_SDPA}

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Shared image and video prefill for LLaVA-based decoders."""
 
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..native.llava.modeling_llava import LlavaForConditionalGeneration
@@ -48,6 +49,7 @@ class LlavaImageVideoModel:
 
 
 class LlavaImageVideoForConditionalGeneration(LlavaForConditionalGeneration):
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     input_modalities = ("image", "video", "text")
 

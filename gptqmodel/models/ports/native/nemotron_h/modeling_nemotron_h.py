@@ -8,6 +8,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.init_state import is_initialized
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 from gptqmodel_torch.norm import pre_norm_residual
@@ -154,6 +155,8 @@ class NemotronHBlock(GradientCheckpointingLayer):
 
 
 class NemotronHModelBase(deepseek.DeepseekV3ModelBase):
+    supports_experts = True
+
     strict_fp32_patterns = ["e_score_correction_bias", "router.weight"]
     _keys_to_ignore_on_load_unexpected = [r"^mtp\."]
 
@@ -238,6 +241,7 @@ class NemotronHModel(NemotronHModelBase):
 
 
 class NemotronHForCausalLM(NemotronHModelBase, deepseek.DeepseekV3ForCausalLM):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     decoder_class = NemotronHModel
     logits_in_fp32 = True

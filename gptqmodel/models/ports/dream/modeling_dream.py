@@ -28,6 +28,7 @@ from torch import nn
 
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.diffusion_traits import DiffusionTraits, Sampling
+from gptqmodel_torch.execution_traits import ForwardTraits
 
 from ..model_entry import TypedModelBase
 from ..native.qwen2.modeling_qwen2 import (
@@ -287,6 +288,7 @@ class DreamBaseModel(DreamModelBase):
 
 
 class DreamModel(DreamGenerationMixin, DreamModelBase):
+    forward_traits = ForwardTraits(attention_mask=True, position_ids=True, logits_to_keep=True)
     diffusion_traits = DiffusionTraits(Sampling.SEQUENCE, incremental=False)
 
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}

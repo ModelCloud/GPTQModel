@@ -18,6 +18,8 @@ from typing import Any
 
 import torch
 
+from gptqmodel_torch.execution_traits import ForwardTraits
+
 from ...runtime import (
     LOGITS_PROCESSOR_INPUTS_DOCSTRING,
     GenerationConfig,
@@ -61,6 +63,7 @@ class UnlimitedOcrGenerationMixin(GenerationMixin):
     Adds the `no_repeat_ngram_window_size` generation option. If set together with `no_repeat_ngram_size`,
     n-gram repetitions are blocked only within this many trailing tokens instead of over the whole sequence.
     """
+    forward_traits = ForwardTraits(inputs_embeds=True)
 
     def _prefill(
         self,

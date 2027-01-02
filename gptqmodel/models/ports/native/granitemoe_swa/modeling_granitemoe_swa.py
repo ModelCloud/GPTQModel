@@ -6,6 +6,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import FlashAttnKwargs, MoeModelOutputWithPast, OutputRecorder
@@ -92,9 +93,7 @@ class GraniteMoeSWADecoderLayer(GraniteMoeDecoderLayer):
 
 
 class GraniteMoeSWAModelBase(GraniteSWAModelBase, GraniteMoeModelBase):
-    @classmethod
-    def _can_set_experts_implementation(cls):
-        return True
+    supports_experts = True
 
     config_class = GraniteMoeSWAConfig
     no_split_modules = ["GraniteMoeSWADecoderLayer"]
@@ -106,6 +105,7 @@ class GraniteMoeSWAModelBase(GraniteSWAModelBase, GraniteMoeModelBase):
 
 
 class GraniteMoeSWAModel(GraniteSWAModel, GraniteMoeSWAModelBase):
+    supports_experts = True
     config_class = GraniteMoeSWAConfig
     decoder_class = GraniteMoeSWADecoderLayer
     norm_class = GraniteMoeSWARMSNorm
@@ -114,6 +114,8 @@ class GraniteMoeSWAModel(GraniteSWAModel, GraniteMoeSWAModelBase):
 
 
 class GraniteMoeSWAForCausalLM(GraniteMoeForCausalLM, GraniteMoeSWAModelBase):
+    supports_experts = True
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = GraniteMoeSWAConfig
     model_class = GraniteMoeSWAModel

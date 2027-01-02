@@ -11,6 +11,7 @@ from torch.nn import functional as F
 from gptqmodel.capabilities import FEATURE, SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import softcapped_eager_attn
+from gptqmodel_torch.execution_traits import Objective
 from gptqmodel_torch.nn import apply_rotary_pos_emb
 
 from ..model_entry import TypedModelBase
@@ -181,6 +182,7 @@ class LasrCTCHead(nn.Conv1d):
 
 
 class LasrForCTC(Wav2Vec2BertForCTC):
+    objective = Objective.CTC
     config_class = LasrCTCConfig
     base_model_prefix = "encoder"
     main_input_name = "input_features"

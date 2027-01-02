@@ -4,6 +4,7 @@
 
 import torch
 
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..lfm2.modeling_lfm2 import Lfm2DecoderLayer, Lfm2ForCausalLM, Lfm2Model, Lfm2ModelBase, Lfm2RotaryEmbedding
@@ -29,6 +30,7 @@ class Lfm3Model(Lfm2Model, Lfm3ModelBase):
 
 
 class Lfm3ForCausalLM(Lfm2ForCausalLM, Lfm3ModelBase):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = Lfm3Config
     model_class = Lfm3Model

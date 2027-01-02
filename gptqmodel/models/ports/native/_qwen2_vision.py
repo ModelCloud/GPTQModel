@@ -26,6 +26,8 @@ class PatchEmbedding(SpatiotemporalPatchEmbedding):
 
 
 class AxialRotaryEmbedding(nn.Module):
+    initialize_rotary_pair = True
+
     def __init__(self, config):
         super().__init__()
         self.config = config

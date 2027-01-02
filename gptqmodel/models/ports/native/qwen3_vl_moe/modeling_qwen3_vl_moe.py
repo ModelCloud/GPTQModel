@@ -4,6 +4,7 @@
 
 from dataclasses import dataclass
 
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
@@ -37,10 +38,7 @@ class Qwen3VLMoeCausalLMOutputWithPast(MultimodalMoeCausalLMOutputWithPast):
 class Qwen3VLMoeModelBase(Qwen3MoeModelBase):
     config_class = Qwen3VLMoeConfig
 
-    @classmethod
-    def _can_set_experts_implementation(cls):
-        return True
-
+    supports_experts = True
 
 class Qwen3VLMoeTextDecoderLayer(Qwen3VLTextDecoderLayer):
     moe_class = Qwen3MoeSparseMoeBlock
@@ -83,6 +81,7 @@ class Qwen3VLMoeModel(Qwen3VLModel, Qwen3VLMoeModelBase):
 
 
 class Qwen3VLMoeForConditionalGeneration(Qwen3VLForConditionalGeneration, Qwen3VLMoeModelBase):
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     config_class = Qwen3VLMoeConfig
     composite_class = Qwen3VLMoeModel

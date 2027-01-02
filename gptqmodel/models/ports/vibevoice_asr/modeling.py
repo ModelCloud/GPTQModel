@@ -8,6 +8,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.model_nodes import describe_multimodal_model, inherit_module_node
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -39,6 +40,7 @@ class VibeVoiceAsrModel(nn.Module):
 
 
 class VibeVoiceAsrForConditionalGeneration(TypedModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, position_ids=True, logits_to_keep=True)
     text_traits = PAGED_TEXT
     config_class = VibeVoiceAsrConfig
     base_model_prefix = "model"

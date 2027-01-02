@@ -8,6 +8,7 @@ from torch import nn
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.attention import eager_grouped_attn as eager_attn_forward
 from gptqmodel_torch.attention import repeat_kv
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, CompileTraits, Objective
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
@@ -120,7 +121,7 @@ class MistralModelBase(NativeModelBase):
     supports_gradient_checkpointing = True
     no_split_modules = ["MistralDecoderLayer"]
     attn_features = SDPA_FLEX | FLASH
-    supports_fullgraph = True
+    compile_traits = CompileTraits(fullgraph=True)
     _can_record_outputs = {"hidden_states": MistralDecoderLayer, "attentions": MistralAttn}
 
 
@@ -163,6 +164,7 @@ class MistralModel(MistralModelBase):
 
 
 class MistralForCausalLM(MistralModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     decoder_final_norm = "norm"
     parallel_attn_mlp = False
     text_traits = PAGED_TEXT
@@ -193,6 +195,7 @@ class MistralForCausalLM(MistralModelBase, GenerationMixin):
 
 
 class MistralForSequenceClassification(GenericForSequenceClassification, MistralModelBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     decoder_class = MistralModel
 
     def __init__(self, config):
@@ -204,6 +207,7 @@ class MistralForSequenceClassification(GenericForSequenceClassification, Mistral
 
 
 class MistralForTokenClassification(GenericForTokenClassification, MistralModelBase):
+    objective = Objective.TOKEN_CLASSIFICATION
     decoder_class = MistralModel
 
     def __init__(self, config):
@@ -216,6 +220,7 @@ class MistralForTokenClassification(GenericForTokenClassification, MistralModelB
 
 
 class MistralForQuestionAnswering(GenericForQuestionAnswering, MistralModelBase):
+    objective = Objective.QUESTION_ANSWERING
     decoder_class = MistralModel
 
     def __init__(self, config):

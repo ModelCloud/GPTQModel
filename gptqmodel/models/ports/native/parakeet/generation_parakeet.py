@@ -18,6 +18,8 @@ from dataclasses import dataclass
 
 import torch
 
+from gptqmodel_torch.execution_traits import ForwardTraits
+
 from ...runtime import GenerationMixin, ModelOutput, StoppingCriteria
 
 
@@ -133,6 +135,7 @@ class ParakeetRNNTGenerationMixin(GenerationMixin):
     frame, mirroring NeMo's greedy RNN-T decoding. The duration-aware [`ParakeetTDTGenerationMixin`] extends this
     by advancing the frame pointer by a predicted duration instead.
     """
+    forward_traits = ForwardTraits()
 
     def _get_stopping_criteria(self, *args, **kwargs):
         criteria = super()._get_stopping_criteria(*args, **kwargs)
@@ -277,6 +280,7 @@ class ParakeetTDTGenerationMixin(ParakeetRNNTGenerationMixin):
     by that amount. The shared setup (encoder frame tracking, decoder cache, stopping criteria, output buffer
     sizing) is inherited unchanged.
     """
+    forward_traits = ForwardTraits()
 
     def _update_model_kwargs_for_generation(self, outputs, *args, **kwargs):
         # Skip ParakeetRNNTGenerationMixin's update (it counts per-frame symbols we don't use) and go

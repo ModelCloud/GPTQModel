@@ -10,6 +10,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD, TOKEN_FORWARD
 from gptqmodel_torch.llama4_layers import Llama4Router, Llama4TextMLP, apply_rotary_emb
 from gptqmodel_torch.llama4_vision import (
     Llama4MultiModalProjector,
@@ -82,6 +83,8 @@ class Llama4TextExperts(nn.Module):
 
 
 class Llama4TextWeightlessRMSNorm(nn.Module):
+    initialize_unit_gain = True
+
     def __init__(self, eps=1e-6):
         super().__init__()
         self.variance_epsilon = eps
@@ -199,7 +202,6 @@ class Llama4ModelBase(NativeModelBase):
     supports_gradient_checkpointing = True
     attn_features = SDPA_FLEX | FLASH
     compile_traits = CompileTraits(prefill=False, decode=False)
-    supports_fullgraph = True
 
     def _init_weights(self, module):
         super()._init_weights(module)
@@ -254,6 +256,7 @@ class Llama4TextModel(Llama4ModelBase):
 
 
 class Llama4ForCausalLM(Llama4ModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = Llama4TextConfig
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
@@ -362,6 +365,7 @@ class Llama4VisionModel(Llama4ModelBase):
 
 
 class Llama4ForConditionalGeneration(Llama4ModelBase, GenerationMixin):
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     base_model_prefix = "model"
     no_split_modules = ["Llama4TextDecoderLayer", "Llama4VisionEncoderLayer"]

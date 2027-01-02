@@ -7,6 +7,7 @@ from math import tau
 import torch
 from torch.nn import functional as F
 
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.nn import rotate_pairs
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -92,6 +93,7 @@ class MusicFlamingoModel(AudioFlamingo3Model):
 
 
 class MusicFlamingoForConditionalGeneration(AudioFlamingo3ForConditionalGeneration):
+    forward_traits = ForwardTraits(attention_mask=True, position_ids=True, logits_to_keep=True)
     text_traits = PAGED_TEXT
     config_class = MusicFlamingoConfig
     model_class = MusicFlamingoModel

@@ -2046,6 +2046,8 @@ class Cache:
             If `offloading` is `True`, this further decides if only the non-sliding layers will be offloaded (because
             usually the sliding layers are small in size, so there is no need to offload them, and skipping it is faster).
     """
+    supports_beam_reorder = True
+
 
     def __init__(
         self,
@@ -2501,57 +2503,87 @@ class Cache:
         return [isinstance(layer, DummyLayer) for layer in self.layers]
 
 
-def get_layer_types_and_kwargs(config: ConfigBase) -> tuple[list[str], list[dict]]:
-    """
-    From a `config`, extract the layer types if not present already, as well as the kwargs needed to initialize
-    the corresponding layer caches. In order to support heterogeneous configs as well, the kwargs are returned
-    per layer.
-    """
-    layer_configs = config.per_layer_config
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LayerCacheTraits:
+    """Physical cache registration, independent of the block's compute or FFN type."""
 
-    layer_types = getattr(config, "layer_types", None)
-    # If `layer_types` is not explicitly provided, infer it from the layer config fields
-    if layer_types is None:
-        layer_types = []
-        for layer_config in layer_configs:
-            if getattr(layer_config, "sliding_window", None) is not None:
-                layer_types.append("sliding_attention")
-            elif getattr(layer_config, "attention_chunk_size", None) is not None:
-                layer_types.append("chunked_attention")
-            else:
-                layer_types.append("full_attention")
+    storage: str
+    window: int | None = None
+    state_count: int | None = None
+    reuse_from: int | None = None
 
-    # Some models implement KV cache sharing between layers (e.g. Gemma4): for layers that consume other layers' KV
-    # cache, we replace their layer type with a "dummy" layer that will never store any cache
-    kv_sharing_modes = getattr(config, "kv_sharing_modes", None)
-    if kv_sharing_modes is not None:
-        layer_types = [
-            "dummy" if mode == "reuse" else layer_type for layer_type, mode in zip(layer_types, kv_sharing_modes)
+    def __post_init__(self):
+        if self.window is not None and self.window <= 0:
+            raise ValueError("Cache window must be positive")
+        if self.state_count is not None and self.state_count <= 0:
+            raise ValueError("Cache state_count must be positive")
+        if self.storage in {"sliding_attention", "hybrid_sliding", "chunked_attention",
+                            "reference_sliding_attention", "compressed_sparse_attention",
+                            "heavily_compressed_attention"} and self.window is None:
+            raise ValueError("Windowed cache requires a window")
+        if self.storage in {"full_attention", "dummy"} and (self.window or self.state_count):
+            raise ValueError("Full or empty cache does not accept window or recurrent state")
+
+    def build(self, registry, **kwargs):
+        kind = "dummy" if self.reuse_from is not None else self.storage
+        if kind not in registry:
+            raise ValueError(f"Unsupported cache storage {kind!r}")
+        if self.reuse_from is None:
+            if self.window is not None:
+                kwargs["sliding_window"] = self.window
+            if self.state_count is not None:
+                kwargs["number_of_states"] = self.state_count
+        return registry[kind](**kwargs)
+
+
+def resolve_layer_cache_traits(config: ConfigBase) -> tuple[LayerCacheTraits, ...]:
+    """Validate explicit per-layer declarations, or translate a checkpoint's cache metadata."""
+    declared = getattr(config, "layer_cache_traits", None)
+    if declared is not None:
+        plan = tuple(declared)
+        if len(plan) != config.num_hidden_layers:
+            raise ValueError("Expected one cache declaration per hidden layer")
+        for i, layer in enumerate(plan):
+            if not isinstance(layer, LayerCacheTraits):
+                raise TypeError("Expected LayerCacheTraits")
+            source = layer.reuse_from
+            if source is not None:
+                if not 0 <= source < i or layer.storage == "dummy":
+                    raise ValueError("Shared cache requires an earlier producer")
+                producer = plan[source]
+                if (producer.reuse_from is not None or producer.storage != layer.storage
+                        or producer.window != layer.window or layer.state_count or producer.state_count):
+                    raise ValueError("Shared cache requires a compatible KV producer")
+        return plan
+
+    configs = config.per_layer_config
+    kinds = getattr(config, "layer_types", None)
+    if kinds is None:
+        kinds = [
+            "sliding_attention" if getattr(layer, "sliding_window", None) is not None else
+            "chunked_attention" if getattr(layer, "attention_chunk_size", None) is not None else
+            "full_attention"
+            for layer in configs
         ]
-
-    # Some models may have "moe" or "mlp" as layer_type, for layer that do not need any attention - replace them with "dummy"
-    layer_types = ["dummy" if layer_type in ("moe", "mlp") else layer_type for layer_type in layer_types]
-
-    # Prepare additional kwargs that may be needed to __init__ each cache layer
-    per_layer_kwargs = []
-    for layer_type, layer_config in zip(layer_types, layer_configs):
-        layer_kwargs = {}
-        if layer_type in (
-            "sliding_attention",
-            "hybrid_sliding",
-            "reference_sliding_attention",
-            "compressed_sparse_attention",
-            "heavily_compressed_attention",
-        ):
-            layer_kwargs["sliding_window"] = layer_config.sliding_window
-        elif layer_type == "chunked_attention":
-            layer_kwargs["sliding_window"] = layer_config.attention_chunk_size
-        # We may need more than 1 conv/recurrent state
-        if layer_type in ("conv", "linear_attention", "hybrid", "hybrid_sliding"):
-            layer_kwargs["number_of_states"] = getattr(layer_config, "number_of_conv_states", 1)
-        per_layer_kwargs.append(layer_kwargs)
-
-    return layer_types, per_layer_kwargs
+    modes = getattr(config, "kv_sharing_modes", None)
+    if modes is None:
+        modes = [None] * len(kinds)
+    plan = []
+    for kind, layer, mode in zip(kinds, configs, modes, strict=True):
+        # Released shared-KV heads route directly to their own producer (possibly an external target).
+        if mode == "reuse" or kind in ("moe", "mlp"):
+            kind = "dummy"
+        window = None
+        if kind in ("sliding_attention", "hybrid_sliding", "reference_sliding_attention",
+                    "compressed_sparse_attention", "heavily_compressed_attention"):
+            window = layer.sliding_window
+        elif kind == "chunked_attention":
+            window = layer.attention_chunk_size
+        states = None
+        if kind in ("conv", "linear_attention", "hybrid", "hybrid_sliding"):
+            states = getattr(layer, "number_of_conv_states", 1)
+        plan.append(LayerCacheTraits(storage=kind, window=window, state_count=states))
+    return tuple(plan)
 
 
 class DynamicCache(Cache):
@@ -2608,11 +2640,8 @@ class DynamicCache(Cache):
         # If a config is passed, use it to infer the layer types and initialize accordingly
         if config is not None:
             decoder_config = config.get_text_config(decoder=True)
-            layer_types, per_layer_kwargs = get_layer_types_and_kwargs(decoder_config)
-            # Dispatch the layer types
             layers = [
-                DYNAMIC_LAYER_TYPE_MAPPING[layer_type](**layer_kwargs)
-                for layer_type, layer_kwargs in zip(layer_types, per_layer_kwargs)
+                layer.build(DYNAMIC_LAYER_TYPE_MAPPING) for layer in resolve_layer_cache_traits(decoder_config)
             ]
 
         # In this case, use the passed data to already fill in the Cache
@@ -2698,11 +2727,9 @@ class StaticCache(Cache):
         offload_only_non_sliding: bool = True,
         **kwargs,
     ):
-        layer_types, per_layer_kwargs = get_layer_types_and_kwargs(config.get_text_config(decoder=True))
-        # Dispatch the layer types
         layers = [
-            STATIC_LAYER_TYPE_MAPPING[layer_type](max_cache_len=max_cache_len, **layer_kwargs)
-            for layer_type, layer_kwargs in zip(layer_types, per_layer_kwargs)
+            layer.build(STATIC_LAYER_TYPE_MAPPING, max_cache_len=max_cache_len)
+            for layer in resolve_layer_cache_traits(config.get_text_config(decoder=True))
         ]
         super().__init__(layers=layers, offloading=offloading, offload_only_non_sliding=offload_only_non_sliding)
 
@@ -2782,7 +2809,8 @@ class QuantizedCache(Cache):
             layer_kwargs = {name: value for name, value in group_wise_kwargs.items() if value is not None}
 
         config = config.get_text_config(decoder=True)
-        layer_types, _ = get_layer_types_and_kwargs(config)
+        layer_types = ["dummy" if layer.reuse_from is not None else layer.storage
+                       for layer in resolve_layer_cache_traits(config)]
         invalid_layer_types = set(layer_types) - {"full_attention"}
         if len(invalid_layer_types) > 0:
             raise ValueError(

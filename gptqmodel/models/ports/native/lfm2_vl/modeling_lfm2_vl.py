@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.lfm2_vl import Lfm2VlMultiModalProjector
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -88,6 +89,7 @@ class Lfm2VlModel(ImageTokenDecoder, Lfm2VlModelBase):
 
 
 class Lfm2VlForConditionalGeneration(ImageTokenGeneration, Lfm2VlModelBase, GenerationMixin):
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     decoder_type = Lfm2VlModel
     output_type = Lfm2VlCausalLMOutputWithPast

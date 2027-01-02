@@ -8,6 +8,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.nn import rms_norm
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -319,6 +320,7 @@ class Lfm2Model(Lfm2ModelBase):
 
 
 class Lfm2ForCausalLM(Lfm2ModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     model_class = Lfm2Model
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}

@@ -9,6 +9,7 @@ from torch.nn import functional as F
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import encoder_eager_attn as eager_attn_forward
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, Objective
 from gptqmodel_torch.nn import positions_from_nonpadding_ids
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -359,6 +360,7 @@ class _RobertaLanguageModel(RobertaModelBase):
 
 
 class RobertaForCausalLM(_RobertaLanguageModel, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     @can_return_tuple
     def forward(
@@ -401,6 +403,7 @@ class RobertaForCausalLM(_RobertaLanguageModel, GenerationMixin):
 
 
 class RobertaForMaskedLM(_RobertaLanguageModel):
+    objective = Objective.MASKED_LM
     @can_return_tuple
     def forward(
         self,
@@ -483,6 +486,7 @@ class RobertaClassificationHead(nn.Module):
 
 
 class RobertaForSequenceClassification(RobertaModelBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config)
         self.num_labels = config.labels
@@ -519,6 +523,7 @@ class RobertaForSequenceClassification(RobertaModelBase):
 
 
 class RobertaForTokenClassification(RobertaModelBase):
+    objective = Objective.TOKEN_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config)
         self.num_labels = config.labels
@@ -556,6 +561,7 @@ class RobertaForTokenClassification(RobertaModelBase):
 
 
 class RobertaForQuestionAnswering(RobertaModelBase):
+    objective = Objective.QUESTION_ANSWERING
     def __init__(self, config):
         super().__init__(config)
         self.roberta = RobertaModel(config, add_pooling_layer=False)

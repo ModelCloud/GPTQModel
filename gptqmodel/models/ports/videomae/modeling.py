@@ -6,6 +6,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.execution_traits import Objective
 
 from ..model_entry import TypedModelBase
 from ..runtime import BaseModelOutput, SequenceClassifierOutput, can_return_tuple, capture_outputs
@@ -98,6 +99,7 @@ class VideoMAEModel(VideoMAEBase):
 
 
 class VideoMAEForVideoClassification(VideoMAEBase):
+    objective = Objective.VIDEO_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config)
         self.videomae = VideoMAEBackbone(config)

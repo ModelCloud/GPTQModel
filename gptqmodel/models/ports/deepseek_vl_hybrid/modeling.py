@@ -9,6 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import FEATURE, FLASH
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..native.deepseek_ocr2.modeling_deepseek_ocr2 import DeepseekOcr2SamVisionProj
@@ -153,6 +154,7 @@ class DeepseekVLHybridModel(ImageTokenDecoder, DeepseekVLHybridModelBase):
 
 
 class DeepseekVLHybridForConditionalGeneration(ImageTokenGeneration, DeepseekVLHybridModelBase, GenerationMixin):
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     decoder_type = DeepseekVLHybridModel
     output_type = DeepseekVLCausalLMOutputWithPast

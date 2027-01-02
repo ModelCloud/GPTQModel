@@ -14,6 +14,7 @@ from torch.nn import functional as F
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_gqa_forward
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD, TOKEN_FORWARD, CompileTraits
 from gptqmodel_torch.model_nodes import describe_multimodal_model, describe_text_model
 from gptqmodel_torch.nn import rms_norm_with_float32_gain
 from gptqmodel_torch.pixtral_layers import PixtralMLP, PixtralVisionRotaryEmbedding
@@ -87,6 +88,8 @@ def _rotate_adjacent_prefix(
 
 
 class MistralLarge4RMSNorm(nn.Module):
+    initialize_unit_gain = True
+
     def __init__(self, hidden_size: int, eps: float):
         super().__init__()
         self.weight = nn.Parameter(torch.ones(hidden_size))
@@ -833,6 +836,8 @@ class MistralLarge4CacheLayer(CacheLayerMixin):
 
 class MistralLarge4Cache(Cache):
     """Cache for shared KV owners, readers and full-indexer selections."""
+    supports_beam_reorder = True
+
 
     def __init__(self, config):
         if isinstance(config, MistralLarge4Config):
@@ -1264,12 +1269,14 @@ class MistralLarge4DecoderLayer(GradientCheckpointingLayer):
 
 
 class MistralLarge4ModelBase(NativeModelBase):
+    supports_experts = True
+
     config_class = MistralLarge4Config
     base_model_prefix = "model"
     input_modalities = ("image", "text")
     supports_gradient_checkpointing = True
     attn_features = SDPA
-    supports_fullgraph = False
+    compile_traits = CompileTraits(fullgraph=False)
     _tied_weights_keys = {}
     no_split_modules = []
     _can_record_outputs = {}
@@ -2082,6 +2089,7 @@ class MistralLarge4Model(MistralLarge4ModelBase):
 class MistralLarge4ForConditionalGeneration(
     MistralLarge4ModelBase, GenerationMixin
 ):
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     config_class = MistralLarge4Config
     base_model_prefix = "model"
@@ -2232,6 +2240,7 @@ class MistralLarge4ForConditionalGeneration(
 
 
 class MistralLarge4ForCausalLM(MistralLarge4ModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = MistralLarge4TextConfig
     base_model_prefix = "model"

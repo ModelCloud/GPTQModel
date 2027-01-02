@@ -242,7 +242,7 @@ def test_public_forward_failure_invalidates_advanced_cache_until_reset(layout, b
             elif boundary in ("loss", "mtp_loss"):
                 from gptqmodel.models.ports.runtime.loss import LOSS_MAPPING
 
-                patch.setitem(LOSS_MAPPING, model.loss_type or "ForCausalLM", loss)
+                patch.setitem(LOSS_MAPPING, model.objective, loss)
             with pytest.raises(RuntimeError, match=f"injected public {boundary}"):
                 model(
                     ids[:, 3:], attention_mask=mask, labels=ids[:, 3:], cache=cache,

@@ -9,6 +9,7 @@ from torch.nn import functional as F
 from gptqmodel.capabilities import FLASH, SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import repeat_kv
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, CompileTraits, Objective
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
@@ -135,7 +136,7 @@ class GPTBigCodeModelBase(NativeModelBase):
     supports_gradient_checkpointing = True
     no_split_modules = ["GPTBigCodeBlock"]
     attn_features = SDPA | FLASH
-    supports_fullgraph = True
+    compile_traits = CompileTraits(fullgraph=True)
 
     _can_record_outputs = {
         "hidden_states": GPTBigCodeBlock,
@@ -215,6 +216,7 @@ class GPTBigCodeModel(GPTBigCodeModelBase):
 
 
 class GPTBigCodeForCausalLM(GPTBigCodeModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head(fsdp=False)
@@ -230,6 +232,7 @@ class GPTBigCodeForCausalLM(GPTBigCodeModelBase, GenerationMixin):
 
 
 class GPTBigCodeForSequenceClassification(GenericForSequenceClassification, GPTBigCodeModelBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     base_model_prefix = "transformer"
 
     def __init__(self, config):
@@ -241,6 +244,7 @@ class GPTBigCodeForSequenceClassification(GenericForSequenceClassification, GPTB
 
 
 class GPTBigCodeForTokenClassification(GenericForTokenClassification, GPTBigCodeModelBase):
+    objective = Objective.TOKEN_CLASSIFICATION
     base_model_prefix = "transformer"
 
     def __init__(self, config):

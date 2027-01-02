@@ -3,9 +3,10 @@
 """Shared audio, image and video conditioning in Qwen Omni thinkers."""
 
 import torch
-from ..runtime import GenerationMixin
-from ..runtime import can_return_tuple
 
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
+
+from ..runtime import GenerationMixin, can_return_tuple
 from ._qwen2_multimodal import CompositeModel, ConditionalGeneration
 from .configuration_omni_geometry import generation_spatial_merge_size
 from .qwen2.modeling_qwen2 import Qwen2ModelBase
@@ -235,6 +236,7 @@ class OmniThinkerModel(OmniRotaryPositions, CompositeModel):
 
 
 class OmniThinkerHead(ConditionalGeneration):
+    forward_traits = TOKEN_FORWARD
     input_modalities = OmniThinkerModel.input_modalities
 
     def get_input_embeddings(self):

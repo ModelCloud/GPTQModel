@@ -5,6 +5,7 @@
 import torch
 from torch import nn
 
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
@@ -131,6 +132,7 @@ class OlmoeModel(OlmoeModelBase, mixtral.MixtralModel):
 
 
 class OlmoeForCausalLM(OlmoeModelBase, mixtral.MixtralForCausalLM):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     decoder_class = OlmoeModel
     forward = mixtral.MixtralForCausalLM.forward

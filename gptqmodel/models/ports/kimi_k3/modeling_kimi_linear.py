@@ -31,6 +31,8 @@ from torch import nn
 from gptqmodel.capabilities import SDPA
 from gptqmodel.models.dispatch import is_dispatch_cache
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.cache_traits import MODEL_CACHE
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.text_traits import TextTraits
 
 from ....utils.leapquant import (
@@ -163,6 +165,8 @@ class KimiDynamicCache(LeapQuantCacheMixin, Cache):
 
     It also carries the merged multimodal attention/input masks so cached continuations can extend them.
     """
+    supports_beam_reorder = True
+
 
     def __init__(self, config: KimiLinearConfig, state_quant: LeapQuantConfig | None = None):
         layers = [
@@ -1137,7 +1141,8 @@ class KimiLinearModel(KimiModelBase):
 
 
 class KimiLinearForCausalLM(KimiModelBase, GenerationMixin):
-    supports_default_dynamic_cache = False
+    forward_traits = TOKEN_FORWARD
+    cache_traits = MODEL_CACHE
     text_traits = TextTraits(full_prefill=True)
 
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}

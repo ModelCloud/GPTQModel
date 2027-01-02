@@ -5,6 +5,7 @@
 import torch
 from torch import nn
 
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import GenerationMixin, is_flash_attn_requested
@@ -152,6 +153,7 @@ class Exaone4_5_Model(CompositeModel, Exaone4_5_ModelBase):
 
 
 class Exaone4_5_ForConditionalGeneration(ConditionalGeneration, Exaone4_5_ModelBase):
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     config_class = Exaone4_5_Config
     composite_class = Exaone4_5_Model

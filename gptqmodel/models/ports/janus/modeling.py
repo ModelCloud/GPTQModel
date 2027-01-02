@@ -8,6 +8,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..native.auto import NativeModel, NativeModelBase
@@ -117,6 +118,7 @@ class JanusModel(ImageTokenDecoder, DeepseekVLModelBase):
 
 
 class JanusForConditionalGeneration(ImageTokenGeneration, DeepseekVLModelBase, GenerationMixin):
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     config_class = JanusConfig
     decoder_type = JanusModel

@@ -4,6 +4,7 @@ from dataclasses import replace
 from torch import nn
 
 from gptqmodel.capabilities import FEATURE
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..hy_v4_vl.checkpoint import checkpoint_mapping
@@ -39,14 +40,15 @@ class HYV4Config(HYV4VLTextConfig):
 
 class HYV4Model(HYV4VLTextModel):
     # The expert dispatcher is defined in the module that provides the reused expert bank.
-    _can_set_experts_implementation = HYV4VLTextModel._can_set_experts_implementation
+    supports_experts = True
     config_class = HYV4Config
     rotary_embedding_class = DeepseekV32RotaryEmbedding
 
 
 class HYV4ForCausalLM(DeepseekV32ForCausalLM):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
-    _can_set_experts_implementation = HYV4VLTextModel._can_set_experts_implementation
+    supports_experts = True
     config_class = HYV4Config
     strict_fp32_patterns = [*HYV4Model.strict_fp32_patterns, "lm_head"]
     attn_features = DeepseekV32ForCausalLM.attn_features - {FEATURE.ATTN_SDPA}

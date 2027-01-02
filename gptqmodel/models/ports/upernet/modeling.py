@@ -5,6 +5,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.execution_traits import Objective
+
 from ..convnext.modeling import ChannelNorm, ConvNextBlock, ConvNextEncoder, PatchStem
 from ..model_entry import TypedModelBase
 from ..runtime import can_return_tuple
@@ -79,6 +81,7 @@ class AuxiliaryHead(nn.Module):
 
 
 class UperNetForSemanticSegmentation(TypedModelBase):
+    objective = Objective.SEMANTIC_SEGMENTATION
     config_class = UperNetConfig
     base_model_prefix = "backbone"
     main_input_name = "pixel_values"

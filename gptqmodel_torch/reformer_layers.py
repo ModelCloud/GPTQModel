@@ -16,6 +16,8 @@ SELF_MASK_VALUES = {"self_mask_value_float16": -1e3, "self_mask_value_float32": 
 
 
 class ReformerCache:
+    supports_beam_reorder = True
+
     def __init__(self):
         self.states_cache = {}
         self.buckets_cache = {}

@@ -6,6 +6,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.execution_traits import ForwardTraits
+
 from ..m2m100.modeling import M2M100Decoder
 from ..model_entry import TypedModelBase
 from ..native.bart.modeling_bart import BartAttn
@@ -174,6 +176,7 @@ class SeamlessM4TModel(nn.Module):
 
 
 class SeamlessM4TForSpeechToText(Speech2TextForConditionalGeneration):
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True, inputs_embeds=True)
     config_class = SeamlessM4TConfig
     model_class = SeamlessM4TModel
     no_split_modules = ["Wav2Vec2ConformerEncoderLayer", "SeamlessM4TAdapterLayer", "Speech2TextLayer"]

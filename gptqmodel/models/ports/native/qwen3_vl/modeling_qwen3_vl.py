@@ -8,6 +8,7 @@ from math import isqrt
 import torch
 from torch import nn
 
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.qwen3_vl_ops import (
     Qwen3VLVisionMLP,
     Qwen3VLVisionPatchEmbed,
@@ -197,6 +198,7 @@ class Qwen3VLModel(CompositeModel, Qwen3VLModelBase):
 
 
 class Qwen3VLForConditionalGeneration(ConditionalGeneration, Qwen3VLModelBase):
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     config_class = Qwen3VLConfig
     composite_class = Qwen3VLModel

@@ -76,6 +76,8 @@ class _LayerView:
 
 class IQuestLoopState:
     """Mutable loop history shared by the standalone and integrated caches."""
+    supports_beam_reorder = True
+
 
     def __init__(self, geometry: IQuestLoopGeometry, *, expose_empty_local: bool):
         self.geometry = geometry
@@ -670,6 +672,8 @@ def mix_loop_attn(
 
 class LoopCache:
     """Plain loop history cache shared by standalone and integrated decoders."""
+    supports_beam_reorder = True
+
 
     def __init__(self, geometry: IQuestLoopGeometry, *, expose_empty_local=False):
         self.geometry = geometry

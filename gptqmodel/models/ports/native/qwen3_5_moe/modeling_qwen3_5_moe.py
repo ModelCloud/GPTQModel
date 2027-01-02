@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from torch import nn
 
 from gptqmodel.utils.leapquant import LeapQuantGenerationMixin
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD, TOKEN_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
@@ -122,6 +123,7 @@ class Qwen3_5MoeTextModel(HybridTextModel, Qwen3_5MoeModelBase):
 
 
 class Qwen3_5MoeForCausalLM(LeapQuantGenerationMixin, Qwen3MoeForCausalLM, Qwen3_5MoeModelBase):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = Qwen3_5MoeTextConfig
 
@@ -192,6 +194,7 @@ class Qwen3_5MoeModel(Qwen3VLModel, Qwen3_5MoeModelBase):
 
 
 class Qwen3_5MoeForConditionalGeneration(LeapQuantGenerationMixin, Qwen3VLForConditionalGeneration, Qwen3_5MoeModelBase):
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     config_class = Qwen3_5MoeConfig
     no_split_modules = Qwen3_5MoeModelBase.no_split_modules

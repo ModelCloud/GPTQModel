@@ -14,6 +14,8 @@ Triton/CUDA kernels are not qualified.
 import torch
 from torch import nn
 
+from gptqmodel_torch.cache_traits import MODEL_CACHE
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, CompileTraits
 from gptqmodel_torch.power_retention import exponential_retention
 from gptqmodel_torch.power_retention import power_retention as power_retention
 from gptqmodel_torch.text_traits import PAGED_TEXT
@@ -209,7 +211,7 @@ class BrumbyModelBase(TypedModelBase):
     base_model_prefix = "model"
     no_split_modules = ["BrumbyDecoderLayer"]
     placement_skip_keys = ["cache"]
-    supports_fullgraph = False
+    compile_traits = CompileTraits(fullgraph=False)
     supports_gradient_checkpointing = True
     _can_record_outputs = {"hidden_states": BrumbyDecoderLayer}
 
@@ -276,7 +278,8 @@ class BrumbyModel(BrumbyModelBase):
 
 
 class BrumbyForCausalLM(BrumbyModelBase, GenerationMixin):
-    supports_default_dynamic_cache = False
+    forward_traits = TOKEN_FORWARD
+    cache_traits = MODEL_CACHE
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 

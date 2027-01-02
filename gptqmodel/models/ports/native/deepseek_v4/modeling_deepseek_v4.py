@@ -38,6 +38,7 @@ from gptqmodel_torch.deepseek_v4_ops import (
 from gptqmodel_torch.deepseek_v4_ops import (
     eager_attn_forward,
 )
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.nn import rotary_cos_sin
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -283,6 +284,7 @@ class DeepseekV4Model(DeepseekV4ModelBase):
 
 
 class DeepseekV4ForCausalLM(DeepseekV4ModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 

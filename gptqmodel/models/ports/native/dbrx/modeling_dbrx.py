@@ -8,6 +8,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import dbrx_activation
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.nn import dbrx_topk
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -208,6 +209,7 @@ class DbrxModel(DbrxModelBase):
 
 
 class DbrxForCausalLM(DbrxModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     def __init__(self, config):
         super().__init__(config)

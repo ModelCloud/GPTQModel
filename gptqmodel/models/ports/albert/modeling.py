@@ -6,6 +6,7 @@ from copy import copy
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import Objective
 
 from ..bert_decoders.configuration import BertConfig
 from ..native.roberta.modeling_roberta import RobertaEmbeddings, RobertaLayer, RobertaModelBase
@@ -149,6 +150,7 @@ class AlbertPredictionHead(nn.Module):
 
 
 class AlbertForMaskedLM(AlbertTaskModel):
+    objective = Objective.MASKED_LM
     _tied_weights_keys = {
         "predictions.decoder.weight": "albert.embeddings.token_embedding.weight",
         "predictions.bias": "predictions.decoder.bias",
@@ -195,6 +197,7 @@ class AlbertClassificationBase(AlbertTaskModel):
 
 
 class AlbertForTokenClassification(AlbertClassificationBase):
+    objective = Objective.TOKEN_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config, add_pooling_layer=False)
 
@@ -207,6 +210,7 @@ class AlbertForTokenClassification(AlbertClassificationBase):
 
 
 class AlbertForSequenceClassification(AlbertClassificationBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config, add_pooling_layer=True)
 
@@ -219,6 +223,7 @@ class AlbertForSequenceClassification(AlbertClassificationBase):
 
 
 class AlbertForQuestionAnswering(AlbertTaskModel):
+    objective = Objective.QUESTION_ANSWERING
     def __init__(self, config):
         super().__init__(config, add_pooling_layer=False)
         self.qa_outputs = nn.Linear(config.hidden_size, config.labels)

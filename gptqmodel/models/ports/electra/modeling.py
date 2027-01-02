@@ -5,6 +5,7 @@ from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.bert_layers import BertPredictionTransform
+from gptqmodel_torch.execution_traits import Objective
 
 from ..bert_decoders.configuration import ElectraConfig
 from ..bert_decoders.modeling import _Backbone
@@ -52,6 +53,7 @@ class ElectraModelBase(RobertaModelBase):
 
 
 class ElectraForMaskedLM(ElectraModelBase):
+    objective = Objective.MASKED_LM
     _tied_weights_keys = {"generator_lm_head.weight": "electra.embeddings.token_embedding.weight"}
 
     def __init__(self, config):
@@ -86,6 +88,7 @@ class ElectraClassificationHead(RobertaClassificationHead):
 
 
 class ElectraForSequenceClassification(ElectraModelBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config)
         self.num_labels = config.labels
@@ -107,6 +110,7 @@ class ElectraForSequenceClassification(ElectraModelBase):
 
 
 class ElectraForTokenClassification(ElectraModelBase):
+    objective = Objective.TOKEN_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config)
         self.num_labels = config.labels
@@ -131,6 +135,7 @@ class ElectraForTokenClassification(ElectraModelBase):
 
 
 class ElectraForQuestionAnswering(GenericForQuestionAnswering, RobertaModelBase):
+    objective = Objective.QUESTION_ANSWERING
     config_class = ElectraConfig
     base_model_prefix = "electra"
     base_model_class = ElectraModel

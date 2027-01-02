@@ -4,6 +4,7 @@
 
 from torch import nn
 
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..native.llava.modeling_llava import LlavaForConditionalGeneration, LlavaModel, LlavaMultiModalProjector
@@ -25,6 +26,7 @@ class VipLlavaModel(LlavaModel):
 
 
 class VipLlavaForConditionalGeneration(LlavaForConditionalGeneration):
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     config_class = VipLlavaConfig
     decoder_type = VipLlavaModel

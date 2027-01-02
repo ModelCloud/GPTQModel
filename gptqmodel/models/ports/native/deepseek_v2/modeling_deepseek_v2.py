@@ -5,6 +5,7 @@
 import torch
 from torch import nn
 
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.mla import deepseek_v2_topk, rotate_complex_pairs
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -83,9 +84,7 @@ class DeepseekV2ModelBase(mla.DeepseekV3ModelBase):
 
     config_class = DeepseekV2Config
 
-    @classmethod
-    def _can_set_experts_implementation(cls):
-        return cls.config_class is DeepseekV2Config
+    supports_experts = True
 
     no_split_modules = ["DeepseekV2DecoderLayer"]
     _can_record_outputs = {
@@ -102,5 +101,6 @@ class DeepseekV2Model(DeepseekV2ModelBase, mla.DeepseekV3Model):
 
 
 class DeepseekV2ForCausalLM(DeepseekV2ModelBase, mla.DeepseekV3ForCausalLM):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     decoder_class = DeepseekV2Model

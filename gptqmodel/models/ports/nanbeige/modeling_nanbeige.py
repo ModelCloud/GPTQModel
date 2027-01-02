@@ -19,6 +19,8 @@ from torch import nn
 
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
+from gptqmodel_torch.cache_traits import MODEL_CACHE
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.init_state import is_initialized
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_midpoint_rotary_pos_emb as apply_rotary_pos_emb
@@ -518,6 +520,8 @@ class NanbeigeHyperConnectionModule(nn.Module):
 
 
 class NgramCache(DynamicCache):
+    supports_beam_reorder = True
+
     def __init__(self, config=None):
         super().__init__()
         self.ngram_context = None
@@ -1063,7 +1067,7 @@ class NanbeigeDecoderLayer(GradientCheckpointingLayer):
 
 
 class NanbeigeModelBase(TypedModelBase):
-    supports_default_dynamic_cache = False
+    cache_traits = MODEL_CACHE
     config_class = NanbeigeConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -1338,6 +1342,7 @@ class NanbeigeModel(NanbeigeModelBase):
 
 
 class NanbeigeForCausalLM(NanbeigeModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {
         "lm_head.weight": "model.token_embedding.weight",

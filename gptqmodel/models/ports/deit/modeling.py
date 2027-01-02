@@ -8,6 +8,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.execution_traits import Objective
 
 from ..model_entry import TypedModelBase
 from ..runtime import ModelOutput, can_return_tuple, capture_outputs
@@ -135,6 +136,7 @@ class _DeiTClassifier(_DeiTTask):
 
 
 class DeiTForImageClassification(_DeiTClassifier):
+    objective = Objective.IMAGE_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config)
         self.classifier = nn.Linear(config.hidden_size, config.num_labels)

@@ -5,6 +5,7 @@ from torch import nn
 
 from gptqmodel.capabilities import FEATURE, FLASH
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, Objective
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..absolute_decoder import AbsoluteDecoder
@@ -66,6 +67,7 @@ class OpenAIGPTModel(AbsoluteDecoder, GPT2ModelBase):
 
 
 class OpenAIGPTLMHeadModel(GPT2ModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = OpenAIGPTConfig
     no_split_modules = OpenAIGPTModel.no_split_modules
@@ -82,6 +84,7 @@ class OpenAIGPTLMHeadModel(GPT2ModelBase, GenerationMixin):
 
 
 class OpenAIGPTForSequenceClassification(GenericForSequenceClassification, GPT2ModelBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     config_class = OpenAIGPTConfig
     base_model_class = OpenAIGPTModel
     base_model_prefix = "transformer"

@@ -7,6 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.nn import laguna_route
 from gptqmodel_torch.router_loss import load_balancing_loss_func
 from gptqmodel_torch.text_traits import PAGED_TEXT
@@ -111,6 +112,7 @@ class LagunaModel(Lfm2MoeModel, LagunaModelBase):
 
 
 class LagunaForCausalLM(Lfm2MoeForCausalLM, LagunaModelBase):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = LagunaConfig
     model_class = LagunaModel

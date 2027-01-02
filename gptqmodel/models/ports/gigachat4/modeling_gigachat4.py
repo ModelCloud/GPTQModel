@@ -17,6 +17,8 @@ import torch.nn.functional as F
 from torch import nn
 
 from gptqmodel.capabilities import SDPA_FLEX
+from gptqmodel_torch.cache_traits import MODEL_CACHE
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, CompileTraits
 from gptqmodel_torch.feature_norm import delta_rms_norm
 from gptqmodel_torch.mla import deepseek_v3_topk, scaled_index_scores
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
@@ -139,6 +141,8 @@ def _additive_mask(allowed: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
 
 
 class GigaChat4RMSNorm(nn.Module):
+    initialize_unit_gain = True
+
     def __init__(self, hidden_size: int, eps: float = 1e-6):
         super().__init__()
         self.weight = nn.Parameter(torch.ones(hidden_size))
@@ -149,6 +153,8 @@ class GigaChat4RMSNorm(nn.Module):
 
 
 class GigaChat4ZeroCenteredRMSNorm(nn.Module):
+    initialize_unit_gain = True
+
     def __init__(self, hidden_size: int, eps: float = 1e-6):
         super().__init__()
         self.weight = nn.Parameter(torch.zeros(hidden_size))
@@ -238,6 +244,8 @@ def _build_norm(
 
 
 class GigaChat4GatedDeltaRMSNorm(nn.Module):
+    initialize_unit_gain = True
+
     def __init__(
         self,
         hidden_size: int,
@@ -845,7 +853,7 @@ class GigaChat4ModelBase(TypedModelBase):
     no_split_modules = ["GigaChat4DecoderLayer"]
     placement_skip_keys = ["cache"]
     attn_features = SDPA_FLEX
-    supports_fullgraph = False
+    compile_traits = CompileTraits(fullgraph=False)
     _can_record_outputs = {
         "hidden_states": GigaChat4DecoderLayer,
         "attentions": GigaChat4Attn,
@@ -972,7 +980,8 @@ class GigaChat4Model(GigaChat4ModelBase):
 
 
 class GigaChat4ForCausalLM(GigaChat4ModelBase, GenerationMixin):
-    supports_default_dynamic_cache = False
+    forward_traits = TOKEN_FORWARD
+    cache_traits = MODEL_CACHE
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head(fsdp=False)

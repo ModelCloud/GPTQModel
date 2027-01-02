@@ -6,6 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..mellum import MellumModelBase
@@ -232,7 +233,7 @@ class ZayaDecoderLayer(GradientCheckpointingLayer):
 
 class ZayaModel(MellumModelBase):
     # The expert dispatcher is defined in the module that provides the reused expert bank.
-    _can_set_experts_implementation = Qwen3MoeForCausalLM._can_set_experts_implementation
+    supports_experts = True
     config_class = ZayaConfig
     no_split_modules = ["ZayaDecoderLayer"]
     _can_record_outputs = {
@@ -280,8 +281,9 @@ class ZayaModel(MellumModelBase):
 
 
 class ZayaForCausalLM(Qwen3MoeForCausalLM, MellumModelBase):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
-    _can_set_experts_implementation = Qwen3MoeForCausalLM._can_set_experts_implementation
+    supports_experts = True
     config_class = ZayaConfig
     no_split_modules = ZayaModel.no_split_modules
     _can_record_outputs = ZayaModel._can_record_outputs

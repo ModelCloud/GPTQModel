@@ -7,6 +7,7 @@ from torch import nn
 
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.baichuan_layers import RMSNorm
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
@@ -130,6 +131,7 @@ class Pix2StructDecoder(T5Decoder):
 
 
 class Pix2StructForConditionalGeneration(T5ModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True, inputs_embeds=True)
     text_traits = PAGED_TEXT
     config_class = Pix2StructConfig
     main_input_name = "flattened_patches"

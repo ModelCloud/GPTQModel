@@ -24,6 +24,7 @@ from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
 from gptqmodel_torch.attention import expanded_eager_attn as eager_attn_forward
+from gptqmodel_torch.execution_traits import CompileTraits
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
 
@@ -471,7 +472,7 @@ class Lfm3ModelBase(TypedModelBase):
     placement_skip_keys = ["cache"]
     attn_features = SDPA_FLEX | FLASH
 
-    supports_fullgraph = True
+    compile_traits = CompileTraits(fullgraph=True)
     _can_record_outputs = {
         "hidden_states": Lfm3DecoderLayer,
         "attentions": Lfm3Attn,

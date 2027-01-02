@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Qwen3 Omni MoE audio-visual thinker."""
 
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.qwen3_vl_ops import Qwen3OmniMoeVisionPatchMerger as Qwen3OmniMoeVisionPatchMerger
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -50,6 +51,7 @@ class Qwen3OmniMoeThinkerModel(OmniThinkerModel, Qwen3OmniMoeModelBaseForConditi
 class Qwen3OmniMoeThinkerForConditionalGeneration(
     OmniThinkerHead, Qwen3OmniMoeModelBaseForConditionalGeneration
 ):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = Qwen3OmniMoeThinkerConfig
     composite_class = Qwen3OmniMoeThinkerModel

@@ -6,6 +6,7 @@ from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 from gptqmodel_torch.vision_patches import patch_position_ids
 
@@ -327,6 +328,7 @@ class Idefics2Model(Idefics2ModelBase):
 
 
 class Idefics2ForConditionalGeneration(ImageTokenGeneration, Idefics2ModelBase, GenerationMixin):
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.text_model.token_embedding.weight"}
     decoder_type = Idefics2Model

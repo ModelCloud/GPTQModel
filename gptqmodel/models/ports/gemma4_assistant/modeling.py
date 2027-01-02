@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..configuration import ModelingConfig
@@ -73,6 +74,7 @@ class OrderedVocabulary(nn.Module):
 
 
 class Gemma4AssistantForCausalLM(TypedModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, position_ids=True, inputs_embeds=True)
     consumes_shared_kv_states = True
     text_traits = PAGED_TEXT
     config_class = Gemma4AssistantConfig
@@ -126,6 +128,7 @@ class Gemma4AssistantForCausalLM(TypedModelBase, GenerationMixin):
 
 
 class Gemma4UnifiedAssistantForCausalLM(Gemma4AssistantForCausalLM):
+    forward_traits = ForwardTraits(attention_mask=True, position_ids=True, inputs_embeds=True)
     text_traits = PAGED_TEXT
     config_class = Gemma4UnifiedAssistantConfig
     model_class = Gemma4UnifiedTextModel

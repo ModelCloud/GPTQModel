@@ -13,6 +13,8 @@ from .llama_layers import clamped_glu
 
 
 class DeepseekV4UnweightedRMSNorm(nn.Module):
+    initialize_unit_gain = True
+
     def __init__(self, eps):
         super().__init__()
         self.variance_epsilon = eps

@@ -4,6 +4,7 @@
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.moshi import MoshiProjection
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -93,6 +94,7 @@ class MoshiModel(LlamaModelBase):
 
 
 class MoshiForCausalLM(LlamaForCausalLM):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = MoshiConfig
     no_split_modules = MoshiModel.no_split_modules

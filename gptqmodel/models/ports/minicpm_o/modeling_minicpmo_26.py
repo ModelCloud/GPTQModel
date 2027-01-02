@@ -26,6 +26,8 @@ import torch
 from PIL import Image
 from torch import nn
 
+from gptqmodel_torch.execution_traits import ForwardTraits
+
 from ..runtime import ModelOutput
 from .cache import cache_from_pairs, cache_pairs
 from .modeling_minicpmo import MiniCPMO, MiniCPMOModelBase, MultiModalProjector
@@ -47,6 +49,7 @@ class OmniOutput(ModelOutput):
 
 
 class MiniCPMO26(MiniCPMO):
+    forward_traits = ForwardTraits(attention_mask=True, position_ids=True)
     def __init__(self, config):
         MiniCPMOModelBase.__init__(self, config)
         self.llm = Qwen2ForCausalLM(config.decoder_config())

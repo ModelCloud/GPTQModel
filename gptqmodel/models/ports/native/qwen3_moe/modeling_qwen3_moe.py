@@ -11,6 +11,7 @@ from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_single_head_kv as repeat_kv  # noqa: F401 - model module export
 from gptqmodel_torch.attention import qwen_eager_attn as eager_attn_forward
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, CompileTraits, Objective
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
@@ -152,12 +153,14 @@ class Qwen3MoeDecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer):
 
 
 class Qwen3MoeModelBase(NativeModelBase):
+    supports_experts = True
+
     config_class = Qwen3MoeConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
     no_split_modules = ["Qwen3MoeDecoderLayer"]
     attn_features = SDPA_FLEX | FLASH
-    supports_fullgraph = True
+    compile_traits = CompileTraits(fullgraph=True)
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, Qwen3MoeExperts):
@@ -207,6 +210,7 @@ class Qwen3MoeModel(Qwen3MoeModelBase):
 
 
 class Qwen3MoeForCausalLM(RoutedCausalLMForward, Qwen3MoeModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()
 
@@ -230,6 +234,7 @@ class Qwen3MoeForCausalLM(RoutedCausalLMForward, Qwen3MoeModelBase, GenerationMi
 
 
 class Qwen3MoeForSequenceClassification(GenericForSequenceClassification, Qwen3MoeModelBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     def __init__(self, config):
         Qwen3MoeModelBase.__init__(self, config)
         self.num_labels = config.labels
@@ -239,6 +244,7 @@ class Qwen3MoeForSequenceClassification(GenericForSequenceClassification, Qwen3M
 
 
 class Qwen3MoeForTokenClassification(GenericForTokenClassification, Qwen3MoeModelBase):
+    objective = Objective.TOKEN_CLASSIFICATION
     def __init__(self, config):
         Qwen3MoeModelBase.__init__(self, config)
         self.num_labels = config.labels
@@ -249,6 +255,7 @@ class Qwen3MoeForTokenClassification(GenericForTokenClassification, Qwen3MoeMode
 
 
 class Qwen3MoeForQuestionAnswering(GenericForQuestionAnswering, Qwen3MoeModelBase):
+    objective = Objective.QUESTION_ANSWERING
     base_model_prefix = "transformer"
 
     def __init__(self, config):

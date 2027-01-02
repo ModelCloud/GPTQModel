@@ -575,7 +575,7 @@ def test_public_head_or_loss_failure_invalidates_cache(head, stage, continuation
         else:
             from gptqmodel.models.ports.runtime.loss import LOSS_MAPPING
 
-            patch.setitem(LOSS_MAPPING, model.loss_type or "ForCausalLM", fail)
+            patch.setitem(LOSS_MAPPING, model.objective, fail)
         try:
             with pytest.raises(RuntimeError, match="injected public-head failure"):
                 model(ids, cache=cache, use_cache=True, labels=ids if stage == "loss" else None)

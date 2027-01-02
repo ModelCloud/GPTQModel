@@ -4,6 +4,7 @@
 
 from torch import nn
 
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..llava_next.modeling import LlavaNextConfig, LlavaNextModel
@@ -66,6 +67,7 @@ class LlavaNextVideoModel(LlavaImageVideoModel, LlavaNextModel):
 
 
 class LlavaNextVideoForConditionalGeneration(LlavaImageVideoForConditionalGeneration):
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     config_class = LlavaNextVideoConfig
     decoder_type = LlavaNextVideoModel

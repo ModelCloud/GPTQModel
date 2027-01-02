@@ -7,6 +7,7 @@ from dataclasses import field
 import torch
 from torch import nn
 
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..configuration import ModelingConfig
@@ -150,6 +151,7 @@ class MiniCPM5MoeModel(Glm4MoeModel):
 
 
 class MiniCPM5MoeForCausalLM(Glm4MoeForCausalLM):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = MiniCPM5MoeConfig
     no_split_modules = MiniCPM5MoeModel.no_split_modules

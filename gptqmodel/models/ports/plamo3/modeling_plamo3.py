@@ -13,6 +13,7 @@ from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.attention import repeat_kv
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import apply_rotary, rms_norm
 from gptqmodel_torch.text_traits import PAGED_TEXT
@@ -87,6 +88,7 @@ def eager_attn_forward(
 
 class Plamo3RMSNorm(nn.Module):
     """Offset RMSNorm computed in FP32 and rounded back before the affine scale."""
+    initialize_unit_gain = True
 
     def __init__(self, width: int, eps: float, offset: float):
         super().__init__()
@@ -532,6 +534,7 @@ class Plamo3Model(Plamo3ModelBase):
 
 
 class Plamo3ForCausalLM(Plamo3ModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 

@@ -30,6 +30,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import EAGER
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, CompileTraits
 from gptqmodel_torch.inkling2_layers import (
     Inkling2DecoderLayer,
     Inkling2LoopBlockAttnResidual,
@@ -136,7 +137,7 @@ class Inkling2LoopModelBase(TypedModelBase):
     # per-token attention sinks and per-layer cache offsets are not supported by
     # the fused attention backends
     attn_features = EAGER
-    supports_fullgraph = False
+    compile_traits = CompileTraits(fullgraph=False)
     _checkpoint_conversion_mapping = build_checkpoint_mapping()
     strict_fp32_patterns = [
         "e_score_correction_bias",
@@ -328,6 +329,7 @@ class Inkling2LoopCausalLMOutputWithPast(ModelOutput):
 
 class Inkling2LoopForCausalLM(Inkling2LoopModelBase, GenerationMixin):
     """Text-only head: ``embed`` and ``unembed`` are separate checkpoint tensors."""
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
 
     config_class = Inkling2LoopTextConfig
@@ -490,6 +492,7 @@ class Inkling2LoopModel(Inkling2LoopModelBase):
 
 class Inkling2LoopForConditionalGeneration(Inkling2LoopModelBase, GenerationMixin):
     """Image-text model with a language modeling head."""
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
 
     config_class = Inkling2LoopConfig

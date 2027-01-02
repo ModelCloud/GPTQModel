@@ -8,6 +8,8 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.cache_traits import MODEL_CACHE
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, Objective
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
@@ -240,21 +242,25 @@ class MiniMaxModel(MiniMaxModelBase, MixtralModel):
 
 
 class MiniMaxForCausalLM(MiniMaxModelBase, MixtralForCausalLM):
-    supports_default_dynamic_cache = False
+    forward_traits = TOKEN_FORWARD
+    cache_traits = MODEL_CACHE
     text_traits = PAGED_TEXT
     decoder_class = MiniMaxModel
     forward = MixtralForCausalLM.forward
 
 
 class MiniMaxForSequenceClassification(MiniMaxModelBase, MixtralForSequenceClassification):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     decoder_class = MiniMaxModel
 
 
 class MiniMaxForTokenClassification(MiniMaxModelBase, MixtralForTokenClassification):
+    objective = Objective.TOKEN_CLASSIFICATION
     decoder_class = MiniMaxModel
 
 
 class MiniMaxForQuestionAnswering(MiniMaxModelBase, MixtralForQuestionAnswering):
+    objective = Objective.QUESTION_ANSWERING
     decoder_class = MiniMaxModel
 
 

@@ -8,6 +8,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.execution_traits import Objective
 
 from ..d_fine.encoder import DFineFeedForward, DFineSelfAttn
 from ..model_entry import TypedModelBase
@@ -143,6 +144,7 @@ class CvtModel(CvtBase):
 
 
 class CvtForImageClassification(CvtBase):
+    objective = Objective.IMAGE_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config)
         self.layernorm = nn.LayerNorm(config.embed_dim[-1])

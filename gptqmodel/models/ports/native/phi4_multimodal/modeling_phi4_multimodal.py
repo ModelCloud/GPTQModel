@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import BaseModelOutputWithPooling, GenerationMixin, capture_outputs, create_bidirectional_mask
@@ -308,6 +309,7 @@ class Phi4MultimodalModel(Phi3Model, Phi4MultimodalModelBase):
 
 
 class Phi4MultimodalForCausalLM(Phi3ForCausalLM, Phi4MultimodalModelBase):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = Phi4MultimodalConfig
 

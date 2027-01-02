@@ -7,6 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -148,10 +149,7 @@ class Cohere2MoeDecoderLayer(Cohere2DecoderLayer):
 
 
 class Cohere2MoeModelBase(Cohere2ModelBase):
-    @classmethod
-    def _can_set_experts_implementation(cls):
-        # Dense Cohere classes can cache a negative answer before this family loads.
-        return True
+    supports_experts = True
 
     config_class = Cohere2MoeConfig
     no_split_modules = ["Cohere2MoeDecoderLayer"]
@@ -169,6 +167,7 @@ class Cohere2MoeModelBase(Cohere2ModelBase):
 
 
 class Cohere2MoeModel(Cohere2Model, Cohere2MoeModelBase):
+    supports_experts = True
     config_class = Cohere2MoeConfig
     decoder_class = Cohere2MoeDecoderLayer
     rotary_class = Cohere2MoeRotaryEmbedding
@@ -177,6 +176,8 @@ class Cohere2MoeModel(Cohere2Model, Cohere2MoeModelBase):
 
 
 class Cohere2MoeForCausalLM(Cohere2ForCausalLM, Cohere2MoeModelBase):
+    supports_experts = True
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = Cohere2MoeConfig
     decoder_model_class = Cohere2MoeModel

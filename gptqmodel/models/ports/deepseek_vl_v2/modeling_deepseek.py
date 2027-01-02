@@ -32,6 +32,7 @@ from torch import nn
 
 from gptqmodel.capabilities import SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import CompileTraits, ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
@@ -446,7 +447,7 @@ class DeepseekV2ModelBase(TypedModelBase):
     no_split_modules = ["DeepseekV2DecoderLayer"]
     placement_skip_keys = ["cache"]
     attn_features = SDPA_FLEX
-    supports_fullgraph = False  # data-dependent expert dispatch
+    compile_traits = CompileTraits(fullgraph=False)  # data-dependent expert dispatch
     _can_record_outputs = {
         "hidden_states": DeepseekV2DecoderLayer,
         "attentions": [DeepseekV2Attn, DenseAttn],
@@ -514,6 +515,7 @@ class DeepseekV2Model(DeepseekV2ModelBase):
 
 
 class DeepseekV2ForCausalLM(DeepseekV2ModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(logits_to_keep=True, inputs_embeds=True)
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 

@@ -6,6 +6,8 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.cache_traits import MODEL_CACHE
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import StateLayout, TextTraits
 from gptqmodel_torch.xlnet_state import xlnet_generation_inputs
 
@@ -144,7 +146,8 @@ class _Layer(GradientCheckpointingLayer):
 
 
 class XLNetLMHeadModel(NativeModelBase, GenerationMixin):
-    supports_default_dynamic_cache = False
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True)
+    cache_traits = MODEL_CACHE
     text_traits = TextTraits(state=StateLayout.RECURRENT_MEMS, full_prefill=True)
     config_class = XLNetConfig
     base_model_prefix = "transformer"

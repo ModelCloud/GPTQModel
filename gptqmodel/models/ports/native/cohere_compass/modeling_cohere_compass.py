@@ -9,6 +9,7 @@ from math import isqrt
 import torch
 from torch import nn
 
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD, TOKEN_FORWARD, Objective
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
 from gptqmodel_torch.qwen3_vl_ops import (
@@ -193,6 +194,7 @@ class CohereCompassTextModel(CohereModel, CohereCompassModelBase):
 
 
 class CohereCompassForCausalLM(CohereForCausalLM, CohereCompassModelBase):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = CohereCompassTextConfig
     decoder_model_class = CohereCompassTextModel
@@ -218,6 +220,8 @@ class CohereCompassVisionPatchEmbed(Qwen3VLVisionPatchEmbed):
 
 
 class CohereCompassVisionRotaryEmbedding(nn.Module):
+    initialize_rotary_pair = True
+
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -529,6 +533,7 @@ class CohereCompassModel(CohereCompassModelBase):
 
 
 class CohereCompassForConditionalGeneration(CohereCompassModelBase, GenerationMixin):
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
 
@@ -629,6 +634,7 @@ class CohereCompassForConditionalGeneration(CohereCompassModelBase, GenerationMi
 
 
 class CohereCompassTextForSequenceClassification(CohereCompassModelBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     config_class = CohereCompassTextConfig
 
     def __init__(self, config):

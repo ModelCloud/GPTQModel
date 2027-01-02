@@ -7,6 +7,7 @@ from torch import nn
 
 from gptqmodel.capabilities import FEATURE
 from gptqmodel_torch.attention import eager_gqa
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 from gptqmodel_torch.mixtral import select_expert_scores
 from gptqmodel_torch.text_traits import PAGED_TEXT
@@ -159,6 +160,7 @@ class FlintModel(FlintModelBase, GptOssModel):
 
 
 class FlintForCausalLM(FlintModelBase, mixtral.MixtralForCausalLM):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     decoder_class = FlintModel
 

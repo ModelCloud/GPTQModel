@@ -50,6 +50,7 @@ class RotaryEmbedding(nn.Module):
 
     Set ``output_dtype`` for a family that consumes a fixed-width phase table.
     """
+    initialize_rotary_pair = True
 
     layout = SPLIT_HALF
     output_dtype = None

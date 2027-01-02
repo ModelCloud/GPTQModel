@@ -144,6 +144,8 @@ class PackedMXFP4Linear(ForwardDtypeLockMixin, nn.Module):
 
 
 class ErnieRMSNorm(nn.Module):
+    initialize_unit_gain = True
+
     def __init__(self, width, eps, dtype, *, weight_dtype=None):
         super().__init__()
         self.eps = float(eps)
@@ -154,6 +156,8 @@ class ErnieRMSNorm(nn.Module):
 
 
 class ErnieLayerNorm(nn.Module):
+    initialize_unit_gain = True
+
     def __init__(self, width, eps, dtype):
         super().__init__()
         self.eps = float(eps)

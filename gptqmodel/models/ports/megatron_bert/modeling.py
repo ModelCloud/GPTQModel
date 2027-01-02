@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from gptqmodel_torch.execution_traits import Objective
+
 from ..bert.modeling import (
     BertForMaskedLM,
     BertForMultipleChoice,
@@ -43,6 +45,7 @@ class MegatronBertModel(_Backbone):
 
 
 class MegatronBertForMaskedLM(BertForMaskedLM):
+    objective = Objective.MASKED_LM
     config_class = MegatronBertConfig
     backbone_class = MegatronBertModel
 
@@ -58,14 +61,17 @@ class _MegatronBertClassifierMixin:
 
 
 class MegatronBertForSequenceClassification(_MegatronBertClassifierMixin, BertForSequenceClassification):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     pass
 
 
 class MegatronBertForTokenClassification(_MegatronBertClassifierMixin, BertForTokenClassification):
+    objective = Objective.TOKEN_CLASSIFICATION
     pass
 
 
 class MegatronBertForQuestionAnswering(BertForQuestionAnswering):
+    objective = Objective.QUESTION_ANSWERING
     config_class = MegatronBertConfig
     backbone_class = MegatronBertModel
 

@@ -8,6 +8,7 @@ from torch import nn
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.attention import repeat_kv
 from gptqmodel_torch.attention import softcapped_eager_attn as eager_attn_forward
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, CompileTraits, ForwardTraits, Objective
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
 from gptqmodel_torch.qwen_delta import OffsetRMSNorm
@@ -113,7 +114,7 @@ class Gemma3ModelBase(NativeModelBase):
     no_split_modules = ["Gemma3DecoderLayer"]
     attn_features = SDPA_FLEX | FLASH
     input_modalities = ("image", "text")
-    supports_fullgraph = True
+    compile_traits = CompileTraits(fullgraph=True)
     _can_record_outputs = {"hidden_states": Gemma3DecoderLayer, "attentions": Gemma3Attn}
 
 
@@ -172,6 +173,7 @@ class Gemma3TextModel(Gemma3ModelBase):
 
 
 class Gemma3ForCausalLM(Gemma3ModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = Gemma3TextConfig
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
@@ -188,6 +190,7 @@ class Gemma3ForCausalLM(Gemma3ModelBase, GenerationMixin):
 
 
 class Gemma3TextForSequenceClassification(GenericForSequenceClassification, Gemma3ModelBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     config_class = Gemma3TextConfig
     input_modalities = ("text",)
 
@@ -297,6 +300,7 @@ class Gemma3Model(Gemma3ModelBase):
 
 
 class Gemma3ForConditionalGeneration(Gemma3ModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, position_ids=True, logits_to_keep=True, mm_encoder_outputs=True)
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head(pipeline=False, fsdp=False)
@@ -341,6 +345,7 @@ class Gemma3ForConditionalGeneration(Gemma3ModelBase, GenerationMixin):
 
 
 class Gemma3ForSequenceClassification(GenericForSequenceClassification, Gemma3ModelBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     def __init__(self, config):
         Gemma3ModelBase.__init__(self, config)
         self.model = Gemma3Model(config)

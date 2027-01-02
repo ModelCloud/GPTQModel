@@ -10,6 +10,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.nn import apply_rotary_pos_emb
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -36,6 +37,8 @@ class Granite4VisionImageFeatures(BaseModelOutputWithPooling):
 
 class Granite4VisionCache(DynamicCache):
     """Keep the request's modality selection aligned with the cached batch."""
+    supports_beam_reorder = True
+
 
     _granite_vision_rows = None
 
@@ -370,6 +373,7 @@ class Granite4VisionModel(TypedModelBase):
 
 
 class Granite4VisionForConditionalGeneration(TypedModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, position_ids=True, logits_to_keep=True, mm_encoder_outputs=True)
     text_traits = PAGED_TEXT
     config_class = Granite4VisionConfig
     base_model_prefix = "model"

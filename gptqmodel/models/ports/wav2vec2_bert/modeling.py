@@ -7,6 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import FEATURE, SDPA
+from gptqmodel_torch.execution_traits import ForwardTraits, Objective
 
 from ..model_entry import TypedModelBase
 from ..runtime import (
@@ -204,6 +205,8 @@ class Wav2Vec2BertModel(TypedModelBase):
 
 
 class Wav2Vec2BertForCTC(Wav2Vec2ForCTC):
+    forward_traits = ForwardTraits(attention_mask=True, inputs_embeds=True)
+    objective = Objective.CTC
     config_class = Wav2Vec2BertConfig
     base_model_prefix = "wav2vec2_bert"
     main_input_name = "input_features"
@@ -242,6 +245,7 @@ class _BertAcousticHead:
 
 
 class Wav2Vec2BertForSequenceClassification(_BertAcousticHead, Wav2Vec2ForSequenceClassification):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     pass
 
 

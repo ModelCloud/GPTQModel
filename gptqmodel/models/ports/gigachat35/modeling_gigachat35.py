@@ -16,6 +16,8 @@ import torch.nn.functional as F
 from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
+from gptqmodel_torch.cache_traits import MODEL_CACHE
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, CompileTraits
 from gptqmodel_torch.feature_norm import delta_rms_norm
 from gptqmodel_torch.mla import deepseek_v3_topk
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
@@ -88,6 +90,8 @@ def _prepare_attn_mask(attention_mask, key_length):
 
 
 class GigaChat35RMSNorm(nn.Module):
+    initialize_unit_gain = True
+
     def __init__(self, hidden_size: int, eps: float = 1e-6):
         super().__init__()
         self.weight = nn.Parameter(torch.ones(hidden_size))
@@ -98,6 +102,8 @@ class GigaChat35RMSNorm(nn.Module):
 
 
 class GigaChat35ZeroCenteredRMSNorm(nn.Module):
+    initialize_unit_gain = True
+
     def __init__(self, hidden_size: int, eps: float = 1e-6):
         super().__init__()
         self.weight = nn.Parameter(torch.zeros(hidden_size))
@@ -184,6 +190,8 @@ def _build_norm(
 
 
 class GigaChat35GatedDeltaRMSNorm(nn.Module):
+    initialize_unit_gain = True
+
     def __init__(
         self,
         hidden_size: int,
@@ -669,7 +677,7 @@ class GigaChat35ModelBase(TypedModelBase):
     no_split_modules = ["GigaChat35DecoderLayer"]
     placement_skip_keys = ["cache"]
     attn_features = SDPA_FLEX | FLASH
-    supports_fullgraph = False
+    compile_traits = CompileTraits(fullgraph=False)
     _can_record_outputs = {
         "hidden_states": GigaChat35DecoderLayer,
         "attentions": GigaChat35Attn,
@@ -811,7 +819,8 @@ class GigaChat35Model(GigaChat35ModelBase):
 
 
 class GigaChat35ForCausalLM(GigaChat35ModelBase, GenerationMixin):
-    supports_default_dynamic_cache = False
+    forward_traits = TOKEN_FORWARD
+    cache_traits = MODEL_CACHE
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head(fsdp=False)

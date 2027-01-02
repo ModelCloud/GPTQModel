@@ -29,6 +29,8 @@ from torch import nn
 from torch.nn import functional as F
 from torch.nn.utils.parametrizations import weight_norm
 
+from gptqmodel_torch.execution_traits import ForwardTraits
+
 from ..configuration import ModelingConfig
 from ..model_entry import TypedModelBase
 from ..native.llama.configuration_llama import LlamaConfig
@@ -565,6 +567,7 @@ class ConditionalChatTTS(TypedModelBase):
 
     5. Repeat steps `2,3,4` as needed in your streaming audio generation cases, but ensure usage complies with the following guidelines discussed above.
     """
+    forward_traits = ForwardTraits()
 
     config_class = ConditionalChatTTSConfig
     no_split_modules = []

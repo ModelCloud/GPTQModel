@@ -6,6 +6,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.execution_traits import ForwardTraits, Objective
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..ctc import greedy_ctc_output
@@ -39,6 +40,8 @@ class OmniASRCTCModel(TypedModelBase):
 
 
 class OmniASRForCTC(TypedModelBase):
+    forward_traits = ForwardTraits()
+    objective = Objective.CTC
     config_class = OmniASRCTCConfig
     main_input_name = "input_values"
     attn_features = SDPA
@@ -144,6 +147,7 @@ class OmniASRModel(TypedModelBase):
 
 
 class OmniASRForConditionalGeneration(TypedModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, position_ids=True, logits_to_keep=True)
     text_traits = PAGED_TEXT
     config_class = OmniASRConfig
     attn_features = SDPA

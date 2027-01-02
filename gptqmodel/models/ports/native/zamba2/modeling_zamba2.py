@@ -6,6 +6,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, Objective
 from gptqmodel_torch.mamba2_ops import selective_scan
 from gptqmodel_torch.norm import gated_rms_norm, scan_gate_output
 from gptqmodel_torch.text_traits import PAGED_TEXT
@@ -222,9 +223,11 @@ class Zamba2Model(Zamba2ModelBase, zamba.ZambaModel):
 
 
 class Zamba2ForCausalLM(Zamba2ModelBase, zamba.ZambaForCausalLM):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     decoder_class = Zamba2Model
 
 
 class Zamba2ForSequenceClassification(Zamba2ModelBase, zamba.ZambaForSequenceClassification):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     decoder_class = Zamba2Model

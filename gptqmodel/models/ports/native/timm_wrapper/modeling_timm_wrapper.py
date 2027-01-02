@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import torch
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.execution_traits import Objective
 
 from ...runtime import ImageClassifierOutput, ModelOutput, can_return_tuple
 from ..auto import NativeModelBase
@@ -99,6 +100,7 @@ class TimmWrapperModel(TimmWrapperModelBase):
 
 
 class TimmWrapperForImageClassification(TimmWrapperModelBase):
+    objective = Objective.IMAGE_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config)
         self.num_labels = config.labels

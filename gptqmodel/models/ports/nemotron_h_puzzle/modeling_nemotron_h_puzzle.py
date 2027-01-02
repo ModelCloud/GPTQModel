@@ -18,6 +18,8 @@ from gptqmodel.capabilities import FEATURE, FLASH
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
 from gptqmodel_torch.attention import expanded_eager_attn as eager_attn_forward
+from gptqmodel_torch.cache_traits import MODEL_CACHE
+from gptqmodel_torch.execution_traits import CompileTraits, ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...dispatch import is_dispatch_cache
@@ -218,7 +220,7 @@ class NemotronHPuzzleModelBase(NemotronHModelBase):
     no_split_modules = ["NemotronHPuzzleBlock"]
     attn_features = NemotronHModelBase.attn_features - FLASH - {FEATURE.ATTN_FLEX}
     supports_gradient_checkpointing = False
-    supports_fullgraph = False
+    compile_traits = CompileTraits(fullgraph=False)
     _can_record_outputs = {"hidden_states": NemotronHPuzzleBlock}
     _checkpoint_conversion_mapping = {}
     _keys_to_ignore_on_load_unexpected = [r"^mtp\."]
@@ -276,7 +278,8 @@ class NemotronHPuzzleModel(NemotronHPuzzleModelBase):
 
 
 class NemotronHPuzzleForCausalLM(NemotronHPuzzleModelBase, GenerationMixin):
-    supports_default_dynamic_cache = False
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True, inputs_embeds=True)
+    cache_traits = MODEL_CACHE
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.embeddings.weight"}
 

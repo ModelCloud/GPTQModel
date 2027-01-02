@@ -1388,6 +1388,8 @@ class LeapQuantCacheMixin:
 
 class LeapQuantDynamicCache(LeapQuantCacheMixin, DynamicCache):
     """DynamicCache whose linear-attention layers own packed LeapQuant state."""
+    supports_beam_reorder = True
+
 
     def __init__(self, config=None, state_quant: Optional[LeapQuantConfig] = None, **kwargs) -> None:
         super().__init__(config=config, **kwargs)

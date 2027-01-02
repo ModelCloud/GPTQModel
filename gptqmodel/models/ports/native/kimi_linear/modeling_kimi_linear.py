@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.nn import rms_norm
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -44,6 +45,8 @@ def apply_mask_to_padding_states(hidden_states, attention_mask):
 
 
 class KimiLinearRMSNormGated(nn.Module):
+    initialize_unit_gain = True
+
     def __init__(self, hidden_size, eps=1e-6, activation="sigmoid"):
         super().__init__()
         self.weight = nn.Parameter(torch.ones(hidden_size))
@@ -270,6 +273,7 @@ class KimiLinearModel(KimiLinearModelBase):
 
 
 class KimiLinearForCausalLM(KimiLinearModelBase, MixtralForCausalLM):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     decoder_class = KimiLinearModel
 

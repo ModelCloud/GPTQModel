@@ -7,6 +7,7 @@ from torch import nn
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.attention import eager_masked_grouped_attn as eager_attn_forward
 from gptqmodel_torch.ernie45_layers import ernie_rotary_qk
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, CompileTraits
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -89,7 +90,7 @@ class Ernie4_5ModelBase(NativeModelBase):
     supports_gradient_checkpointing = True
     no_split_modules = ["Ernie4_5DecoderLayer"]
     attn_features = SDPA_FLEX | FLASH
-    supports_fullgraph = True
+    compile_traits = CompileTraits(fullgraph=True)
     _can_record_outputs = {"hidden_states": Ernie4_5DecoderLayer, "attentions": Ernie4_5Attn}
 
 
@@ -107,6 +108,7 @@ class Ernie4_5Model(CausalMaskDecoderForward528, Ernie4_5ModelBase):
 
 
 class Ernie4_5ForCausalLM(SlicedCausalLMForward, Ernie4_5ModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()

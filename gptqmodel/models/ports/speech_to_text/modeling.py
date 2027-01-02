@@ -10,6 +10,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 from gptqmodel_torch.trocr_positions import TokenPositions
 
@@ -207,6 +208,7 @@ class Speech2TextModel(nn.Module):
 
 
 class Speech2TextForConditionalGeneration(TypedModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True, inputs_embeds=True)
     text_traits = PAGED_TEXT
     config_class = Speech2TextConfig
     base_model_prefix = "model"

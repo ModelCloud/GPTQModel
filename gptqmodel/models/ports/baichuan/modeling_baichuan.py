@@ -24,6 +24,7 @@ from gptqmodel_torch.baichuan_layers import (
     attn_bias,
     document_mask,
 )
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...dispatch import is_dispatch_cache
@@ -142,6 +143,7 @@ class BaichuanModel(BaichuanModelBase):
 
 
 class BaichuanForCausalLM(BaichuanModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 

@@ -59,6 +59,8 @@ class _LayerHistory:
 
 class DeepSeekV41FlashCache:
     """Each request owns its window, incomplete pooling groups and compressed banks."""
+    supports_beam_reorder = True
+
 
     def __init__(self, num_layers):
         self.layers = [_LayerHistory() for _ in range(num_layers)]

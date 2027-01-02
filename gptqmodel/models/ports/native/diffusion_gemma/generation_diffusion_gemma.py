@@ -26,6 +26,8 @@ from typing import Any
 
 import torch
 
+from gptqmodel_torch.execution_traits import ForwardTraits
+
 from ...runtime import (
     ALL_CACHE_IMPLEMENTATIONS,
     ALL_STATIC_CACHE_IMPLEMENTATIONS,
@@ -541,6 +543,7 @@ class DiffusionGemmaGenerationMixin:
     """
     Mixin class for DiffusionGemma generation. Contains all the model-level methods.
     """
+    forward_traits = ForwardTraits()
 
     @torch.no_grad()
     def generate(

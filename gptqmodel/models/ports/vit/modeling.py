@@ -7,6 +7,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.execution_traits import Objective
 
 from ..depth_anything.modeling import DinoV2Attn, DinoV2Embeddings
 from ..model_entry import TypedModelBase
@@ -119,6 +120,7 @@ class ViTModelBase(TypedModelBase):
 
 
 class ViTForImageClassification(ViTModelBase):
+    objective = Objective.IMAGE_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config)
         self.classifier = nn.Linear(config.hidden_size, config.num_labels)

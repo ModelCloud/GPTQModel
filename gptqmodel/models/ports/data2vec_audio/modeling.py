@@ -5,6 +5,7 @@
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import Objective
 
 from ..wav2vec2.modeling import (
     Wav2Vec2Encoder,
@@ -56,12 +57,14 @@ class Data2VecAudioModel(Wav2Vec2Model):
 
 
 class Data2VecAudioForCTC(Wav2Vec2ForCTC):
+    objective = Objective.CTC
     config_class = Data2VecAudioConfig
     base_model_prefix = "data2vec_audio"
     acoustic_model_class = Data2VecAudioModel
 
 
 class Data2VecAudioForSequenceClassification(Wav2Vec2ForSequenceClassification):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     config_class = Data2VecAudioConfig
     base_model_prefix = "data2vec_audio"
     acoustic_model_class = Data2VecAudioModel

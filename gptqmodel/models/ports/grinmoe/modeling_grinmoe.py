@@ -23,6 +23,7 @@ from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
 from gptqmodel_torch.attention import expanded_eager_attn as eager_attn_forward
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.mixtral import apply_experts
 from gptqmodel_torch.nn import rotate_half as rotate_half
 from gptqmodel_torch.phimoe_ops import sparsemixer as _sparsemixer
@@ -274,6 +275,7 @@ class GRINMoEModel(GRINMoEModelBase):
 
 
 class GRINMoEForCausalLM(GRINMoEModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 

@@ -6,6 +6,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import EAGER
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, Objective
 from gptqmodel_torch.mpt_layers import MptAttn, build_mpt_alibi_tensor
 from gptqmodel_torch.mpt_layers import MptBlock as _MptBlock
 from gptqmodel_torch.mpt_layers import MptMLP as MptMLP
@@ -145,6 +146,7 @@ class MptModel(MptModelBase):
 
 
 class MptForCausalLM(TransformerCausalLMForward, MptModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()
@@ -194,6 +196,7 @@ class MptForCausalLM(TransformerCausalLMForward, MptModelBase, GenerationMixin):
 
 
 class MptForSequenceClassification(GenericForSequenceClassification, MptModelBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     base_model_prefix = "transformer"
 
     def __init__(self, config):
@@ -205,6 +208,7 @@ class MptForSequenceClassification(GenericForSequenceClassification, MptModelBas
 
 
 class MptForTokenClassification(GenericForTokenClassification, MptModelBase):
+    objective = Objective.TOKEN_CLASSIFICATION
     base_model_prefix = "transformer"
 
     def __init__(self, config):
@@ -221,6 +225,7 @@ class MptForTokenClassification(GenericForTokenClassification, MptModelBase):
 
 
 class MptForQuestionAnswering(GenericForQuestionAnswering, MptModelBase):
+    objective = Objective.QUESTION_ANSWERING
     base_model_prefix = "transformer"
 
     def __init__(self, config):

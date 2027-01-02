@@ -6,6 +6,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 from gptqmodel_torch.vision_windows import (
     grid_attn,
@@ -159,6 +160,7 @@ class PPFormulaNetModel(TypedModelBase):
 
 
 class PPFormulaNetForConditionalGeneration(TypedModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(logits_to_keep=True, inputs_embeds=True)
     text_traits = PAGED_TEXT
     config_class = PPFormulaNetConfig
     base_model_prefix = "model"

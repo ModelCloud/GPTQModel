@@ -627,8 +627,10 @@ def test_default_cache_is_declared_by_generation_heads():
     class RenamedHead(MiniMaxForCausalLM):
         pass
 
+    from gptqmodel_torch.cache_traits import CacheOwner
+
     for head in (MiniMaxNameOnly, MiniMaxM2ForCausalLM, MiniMaxM3VLForCausalLM):
-        assert head.supports_default_dynamic_cache
+        assert head.cache_traits.owner is CacheOwner.RUNTIME
     for head in (RenamedHead, MiniMaxForCausalLM, ReformerModelWithLMHead, RwkvForCausalLM,
                  XLNetLMHeadModel, xLSTMForCausalLM):
-        assert not head.supports_default_dynamic_cache
+        assert head.cache_traits.owner is CacheOwner.MODEL

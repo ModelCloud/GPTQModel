@@ -8,6 +8,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.norm import gated_rms_norm, scan_gate_output, scan_precision
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -87,6 +88,8 @@ class FalconH1MLP(LlamaMLP):
 
 
 class FalconH1RMSNormGated(nn.Module):
+    initialize_unit_gain = True
+
     def __init__(self, width, group_size, eps, before):
         super().__init__()
         self.weight = nn.Parameter(torch.ones(width))
@@ -321,6 +324,7 @@ class FalconH1Model(FalconH1ModelBase):
 
 
 class FalconH1ForCausalLM(FalconH1ModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 

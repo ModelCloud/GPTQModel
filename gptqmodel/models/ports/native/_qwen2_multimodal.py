@@ -5,6 +5,7 @@
 import torch
 from torch import nn
 
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.nn import select_multimodal_rotary
 from gptqmodel_torch.qwen3_vl_ops import add_deepstack_residual, merge_deepstack
 
@@ -342,6 +343,7 @@ class CompositeModel(Qwen2ModelBase):
 
 
 class ConditionalGeneration(Qwen2ModelBase, GenerationMixin):
+    forward_traits = MEDIA_FORWARD
     output_class = MultimodalCausalLMOutputWithPast
     input_modalities = ("image", "video", "text")
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}

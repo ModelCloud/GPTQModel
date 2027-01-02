@@ -13,6 +13,7 @@ from gptqmodel.capabilities import SDPA
 from gptqmodel.models.ports.model_entry import TypedModelBase
 from gptqmodel.models.ports.ricursive.configuration_ricursive import RicursiveConfig
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.llama_layers import LlamaRMSNorm, clamped_glu
 from gptqmodel_torch.ricursive import ripple_attn_gate, ripple_rotary, ripple_value_input
 from gptqmodel_torch.text_traits import PAGED_TEXT
@@ -381,6 +382,7 @@ class RicursiveModel(RicursiveModelBase):
 
 class RicursiveForCausalLM(RicursiveModelBase, GenerationMixin):
     # Transformers 5 target-to-source tied-weight ownership.
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 

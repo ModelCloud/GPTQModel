@@ -9,6 +9,7 @@ from torch.nn import functional as F
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_grouped_attn
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.nn import rotate_adjacent_pairs
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -236,6 +237,7 @@ class MoonshineModel(nn.Module):
 
 
 class MoonshineForConditionalGeneration(TypedModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = MoonshineConfig
     base_model_prefix = "model"

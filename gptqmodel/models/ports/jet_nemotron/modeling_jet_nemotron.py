@@ -14,6 +14,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import FLASH, SDPA
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb_cast, rms_norm
 from gptqmodel_torch.text_traits import PAGED_TEXT
@@ -563,6 +564,7 @@ class JetNemotronModel(JetNemotronPreTrainedModel):
 
 
 class JetNemotronForCausalLM(JetNemotronPreTrainedModel, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 

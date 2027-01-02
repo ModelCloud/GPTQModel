@@ -6,6 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import OutputRecorder
@@ -94,5 +95,6 @@ class HYV3Model(HYV3ModelBase, mla.DeepseekV3Model):
 
 
 class HYV3ForCausalLM(HYV3ModelBase, mla.DeepseekV3ForCausalLM):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     decoder_class = HYV3Model

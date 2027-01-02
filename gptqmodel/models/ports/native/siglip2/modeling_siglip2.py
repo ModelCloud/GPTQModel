@@ -4,6 +4,7 @@
 
 from dataclasses import dataclass
 
+from gptqmodel_torch.execution_traits import Objective
 from gptqmodel_torch.siglip2 import Siglip2VisionEmbeddings
 
 from ...runtime import can_return_tuple, capture_outputs
@@ -113,6 +114,7 @@ class Siglip2Model(SiglipModel, Siglip2ModelBase):
 
 
 class Siglip2ForImageClassification(SiglipForImageClassification, Siglip2ModelBase):
+    objective = Objective.IMAGE_CLASSIFICATION
     config_class = Siglip2Config
     vision_model_type = Siglip2VisionModel
 

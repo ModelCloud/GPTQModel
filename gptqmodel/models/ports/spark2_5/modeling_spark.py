@@ -24,6 +24,7 @@ from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
 from gptqmodel_torch.attention_keys import FUSED_PROJECTION_ALIASES
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.init_state import is_initialized
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
@@ -441,6 +442,7 @@ class Spark2_5Model(Spark2_5ModelBase):
 
 
 class Spark2_5ForCausalLM(Spark2_5ModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.embedding.weight"}  # noqa: RUF012
 

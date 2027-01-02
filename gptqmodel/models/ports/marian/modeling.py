@@ -8,6 +8,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.execution_traits import ForwardTraits
+
 from ..native.bart.modeling_bart import (
     BartAttn,
     BartDecoder,
@@ -129,6 +131,7 @@ class MarianModel(BartModelBase):
 
 
 class MarianMTModel(BartVocabularyMixin, BartModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True, inputs_embeds=True)
     config_class = MarianConfig
     no_split_modules = ["MarianEncoderLayer", "MarianDecoderLayer"]
 

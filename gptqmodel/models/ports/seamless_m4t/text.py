@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """SeamlessM4T translation with two text stacks and shared embeddings."""
 
+from gptqmodel_torch.execution_traits import ForwardTraits
+
 from ..m2m100.configuration import M2M100Config
 from ..m2m100.modeling import M2M100ForConditionalGeneration
 from .modeling import target_language_prompt
@@ -25,6 +27,7 @@ class SeamlessM4TTextConfig(M2M100Config):
 
 
 class SeamlessM4TForTextToText(M2M100ForConditionalGeneration):
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True, inputs_embeds=True)
     config_class = SeamlessM4TTextConfig
 
     def generate(self, inputs=None, *, tgt_lang=None, generation_config=None, **kwargs):

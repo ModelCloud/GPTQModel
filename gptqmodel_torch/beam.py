@@ -16,6 +16,8 @@ from .nn import rms_norm, softcap_logits
 
 
 class BeamRMSNorm(nn.Module):
+    initialize_unit_gain = True
+
     def __init__(self, width, eps):
         super().__init__()
         self.eps = eps

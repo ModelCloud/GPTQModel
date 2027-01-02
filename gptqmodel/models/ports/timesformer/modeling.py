@@ -9,6 +9,7 @@ from torch import nn
 
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.attention import eager_attn
+from gptqmodel_torch.execution_traits import Objective
 
 from ..depth_anything.modeling import DinoV2Embeddings
 from ..model_entry import TypedModelBase
@@ -133,6 +134,7 @@ class TimesformerModel(TimesformerBase):
 
 
 class TimesformerForVideoClassification(TimesformerBase):
+    objective = Objective.VIDEO_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config)
         self.timesformer = TimesformerModel(config)

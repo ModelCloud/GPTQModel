@@ -282,6 +282,9 @@ def _explicit_layer_windows(types, count, window, title, *, allow_unbounded=Fals
 
 
 def normalize_decoder_config(config, family, *, dense_projections=False):
+    checkpoint_family = family
+    if family == "marin":
+        family = "qwen3"
     title = {
         "apertus1p5_text": "Apertus1p5Text",
         "aria_text": "AriaText",
@@ -371,8 +374,8 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
         "spark2_5", "ouro", "olmo3", "inkling2_text", "inkling2_loop_text", "muse_glimmer_text",
     )
     uses_qwen_windows = family in ("brumby", "mimo", "qwen2", "qwen2_moe", "qwen3", "iquest_q1")
-    if not isinstance(config, dict) or config.get("model_type") != family:
-        raise ValueError(f"Standalone{title} requires model_type='{family}'")
+    if not isinstance(config, dict) or config.get("model_type") != checkpoint_family:
+        raise ValueError(f"Standalone{title} requires model_type='{checkpoint_family}'")
     architecture = {
         "dream": "DreamModel",
         "nemotron_labs_diffusion": "NemotronLabsDiffusionModel",

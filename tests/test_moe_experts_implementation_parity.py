@@ -90,9 +90,9 @@ def test_model_class_experts_capability_matches_transformers(family):
         vendored_class = getattr(vendored_module, name, None)
         if not isinstance(vendored_class, type) or not hasattr(native_class, "_can_set_experts_implementation"):
             continue
-        assert vendored_class._can_set_experts_implementation() == native_class._can_set_experts_implementation(), (
+        assert vendored_class.supports_experts == native_class._can_set_experts_implementation(), (
             f"{family}.{name}: vendored="
-            f"{vendored_class._can_set_experts_implementation()} native="
+            f"{vendored_class.supports_experts} native="
             f"{native_class._can_set_experts_implementation()}"
         )
         compared += 1

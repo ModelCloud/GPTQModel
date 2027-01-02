@@ -8,6 +8,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
+from gptqmodel_torch.execution_traits import Objective
 
 from ...runtime import (
     BaseModelOutputWithPooling,
@@ -276,6 +277,7 @@ class SiglipModel(SiglipModelBase):
 
 
 class SiglipForImageClassification(SiglipModelBase):
+    objective = Objective.IMAGE_CLASSIFICATION
     vision_model_type = SiglipVisionModel
     main_input_name = "pixel_values"
     input_modalities = ("image",)

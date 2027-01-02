@@ -20,6 +20,7 @@ from .nn import inverse_rms, rms_norm
 # ---------------------------------------------------------------------------------------------
 class Raon1MiniRMSNorm(nn.Module):
     """RMSNorm with fp32 statistics, plain (non zero-centered) gamma, no bias."""
+    initialize_unit_gain = True
 
     def __init__(self, dim: int, eps: float) -> None:
         super().__init__()

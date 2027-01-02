@@ -40,6 +40,7 @@ from torch import nn
 from torch.nn.utils.parametrizations import weight_norm
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
@@ -105,6 +106,7 @@ class MiniCPMOModelBase(Qwen3ModelBase):
 
 
 class MiniCPMO(MiniCPMOModelBase):
+    forward_traits = ForwardTraits(attention_mask=True, position_ids=True)
     text_traits = PAGED_TEXT
     def __new__(cls, config, *args, **kwargs):
         if cls is MiniCPMO and config.version == "2.6":
@@ -4052,6 +4054,7 @@ def make_streaming_chunk_mask_inference(
 
 
 class MiniCPMTTS(TypedModelBase):
+    forward_traits = ForwardTraits()
     config_class = MiniCPMTTSConfig
 
     def __init__(self, config: MiniCPMTTSConfig, audio_tokenizer: None):

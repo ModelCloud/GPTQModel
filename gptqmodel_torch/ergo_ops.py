@@ -9,6 +9,8 @@ from .nn import rms_norm
 
 
 class ErgoRMSNorm(nn.Module):
+    initialize_unit_gain = True
+
     def __init__(self, width, eps):
         super().__init__()
         self.weight = nn.Parameter(torch.ones(width, dtype=torch.float32))

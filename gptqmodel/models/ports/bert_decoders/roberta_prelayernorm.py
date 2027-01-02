@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 from torch import nn
 
+from gptqmodel_torch.execution_traits import Objective
+
 from ..native.roberta.modeling_roberta import RobertaClassificationHead, RobertaLMHead, RobertaModelBase, RobertaPooler
 from ..runtime import (
     BaseModelOutputWithPoolingAndCrossAttentions,
@@ -52,6 +54,7 @@ class RobertaPreLayerNormModelBase(RobertaModelBase):
 
 
 class RobertaPreLayerNormForMaskedLM(RobertaPreLayerNormModelBase):
+    objective = Objective.MASKED_LM
     _tied_weights_keys = {
         "lm_head.decoder.weight": "roberta_prelayernorm.embeddings.token_embedding.weight",
         "lm_head.decoder.bias": "lm_head.bias",
@@ -84,6 +87,7 @@ class RobertaPreLayerNormForMaskedLM(RobertaPreLayerNormModelBase):
 
 
 class RobertaPreLayerNormForSequenceClassification(RobertaPreLayerNormModelBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config)
         self.num_labels = config.labels
@@ -105,6 +109,7 @@ class RobertaPreLayerNormForSequenceClassification(RobertaPreLayerNormModelBase)
 
 
 class RobertaPreLayerNormForTokenClassification(RobertaPreLayerNormModelBase):
+    objective = Objective.TOKEN_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config)
         self.num_labels = config.labels
@@ -129,6 +134,7 @@ class RobertaPreLayerNormForTokenClassification(RobertaPreLayerNormModelBase):
 
 
 class RobertaPreLayerNormForQuestionAnswering(GenericForQuestionAnswering, RobertaModelBase):
+    objective = Objective.QUESTION_ANSWERING
     config_class = RobertaPreLayerNormConfig
     base_model_prefix = "roberta_prelayernorm"
 

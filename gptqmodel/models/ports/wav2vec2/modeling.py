@@ -9,6 +9,7 @@ from torch import nn
 
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import ForwardTraits, Objective
 
 from ..ctc import Wav2Vec2CTCOutput as Wav2Vec2CTCOutput
 from ..ctc import greedy_ctc_output
@@ -274,6 +275,8 @@ class Wav2Vec2Model(TypedModelBase):
 
 
 class Wav2Vec2ForCTC(TypedModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, inputs_embeds=True)
+    objective = Objective.CTC
     config_class = Wav2Vec2Config
     base_model_prefix = "wav2vec2"
     acoustic_model_class = Wav2Vec2Model
@@ -360,6 +363,7 @@ class Wav2Vec2UtteranceModel(TypedModelBase):
 
 
 class Wav2Vec2ForSequenceClassification(Wav2Vec2UtteranceModel):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config)
         self.projector = nn.Linear(config.hidden_size, config.classifier_proj_size)

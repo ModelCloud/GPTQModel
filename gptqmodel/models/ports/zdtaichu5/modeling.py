@@ -11,6 +11,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -36,6 +37,7 @@ class RMSNorm(Float32GainRMSNorm):
 
 
 class ZDTaichu5_0_ForConditionalGeneration(TypedModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, position_ids=True)
     text_traits = PAGED_TEXT
     config_class = ZDTaichu5_0_Config
     main_input_name = "input_ids"

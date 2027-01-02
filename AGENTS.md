@@ -236,3 +236,13 @@ for the procedure.
 | CheckpointSource lazy loading or first-layer materialization | [gptqmodel-lazy-load-smoke-testing](.agents/skills/gptqmodel-lazy-load-smoke-testing/SKILL.md) |
 | Tenstorrent block-float CPU kernel performance (`bf8_b`, `bf4_b`, `bf2_b`) | [ttbfp-perf](.agents/skills/ttbfp-perf/SKILL.md) |
 | Control flow, selection order or tensor lifecycle changes: document old and new flows before the PR | [gptqmodel-logic-flow-diagrams](.agents/skills/gptqmodel-logic-flow-diagrams/SKILL.md) |
+
+### Model execution declarations
+
+When adding a model or a mixed layer, declare its generation inputs, cache
+ownership and storage, objective, expert and compilation capabilities at
+their owners. See [continuous decoding](docs/continuous-decoding.md).
+Avoid class-name, module-name and signature heuristics for capability
+selection. Keep checkpoint aliases at the loading boundary. Test a renamed
+or wrapped head, mixed layer behavior and an incompatible declaration with
+`tests/test_runtime_trait_contracts.py` and the affected model tests.

@@ -6,6 +6,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
@@ -114,6 +115,7 @@ class VideoLlama3Model(VideoLlama3ModelBase):
 
 
 class VideoLlama3ForConditionalGeneration(ImageTokenGeneration, VideoLlama3ModelBase, GenerationMixin):
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     decoder_type = VideoLlama3Model
     output_type = MultimodalCausalLMOutputWithPast

@@ -3,6 +3,7 @@
 import torch
 from torch import nn
 
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..configuration import ModelingConfig
@@ -78,6 +79,7 @@ class FuyuModel(LlamaModelBase):
 
 
 class FuyuForCausalLM(LlamaModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True, mm_encoder_outputs=True)
     text_traits = PAGED_TEXT
     config_class = FuyuConfig
     no_split_modules = PersimmonModel.no_split_modules

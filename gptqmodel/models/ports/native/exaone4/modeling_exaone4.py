@@ -7,6 +7,7 @@ from torch import nn
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.attention import eager_grouped_attn as eager_attn_forward
 from gptqmodel_torch.attention import repeat_kv
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, CompileTraits, Objective
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
@@ -107,7 +108,7 @@ class Exaone4ModelBase(NativeModelBase):
     supports_gradient_checkpointing = True
     no_split_modules = ["Exaone4DecoderLayer"]
     attn_features = SDPA_FLEX | FLASH
-    supports_fullgraph = True
+    compile_traits = CompileTraits(fullgraph=True)
     _can_record_outputs = {"hidden_states": Exaone4DecoderLayer, "attentions": Exaone4Attn}
 
 
@@ -127,6 +128,7 @@ class Exaone4Model(Exaone4ModelBase):
 
 
 class Exaone4ForCausalLM(SlicedCausalLMForward, Exaone4ModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()
@@ -140,6 +142,7 @@ class Exaone4ForCausalLM(SlicedCausalLMForward, Exaone4ModelBase, GenerationMixi
 
 
 class Exaone4ForSequenceClassification(GenericForSequenceClassification, Exaone4ModelBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     def __init__(self, config):
         Exaone4ModelBase.__init__(self, config)
         self.num_labels = config.labels
@@ -149,6 +152,7 @@ class Exaone4ForSequenceClassification(GenericForSequenceClassification, Exaone4
 
 
 class Exaone4ForTokenClassification(GenericForTokenClassification, Exaone4ModelBase):
+    objective = Objective.TOKEN_CLASSIFICATION
     def __init__(self, config):
         Exaone4ModelBase.__init__(self, config)
         self.num_labels = config.labels
@@ -159,6 +163,7 @@ class Exaone4ForTokenClassification(GenericForTokenClassification, Exaone4ModelB
 
 
 class Exaone4ForQuestionAnswering(GenericForQuestionAnswering, Exaone4ModelBase):
+    objective = Objective.QUESTION_ANSWERING
     base_model_prefix = "transformer"
 
     def __init__(self, config):

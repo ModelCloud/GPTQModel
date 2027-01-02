@@ -9,6 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..native.falcon_mamba.modeling_falcon_mamba import causal_conv1d_forward
@@ -196,6 +197,7 @@ class RecurrentGemmaModel(LlamaModelBase):
 
 
 class RecurrentGemmaForCausalLM(LlamaModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = LlamaForCausalLM._tied_weights_keys
     parallel_defaults = ParallelPlan.lm_head(fsdp=False)

@@ -5,6 +5,8 @@
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.execution_traits import Objective
+
 from ..depth_anything.modeling import DinoV2Embeddings
 from ..vit.modeling import ViTBackbone, ViTForImageClassification
 from ..vit_msn.modeling import ViTMSNModel
@@ -115,6 +117,7 @@ class HybridBackbone(ViTBackbone):
 
 
 class ViTHybridForImageClassification(ViTForImageClassification):
+    objective = Objective.IMAGE_CLASSIFICATION
     config_class = ViTHybridConfig
     backbone_class = HybridBackbone
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)

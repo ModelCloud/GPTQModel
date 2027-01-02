@@ -7,6 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import FEATURE
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, Objective
 from gptqmodel_torch.nn import rms_norm_with_float32_gain, topk_softmax
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -180,6 +181,8 @@ class GptOssDecoderLayer(mixtral.MixtralDecoderLayer):
 
 
 class GptOssModelBase(mixtral.MixtralModelBase):
+    supports_experts = True
+
     config_class = GptOssConfig
     fp32_patterns = ["input_layernorm", "post_attn_layernorm", "norm"]
     no_split_modules = ["GptOssDecoderLayer"]
@@ -252,16 +255,19 @@ class GptOssModel(GptOssModelBase, mixtral.MixtralModel):
 
 
 class GptOssForCausalLM(GptOssModelBase, mixtral.MixtralForCausalLM):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     decoder_class = GptOssModel
     forward = mixtral.MixtralForCausalLM.forward
 
 
 class GptOssForSequenceClassification(GptOssModelBase, mixtral.MixtralForSequenceClassification):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     decoder_class = GptOssModel
 
 
 class GptOssForTokenClassification(GptOssModelBase, mixtral.MixtralForTokenClassification):
+    objective = Objective.TOKEN_CLASSIFICATION
     decoder_class = GptOssModel
 
 

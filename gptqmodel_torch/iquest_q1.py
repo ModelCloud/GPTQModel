@@ -223,6 +223,8 @@ def iquest_q1_config(config):
 
 
 class _IQuestQ1Cache:
+    supports_beam_reorder = True
+
     def __init__(self):
         self.layers = {}
         self.seen = 0

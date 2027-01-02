@@ -9,6 +9,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import SDPA_FLEX
 from gptqmodel_torch.attention import repeat_kv
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import apply_rotary_prefix, rms_norm_with_float32_gain
 from gptqmodel_torch.text_traits import PAGED_TEXT
@@ -75,6 +76,8 @@ def _freeze_router_bias(model: nn.Module) -> None:
 
 
 class Step3p5RMSNorm(nn.Module):
+    initialize_unit_gain = True
+
     def __init__(self, dim: int, eps: float = 1e-5, zero_centered: bool = True):
         super().__init__()
         self.eps = eps
@@ -764,6 +767,7 @@ class Step3p5Model(NativeModelBase):
 
 
 class Step3p5ForCausalLM(NativeModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = Step3p5Config
     base_model_prefix = "model"

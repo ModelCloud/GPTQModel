@@ -636,8 +636,6 @@ def resolve_experts(name, interface=ALL_EXPERTS_FUNCTIONS) -> ExpertsPlan:
     return ExpertsPlan(backend, kernel, decode, interface, getattr(decode, "supports_device_routing", False) is True)
 
 
-# The decorator records capability at import time, including in frozen packages.
-EXPERTS_MODULES: set[str] = set()
 _DECODE_CONFIGS = ContextVar("experts_decode_configs", default=frozenset())
 
 
@@ -703,7 +701,6 @@ def use_experts_implementation(
     """
 
     def wrapper(experts_class: type[torch.nn.Module]) -> type[torch.nn.Module]:
-        EXPERTS_MODULES.add(experts_class.__module__)
         original_init = experts_class.__init__
         original_forward = experts_class.forward
 

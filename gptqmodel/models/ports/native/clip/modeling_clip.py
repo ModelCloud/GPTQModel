@@ -12,6 +12,7 @@ from torch.nn.modules.utils import _pair
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_attn as eager_attn_forward
+from gptqmodel_torch.execution_traits import Objective
 
 from ...runtime import (
     BaseModelOutput,
@@ -396,6 +397,7 @@ class CLIPModel(CLIPModelBase):
 
 
 class CLIPForImageClassification(CLIPModelBase):
+    objective = Objective.IMAGE_CLASSIFICATION
     main_input_name = "pixel_values"
     input_modalities = ("image",)
 

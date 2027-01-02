@@ -7,6 +7,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
@@ -182,6 +183,7 @@ class GraniteMoeHybridModel(GraniteMoeHybridModelBase):
 
 
 class GraniteMoeHybridForCausalLM(GraniteMoeHybridModelBase, granite.GraniteMoeForCausalLM):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     model_class = GraniteMoeHybridModel
 

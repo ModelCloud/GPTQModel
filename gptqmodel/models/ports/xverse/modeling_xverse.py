@@ -10,6 +10,7 @@ from torch import nn
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.init_state import is_initialized
 from gptqmodel_torch.nn import inverse_rms
 from gptqmodel_torch.text_traits import PAGED_TEXT
@@ -35,6 +36,8 @@ from .configuration_xverse import XverseConfig
 
 
 class XverseRMSNorm(nn.Module):
+    initialize_unit_gain = True
+
     def __init__(self, config):
         super().__init__()
         self.weight = nn.Parameter(torch.ones(config.hidden_size))
@@ -331,6 +334,7 @@ class XverseModel(XverseModelBase):
 
 
 class XverseForCausalLM(XverseModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 

@@ -8,6 +8,7 @@ from typing import Optional, Union
 import torch
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 from gptqmodel_torch.visual_prompt import VisualPreparation
 
@@ -25,6 +26,7 @@ from .vision_ovis2_5 import (
 
 
 class Ovis2_5(TypedModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, inputs_embeds=True)
     visual_preparation = VisualPreparation.IMAGE_VIDEO_GRID_MERGE
     text_traits = PAGED_TEXT
     config_class = Ovis2_5_Config

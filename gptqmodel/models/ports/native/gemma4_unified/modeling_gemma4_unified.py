@@ -9,6 +9,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD, TOKEN_FORWARD, CompileTraits
 from gptqmodel_torch.gemma4_media import Gemma4UnifiedMultimodalEmbedder, Gemma4UnifiedVisionEmbedder
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -157,7 +158,7 @@ class Gemma4UnifiedModelBase(NativeModelBase):
     config_class = Gemma4UnifiedConfig
     base_model_prefix = "model"
     attn_features = SDPA_FLEX | FLASH
-    supports_fullgraph = True
+    compile_traits = CompileTraits(fullgraph=True)
     supports_gradient_checkpointing = True
     input_modalities = ("image", "text", "video", "audio")
     no_split_modules = ["Gemma4UnifiedTextDecoderLayer"]
@@ -292,6 +293,7 @@ class Gemma4UnifiedCausalLMOutputWithPast(MultimodalCausalLMOutputWithPast):
 
 
 class Gemma4UnifiedForCausalLM(Gemma4UnifiedModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     provides_shared_kv_states = True
     text_traits = PAGED_TEXT
     config_class = Gemma4UnifiedTextConfig
@@ -574,6 +576,7 @@ def _multimodal_masks(config, inputs_embeds, attention_mask, cache, position_ids
 
 
 class Gemma4UnifiedForConditionalGeneration(Gemma4UnifiedModelBase, GenerationMixin):
+    forward_traits = MEDIA_FORWARD
     provides_shared_kv_states = True
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}

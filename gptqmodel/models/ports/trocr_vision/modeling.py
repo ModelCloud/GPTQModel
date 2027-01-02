@@ -9,6 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
@@ -112,6 +113,7 @@ class TrOCRVisionEncoder(TypedModelBase):
 
 
 class TrOCRForConditionalGeneration(VisionEncoderDecoderBase):
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True, inputs_embeds=True)
     text_traits = PAGED_TEXT
     config_class = TrOCRImageTextConfig
     no_split_modules = ["TrOCRVisionLayer", "BartDecoderLayer"]

@@ -7,6 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.deltanet_config import LaraDeltaNetConfig
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 from gptqmodel_torch.nn import rms_norm
 from gptqmodel_torch.text_traits import PAGED_TEXT
@@ -43,6 +44,7 @@ class LaraMiniRMSNorm(Float32GainRMSNorm):
 
 class LaraMiniRMSNormGated(nn.Module):
     """Keep normalization, learned gain, and SiLU gate in float32 before casting back."""
+    initialize_unit_gain = True
 
     def __init__(self, hidden_size, eps=1e-6, **kwargs):
         super().__init__()
@@ -189,7 +191,7 @@ class LaraMiniLayer(GradientCheckpointingLayer):
 
 
 class LaraMiniModel(Qwen3MoeModelBase):
-    _can_set_experts_implementation = Qwen3MoeForCausalLM._can_set_experts_implementation
+    supports_experts = True
     config_class = LaraMiniConfig
     no_split_modules = ["LaraMiniLayer"]
     _can_record_outputs = {
@@ -258,8 +260,9 @@ class LaraMiniModel(Qwen3MoeModelBase):
 
 
 class LaraMiniForCausalLM(Qwen3MoeForCausalLM):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
-    _can_set_experts_implementation = Qwen3MoeForCausalLM._can_set_experts_implementation
+    supports_experts = True
     config_class = LaraMiniConfig
     no_split_modules = LaraMiniModel.no_split_modules
     _can_record_outputs = LaraMiniModel._can_record_outputs

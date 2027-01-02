@@ -12,6 +12,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import ForwardTraits, Objective
 from gptqmodel_torch.log_mel_encoder import log_mel_embeddings
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -290,6 +291,7 @@ class _WhisperLM(WhisperModelBase):
 
 
 class WhisperForConditionalGeneration(_WhisperLM, WhisperGenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True)
     preserve_decoder_prefix = True
     text_traits = PAGED_TEXT
     def __init__(self, config):
@@ -338,6 +340,7 @@ class WhisperDecoderWrapper(WhisperModelBase):
 
 
 class WhisperForCausalLM(_WhisperLM, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True, inputs_embeds=True)
     text_traits = PAGED_TEXT
     main_input_name = "input_ids"
 
@@ -361,6 +364,7 @@ class WhisperForCausalLM(_WhisperLM, GenerationMixin):
 
 
 class WhisperForAudioClassification(WhisperModelBase):
+    objective = Objective.AUDIO_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config)
         self.encoder = WhisperEncoder(config)

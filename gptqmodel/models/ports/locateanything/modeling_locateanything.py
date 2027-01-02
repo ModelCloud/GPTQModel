@@ -11,6 +11,7 @@ import torch.nn.functional as F
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.init_state import is_initialized
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -44,6 +45,7 @@ class _LoRALinear(nn.Module):
 
 class _AdaptedModel(nn.Module):
     """Preserve the base_model.model prefix used by full adapter checkpoints."""
+    forward_traits = ForwardTraits()
 
     def __init__(self, module, rank, targets):
         super().__init__()
@@ -118,6 +120,7 @@ class LocateAnythingModelBase(TypedModelBase):
 
 
 class LocateAnythingForConditionalGeneration(LocateAnythingModelBase):
+    forward_traits = ForwardTraits(attention_mask=True, position_ids=True)
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"language_model.lm_head.weight": "language_model.model.token_embedding.weight"}
 

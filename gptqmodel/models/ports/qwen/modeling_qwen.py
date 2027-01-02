@@ -13,6 +13,8 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.cache_traits import MODEL_CACHE
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.text_traits import TextTraits
 
@@ -32,6 +34,8 @@ from .configuration_qwen import QWenConfig
 
 class QWenCache(DynamicCache):
     """NTK bases belong to one decoding sequence, never to the model."""
+    supports_beam_reorder = True
+
 
     def __init__(self):
         super().__init__()
@@ -305,7 +309,8 @@ class StopWordsLogitsProcessor(LogitsProcessor):
 
 class QWenLMHeadModel(QWenModelBase, GenerationMixin):
     # The forward creates QWenCache with NTK ownership.
-    supports_default_dynamic_cache = False
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True, inputs_embeds=True)
+    cache_traits = MODEL_CACHE
 
     @property
     def text_traits(self):

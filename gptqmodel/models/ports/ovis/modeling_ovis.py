@@ -9,6 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 from gptqmodel_torch.visual_prompt import VisualPreparation
 from gptqmodel_torch.visual_tokens import OVIS_IMAGE_ATOM_ID, OVIS_IMAGE_INDICATOR_IDS, OVIS_IMAGE_TOKEN_ID
@@ -147,6 +148,7 @@ class VisualTokenizer(nn.Module):
 
 
 class Ovis(TypedModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, inputs_embeds=True)
     visual_preparation = VisualPreparation.LEFT_PADDED_MERGE
     text_traits = PAGED_TEXT
     config_class = OvisConfig

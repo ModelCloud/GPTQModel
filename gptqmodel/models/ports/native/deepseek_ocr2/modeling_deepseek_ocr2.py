@@ -8,6 +8,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
@@ -66,9 +67,7 @@ class DeepseekOcr2SamVisionProj(nn.Module):
 
 
 class DeepseekOcr2SamVisionEncoder(GotOcr2VisionEncoder):
-    @classmethod
-    def _can_set_experts_implementation(cls):
-        return True
+    supports_experts = True
 
     @classmethod
     def _can_set_attn_implementation(cls):
@@ -91,9 +90,7 @@ class DeepseekOcr2SamVisionEncoder(GotOcr2VisionEncoder):
 
 
 class DeepseekOcr2VisionEncoder(NativeModelBase):
-    @classmethod
-    def _can_set_experts_implementation(cls):
-        return True
+    supports_experts = True
 
     config_class = DeepseekOcr2VisionEncoderConfig
     attn_features = SDPA
@@ -127,9 +124,7 @@ class DeepseekOcr2VisionEncoder(NativeModelBase):
 
 
 class DeepseekOcr2VisionModel(NativeModelBase):
-    @classmethod
-    def _can_set_experts_implementation(cls):
-        return True
+    supports_experts = True
 
     config_class = DeepseekOcr2VisionConfig
     attn_features = SDPA
@@ -182,9 +177,7 @@ class DeepseekOcr2TextModel(DeepseekOcr2TextModelBase, DeepseekV3Model):
 
 
 class DeepseekOcr2ModelBase(NativeModelBase):
-    @classmethod
-    def _can_set_experts_implementation(cls):
-        return True
+    supports_experts = True
 
     config_class = DeepseekOcr2Config
     input_modalities = ("image", "text")
@@ -274,6 +267,7 @@ class DeepseekOcr2Model(ImageTokenDecoder, DeepseekOcr2ModelBase):
 
 
 class DeepseekOcr2ForConditionalGeneration(ImageTokenGeneration, DeepseekOcr2ModelBase, GenerationMixin):
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     decoder_type = DeepseekOcr2Model
     output_type = DeepseekOcr2CausalLMOutputWithPast
