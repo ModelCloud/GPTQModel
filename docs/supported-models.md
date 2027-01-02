@@ -488,6 +488,11 @@ table, optional embedding projection and layer norms stay dense.
 
 ### MPNet encoder
 
+Load [Microsoft MPNet Base](https://huggingface.co/microsoft/mpnet-base) as
+`MPNetForMaskedLM` to score masked tokens. GPTQ and AWQ leave the vocabulary
+decoder tied to the input embeddings. If tokenizer metadata omits the padding
+token, set it to `<pad>` before batching examples.
+
 Load a standalone `MPNetModel` checkpoint with its pooler. For
 [all-mpnet-base-v2](https://huggingface.co/sentence-transformers/all-mpnet-base-v2),
 set `architectures` to `["MPNetModel"]` in a local copy because the published

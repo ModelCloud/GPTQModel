@@ -22,13 +22,13 @@ from gptqmodel.models.ports.mpnet.checkpoint import checkpoint_key
 from gptqmodel.models.ports.native.auto import NativeModel
 
 
-def checkpoint(path):
+def checkpoint(path, architecture="MPNetModel", tied=True):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
     config = oracle.MPNetConfig(
-        vocab_size=32, hidden_size=32, intermediate_size=64, num_attention_heads=4,
+        tie_word_embeddings=tied, vocab_size=32, hidden_size=32, intermediate_size=64, num_attention_heads=4,
         max_position_embeddings=180, num_hidden_layers=2, attn_implementation="eager",
     )
-    reference = oracle.MPNetModel(config).eval()
+    reference = getattr(oracle, architecture)(config).eval()
     reference.save_pretrained(path)
     words = ["<s>", "<pad>", "</s>", "[UNK]", "<mask>", "hello", "world"]
     (path / "vocab.txt").write_text("\n".join(words) + "\n")
@@ -59,9 +59,26 @@ def test_mpnet_relative_bias(tmp_path):
     torch.testing.assert_close(result, reference(inputs_embeds=embeds, **batch, return_dict=False))
 
 
+@pytest.mark.parametrize("tied", [True, False])
+@torch.inference_mode()
+def test_mpnet_masked_prediction(tmp_path, tied):
+    reference, batch = checkpoint(tmp_path, "MPNetForMaskedLM", tied)
+    model = mpnet_definition(["MPNetForMaskedLM"]).loader.load(tmp_path, attn_implementation="eager").eval()
+    assert (model.get_input_embeddings().weight is model.get_output_embeddings().weight) == tied
+    labels = torch.full_like(batch["input_ids"], -100)
+    labels[:, 1] = batch["input_ids"][:, 1]
+    batch["input_ids"][:, 1] = 4
+    batch.update(labels=labels, output_hidden_states=True, output_attentions=True)
+    actual, expected = model(**batch), reference(**batch)
+    for key in ("loss", "logits", "hidden_states", "attentions"):
+        torch.testing.assert_close(actual[key], expected[key])
+
+
+@pytest.mark.parametrize("architecture", ["MPNetModel", "MPNetForMaskedLM"])
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-def test_mpnet_packing(tmp_path, method):
-    reference, batch = checkpoint(tmp_path)
+def test_mpnet_packing(tmp_path, method, architecture):
+    reference, batch = checkpoint(tmp_path, architecture)
+    prefix = "" if architecture == "MPNetModel" else "mpnet."
     cpu = PlacementConfig(device="cpu")
     options = {
         "backend": BACKEND.TORCH, "hub": HubConfig(offline=True), "dtypes": DtypeConfig(compute=torch.bfloat16),
@@ -74,9 +91,12 @@ def test_mpnet_packing(tmp_path, method):
     packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
     targets = {name for name, mod in packed.model.named_modules() if hasattr(mod, "qweight")}
     assert len(targets) == 12
-    assert all(name.startswith("encoder.layer.") for name in targets)
+    assert all(name.startswith(prefix + "encoder.layer.") for name in targets)
     torch.testing.assert_close(
-        packed.model.encoder.relative_attn_bias.weight, reference.encoder.relative_attention_bias.weight.bfloat16(),
+        packed.model.get_submodule(prefix + "encoder").relative_attn_bias.weight,
+        reference.get_submodule(prefix + "encoder").relative_attention_bias.weight.bfloat16(),
     )
+    if prefix:
+        assert packed.model.get_input_embeddings().weight is packed.model.get_output_embeddings().weight
     with torch.inference_mode():
         torch.testing.assert_close(packed(**batch).to_tuple(), wrapped(**batch).to_tuple(), atol=0, rtol=0)
