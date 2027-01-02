@@ -537,6 +537,10 @@ def local_model_loader_for_config(payload):
         from .definitions.mobilevit import mobilevit_definition
 
         return mobilevit_definition(payload.get("architectures")).loader
+    if payload.get("model_type") == "doge" and payload.get("architectures") == ["DogeForSequenceClassification"]:
+        from .definitions.doge import DogeClassificationQModel
+
+        return DogeClassificationQModel.loader
     if payload.get("model_type") == "ctrl" and payload.get("architectures") == ["CTRLForSequenceClassification"]:
         from .definitions.ctrl import CTRLClassificationQModel
 

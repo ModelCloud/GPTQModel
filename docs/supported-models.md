@@ -55,7 +55,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [DeepSeek-VL Hybrid 7B](#deepseek-vl-hybrid) | `deepseek_vl_hybrid` |
 | DiffLlama | `diffllama` |
 | DiffusionGemma | `diffusion_gemma` |
-| Doge | `doge` |
+| Doge | `doge` (causal LM and sequence classification) |
 | Dory | `dory` |
 | Dots1 / Dots3 Note | `dots1`, `dots3_note`, `dots3_note_text` |
 | Dots OCR | `dots_ocr` |
