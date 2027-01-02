@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import replace
+
 from gptqmodel import capabilities as caps
 
 from ..local import DecoderCheckpointLoader
@@ -33,7 +35,19 @@ class ModernBertQModel(ModernBertDecoderQModel):
         return name
 
 
+class ModernBertMaskedQModel(ModernBertQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+    loader = replace(ModernBertQModel.loader, model_class="gptqmodel.models.ports.modernbert.modeling.ModernBertForMaskedLM")
+    module_tree = ["model", *ModernBertQModel.module_tree]
+    calibration_device_modules = ("model.embeddings", "model.rotary_emb", "head")
+    lm_head = "decoder"
+    pre_lm_head_norm_module = "head.norm"
+
+
 def modernbert_definition(architectures):
+    if architectures == ["ModernBertForMaskedLM"]:
+        return ModernBertMaskedQModel
     if not architectures or architectures == ["ModernBertModel"]:
         return ModernBertQModel
     raise ValueError(f"Unsupported ModernBERT architecture: {architectures}")

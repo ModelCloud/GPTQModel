@@ -5489,6 +5489,10 @@ and prompts for calibration through the checkpoint processor.
 
 ### ModernBERT
 
+For masked token prediction, load [ModernBERT-base](https://huggingface.co/answerdotai/ModernBERT-base)
+and tokenize a sentence containing `[MASK]` with the loaded tokenizer. Select
+`logits` at each mask position. The prediction head and vocabulary decoder stay dense.
+
 Load a `ModernBertModel` encoder checkpoint with `GPTQModel.load` and pass
 `input_ids` and a two-dimensional `attention_mask` to obtain `last_hidden_state`.
 The encoder alternates global attention with bidirectional local windows.

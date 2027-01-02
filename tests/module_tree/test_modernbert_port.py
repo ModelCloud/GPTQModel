@@ -17,17 +17,17 @@ from gptqmodel import (
     HubConfig,
     PlacementConfig,
 )
-from gptqmodel.models.definitions.modernbert import ModernBertQModel
+from gptqmodel.models.definitions.modernbert import ModernBertQModel, modernbert_definition
 
 
-def checkpoint(path):
+def checkpoint(path, architecture="ModernBertModel", **kwargs):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
     config = oracle.ModernBertConfig(
         vocab_size=32, hidden_size=32, intermediate_size=64, num_attention_heads=4, num_hidden_layers=3,
         local_attention=4, pad_token_id=0, bos_token_id=2, eos_token_id=3, cls_token_id=2, sep_token_id=3,
-        attn_implementation="eager",
+        attn_implementation="eager", **kwargs,
     )
-    reference = oracle.ModernBertModel(config).eval()
+    reference = getattr(oracle, architecture)(config).eval()
     reference.save_pretrained(path)
     (path / "vocab.txt").write_text("[PAD]\n[UNK]\n[CLS]\n[SEP]\n[MASK]\nhello\nworld\n")
     (path / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "BertTokenizer"}))
@@ -47,8 +47,10 @@ def test_modernbert_bidirectional_windows(tmp_path):
 
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-def test_modernbert_packed_encoder(tmp_path, method):
-    _, batch = checkpoint(tmp_path)
+@pytest.mark.parametrize("architecture", ["ModernBertModel", "ModernBertForMaskedLM"])
+def test_modernbert_packed_encoder(tmp_path, method, architecture):
+    _, batch = checkpoint(tmp_path, architecture)
+    prefix = "" if architecture == "ModernBertModel" else "model."
     cpu = PlacementConfig(device="cpu")
     options = {
         "backend": BACKEND.TORCH, "hub": HubConfig(offline=True), "dtypes": DtypeConfig(compute=torch.bfloat16),
@@ -62,8 +64,24 @@ def test_modernbert_packed_encoder(tmp_path, method):
     packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
     targets = {name for name, mod in packed.model.named_modules() if hasattr(mod, "qweight")}
     assert targets == {
-        f"layers.{i}.{projection}" for i in range(3)
+        f"{prefix}layers.{i}.{projection}" for i in range(3)
         for projection in ("self_attn.fused_qkv", "self_attn.out", "mlp.fused_gate_up", "mlp.down")
     }
     with torch.inference_mode():
         torch.testing.assert_close(packed(**batch).to_tuple(), wrapped(**batch).to_tuple(), atol=0, rtol=0)
+    if architecture == "ModernBertForMaskedLM":
+        assert packed.model.decoder.weight is packed.model.get_input_embeddings().weight
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize("tied,sparse", [(True, False), (False, True)])
+def test_modernbert_masked_predictions(tmp_path, tied, sparse):
+    architecture = "ModernBertForMaskedLM"
+    reference, batch = checkpoint(tmp_path, architecture, tie_word_embeddings=tied, sparse_prediction=sparse)
+    model = modernbert_definition([architecture]).loader.load(tmp_path, attn_implementation="eager").eval()
+    assert (model.decoder.weight is model.get_input_embeddings().weight) is tied
+    labels = batch["input_ids"].masked_fill(batch["input_ids"] != 5, -100)
+    expected = reference(**batch, labels=labels)
+    actual = model(**batch, labels=labels)
+    torch.testing.assert_close(actual.logits, expected.logits)
+    torch.testing.assert_close(actual.loss, expected.loss)
