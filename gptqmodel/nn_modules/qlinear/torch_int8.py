@@ -1341,14 +1341,13 @@ class TorchInt8Linear(GPTQQuantLinear):
         # Oversized panels accept consecutive column slices from each tile.
         panel_rows = width // pack_factor
         ordered = (
-            packed_rows * pack_factor == self.in_features
+            packed_rows == (self.in_features + pack_factor - 1) // pack_factor
             and torch.equal(input_perm, torch.arange(self.in_features))
         )
         direct = (
             ordered and uniform and group_lengths == group_widths
             and panel_rows > 0 and width % pack_factor == 0
         )
-        stream_ragged = ordered and not uniform
         group_offsets = None
         if direct:
             # Prefer half-size tiles to bound the simultaneous shift and byte buffers.
@@ -1356,11 +1355,12 @@ class TorchInt8Linear(GPTQQuantLinear):
                 chunk_rows = max(panel_rows, chunk_rows // 2)
                 chunk_rows -= chunk_rows % panel_rows
             grouped_codes = torch.empty((num_groups, self.out_features, width), dtype=torch.int8)
-        elif stream_ragged:
+        elif ordered:
             # Ordered channels advance monotonically through the flat panels.
             grouped_codes = torch.empty(self.out_features * sum(group_widths), dtype=torch.int8)
-            group_offsets = torch.tensor((0, *group_widths), dtype=torch.int64).cumsum(0)
-            group_offsets.mul_(self.out_features)
+            if not uniform:
+                group_offsets = torch.tensor((0, *group_widths), dtype=torch.int64).cumsum(0)
+                group_offsets.mul_(self.out_features)
             group = column = offset = 0
         else:
             inverse_perm = torch.argsort(input_perm, stable=True)
@@ -1393,7 +1393,7 @@ class TorchInt8Linear(GPTQQuantLinear):
                 panels = grouped_codes[row_start // panel_rows:row_stop // panel_rows]
                 panels.copy_(signed.view(-1, width, self.out_features).transpose(1, 2))
                 del panels
-            elif stream_ragged:
+            elif ordered:
                 start = 0
                 while start < signed.shape[0]:
                     length, width = group_lengths[group], group_widths[group]
@@ -1417,7 +1417,11 @@ class TorchInt8Linear(GPTQQuantLinear):
         # keeps the single dense ``[G, N, W]`` tensor; unequal widths use one
         # flat buffer with per-group element offsets, so a short or empty group
         # cannot inflate every other group (#5824).
-        if not direct and not stream_ragged:
+        if ordered and uniform and not direct:
+            # The tile writer already filled each panel's padding. Restore
+            # the dense runtime shape without allocating another code plane.
+            grouped_codes = grouped_codes.view(num_groups, self.out_features, group_widths[0])
+        elif not ordered:
             if uniform and group_lengths == group_widths:
                 grouped_codes = ordered_codes.reshape(
                     num_groups, group_widths[0], self.out_features

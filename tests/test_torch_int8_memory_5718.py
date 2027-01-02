@@ -275,22 +275,23 @@ def test_repack_releases_row_major_codes_before_affine_expansion():
 
 
 @pytest.mark.parametrize(
-    "group_size,ragged",
-    [(-1, False)] + [(size, ragged) for size in (16, 32, 64, 128) for ragged in (False, True)],
+    "group_size,ragged,k",
+    [(-1, False, 256), (32, False, 252), (32, False, 250), (32, True, 250)]
+    + [(size, ragged, 256) for size in (16, 32, 64, 128) for ragged in (False, True)],
 )
-def test_transform_skips_full_ordered_staging(monkeypatch, group_size, ragged):
+def test_transform_skips_full_ordered_staging(monkeypatch, group_size, ragged, k):
     from torch.utils._python_dispatch import TorchDispatchMode
 
     from gptqmodel.nn_modules.qlinear import torch_int8
 
-    k, n = 256, 128
+    n = 128
     # Three packed rows cross panel boundaries and leave a short final tile.
     monkeypatch.setattr(torch_int8, "_INT8_TRANSFORM_CHUNK_BYTES", 3 * 4 * n * 4)
     module = TorchInt8Linear(
         bits=8, group_size=group_size, sym=True, desc_act=False, in_features=k, out_features=n
     )
     width = k if group_size == -1 else group_size
-    lengths = [width] * (k // width)
+    lengths = [min(width, k - start) for start in range(0, k, width)]
     if ragged:
         lengths[:2] = [width - 3, width + 3]
         if len(lengths) >= 4:
@@ -312,8 +313,11 @@ def test_transform_skips_full_ordered_staging(monkeypatch, group_size, ragged):
         module.transform_cpu(torch.float32)
     lanes = torch.stack([(words >> shift) & 255 for shift in range(0, 32, 8)], dim=1)
     expected = []
-    for rows in lanes.reshape(k, n).split(lengths):
+    for rows in lanes.reshape(-1, n)[:k].split(lengths):
         panel = (rows.T - 128).to(torch.int8)
         expected.append(torch.nn.functional.pad(panel, (0, -rows.shape[0] % 8), value=-128).flatten())
+    if not ragged:
+        assert module.int8_weight_gnk.shape == (len(lengths), n, width)
+        assert getattr(module, "int8_group_offsets", None) is None
     assert torch.equal(module.int8_weight_gnk.flatten(), torch.cat(expected))
     assert torch.equal(module.state_dict()["qweight"], words)
