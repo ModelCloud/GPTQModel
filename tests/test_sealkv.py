@@ -3027,7 +3027,8 @@ def test_replay_without_driver_uses_returned_storage(dtype, monkeypatch):
 
 
 @pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
-def test_sealkv_replay_stages_one_fragmented_group():
+@pytest.mark.parametrize("singleton", [False, True])
+def test_sealkv_replay_stages_one_fragmented_group(singleton):
     config = LlamaConfig(head_dim=128, num_attention_heads=8, num_key_value_heads=8, num_hidden_layers=1)
     layer = make_kv_quant_cache(config, SealKVConfig(bits=KVBitsConfig(4, 3))).layers[0]
     empty = torch.empty(1, 8, 0, 128, device="cuda", dtype=torch.float16)
@@ -3037,7 +3038,7 @@ def test_sealkv_replay_stages_one_fragmented_group():
     edge = {"k": empty, "v": empty}
     count = layer._cuda_block_group_limit()
     blocks = []
-    for _ in range(2 * count):
+    for _ in range(1 if singleton else 2 * count):
         record = {}
         for name, bits in (("k", 4), ("v", 3)):
             record[name + "_codes"] = torch.randint(256, (1, 8, 16, 16 * bits), device="cuda", dtype=torch.uint8)
@@ -3045,11 +3046,19 @@ def test_sealkv_replay_stages_one_fragmented_group():
             record[name + "_scale"] = torch.rand(1, 8, 16, 1, device="cuda", dtype=torch.bfloat16)
             record[name + "_step"] = torch.rand(1, 8, 1, 1, device="cuda", dtype=torch.bfloat16)
         blocks.append(record)
-    chunks = [edge, *blocks, edge]
+    if singleton:
+        prefix = {name: empty.new_ones(1, 8, layer.sink_size, 128) for name in ("k", "v")}
+        tail = {name: empty.new_zeros(1, 8, layer.window, 128) for name in ("k", "v")}
+        chunks = [prefix, *blocks, tail]
+    else:
+        chunks = [edge, *blocks, edge]
     expected = layer._materialize_direct(chunks)
-    peak, actual = _peak_delta(lambda: layer._materialize_cuda(chunks))
+    peak, actual = _peak_delta(lambda: layer._materialize(chunks))
     for got, want in zip(actual, expected):
         assert torch.equal(got, want)
+    if singleton:
+        assert peak * MIB == sum(t.nbytes for t in actual)
+        return
     staging = count * sum(t.nbytes for t in blocks[0].values())
     assert peak * MIB <= sum(t.nbytes for t in actual) + staging + 65536
 
