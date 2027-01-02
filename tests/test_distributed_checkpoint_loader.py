@@ -96,3 +96,64 @@ def test_missing_local_weight_is_rejected(tmp_path):
     write_safetensors(tmp_path / "model.safetensors", tensors)
     with pytest.raises(ValueError, match="Missing local checkpoint weight"):
         load_distributed_checkpoint(tmp_path, _context())
+
+
+def _moe_checkpoint(path):
+    config = NativeConfig.build(
+        "qwen3_moe", hidden_size=16, num_attention_heads=4, num_key_value_heads=2, num_hidden_layers=2,
+        vocab_size=32, intermediate_size=32, head_dim=4, num_experts=4, num_experts_per_tok=2,
+        moe_intermediate_size=12, tie_word_embeddings=False,
+    )
+    model = NativeForCausalLM.build(config).eval()
+    config.save(path)
+    tensors = {}
+    for key, tensor in model.state_dict().items():
+        if ".experts." not in key:
+            tensors[key.replace(".mlp.router.", ".mlp.gate.")] = tensor
+            continue
+        prefix, projection = key.rsplit(".", 1)
+        parts = ("gate", "up") if projection == "gate_up_proj" else ("down",)
+        for index, expert in enumerate(tensor):
+            for part, value in zip(parts, expert.chunk(len(parts), dim=0), strict=True):
+                tensors[f"{prefix}.{index}.{part}_proj.weight"] = value.clone()
+    return model, tensors
+
+
+@pytest.mark.parametrize("tp,pp,rank", [(1, 1, 0), (2, 2, 0), (2, 2, 3)])
+def test_stream_split_experts_directly_into_local_banks(tmp_path, tp, pp, rank, monkeypatch):
+    original, tensors = _moe_checkpoint(tmp_path)
+    write_safetensors(tmp_path / "model.safetensors", tensors)
+    before = {p: p.read_bytes() for p in tmp_path.iterdir()}
+    read = TensorRef.load
+    rows = {}
+
+    def record_slice(ref, **kwargs):
+        rows[ref.name] = kwargs.get("rows")
+        return read(ref, **kwargs)
+
+    monkeypatch.setattr(TensorRef, "load", record_slice)
+    model = load_distributed_checkpoint(tmp_path, _context(rank, tp, pp)).model
+    stage, lane = divmod(rank, tp)
+    expected = original.model.layers[stage].mlp
+    local = model.model.layers[stage].mlp
+    gate, up = expected.experts.gate_up_proj.chunk(2, dim=1)
+    fused = torch.cat((gate.chunk(tp, 1)[lane], up.chunk(tp, 1)[lane]), dim=1)
+    torch.testing.assert_close(local.experts.gate_up_proj, fused, rtol=0, atol=0)
+    torch.testing.assert_close(local.experts.down, expected.experts.down.chunk(tp, 2)[lane], rtol=0, atol=0)
+    torch.testing.assert_close(local.router.weight, expected.router.weight, rtol=0, atol=0)
+    if pp > 1:
+        assert not any(f".layers.{1 - stage}." in name for name in rows)
+        assert rows[f"model.layers.{stage}.mlp.experts.0.gate_proj.weight"] == (lane * 6, lane * 6 + 6)
+    else:
+        ids = torch.tensor([[2, 1, 5]])
+        with torch.no_grad():
+            torch.testing.assert_close(model(ids).logits, original(ids).logits)
+    assert {p: p.read_bytes() for p in tmp_path.iterdir()} == before
+
+
+def test_incomplete_expert_bank_rejected(tmp_path):
+    _, tensors = _moe_checkpoint(tmp_path)
+    del tensors["model.layers.0.mlp.experts.1.gate_proj.weight"]
+    write_safetensors(tmp_path / "model.safetensors", tensors)
+    with pytest.raises(ValueError, match="Incomplete expert projections"):
+        load_distributed_checkpoint(tmp_path, _context())
