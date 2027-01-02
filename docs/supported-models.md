@@ -415,6 +415,11 @@ Tokenize a sentence containing `<mask>` and read `logits` at the mask position.
 For loss, pass the original token IDs as `labels` at masked positions and
 `-100` elsewhere. The prediction head and its tied embeddings stay dense.
 
+For sequence classification, load a `RobertaPreLayerNormForSequenceClassification`
+checkpoint and pad on the right. The dense classifier scores the first token
+and returns one row of `logits` per example. Read `config.id2label` to map
+class indices to the checkpoint's labels.
+
 GPTQ and AWQ pack the query, key, value, attention output and both feed-forward
 projections per encoder block. Embeddings, normalization and pooling stay
 dense. `RobertaPreLayerNormForCausalLM` uses the existing decoder route.
