@@ -1619,7 +1619,13 @@ yields 49 tokens of width 768 in `features.last_hidden_state` and a
 768-element `features.pooler_output`. The five channel-last maps in
 `features.reshaped_hidden_states` cover the patch stem and four stage outputs.
 
-Both variants use the Tiny stage depths 1, 2, 7 and 2.
+For a checkpoint saved with `architectures=["HieraBackbone"]`, use
+`model(**inputs).feature_maps` for channel-first maps. Choose stages through
+`out_features` or `out_indices` when preparing the checkpoint. Each selected
+stage needs its own normalization weights. The backbone passes raster-order
+patches to the encoder and reconstructs spatial maps after each selected stage.
+
+All three variants use the Tiny stage depths 1, 2, 7 and 2.
 Calibrate on dictionaries of `pixel_values`. Use 4-bit GPTQ or AWQ groups
 of 32 to accommodate the 96-channel first stage. Both methods pack 48
 projections across all 12 blocks, including the combined query, key and

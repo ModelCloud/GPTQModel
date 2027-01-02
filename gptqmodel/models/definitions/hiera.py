@@ -43,6 +43,14 @@ class HieraFeaturesQModel(HieraQModel):
     lm_head = "final_layernorm"
 
 
+class HieraBackboneQModel(HieraFeaturesQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
+    loader = replace(HieraQModel.loader, model_class="gptqmodel.models.ports.hiera.modeling.HieraBackbone")
+    lm_head = "hidden_states_norms"
+
+
 class HieraMaskedQModel(HieraQModel):
     TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.EAGER
@@ -53,6 +61,8 @@ class HieraMaskedQModel(HieraQModel):
 
 
 def hiera_definition(architectures):
+    if architectures and list(architectures) == ["HieraBackbone"]:
+        return HieraBackboneQModel
     if architectures and list(architectures) == ["HieraModel"]:
         return HieraFeaturesQModel
     return HieraMaskedQModel if architectures and list(architectures) == ["HieraForPreTraining"] else HieraQModel

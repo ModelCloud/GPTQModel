@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from ..backbone import BackboneOutput
 from ..model_entry import TypedModelBase
 from ..runtime import ImageClassifierOutput, ModelOutput, can_return_tuple
 from ..runtime import initialization as init
@@ -17,6 +18,7 @@ from .configuration import HieraConfig
 class HieraEmbeddings(nn.Module):
     def __init__(self, config):
         super().__init__()
+        self.backbone = tuple(config.architectures or ()) == ("HieraBackbone",)
         self.patch_embedding = nn.Conv2d(
             config.channels,
             config.embed_dim,
@@ -30,6 +32,9 @@ class HieraEmbeddings(nn.Module):
         grid = self.patch_embedding(pixels.to(self.patch_embedding.weight.dtype))
         batch, width, height, length = grid.shape
         tokens = grid.flatten(2).transpose(1, 2) + self.position_embedding
+        # Backbone checkpoints feed raster-order patches directly into the encoder.
+        if self.backbone:
+            return tokens
         # Put the three pairs of intra-unit row/column bits in pooling order.
         # The innermost token index then enumerates independent mask units.
         tiles = tokens.reshape(batch, height // 8, 2, 2, 2, length // 8, 2, 2, 2, width)
@@ -132,6 +137,17 @@ class HieraBase(TypedModelBase):
         self.embeddings = HieraEmbeddings(config)
         self.encoder = HieraEncoder(config)
 
+    def _spatial(self, tokens):
+        # Stitch the interleaved mask units into a channel-last feature map.
+        height, width = (n // 8 for n in self.config.grid_size)
+        units = _units(tokens, height * width).unflatten(1, (height, width))
+        return units.transpose(2, 3).flatten(1, 2).flatten(2, 3)
+
+    def _encode(self, pixel_values, output_hidden_states, output_attentions):
+        if pixel_values.shape[1:] != (self.config.channels, *self.config.image_size):
+            raise ValueError("Hiera requires batched channel-first pixels at the configured image size")
+        return self.encoder(self.embeddings(pixel_values), output_hidden_states, output_attentions)
+
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, HieraEmbeddings):
@@ -150,17 +166,32 @@ class HieraModelOutput(ModelOutput):
     reshaped_hidden_states: tuple | None = None
 
 
+class HieraBackbone(HieraBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.hidden_states_norms = nn.ModuleDict({
+            name: nn.LayerNorm(config.embed_dim << max(0, i - 1))
+            for i, name in zip(config.out_indices, config.out_features)
+        })
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, pixel_values, output_hidden_states=False, output_attentions=False, **kwargs):
+        _, hidden, attentions = self._encode(pixel_values, True, output_attentions)
+        maps = tuple(
+            norm(self._spatial(hidden[i])).permute(0, 3, 1, 2).contiguous()
+            for i, norm in zip(self.config.out_indices, self.hidden_states_norms.values())
+        )
+        return BackboneOutput(maps, hidden if output_hidden_states else None, attentions)
+
+
 class HieraFeatureBase(HieraBase):
     def __init__(self, config):
         super().__init__(config)
         self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
 
     def _features(self, pixel_values, output_hidden_states, output_attentions):
-        if pixel_values.shape[1:] != (self.config.channels, *self.config.image_size):
-            raise ValueError("Hiera requires batched channel-first pixels at the configured image size")
-        states, hidden, attentions = self.encoder(
-            self.embeddings(pixel_values), output_hidden_states, output_attentions
-        )
+        states, hidden, attentions = self._encode(pixel_values, output_hidden_states, output_attentions)
         return states, self.final_layernorm(states.mean(dim=1)), hidden, attentions
 
 
@@ -170,12 +201,6 @@ class HieraModel(HieraFeatureBase):
     def __init__(self, config):
         super().__init__(config)
         self.post_init()
-
-    def _spatial(self, tokens):
-        # Stitch the interleaved mask units into a channel-last feature map.
-        height, width = (n // 8 for n in self.config.grid_size)
-        units = _units(tokens, height * width).unflatten(1, (height, width))
-        return units.transpose(2, 3).flatten(1, 2).flatten(2, 3)
 
     @can_return_tuple
     def forward(self, pixel_values, output_hidden_states=False, output_attentions=False, **kwargs):
