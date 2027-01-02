@@ -848,15 +848,17 @@ class MarlinLinear(GPTQQuantLinear):
             codes = unpack_rows(qweight[word_start:word_stop], self.bits)
             codes = codes[: row_stop - row_start]
             row_groups = groups[row_start:row_stop]
+            # This fresh FP32 slice can hold the equally wide INT32 zeros
+            # until subtraction, then scales until the final multiplication.
+            rows = weight[row_start:row_stop]
             if self.sym:
                 codes.sub_(1 << (self.bits - 1))
             else:
-                codes.sub_(zeros.index_select(0, row_groups))
-            torch.mul(
-                codes,
-                scales_f.index_select(0, row_groups),
-                out=weight[row_start:row_stop],
-            )
+                zero_rows = rows.view(torch.int32)
+                torch.index_select(zeros, 0, row_groups, out=zero_rows)
+                codes.sub_(zero_rows)
+            torch.index_select(scales_f, 0, row_groups, out=rows)
+            torch.mul(codes, rows, out=rows)
             del codes
         return weight
 
