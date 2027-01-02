@@ -408,7 +408,8 @@ EXL3 supports 1.5, 2.5, and 3.5 bits per weight with `mul1` and 2.5, 3.0, and 3.
 - **Keep the Marlin bias in the checkpoint.** The native Marlin kernel adds the
   bias to its FP32 accumulator, so the buffer keeps its checkpoint width and
   order and the padded, permuted operand is derived per launch; see
-  [Marlin bias epilogue and storage](https://github.com/ModelCloud/GPTQModel/blob/main/docs/marlin-bias-epilogue.md).
+  [Marlin bias epilogue and storage](https://github.com/ModelCloud/GPTQModel/blob/main/docs/marlin-bias-epilogue.md) and
+  [GPTQ weight padding](docs/marlin-tile-schedule.md#preparing-gptq-weights-for-tile-alignment).
 - **Measure before deploying.** Evaluate perplexity and downstream tasks, compare
   against a non-quantized baseline, and test prompts representative of your users.
   Compression settings trade model size, calibration cost, speed, and quality.
