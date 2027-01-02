@@ -1416,7 +1416,8 @@ def unpack_cols(packed: torch.Tensor, bits: int, *, planar: bool = False) -> tor
     # lanes are enough for every packed width this path accepts.
     compute_dtype = torch.int32 if pack_bits <= 32 else torch.int64
     shifts = torch.arange(pack_factor, device=packed.device, dtype=compute_dtype) * bits
-    fields = (packed.to(compute_dtype).unsqueeze(-1) >> shifts) & mask
+    fields = (packed.to(compute_dtype).unsqueeze(-1) >> shifts)
+    fields.bitwise_and_(mask)  # The shift owns fresh storage, even for strided inputs.
     return fields.to(torch.int32).reshape(rows, cols * pack_factor)
 
 
@@ -1461,7 +1462,8 @@ def unpack_rows(packed: torch.Tensor, bits: int, *, planar: bool = False) -> tor
     # Row-packed variant: field `i` of packed row `r` becomes row `r * pf + i`.
     compute_dtype = torch.int32 if pack_bits <= 32 else torch.int64
     shifts = torch.arange(pack_factor, device=packed.device, dtype=compute_dtype) * bits
-    fields = (packed.to(compute_dtype).unsqueeze(1) >> shifts.reshape(pack_factor, 1)) & mask
+    fields = (packed.to(compute_dtype).unsqueeze(1) >> shifts.reshape(pack_factor, 1))
+    fields.bitwise_and_(mask)  # The shift owns fresh storage, even for strided inputs.
     return fields.to(torch.int32).reshape(rows * pack_factor, cols)
 
 
