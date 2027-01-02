@@ -6370,6 +6370,10 @@
       "definition": "MinistralQModel",
       "reason": "Definition does not opt this model type into projection fusion."
     },
+    "modernbert": {
+      "definition": "ModernBertQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
     "modernbert-decoder": {
       "definition": "ModernBertDecoderQModel",
       "reason": "Definition does not opt this model type into projection fusion."

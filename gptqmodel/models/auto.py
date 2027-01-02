@@ -501,6 +501,7 @@ from .definitions.jais2 import Jais2QModel  # noqa: E402
 from .definitions.jetmoe import JetMoeClassificationQModel, JetMoeQModel  # noqa: E402
 from .definitions.mamba_ssm import Mamba2QModel, MambaQModel  # noqa: E402
 from .definitions.mellum import MellumQModel  # noqa: E402
+from .definitions.modernbert import ModernBertQModel, modernbert_definition  # noqa: E402
 from .definitions.modernbert_decoder import ModernBertDecoderQModel, modernbert_decoder_definition  # noqa: E402
 from .definitions.roberta_prelayernorm import roberta_prelayernorm_definition  # noqa: E402
 from .definitions.roformer import roformer_definition  # noqa: E402
@@ -791,6 +792,7 @@ MODEL_MAP = {
     "mellum": MellumQModel,
     "minimax_m3_vl_text": MiniMaxM3VLTextQModel,
     "ministral": MinistralQModel,
+    "modernbert": ModernBertQModel,
     "modernbert-decoder": ModernBertDecoderQModel,
     "moshi": MoshiQModel,
     "moonshine": MoonshineQModel,
@@ -1564,6 +1566,7 @@ DEFINITION_ROUTES = {
     "megatron-bert": by_head(megatron_bert_definition),
     "mobilebert": by_head(mobilebert_definition),
     "mobilevit": by_head(mobilevit_definition),
+    "modernbert": by_head(modernbert_definition),
     "modernbert-decoder": by_head(modernbert_decoder_definition),
     "mpnet": by_head(mpnet_definition),
     "openai-gpt": exact_head({

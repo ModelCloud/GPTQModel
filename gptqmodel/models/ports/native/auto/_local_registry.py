@@ -122,6 +122,7 @@ _DECODERS = {
     "mamba2": "mamba_ssm.Mamba2",
     "mellum": "mellum.Mellum",
     "mpnet": "mpnet.modeling.MPNet",
+    "modernbert": "modernbert.modeling.ModernBert",
     "modernbert-decoder": "modernbert_decoder.ModernBertDecoder",
     "moshi": "moshi.Moshi",
     "nanochat": "nanochat.NanoChat",

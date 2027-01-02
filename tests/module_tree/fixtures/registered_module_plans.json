@@ -132,6 +132,7 @@
     "nemotron": "NemotronQModel",
     "kyutai_speech_to_text": "KyutaiSpeechToTextQModel",
     "moshi": "MoshiQModel",
+    "modernbert": "ModernBertQModel",
     "modernbert-decoder": "ModernBertDecoderQModel",
     "ministral": "MinistralQModel",
     "minimax_m3_vl_text": "MiniMaxM3VLTextQModel",
@@ -2841,6 +2842,17 @@
         ["self_attn.out"],
         ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "ModernBertQModel/gptq": {
+      "layers": ["layers"],
+      "blocks": [
+        ["attn_norm:!"],
+        ["self_attn.fused_qkv"],
+        ["self_attn.out"],
+        ["mlp_norm:!"],
+        ["mlp.fused_gate_up"],
         ["mlp.down"]
       ]
     },
