@@ -50,3 +50,10 @@ class XmodQuestionAnsweringQModel(XmodSequenceQModel):
     SUPPORTS = caps.SDPA
     loader = replace(XmodEncoderQModel.loader, model_class="gptqmodel.models.ports.xmod.XmodForQuestionAnswering")
     lm_head = "qa_outputs"
+
+
+class XmodMultipleChoiceQModel(XmodSequenceQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+    loader = replace(XmodEncoderQModel.loader, model_class="gptqmodel.models.ports.xmod.XmodForMultipleChoice")
+    lm_head = "classifier"

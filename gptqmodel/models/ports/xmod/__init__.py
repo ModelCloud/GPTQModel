@@ -18,6 +18,7 @@ from ..native.roberta.modeling_roberta import (
     RobertaPooler,
 )
 from ..runtime import BaseModelOutputWithPooling, can_return_tuple
+from ..runtime.multiple_choice import flatten_choices, multiple_choice_output
 
 
 class XmodModel(_Backbone):
@@ -114,3 +115,31 @@ class XmodForQuestionAnswering(RobertaForQuestionAnswering):
             position_ids=position_ids, inputs_embeds=inputs_embeds, lang_ids=lang_ids,
             start_positions=start_positions, end_positions=end_positions, **kwargs,
         )
+
+
+class XmodForMultipleChoice(RobertaModelBase):
+    config_class = XmodConfig
+    no_split_modules = XmodModel.no_split_modules
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.roberta = XmodModel(config)
+        self.dropout = nn.Dropout(config.hidden_dropout_prob)
+        self.classifier = nn.Linear(config.hidden_size, 1)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, lang_ids=None, labels=None, **kwargs):
+        choices, inputs = flatten_choices(input_ids, attention_mask, token_type_ids, position_ids, inputs_embeds)
+        if lang_ids is not None:
+            batch = (input_ids if input_ids is not None else inputs_embeds).shape[0]
+            if lang_ids.shape in ((batch,), (batch, 1)):
+                lang_ids = lang_ids.reshape(batch).repeat_interleave(choices)
+            elif lang_ids.shape == (batch, choices):
+                lang_ids = lang_ids.flatten()
+            elif lang_ids.shape != (batch * choices,):
+                raise ValueError("X-MOD requires one language ID per question or candidate")
+        encoded = self.roberta(**inputs, lang_ids=lang_ids, **kwargs)
+        scores = self.classifier(self.dropout(encoded.pooler_output))
+        return multiple_choice_output(scores, choices, encoded, labels)

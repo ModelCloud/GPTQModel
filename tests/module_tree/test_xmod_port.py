@@ -177,3 +177,40 @@ def test_xmod_span_scores_and_loss():
     torch.testing.assert_close(actual.hidden_states, expected.hidden_states)
     with pytest.raises(ValueError, match="start and end"):
         XmodForQuestionAnswering(XmodConfig(**options, num_labels=3))
+
+
+@torch.inference_mode()
+def test_xmod_choice_language_expansion():
+    from gptqmodel.models.definitions.xmod import XmodMultipleChoiceQModel
+    from gptqmodel.models.ports.xmod import XmodForMultipleChoice
+
+    reference = pytest.importorskip("transformers", minversion="5.26.0")
+    options = _TINY | {"architectures": ["XmodForMultipleChoice"]}
+    config = XmodConfig(**options)
+    assert local_model_loader_for_config(config.to_dict()) is XmodMultipleChoiceQModel.loader
+    assert select_model_definition("xmod", config) is XmodMultipleChoiceQModel
+    assert XmodMultipleChoiceQModel.module_tree == ["roberta", *XmodEncoderQModel.module_tree]
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(71)
+        oracle = reference.XmodForMultipleChoice(reference.XmodConfig(**options)).eval()
+        model = XmodForMultipleChoice(config).eval()
+    model.load_state_dict({checkpoint_key(k): t for k, t in oracle.state_dict().items()}, strict=True)
+    ids = torch.arange(2, 32).reshape(2, 3, 5)
+    ids[1, 0, -1] = 1
+    mask = ids.ne(1).long()
+    labels = torch.tensor([2, 1])
+    # Score each language separately to avoid relying on reference batch expansion.
+    scores = []
+    for i, language in enumerate(config.languages):
+        oracle.config.default_language = language
+        scores.append(oracle(input_ids=ids[i:i+1], attention_mask=mask[i:i+1]).logits)
+    expected = torch.cat(scores)
+    routes = torch.arange(2)
+    for langs in (routes, routes[:, None], routes[:, None].expand(-1, 3), routes.repeat_interleave(3)):
+        actual = model(ids, attention_mask=mask, labels=labels, lang_ids=langs)
+        torch.testing.assert_close(actual.logits, expected)
+        torch.testing.assert_close(actual.loss, torch.nn.functional.cross_entropy(expected, labels))
+    mixed = model(ids.transpose(0, 1), attention_mask=mask.transpose(0, 1), lang_ids=routes.expand(3, -1))
+    torch.testing.assert_close(mixed.logits, expected.T)
+    with pytest.raises(ValueError, match="question or candidate"):
+        model(ids, lang_ids=torch.tensor([0, 1, 0]))
