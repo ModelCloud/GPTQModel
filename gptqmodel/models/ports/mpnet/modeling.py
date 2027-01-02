@@ -64,7 +64,7 @@ class MPNetModel(RobertaModelBase):
             raise ValueError("MPNet requires bidirectional self-attention")
         self.embeddings = MPNetEmbeddings(config)
         self.encoder = RobertaEncoder(config)
-        self.encoder.relative_attention_bias = MPNetBias(config)
+        self.encoder.relative_attn_bias = MPNetBias(config)
         self.pooler = RobertaPooler(config) if add_pooling_layer else None
         self.post_init()
 
@@ -87,7 +87,7 @@ class MPNetModel(RobertaModelBase):
         x = self.embeddings(input_ids, position_ids, inputs_embeds)
         # Relative distances use sequence offsets even for explicitly positioned tokens.
         offsets = torch.arange(x.shape[1], device=x.device)
-        bias = self.encoder.relative_attention_bias(offsets, offsets)
+        bias = self.encoder.relative_attn_bias(offsets, offsets)
         mask = create_bidirectional_mask(self.config, x, attention_mask)
         if mask is not None:
             if mask.dtype == torch.bool:

@@ -18,7 +18,7 @@ class MPNetQModel(RobertaEncoderQModel):
     )
     checkpoint_key_for_load = staticmethod(checkpoint_key)
     checkpoint_key_for_lazy_load = checkpoint_key_for_load
-    calibration_device_modules = ("embeddings", "encoder.relative_attention_bias")
+    calibration_device_modules = ("embeddings", "encoder.relative_attn_bias")
     lazy_checkpoint_aliases = ()
 
 
