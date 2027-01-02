@@ -25,7 +25,7 @@ from gptqmodel.models.ports.native.auto import NativeModel
 def checkpoint(path, architecture="BigBirdModel", *, num_labels=2, tied=True, mode="block_sparse", bias=True, rescale=False):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
     config = oracle.BigBirdConfig(
-        vocab_size=64, hidden_size=32, intermediate_size=64, num_attention_heads=4,
+        vocab_size=64, sep_token_id=4, hidden_size=32, intermediate_size=64, num_attention_heads=4,
         max_position_embeddings=64, num_hidden_layers=2, block_size=2, num_random_blocks=2,
         num_labels=num_labels, tie_word_embeddings=tied, attention_type=mode, use_bias=bias, rescale_embeddings=rescale, attn_implementation="eager",
     )
@@ -116,8 +116,24 @@ def test_big_bird_token_scores(tmp_path):
         torch.testing.assert_close(actual[key], expected[key])
 
 
+@pytest.mark.parametrize("explicit", [True, False])
+def test_big_bird_answer_spans(tmp_path, explicit):
+    architecture = "BigBirdForQuestionAnswering"
+    reference, batch = checkpoint(tmp_path, architecture)
+    definition = BigBirdDecoderQModel.for_architecture([architecture])
+    model = definition.loader.load(tmp_path, attn_implementation="eager").eval()
+    if explicit:
+        batch.update(question_lengths=torch.tensor([[6], [8]]), token_type_ids=torch.zeros_like(batch["input_ids"]))
+    batch.update(start_positions=torch.tensor([9, 10]), end_positions=torch.tensor([11, 11]),
+                 output_hidden_states=True, output_attentions=True)
+    actual, expected = model(**batch), reference(**batch)
+    for key in ("loss", "start_logits", "end_logits", "hidden_states", "attentions"):
+        torch.testing.assert_close(actual[key], expected[key])
+
+
 @pytest.mark.parametrize("architecture", [
-    "BigBirdModel", "BigBirdForMaskedLM", "BigBirdForSequenceClassification", "BigBirdForTokenClassification",
+    "BigBirdModel", "BigBirdForMaskedLM", "BigBirdForQuestionAnswering",
+    "BigBirdForSequenceClassification", "BigBirdForTokenClassification",
 ])
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_big_bird_packing(tmp_path, method, architecture):

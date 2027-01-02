@@ -15,12 +15,15 @@ from ..bert_decoders.configuration import BigBirdConfig
 from ..native.roberta.modeling_roberta import (
     RobertaClassificationHead,
     RobertaEmbeddings,
+    RobertaFFNOutput,
+    RobertaIntermediate,
     RobertaLayer,
     RobertaModelBase,
     RobertaSelfAttn,
 )
 from ..runtime import (
     BaseModelOutputWithPooling,
+    QuestionAnsweringModelOutput,
     SequenceClassifierOutput,
     can_return_tuple,
     capture_outputs,
@@ -212,4 +215,54 @@ class BigBirdForSequenceClassification(BertModelBase):
         loss = None if labels is None else self.loss_function(labels=labels, pooled_logits=logits, config=self.config)
         return SequenceClassifierOutput(
             loss=loss, logits=logits, hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
+
+
+class BigBirdSpanHead(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        self.dropout = nn.Dropout(config.hidden_dropout_prob)
+        self.intermediate = RobertaIntermediate(config)
+        self.output = RobertaFFNOutput(config, config.intermediate_size)
+        self.qa_outputs = nn.Linear(config.hidden_size, 2)
+
+    def forward(self, hidden):
+        hidden = self.dropout(hidden)
+        return self.qa_outputs(self.output(self.intermediate(hidden), hidden))
+
+
+class BigBirdForQuestionAnswering(BertModelBase):
+    objective = Objective.QUESTION_ANSWERING
+    config_class = BigBirdConfig
+    backbone_class = BigBirdModel
+    attn_features = EAGER
+
+    def __init__(self, config):
+        super().__init__(config, add_pooling_layer=False)
+        self.qa_classifier = BigBirdSpanHead(config)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, question_lengths=None, token_type_ids=None,
+                position_ids=None, inputs_embeds=None, start_positions=None, end_positions=None, **kwargs):
+        if question_lengths is None and input_ids is not None:
+            question_lengths = input_ids.eq(self.config.sep_token_id).long().argmax(dim=-1) + 1
+        if question_lengths is not None:
+            tokens = input_ids if input_ids is not None else inputs_embeds
+            index = torch.arange(tokens.shape[1], device=tokens.device)
+            question = index < question_lengths.reshape(-1, 1)
+            if token_type_ids is None:
+                token_type_ids = (~question).long()
+        encoded = self.bert(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
+        )
+        spans = self.qa_classifier(encoded.last_hidden_state)
+        if question_lengths is not None:
+            # Keep position zero available for the no-answer prediction.
+            spans = spans - (question & index.ne(0)).unsqueeze(-1).to(spans.dtype) * 1e6
+        start, end = (scores.contiguous() for scores in spans.unbind(-1))
+        return QuestionAnsweringModelOutput(
+            loss=self.loss_function(start, end, start_positions, end_positions, **kwargs),
+            start_logits=start, end_logits=end, hidden_states=encoded.hidden_states, attentions=encoded.attentions,
         )
