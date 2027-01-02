@@ -22,6 +22,7 @@ from gptqmodel.models.ports.bert.checkpoint import checkpoint_key
 from gptqmodel.models.ports.fnet.modeling import (
     FNetConfig,
     FNetForMaskedLM,
+    FNetForQuestionAnswering,
     FNetForSequenceClassification,
     FNetForTokenClassification,
     FNetModel,
@@ -104,9 +105,24 @@ def test_fnet_classification(tmp_path, architecture, labels, count):
     torch.testing.assert_close(model(**batch, return_dict=False), (expected.logits,))
 
 
+@torch.inference_mode()
+def test_fnet_question_answering(tmp_path):
+    reference, batch = checkpoint(tmp_path, "FNetForQuestionAnswering")
+    model = fnet_definition(["FNetForQuestionAnswering"]).loader.load(tmp_path).eval()
+    starts = torch.tensor([[1], [2]])
+    assert model(**batch, start_positions=starts).loss is None
+    options = {"start_positions": starts, "end_positions": torch.tensor([[2], [99]]), "output_hidden_states": True}
+    expected = reference(**batch, **options)
+    actual = model(**batch, **options)
+    torch.testing.assert_close(actual.to_tuple(), expected.to_tuple())
+    embeds = model.get_input_embeddings()(batch["input_ids"])
+    scores = model(inputs_embeds=embeds, token_type_ids=batch["token_type_ids"], return_dict=False)
+    torch.testing.assert_close(scores, (expected.start_logits, expected.end_logits))
+
+
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 @pytest.mark.parametrize("architecture", [
-    FNetModel, FNetForMaskedLM, FNetForSequenceClassification, FNetForTokenClassification,
+    FNetModel, FNetForMaskedLM, FNetForQuestionAnswering, FNetForSequenceClassification, FNetForTokenClassification,
 ])
 def test_fnet_packed(tmp_path, method, architecture):
     reference, batch = checkpoint(tmp_path, architecture.__name__)

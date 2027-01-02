@@ -13,6 +13,7 @@ from ..native.auto import NativeModelBase
 from ..native.roberta.modeling_roberta import RobertaFFNOutput, RobertaIntermediate, RobertaPooler
 from ..runtime import (
     BaseModelOutputWithPooling,
+    GenericForQuestionAnswering,
     MaskedLMOutput,
     SequenceClassifierOutput,
     TokenClassifierOutput,
@@ -195,3 +196,17 @@ class FNetForSequenceClassification(FNetClassificationBase):
         logits = self.classifier(self.dropout(encoded.pooler_output))
         loss = None if labels is None else self.loss_function(labels=labels, pooled_logits=logits, config=self.config)
         return SequenceClassifierOutput(logits=logits, loss=loss, hidden_states=encoded.hidden_states)
+
+
+class FNetForQuestionAnswering(GenericForQuestionAnswering, NativeModelBase):
+    config_class = FNetConfig
+    base_model_prefix = "fnet"
+    base_model_class = FNetModel
+    attn_features = frozenset()
+
+    def forward(self, input_ids=None, token_type_ids=None, position_ids=None, inputs_embeds=None,
+                start_positions=None, end_positions=None, **kwargs):
+        return super().forward(
+            input_ids=input_ids, token_type_ids=token_type_ids, position_ids=position_ids, inputs_embeds=inputs_embeds,
+            start_positions=start_positions, end_positions=end_positions, **kwargs,
+        )
