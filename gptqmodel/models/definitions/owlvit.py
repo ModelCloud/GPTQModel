@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize the visual encoder independently of the text queries."""
 
+from dataclasses import replace
+
 from gptqmodel import capabilities as caps
 
 from ..local import LocalModelLoader
@@ -78,3 +80,21 @@ class OwlViTTextQModel(ViTQModel):
     calibration_device_modules = ("text_model.embeddings",)
     lm_head = "text_model.final_layernorm"
     module_tree = ["text_model", *ViTQModel.module_tree[1:]]
+
+
+class OwlViTDualQModel(OwlViTVisionQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        OwlViTQModel.loader,
+        model_class="gptqmodel.models.ports.owlvit.modeling.OwlViTModel",
+        checkpoint_key_for_load=encoder_checkpoint_key,
+    )
+    require_load_tokenizer = True
+    lm_head = "visual_projection"
+
+    def run_input_capture(self, example, use_cache, data_device):
+        flags = example.get("interpolate_pos_encoding")
+        interpolate = bool(flags.all()) if flags is not None else False
+        return self.model.vision_model(example["pixel_values"], interpolate_pos_encoding=interpolate)

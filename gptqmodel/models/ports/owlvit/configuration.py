@@ -19,8 +19,6 @@ class OwlViTConfig(CLIPConfig):
         vision = self.vision_config
         if vision.patch_size < 1 or vision.image_size < vision.patch_size or vision.image_size % vision.patch_size:
             raise ValueError("OWL requires a positive square grid of whole patches")
-        if self.projection_dim != self.text_config.hidden_size:
-            raise ValueError("OWL detector queries require a projection matching the text width")
 
 
 class OwlViTVisionConfig(CLIPVisionConfig):
