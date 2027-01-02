@@ -37,7 +37,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Bloom | `bloom` |
 | Brumby | `brumby` |
 | Byte Latent Transformer | `blt` |
-| CamemBERT | `camembert` |
+| [CamemBERT](#camembert-encoder) | `camembert` |
 | ChatGLM | `chatglm` |
 | Clover MoE | `clover_moe` |
 | Code World Model | `cwm` |
@@ -699,6 +699,16 @@ pair inputs and read `prediction_logits` for per-token vocabulary scores and
 (use `-100` for ignored tokens) and `next_sentence_label` for the combined loss.
 The vocabulary decoder stays dense and shares the token embedding weights
 when `tie_word_embeddings` is enabled.
+
+### CamemBERT encoder
+
+Load a standalone `CamembertModel` checkpoint with `model = GPTQModel.load(path)`.
+Use `inputs = model.tokenizer(texts, padding=True, return_tensors="pt")` to
+prepare token IDs and attention masks for inference and calibration.
+Read `model(**inputs).last_hidden_state` for token features and
+`pooler_output` for one pooled vector per sequence. GPTQ and AWQ pack four
+attention and two feed-forward projections per encoder layer. The embedding
+tables and pooler stay dense.
 
 ### BioGPT
 

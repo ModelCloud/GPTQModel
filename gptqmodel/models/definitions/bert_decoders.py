@@ -69,6 +69,12 @@ class CamembertDecoderQModel(RobertaDecoderQModel):
     TRAITS = frozenset({caps.TRAIT.CAUSAL})
     SUPPORTS = caps.SDPA
 
+    @classmethod
+    def encoder_tasks(cls):
+        from .camembert import CamembertEncoderQModel
+
+        return {"CamembertModel": CamembertEncoderQModel}
+
     loader = _loader("CamembertConfig", "CamembertForCausalLM")
 
 
