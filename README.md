@@ -546,7 +546,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | Cohere 1 / 2 / 2 MoE / Compass (North Mini / Micro Vision) | `cohere`, `cohere2`, `cohere2_moe`, `cohere_compass`, `cohere_compass_text` |
 | CPM-Ant | `cpmant` |
 | [CTRL language modeling and sequence classification](docs/supported-models.md#ctrl-sequence-classification) | `ctrl` |
-| [ALBERT encoder, masked LM and sequence classification](docs/supported-models.md#albert-encoder) | `albert` |
+| [ALBERT encoder, masked LM, sequence and token classification](docs/supported-models.md#albert-encoder) | `albert` |
 | [DistilBERT encoder, masked language modeling, classification, question answering and multiple choice](docs/supported-models.md#distilbert-encoder) | `distilbert` |
 | Data2Vec Text | `data2vec-text` |
 | DBRX | `dbrx` |
