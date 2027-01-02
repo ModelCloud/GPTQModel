@@ -15,8 +15,12 @@ The kernels here keep the same arithmetic in registers:
 * ``cutlass_leapquant_sketch`` orthonormalizes the narrow randomized-fit sketch with
   modified Gram-Schmidt. It replaces the Cholesky and triangular-solve pair
   that dominates the compensator fit on accelerators.
+* ``cutlass_leapquant_combine`` computes the compensator product, or
+  ``source - product`` in place at a window boundary.
+* ``cutlass_leapquant_replay`` materializes the packed checkpoint and replays
+  the buffered delta-rule updates without full-plane Torch temporaries.
 
-Both kernels compute in FP32. The decode kernel reads the packed code
+All four kernels compute in FP32. The decode kernel reads the packed code
 container directly and writes dense state only at a window boundary. On any
 unsupported shape or runtime the callers return ``None`` and the Torch path
 stays authoritative.
@@ -46,6 +50,8 @@ CUDA_AVAILABLE = driver is not None and torch.version.hip is None
 _SOURCE = Path(__file__).resolve().parents[2] / "gptqmodel_ext/leapquant"
 _STEP_TYPES = (ctypes.c_void_p,) * 18 + (ctypes.c_int,) * 2
 _SKETCH_TYPES = (ctypes.c_void_p,) * 2
+_COMBINE_TYPES = (ctypes.c_void_p,) * 4 + (ctypes.c_int,) * 6
+_REPLAY_TYPES = (ctypes.c_void_p,) * 9 + (ctypes.c_int,) * 9 + (ctypes.c_float,)
 
 
 @functools.cache
@@ -68,6 +74,7 @@ _MAX_STEP_KEY_DIM = 256
 _MAX_STEP_RANK = 16
 _MAX_SKETCH_KEY_DIM = 256
 _MAX_SKETCH_COLUMNS = 16
+_MAX_STATE_RANK = 16
 _STEP_BLOCK_V = 32
 
 
@@ -86,6 +93,14 @@ def _available(device: torch.device) -> bool:
         return False
     index = _device_index(device)
     return 0 <= index < torch.cuda.device_count()
+
+
+def _same_device(left: torch.device, right: torch.device) -> bool:
+    return (
+        left.type == "cuda"
+        and right.type == "cuda"
+        and _device_index(left) == _device_index(right)
+    )
 
 
 def step_supported(
@@ -229,6 +244,189 @@ def launch_step(
         _check(driver.cuLaunchKernel(kernel, grid, 1, 1, 256, 1, 1, 0, stream, (args, _STEP_TYPES), 0))
 
     return output, next_state if boundary else None, bad, staged_key, staged_update
+
+
+def combine(
+    *,
+    factors_key: torch.Tensor,
+    factors_value: torch.Tensor,
+    source: torch.Tensor,
+    out: torch.Tensor,
+    subtract: bool,
+    device: torch.device,
+) -> bool:
+    """Compute the compensator product into ``out``, or ``source - product``."""
+
+    if not _available(device):
+        return False
+    if (
+        factors_key.dtype != torch.float16
+        or factors_value.dtype != torch.float16
+        or source.dtype != torch.float32
+        or out.dtype != torch.float32
+    ):
+        return False
+    batch, heads, key_dim, rank = factors_key.shape
+    value_dim = factors_value.shape[-2]
+    if rank > _MAX_STATE_RANK:
+        return False
+    expected = (batch, heads, key_dim, value_dim)
+    if (
+        tuple(factors_value.shape) != (batch, heads, value_dim, rank)
+        or tuple(source.shape) != expected
+        or tuple(out.shape) != expected
+    ):
+        return False
+    if any(
+        not _same_device(tensor.device, device)
+        or not tensor.is_contiguous()
+        or tensor.is_neg()
+        for tensor in (factors_key, factors_value, source, out)
+    ):
+        return False
+    total = out.numel()
+    grid = (total + 255) // 256
+    if grid < 1 or grid > 2**31 - 1:
+        return False
+    with torch.cuda.device(device):
+        _, kernel = _kernel(device, "combine")
+        if kernel is None:
+            return False
+        args = (
+            factors_key.data_ptr(),
+            factors_value.data_ptr(),
+            source.data_ptr(),
+            out.data_ptr(),
+            batch,
+            heads,
+            key_dim,
+            value_dim,
+            rank,
+            int(subtract),
+        )
+        stream = torch.cuda.current_stream(device).cuda_stream
+        _check(
+            driver.cuLaunchKernel(
+                kernel, grid, 1, 1, 256, 1, 1, 0, stream, (args, _COMBINE_TYPES), 0,
+            )
+        )
+    return True
+
+
+def replay(
+    *,
+    factors_key: torch.Tensor,
+    factors_value: torch.Tensor,
+    codes: torch.Tensor,
+    key_scale: torch.Tensor,
+    value_scale: torch.Tensor,
+    buffer_keys: torch.Tensor,
+    buffer_updates: torch.Tensor,
+    buffer_alpha: torch.Tensor,
+    window_count: int,
+    window: int,
+    gate_dim: int,
+    bits: int,
+    buffer_dtype: torch.dtype,
+    device: torch.device,
+) -> Optional[torch.Tensor]:
+    """Materialize the checkpoint and buffered updates in one launch."""
+
+    if not _available(device) or buffer_dtype not in _BUFFER_DTYPE_CODES:
+        return None
+    if bits not in (4, 6, 8) or window < 1 or not 0 <= window_count <= window:
+        return None
+    if key_scale.ndim != 3 or value_scale.ndim != 3:
+        return None
+    batch, heads, key_dim = key_scale.shape
+    value_dim = value_scale.shape[-1]
+    if tuple(value_scale.shape) != (batch, heads, value_dim):
+        return None
+    rank = factors_key.shape[-1]
+    if (
+        tuple(factors_key.shape) != (batch, heads, key_dim, rank)
+        or tuple(factors_value.shape) != (batch, heads, value_dim, rank)
+        or gate_dim not in (1, key_dim)
+        or rank > _MAX_STATE_RANK
+    ):
+        return None
+    code_dtype = torch.int8 if bits == 8 else torch.uint8
+    width = value_dim if bits == 8 else (value_dim + 1) // 2 if bits == 4 else ((value_dim + 3) // 4) * 3
+    if (
+        codes.dtype != code_dtype
+        or tuple(codes.shape) != (batch, heads, key_dim, width)
+        or tuple(buffer_keys.shape) != (batch, heads, window, key_dim)
+        or tuple(buffer_updates.shape) != (batch, heads, window, value_dim)
+        or tuple(buffer_alpha.shape) != (batch, heads, window, gate_dim)
+    ):
+        return None
+    tensors = (
+        factors_key,
+        factors_value,
+        codes,
+        key_scale,
+        value_scale,
+        buffer_keys,
+        buffer_updates,
+        buffer_alpha,
+    )
+    if any(
+        not _same_device(tensor.device, device)
+        or not tensor.is_contiguous()
+        or tensor.is_neg()
+        for tensor in tensors
+    ):
+        return None
+    if (
+        factors_key.dtype != torch.float16
+        or factors_value.dtype != torch.float16
+        or key_scale.dtype != torch.float32
+        or value_scale.dtype != torch.float32
+        or buffer_keys.dtype != buffer_dtype
+        or buffer_updates.dtype != buffer_dtype
+        or buffer_alpha.dtype != torch.float32
+    ):
+        return None
+    total = batch * heads * key_dim * value_dim
+    grid = (total + 255) // 256
+    if grid < 1 or grid > 2**31 - 1:
+        return None
+    qmax = float((1 << (bits - 1)) - 1)
+    with torch.cuda.device(device):
+        _, kernel = _kernel(device, "replay", BUF=_BUFFER_DTYPE_CODES[buffer_dtype])
+        if kernel is None:
+            return None
+        out = torch.empty(
+            (batch, heads, key_dim, value_dim), dtype=torch.float32, device=device,
+        )
+        args = (
+            factors_key.data_ptr(),
+            factors_value.data_ptr(),
+            codes.data_ptr(),
+            key_scale.data_ptr(),
+            value_scale.data_ptr(),
+            buffer_keys.data_ptr(),
+            buffer_updates.data_ptr(),
+            buffer_alpha.data_ptr(),
+            out.data_ptr(),
+            batch,
+            heads,
+            key_dim,
+            value_dim,
+            rank,
+            window,
+            gate_dim,
+            window_count,
+            bits,
+            qmax,
+        )
+        stream = torch.cuda.current_stream(device).cuda_stream
+        _check(
+            driver.cuLaunchKernel(
+                kernel, grid, 1, 1, 256, 1, 1, 0, stream, (args, _REPLAY_TYPES), 0,
+            )
+        )
+    return out
 
 
 def orthonormalize(matrix: torch.Tensor) -> Optional[torch.Tensor]:

@@ -275,6 +275,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Lazy checkpoint materialization](lazy-checkpoint-materialization.md)
 - [LeapQuant recurrent-state quantization](leapquant.md)
 - [LeapQuant boundary fit and residual scratch](kernel-scratch-lifecycle.md#leapquant-boundary-fit-and-residual-scratch)
+- [LeapQuant state replay and residual staging](kernel-scratch-lifecycle.md#leapquant-state-replay-and-residual-staging)
 - [TurboQuant KV-cache quantization](turboquant.md)
 - [Looper checkpoint/resume](looper-checkpoint-redesign.md)
 - [Cross-layer shared KV cache](looper-shared-kv-cache.md)

@@ -277,7 +277,8 @@ The portable Torch path remains the correctness reference and the fallback.
 Replace the retired `LeapQuantConfig(use_triton=...)` switch with `use_cuda`.
 ROCm, CPU and systems without CUDA bindings use Torch.
 
-On NVIDIA GPUs with CUDA Python bindings and NVRTC, `use_cuda=True` selects two fused CUDA kernels:
+On NVIDIA GPUs with CUDA Python bindings and NVRTC, `use_cuda=True` selects
+four native CUDA kernels:
 
 - `cutlass_leapquant_step` dequantizes one `[K, V]` state
   slice, replays the buffered records in registers, computes the prediction,
@@ -286,13 +287,40 @@ On NVIDIA GPUs with CUDA Python bindings and NVRTC, `use_cuda=True` selects two 
 - `cutlass_leapquant_sketch` orthonormalizes the narrow randomized-fit
   sketch with modified Gram-Schmidt, replacing the Cholesky and triangular
   solve pair that dominated the fit's host time.
+- `cutlass_leapquant_combine` computes the rank-R compensator product into a
+  state plane, or subtracts it from the caller's state in place at a window
+  boundary.
+- `cutlass_leapquant_replay` materializes the checkpoint (factor product plus
+  packed residual) and replays the buffered updates in one pass, replacing the
+  full-plane Torch residual and per-token outer-product temporaries.
 
-Both kernels compute in FP32. The decode kernel stages the buffer record but
+All four kernels compute in FP32. The decode kernel stages the buffer record but
 the caller commits it only after the kernel's finiteness flag passes, so a
 rejected token leaves the packed state unchanged. The fused decode path is
 used when `rank > 0`, `K <= 256`, and `rank <= 16`; the fused sketch path also
 requires at most 16 sketch columns. CPU, explicit `use_cuda=False`, and other
-shapes keep the Torch path.
+shapes keep the Torch path. The state kernels accept arbitrary key/value
+dimensions, 4/6/8-bit packed codes, scalar or per-key gates, and float32,
+float16 or bfloat16 window buffers; they are selected only when `rank <= 16`
+and `use_cuda=True`.
+
+### State kernel contracts
+
+| Field | `cutlass_leapquant_combine` | `cutlass_leapquant_replay` |
+| --- | --- | --- |
+| Operation | Compute `factors_key @ factors_value.T`, or `source - product`, per state element | Compute the factor product, add the packed quantized residual, and replay buffered delta-rule updates in order |
+| Regimes | Fit residual and boundary quantize at every window boundary; any batch/head count | `dequantize` (`window_count=0`), `materialize` and Torch-path replay for any window count |
+| Dispatch domain | `use_cuda=True`, CUDA device with NVRTC, `rank <= 16`, contiguous float16 factors and float32 state | Same plus packed codes 4/6/8-bit, contiguous window buffers in float32/float16/bfloat16, `gate_dim` 1 or `K` |
+| Layouts | Packed state `[B, H, K, V]` row-major float32; factors `[B, H, K/R, R]` float16 | Packed code container per bit width, scales `[B, H, K]`/`[B, H, V]`, window buffers `[B, H, W, K/V]`, alpha `[B, H, W, G]` |
+| Numerics | FP32 rank-order accumulation with round-to-nearest add/multiply; bitwise equal to Torch bmm/product subtraction for ranks 1–16 | FP32 product, reciprocal-scaled residual, and sequential update; bitwise equal to Torch replay for all bits, buffer dtypes and gate modes |
+| Determinism | One thread per output element, fixed rank order, no atomics | One thread per output element, fixed rank and token order, no atomics |
+| Arch coverage | Built and run on SM89 (RTX 4090) and SM120 (RTX 5090); other CUDA archs not run here | Same |
+| Resources | No shared memory, no global scratch beyond the output plane; one thread per state element | Same; output plane only |
+| Runtime contract | Current stream, device guard, bounds-checked grid, no host sync or data-dependent host branch | Same; one launch for all buffered tokens |
+| Selectability | `LeapQuantConfig(use_cuda=False)` forces the Torch reference path; no environment switch | Same |
+
+The old/new scratch diagrams, peak and latency measurements, and regression
+references are in [LeapQuant state replay and residual staging](kernel-scratch-lifecycle.md#leapquant-state-replay-and-residual-staging).
 
 ```mermaid
 flowchart TD
