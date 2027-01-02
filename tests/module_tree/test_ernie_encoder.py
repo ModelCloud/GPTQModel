@@ -20,6 +20,7 @@ from gptqmodel.models.definitions.ernie import (
     ErnieEncoderQModel,
     ErnieMaskedQModel,
     ErnieMultipleChoiceQModel,
+    ErnieNextSentencePredictionQModel,
     ErnieQuestionAnsweringQModel,
     ErnieSequenceQModel,
     ErnieTokenQModel,
@@ -30,6 +31,7 @@ from gptqmodel.models.ports.ernie.modeling import (
     ErnieConfig,
     ErnieForMaskedLM,
     ErnieForMultipleChoice,
+    ErnieForNextSentencePrediction,
     ErnieForQuestionAnswering,
     ErnieForSequenceClassification,
     ErnieForTokenClassification,
@@ -54,6 +56,7 @@ def test_ernie_encoder_selection():
     (ErnieModel, ErnieEncoderQModel),
     (ErnieForMaskedLM, ErnieMaskedQModel),
     (ErnieForMultipleChoice, ErnieMultipleChoiceQModel),
+    (ErnieForNextSentencePrediction, ErnieNextSentencePredictionQModel),
     (ErnieForQuestionAnswering, ErnieQuestionAnsweringQModel),
     (ErnieForSequenceClassification, ErnieSequenceQModel),
     (ErnieForTokenClassification, ErnieTokenQModel),
@@ -89,7 +92,7 @@ def test_ernie_tasks_and_bidirectional_attention(tmp_path, reference):
     assert type(wrapper.model) is native
     batch = _batch(definition)
     options = {"output_attentions": True, "output_hidden_states": True}
-    if definition in (ErnieSequenceQModel, ErnieMultipleChoiceQModel):
+    if definition in (ErnieSequenceQModel, ErnieMultipleChoiceQModel, ErnieNextSentencePredictionQModel):
         batch["labels"] = torch.tensor([0, 1])
     elif definition is ErnieTokenQModel:
         assert wrapper.model.ernie.pooler is None

@@ -80,7 +80,19 @@ class ErnieMultipleChoiceQModel(ErnieSequenceQModel):
     )
 
 
+class ErnieNextSentencePredictionQModel(ErnieSequenceQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        ErnieEncoderQModel.loader, model_class="gptqmodel.models.ports.ernie.modeling.ErnieForNextSentencePrediction"
+    )
+    lm_head = "cls.seq_relationship"
+
+
 def ernie_definition(architectures):
+    if architectures == ["ErnieForNextSentencePrediction"]:
+        return ErnieNextSentencePredictionQModel
     if architectures == ["ErnieForMultipleChoice"]:
         return ErnieMultipleChoiceQModel
     if architectures == ["ErnieForQuestionAnswering"]:

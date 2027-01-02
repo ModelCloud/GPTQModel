@@ -178,3 +178,24 @@ class ErnieForMultipleChoice(ErnieModelBase):
         encoded = self.ernie(**inputs, **kwargs)
         scores = self.classifier(self.dropout(encoded.pooler_output))
         return multiple_choice_output(scores, choices, encoded, labels)
+
+
+class ErnieForNextSentencePrediction(ErnieModelBase):
+    def __init__(self, config):
+        super().__init__(config, add_pooling_layer=True)
+        self.cls = nn.Module()
+        self.cls.seq_relationship = nn.Linear(config.hidden_size, 2)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, task_type_ids=None, position_ids=None,
+                inputs_embeds=None, labels=None, **kwargs):
+        encoded = self.ernie(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            task_type_ids=task_type_ids, position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
+        )
+        logits = self.cls.seq_relationship(encoded.pooler_output)
+        return SequenceClassifierOutput(
+            loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
+            logits=logits, hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
