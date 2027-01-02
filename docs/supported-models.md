@@ -736,6 +736,14 @@ with `convert_bin=True` for the published PyTorch ZIP. Use
 `config.id2label`. Optional `labels` use `-100` to exclude positions
 from the loss. The token classifier stays dense during GPTQ and AWQ.
 
+For extractive question answering, load a `MegatronBertForQuestionAnswering`
+checkpoint such as [GatorTronS QA](https://huggingface.co/longluu/Medical-QA-gatortrons-COVID-QA/tree/70f1ed6af03a477139cdcf3f4ed2024dec912db8).
+Encode the question and context with
+`model.tokenizer(question, text_pair=context, return_tensors="pt")`.
+Choose an ordered span in the context using `start_logits` and `end_logits`.
+Supply both `start_positions` and `end_positions` to compute the loss.
+The two-output span head stays dense during GPTQ and AWQ.
+
 For masked-token prediction, load a `MegatronBertForMaskedLM` checkpoint
 such as [KBLab Swedish Cased 600K](https://huggingface.co/KBLab/megatron-bert-base-swedish-cased-600k/tree/f1c26877cc1424c6679096a342f8bb2c9c050e5d).
 Read `logits` at each mask position. For loss, supply token-aligned

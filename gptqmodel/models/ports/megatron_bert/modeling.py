@@ -1,7 +1,12 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-from ..bert.modeling import BertForMaskedLM, BertForSequenceClassification, BertForTokenClassification
+from ..bert.modeling import (
+    BertForMaskedLM,
+    BertForQuestionAnswering,
+    BertForSequenceClassification,
+    BertForTokenClassification,
+)
 from ..bert_decoders.configuration import MegatronBertConfig
 from ..bert_decoders.modeling import _Backbone
 from ..native.roberta.modeling_roberta import RobertaPooler
@@ -57,3 +62,13 @@ class MegatronBertForSequenceClassification(_MegatronBertClassifierMixin, BertFo
 
 class MegatronBertForTokenClassification(_MegatronBertClassifierMixin, BertForTokenClassification):
     pass
+
+
+class MegatronBertForQuestionAnswering(BertForQuestionAnswering):
+    config_class = MegatronBertConfig
+    backbone_class = MegatronBertModel
+
+    def __init__(self, config):
+        if config.num_labels != 2:
+            raise ValueError("Megatron-BERT question answering requires two labels for start and end positions")
+        super().__init__(config)

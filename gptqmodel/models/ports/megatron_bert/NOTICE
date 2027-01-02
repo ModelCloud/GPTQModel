@@ -14,3 +14,7 @@ d30d440976c44a0272db86238c25a0df6b219ba3.
 Token classification verified against Transformers 5.26 with
 KBLab/bert-base-swedish-cased-reallysimple-ner at revision
 e4470edd74f00b8ce0a5ce1eb370bd2762e973d3.
+
+Extractive question answering verified against Transformers 5.26 with
+longluu/Medical-QA-gatortrons-COVID-QA at revision
+70f1ed6af03a477139cdcf3f4ed2024dec912db8.
