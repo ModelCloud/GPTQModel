@@ -264,15 +264,12 @@ def local_model_loader_for_config(payload):
     package-declared loader; partial matches and conflicting declarations fail
     before either trust handling or a Transformers dynamic-module lookup.
     """
-    if payload.get("model_type", "umt5") == "umt5" and payload.get("architectures") == ["UMT5EncoderModel"]:
-        from .definitions.umt5 import UMT5EncoderQModel
+    if payload.get("model_type", "umt5") == "umt5":
+        from .definitions.umt5 import umt5_definition
 
-        return UMT5EncoderQModel.loader
-
-    if payload.get("model_type", "umt5") == "umt5" and payload.get("architectures") == ["UMT5Model"]:
-        from .definitions.umt5 import UMT5FeaturesQModel
-
-        return UMT5FeaturesQModel.loader
+        definition = umt5_definition(payload.get("architectures"))
+        if definition is not None:
+            return definition.loader
 
     if payload.get("model_type") == "bridgetower":
         from .definitions.bridgetower import bridgetower_definition

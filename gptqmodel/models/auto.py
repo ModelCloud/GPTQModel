@@ -343,7 +343,7 @@ from .definitions.m2m100 import M2M100QModel  # noqa: E402
 from .definitions.switch_transformers import SwitchTransformersFeaturesQModel, SwitchTransformersQModel  # noqa: E402
 from .definitions.t5 import MT5QModel, T5EncoderQModel, T5SequenceClassificationQModel, T5QModel, UMT5QModel  # noqa: E402
 from .definitions.udop import UdopQModel, udop_definition  # noqa: E402
-from .definitions.umt5 import UMT5EncoderQModel, UMT5FeaturesQModel  # noqa: E402
+from .definitions.umt5 import umt5_definition  # noqa: E402
 from .definitions.t5_token import T5TokenQModel  # noqa: E402
 from .definitions.telechat2 import TeleChat2QModel
 from .definitions.unlimited_ocr import UnlimitedOCRQModel  # noqa: E402
@@ -1683,10 +1683,7 @@ DEFINITION_ROUTES = {
         "TimesformerModel": TimesformerFeaturesQModel,
     }),
     "udop": by_head(udop_definition),
-    "umt5": exact_head({
-        "UMT5Model": UMT5FeaturesQModel,
-        "UMT5EncoderModel": UMT5EncoderQModel,
-    }),
+    "umt5": by_head(umt5_definition),
     "unispeech": by_head(unispeech_definition),
     "unispeech-sat": by_head(unispeech_sat_definition),
     "videomae": by_head(videomae_definition),

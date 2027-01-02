@@ -1,12 +1,12 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Quantize standalone UMT5 encoders or the decoder for hidden-state extraction."""
+"""Quantize standalone UMT5 encoders or the decoder for downstream tasks."""
 
 from gptqmodel import capabilities as caps
 
 from ..local import DecoderCheckpointLoader
-from ..ports.t5.checkpoint import checkpoint_key
-from .t5 import T5EncoderQModel, UMT5QModel
+from ..ports.t5.checkpoint import checkpoint_key, classification_checkpoint_key
+from .t5 import T5EncoderQModel, T5SequenceClassificationQModel, UMT5QModel
 
 
 class UMT5FeaturesQModel(UMT5QModel):
@@ -30,3 +30,25 @@ class UMT5EncoderQModel(T5EncoderQModel):
         model_class="gptqmodel.models.ports.t5.umt5.UMT5EncoderModel",
         checkpoint_key_for_load=checkpoint_key,
     )
+
+
+class UMT5SequenceClassificationQModel(T5SequenceClassificationQModel):
+    TRAITS = frozenset({caps.TRAIT.ENCODER_DECODER})
+    SUPPORTS = caps.SDPA
+
+    loader = DecoderCheckpointLoader(
+        config_class=UMT5QModel.loader.config_class,
+        model_class="gptqmodel.models.ports.t5.umt5.UMT5ForSequenceClassification",
+        checkpoint_key_for_load=classification_checkpoint_key,
+    )
+
+
+def umt5_definition(architectures):
+    """Select the same standalone task during config resolution and loading."""
+    if architectures == ["UMT5ForSequenceClassification"]:
+        return UMT5SequenceClassificationQModel
+    if architectures == ["UMT5EncoderModel"]:
+        return UMT5EncoderQModel
+    if architectures == ["UMT5Model"]:
+        return UMT5FeaturesQModel
+    return None
