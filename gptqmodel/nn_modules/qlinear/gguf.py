@@ -2426,9 +2426,16 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
         if (
             smooth is None
             and source.device.type in ("cpu", "cuda")
-            and source.dtype in (torch.float16, torch.bfloat16)
+            and source.dtype in (torch.float16, torch.bfloat16, torch.float32)
             and source.ndim == 2
             and source.shape[1] <= self.padded_in_features
+            # Aligned contiguous CPU FP32 already feeds NumPy without a copy.
+            and not (
+                source.dtype == torch.float32
+                and source.device.type == "cpu"
+                and source.shape[1] == self.padded_in_features
+                and source.is_contiguous()
+            )
             and source.numel() > _GGUF_PACK_CHUNK_ELEMENTS
             and not _mlx_quantization_available()
         ):
