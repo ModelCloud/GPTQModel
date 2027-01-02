@@ -5,7 +5,9 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import EAGER
+from gptqmodel_torch.execution_traits import Objective
 
+from ..bert_decoders.modeling import BertPredictionHead
 from ..native.roberta.configuration_roberta import RobertaConfig
 from ..native.roberta.modeling_roberta import (
     RobertaFFNOutput,
@@ -14,7 +16,15 @@ from ..native.roberta.modeling_roberta import (
     RobertaOutput,
     RobertaSelfAttn,
 )
-from ..runtime import BaseModelOutput, GradientCheckpointingLayer, capture_outputs, merge_with_config_defaults
+from ..runtime import (
+    BaseModelOutput,
+    GradientCheckpointingLayer,
+    MaskedLMOutput,
+    can_return_tuple,
+    capture_outputs,
+    merge_with_config_defaults,
+)
+from ..runtime.loss import aligned_cross_entropy
 from .checkpoint import checkpoint_key
 
 
@@ -134,3 +144,49 @@ class NystromformerModel(RobertaModelBase):
         for layer in self.encoder.layer:
             x = layer(x, attention_mask=mask)
         return BaseModelOutput(last_hidden_state=x)
+
+
+class NystromformerTaskModel(RobertaModelBase):
+    config_class = NystromformerConfig
+    base_model_prefix = "nystromformer"
+    attn_features = EAGER
+    no_split_modules = NystromformerModel.no_split_modules
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.nystromformer = NystromformerModel(config)
+
+    def get_input_embeddings(self):
+        return self.nystromformer.get_input_embeddings()
+
+    def set_input_embeddings(self, value):
+        self.nystromformer.set_input_embeddings(value)
+
+
+class NystromformerForMaskedLM(NystromformerTaskModel):
+    objective = Objective.MASKED_LM
+    shared_parameters = {"cls.predictions.decoder.bias": "cls.predictions.bias"}
+    _tied_weights_keys = {
+        "cls.predictions.decoder.weight": "nystromformer.embeddings.token_embedding.weight",
+    }
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.cls = nn.ModuleDict({"predictions": BertPredictionHead(config, with_transform=True)})
+        self.post_init()
+
+    def get_output_embeddings(self):
+        return self.cls.predictions.decoder
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, labels=None, **kwargs):
+        encoded = self.nystromformer(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
+        )
+        logits = self.cls.predictions(encoded.last_hidden_state)
+        return MaskedLMOutput(
+            logits=logits, loss=None if labels is None else aligned_cross_entropy(logits, labels),
+            hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )

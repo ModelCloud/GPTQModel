@@ -265,7 +265,7 @@ from .definitions.mpt import MptQModel  # noqa: E402
 from .definitions.muse_glimmer import MuseGlimmerQModel  # noqa: E402
 from .definitions.nanbeige import NanbeigeQModel  # noqa: E402
 from .definitions.nemotron_labs_diffusion import NemotronLabsDiffusionQModel  # noqa: E402
-from .definitions.nystromformer import NystromformerQModel  # noqa: E402
+from .definitions.nystromformer import NystromformerQModel, nystromformer_definition  # noqa: E402
 from .definitions.nemotron_h import NemotronHQModel  # noqa: E402
 from .definitions.nemotron_h_puzzle import NemotronHPuzzleQModel  # noqa: E402
 from .definitions.nemotron_omni import NemotronOmniQModel  # noqa: E402
@@ -1588,6 +1588,7 @@ DEFINITION_ROUTES = {
     "openai-gpt": exact_head({
         "OpenAIGPTForSequenceClassification": OpenAIGPTClassificationQModel,
     }),
+    "nystromformer": by_head(nystromformer_definition),
     "owlv2": any_head({
         "Owlv2Model": Owlv2DualQModel,
     }),

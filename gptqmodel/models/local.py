@@ -283,6 +283,11 @@ def local_model_loader_for_config(payload):
 
         return BridgeTowerQModel.loader
 
+    if payload.get("model_type") == "nystromformer":
+        from .definitions.nystromformer import nystromformer_definition
+
+        return nystromformer_definition(payload.get("architectures")).loader
+
     if payload.get("model_type") == "maskformer" and payload.get("architectures") == ["MaskFormerModel"]:
         from .definitions.maskformer import MaskFormerFeaturesQModel
 
