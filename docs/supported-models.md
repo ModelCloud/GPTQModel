@@ -693,6 +693,11 @@ score per choice and pass one zero-based choice index per question for loss.
 
 ### RemBERT
 
+For `RemBertForTokenClassification`, read `logits` with shape
+`[batch, sequence, labels]`. Set ignored training labels to `-100`.
+The [RemBERT NER checkpoint](https://huggingface.co/malduwais/rembert-finetuned-ner)
+uses numbered tags and omits the pooler.
+
 For `RemBertForSequenceClassification`, read `logits` for one score per
 label and input sequence. The classifier uses the pooled first token.
 The pooler and classifier remain dense after quantization.

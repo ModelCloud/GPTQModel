@@ -15,6 +15,7 @@ from ..runtime import (
     BaseModelOutputWithPoolingAndCrossAttentions,
     MaskedLMOutput,
     SequenceClassifierOutput,
+    TokenClassifierOutput,
     can_return_tuple,
 )
 from ..runtime.loss import aligned_cross_entropy
@@ -93,14 +94,33 @@ class RemBertForMaskedLM(RemBertTaskModel):
         )
 
 
-class RemBertForSequenceClassification(RemBertTaskModel):
+class RemBertClassificationBase(RemBertTaskModel):
+    def __init__(self, config, *, add_pooling_layer):
+        super().__init__(config, add_pooling_layer=add_pooling_layer)
+        self.dropout = nn.Dropout(config.classifier_dropout_prob)
+        self.classifier = nn.Linear(config.hidden_size, config.labels)
+        self.post_init()
+
+
+class RemBertForTokenClassification(RemBertClassificationBase):
+    objective = Objective.TOKEN_CLASSIFICATION
+
+    def __init__(self, config):
+        super().__init__(config, add_pooling_layer=False)
+
+    def _predict(self, encoded, labels):
+        logits = self.classifier(self.dropout(encoded.last_hidden_state))
+        return TokenClassifierOutput(
+            loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
+            logits=logits, hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
+
+
+class RemBertForSequenceClassification(RemBertClassificationBase):
     objective = Objective.SEQUENCE_CLASSIFICATION
 
     def __init__(self, config):
         super().__init__(config, add_pooling_layer=True)
-        self.dropout = nn.Dropout(config.classifier_dropout_prob)
-        self.classifier = nn.Linear(config.hidden_size, config.labels)
-        self.post_init()
 
     def _predict(self, encoded, labels):
         logits = self.classifier(self.dropout(encoded.pooler_output))

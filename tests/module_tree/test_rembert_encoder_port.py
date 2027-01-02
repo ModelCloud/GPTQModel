@@ -32,7 +32,7 @@ def test_rembert_encoder_plan():
         RemBertModel(RemBertConfig(is_decoder=True))
 
 
-@pytest.fixture(params=["RemBertModel", "RemBertForMaskedLM", "RemBertForSequenceClassification"])
+@pytest.fixture(params=["RemBertModel", "RemBertForMaskedLM", "RemBertForSequenceClassification", "RemBertForTokenClassification"])
 def checkpoint(tmp_path, request):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
     config = oracle.RemBertConfig(
@@ -41,7 +41,7 @@ def checkpoint(tmp_path, request):
     )
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(66)
-        if request.param == "RemBertForSequenceClassification":
+        if request.param in ("RemBertForSequenceClassification", "RemBertForTokenClassification"):
             config.num_labels = 3
             config.classifier_dropout_prob = 0.25
         reference = getattr(oracle, request.param)(config).eval()
@@ -57,7 +57,7 @@ def checkpoint(tmp_path, request):
 
 @pytest.mark.parametrize("checkpoint, bare_config", [
     ("RemBertModel", True), ("RemBertModel", False), ("RemBertForMaskedLM", False),
-    ("RemBertForSequenceClassification", False),
+    ("RemBertForSequenceClassification", False), ("RemBertForTokenClassification", False),
 ], indirect=["checkpoint"])
 @torch.inference_mode()
 def test_rembert_encoder_reference(tmp_path, checkpoint, bare_config):
@@ -79,6 +79,10 @@ def test_rembert_encoder_reference(tmp_path, checkpoint, bare_config):
     elif checkpoint.config.architectures == ["RemBertForSequenceClassification"]:
         assert wrapper.model.dropout.p == 0.25
         flags["labels"] = torch.tensor([1, 2])
+    elif checkpoint.config.architectures == ["RemBertForTokenClassification"]:
+        assert wrapper.model.dropout.p == 0.25
+        assert wrapper.model.rembert.pooler is None
+        flags["labels"] = torch.tensor([[-100, 1, 2, -100, 0, -100], [-100, 0, -100, 2, -100, -100]])
     actual = wrapper.model(**batch, **flags)
     expected = checkpoint(**batch, **flags)
     torch.testing.assert_close(actual.to_tuple(), expected.to_tuple())
