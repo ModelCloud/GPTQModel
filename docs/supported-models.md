@@ -7021,6 +7021,11 @@ prefix replay counts all positions supplied in that call.
 
 ### UMT5
 
+For `UMT5ForTokenClassification`, use `input_ids` and `attention_mask`
+for calibration and inference. GPTQ and AWQ pack seven projections per
+encoder layer and keep the classifier in floating point. Read per-token
+class scores from `logits`. Set labels to `-100` to exclude tokens from loss.
+
 For `UMT5ForSequenceClassification`, pass `input_ids` and `attention_mask`
 for calibration and inference. Include the same positive number of EOS tokens
 in every example. The model shifts the source IDs to form decoder inputs

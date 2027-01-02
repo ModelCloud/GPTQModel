@@ -15,10 +15,21 @@ from gptqmodel import (
     GPTQModel,
     PlacementConfig,
 )
-from gptqmodel.models.definitions.umt5 import UMT5EncoderQModel, UMT5FeaturesQModel, UMT5SequenceClassificationQModel
+from gptqmodel.models.definitions.t5_token import token_checkpoint_key
+from gptqmodel.models.definitions.umt5 import (
+    UMT5EncoderQModel,
+    UMT5FeaturesQModel,
+    UMT5SequenceClassificationQModel,
+    UMT5TokenQModel,
+)
 from gptqmodel.models.ports.t5.checkpoint import checkpoint_key, classification_checkpoint_key
 from gptqmodel.models.ports.t5.configuration import UMT5Config
-from gptqmodel.models.ports.t5.umt5 import UMT5EncoderModel, UMT5ForSequenceClassification, UMT5Model
+from gptqmodel.models.ports.t5.umt5 import (
+    UMT5EncoderModel,
+    UMT5ForSequenceClassification,
+    UMT5ForTokenClassification,
+    UMT5Model,
+)
 from tests.module_tree.test_t5_local_port import checkpoint, example, tiny_settings
 
 
@@ -128,11 +139,31 @@ def test_umt5_classifier_final_eos():
         native(input_ids=tokens[:, :3])
 
 
+@torch.inference_mode()
+def test_umt5_token_classifier_reference():
+    transformers = pytest.importorskip("transformers", minversion="5.26.0")
+    settings = {**tiny_settings(True), "num_labels": 3, "attn_implementation": "eager"}
+    reference = transformers.UMT5ForTokenClassification(transformers.UMT5Config(**settings)).eval()
+    native = UMT5ForTokenClassification(UMT5Config(**settings, architectures=["UMT5ForTokenClassification"])).eval()
+    native.load_state_dict({token_checkpoint_key(k): v for k, v in reference.state_dict().items()}, strict=True)
+    batch = example()
+    batch["labels"] = torch.tensor([[0, 2, 1, -100, -100], [1, 2, 2, 0, -100]])
+    actual = native(**batch, output_hidden_states=True)
+    expected = reference(**batch, output_hidden_states=True)
+    torch.testing.assert_close(actual.logits, expected.logits)
+    torch.testing.assert_close(actual.loss, expected.loss)
+    torch.testing.assert_close(actual.hidden_states[-1], expected.hidden_states[-1])
+
+
+@pytest.mark.parametrize(("model_cls", "definition", "head"), [
+    (UMT5ForSequenceClassification, UMT5SequenceClassificationQModel, "classification_head"),
+    (UMT5ForTokenClassification, UMT5TokenQModel, "classifier"),
+])
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-def test_umt5_classifier_packed_reload(tmp_path, method):
-    original = checkpoint(tmp_path, True, "umt5", encoder_class=UMT5ForSequenceClassification)
+def test_umt5_classifier_packed_reload(tmp_path, method, model_cls, definition, head):
+    original = checkpoint(tmp_path, True, "umt5", encoder_class=model_cls)
     weights = {
-        key if key.startswith("classification_head.") else "transformer." + key: value
+        key if key.startswith(head + ".") else "transformer." + key: value
         for key, value in original.state_dict().items()
     }
     weights["transformer.shared.weight"] = weights.pop("transformer.encoder.token_embedding.weight")
@@ -146,16 +177,22 @@ def test_umt5_classifier_packed_reload(tmp_path, method):
     opts = {"backend": BACKEND.TORCH, "dtypes": DtypeConfig(compute=torch.bfloat16)}
     quant = method(bits=4, group_size=16, placement=cpu, fallback=None)
     source = GPTQModel.load(tmp_path, quantization=quant, **opts)
-    assert type(source) is UMT5SequenceClassificationQModel
+    assert type(source) is definition
     row = example()
     row.pop("labels")
     source.quantize(CalibrationConfig(dataset=[row], batch_size=1), backend=BACKEND.TORCH)
     source.save(tmp_path / "packed")
     model = GPTQModel.load(tmp_path / "packed", placement=cpu, **opts).model
-    assert type(model) is UMT5ForSequenceClassification
-    assert sum(hasattr(module, "qweight") for module in model.decoder.modules()) == 33
-    assert not any(hasattr(module, "qweight") for module in model.encoder.modules())
-    for key, value in original.classification_head.state_dict().items():
-        torch.testing.assert_close(model.classification_head.state_dict()[key], value.bfloat16(), atol=0, rtol=0)
+    assert type(model) is model_cls
+    if model_cls is UMT5ForTokenClassification:
+        assert not model.config.is_encoder_decoder and not model.config.use_cache
+        assert not hasattr(model, "decoder")
+        assert sum(hasattr(module, "qweight") for module in model.encoder.modules()) == 14
+    else:
+        assert sum(hasattr(module, "qweight") for module in model.decoder.modules()) == 33
+        assert not any(hasattr(module, "qweight") for module in model.encoder.modules())
+    restored = model.get_submodule(head).state_dict()
+    for key, value in original.get_submodule(head).state_dict().items():
+        torch.testing.assert_close(restored[key], value.bfloat16(), atol=0, rtol=0)
     with torch.inference_mode():
         torch.testing.assert_close(model(**row).logits, source.model(**row).logits, atol=0, rtol=0)
