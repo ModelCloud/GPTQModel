@@ -1027,6 +1027,10 @@ the input embeddings when weight tying is enabled.
 
 ### BigBird
 
+For masked-token prediction, load a `BigBirdForMaskedLM` export with the
+pooler and vocabulary head. Both remain in floating point during quantization.
+The classifier scores all input positions after removing sparse block padding.
+
 Load a standalone `BigBirdModel` export with its pooler for bidirectional features.
 The [Google BigBird base](https://huggingface.co/google/bigbird-roberta-base)
 release includes additional pretraining heads. Export the encoder separately
