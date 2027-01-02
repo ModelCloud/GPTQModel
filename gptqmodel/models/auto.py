@@ -407,7 +407,7 @@ from .definitions.fastvlm import FastVlmQModel  # noqa: E402
 from .definitions.pp_chart2table import PPChart2TableQModel  # noqa: E402
 from .definitions.pp_formulanet import PPFormulaNetQModel  # noqa: E402
 from .definitions.ast import ASTFeaturesQModel, ASTQModel  # noqa: E402
-from .definitions.swin2sr import Swin2SRQModel  # noqa: E402
+from .definitions.swin2sr import Swin2SRFeaturesQModel, Swin2SRQModel  # noqa: E402
 from .definitions.swinv2 import Swinv2QModel, swinv2_definition  # noqa: E402
 from .definitions.focalnet import FocalNetBackboneQModel, FocalNetFeaturesQModel, FocalNetMaskedQModel, FocalNetQModel  # noqa: E402
 from .definitions.superglue import SuperGlueQModel  # noqa: E402
@@ -1441,6 +1441,8 @@ def select_model_definition(model_type: str, config) -> type:
         return VisualBertReasoningQModel
     if model_type == "hiera":
         return hiera_definition(getattr(config, "architectures", None))
+    if model_type == "swin2sr" and getattr(config, "architectures", None) == ["Swin2SRModel"]:
+        return Swin2SRFeaturesQModel
     if model_type == "swinv2":
         return swinv2_definition(getattr(config, "architectures", None))
     if model_type == "maskformer" and getattr(config, "architectures", None) == ["MaskFormerModel"]:

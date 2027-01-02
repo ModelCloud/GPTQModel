@@ -3,6 +3,8 @@
 
 """Pack the six MLP expansions in every full-resolution residual stage."""
 
+from dataclasses import replace
+
 from gptqmodel import capabilities as caps
 
 from ...utils.model import MODALITY
@@ -45,3 +47,12 @@ class Swin2SRQModel(BaseQModel):
 
     def awq_fold_declarations(self, layer):
         return []
+
+
+class Swin2SRFeaturesQModel(Swin2SRQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
+    loader = replace(Swin2SRQModel.loader, model_class="gptqmodel.models.ports.swin2sr.modeling.Swin2SRModel")
+    modality = []
+    lm_head = "conv_after_body"
