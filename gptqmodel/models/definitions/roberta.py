@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import replace
+
 from gptqmodel import capabilities as caps
 
 from ..local import DecoderCheckpointLoader
@@ -27,7 +29,24 @@ class RobertaEncoderQModel(RobertaDecoderQModel):
     lm_head = None
 
 
+class RobertaMaskedLMQModel(RobertaEncoderQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        RobertaEncoderQModel.loader,
+        model_class="gptqmodel.models.ports.native.roberta.modeling_roberta.RobertaForMaskedLM",
+    )
+    calibration_device_modules = ("roberta.embeddings",)
+    module_tree = RobertaDecoderQModel.module_tree
+    lm_head = "lm_head.decoder"
+
+
 def roberta_definition(architectures, is_decoder=False, add_cross_attention=False):
-    if architectures == ["RobertaModel"] and not is_decoder and not add_cross_attention:
+    if is_decoder or add_cross_attention:
+        return RobertaDecoderQModel
+    if architectures == ["RobertaForMaskedLM"]:
+        return RobertaMaskedLMQModel
+    if architectures == ["RobertaModel"]:
         return RobertaEncoderQModel
     return RobertaDecoderQModel

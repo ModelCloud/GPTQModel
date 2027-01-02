@@ -423,6 +423,13 @@ token. Positions start at zero and the encoder has no token-type embeddings.
 GPTQ and AWQ pack six attention and feed-forward projections per block.
 Token and position embeddings and the layer norms stay dense.
 
+For masked token prediction, load a `RobertaForMaskedLM` checkpoint such as
+`FacebookAI/roberta-base`. Include `<mask>` in the text passed to
+`model.tokenizer` and read `model(**inputs).logits` at each masked position.
+Pass `labels` with `-100` for ignored positions to obtain the masked language
+modeling loss. GPTQ and AWQ keep the vocabulary decoder dense and preserve
+its weight tie to the token embeddings.
+
 ### Reformer masked language modeling
 
 Load a bidirectional `ReformerForMaskedLM` checkpoint such as
