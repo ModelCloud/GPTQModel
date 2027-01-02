@@ -4,6 +4,7 @@ from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
 
+from ..native.gpt2.modeling_gpt2 import GPT2SequenceSummary
 from ..native.roberta.modeling_roberta import RobertaModelBase
 from ..runtime import (
     GenericForQuestionAnswering,
@@ -13,6 +14,7 @@ from ..runtime import (
     can_return_tuple,
 )
 from ..runtime.loss import aligned_cross_entropy
+from ..runtime.multiple_choice import flatten_choices, multiple_choice_output
 from .configuration import RoFormerConfig
 from .modeling import BertPredictionHead, _Backbone
 
@@ -132,3 +134,23 @@ class RoFormerForQuestionAnswering(GenericForQuestionAnswering, RobertaModelBase
             input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
             inputs_embeds=inputs_embeds, start_positions=start_positions, end_positions=end_positions, **kwargs,
         )
+
+
+class RoFormerForMultipleChoice(RoFormerModelBase):
+    def __init__(self, config):
+        super().__init__(config)
+        if config.summary_type not in {"first", "last", "mean", "cls_index"}:
+            raise ValueError(f"Unsupported RoFormer summary type: {config.summary_type}")
+        self.sequence_summary = GPT2SequenceSummary(config)
+        self.classifier = nn.Linear(config.hidden_size, 1)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, inputs_embeds=None, labels=None, **kwargs):
+        choices, inputs = flatten_choices(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            inputs_embeds=inputs_embeds,
+        )
+        encoded = self.roformer(**inputs, **kwargs)
+        scores = self.classifier(self.sequence_summary(encoded.last_hidden_state))
+        return multiple_choice_output(scores, choices, encoded, labels)

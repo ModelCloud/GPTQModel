@@ -74,6 +74,12 @@ class RoFormerConfig(BertConfig):
     max_position_embeddings: int = 1536
     embedding_size: int | None = None
     rotary_value: bool = False
+    summary_type: str = "last"
+    summary_use_proj: bool = False
+    summary_proj_to_labels: bool = False
+    summary_activation: str | None = None
+    summary_first_dropout: float | int = 0.0
+    summary_last_dropout: float | int = 0.0
 
 
 class MegatronBertConfig(BertConfig):

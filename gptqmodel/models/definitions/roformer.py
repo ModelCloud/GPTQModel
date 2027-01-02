@@ -71,6 +71,18 @@ class RoFormerTokenClassificationQModel(RoFormerEncoderQModel):
     lm_head = "classifier"
 
 
+class RoFormerMultipleChoiceQModel(RoFormerEncoderQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        RoFormerEncoderQModel.loader,
+        model_class="gptqmodel.models.ports.bert_decoders.roformer.RoFormerForMultipleChoice",
+    )
+    module_tree = RoFormerDecoderQModel.module_tree
+    lm_head = "classifier"
+
+
 class RoFormerQuestionAnsweringQModel(RoFormerEncoderQModel):
     TRAITS = frozenset({caps.TRAIT.TEXT})
     SUPPORTS = caps.SDPA
@@ -84,6 +96,8 @@ class RoFormerQuestionAnsweringQModel(RoFormerEncoderQModel):
 
 
 def roformer_definition(architectures):
+    if architectures == ["RoFormerForMultipleChoice"]:
+        return RoFormerMultipleChoiceQModel
     if architectures == ["RoFormerForQuestionAnswering"]:
         return RoFormerQuestionAnsweringQModel
     if architectures == ["RoFormerForTokenClassification"]:

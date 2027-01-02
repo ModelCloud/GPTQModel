@@ -431,6 +431,13 @@ and token type IDs. Select an ordered span in the context using `start_logits`
 and `end_logits`. Supply both `start_positions` and `end_positions` for loss.
 The two-output span projection stays dense.
 
+For `RoFormerForMultipleChoice`, tokenize each prompt and candidate as a pair.
+Group the token IDs, masks and token type IDs as `[batch, choices, tokens]`
+for inference and calibration. The default summary scores the final position,
+including padding. Follow the checkpoint's padding convention. The dense
+classifier returns one logit per choice. Supply one zero-based choice index
+per example for loss.
+
 GPTQ and plain AWQ pack the query, key, value, attention output and both
 feed-forward projections in each layer. The embeddings, rotary position
 table, optional embedding projection and layer norms stay dense.
