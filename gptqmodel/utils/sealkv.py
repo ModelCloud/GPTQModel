@@ -161,6 +161,24 @@ class _ArenaBlock(Mapping):
         return field in self.arena
 
 
+def _can_grow_prefill(packed):
+    # Complete groups come from private seal or batch-transform outputs.
+    # Do not resize a slice, shared field allocation or read-only input.
+    seen = set()
+    inference = torch.is_inference_mode_enabled()
+    for tensor in packed.values():
+        storage = tensor.untyped_storage()
+        if (
+            not tensor.is_contiguous() or tensor.storage_offset() or tensor.requires_grad
+            or (tensor.is_inference() and not inference)
+            or not storage.resizable() or storage.nbytes() != tensor.nbytes
+            or storage.data_ptr() in seen
+        ):
+            return False
+        seen.add(storage.data_ptr())
+    return True
+
+
 def _packed_group_view(group, fields):
     first = group[0]
     if isinstance(first, _PackedBlock) and first.group is not None and all(
@@ -731,16 +749,23 @@ class SealKVLayer(TurboQuantLayer):
             if capacity >= 16:
                 capacity = (capacity + 15) // 16 * 16
             first = chunks[1]
-            if arena is None and capacity == count and isinstance(first, _PackedBlock):
+            if arena is None and isinstance(first, _PackedBlock):
                 packed = first.group
                 if (
                     packed is not None and packed["k_codes"].shape[0] == count
                     and _packed_group_view(chunks[1:-1], tuple(packed)) is packed
+                    and (capacity == count or _can_grow_prefill(packed))
                 ):
-                    # The entire prefill group already has the arena layout.
-                    chunks[1:-1] = [_ArenaBlock(packed, index) for index in range(count)]
                     self._attn_ptrs = [None, None, None]
                     self._encode_ptrs = [None, None, None, None, None]
+                    # Keep the original group shapes intact while growing the
+                    # arena one field at a time, as on later capacity changes.
+                    if capacity != count:
+                        packed = {
+                            name: tensor.detach().resize_(capacity, *tensor.shape[1:])
+                            for name, tensor in packed.items()
+                        }
+                    chunks[1:-1] = [_ArenaBlock(packed, index) for index in range(count)]
                     return packed
             if arena is None:
                 grown = {n: t.new_empty((capacity, *t.shape)) for n, t in chunks[1].items()}
@@ -779,7 +804,7 @@ class SealKVLayer(TurboQuantLayer):
                         if packed is None:
                             sources.extend(record[name].reshape(-1) for record in records)
                         else:
-                            sources.append(packed[name].view(-1))
+                            sources.append(packed[name].reshape(-1))
                     # Concatenate contiguous flat buffers so CUDA can batch the copies.
                     torch.cat(sources, out=destination.view(-1))
                 else:
