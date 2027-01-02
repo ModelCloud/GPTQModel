@@ -5862,6 +5862,15 @@ For calibration, use paired source and target tensors with `input_ids`,
 `labels`, and pass `decoder_attention_mask` when supplying a padded decoder
 sequence explicitly.
 
+For extractive QA, load a `T5ForQuestionAnswering` checkpoint. Pass source
+`input_ids` and `attention_mask` for inference or calibration. The decoder
+shifts the source IDs unless you supply `decoder_input_ids` or decoder
+embeddings. Read `start_logits` and `end_logits` at decoder positions.
+Provide `start_positions` and `end_positions` together for span loss. GPTQ
+and plain AWQ pack the decoder projections and keep the span head dense.
+CPU parity used T5 Small with a seeded span head. Answer quality requires
+a trained head.
+
 For `google/mt5-small` and `google/mt5-base`, pass the safetensors revision to
 `GPTQModel.load`. The default branches carry legacy ZIP archives with tensor
 layouts outside the current converter's row-major support.

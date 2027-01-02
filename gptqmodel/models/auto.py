@@ -332,6 +332,7 @@ from .definitions.step_robotics import StepRoboticsQModel  # noqa: E402
 from .definitions.led import LEDQModel, LEDQuestionAnsweringQModel  # noqa: E402
 from .definitions.pegasus_x import PegasusXQModel  # noqa: E402
 from .definitions.longt5 import LongT5FeaturesQModel, LongT5QModel  # noqa: E402
+from .definitions.t5_qa import T5QuestionAnsweringQModel  # noqa: E402
 from .definitions.m2m100 import M2M100QModel  # noqa: E402
 from .definitions.switch_transformers import SwitchTransformersFeaturesQModel, SwitchTransformersQModel  # noqa: E402
 from .definitions.t5 import MT5QModel, T5EncoderQModel, T5SequenceClassificationQModel, T5QModel, UMT5QModel  # noqa: E402
@@ -1639,6 +1640,9 @@ def select_model_definition(model_type: str, config) -> type:
         if architectures and "LEDForConditionalGeneration" not in architectures:
             raise ValueError(f"Unsupported LED architecture: {architectures}")
         return LEDQModel
+
+    if model_type == "t5" and getattr(config, "architectures", None) == ["T5ForQuestionAnswering"]:
+        return T5QuestionAnsweringQModel
 
     if model_type == "mbart":
         return mbart_definition(getattr(config, "architectures", None), config.is_encoder_decoder)
