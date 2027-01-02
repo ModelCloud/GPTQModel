@@ -20,3 +20,25 @@ def test_intermediate_patches_follow_dynamic_padding_and_skip_prefix(name):
     assert final.size(1) == height * width + model.num_prefix_tokens
     torch.testing.assert_close(layers[0].flatten(2).transpose(1, 2), model.penultimate_patches(images))
     torch.testing.assert_close(final, model.forward_features(images))
+
+
+@pytest.mark.parametrize("pool", ["avg", "max", "avgmax"])
+@pytest.mark.parametrize("include_prefix", [True, False])
+def test_reduction_checkpoint_normalizes_after_pooling(pool, include_prefix):
+    model = vision_transformer("vit_tiny_patch16_224", depth=1, embed_dim=8, num_heads=2, reg_tokens=2,
+                               global_pool=pool, pool_include_prefix=include_prefix, num_classes=3)
+    weights = model.state_dict()
+    assert "fc_norm.weight" in weights and "norm.weight" not in weights
+    features = torch.randn(2, 7, 8)
+    patches = features if include_prefix else features[:, 3:]
+    avg, maximum = patches.mean(1), patches.max(1).values
+    pooled = {"avg": avg, "max": maximum, "avgmax": (avg + maximum) / 2}[pool]
+    expected = torch.nn.functional.layer_norm(pooled, (8,), eps=1e-6)
+    torch.testing.assert_close(model.forward_head(features, pre_logits=True), expected)
+    torch.testing.assert_close(model.forward_head(features), model.head(expected))
+
+
+@pytest.mark.parametrize("options", [{"global_pool": "unknown"}, {"global_pool": "token", "class_token": False}])
+def test_invalid_pooling_rejected(options):
+    with pytest.raises(ValueError):
+        vision_transformer("vit_tiny_patch16_224", **options)

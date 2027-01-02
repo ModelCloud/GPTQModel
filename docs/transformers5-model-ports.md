@@ -470,9 +470,22 @@ The main package and standalone wheel no longer require the external
 `timm` package. Reference tests that compare against an external model
 may still use it in an isolated environment.
 
-The native `timm_wrapper` loader accepts registered ViT presets, ResNet
-18/26/34/50/101/152, MobileNetV3 Small, the MobileNetV5 300M encoder and
-FastViT MCI3. Arbitrary third-party registry entries are unsupported.
+### Native vision checkpoint compatibility
+
+The `timm_wrapper` loader selects a registered backbone from the architecture
+field before the first dot. Arbitrary third-party registry entries are
+unsupported. The table lists the accepted base names.
+
+| Family | Checkpoint architecture | Loading constraints |
+|---|---|---|
+| ResNet | `resnet18`, `resnet26`, `resnet34`, `resnet50`, `resnet101`, `resnet152` | Requires torchvision residual blocks. Supports feature extraction and classification. |
+| ViT | `vit_tiny_patch16_224`, `vit_small_patch16_224`, `vit_base_patch16_224`, `vit_large_patch16_224` | Match the checkpoint patch grid and pooling configuration. |
+| CLIP and DINOv2 | `vit_large_patch14_clip_224`, `vit_large_patch14_clip_336`, `vit_large_patch14_reg4_dinov2` | Preserve CLIP input normalization and DINOv2 register tokens. |
+| SigLIP | `vit_so400m_patch14_siglip_224`, `vit_so400m_patch14_siglip_384` | Uses latent attention pooling by default. |
+| MobileNetV3 | `mobilenetv3_small_100` | Supports features and classification. |
+| MobileNetV5 | `mobilenetv5_300m_enc` | Encoder only. Used by Gemma 3n. |
+| FastViT | `fastvit_mci3` | Encoder only. Supply `inference_mode=True` in `model_args` and reparameterized weights. |
+
 For validation preprocessing use square center crops or squash mode.
 When an ImageNet-1k checkpoint omits its labels, the wrapper uses
 torchvision category names. These can be shorter than the original

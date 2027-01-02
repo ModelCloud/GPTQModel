@@ -75,13 +75,18 @@ class VisionTransformer(nn.Module):
                  mlp_ratio=4., qkv_bias=True, num_classes=0, global_pool="token", in_chans=3,
                  class_token=True, reg_tokens=0, no_embed_class=False, pre_norm=False, eps=1e-6,
                  init_values=None, scale_key="gamma", act_layer=None, dynamic_img_pad=False,
-                 dynamic_img_size=False):
+                 dynamic_img_size=False, fc_norm=None, final_norm=True, pool_include_prefix=False):
         super().__init__()
         self.embed_dim = self.num_features = embed_dim
         self.num_prefix_tokens = int(class_token) + reg_tokens
         self.no_embed_class = no_embed_class
         self.grad_checkpointing = False
+        if global_pool not in ("", "token", "map", "avg", "max", "avgmax"):
+            raise ValueError(f"Unsupported global_pool {global_pool!r}")
+        if global_pool == "token" and not class_token:
+            raise ValueError("Token pooling requires a class token")
         self.global_pool = global_pool
+        self.pool_include_prefix = pool_include_prefix
         self.patch_embed = PatchEmbed(img_size, patch_size, in_chans, embed_dim, bias=not pre_norm,
                                       strict_img_size=not dynamic_img_size, dynamic_img_pad=dynamic_img_pad)
         self.cls_token = nn.Parameter(torch.zeros(1, 1, embed_dim)) if class_token else None
@@ -95,7 +100,11 @@ class VisionTransformer(nn.Module):
         activation = {None: nn.GELU, "quick_gelu": QuickGELU}[act_layer]
         self.blocks = nn.Sequential(*(Block(embed_dim, num_heads, qkv_bias, norm, mlp_ratio, activation, scale)
                                       for _ in range(depth)))
-        self.norm = norm(embed_dim)
+        # Reduction checkpoints store the final normalization after pooling.
+        if fc_norm is None:
+            fc_norm = global_pool in ("avg", "max", "avgmax")
+        self.norm = norm(embed_dim) if final_norm and not fc_norm else nn.Identity()
+        self.fc_norm = norm(embed_dim) if final_norm and fc_norm else nn.Identity()
         self.attn_pool = (AttnPoolLatent(embed_dim, attn_heads=num_heads, mlp_ratio=mlp_ratio, norm_layer=norm)
                           if global_pool == "map" else None)
         self.head = nn.Linear(embed_dim, num_classes) if num_classes else nn.Identity()
@@ -144,14 +153,21 @@ class VisionTransformer(nn.Module):
         return x[:, self.num_prefix_tokens:]
 
     def forward_head(self, features, pre_logits=False):
-        if self.attn_pool is not None:
-            pooled = self.attn_pool(features)
+        if not self.global_pool:
+            pooled = features
         elif self.global_pool == "token":
             pooled = features[:, 0]
-        elif self.global_pool == "avg":
-            pooled = features[:, self.num_prefix_tokens:].mean(1)
         else:
-            pooled = features
+            patches = features if self.pool_include_prefix else features[:, self.num_prefix_tokens:]
+            if self.global_pool == "map":
+                pooled = self.attn_pool(patches)
+            elif self.global_pool == "max":
+                pooled = patches.amax(1)
+            elif self.global_pool == "avgmax":
+                pooled = (patches.amax(1) + patches.mean(1)) * 0.5
+            else:
+                pooled = patches.mean(1)
+        pooled = self.fc_norm(pooled)
         return pooled if pre_logits else self.head(pooled)
 
     def forward(self, pixels):
