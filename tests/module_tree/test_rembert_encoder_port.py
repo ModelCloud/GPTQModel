@@ -32,7 +32,10 @@ def test_rembert_encoder_plan():
         RemBertModel(RemBertConfig(is_decoder=True))
 
 
-@pytest.fixture(params=["RemBertModel", "RemBertForMaskedLM", "RemBertForSequenceClassification", "RemBertForTokenClassification"])
+@pytest.fixture(params=[
+    "RemBertModel", "RemBertForMaskedLM", "RemBertForSequenceClassification",
+    "RemBertForTokenClassification", "RemBertForQuestionAnswering",
+])
 def checkpoint(tmp_path, request):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
     config = oracle.RemBertConfig(
@@ -58,6 +61,7 @@ def checkpoint(tmp_path, request):
 @pytest.mark.parametrize("checkpoint, bare_config", [
     ("RemBertModel", True), ("RemBertModel", False), ("RemBertForMaskedLM", False),
     ("RemBertForSequenceClassification", False), ("RemBertForTokenClassification", False),
+    ("RemBertForQuestionAnswering", False),
 ], indirect=["checkpoint"])
 @torch.inference_mode()
 def test_rembert_encoder_reference(tmp_path, checkpoint, bare_config):
@@ -83,6 +87,11 @@ def test_rembert_encoder_reference(tmp_path, checkpoint, bare_config):
         assert wrapper.model.dropout.p == 0.25
         assert wrapper.model.rembert.pooler is None
         flags["labels"] = torch.tensor([[-100, 1, 2, -100, 0, -100], [-100, 0, -100, 2, -100, -100]])
+    elif checkpoint.config.architectures == ["RemBertForQuestionAnswering"]:
+        assert wrapper.model.rembert.pooler is None
+        flags["start_positions"] = torch.tensor([[1], [2]])
+        assert wrapper.model(**batch, **flags).loss is None
+        flags["end_positions"] = torch.tensor([[2], [99]])
     actual = wrapper.model(**batch, **flags)
     expected = checkpoint(**batch, **flags)
     torch.testing.assert_close(actual.to_tuple(), expected.to_tuple())
@@ -90,7 +99,10 @@ def test_rembert_encoder_reference(tmp_path, checkpoint, bare_config):
     assert actual.attentions[0][1, :, :, -1].count_nonzero() == 0
     embeddings = wrapper.model.get_input_embeddings()(batch.pop("input_ids"))
     values = wrapper.model(**batch, inputs_embeds=embeddings, return_dict=False)
-    outputs = (expected.logits,) if "labels" in flags else (expected.last_hidden_state, expected.pooler_output)
+    if "start_positions" in flags:
+        outputs = (expected.start_logits, expected.end_logits)
+    else:
+        outputs = (expected.logits,) if "labels" in flags else (expected.last_hidden_state, expected.pooler_output)
     torch.testing.assert_close(values, outputs)
 
 
