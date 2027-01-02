@@ -54,10 +54,10 @@ class BertModelBase(RobertaModelBase):
 
     def __init__(self, config, *, add_pooling_layer=True):
         super().__init__(config)
-        self.bert = self.backbone_class(config, add_pooling_layer=add_pooling_layer)
+        setattr(self, self.base_model_prefix, self.backbone_class(config, add_pooling_layer=add_pooling_layer))
 
     def get_input_embeddings(self):
-        return self.bert.get_input_embeddings()
+        return self.base_model.get_input_embeddings()
 
 
 class BertForMultipleChoice(BertModelBase):
@@ -72,7 +72,7 @@ class BertForMultipleChoice(BertModelBase):
     def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
                 inputs_embeds=None, labels=None, **kwargs):
         choices, inputs = flatten_choices(input_ids, attention_mask, token_type_ids, position_ids, inputs_embeds)
-        encoded = self.bert(**inputs, **kwargs)
+        encoded = self.base_model(**inputs, **kwargs)
         scores = self.classifier(self.dropout(encoded.pooler_output))
         return multiple_choice_output(scores, choices, encoded, labels)
 
@@ -87,7 +87,7 @@ class BertForQuestionAnswering(BertModelBase):
     @can_return_tuple
     def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
                 inputs_embeds=None, start_positions=None, end_positions=None, **kwargs):
-        encoded = self.bert(
+        encoded = self.base_model(
             input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
             position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
         )
@@ -110,7 +110,7 @@ class BertClassificationBase(BertModelBase):
     @can_return_tuple
     def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
                 inputs_embeds=None, labels=None, **kwargs):
-        encoded = self.bert(
+        encoded = self.base_model(
             input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
             position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
         )
@@ -153,7 +153,7 @@ class BertForNextSentencePrediction(BertModelBase):
     @can_return_tuple
     def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
                 inputs_embeds=None, labels=None, **kwargs):
-        encoded = self.bert(
+        encoded = self.base_model(
             input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
             position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
         )
@@ -198,7 +198,7 @@ class BertForMaskedLM(BertPredictionModelBase):
     @can_return_tuple
     def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
                 inputs_embeds=None, labels=None, **kwargs):
-        encoded = self.bert(
+        encoded = self.base_model(
             input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
             position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
         )
@@ -218,7 +218,7 @@ class BertForPreTraining(BertPredictionModelBase):
     @can_return_tuple
     def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
                 inputs_embeds=None, labels=None, next_sentence_label=None, **kwargs):
-        encoded = self.bert(
+        encoded = self.base_model(
             input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
             position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
         )

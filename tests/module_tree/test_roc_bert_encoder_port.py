@@ -32,8 +32,8 @@ def test_roc_bert_encoder_plan():
         RoCBertModel(RoCBertConfig(is_decoder=True))
 
 
-@pytest.fixture
-def checkpoint(tmp_path):
+@pytest.fixture(params=["RoCBertModel", "RoCBertForMaskedLM"])
+def checkpoint(tmp_path, request):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
     config = oracle.RoCBertConfig(
         vocab_size=32, hidden_size=32, shape_embed_dim=16, pronunciation_embed_dim=24, intermediate_size=64,
@@ -42,7 +42,7 @@ def checkpoint(tmp_path):
     )
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(72)
-        reference = oracle.RoCBertModel(config).eval()
+        reference = getattr(oracle, request.param)(config).eval()
         with torch.no_grad():
             for layer in reference.base_model.encoder.layer:
                 layer.attention.self.value.bias.uniform_(-0.1, 0.1)
@@ -61,10 +61,15 @@ def _batch(wrapper):
 @torch.inference_mode()
 def test_roc_bert_encoder_reference(tmp_path, checkpoint):
     wrapper = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), **_options(torch.float32))
-    assert type(wrapper) is RoCBertEncoderQModel
+    assert type(wrapper) is RoCBertDecoderQModel.for_architecture(checkpoint.config.architectures)
     batch = _batch(wrapper)
     flags = {"output_attentions": True, "output_hidden_states": True}
     ids = batch["input_ids"]
+    if checkpoint.config.architectures == ["RoCBertForMaskedLM"]:
+        labels = torch.full_like(ids, -100)
+        labels[:, 1] = ids[:, 1]
+        ids[:, 1] = 4
+        flags["labels"] = labels
     actual = wrapper.model(ids, batch["input_shape_ids"], batch["input_pronunciation_ids"],
                            batch["attention_mask"], batch["token_type_ids"], **flags)
     expected = checkpoint(**batch, **flags)
@@ -73,8 +78,9 @@ def test_roc_bert_encoder_reference(tmp_path, checkpoint):
     assert actual.attentions[0][1, :, :, -1].count_nonzero() == 0
     embeddings = wrapper.model.get_input_embeddings()(batch.pop("input_ids"))
     values = wrapper.model(**batch, inputs_embeds=embeddings, return_dict=False)
-    torch.testing.assert_close(values, (expected.last_hidden_state, expected.pooler_output))
-    torch.testing.assert_close(wrapper.model(ids).last_hidden_state, checkpoint(ids).last_hidden_state)
+    outputs = (expected.logits,) if "labels" in flags else (expected.last_hidden_state, expected.pooler_output)
+    torch.testing.assert_close(values, outputs)
+    torch.testing.assert_close(wrapper.model(ids).to_tuple(), checkpoint(ids).to_tuple())
 
 
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
@@ -87,7 +93,12 @@ def test_roc_bert_encoder_reload(tmp_path, checkpoint, recipe):
     model.quantize(CalibrationConfig(dataset=[dict(batch)], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     model.save(tmp_path / "packed")
     packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
-    targets = {f"encoder.layer.{i}.{leaf}" for i in range(2) for leaf in _PROJECTIONS}
+    prefix = "" if checkpoint.config.architectures == ["RoCBertModel"] else "roc_bert."
+    if prefix:
+        decoder = packed.model.get_output_embeddings()
+        assert decoder.weight is packed.model.get_input_embeddings().weight
+        assert decoder.bias is packed.model.cls.predictions.bias
+    targets = {f"{prefix}encoder.layer.{i}.{leaf}" for i in range(2) for leaf in _PROJECTIONS}
     assert {k for k, layer in packed.model.named_modules() if hasattr(layer, "qweight")} == targets
     weights = packed.model.state_dict()
     for key, value in checkpoint.state_dict().items():
