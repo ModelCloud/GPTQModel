@@ -6950,6 +6950,10 @@ For sequence classification, load a fine-tuned `MT5ForSequenceClassification`
 checkpoint. Supply source IDs with the same number of EOS tokens in each row.
 The classifier uses the final EOS position and stays dense during decoder quantization.
 
+For mT5 token classification, load an `MT5ForTokenClassification` checkpoint.
+Supply source IDs and an attention mask. The dense classifier produces one
+row of label scores per token. Exclude padding from loss with label `-100`.
+
 For encoder-only mT5 features, load an `MT5EncoderModel` export and provide
 source IDs and attention masks. The returned `last_hidden_state` contains
 one vector per token. GPTQ and plain AWQ pack seven projections per gated
