@@ -155,16 +155,11 @@ class MBartForSequenceClassification(TypedModelBase):
     @can_return_tuple
     def forward(self, input_ids, attention_mask=None, decoder_input_ids=None, decoder_attention_mask=None,
                 encoder_outputs=None, decoder_inputs_embeds=None, labels=None, use_cache=False, **kwargs):
-        eos = input_ids.eq(self.config.eos_token_id)
-        counts = eos.sum(dim=1)
-        if (counts == 0).any() or (counts != counts[0]).any():
-            raise ValueError("mBART classification requires the same positive number of EOS tokens per sequence")
         outputs = self.model(
             input_ids, attention_mask, decoder_input_ids, decoder_attention_mask, encoder_outputs,
             decoder_inputs_embeds=decoder_inputs_embeds, use_cache=False if labels is not None else use_cache, **kwargs,
         )
-        # EOS belongs to the source layout even when a language tag follows it.
-        pooled = outputs.last_hidden_state[eos].reshape(input_ids.size(0), -1, self.config.hidden_size)[:, -1]
+        pooled = self.classification_head.pool_eos(outputs, input_ids, self.config.eos_token_id)
         logits = self.classification_head(pooled)
         loss = None if labels is None else self.loss_function(labels=labels, pooled_logits=logits, config=self.config)
         return Seq2SeqSequenceClassifierOutput(loss=loss, logits=logits, **_head_fields(outputs))
