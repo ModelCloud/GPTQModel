@@ -903,6 +903,10 @@ to keep the tied prediction biases at the same precision.
 
 ### XLM-RoBERTa XL
 
+For multiple choice, load an `XLMRobertaXLForMultipleChoice` checkpoint.
+Group candidate sequences as `[batch, choices, tokens]` for calibration and
+inference. The dense classifier returns one score per choice.
+
 For extractive question answering, load an `XLMRobertaXLForQuestionAnswering`
 checkpoint. Pass paired questions and passages and read `start_logits` and
 `end_logits` from the dense span projection.

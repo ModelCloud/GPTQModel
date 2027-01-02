@@ -72,6 +72,19 @@ class XLMRobertaXLQuestionAnsweringQModel(XLMRobertaXLEncoderQModel):
     lm_head = "qa_outputs"
 
 
+class XLMRobertaXLMultipleChoiceQModel(XLMRobertaXLEncoderQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        XLMRobertaXLEncoderQModel.loader,
+        model_class="gptqmodel.models.ports.bert_decoders.roberta_prelayernorm.XLMRobertaXLForMultipleChoice",
+    )
+    module_tree = XLMRobertaXLDecoderQModel.module_tree
+    calibration_device_modules = ("roberta.embeddings",)
+    lm_head = "classifier"
+
+
 def xlm_roberta_xl_definition(architectures, is_decoder=False, add_cross_attention=False):
     if is_decoder or add_cross_attention:
         return XLMRobertaXLDecoderQModel
@@ -83,6 +96,8 @@ def xlm_roberta_xl_definition(architectures, is_decoder=False, add_cross_attenti
         return XLMRobertaXLTokenClassificationQModel
     if architectures == ["XLMRobertaXLForQuestionAnswering"]:
         return XLMRobertaXLQuestionAnsweringQModel
+    if architectures == ["XLMRobertaXLForMultipleChoice"]:
+        return XLMRobertaXLMultipleChoiceQModel
     if architectures == ["XLMRobertaXLModel"]:
         return XLMRobertaXLEncoderQModel
     return XLMRobertaXLDecoderQModel
