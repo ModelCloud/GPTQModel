@@ -51,8 +51,10 @@ def test_dense(tmp_path):
 
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-def test_reloads(tmp_path, method):
-    _, prepared, words = checkpoint(tmp_path)
+@pytest.mark.parametrize("architecture", ["SqueezeBertModel", "SqueezeBertForMaskedLM"])
+def test_reloads(tmp_path, method, architecture):
+    _, prepared, words = checkpoint(tmp_path, architecture)
+    prefix = "" if architecture == "SqueezeBertModel" else "transformer."
     cpu = PlacementConfig(device="cpu")
     options = {
         "backend": BACKEND.TORCH, "hub": HubConfig(offline=True), "dtypes": DtypeConfig(compute=torch.bfloat16),
@@ -65,8 +67,49 @@ def test_reloads(tmp_path, method):
     packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
     targets = {name for name, mod in packed.model.named_modules() if hasattr(mod, "qweight")}
     projections = ("attention.self.q", "attention.self.k", "attention.self.v", "intermediate.up", "output.down")
-    assert targets == {"encoder.layer.0.attention.output.out"} | {
-        f"encoder.layer.0.{projection}.{i}" for projection in projections for i in range(4)
+    assert targets == {f"{prefix}encoder.layer.0.attention.output.out"} | {
+        f"{prefix}encoder.layer.0.{projection}.{i}" for projection in projections for i in range(4)
     }
     with torch.inference_mode():
         torch.testing.assert_close(packed(**words).to_tuple(), wrapped(**words).to_tuple(), atol=0, rtol=0)
+
+    if architecture == "SqueezeBertForMaskedLM":
+        assert packed.model.lm_head.decoder.weight is packed.model.transformer.embeddings.token_embedding.weight
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize("tied", [True, False])
+def test_masked_lm(tmp_path, tied):
+    architecture = "SqueezeBertForMaskedLM"
+    reference, prepared, words = checkpoint(tmp_path, architecture, tie_word_embeddings=tied)
+    model = squeezebert_definition([architecture]).loader.load(prepared, attn_implementation="eager").eval()
+    assert (model.lm_head.decoder.weight is model.transformer.embeddings.token_embedding.weight) is tied
+    labels = words["input_ids"].masked_fill(words["attention_mask"] == 0, -100)
+    actual, expected = model(**words, labels=labels), reference(**words, labels=labels)
+    torch.testing.assert_close(actual.logits, expected.logits)
+    torch.testing.assert_close(actual.loss, expected.loss)
+
+
+def test_original_pretraining_layout(tmp_path):
+    from gptqmodel.utils.safe import safetensors_load_file, safetensors_save_file
+
+    _, prepared, _ = checkpoint(tmp_path, "SqueezeBertForMaskedLM")
+    source = tmp_path / "original"
+    path = source / "config.json"
+    payload = json.loads(path.read_text())
+    del payload["architectures"]
+    path.write_text(json.dumps(payload))
+    weights = safetensors_load_file(source / "model.safetensors")
+    weights["cls.predictions.decoder.weight"] = weights.pop("transformer.embeddings.word_embeddings.weight")
+    weights["cls.seq_relationship.weight"] = torch.zeros(2, 128)
+    weights["cls.seq_relationship.bias"] = torch.zeros(2)
+    legacy = tmp_path / "legacy"
+    legacy.mkdir()
+    (legacy / "config.json").write_text(path.read_text())
+    safetensors_save_file(weights, legacy / "model.safetensors")
+    result = prepare_squeezebert(legacy, tmp_path / "converted")
+    assert json.loads((result / "config.json").read_text())["architectures"] == ["SqueezeBertForMaskedLM"]
+    torch.testing.assert_close(
+        safetensors_load_file(result / "model.safetensors"),
+        safetensors_load_file(prepared / "model.safetensors"), atol=0, rtol=0,
+    )

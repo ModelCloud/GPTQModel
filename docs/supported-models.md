@@ -5795,7 +5795,14 @@ entity embeddings and the three extra pair-specific queries stay dense.
 
 ### SqueezeBERT
 
-Use `prepare_squeezebert` once on a local `SqueezeBertModel` checkpoint with
+For `SqueezeBertForMaskedLM`, read the vocabulary logits at masked positions
+or supply token labels with `-100` at positions excluded from the loss. The
+importer also recognizes the original SqueezeBERT pretraining layout without
+an architecture field. It keeps the masked prediction weights and drops the
+sentence-pair classifier. The vocabulary projection stays dense and shares
+the input embeddings when the configuration specifies tied weights.
+
+Use `prepare_squeezebert` once on a local `SqueezeBertModel` or task checkpoint with
 one `model.safetensors` file. Supply a fresh destination. The importer splits
 each grouped pointwise kernel and its bias into four independent linear projections
 and converts the ungrouped attention output into one linear projection. The

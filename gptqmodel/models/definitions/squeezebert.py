@@ -28,7 +28,21 @@ class SqueezeBertQModel(RobertaEncoderQModel):
         return []
 
 
+class SqueezeBertMaskedQModel(SqueezeBertQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+    loader = replace(
+        SqueezeBertQModel.loader,
+        model_class="gptqmodel.models.ports.squeezebert.modeling.SqueezeBertForMaskedLM",
+    )
+    module_tree = ["transformer", *SqueezeBertQModel.module_tree]
+    calibration_device_modules = ("transformer.embeddings",)
+    lm_head = "lm_head.decoder"
+
+
 def squeezebert_definition(architectures):
+    if architectures == ["SqueezeBertForMaskedLM"]:
+        return SqueezeBertMaskedQModel
     if not architectures or architectures == ["SqueezeBertModel"]:
         return SqueezeBertQModel
     raise ValueError(f"Unsupported SqueezeBERT architecture: {architectures}")
