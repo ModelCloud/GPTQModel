@@ -97,7 +97,17 @@ class AlbertQuestionAnsweringQModel(AlbertQModel):
     lm_head = "qa_outputs"
 
 
+class AlbertMultipleChoiceQModel(AlbertSequenceQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+    loader = replace(
+        AlbertSequenceQModel.loader, model_class="gptqmodel.models.ports.albert.modeling.AlbertForMultipleChoice",
+    )
+
+
 def albert_definition(architectures):
+    if architectures == ["AlbertForMultipleChoice"]:
+        return AlbertMultipleChoiceQModel
     if architectures == ["AlbertForQuestionAnswering"]:
         return AlbertQuestionAnsweringQModel
     if architectures == ["AlbertForTokenClassification"]:

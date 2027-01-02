@@ -45,7 +45,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Cohere 1 / 2 / 2 MoE / Compass (North Mini / Micro Vision) | `cohere`, `cohere2`, `cohere2_moe`, `cohere_compass`, `cohere_compass_text` |
 | CPM-Ant | `cpmant` |
 | [CTRL language modeling and sequence classification](#ctrl-sequence-classification) | `ctrl` |
-| [ALBERT encoder, masked LM, classification and question answering](#albert-encoder) | `albert` |
+| [ALBERT encoder, masked LM, classification, question answering and multiple choice](#albert-encoder) | `albert` |
 | [DistilBERT encoder, masked language modeling, classification, question answering and multiple choice](#distilbert-encoder) | `distilbert` |
 | [Data2Vec Text](#data2vec-text) | `data2vec-text` |
 | DBRX | `dbrx` |
@@ -502,6 +502,12 @@ special tokens, padding or other positions to exclude from the loss.
 each token. For [SQuAD ALBERT](https://huggingface.co/shuheng/squad_albert_finetuned),
 encode the question first and the passage second. Choose an ordered span
 within the passage by maximizing the sum of its start and end scores.
+
+For `AlbertForMultipleChoice`, pair each prompt with each candidate and
+reshape token IDs, masks and segment IDs to `[batch, choices, tokens]`
+for calibration and inference. [COPA ALBERT](https://huggingface.co/Ariffiq99/COPA_albert_base_finetuned)
+scores the pooled representation of each candidate. Take the highest logit
+in each row of the `[batch, choices]` result.
 
 GPTQ and AWQ calibrate on the inputs to each invocation of a shared group,
 then pack each physical projection once. The embedding projection and pooler

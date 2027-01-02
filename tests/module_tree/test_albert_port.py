@@ -36,10 +36,13 @@ def checkpoint(path, groups=1, inner=1, *, architecture="AlbertModel", tied=True
     (path / "vocab.txt").write_text("\n".join(words) + "\n")
     (path / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "BertTokenizer"}))
     ids = torch.tensor([[2, 5, 3, 6, 3], [2, 5, 3, 0, 0]])
-    return reference, {
+    batch = {
         "input_ids": ids, "attention_mask": ids.ne(0).long(),
         "token_type_ids": torch.tensor([[0, 0, 0, 1, 1], [0, 0, 0, 0, 0]]),
     }
+    if architecture == "AlbertForMultipleChoice":
+        batch = {k: torch.stack((v, v.flip(0)), dim=1) for k, v in batch.items()}
+    return reference, batch
 
 
 def test_albert_encoder_selection():
@@ -120,7 +123,22 @@ def test_albert_question_answering(tmp_path):
     torch.testing.assert_close(result, (expected.start_logits, expected.end_logits))
 
 
+@torch.inference_mode()
+def test_albert_multiple_choice(tmp_path):
+    architecture = "AlbertForMultipleChoice"
+    reference, batch = checkpoint(tmp_path, architecture=architecture)
+    model = albert_definition([architecture]).loader.load(tmp_path, attn_implementation="eager").eval()
+    options = {"output_hidden_states": True, "output_attentions": True, "labels": torch.tensor([0, 1])}
+    actual, expected = model(**batch, **options), reference(**batch, **options)
+    for key in ("logits", "loss", "hidden_states", "attentions"):
+        torch.testing.assert_close(actual[key], expected[key])
+    embeds = model.get_input_embeddings()(batch.pop("input_ids"))
+    result = model(inputs_embeds=embeds, **batch, return_dict=False)
+    torch.testing.assert_close(result, (expected.logits,))
+
+
 @pytest.mark.parametrize("architecture", [
+    "AlbertForMultipleChoice",
     "AlbertForQuestionAnswering",
     "AlbertModel", "AlbertForMaskedLM", "AlbertForSequenceClassification", "AlbertForTokenClassification",
 ])
