@@ -20,12 +20,20 @@ from gptqmodel import (
     PlacementConfig,
 )
 from gptqmodel.models.auto import select_model_definition
-from gptqmodel.models.definitions.mbart import MBartClassificationQModel, MBartTranslationQModel
+from gptqmodel.models.definitions.mbart import (
+    MBartClassificationQModel,
+    MBartQuestionAnsweringQModel,
+    MBartTranslationQModel,
+)
 from gptqmodel.models.definitions.seq_decoders import MBartQModel
 from gptqmodel.models.local import local_model_loader_for_config
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.mbart.checkpoint import checkpoint_key
-from gptqmodel.models.ports.mbart.modeling import MBartForConditionalGeneration, MBartForSequenceClassification
+from gptqmodel.models.ports.mbart.modeling import (
+    MBartForConditionalGeneration,
+    MBartForQuestionAnswering,
+    MBartForSequenceClassification,
+)
 from gptqmodel.models.ports.seq_decoders.configuration import MBartConfig
 from gptqmodel_torch.tokenization.legacy_mbart import MBartTokenizer
 from gptqmodel_torch.tokenization.legacy_mbart50 import MBart50Tokenizer
@@ -72,6 +80,7 @@ def test_mbart_release_inventory_and_decoder_plan(vocab, digest):
 
 @pytest.mark.parametrize(("options", "definition"), [
     ({}, MBartTranslationQModel),
+    ({"architectures": ["MBartForQuestionAnswering"]}, MBartQuestionAnsweringQModel),
     ({"architectures": ["MBartForSequenceClassification"]}, MBartClassificationQModel),
     ({"architectures": ["MBartForCausalLM"]}, MBartQModel),
     ({"is_encoder_decoder": False, "is_decoder": True}, MBartQModel),
@@ -224,19 +233,23 @@ def test_mbart_classifier_final_eos():
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 @pytest.mark.parametrize("tied", [True, False])
-def test_mbart_classifier_reload(tmp_path, method, tied):
+@pytest.mark.parametrize("task, definition, head", [
+    (MBartForSequenceClassification, MBartClassificationQModel, "classification_head"),
+    (MBartForQuestionAnswering, MBartQuestionAnsweringQModel, "qa_outputs"),
+])
+def test_mbart_task_reload(tmp_path, method, tied, task, definition, head):
     _write_checkpoint(tmp_path, model_type="mbart", tokenizer_class="MBartTokenizer")
-    config = MBartConfig(**_settings(architectures=["MBartForSequenceClassification"], num_labels=3, tie_word_embeddings=tied))
+    config = MBartConfig(**_settings(architectures=[task.__name__], num_labels=3, tie_word_embeddings=tied))
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(43)
-        original = MBartForSequenceClassification(config).eval()
+        original = task(config).eval()
     original.save(tmp_path)
     cpu = PlacementConfig(device="cpu")
     recipe = method(bits=4, group_size=16, placement=cpu, fallback=None)
     options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH}
     wrapped = GPTQModel.load(tmp_path, quantization=recipe, **options)
-    assert type(wrapped) is MBartClassificationQModel
-    assert MBartClassificationQModel.module_tree == MBartTranslationQModel.module_tree
+    assert type(wrapped) is definition
+    assert definition.module_tree == MBartTranslationQModel.module_tree
     wrapped.tokenizer.tokenizer.src_lang = "en_XX"
     rows = [wrapped.tokenizer(text, return_tensors="pt") for text in ("hello world", "hello!", "world!")]
     wrapped.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
@@ -244,14 +257,39 @@ def test_mbart_classifier_reload(tmp_path, method, tied):
     exported = json.loads((tmp_path / "packed" / "config.json").read_text())
     assert exported["tie_word_embeddings"] is tied
     model = GPTQModel.load(tmp_path / "packed", placement=cpu, **options).model
-    assert isinstance(model, MBartForSequenceClassification)
+    assert isinstance(model, task)
+    assert model.get_input_embeddings() is model.model.shared
     assert (model.get_decoder().token_embedding.weight is model.get_encoder().token_embedding.weight) == tied
     assert sum(hasattr(module, "qweight") for module in model.modules()) == 20
     for layer in model.get_decoder().layers:
         assert sum(hasattr(module, "qweight") for module in layer.modules()) == 10
-    for name, weight in model.classification_head.state_dict().items():
-        torch.testing.assert_close(weight, original.classification_head.state_dict()[name].to(weight), atol=0, rtol=0)
+    for name, weight in model.get_submodule(head).state_dict().items():
+        torch.testing.assert_close(weight, original.get_submodule(head).state_dict()[name].to(weight), atol=0, rtol=0)
     with torch.inference_mode():
         before, after = wrapped.model(**rows[0]), model(**rows[0])
-        assert after.logits.shape == (1, 3)
-        torch.testing.assert_close(after.logits, before.logits, atol=0, rtol=0)
+        if task is MBartForQuestionAnswering:
+            for name in ("start_logits", "end_logits"):
+                assert after[name].shape == rows[0].input_ids.shape
+                torch.testing.assert_close(after[name], before[name], atol=0, rtol=0)
+        else:
+            assert after.logits.shape == (1, 3)
+            torch.testing.assert_close(after.logits, before.logits, atol=0, rtol=0)
+
+
+@torch.inference_mode()
+def test_mbart_span_reference():
+    reference = pytest.importorskip("transformers", minversion="5.26.0")
+    options = _settings(architectures=["MBartForQuestionAnswering"], attn_implementation="eager")
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(44)
+        oracle = reference.MBartForQuestionAnswering(reference.MBartConfig(**options)).eval()
+        model = MBartForQuestionAnswering(MBartConfig(**options)).eval()
+    model.load_state_dict({checkpoint_key(k): v for k, v in oracle.state_dict().items()}, strict=True)
+    ids = torch.tensor([[4, 5, 6, 2, 54], [7, 8, 2, 54, 1]])
+    batch = {"input_ids": ids, "attention_mask": ids.ne(1).long(),
+             "start_positions": torch.tensor([1, 0]), "end_positions": torch.tensor([2, 1])}
+    for extra in ({}, {"decoder_input_ids": ids.flip(1)}):
+        expected = oracle(**batch, **extra)
+        actual = model(**batch, **extra)
+        for name in ("start_logits", "end_logits", "loss", "encoder_last_hidden_state"):
+            torch.testing.assert_close(actual[name], expected[name])

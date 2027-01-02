@@ -17,7 +17,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Bailing MoE / Hybrid (LING / RING) | `bailing_moe`, `bailing_hybrid` |
 | Bamba | `bamba` |
 | BART / PLBART | `bart`, `plbart` |
-| mBART and mBART-50 translation, sequence classification and standalone decoder | `mbart` |
+| mBART and mBART-50 translation, sequence classification, question answering and standalone decoder | `mbart` |
 | Beam | `beam` |
 | BERT / BERT Generation / Megatron-BERT / RemBERT / RoCBert | `bert`, `bert-generation`, `megatron-bert`, `rembert`, `roc_bert` |
 | BigBird / BigBird-Pegasus | `big_bird`, `bigbird_pegasus` |
@@ -6121,9 +6121,24 @@ shared token table and classifier stay dense.
 
 | Checkpoint architecture | Previous route | Current route |
 | --- | --- | --- |
+| `MBartForQuestionAnswering` | Standalone decoder | Shared mBART encoder and decoder, then start and end scores |
 | `MBartForSequenceClassification` | Standalone decoder | Shared mBART encoder and decoder, then EOS pooling and classification |
 | `MBartForConditionalGeneration` | Translation | Shared mBART encoder and decoder, then vocabulary projection |
 | `MBartForCausalLM` | Standalone decoder | Standalone decoder |
+
+#### mBART extractive question answering
+
+Load a checkpoint declaring `MBartForQuestionAnswering` with trained
+`qa_outputs` weights. Set the source language on the tokenizer and encode
+the question and context in the format used for training. With
+`result = model(**inputs)`, read `result.start_logits` and `result.end_logits`
+for a score at each decoder position. Restrict candidate spans to context tokens.
+
+Without explicit decoder inputs, mBART moves the final non-padding source
+token to the beginning and shifts the remaining tokens right. This preserves
+the source sequence length. Source-only calibration uses the same shift.
+GPTQ and plain AWQ pack ten projections per decoder block and leave the
+encoder, shared embeddings and span head dense.
 
 ### M2M100 and dense NLLB
 

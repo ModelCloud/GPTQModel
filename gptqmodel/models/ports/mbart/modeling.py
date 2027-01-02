@@ -10,6 +10,7 @@ from gptqmodel.capabilities import SDPA
 from ..model_entry import TypedModelBase
 from ..native.bart.modeling_bart import (
     BartClassificationHead,
+    BartForQuestionAnswering,
     BartLearnedPositionalEmbedding,
     BartVocabularyMixin,
     _head_fields,
@@ -109,6 +110,10 @@ class MBartModel(TypedModelBase):
     def forward(self, input_ids=None, attention_mask=None, decoder_input_ids=None, decoder_attention_mask=None,
                 encoder_outputs=None, cache=None, inputs_embeds=None, decoder_inputs_embeds=None,
                 use_cache=None, **kwargs):
+        if decoder_input_ids is None and decoder_inputs_embeds is None:
+            if input_ids is None:
+                raise ValueError("Decoder input is required without source token IDs or labels")
+            decoder_input_ids = shift_translation_tokens(input_ids, self.config.pad_token_id)
         if encoder_outputs is None:
             encoder_outputs = self.encoder(input_ids, attention_mask, inputs_embeds=inputs_embeds, **kwargs)
         elif isinstance(encoder_outputs, (list, tuple)):
@@ -124,6 +129,13 @@ class MBartModel(TypedModelBase):
             encoder_last_hidden_state=encoder_outputs.last_hidden_state, encoder_hidden_states=encoder_outputs.hidden_states,
             encoder_attentions=encoder_outputs.attentions,
         )
+
+
+class MBartForQuestionAnswering(BartForQuestionAnswering):
+    config_class = MBartConfig
+    backbone_class = MBartModel
+    attn_features = SDPA
+    no_split_modules = ["Speech2TextLayer"]
 
 
 class MBartForSequenceClassification(TypedModelBase):
@@ -147,8 +159,6 @@ class MBartForSequenceClassification(TypedModelBase):
         counts = eos.sum(dim=1)
         if (counts == 0).any() or (counts != counts[0]).any():
             raise ValueError("mBART classification requires the same positive number of EOS tokens per sequence")
-        if decoder_input_ids is None and decoder_inputs_embeds is None:
-            decoder_input_ids = shift_translation_tokens(input_ids, self.config.pad_token_id)
         outputs = self.model(
             input_ids, attention_mask, decoder_input_ids, decoder_attention_mask, encoder_outputs,
             decoder_inputs_embeds=decoder_inputs_embeds, use_cache=False if labels is not None else use_cache, **kwargs,
@@ -194,11 +204,8 @@ class MBartForConditionalGeneration(BartVocabularyMixin, TypedModelBase, Generat
                 use_cache=None, logits_to_keep=0, **kwargs):
         if labels is not None:
             use_cache = False
-        if decoder_input_ids is None and decoder_inputs_embeds is None:
-            symbols = input_ids if labels is None else labels
-            if symbols is None:
-                raise ValueError("Decoder input is required without source token IDs or labels")
-            decoder_input_ids = self.prepare_decoder_input_ids_from_labels(symbols)
+            if decoder_input_ids is None and decoder_inputs_embeds is None:
+                decoder_input_ids = self.prepare_decoder_input_ids_from_labels(labels)
         outputs = self.model(
             input_ids, attention_mask, decoder_input_ids, decoder_attention_mask, encoder_outputs,
             cache=cache, inputs_embeds=inputs_embeds, decoder_inputs_embeds=decoder_inputs_embeds,

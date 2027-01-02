@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Quantize the mBART decoder for translation and sequence classification."""
+"""Quantize the mBART decoder for translation, classification and span extraction."""
 
 from dataclasses import replace
 
@@ -56,7 +56,20 @@ class MBartClassificationQModel(MBartTranslationQModel):
     lm_head = None
 
 
+class MBartQuestionAnsweringQModel(MBartTranslationQModel):
+    TRAITS = frozenset({caps.TRAIT.ENCODER_DECODER})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        MBartTranslationQModel.loader,
+        model_class="gptqmodel.models.ports.mbart.modeling.MBartForQuestionAnswering",
+    )
+    lm_head = None
+
+
 def mbart_definition(architectures, is_encoder_decoder):
+    if architectures == ["MBartForQuestionAnswering"]:
+        return MBartQuestionAnsweringQModel
     if architectures == ["MBartForSequenceClassification"]:
         return MBartClassificationQModel
     if architectures == ["MBartForConditionalGeneration"] or (not architectures and is_encoder_decoder):

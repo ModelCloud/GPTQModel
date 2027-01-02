@@ -518,7 +518,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | Bailing MoE / Hybrid (LING / RING) | `bailing_moe`, `bailing_hybrid` |
 | Bamba | `bamba` |
 | BART / PLBART | `bart`, `plbart` |
-| [mBART and mBART-50 translation, sequence classification and standalone decoder](docs/supported-models.md#mbart-translation) | `mbart` |
+| [mBART and mBART-50 translation, sequence classification, question answering and standalone decoder](docs/supported-models.md#mbart-translation) | `mbart` |
 | Beam | `beam` |
 | BERT / BERT Generation / Megatron-BERT / RemBERT / RoCBert | `bert`, `bert-generation`, `megatron-bert`, `rembert`, `roc_bert` |
 | BigBird / BigBird-Pegasus | `big_bird`, `bigbird_pegasus` |
