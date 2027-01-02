@@ -623,6 +623,10 @@ For masked language modeling, load a `DebertaForMaskedLM` checkpoint and pass in
 the tokenizer’s mask token. Both legacy and newer prediction heads stay dense. Use the logits
 at the masked positions to rank vocabulary entries.
 
+For sequence classification, load `DebertaForSequenceClassification` and pass one text or a pair
+per example. The pooler and classifier stay dense. Use the checkpoint label map to interpret
+the logits. Regression checkpoints return a single score per example.
+
 ### DeBERTa-v2 multiple choice
 
 Use `DebertaV2ForMultipleChoice` with eager attention and a non-convolutional encoder.

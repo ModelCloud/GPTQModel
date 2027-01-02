@@ -2,7 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
 
-from ..deberta_v2.modeling import DebertaV2Config, DebertaV2ForMaskedLM, DebertaV2Model
+from ..deberta_v2.modeling import (
+    DebertaV2Config,
+    DebertaV2ForMaskedLM,
+    DebertaV2ForSequenceClassification,
+    DebertaV2Model,
+)
 
 
 class DebertaConfig(DebertaV2Config):
@@ -24,5 +29,10 @@ class DebertaModel(DebertaV2Model):
 
 
 class DebertaForMaskedLM(DebertaV2ForMaskedLM):
+    config_class = DebertaConfig
+    encoder_class = DebertaModel
+
+
+class DebertaForSequenceClassification(DebertaV2ForSequenceClassification):
     config_class = DebertaConfig
     encoder_class = DebertaModel

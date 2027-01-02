@@ -16,10 +16,15 @@ from gptqmodel import (
     HubConfig,
     PlacementConfig,
 )
-from gptqmodel.models.definitions.deberta import DebertaMaskedQModel, DebertaQModel
+from gptqmodel.models.definitions.deberta import DebertaMaskedQModel, DebertaQModel, DebertaSequenceQModel
 from gptqmodel.models.local import local_model_loader_for_config
 from gptqmodel.models.module_plan import ModulePlan
-from gptqmodel.models.ports.deberta.modeling import DebertaConfig, DebertaForMaskedLM, DebertaModel
+from gptqmodel.models.ports.deberta.modeling import (
+    DebertaConfig,
+    DebertaForMaskedLM,
+    DebertaForSequenceClassification,
+    DebertaModel,
+)
 from gptqmodel.models.ports.deberta_v2.checkpoint import checkpoint_key
 
 
@@ -67,6 +72,7 @@ def test_deberta_features(tmp_path, relative):
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 @pytest.mark.parametrize("architecture, definition, settings", [
     (DebertaModel, DebertaQModel, {}),
+    (DebertaForSequenceClassification, DebertaSequenceQModel, {"num_labels": 3}),
     (DebertaForMaskedLM, DebertaMaskedQModel, {"legacy": True}),
     (DebertaForMaskedLM, DebertaMaskedQModel, {"legacy": False}),
 ])
@@ -112,3 +118,21 @@ def test_deberta_masked_lm(tmp_path, legacy):
     expected, actual = reference(**batch, **options), native(**batch, **options)
     for key in ("logits", "loss", "hidden_states", "attentions"):
         torch.testing.assert_close(actual[key], expected[key])
+
+
+@pytest.mark.parametrize("count, problem, labels", [
+    (1, None, torch.tensor([0.4, -0.1])),
+    (3, None, torch.tensor([2, -1])),
+    (3, None, torch.tensor([[0.5, 0.2, 0.3], [0.0, 1.0, 0.0]])),
+    (2, "multi_label_classification", torch.tensor([[1.0, 1.0], [0.0, 1.0]])),
+])
+@torch.inference_mode()
+def test_deberta_sequence_classification(tmp_path, count, problem, labels):
+    reference, batch = checkpoint(
+        tmp_path, architecture=DebertaForSequenceClassification, num_labels=count, problem_type=problem,
+    )
+    native = DebertaSequenceQModel.loader.load(tmp_path, attn_implementation="eager").eval()
+    torch.testing.assert_close(native(**batch).logits, reference(**batch).logits)
+    expected, actual = reference(**batch, labels=labels), native(**batch, labels=labels)
+    torch.testing.assert_close(actual.logits, expected.logits)
+    torch.testing.assert_close(actual.loss, expected.loss)
