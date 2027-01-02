@@ -3084,6 +3084,71 @@ def test_sealkv_replay_stages_one_fragmented_group(layout):
     assert peak * MIB <= sum(t.nbytes for t in actual) + staging + 65536
 
 
+@pytest.mark.parametrize("layout", ["alias", "offset", "prefix", "strided", "external", "inference"])
+def test_sealkv_padded_arena_copies_unsafe_group(layout):
+    from gptqmodel.utils.sealkv import _packed_blocks
+
+    cfg = LlamaConfig(head_dim=128, num_attention_heads=1, num_hidden_layers=1)
+    layer = make_kv_quant_cache(cfg, SealKVConfig(bits=KVBitsConfig(4, 4))).layers[0]
+    count = 17
+    keys = torch.arange(count * 2, dtype=torch.uint8).view(count, 2)
+    if layout == "alias":
+        values = keys
+    elif layout == "offset":
+        values = torch.zeros(count + 1, 2, dtype=torch.uint8)[1:]
+    elif layout == "prefix":
+        values = torch.zeros(count + 1, 2, dtype=torch.uint8)[:-1]
+    elif layout == "strided":
+        values = keys.t().contiguous().t()
+    elif layout == "external":
+        values = torch.frombuffer(bytearray(count * 2), dtype=torch.uint8).view(count, 2)
+    else:
+        with torch.inference_mode():
+            values = keys.clone()
+    packed = {"k_codes": keys, "v_codes": values}
+    chunks = [{}, *_packed_blocks(packed), {}]
+    arena = layer._stage_arena(chunks)
+    for name, tensor in packed.items():
+        assert arena[name].data_ptr() != tensor.data_ptr()
+        assert torch.equal(arena[name][:count], tensor)
+
+
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
+@torch.inference_mode()
+def test_sealkv_grows_intact_prefill_group_into_padded_arena():
+    from gptqmodel.utils.sealkv import _packed_blocks
+
+    cfg = LlamaConfig(head_dim=128, num_attention_heads=8, num_key_value_heads=8, num_hidden_layers=1)
+    layer = make_kv_quant_cache(cfg, SealKVConfig(bits=KVBitsConfig(4, 3))).layers[0]
+    edge = torch.randn(1, 8, 128, 128, device="cuda", dtype=torch.float16)
+    layer.lazy_initialization(edge, edge)
+    if layer.cuda_backend is None or layer.cuda_backend.driver is None:
+        pytest.skip("requires native CUDA replay")
+    count = 24
+    packed = {}
+    for name, bits in (("k", 4), ("v", 3)):
+        shape = (count, 1, 8)
+        packed[name + "_codes"] = torch.randint(256, (*shape, 16, 16 * bits), device="cuda", dtype=torch.uint8)
+        packed[name + "_mean"] = torch.randint(256, (*shape, 1, 64), device="cuda", dtype=torch.uint8)
+        packed[name + "_scale"] = torch.rand(*shape, 16, 1, device="cuda", dtype=torch.bfloat16)
+        packed[name + "_step"] = torch.rand(*shape, 1, 1, device="cuda", dtype=torch.bfloat16)
+    chunks = [{"k": edge, "v": -edge}, *_packed_blocks(packed), {"k": -edge, "v": edge}]
+    expected = layer._materialize_direct(chunks)
+    peak, arena = _peak_delta(lambda: layer._stage_arena(chunks))
+    assert arena["k_codes"].shape[0] == 32
+    assert peak * MIB < sum(t.nbytes for t in arena.values())
+    layer._arena = arena
+    layer._arena_used = count
+    for actual, reference in zip(layer._materialize(chunks), expected):
+        assert torch.equal(actual, reference)
+
+    extra = {name: tensor[0].clone() for name, tensor in packed.items()}
+    chunks.insert(-1, extra)
+    assert layer._stage_arena(chunks) is arena
+    for name, tensor in arena.items():
+        assert torch.equal(tensor[count], extra[name])
+
+
 @pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
 @torch.inference_mode()
 def test_grouped_seal_releases_concatenated_fields():

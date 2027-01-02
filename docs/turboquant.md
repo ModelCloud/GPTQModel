@@ -636,6 +636,26 @@ The mechanism diagrams and invariants live in
 
 #### SealKV arena growth and batch transforms
 
+When the first arena needs spare slots, a complete prefill group can grow one
+field at a time. Each detached field keeps the packed prefix and gains capacity
+without changing the original block shapes. The cache drops saved kernel
+pointers before resizing. Sliced, shared, non-resizable or incompatible
+inference storage uses a separate allocation.
+
+```mermaid
+flowchart TD
+    A[First packed arena] --> B{One complete prefill group?}
+    B -->|No| C[Copy into a new arena]
+    B -->|Yes| D{Spare slots needed?}
+    D -->|No| E[Reuse group directly]
+    D -->|Yes| F{Independent fields safe to resize?}
+    F -->|No| C
+    F -->|Yes| G[Clear pointers and grow each field]
+    G --> H[Publish arena block views]
+    C --> H
+    E --> H
+```
+
 Long decode caches grow their arena at capacity boundaries, beam batch changes
 reorder or repeat packed records, and large unequal-width prefills rotate keys
 and values separately when they cannot use the paired encoder. Arena growth now
