@@ -90,7 +90,21 @@ def test_mpnet_sequence_scores(tmp_path, num_labels, labels):
         torch.testing.assert_close(actual[key], expected[key])
 
 
-@pytest.mark.parametrize("architecture", ["MPNetModel", "MPNetForMaskedLM", "MPNetForSequenceClassification"])
+@torch.inference_mode()
+def test_mpnet_token_scores(tmp_path):
+    architecture = "MPNetForTokenClassification"
+    reference, batch = checkpoint(tmp_path, architecture, num_labels=3)
+    model = mpnet_definition([architecture]).loader.load(tmp_path, attn_implementation="eager").eval()
+    labels = torch.tensor([[-100, 1, 2, 0, -100], [-100, 0, 1, -100, -100]])
+    batch.update(labels=labels, output_hidden_states=True, output_attentions=True)
+    actual, expected = model(**batch), reference(**batch)
+    for key in ("loss", "logits", "hidden_states", "attentions"):
+        torch.testing.assert_close(actual[key], expected[key])
+
+
+@pytest.mark.parametrize("architecture", [
+    "MPNetModel", "MPNetForMaskedLM", "MPNetForSequenceClassification", "MPNetForTokenClassification",
+])
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_mpnet_packing(tmp_path, method, architecture):
     reference, batch = checkpoint(tmp_path, architecture)

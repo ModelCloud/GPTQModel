@@ -488,6 +488,10 @@ table, optional embedding projection and layer norms stay dense.
 
 ### MPNet encoder
 
+For punctuation restoration, load the [MPNet token classifier](https://huggingface.co/thenlpresearcher/mpnet_token_cls_model)
+as `MPNetForTokenClassification`. The model returns one set of logits per token.
+Exclude padding and special tokens when decoding the predictions.
+
 For sentence pairs, load [Symanto MPNet](https://huggingface.co/symanto/mpnet-base-snli-mnli)
 as `MPNetForSequenceClassification`. Provide the premise and hypothesis as
 a pair during calibration and inference. The classifier remains in floating point.

@@ -44,7 +44,18 @@ class MPNetSequenceQModel(MPNetQModel):
     lm_head = "classifier.out_proj"
 
 
+class MPNetTokenQModel(MPNetSequenceQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+    loader = replace(
+        MPNetQModel.loader, model_class="gptqmodel.models.ports.mpnet.modeling.MPNetForTokenClassification",
+    )
+    lm_head = "classifier"
+
+
 def mpnet_definition(architectures):
+    if architectures == ["MPNetForTokenClassification"]:
+        return MPNetTokenQModel
     if architectures == ["MPNetForSequenceClassification"]:
         return MPNetSequenceQModel
     if architectures == ["MPNetForMaskedLM"]:
