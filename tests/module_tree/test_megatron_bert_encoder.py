@@ -20,6 +20,7 @@ from gptqmodel.models.definitions.megatron_bert import (
     MegatronBertEncoderQModel,
     MegatronBertMaskedLMQModel,
     MegatronBertSequenceQModel,
+    MegatronBertTokenQModel,
     megatron_bert_definition,
 )
 from gptqmodel.models.ports.bert.checkpoint import checkpoint_key
@@ -27,6 +28,7 @@ from gptqmodel.models.ports.megatron_bert.modeling import (
     MegatronBertConfig,
     MegatronBertForMaskedLM,
     MegatronBertForSequenceClassification,
+    MegatronBertForTokenClassification,
     MegatronBertModel,
 )
 from gptqmodel.models.ports.native.auto import MODEL_MAPPING
@@ -46,12 +48,13 @@ def test_megatron_bert_encoder_selection():
     (MegatronBertModel, MegatronBertEncoderQModel),
     (MegatronBertForMaskedLM, MegatronBertMaskedLMQModel),
     (MegatronBertForSequenceClassification, MegatronBertSequenceQModel),
+    (MegatronBertForTokenClassification, MegatronBertTokenQModel),
 ])
 def reference(tmp_path, request):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
     config = oracle.MegatronBertConfig(
         vocab_size=64, hidden_size=32, num_hidden_layers=2, num_attention_heads=4,
-        intermediate_size=64, max_position_embeddings=32, attn_implementation="eager",
+        intermediate_size=64, max_position_embeddings=32, classifier_dropout=0.25, attn_implementation="eager",
     )
     native, definition = request.param
     model = getattr(oracle, native.__name__)(config).eval()
@@ -81,6 +84,10 @@ def test_megatron_bert_positions_and_bidirectional_attention(tmp_path, reference
         batch["labels"] = torch.tensor([[-100, 9, -100, -100, -100, -100], [-100, -100, -100, 7, -100, -100]])
     elif definition is MegatronBertSequenceQModel:
         batch["labels"] = torch.tensor([0, 1])
+    elif definition is MegatronBertTokenQModel:
+        assert wrapper.model.bert.pooler is None
+        assert wrapper.model.dropout.p == reference.dropout.p
+        batch["labels"] = torch.tensor([[-100, 1, 0, -100, 1, -100], [-100, 0, -100, 1, -100, -100]])
     expected = reference(**batch, **options)
     actual = wrapper.model(**batch, **options)
     torch.testing.assert_close(dict(actual), dict(expected))
