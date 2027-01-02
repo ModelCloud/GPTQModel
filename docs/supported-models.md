@@ -826,6 +826,12 @@ first token to score each sequence. For single-label tasks, map the highest
 scoring index through the checkpoint's `id2label` mapping. Supply one integer
 label per input to compute loss.
 
+For token classification, load a `CamembertForTokenClassification`
+checkpoint. The dense classifier returns `model(**inputs).logits` with shape
+`[batch, tokens, labels]`. Map class indices through `id2label`. For loss,
+align labels with the tokenized input and use `-100` for padding, special
+tokens and any subword positions you want to ignore.
+
 ### BioGPT
 
 Use `GPTQModel.load(path)` with a fine-tuned `BioGptForSequenceClassification`

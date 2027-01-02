@@ -12,6 +12,7 @@ from gptqmodel.models.definitions.camembert import (
     CamembertEncoderQModel,
     CamembertMaskedLMQModel,
     CamembertSequenceClassificationQModel,
+    CamembertTokenClassificationQModel,
 )
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.bert.checkpoint import checkpoint_key
@@ -19,16 +20,23 @@ from gptqmodel.models.ports.camembert.modeling import (
     CamembertConfig,
     CamembertForMaskedLM,
     CamembertForSequenceClassification,
+    CamembertForTokenClassification,
     CamembertModel,
 )
 from gptqmodel_torch.tokenization.engines.sentencepiece_model_pb2 import CONTROL, NORMAL, UNKNOWN, ModelProto
 from tests.module_tree.test_roberta_encoder_port import _PROJECTIONS, _options
 
 
+_LABELS = {
+    "CamembertForSequenceClassification": ("culture", "sport", "économie"),
+    "CamembertForTokenClassification": ("O", "I-PER", "I-LOC"),
+}
+
 _CASES = [
     (CamembertModel, CamembertEncoderQModel, 199),
     (CamembertForMaskedLM, CamembertMaskedLMQModel, 204),
     (CamembertForSequenceClassification, CamembertSequenceClassificationQModel, 201),
+    (CamembertForTokenClassification, CamembertTokenClassificationQModel, 199),
 ]
 
 
@@ -59,8 +67,8 @@ def checkpoint(tmp_path, request):
         intermediate_size=64, max_position_embeddings=32, type_vocab_size=1, attn_implementation="eager",
         bos_token_id=5, eos_token_id=6, pad_token_id=1,
     )
-    if request.param == "CamembertForSequenceClassification":
-        config.id2label = {0: "culture", 1: "sport", 2: "économie"}
+    if request.param in _LABELS:
+        config.id2label = dict(enumerate(_LABELS[request.param]))
         config.label2id = {label: index for index, label in config.id2label.items()}
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(53)
@@ -89,13 +97,16 @@ def test_camembert_reference(tmp_path, checkpoint):
     batch = _batch(model)
     assert batch["input_ids"].tolist() == [[5, 7, 8, 6], [5, 9, 6, 1]]
     options = {"output_hidden_states": True, "output_attentions": True}
+    if checkpoint.config.architectures[0] in _LABELS:
+        assert model.model.config.id2label == checkpoint.config.id2label
     if isinstance(model, CamembertMaskedLMQModel):
         labels = torch.full_like(batch["input_ids"], -100)
         labels[:, 1] = batch["input_ids"][:, 1]
         batch["input_ids"][:, 1] = model.tokenizer.mask_token_id
         options["labels"] = labels
+    elif isinstance(model, CamembertTokenClassificationQModel):
+        options["labels"] = torch.tensor([[-100, 0, 2, -100], [-100, 1, -100, -100]])
     elif isinstance(model, CamembertSequenceClassificationQModel):
-        assert model.model.config.id2label == checkpoint.config.id2label
         options["labels"] = torch.tensor([2, 0])
     actual = model.model(**batch, **options)
     expected = checkpoint(**batch, **options)
@@ -116,7 +127,7 @@ def test_camembert_round_trip(tmp_path, checkpoint, recipe):
     packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
     assert type(packed) is CamembertDecoderQModel.for_architecture(checkpoint.config.architectures)
     prefix = "" if isinstance(packed, CamembertEncoderQModel) else "roberta."
-    if isinstance(packed, CamembertSequenceClassificationQModel):
+    if checkpoint.config.architectures[0] in _LABELS:
         assert packed.model.config.id2label == checkpoint.config.id2label
         assert packed.model.config.label2id == checkpoint.config.label2id
     if isinstance(packed, CamembertMaskedLMQModel):
