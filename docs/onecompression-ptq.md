@@ -223,6 +223,16 @@ gradient refinement modes are outside this implementation.
 
 ### Encoder scratch
 
+The final ADMM iteration releases both FP32 operands as soon as it forms
+the projection input. Earlier iterations still need them for dual updates.
+
+```mermaid
+flowchart LR
+    A[Form projection input] --> B{Final iteration?}
+    B -->|Yes| C[Release relaxed and dual] --> D[Project and return factors]
+    B -->|No| E[Project] --> F[Update dual and repeat]
+```
+
 `encode_mdbf` orthonormalizes randomized-subspace bases with Cholesky
 triangular solves and falls back to Householder QR only for rank-deficient
 bases. It obtains the truncated singular subspace from `eigh` on the smaller

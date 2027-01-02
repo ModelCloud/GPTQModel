@@ -471,10 +471,12 @@ def test_mdbf_admm_iterations_release_previous_projection(device):
     # The last solve releases the 8 MiB cross product and 256 KiB factor.
     # Earlier solves retain them for reuse. Neither peak should include
     # a stale 8 MiB projection or its 2 MiB mask.
+    # The final projection no longer overlaps the relaxed and dual planes.
+    # Its peak now comes from the solve itself.
     limit = 47 if device.type == "cuda" else 40
     single = peak(1)
     repeated = peak(3)
-    assert single < limit, f"MDBF final solve peaked at {single:.2f} MiB"
+    assert single < 38, f"MDBF final solve peaked at {single:.2f} MiB"
     assert repeated < limit + 8.25, f"MDBF repeated solves peaked at {repeated:.2f} MiB"
 
 
