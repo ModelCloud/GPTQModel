@@ -52,7 +52,19 @@ class MegatronBertSequenceQModel(MegatronBertMaskedLMQModel):
     lm_head = "classifier"
 
 
+class MegatronBertTokenQModel(MegatronBertSequenceQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        MegatronBertEncoderQModel.loader,
+        model_class="gptqmodel.models.ports.megatron_bert.modeling.MegatronBertForTokenClassification",
+    )
+
+
 def megatron_bert_definition(architectures):
+    if architectures == ["MegatronBertForTokenClassification"]:
+        return MegatronBertTokenQModel
     if architectures == ["MegatronBertForSequenceClassification"]:
         return MegatronBertSequenceQModel
     if architectures == ["MegatronBertForMaskedLM"]:

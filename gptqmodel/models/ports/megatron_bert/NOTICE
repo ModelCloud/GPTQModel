@@ -10,3 +10,7 @@ f1c26877cc1424c6679096a342f8bb2c9c050e5d.
 Sequence classification verified against Transformers 5.26 with
 KBLab/megatron-bert-large-swedish-cased-165-zero-shot at revision
 d30d440976c44a0272db86238c25a0df6b219ba3.
+
+Token classification verified against Transformers 5.26 with
+KBLab/bert-base-swedish-cased-reallysimple-ner at revision
+e4470edd74f00b8ce0a5ce1eb370bd2762e973d3.

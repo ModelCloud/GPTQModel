@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-from ..bert.modeling import BertForMaskedLM, BertForSequenceClassification
+from ..bert.modeling import BertForMaskedLM, BertForSequenceClassification, BertForTokenClassification
 from ..bert_decoders.configuration import MegatronBertConfig
 from ..bert_decoders.modeling import _Backbone
 from ..native.roberta.modeling_roberta import RobertaPooler
@@ -41,7 +41,7 @@ class MegatronBertForMaskedLM(BertForMaskedLM):
     backbone_class = MegatronBertModel
 
 
-class MegatronBertForSequenceClassification(BertForSequenceClassification):
+class _MegatronBertClassifierMixin:
     config_class = MegatronBertConfig
     backbone_class = MegatronBertModel
 
@@ -49,3 +49,11 @@ class MegatronBertForSequenceClassification(BertForSequenceClassification):
         super().__init__(config)
         # Megatron-BERT uses the hidden dropout rate even with a classifier override.
         self.dropout.p = config.hidden_dropout_prob
+
+
+class MegatronBertForSequenceClassification(_MegatronBertClassifierMixin, BertForSequenceClassification):
+    pass
+
+
+class MegatronBertForTokenClassification(_MegatronBertClassifierMixin, BertForTokenClassification):
+    pass

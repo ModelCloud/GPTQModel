@@ -708,6 +708,13 @@ Pair a premise with a hypothesis and use `config.id2label` to map the
 highest-scoring index from `logits` to entailment, neutral or contradiction.
 GPTQ and AWQ keep the pooler and classifier in floating point.
 
+For token classification, load a `MegatronBertForTokenClassification`
+checkpoint such as [KBLab Swedish NER](https://huggingface.co/KBLab/bert-base-swedish-cased-reallysimple-ner/tree/e4470edd74f00b8ce0a5ce1eb370bd2762e973d3)
+with `convert_bin=True` for the published PyTorch ZIP. Use
+`logits.argmax(-1)` to obtain one label ID per token and map IDs through
+`config.id2label`. Optional `labels` use `-100` to exclude positions
+from the loss. The token classifier stays dense during GPTQ and AWQ.
+
 For masked-token prediction, load a `MegatronBertForMaskedLM` checkpoint
 such as [KBLab Swedish Cased 600K](https://huggingface.co/KBLab/megatron-bert-base-swedish-cased-600k/tree/f1c26877cc1424c6679096a342f8bb2c9c050e5d).
 Read `logits` at each mask position. For loss, supply token-aligned
