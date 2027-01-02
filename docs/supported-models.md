@@ -476,6 +476,13 @@ The dense classifier returns `model(**inputs).logits` with shape
 `-100` for padding, special tokens and any subword positions to ignore in the
 loss. Decode predicted indices with the checkpoint's `id2label` mapping.
 
+For extractive question answering, load a `RobertaForQuestionAnswering`
+checkpoint and encode each pair with
+`inputs = model.tokenizer(question, text_pair=context, return_tensors="pt")`.
+The dense span head returns `start_logits` and `end_logits` for each token.
+Use the same paired tokenization during calibration. For loss, pass
+`start_positions` and `end_positions` as indices into the combined sequence.
+
 ### Reformer masked language modeling
 
 Load a bidirectional `ReformerForMaskedLM` checkpoint such as
