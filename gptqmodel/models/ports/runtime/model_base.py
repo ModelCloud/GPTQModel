@@ -872,9 +872,35 @@ class ModelBase(_ParallelPlanMixin, PlacementPolicy, nn.Module):
             return dtype
         return next((buf.dtype for buf in self.buffers() if buf.is_floating_point()), torch.get_default_dtype())
 
+    def __setattr__(self, name: str, value) -> None:
+        if name == "loss_function":
+            return object.__setattr__(self, name, value)
+        super().__setattr__(name, value)
+
+    def __delattr__(self, name: str) -> None:
+        if name == "loss_function":
+            return object.__delattr__(self, name)
+        super().__delattr__(name)
+
     @property
     def loss_function(self):
+        custom = self.__dict__.get("_loss_function")
+        if custom is not None:
+            return custom
         return LOSS_MAPPING[self.objective]
+
+    @loss_function.setter
+    def loss_function(self, value):
+        if value is None:
+            self.__dict__.pop("_loss_function", None)
+            return
+        if not callable(value):
+            raise TypeError("loss_function must be callable or None")
+        self.__dict__["_loss_function"] = value
+
+    @loss_function.deleter
+    def loss_function(self):
+        self.__dict__.pop("_loss_function", None)
 
     @staticmethod
     def _is_input_embedding_leaf(module) -> bool:

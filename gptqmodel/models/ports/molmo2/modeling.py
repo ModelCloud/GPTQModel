@@ -22,6 +22,7 @@ from ..runtime import (
     create_bidirectional_mask,
     create_causal_mask,
     resolve_hidden_states_indices,
+    score_causal_loss,
     selected_hidden_states,
     slice_logits_to_keep,
     torch_compilable_check,
@@ -36,6 +37,7 @@ def _visual_blocks(modalities, device):
 
 class Molmo2TextModel(Molmo3TextModel):
     config_class = Molmo2TextConfig
+    accepts_loss_kwargs = False
 
     def embedding_vocab_size(self, config):
         return config.vocab + config.additional_vocab_size
@@ -43,6 +45,7 @@ class Molmo2TextModel(Molmo3TextModel):
 
 class Molmo2VisionModel(Molmo3VisionModel):
     config_class = Molmo2VisionConfig
+    accepts_loss_kwargs = False
 
 
 class Molmo2Adapter(nn.Module):
@@ -189,6 +192,8 @@ class Molmo2ForConditionalGeneration(Molmo2ModelBase, GenerationMixin):
 
     forward_traits = ForwardTraits(attention_mask=True, position_ids=True, logits_to_keep=True, mm_encoder_outputs=True)
     text_traits = PAGED_TEXT
+    accepts_loss_kwargs = True
+
     def __init__(self, config):
         super().__init__(config)
         self.model = Molmo2Model(config)
@@ -220,7 +225,7 @@ class Molmo2ForConditionalGeneration(Molmo2ModelBase, GenerationMixin):
             mm_encoder_outputs=mm_encoder_outputs, **kwargs,
         )
         logits = self.lm_head(slice_logits_to_keep(result.last_hidden_state, logits_to_keep))
-        loss = None if labels is None else self.loss_function(logits, labels, self.vocab, **kwargs)
+        loss = score_causal_loss(self.loss_function, logits, labels, self.vocab, loss_kwargs=kwargs)
         return Molmo2GenerationOutput(
             loss=loss, logits=logits, cache=result.cache, hidden_states=result.hidden_states,
             attentions=result.attentions, image_outputs=result.image_outputs,

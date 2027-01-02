@@ -35,6 +35,7 @@ from ..runtime import (
     can_return_tuple,
     capture_outputs,
     merge_with_config_defaults,
+    score_causal_loss,
     slice_logits_to_keep,
 )
 from ..runtime import initialization as init
@@ -908,6 +909,7 @@ class Step5Model(NativeModelBase):
     supports_gradient_checkpointing = True
     no_split_modules = ["Step5DecoderLayer"]
     strict_fp32_patterns = _FP32_MODULE_PATTERNS
+    accepts_loss_kwargs = False
     _can_record_outputs = {
         "hidden_states": OutputRecorder(
             target_class=Step5DecoderLayer,
@@ -1109,6 +1111,7 @@ class Step5ForCausalLM(NativeModelBase, GenerationMixin):
     supports_gradient_checkpointing = True
     no_split_modules = ["Step5DecoderLayer"]
     strict_fp32_patterns = _FP32_MODULE_PATTERNS
+    accepts_loss_kwargs = True
 
     def __init__(self, config: Step5TextConfig):
         super().__init__(config)
@@ -1190,7 +1193,7 @@ class Step5ForCausalLM(NativeModelBase, GenerationMixin):
             logits = self.lm_head(selected).float()
         else:
             full_logits = self.lm_head(hidden_states).float()
-            loss = self.loss_function(logits=full_logits, labels=labels, vocab_size=config.vocab, **kwargs)
+            loss = score_causal_loss(self.loss_function, full_logits, labels, config.vocab, loss_kwargs=kwargs)
             logits = _select_logits_positions(full_logits, logits_to_keep)
         return MoeCausalLMOutputWithPast(
             loss=loss,
@@ -1464,6 +1467,7 @@ class Step5ForConditionalGeneration(NativeModelBase, GenerationMixin):
     supports_gradient_checkpointing = True
     no_split_modules = ["Step5DecoderLayer"]
     strict_fp32_patterns = _FP32_MODULE_PATTERNS
+    accepts_loss_kwargs = True
 
     def __init__(self, config: Step5Config):
         super().__init__(config)
@@ -1909,7 +1913,7 @@ class Step5ForConditionalGeneration(NativeModelBase, GenerationMixin):
             logits = self.lm_head(selected).float()
         else:
             full_logits = self.lm_head(hidden_states).float()
-            loss = self.loss_function(logits=full_logits, labels=labels, vocab_size=text_config.vocab, **kwargs)
+            loss = score_causal_loss(self.loss_function, full_logits, labels, text_config.vocab, loss_kwargs=kwargs)
             logits = _select_logits_positions(full_logits, logits_to_keep)
         return MultimodalMoeCausalLMOutputWithPast(
             loss=loss,
