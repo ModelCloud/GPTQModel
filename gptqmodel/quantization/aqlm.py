@@ -629,11 +629,14 @@ class AQLM:
             assignment = _assign_centers(residual, centers)
             codebooks[codebook_index] = centers
             codes[:, :, codebook_index] = assignment.reshape(out_features, num_groups)
-            flat_assignment = assignment.reshape(-1)
+            if codebook_index + 1 == num_codebooks:
+                break  # No subsequent fit consumes the final residual.
             chunk_rows = _temporary_chunk_rows(in_group_size, itemsize=4)
             for start in range(0, residual.shape[0], chunk_rows):
                 stop = min(start + chunk_rows, residual.shape[0])
-                residual[start:stop].sub_(centers.index_select(0, flat_assignment[start:stop]))
+                residual[start:stop].sub_(centers.index_select(0, assignment[start:stop]))
+            # The codes tensor owns a copy. Free the full index vector before the next fit.
+            del assignment, centers
         return codebooks, codes
 
     def _gradients(
