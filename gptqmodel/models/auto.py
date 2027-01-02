@@ -536,7 +536,7 @@ from .definitions.pp_doclayout_v3 import PPDocLayoutV3FeaturesQModel, PPDocLayou
 from .definitions.pp_doclayout_v4 import PPDocLayoutV4FeaturesQModel, PPDocLayoutV4QModel  # noqa: E402
 from .definitions.rt_detr_v2 import RTDetrQModel, RTDetrV2QModel  # noqa: E402
 from .definitions.owlvit import OwlViTDualQModel, OwlViTQModel, OwlViTTextQModel, OwlViTVisionQModel  # noqa: E402
-from .definitions.owlv2 import Owlv2QModel, Owlv2TextQModel, Owlv2VisionQModel  # noqa: E402
+from .definitions.owlv2 import Owlv2DualQModel, Owlv2QModel, Owlv2TextQModel, Owlv2VisionQModel  # noqa: E402
 from .definitions.yolos import YolosFeaturesQModel, YolosQModel  # noqa: E402
 from .definitions.d_fine import DFineQModel  # noqa: E402
 from .definitions.deimv2 import Deimv2FeaturesQModel, Deimv2QModel  # noqa: E402
@@ -1476,6 +1476,8 @@ def select_model_definition(model_type: str, config) -> type:
         return CLIPSegFeaturesQModel
     if model_type == "owlvit" and "OwlViTModel" in (getattr(config, "architectures", None) or ()):
         return OwlViTDualQModel
+    if model_type == "owlv2" and "Owlv2Model" in (getattr(config, "architectures", None) or ()):
+        return Owlv2DualQModel
     if model_type == "blip" and "BlipModel" in (getattr(config, "architectures", None) or ()):
         return BlipFeaturesQModel
     if model_type == "blip" and "BlipForQuestionAnswering" in (getattr(config, "architectures", None) or ()):
