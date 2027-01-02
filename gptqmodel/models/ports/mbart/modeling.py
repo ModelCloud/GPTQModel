@@ -8,11 +8,18 @@ from torch import nn
 from gptqmodel.capabilities import SDPA
 
 from ..model_entry import TypedModelBase
-from ..native.bart.modeling_bart import BartLearnedPositionalEmbedding, BartVocabularyMixin
+from ..native.bart.modeling_bart import (
+    BartClassificationHead,
+    BartLearnedPositionalEmbedding,
+    BartVocabularyMixin,
+    _head_fields,
+)
 from ..runtime import (
     BaseModelOutput,
     GenerationMixin,
     Seq2SeqLMOutput,
+    Seq2SeqModelOutput,
+    Seq2SeqSequenceClassifierOutput,
     can_return_tuple,
     capture_outputs,
     create_bidirectional_padding_mask,
@@ -99,6 +106,59 @@ class MBartModel(TypedModelBase):
     def set_input_embeddings(self, embeddings):
         self.shared = self.encoder.token_embedding = self.decoder.token_embedding = embeddings
 
+    def forward(self, input_ids=None, attention_mask=None, decoder_input_ids=None, decoder_attention_mask=None,
+                encoder_outputs=None, cache=None, inputs_embeds=None, decoder_inputs_embeds=None,
+                use_cache=None, **kwargs):
+        if encoder_outputs is None:
+            encoder_outputs = self.encoder(input_ids, attention_mask, inputs_embeds=inputs_embeds, **kwargs)
+        elif isinstance(encoder_outputs, (list, tuple)):
+            encoder_outputs = BaseModelOutput(*encoder_outputs)
+        decoded = self.decoder(
+            decoder_input_ids, decoder_attention_mask, memory=encoder_outputs.last_hidden_state,
+            memory_attention_mask=attention_mask, cache=cache, inputs_embeds=decoder_inputs_embeds,
+            use_cache=use_cache, **kwargs,
+        )
+        return Seq2SeqModelOutput(
+            last_hidden_state=decoded.last_hidden_state, cache=decoded.cache, decoder_hidden_states=decoded.hidden_states,
+            decoder_attentions=decoded.attentions, cross_attentions=decoded.cross_attentions,
+            encoder_last_hidden_state=encoder_outputs.last_hidden_state, encoder_hidden_states=encoder_outputs.hidden_states,
+            encoder_attentions=encoder_outputs.attentions,
+        )
+
+
+class MBartForSequenceClassification(TypedModelBase):
+    config_class = MBartConfig
+    base_model_prefix = "model"
+    attn_features = SDPA
+    no_split_modules = ["Speech2TextLayer"]
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.model = MBartModel(config)
+        self.classification_head = BartClassificationHead(
+            config.hidden_size, config.hidden_size, config.labels, config.classifier_dropout,
+        )
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids, attention_mask=None, decoder_input_ids=None, decoder_attention_mask=None,
+                encoder_outputs=None, decoder_inputs_embeds=None, labels=None, use_cache=False, **kwargs):
+        eos = input_ids.eq(self.config.eos_token_id)
+        counts = eos.sum(dim=1)
+        if (counts == 0).any() or (counts != counts[0]).any():
+            raise ValueError("mBART classification requires the same positive number of EOS tokens per sequence")
+        if decoder_input_ids is None and decoder_inputs_embeds is None:
+            decoder_input_ids = shift_translation_tokens(input_ids, self.config.pad_token_id)
+        outputs = self.model(
+            input_ids, attention_mask, decoder_input_ids, decoder_attention_mask, encoder_outputs,
+            decoder_inputs_embeds=decoder_inputs_embeds, use_cache=False if labels is not None else use_cache, **kwargs,
+        )
+        # EOS belongs to the source layout even when a language tag follows it.
+        pooled = outputs.last_hidden_state[eos].reshape(input_ids.size(0), -1, self.config.hidden_size)[:, -1]
+        logits = self.classification_head(pooled)
+        loss = None if labels is None else self.loss_function(labels=labels, pooled_logits=logits, config=self.config)
+        return Seq2SeqSequenceClassifierOutput(loss=loss, logits=logits, **_head_fields(outputs))
+
 
 class MBartForConditionalGeneration(BartVocabularyMixin, TypedModelBase, GenerationMixin):
     config_class = MBartConfig
@@ -139,21 +199,12 @@ class MBartForConditionalGeneration(BartVocabularyMixin, TypedModelBase, Generat
             if symbols is None:
                 raise ValueError("Decoder input is required without source token IDs or labels")
             decoder_input_ids = self.prepare_decoder_input_ids_from_labels(symbols)
-        if encoder_outputs is None:
-            encoder_outputs = self.model.encoder(input_ids, attention_mask, inputs_embeds=inputs_embeds, **kwargs)
-        elif isinstance(encoder_outputs, (list, tuple)):
-            encoder_outputs = BaseModelOutput(*encoder_outputs)
-        decoded = self.model.decoder(
-            decoder_input_ids, decoder_attention_mask, memory=encoder_outputs.last_hidden_state,
-            memory_attention_mask=attention_mask, cache=cache, inputs_embeds=decoder_inputs_embeds,
+        outputs = self.model(
+            input_ids, attention_mask, decoder_input_ids, decoder_attention_mask, encoder_outputs,
+            cache=cache, inputs_embeds=inputs_embeds, decoder_inputs_embeds=decoder_inputs_embeds,
             use_cache=use_cache, **kwargs,
         )
         logits, loss = seq2seq_logits_and_loss(
-            self.lm_head, decoded.last_hidden_state, labels, logits_to_keep, bias=self.final_logits_bias,
+            self.lm_head, outputs.last_hidden_state, labels, logits_to_keep, bias=self.final_logits_bias,
         )
-        return Seq2SeqLMOutput(
-            loss=loss, logits=logits, cache=decoded.cache, decoder_hidden_states=decoded.hidden_states,
-            decoder_attentions=decoded.attentions, cross_attentions=decoded.cross_attentions,
-            encoder_last_hidden_state=encoder_outputs.last_hidden_state, encoder_hidden_states=encoder_outputs.hidden_states,
-            encoder_attentions=encoder_outputs.attentions,
-        )
+        return Seq2SeqLMOutput(loss=loss, logits=logits, **_head_fields(outputs))

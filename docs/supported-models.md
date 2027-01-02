@@ -17,7 +17,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Bailing MoE / Hybrid (LING / RING) | `bailing_moe`, `bailing_hybrid` |
 | Bamba | `bamba` |
 | BART / PLBART | `bart`, `plbart` |
-| mBART and mBART-50 translation and standalone decoder | `mbart` |
+| mBART and mBART-50 translation, sequence classification and standalone decoder | `mbart` |
 | Beam | `beam` |
 | BERT / BERT Generation / Megatron-BERT / RemBERT / RoCBert | `bert`, `bert-generation`, `megatron-bert`, `rembert`, `roc_bert` |
 | BigBird / BigBird-Pegasus | `big_bird`, `bigbird_pegasus` |
@@ -6081,6 +6081,26 @@ GPTQ and plain AWQ pack ten linears per translation decoder block. The
 encoder, shared embedding, learned positions, and output head stay in
 floating point by default. Set `tgt_lang` on the tokenizer and pass
 `text_target` to prepare paired source and target calibration tensors.
+
+#### mBART sequence classification
+
+Load a checkpoint with `architectures` set to `["MBartForSequenceClassification"]`
+and trained `classification_head` weights. Use `model = GPTQModel.load(path)`,
+set `model.tokenizer.tokenizer.src_lang`, then pass the source tokens and
+attention mask to `model(**inputs).logits`. Each sequence in a batch needs
+the same positive number of EOS tokens. The classifier uses the decoder
+state at the last source EOS position, including when a language tag follows.
+
+For GPTQ or plain AWQ, calibrate with source-only tokenizer outputs.
+Each decoder block contributes four self-attention projections, four
+cross-attention projections and two feed-forward projections. The encoder,
+shared token table and classifier stay dense.
+
+| Checkpoint architecture | Previous route | Current route |
+| --- | --- | --- |
+| `MBartForSequenceClassification` | Standalone decoder | Shared mBART encoder and decoder, then EOS pooling and classification |
+| `MBartForConditionalGeneration` | Translation | Shared mBART encoder and decoder, then vocabulary projection |
+| `MBartForCausalLM` | Standalone decoder | Standalone decoder |
 
 ### M2M100 and dense NLLB
 

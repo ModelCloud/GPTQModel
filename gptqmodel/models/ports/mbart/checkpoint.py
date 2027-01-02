@@ -12,4 +12,6 @@ _STACK_LEAVES = {
 
 
 def checkpoint_key(name):
+    if name.startswith("classification_head."):
+        return name
     return fairseq_text_checkpoint_key(".".join(_STACK_LEAVES.get(part, part) for part in name.split(".")))
