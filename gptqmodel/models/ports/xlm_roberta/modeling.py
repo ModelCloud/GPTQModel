@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from ..bert_decoders.configuration import XLMRobertaConfig
-from ..native.roberta.modeling_roberta import RobertaForMaskedLM, RobertaModel
+from ..native.roberta.modeling_roberta import RobertaForMaskedLM, RobertaForSequenceClassification, RobertaModel
 
 
 class XLMRobertaModel(RobertaModel):
@@ -10,4 +10,8 @@ class XLMRobertaModel(RobertaModel):
 
 
 class XLMRobertaForMaskedLM(RobertaForMaskedLM):
+    config_class = XLMRobertaConfig
+
+
+class XLMRobertaForSequenceClassification(RobertaForSequenceClassification):
     config_class = XLMRobertaConfig
