@@ -300,3 +300,39 @@ class LukeForTokenClassification(LukeClassifier):
     objective = Objective.TOKEN_CLASSIFICATION
     pool = False
     _loss = staticmethod(aligned_cross_entropy)
+
+
+@dataclass
+class LukeQuestionAnsweringOutput(ModelOutput):
+    loss: torch.Tensor | None = None
+    start_logits: torch.Tensor | None = None
+    end_logits: torch.Tensor | None = None
+    hidden_states: tuple | None = None
+    entity_hidden_states: tuple | None = None
+    attentions: tuple | None = None
+
+
+class LukeForQuestionAnswering(LukeTaskModel):
+    objective = Objective.QUESTION_ANSWERING
+
+    def __init__(self, config):
+        super().__init__(config, add_pooling_layer=False)
+        self.qa_outputs = nn.Linear(config.hidden_size, config.labels)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                entity_ids=None, entity_attention_mask=None, entity_token_type_ids=None, entity_position_ids=None,
+                inputs_embeds=None, start_positions=None, end_positions=None, **kwargs):
+        encoded = self.luke(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids, position_ids=position_ids,
+            entity_ids=entity_ids, entity_attention_mask=entity_attention_mask, entity_token_type_ids=entity_token_type_ids,
+            entity_position_ids=entity_position_ids, inputs_embeds=inputs_embeds, **kwargs,
+        )
+        spans = self.qa_outputs(encoded.last_hidden_state)
+        start, end = (scores.contiguous() for scores in spans.unbind(-1))
+        return LukeQuestionAnsweringOutput(
+            loss=self.loss_function(start, end, start_positions, end_positions, **kwargs),
+            start_logits=start, end_logits=end, hidden_states=encoded.hidden_states,
+            entity_hidden_states=encoded.entity_hidden_states, attentions=encoded.attentions,
+        )

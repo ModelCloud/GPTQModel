@@ -5689,6 +5689,9 @@ and prompts for calibration through the checkpoint processor.
 
 ### LUKE
 
+`LukeForQuestionAnswering` returns `start_logits` and `end_logits` for the
+question and context tokens. Restrict candidate spans to context positions.
+
 `LukeForTokenClassification` predicts one label per word token. Entity mentions
 can influence those predictions without adding rows to the logits.
 
