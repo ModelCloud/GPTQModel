@@ -8498,17 +8498,21 @@ flowchart LR
     end
 ```
 
+In the portable GPTQ Marlin fallback, each row chunk previously held codes
+and a separate gather beside the output. The destination is private and
+uninitialized. An INT32 view can hold asymmetric zeros until subtraction.
+Both paths then gather FP32 scales into the same rows and multiply in place.
+Checkpoint tensors, packed layouts, native kernels and dispatch stay unchanged.
+
 ```mermaid
 flowchart LR
-    subgraph NEWU["After: row-chunked unpack"]
-        W0["qweight word chunk"] --> U1["unpack_rows codes"]
-        Z1["zeros row gather"] --> A1["affine chunk"]
-        S1["scales row gather"] --> A1
-        U1 --> A1
-        A1 --> O1["write into FP32 weight slice"]
-        O1 --> M1{"more word chunks?"}
-        M1 -- "yes" --> W0
-    end
+    A[Before - codes] --> B[Separate zero or scale gather] --> C[Write output]
+    D[After - codes] --> E{Symmetric?}
+    E -->|Yes| F[Subtract midpoint]
+    E -->|No| G[Gather zeros into output and subtract]
+    F --> H[Gather scales into output]
+    G --> H
+    H --> I[Multiply into same output rows]
 ```
 
 Measured against base `ad1f0f047` with

@@ -905,3 +905,28 @@ def test_gptq_marlin_packed_zero_points(bits, device):
         logical = torch.nn.functional.pad(zeros, (0, padded_n - size_n, 0, extra))
         assert torch.equal(result.cpu(), _marlin_zero_points_reference(logical, padded_n, bits))
         assert torch.equal(layer.qzeros.cpu(), packed)
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+@pytest.mark.parametrize("sym", [True, False])
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="CUDA peak allocation regression")
+def test_marlin_unpack_gathers_into_weight(bits, sym):
+    device = torch.device("cuda", torch.cuda.current_device())
+    k, n, codes, zeros, scales = _fallback_buffers(bits, 723, 2304, 2304)
+    layer = MarlinLinear(
+        bits=bits, group_size=GROUP_SIZE, desc_act=False, sym=sym,
+        in_features=k, out_features=n, bias=False, dtype=torch.float16,
+        backend=BACKEND.MARLIN,
+    ).to(device)
+    layer.qweight.copy_(_pack_gptq_k(codes, bits).to(device))
+    layer.qzeros.copy_(_pack_gptq_n(zeros, bits).to(device))
+    layer.scales = torch.nn.Parameter(scales.to(device), requires_grad=False)
+    groups = torch.arange(k, dtype=torch.int32).flip(0) // GROUP_SIZE
+    columns = (128, 2176)  # Strided checkpoint slice and a short final row chunk.
+    decode = partial(layer._unpack_checkpoint_weight, groups.to(device), columns)
+    decode()
+    peak, weight = _peak_delta(device, decode)
+    offset = 1 << (bits - 1) if sym else zeros[groups]
+    expected = ((codes - offset) * scales[groups])[:, slice(*columns)]
+    assert torch.equal(weight.cpu(), expected)
+    assert peak <= weight.nbytes + 17 * MIB
