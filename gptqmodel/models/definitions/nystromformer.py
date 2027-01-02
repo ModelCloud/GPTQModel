@@ -75,7 +75,19 @@ class NystromformerTokenQModel(NystromformerTaskQModel):
     )
 
 
+class NystromformerQuestionAnsweringQModel(NystromformerTaskQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.EAGER
+
+    loader = replace(
+        NystromformerQModel.loader,
+        model_class="gptqmodel.models.ports.nystromformer.modeling.NystromformerForQuestionAnswering",
+    )
+
+
 def nystromformer_definition(architectures):
+    if architectures == ["NystromformerForQuestionAnswering"]:
+        return NystromformerQuestionAnsweringQModel
     if architectures == ["NystromformerForTokenClassification"]:
         return NystromformerTokenQModel
     if architectures == ["NystromformerForSequenceClassification"]:

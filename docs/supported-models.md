@@ -5167,6 +5167,9 @@ It supports regression, single-label and multi-label classification.
 `NystromformerForTokenClassification` returns one score per label for every input token.
 Use `-100` to exclude padding or special tokens from the loss. The classifier stays dense.
 
+`NystromformerForQuestionAnswering` scores answer spans in tokenized question and context pairs.
+The dense span head returns `start_logits` and `end_logits` after GPTQ or AWQ encoder quantization.
+
 ### Nougat
 
 Load either released safetensors checkpoint with `GPTQModel.load`. Nougat

@@ -19,6 +19,7 @@ from gptqmodel import (
 from gptqmodel.models.definitions.nystromformer import (
     NystromformerMaskedQModel,
     NystromformerQModel,
+    NystromformerQuestionAnsweringQModel,
     NystromformerSequenceQModel,
     NystromformerTokenQModel,
 )
@@ -27,6 +28,7 @@ from gptqmodel.models.ports.nystromformer.checkpoint import checkpoint_key
 from gptqmodel.models.ports.nystromformer.modeling import (
     NystromformerConfig,
     NystromformerForMaskedLM,
+    NystromformerForQuestionAnswering,
     NystromformerForSequenceClassification,
     NystromformerForTokenClassification,
     NystromformerModel,
@@ -78,6 +80,7 @@ def test_nystromformer_features(tmp_path, kernel):
 @pytest.mark.parametrize("architecture, definition", [
     (NystromformerModel, NystromformerQModel),
     (NystromformerForMaskedLM, NystromformerMaskedQModel),
+    (NystromformerForQuestionAnswering, NystromformerQuestionAnsweringQModel),
     (NystromformerForSequenceClassification, NystromformerSequenceQModel),
     (NystromformerForTokenClassification, NystromformerTokenQModel),
 ])
@@ -85,6 +88,8 @@ def test_nystromformer_packed(tmp_path, method, architecture, definition):
     _, batch = checkpoint(tmp_path, architecture=architecture)
     prefix = "" if architecture is NystromformerModel else "nystromformer."
     fields = ("last_hidden_state",) if architecture is NystromformerModel else ("logits",)
+    if architecture is NystromformerForQuestionAnswering:
+        fields = ("start_logits", "end_logits")
     cpu = PlacementConfig(device="cpu")
     options = {
         "backend": BACKEND.TORCH, "hub": HubConfig(offline=True), "dtypes": DtypeConfig(compute=torch.bfloat16),
@@ -156,3 +161,20 @@ def test_nystromformer_token_classification(tmp_path):
     embeds = native.get_input_embeddings()(batch.pop("input_ids"))
     result = native(inputs_embeds=embeds, **batch, return_dict=False)
     torch.testing.assert_close(result[0], expected.logits)
+
+
+@torch.inference_mode()
+def test_nystromformer_question_answering(tmp_path):
+    reference, batch = checkpoint(tmp_path, architecture=NystromformerForQuestionAnswering)
+    native = NystromformerQuestionAnsweringQModel.loader.load(tmp_path, attn_implementation="eager").eval()
+    batch["token_type_ids"] = batch["input_ids"] % 2
+    options = {
+        "start_positions": torch.tensor([[1], [9]]), "end_positions": torch.tensor([[2], [9]]),
+        "output_hidden_states": True, "output_attentions": True,
+    }
+    expected, actual = reference(**batch, **options), native(**batch, **options)
+    for key in ("start_logits", "end_logits", "loss", "hidden_states", "attentions"):
+        torch.testing.assert_close(actual[key], expected[key])
+    embeds = native.get_input_embeddings()(batch.pop("input_ids"))
+    result = native(inputs_embeds=embeds, **batch, return_dict=False)
+    torch.testing.assert_close(result, (expected.start_logits, expected.end_logits))
