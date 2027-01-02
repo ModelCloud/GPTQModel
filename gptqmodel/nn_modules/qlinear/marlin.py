@@ -603,6 +603,11 @@ class MarlinLinear(GPTQQuantLinear):
                 padded_n,
                 padded_k,
             )
+            # Once padding owns the packed words, drop the checkpoint storage
+            # before the native repacker allocates another full weight plane.
+            if self._marlin_tile_padding is not None:
+                # Keep the logical checkpoint shape and values if repack fails.
+                x.data = padded[:x.size(0), :x.size(1)]
             x.data = gptq_marlin_repack(padded,
                                         perm=self.g_idx_sort_indices,
                                         size_k=padded_k,

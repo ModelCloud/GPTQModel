@@ -126,3 +126,22 @@ shared host. `wide` is the pre-#5216 tile, `narrow` the #5216 tile:
 
 BF16 on the same part showed the same pattern (14336x4096 at M=16: 15.22 us
 wide vs 19.78 us narrow; 4096x1024 at M=64: 92.00 us vs 14.04 us).
+
+## Preparing GPTQ weights for tile alignment
+
+When a tile needs padding, Marlin keeps the logical checkpoint words as a
+view of the zero-padded input while the native repacker writes its output.
+The original allocation can be freed unless another owner retains it.
+
+```mermaid
+flowchart LR
+    A[GPTQ words] --> B{Padding needed?}
+    B -->|Yes| C[Pad and retain logical view]
+    C --> D[Native repack]
+    B -->|No| D
+    D --> E[Replace weight with Marlin layout]
+```
+
+If repacking raises, the view still exposes the original weight values and
+shape. Its row stride can include padding. Other parameters may already
+have been converted during initialization.

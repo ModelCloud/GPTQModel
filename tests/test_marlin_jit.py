@@ -858,6 +858,8 @@ def test_marlin_quant_linear_post_init_uses_compute_dtype_for_repack(monkeypatch
 
 
 def test_marlin_quant_linear_post_init_pads_weight_scales_and_bias(monkeypatch):
+    from torch.multiprocessing.reductions import StorageWeakRef
+
     captured = {}
 
     monkeypatch.setattr(marlin_qlinear_module, "marlin_import_exception", None)
@@ -875,6 +877,9 @@ def test_marlin_quant_linear_post_init_pads_weight_scales_and_bias(monkeypatch):
     )
 
     def fake_repack(b_q_weight, perm, size_k, size_n, num_bits, dtype=None):
+        # Only the padded input should remain when repack allocates its output.
+        assert checkpoint_storage.expired()
+        assert torch.equal(module.qweight, checkpoint_words)
         captured["qweight"] = (tuple(b_q_weight.shape), size_k, size_n, dtype)
         pack_factor = 32 // num_bits
         return torch.zeros(
@@ -907,6 +912,9 @@ def test_marlin_quant_linear_post_init_pads_weight_scales_and_bias(monkeypatch):
         bias=True,
         dtype=torch.float16,
     )
+    module.qweight.random_()
+    checkpoint_words = module.qweight.clone()
+    checkpoint_storage = StorageWeakRef(module.qweight.untyped_storage())
     module.post_init()
 
     assert module.in_features == 288
