@@ -19,6 +19,7 @@ from gptqmodel.models.definitions.bert_decoders import MegatronBertDecoderQModel
 from gptqmodel.models.definitions.megatron_bert import (
     MegatronBertEncoderQModel,
     MegatronBertMaskedLMQModel,
+    MegatronBertQuestionAnsweringQModel,
     MegatronBertSequenceQModel,
     MegatronBertTokenQModel,
     megatron_bert_definition,
@@ -27,6 +28,7 @@ from gptqmodel.models.ports.bert.checkpoint import checkpoint_key
 from gptqmodel.models.ports.megatron_bert.modeling import (
     MegatronBertConfig,
     MegatronBertForMaskedLM,
+    MegatronBertForQuestionAnswering,
     MegatronBertForSequenceClassification,
     MegatronBertForTokenClassification,
     MegatronBertModel,
@@ -42,11 +44,14 @@ def test_megatron_bert_encoder_selection():
     assert MODEL_MAPPING["megatron-bert"] is MegatronBertModel
     with pytest.raises(ValueError, match="Bidirectional"):
         MegatronBertModel(MegatronBertConfig(is_decoder=True))
+    with pytest.raises(ValueError, match="two labels"):
+        MegatronBertForQuestionAnswering(MegatronBertConfig(num_labels=3))
 
 
 @pytest.fixture(params=[
     (MegatronBertModel, MegatronBertEncoderQModel),
     (MegatronBertForMaskedLM, MegatronBertMaskedLMQModel),
+    (MegatronBertForQuestionAnswering, MegatronBertQuestionAnsweringQModel),
     (MegatronBertForSequenceClassification, MegatronBertSequenceQModel),
     (MegatronBertForTokenClassification, MegatronBertTokenQModel),
 ])
@@ -82,6 +87,10 @@ def test_megatron_bert_positions_and_bidirectional_attention(tmp_path, reference
     if definition is MegatronBertMaskedLMQModel:
         assert wrapper.model.bert.pooler is None
         batch["labels"] = torch.tensor([[-100, 9, -100, -100, -100, -100], [-100, -100, -100, 7, -100, -100]])
+    elif definition is MegatronBertQuestionAnsweringQModel:
+        assert wrapper.model.bert.pooler is None
+        batch["start_positions"] = torch.tensor([[3], [8]])
+        batch["end_positions"] = torch.tensor([[4], [9]])
     elif definition is MegatronBertSequenceQModel:
         batch["labels"] = torch.tensor([0, 1])
     elif definition is MegatronBertTokenQModel:
