@@ -438,7 +438,13 @@ from .definitions.sam2 import Sam2QModel, Sam2VisionQModel  # noqa: E402
 from .definitions.seggpt import SegGptFeaturesQModel, SegGptQModel  # noqa: E402
 from .definitions.vitmatte import VitMatteQModel  # noqa: E402
 from .definitions.vitpose import VitPoseBackboneQModel, VitPoseQModel  # noqa: E402
-from .definitions.mt5 import MT5EncoderQModel, MT5FeaturesQModel, MT5SequenceClassificationQModel, MT5TokenQModel  # noqa: E402
+from .definitions.mt5 import (  # noqa: E402
+    MT5EncoderQModel,
+    MT5FeaturesQModel,
+    MT5QuestionAnsweringQModel,
+    MT5SequenceClassificationQModel,
+    MT5TokenQModel,
+)
 from .definitions.mobilebert import MobileBertQModel, mobilebert_definition  # noqa: E402
 from .definitions.mobilevit import MobileViTQModel, mobilevit_definition  # noqa: E402
 from .definitions.levit import LevitQModel, levit_definition  # noqa: E402
@@ -1589,6 +1595,7 @@ DEFINITION_ROUTES = {
     "megatron-bert": by_head(megatron_bert_definition),
     "mt5": exact_head({
         "MT5Model": MT5FeaturesQModel,
+        "MT5ForQuestionAnswering": MT5QuestionAnsweringQModel,
         "MT5ForTokenClassification": MT5TokenQModel,
         "MT5EncoderModel": MT5EncoderQModel,
         "MT5ForSequenceClassification": MT5SequenceClassificationQModel,

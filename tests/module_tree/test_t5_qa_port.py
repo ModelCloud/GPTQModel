@@ -17,19 +17,28 @@ from gptqmodel import (
 )
 from gptqmodel.models.ports.t5.checkpoint import checkpoint_key
 from gptqmodel.models.ports.t5.configuration import T5Config
+from gptqmodel.models.ports.t5.mt5 import MT5Config, MT5ForQuestionAnswering
 from gptqmodel.models.ports.t5.qa import T5ForQuestionAnswering
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from tests.module_tree.test_t5_local_port import example, tiny_settings
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
-@pytest.mark.parametrize("gated", [False, True])
+_SPAN_MODELS = pytest.mark.parametrize(("model_cls", "config_cls", "gated"), [
+    (MT5ForQuestionAnswering, MT5Config, True),
+    (T5ForQuestionAnswering, T5Config, False),
+    (T5ForQuestionAnswering, T5Config, True),
+])
+
+
+@_SPAN_MODELS
 @torch.inference_mode()
-def test_t5_span_reference(gated):
+def test_t5_span_reference(model_cls, config_cls, gated):
     reference = pytest.importorskip("transformers", minversion="5.26.0")
     settings = tiny_settings(gated)
-    oracle = reference.T5ForQuestionAnswering(reference.T5Config(**settings, attn_implementation="eager")).eval()
-    model = T5ForQuestionAnswering(T5Config(**settings, attn_implementation="eager")).eval()
+    reference_config = getattr(reference, config_cls.__name__)(**settings, attn_implementation="eager")
+    oracle = getattr(reference, model_cls.__name__)(reference_config).eval()
+    model = model_cls(config_cls(**settings, attn_implementation="eager")).eval()
     model.load_state_dict({checkpoint_key(k): v for k, v in oracle.state_dict().items()})
     row = example()
     labels = row.pop("labels")
@@ -43,10 +52,10 @@ def test_t5_span_reference(gated):
 
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-@pytest.mark.parametrize("gated", [False, True])
-def test_t5_span_packed_reload(tmp_path, method, gated):
+@_SPAN_MODELS
+def test_t5_span_packed_reload(tmp_path, method, model_cls, config_cls, gated):
     source = tmp_path / "source"
-    model = T5ForQuestionAnswering(T5Config(**tiny_settings(gated))).eval()
+    model = model_cls(config_cls(**tiny_settings(gated))).eval()
     state = model.state_dict()
     state["shared.weight"] = state.pop("encoder.token_embedding.weight")
     state["decoder.block.0.layer.1.EncDecAttention.o.weight"] = state.pop("decoder.layers.0.cross_attn.out.weight")
@@ -63,7 +72,7 @@ def test_t5_span_packed_reload(tmp_path, method, gated):
     packed = tmp_path / "packed"
     wrapper.save(packed)
     restored = GPTQModel.load(packed, placement=cpu, **options)
-    assert type(restored.model) is T5ForQuestionAnswering
+    assert type(restored.model) is model_cls
     leaves = {"mlp.up", "mlp.down"} | {f"{kind}.{part}" for kind in ("self_attn", "cross_attn")
                                         for part in ("q", "k", "v", "out")}
     if gated:
