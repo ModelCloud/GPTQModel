@@ -46,3 +46,14 @@ class ReformerQModel(BaseQModel):
     def awq_fold_declarations(self, layer):
         # Shared LSH query/key vectors have per-token normalization.
         return []
+
+
+class ReformerSequenceClassificationQModel(ReformerQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.EAGER
+
+    loader = LocalModelLoader(
+        config_class=ReformerQModel.loader.config_class,
+        model_class="gptqmodel.models.ports.reformer.classification.ReformerForSequenceClassification",
+    )
+    lm_head = None
