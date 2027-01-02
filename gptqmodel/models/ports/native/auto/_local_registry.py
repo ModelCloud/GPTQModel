@@ -28,6 +28,7 @@ _FAMILIES = {
     "albert": "albert.modeling.Albert",
     "mobilebert": "mobilebert.modeling.MobileBert",
     "convbert": "convbert.ConvBert",
+    "deberta-v2": "deberta_v2.modeling.DebertaV2",
     "distilbert": "distilbert.modeling.DistilBert",
     "beam": "beam.Beam",
     "blip": "blip.configuration.Blip",

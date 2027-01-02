@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **547 registered model types**: **76 qualified** and **471 not
+accounts for all **548 registered model types**: **76 qualified** and **472 not
 qualified for the standard dense executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. The standard matrix
@@ -261,6 +261,7 @@ layout alone does not authorize it.
 | `data2vec-text` | `Data2VecTextDecoderQModel` | Definition does not opt this model type into projection fusion. |
 | `data2vec-vision` | `Data2VecVisionQModel` | Data2VecVision uses bidirectional attention. Projection fusion remains unqualified. |
 | `dbrx` | `DbrxQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
+| `deberta-v2` | `DebertaV2QModel` | Disentangled attention reuses individual projections for relative positions. |
 | `deci` | `DeciLMQModel` | Heterogeneous no-op, linear and GQA attention/MLP layouts have no qualified fused executor. |
 | `decision_transformer` | `DecisionTransformerQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
 | `deepseek_v2` | `DeepSeekV2QModel` | MLA has normalized low-rank Q/KV stages; no dense or expert projection fusion is qualified. |

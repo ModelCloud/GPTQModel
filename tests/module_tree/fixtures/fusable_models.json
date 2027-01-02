@@ -6190,6 +6190,10 @@
       "definition": "Data2VecTextDecoderQModel",
       "reason": "Definition does not opt this model type into projection fusion."
     },
+    "deberta-v2": {
+      "definition": "DebertaV2QModel",
+      "reason": "Disentangled attention reuses individual projections for relative positions."
+    },
     "distilbert": {
       "definition": "DistilBertQModel",
       "reason": "The shared BERT encoder uses separate post-normalized projections."

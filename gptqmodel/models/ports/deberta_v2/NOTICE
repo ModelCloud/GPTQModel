@@ -1,0 +1,5 @@
+DeBERTa-v2 and DeBERTa-v3 by Pengcheng He and collaborators.
+https://arxiv.org/abs/2006.03654
+https://arxiv.org/abs/2111.09543
+Independent implementation checked against microsoft/deberta-v3-xsmall using
+Transformers 5.26.0 as an isolated reference.

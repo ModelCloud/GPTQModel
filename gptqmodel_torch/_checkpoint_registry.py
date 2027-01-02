@@ -202,6 +202,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.data2vec_vision.configuration.Data2VecVisionConfig": [
         "data2vec-vision"
     ],
+    "gptqmodel.models.ports.deberta_v2.modeling.DebertaV2Config": [
+        "deberta-v2"
+    ],
     "gptqmodel.models.ports.decilm.configuration_decilm.DeciLMConfig": [
         "deci",
         "nemotron-nas"

@@ -83,6 +83,7 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | data2vec-text | causal | Y | Y | - | - | - | - | - | - | - |
 | data2vec-vision | vision | Y | Y | - | - | - | - | - | - | - |
 | dbrx | causal | Y | Y | Y | Y | Y | Y | - | - | - |
+| deberta-v2 | text | Y | - | - | - | - | - | - | - | - |
 | deci | causal | Y | Y | - | - | - | - | - | - | - |
 | decision_transformer | causal | Y | Y | - | - | - | - | - | - | - |
 | deepseek_ocr2 | moe, vision | Y | Y | - | - | - | - | - | - | - |

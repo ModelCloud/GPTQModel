@@ -203,6 +203,7 @@
     "emu3_text_model": "Emu3DecoderQModel",
     "electra": "ElectraDecoderQModel",
     "diffllama": "DiffLlamaQModel",
+    "deberta-v2": "DebertaV2QModel",
     "distilbert": "DistilBertQModel",
     "data2vec-text": "Data2VecTextDecoderQModel",
     "ctrl": "CTRLQModel",
@@ -916,6 +917,15 @@
         ["attention.output.out", "attention.output.LayerNorm:!"],
         ["cross_attn.self.q:!", "cross_attn.self.k:!", "cross_attn.self.v:!"],
         ["cross_attn.output.out:!", "cross_attn.output.LayerNorm:!"],
+        ["intermediate.up"],
+        ["output.down", "output.LayerNorm:!"]
+      ]
+    },
+    "DebertaV2QModel/gptq": {
+      "layers": ["encoder.layer"],
+      "blocks": [
+        ["attn.self.q", "attn.self.k", "attn.self.v"],
+        ["attn.output.out", "attn.output.LayerNorm:!"],
         ["intermediate.up"],
         ["output.down", "output.LayerNorm:!"]
       ]

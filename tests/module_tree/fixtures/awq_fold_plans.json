@@ -1754,6 +1754,15 @@
       }
     }
   },
+  "deberta-v2": {
+    "default": {
+      "layers": {
+        "encoder.layer": [
+        {"layers": "0-23", "groups": [{"source": "attn.self.v", "targets": ["attn.output.out"], "boundary": null, "feature": "attn.output.out", "status": "ok"}]}
+        ]
+      }
+    }
+  },
   "distilbert": {
     "default": {
       "layers": {
