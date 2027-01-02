@@ -576,6 +576,11 @@ Exclude padding and special tokens when interpreting predictions.
 token. For [Turkish hotel sentiment](https://huggingface.co/Apoksk1/dbmdz-convbert-base-turkish-cased-HotelSentiment),
 take the highest logit in each row. Regression checkpoints emit one score per example.
 
+### DeBERTa-v2 extractive question answering
+
+Use an eager, non-convolutional `DebertaV2ForQuestionAnswering` checkpoint. Pass the question and context as a tokenized pair.
+The dense span head returns `start_logits` and `end_logits` after GPTQ or AWQ encoder quantization.
+
 ### DeBERTa-v2 token classification
 
 Load a non-convolutional `DebertaV2ForTokenClassification` checkpoint with eager attention.
