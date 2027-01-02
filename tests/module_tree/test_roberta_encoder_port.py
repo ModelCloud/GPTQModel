@@ -18,32 +18,38 @@ from gptqmodel import (
     PlacementConfig,
 )
 from gptqmodel.models.definitions.bert_decoders import RobertaDecoderQModel
-from gptqmodel.models.definitions.roberta import RobertaEncoderQModel, roberta_definition
+from gptqmodel.models.definitions.roberta import RobertaEncoderQModel, RobertaMaskedLMQModel, roberta_definition
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.bert.checkpoint import checkpoint_key
-from gptqmodel.models.ports.native.roberta.modeling_roberta import RobertaConfig, RobertaModel
+from gptqmodel.models.ports.native.roberta.modeling_roberta import RobertaConfig, RobertaForMaskedLM, RobertaModel
 
 
 _PROJECTIONS = {"attention.self.q", "attention.self.k", "attention.self.v", "attention.output.out",
                 "intermediate.up", "output.down"}
 
 
-def test_roberta_encoder_plan():
-    assert roberta_definition(["RobertaModel"]) is RobertaEncoderQModel
+@pytest.mark.parametrize("architecture, definition, tensors", [
+    (RobertaModel, RobertaEncoderQModel, 199),
+    (RobertaForMaskedLM, RobertaMaskedLMQModel, 204),
+])
+def test_roberta_encoder_plan(architecture, definition, tensors):
+    names = [architecture.__name__]
+    assert roberta_definition(names) is definition
     assert roberta_definition(["RobertaForCausalLM"], is_decoder=True) is RobertaDecoderQModel
-    assert roberta_definition(["RobertaModel"], is_decoder=True) is RobertaDecoderQModel
-    assert roberta_definition(["RobertaModel"], add_cross_attention=True) is RobertaDecoderQModel
+    assert roberta_definition(names, is_decoder=True) is RobertaDecoderQModel
+    assert roberta_definition(names, add_cross_attention=True) is RobertaDecoderQModel
     with torch.device("meta"):
-        model = RobertaModel(RobertaConfig())
-    assert len(model.state_dict()) == 199
-    plan = ModulePlan.from_tree(RobertaEncoderQModel.module_tree)
-    for layer in model.encoder.layer:
+        model = architecture(RobertaConfig())
+    assert len(model.state_dict()) == tensors
+    plan = ModulePlan.from_tree(definition.module_tree)
+    backbone = getattr(model, "roberta", model)
+    for layer in backbone.encoder.layer:
         owners = {key.rpartition(".")[0] for key in layer.state_dict()}
         assert {name for name in owners if plan.find(name).quantize} == _PROJECTIONS
 
 
-@pytest.fixture
-def checkpoint(tmp_path):
+@pytest.fixture(params=["RobertaModel", "RobertaForMaskedLM"])
+def checkpoint(tmp_path, request):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
     config = oracle.RobertaConfig(
         vocab_size=32, hidden_size=32, num_hidden_layers=2, num_attention_heads=4,
@@ -51,7 +57,7 @@ def checkpoint(tmp_path):
     )
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(47)
-        reference = oracle.RobertaModel(config).eval()
+        reference = getattr(oracle, request.param)(config).eval()
     reference.save_pretrained(tmp_path)
     vocab = {"<s>": 0, "<pad>": 1, "</s>": 2, "<unk>": 3, "a": 4, "b": 5, "<mask>": 6}
     (tmp_path / "vocab.json").write_text(json.dumps(vocab))
@@ -71,13 +77,20 @@ def _batch(model):
 @torch.inference_mode()
 def test_roberta_encoder_reference(tmp_path, checkpoint):
     wrapper = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), **_options(torch.float32))
-    assert isinstance(wrapper, RobertaEncoderQModel)
+    masked_lm = checkpoint.config.architectures == ["RobertaForMaskedLM"]
+    assert type(wrapper) is (RobertaMaskedLMQModel if masked_lm else RobertaEncoderQModel)
     batch = _batch(wrapper)
     assert batch["input_ids"].tolist() == [[0, 4, 5, 4, 2], [0, 5, 2, 1, 1]]
     options = {"output_hidden_states": True, "output_attentions": True}
+    if masked_lm:
+        labels = torch.full_like(batch["input_ids"], -100)
+        labels[:, 1] = batch["input_ids"][:, 1]
+        batch["input_ids"][:, 1] = 6
+        options["labels"] = labels
     actual = wrapper.model(**batch, **options)
     expected = checkpoint(**batch, **options)
-    for name in ("last_hidden_state", "pooler_output", "attentions", "hidden_states"):
+    outputs = ("logits", "loss") if masked_lm else ("last_hidden_state", "pooler_output")
+    for name in (*outputs, "attentions", "hidden_states"):
         torch.testing.assert_close(actual[name], expected[name])
 
 
@@ -91,7 +104,13 @@ def test_roberta_encoder_round_trip(tmp_path, checkpoint, recipe):
     model.quantize(CalibrationConfig(dataset=[dict(batch)], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     model.save(tmp_path / "packed")
     packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
-    targets = {f"encoder.layer.{i}.{leaf}" for i in range(2) for leaf in _PROJECTIONS}
+    prefix = ""
+    if checkpoint.config.architectures == ["RobertaForMaskedLM"]:
+        prefix = "roberta."
+        head = packed.model.lm_head
+        assert head.decoder.weight is packed.model.roberta.get_input_embeddings().weight
+        assert head.decoder.bias is head.bias
+    targets = {f"{prefix}encoder.layer.{i}.{leaf}" for i in range(2) for leaf in _PROJECTIONS}
     assert {key for key, layer in packed.model.named_modules() if hasattr(layer, "qweight")} == targets
     weights = packed.model.state_dict()
     for key, value in checkpoint.state_dict().items():
