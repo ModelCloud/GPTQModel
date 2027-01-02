@@ -686,6 +686,13 @@ Use `logits.argmax(-1)` for one label ID per token and map the IDs through
 `config.id2label`. Set optional `labels` to `-100` at padding and special
 token positions to exclude them from the loss.
 
+For extractive question answering, load an `ErnieForQuestionAnswering`
+checkpoint such as [ERNIE 2.0 RecipeQA](https://huggingface.co/tamhuynh27/ernie-base-2.0en-finetuned-recipeqa-modified/tree/6d348381ef031af5c5113a55887934b3cdc331c1)
+with `convert_bin=True` for the published PyTorch ZIP. Pass the question
+and context as a pair. Use `start_logits` and `end_logits` to select an
+ordered span within the context. Supply both `start_positions` and
+`end_positions` for the loss.
+
 For masked-token prediction, load an `ErnieForMaskedLM` checkpoint such as
 the [ERNIE 3.0 Chinese safetensors conversion](https://huggingface.co/nghuyong/ernie-3.0-base-zh/tree/be1c25ce81315ef12b16b47aee74ab902a63bb93).
 Read `logits` at the input mask positions. Optional `labels` align with
