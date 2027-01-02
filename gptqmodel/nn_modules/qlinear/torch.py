@@ -15,6 +15,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+from gptqmodel_torch.projection_traits import PackedShardTraits
 
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, HAS_CUDA, PLATFORM
@@ -723,6 +724,8 @@ class _LinearWeightMetadata:
 
 
 class TorchLinear(PackableQuantLinear):
+    tp_layout = PackedShardTraits(input_tile=8, output_tile=8)
+
     FUSION_LAYOUT = FusionKernelSpec(
         "packed", packed_axis=0, shared_input_index="g_idx", compiled_projection_bits=frozenset({4}),
         rebuild_from_buffers=True, projection_lora=True,
@@ -2557,6 +2560,8 @@ class TorchQuantEmbeddings(TorchLinear):
     # Embeddings are selected by module role in create_quant_module(), and must
     # not be discovered as a general backend: their forward contract accepts
     # integer token IDs, not hidden states.
+    tp_layout = None
+
     MODEL_FRAME_WEIGHT_SUPPORTED = False
     MODEL_FRAME_WEIGHT_LAYOUT = None
     # CPU, torch 2.16.0.dev20261021+cpu: eager=True, graph_breaks=0, and

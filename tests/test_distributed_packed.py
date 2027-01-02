@@ -97,3 +97,19 @@ def test_invalid_packed_partitions():
     layer.g_idx.zero_()
     with pytest.raises(ValueError, match="contiguous"):
         validate_projection(layer, axis=1, rank=0, size=3)
+
+
+def test_declared_shard_layout_survives_renamed_projection():
+    class Renamed(TorchLinear):
+        TRAITS = TorchLinear.TRAITS
+        SUPPORTS = TorchLinear.SUPPORTS
+        CONSTRAINTS = TorchLinear.CONSTRAINTS
+
+    layer = Renamed(bits=4, group_size=128, desc_act=False, sym=True, in_features=512,
+                    out_features=384, bias=False, compile=False)
+    local = shard_projection(layer, axis=0, rank=1, size=2)
+    assert isinstance(local, Renamed)
+    assert local.in_features == 512 and local.out_features == 192
+    layer.tp_layout = None
+    with pytest.raises(ValueError, match="declare packed"):
+        validate_projection(layer, axis=0, rank=1, size=2)

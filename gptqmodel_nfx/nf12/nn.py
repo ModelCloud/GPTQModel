@@ -14,6 +14,8 @@ from __future__ import annotations
 import torch
 from torch import nn
 
+from gptqmodel_torch.projection_traits import PackedShardTraits
+
 from ._library import load
 from .api import ESCAPES_KEY, EXP_BASE_KEY, PACKED_KEY, NF12Weight, check_weight_shape, encode, linear_fp32
 
@@ -102,6 +104,8 @@ class NF12Linear(_NF12WeightModule):
     dict stores the weight under SPEC.md section 5 names
     (``weight.nf12_packed``, ``weight.nf12_escapes``, ``weight.nf12_exp_base``).
     """
+
+    tp_layout = PackedShardTraits(input_tile=64, output_tile=16, indexed_escapes=True, scalar_exponent=True)
 
     _SHAPE_NAME = "(out_features, in_features)"
 

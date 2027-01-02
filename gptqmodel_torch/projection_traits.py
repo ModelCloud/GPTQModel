@@ -6,6 +6,18 @@ from dataclasses import dataclass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class PackedShardTraits:
+    """Logical tile boundaries and side-table ownership for tensor sharding."""
+
+    input_tile: int
+    output_tile: int
+    words_per_column: int = 1
+    permuted_scales: bool = False
+    indexed_escapes: bool = False
+    scalar_exponent: bool = False
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ProjectionTraits:
     qkv_bias: bool
     output_bias: bool
