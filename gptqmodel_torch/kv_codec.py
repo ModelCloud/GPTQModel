@@ -213,7 +213,7 @@ def seal_rows(rows, mean, bits, book, mlx_backend=None, *, encoder=None):
     step = (amax / 7).bfloat16()
     step = torch.where(
         (amax > 0) & (step.float() == 0),
-        step.new_tensor(_BF16_MIN_POSITIVE),
+        torch.full((), _BF16_MIN_POSITIVE, dtype=step.dtype, device=step.device),
         step,
     )
     step_float = step.float()
@@ -235,7 +235,7 @@ def seal_rows(rows, mean, bits, book, mlx_backend=None, *, encoder=None):
             residual.amax(-1, keepdim=True),
             -residual.amin(-1, keepdim=True),
         )
-        gain = torch.where(peak > 2.0**48, peak.new_tensor(2.0**-80), 1.0)
+        gain = torch.where(peak > 2.0**48, torch.full((), 2.0**-80, dtype=peak.dtype, device=peak.device), 1.0)
         gain = torch.where(peak < 2.0**-32, 2.0**80, gain)
         residual.mul_(gain)
         rho = residual.std(-1, correction=0, keepdim=True)
@@ -244,7 +244,7 @@ def seal_rows(rows, mean, bits, book, mlx_backend=None, *, encoder=None):
         normalized = residual
     else:
         peak = residual.abs().amax(-1, keepdim=True)
-        gain = torch.where(peak > 2.0**48, peak.new_tensor(2.0**-80), 1.0)
+        gain = torch.where(peak > 2.0**48, torch.full((), 2.0**-80, dtype=peak.dtype, device=peak.device), 1.0)
         gain = torch.where(peak < 2.0**-32, 2.0**80, gain)
         conditioned = residual * gain
         rho = conditioned.std(-1, correction=0, keepdim=True)

@@ -75,7 +75,7 @@ __device__ float unpack(const void* base, const float* book, int heads, int h, i
 #ifdef BATCHED
 // One table per layer, laid out as [batch, capacity, K/V]. The final
 // pair points to the writable dense tail. Only earlier pages are packed.
-extern "C" __global__ void append_tail(
+extern "C" __global__ void cutlass_append_tail(
     const Word* keys, const Word* values, void* const* pages,
     const long long* positions, int capacity) {
     int b = blockIdx.y, h = blockIdx.x, d = threadIdx.x;
@@ -88,7 +88,7 @@ extern "C" __global__ void append_tail(
 }
 
 // Reduce independently normalized stripes with their log-sum-exp weights.
-extern "C" __global__ void combine_stripes(const float* parts, Word* result) {
+extern "C" __global__ void cutlass_combine_stripes(const float* parts, Word* result) {
     int head = blockIdx.x, d = threadIdx.x;
     const float* base = parts + head * Splits * (WIDTH + 2);
     float maximum = -__int_as_float(0x7f800000);
@@ -107,7 +107,7 @@ extern "C" __global__ void combine_stripes(const float* parts, Word* result) {
     result[head * WIDTH + d] = rounded(sum);
 }
 
-extern "C" __global__ void batch_attention(
+extern "C" __global__ void cutlass_batch_attention(
     const Word* q, const void* const* table, const long long* positions,
     const float* signs, const float* book, float* partial, int capacity,
     float factor, int group) {

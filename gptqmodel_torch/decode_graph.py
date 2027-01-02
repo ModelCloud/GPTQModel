@@ -9,6 +9,7 @@ from functools import lru_cache
 
 import torch
 
+from .graph_workspace import BufferSpec, GraphTraits, GraphWorkspace
 from .kv_policy import KVBitsConfig
 from .paged_kv import SealedRows
 
@@ -35,12 +36,12 @@ def _kernels(device):
 
     with torch.cuda.device(device):
         major, minor = torch.cuda.get_device_capability(device)
-        module, attention = compile_cuda(_SOURCE, b"batch_attention", [
+        module, attention = compile_cuda(_SOURCE, b"cutlass_batch_attention", [
             f"-arch=sm_{major}{minor}", "-DBATCHED=1", f"-DWIDTH={_TRAITS.width}", "-DPACKED=1", "-DBF16=1",
             f"-DPAGE_SIZE={_TRAITS.page_size}", f"-DSPLIT_COUNT={_TRAITS.splits}",
         ])
-        append = _check(driver.cuModuleGetFunction(module, b"append_tail"))
-        combine = _check(driver.cuModuleGetFunction(module, b"combine_stripes"))
+        append = _check(driver.cuModuleGetFunction(module, b"cutlass_append_tail"))
+        combine = _check(driver.cuModuleGetFunction(module, b"cutlass_combine_stripes"))
     return module, attention, append, combine
 
 
@@ -48,6 +49,7 @@ class DecodePlan:
     """One immutable model and stream per dispatcher, one capture per active batch."""
 
     traits = _TRAITS
+    graph_traits = GraphTraits(device_lengths=True, device_page_table=True, writes_kv=True, output_borrowed=True)
 
     @classmethod
     def prepare(cls, model, config, runner, kv, device):
@@ -107,9 +109,9 @@ class DecodePlan:
                     self.runner.whole_decode = False
             # Captured weight pointers must never outlive their physical storage.
             state.check_bindings()
-            state.graph.replay()
+            tokens = state.workspace.replay(state.graph, "tokens")
             self.replays += 1
-            return state.tokens
+            return tokens
 
 
 class DecodeState:
@@ -124,11 +126,18 @@ class DecodeState:
             if (table.shape != (size,) or table.device != plan.device or table.dtype != torch.float32
                     or not table.is_contiguous() or table.is_neg()):
                 raise ValueError("Invalid SealKV decode tables")
-        self.inputs = torch.empty((2, batch, 1), device=plan.device, dtype=torch.long)
+        self.workspace = GraphWorkspace(
+            plan.device, plan.graph_traits,
+            inputs=BufferSpec((2, batch, 1), torch.long),
+            pages=BufferSpec((plan.layers, batch, plan.capacity, 2), torch.long),
+            partial=BufferSpec((batch, plan.heads, t.splits, t.width + 2), torch.float32),
+            tokens=BufferSpec((batch,), torch.long),
+        )
+        self.inputs = self.workspace.buffers["inputs"]
         self.ids, self.positions = self.inputs.unbind()
-        self.pages = torch.zeros((plan.layers, batch, plan.capacity, 2), device=plan.device, dtype=torch.long)
-        self.workspace = torch.empty((batch, plan.heads, t.splits, t.width + 2),
-                                     device=plan.device, dtype=torch.float32)
+        self.pages = self.workspace.buffers["pages"]
+        self.partial = self.workspace.buffers["partial"]
+        self.tokens = self.workspace.buffers["tokens"]
         self.graph = None
         self.generation = None
 
@@ -197,21 +206,10 @@ class DecodeState:
                              attention_mask=self.mask, use_cache=True, logits_to_keep=1)
             if self.visited != list(range(self.plan.layers)):
                 raise RuntimeError("Incomplete device attention coverage")
-            return result.logits[:, -1].argmax(-1)
+            torch.argmax(result.logits[:, -1], dim=-1, out=self.tokens)
 
         self.mask = torch.zeros((self.batch, 1, 1, 1), device=self.plan.device, dtype=self.plan.traits.dtype)
-        stream = torch.cuda.current_stream()
-        side = torch.cuda.Stream()
-        side.wait_stream(stream)
-        graph = torch.cuda.CUDAGraph()
-        with torch.cuda.stream(side):
-            step()
-            graph.capture_begin(capture_error_mode="thread_local")
-            try:
-                self.tokens = step()
-            finally:
-                graph.capture_end()
-        stream.wait_stream(side)
+        graph = self.workspace.capture(step)
         self.modules = [(m, m._modules.copy()) for m in self.plan.model.modules()]
         self.bindings = [(slots, name, tensor, tensor.data_ptr())
                          for m, _ in self.modules for slots in (m._buffers, m._parameters)
@@ -247,8 +245,8 @@ class DecodeState:
         launch(p.append, (p.kv_heads, self.batch, 1), t.width,
                (k, v, pages, self.positions), (p.capacity,), (ctypes.c_int,))
         launch(p.attention, (p.heads, t.splits, self.batch), 256,
-               (q, pages, self.positions, self.signs, self.book, self.workspace),
+               (q, pages, self.positions, self.signs, self.book, self.partial),
                (p.capacity, float(module.scaling), p.heads // p.kv_heads),
                (ctypes.c_int, ctypes.c_float, ctypes.c_int))
-        launch(p.combine, (p.heads * self.batch, 1, 1), t.width, (self.workspace, out))
+        launch(p.combine, (p.heads * self.batch, 1, 1), t.width, (self.partial, out))
         return out.transpose(1, 2)

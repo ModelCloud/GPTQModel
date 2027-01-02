@@ -115,8 +115,69 @@ def test_nf12_decode_graph_regroups_and_rebinds():
             assert graphed.step() == eager.step()
         assert len(plan.buckets) == 2
     assert plan.replays == 6
+    assert graphed.graph_stats()["decode"] == {"captures": 2, "replays": 6}
+    assert all(not any(counts.values()) for counts in eager.graph_stats().values())
     graphed.submit(2, [1, 2], max_new_tokens=3)
     graphed.step()
     model.model.norm.gain.nf12_packed = model.model.norm.gain.nf12_packed.clone()
     with pytest.raises(RuntimeError, match="storage changed"):
         graphed.step()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip, reason="CUDA only")
+@torch.inference_mode()
+def test_seal_graph_reuses_workspace_and_preserves_previous_pages():
+    if torch.cuda.get_device_capability()[0] < 8:
+        pytest.skip("BF16 requires SM80")
+    pytest.importorskip("cuda.bindings.driver")
+    from gptqmodel.utils.sealkv_trellis import CudaPageCodec
+
+    device = torch.device("cuda", torch.cuda.current_device())
+    config = SealKVConfig(bits=KVBitsConfig(4, 4))
+    eager = PageCodec(config, device, CudaPageCodec())
+    graph = PageCodec(config, device, CudaPageCodec())
+    graph.compact_page_size = 4096
+    graph.capture_sealing = True
+    previous = []
+    for i in range(2):
+        layers = {(0, slot): torch.randn(2, 4096, 64, device=device, dtype=torch.bfloat16) * i
+                  for slot in range(2)}
+        actual = graph.pack_page(layers)
+        expected = eager.pack_page(layers)
+        for key in layers:
+            for packed, ref in zip(actual[key].fields, expected[key].fields, strict=True):
+                previous.append((packed, ref))
+        for packed, ref in previous:
+            assert torch.equal(packed, ref)
+    assert graph.seal_workspace.captures == 1
+    assert graph.seal_workspace.replays == 4
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip, reason="CUDA only")
+@torch.inference_mode()
+def test_full_width_projection_replay_and_tail():
+    if torch.cuda.get_device_capability()[0] < 8:
+        pytest.skip("BF16 requires SM80")
+    pytest.importorskip("cuda.bindings.driver")
+    from gptqmodel.models.execution import OptimizationConfig
+    from gptqmodel.models.fusion import ContinuousProjections
+    from tests.module_tree.test_llama_fusion import _wrapper
+
+    wrapper, _ = _wrapper(dtype=torch.bfloat16, device="cuda", automatic=False, canonical=True, hidden_size=512)
+    mlp = wrapper.model.model.layers[0].mlp
+    inputs = [torch.randn(1, n, 512, device="cuda", dtype=torch.bfloat16) for n in (128, 128, 31)]
+    policy = OptimizationConfig(fusion=True, trace_fusion=True, compile_prefill=True, mode="reduce-overhead")
+    wrapper.optimize(policy)
+    runner = ContinuousProjections(policy)
+    runner.prefill_width = 128
+    results = []
+    for x in inputs:
+        with runner(True, x.size(1)):
+            results.append(mlp(x))
+    assert len(runner.prefill_regions) == 1
+    workspace, = runner.prefill_workspaces.values()
+    assert (workspace.captures, workspace.replays) == (1, 2)
+    reference = ContinuousProjections(policy)
+    for x, result in zip(inputs, results, strict=True):
+        with reference(True, x.size(1)):
+            torch.testing.assert_close(result, mlp(x), rtol=0, atol=0)

@@ -707,6 +707,7 @@ class ContinuousDispatch:
         self.decode_plan = decode_plan
         if decode_plan is not None:
             self._codec.compact_page_size = page_size
+            self._codec.capture_sealing = True
         radix = self.kv_config.radix
         self._partial = bool(radix and radix.partial_prefix and not (sliding_window or self.layer_windows))
         self._text_forwards = self._mixed_adapter_forwards = self._mixed_adapter_rows = 0
@@ -720,6 +721,21 @@ class ContinuousDispatch:
         self._pending_events = []
         self._ids = set()
         self._lock = Lock()
+
+    def graph_stats(self):
+        """Successful CUDA captures and replays by phase for this dispatcher."""
+        with self._lock:
+            projection = self.projection_context
+            prefill = getattr(projection, "prefill_workspaces", {}).values()
+            decode = self.decode_plan.buckets.values() if self.decode_plan is not None else ()
+            seal = self._codec.seal_workspace if self._codec is not None else None
+            return {
+                phase: {key: sum(getattr(w, key, 0) for w in workspaces) for key in ("captures", "replays")}
+                for phase, workspaces in (
+                    ("prefill", prefill), ("decode", [b.workspace for b in decode]),
+                    ("seal", [seal]), ("projection", [projection]),
+                )
+            }
 
     def cache_stats(self):
         """Snapshot radix counters and physical KV payloads without reading device data."""

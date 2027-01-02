@@ -433,7 +433,7 @@ packed and unpacked weight runs using identical page sizes and KV policy.
 
 Use this throughput profile as a starting point for two concurrent requests
 on one NVIDIA GPU. It targets the pinned GPTQ INT4 checkpoint below and
-requires a GPTQModel checkout containing #12739 and #12741, BF16 support,
+requires a GPTQModel checkout containing #12749, BF16 support,
 the CUDA toolkit and CUDA driver bindings. The library still defaults to
 token-wise prefill.
 
@@ -488,7 +488,10 @@ if torch.cuda.is_available() and not torch.version.hip and torch.cuda.is_bf16_su
         )
         model.optimize(optimization)
         pack_tied_bf16(model.model)
-        dispatch = model.continuous_dispatch(batching=batching, prefill_chunk_size="auto", kv=kv)
+        dispatch = model.continuous_dispatch(
+            batching=batching, prefill_chunk_size="auto", kv=kv,
+            prefill_graph=True, decode_graph=True,
+        )
         print("Selected chunk width", dispatch.prefill_chunk_size)
         prompts = ["The capital of France is", "The largest ocean is"]
         outputs = [[] for _ in prompts]
@@ -503,17 +506,18 @@ if torch.cuda.is_available() and not torch.version.hip and torch.cuda.is_bf16_su
                     remaining -= 1
         for tokens in outputs:
             print(tokenizer.decode(tokens))
+        print(dispatch.graph_stats())
 else:
     print("This profile requires an NVIDIA GPU with BF16 support.")
 ```
 
-The short prompts exercise scheduling and generation. A page seals once
+The short prompts exercise scheduling and generation. Use a prompt at least as long as the selected chunk to exercise full-width prefill replay. A page seals once
 it fills. Use prompts of at least 4,096 tokens to exercise compression.
 The BOS and EOS IDs here belong to this checkpoint.
 
 ### Measured performance and quality
 
-Two simultaneous synthetic prompts of 32,768 tokens each, followed by
+With both graph flags disabled, two synthetic prompts of 32,768 tokens each, followed by
 64 decode steps, ran on a shared NVIDIA PG506-230 with PyTorch 2.15.0+cu132.
 The rates below combine both requests. Warm up each width before timing
 to exclude initial compilation and graph capture. Prefill includes sealing
@@ -537,18 +541,30 @@ your own prompts before deployment. See the
 
 ### One CUDA Graph per active decode batch
 
-For the Llama profile above, add `decode_graph=True` to
-`model.continuous_dispatch(...)`. Keep the optimization and KV settings
-unchanged. This opt-in path captures the embedding, decoder layers, output
-head and greedy selection together. With the default path the same model
-replays 32 separate projection graphs per two-request decode step.
+The flags below belong to `model.continuous_dispatch()`. Both default
+to `False` and require their respective `OptimizationConfig` compilation
+switch, fusion, trace fusion and Inductor in `reduce-overhead` mode.
 
-The first decode at each active batch size warms the kernels and captures
-a graph. Exclude those steps from timing. A batch of one and a batch of
-two use separate graphs. After warming both, check
-`len(dispatch.decode_plan.buckets)` for the number of cached shapes and
-`dispatch.decode_plan.replays` for whole-decoder replay count. The
-projection counters only cover the separate projection path.
+| Flag | What gets captured | What stays outside |
+|---|---|---|
+| `prefill_graph=True` | Eligible fused INT4 projections at the configured full chunk width | Attention, shorter chunks and unsupported projections use their usual paths |
+| `decode_graph=True` | Embedding through greedy selection in one replay per eligible batch, plus a separate reusable graph for K4V4 sealing | Scheduling, page allocation, publication and delivery of token IDs |
+
+Use `prefill_chunk_size="auto"` or a positive width with prefill capture.
+The dispatcher bounds the width by the page size. Projection groups with
+the same shape share staging buffers and a stream. Captured operations
+unpack weight tiles on every replay. Capturing prefill reserves extra
+activation memory. Disable `prefill_graph` first on memory-limited devices.
+
+Call `dispatch.graph_stats()` between steps. Each entry contains cumulative
+`captures` and `replays` for that dispatcher. The `prefill` entry counts
+full-width projection graphs, `decode` counts whole forwards, `seal` counts
+individual K or V slots and `projection` counts the existing small-row
+projection graphs. A full page for 16 layers has 32 slots. The two-request
+Llama profile replaces 32 projection replays with one decoder replay.
+Warm each active batch size and at least one full page before timing.
+Confirm capture counts stay fixed during measurement. These counters do
+not include Dynamo compilation.
 
 ```mermaid
 flowchart TD
@@ -575,7 +591,7 @@ dispatcher and are never serialized. The graph uses packed-domain
 attention, so rounding can differ from reconstructing the full KV history.
 
 With two 32,768-token repository-text prompts and 256 timed decode steps
-on a shared NVIDIA PG506-230, a paired run measured 33.51 aggregate
+on a shared NVIDIA PG506-230, a decode-only graph benchmark before adding seal capture measured 33.51 aggregate
 tokens/s with projection graphs and 66.38 with whole-decoder replay.
 Peak allocated memory during decode was 1,806 and 1,660 MiB respectively.
 The first prediction and all 256 subsequent greedy tokens matched for both

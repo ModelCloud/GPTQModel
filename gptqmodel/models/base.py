@@ -6104,7 +6104,7 @@ class BaseQModel(nn.Module):
     def continuous_dispatch(
         self, *, batching: BatchConfig | None = None, generation_kwargs=None, kv: KVCacheConfig | None = None,
         group_adapters: bool = False, prefill_chunk_size: int | Literal["auto"] | None = None,
-        decode_graph: bool = False,
+        decode_graph: bool = False, prefill_graph: bool = False,
     ):
         """Schedule native decoding with model-specific cache and generation semantics."""
         from gptqmodel_torch.conditional_dispatch import ConditionalDispatchAdapter
@@ -6134,6 +6134,10 @@ class BaseQModel(nn.Module):
                 "a bare `device=\"cuda\"` shards the model across every visible GPU."
             )
         device = next(iter(devices))
+        if type(prefill_graph) is not bool:
+            raise TypeError("prefill_graph must be a bool")
+        if prefill_graph and prefill_chunk_size is None:
+            raise ValueError("prefill_graph requires prefill_chunk_size")
         if type(decode_graph) is not bool:
             raise TypeError("decode_graph must be a bool")
         if decode_graph and not getattr(model, "supports_device_paged_decode", False):
@@ -6187,7 +6191,10 @@ class BaseQModel(nn.Module):
             if not all(graph_capture_safe(layer) for layer in kernels.values()):
                 raise ValueError("All quantized projections must support CUDA graph capture")
             decode_plan = DecodePlan.prepare(model, config, projections, policy, device)
-        return ContinuousDispatch(
+        if prefill_graph and (projections is None or not execution.compile_prefill or execution.backend != "inductor"
+                              or execution.mode != "reduce-overhead" or torch.version.hip):
+            raise ValueError("prefill_graph requires compiled reduce-overhead CUDA prefill projections")
+        dispatcher = ContinuousDispatch(
             adapter if adapter is not None else self.forward, device=device, dtype=model.dtype, vocab_size=getattr(config, "vocab_size", None),
             projection_context=projections, decode_plan=decode_plan, page_backend=page_backend, prefill_chunk_size=prefill_chunk_size,
             layer_count=getattr(config, "num_hidden_layers", 0), conditional=conditional, kv=policy,
@@ -6198,6 +6205,10 @@ class BaseQModel(nn.Module):
             batching=batching,
             forward_context=model_global_state_lock().reader,
         )
+
+        if prefill_graph:
+            projections.prefill_width = min(dispatcher.prefill_chunk_size, dispatcher.page_size)
+        return dispatcher
 
     @functools.cached_property
     def adapters(self):
