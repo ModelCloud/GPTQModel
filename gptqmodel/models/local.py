@@ -468,6 +468,11 @@ def local_model_loader_for_config(payload):
 
         return T5TokenQModel.loader
 
+    if payload.get("model_type") == "modernbert-decoder":
+        from .definitions.modernbert_decoder import modernbert_decoder_definition
+
+        return modernbert_decoder_definition(payload.get("architectures")).loader
+
     if payload.get("model_type") == "udop":
         from .definitions.udop import udop_definition
 

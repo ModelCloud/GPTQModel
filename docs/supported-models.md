@@ -153,7 +153,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Mistral / Mistral 3 / Mistral Large 4 / Ministral / Ministral 3 | `mistral`, `mistral3`, `mistral_large4`, `ministral3`, `ministral` |
 | Mixtral | `mixtral` |
 | MobileLLM | `mobilellm` |
-| ModernBERT Decoder | `modernbert-decoder` |
+| [ModernBERT Decoder](#modernbert-decoder) | `modernbert-decoder` |
 | Molmo2 4B / 8B | `molmo2` |
 | Molmo3 vision-language decoder | `molmo3` |
 | Moshi temporal decoder | `moshi` |
@@ -4843,6 +4843,16 @@ selected CLIP patch features before projecting them into the text decoder.
 GPTQ and AWQ quantize the seven linears per decoder block. The vision tower,
 projector, and language head stay in floating point by default. Use images
 and prompts for calibration through the checkpoint processor.
+
+### ModernBERT Decoder
+
+Load a `ModernBertDecoderForSequenceClassification` checkpoint with
+`model = GPTQModel.load(path)`. Pass token IDs and an attention mask to
+`model(**inputs).logits` to get one score per label for each sequence.
+The classifier uses the last non-padding token for left or right padding.
+Supply tokenized sequences for GPTQ or plain AWQ calibration. Each layer
+packs the four attention projections, fused MLP input and MLP output.
+The prediction head and classifier stay dense.
 
 ### Molmo2
 

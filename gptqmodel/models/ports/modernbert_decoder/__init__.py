@@ -13,6 +13,7 @@ from ..native.llama.modeling_llama import LlamaAttn
 from ..runtime import (
     CausalLMOutputWithPast,
     GenerationMixin,
+    GenericForSequenceClassification,
     GradientCheckpointingLayer,
     can_return_tuple,
     get_checkpoint_conversion_mapping,
@@ -201,3 +202,19 @@ class ModernBertDecoderForCausalLM(Gemma3ModelBase, GenerationMixin):
         )
         return CausalLMOutputWithPast(loss=loss, logits=logits, cache=outputs.cache,
                                       hidden_states=outputs.hidden_states, attentions=outputs.attentions)
+
+
+class ModernBertDecoderForSequenceClassification(GenericForSequenceClassification, Gemma3ModelBase):
+    config_class = ModernBertDecoderConfig
+    base_model_class = ModernBertDecoderModel
+    input_modalities = ("text",)
+    no_split_modules = ModernBertDecoderModel.no_split_modules
+    _can_record_outputs = ModernBertDecoderModel._can_record_outputs
+
+    def _init_sequence_head(self, config):
+        self.head = ModernBertPredictionHead(config)
+        self.drop = nn.Dropout(config.classifier_dropout)
+        self.classifier = nn.Linear(config.hidden_size, self.num_labels, bias=config.classifier_bias)
+
+    def score(self, hidden_states):
+        return self.classifier(self.drop(self.head(hidden_states)))
