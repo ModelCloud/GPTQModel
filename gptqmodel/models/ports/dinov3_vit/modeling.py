@@ -141,9 +141,9 @@ class DINOv3ViTBackbone(DINOv3ViTModel):
         _, states, selected = self._encode(pixel_values, bool_masked_pos, trace, self.config.out_indices)
         grid = tuple(size // self.config.patch_size for size in pixel_values.shape[-2:])
         maps = []
-        for features in selected:
+        for index, features in zip(self.config.out_indices, selected):
             patches = features[:, 1 + self.config.num_register_tokens:]
-            if self.config.apply_layernorm:
+            if self.config.apply_layernorm or index == self.config.layers_hidden:
                 patches = self.final_layernorm(patches)
             if self.config.reshape_hidden_states:
                 patches = patches.transpose(1, 2).unflatten(-1, grid).contiguous()

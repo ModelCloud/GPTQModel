@@ -144,7 +144,7 @@ def test_calibration_save_and_reload_preserve_dense_image_owners(tiny_release, t
 @torch.inference_mode()
 def test_dinov3_backbone_rectangular_features(reshape, normalize):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
-    options = dict(**_TINY, out_indices=[0, -1], reshape_hidden_states=reshape,
+    options = dict(**_TINY, out_indices=[0, 1, -1], reshape_hidden_states=reshape,
                    apply_layernorm=normalize, attn_implementation="eager")
     ref = oracle.DINOv3ViTBackbone(oracle.DINOv3ViTConfig(**options)).eval()
     native = DINOv3ViTBackbone(DINOv3ViTConfig(**options)).eval()
@@ -152,7 +152,7 @@ def test_dinov3_backbone_rectangular_features(reshape, normalize):
     pixels = torch.randn(2, 3, 42, 70, generator=torch.Generator().manual_seed(41))
     expected = ref(pixels, output_hidden_states=True)
     actual = native(pixels, output_hidden_states=True)
-    assert native.channels == [64, 64]
+    assert native.channels == [64, 64, 64]
     torch.testing.assert_close(actual.feature_maps, expected.feature_maps)
     torch.testing.assert_close(actual.hidden_states, expected.hidden_states)
     torch.testing.assert_close(native(pixels, return_dict=False), (actual.feature_maps,))

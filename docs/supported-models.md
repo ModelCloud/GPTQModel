@@ -1204,9 +1204,11 @@ positions.
 For intermediate features, set `architectures` to `["DINOv3ViTBackbone"]`
 and `out_indices` to the desired stages in a local configuration. Index 0
 selects the stem and 1 through 12 select encoder layers. The default returns
-only the last layer. Each entry in `features.feature_maps` contains normalized
+only the last layer. By default each entry in `features.feature_maps` contains normalized
 patches without class or register tokens. For 224 × 224 inputs, the shape is
 `[batch, 384, 14, 14]` or `[batch, 196, 384]` with `reshape_hidden_states=false`.
+Setting `apply_layernorm=false` skips normalization for intermediate stages.
+The final encoder layer always uses the learned normalization.
 
 GPTQ and plain AWQ quantize 72 attention and MLP projections across 12 blocks.
 The patch convolution, learned tokens, layer scales and normalization stay
