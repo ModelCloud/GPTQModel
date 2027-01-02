@@ -230,19 +230,21 @@ def _admm_update(matrix, fixed, current, config, generator):
         rhs.mul_(rho).add_(cross)
         relaxed = torch.cholesky_solve(rhs.T, cholesky).T
         del rhs
-        # The final projection no longer needs either solve buffer.
-        if step + 1 == config.admm_inner_iters:
+        final = step + 1 == config.admm_inner_iters
+        if final:
             del cross, cholesky
         projected_input = relaxed + dual
+        # The last projection has no subsequent dual update to feed.
+        if final:
+            del relaxed, dual
+            return _project(projected_input, config.envelope_rank, generator)
         current, parts = _project(projected_input, config.envelope_rank, generator)
         del projected_input
-        # Only the final projection's sign mask and envelopes are returned.
-        if step + 1 < config.admm_inner_iters:
-            del parts
+        del parts
         delta = relaxed - current
         dual.add_(delta)
         del delta, relaxed
-    return current, parts
+    raise ValueError("MDBF requires at least one ADMM inner iteration.")
 
 
 def _encode_factor(parts, envelope_scale):
