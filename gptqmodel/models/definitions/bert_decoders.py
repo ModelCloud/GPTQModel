@@ -47,6 +47,16 @@ class RobertaDecoderQModel(BaseQModel):
     TRAITS = frozenset({caps.TRAIT.CAUSAL})
     SUPPORTS = caps.SDPA
 
+    @classmethod
+    def encoder_tasks(cls):
+        return {}
+
+    @classmethod
+    def for_architecture(cls, architectures, is_decoder=False, add_cross_attention=False):
+        if is_decoder or add_cross_attention or not isinstance(architectures, list) or len(architectures) != 1:
+            return cls
+        return cls.encoder_tasks().get(architectures[0], cls)
+
     loader = _loader("RobertaConfig", "RobertaForCausalLM")
     module_tree = _tree("roberta")
     lm_head = "lm_head.decoder"
@@ -75,6 +85,12 @@ class Data2VecTextDecoderQModel(RobertaDecoderQModel):
 
     loader = _loader("Data2VecTextConfig", "Data2VecTextForCausalLM")
     module_tree = _tree("data2vec_text")
+
+    @classmethod
+    def encoder_tasks(cls):
+        from .data2vec_text import Data2VecTextEncoderQModel
+
+        return {"Data2VecTextModel": Data2VecTextEncoderQModel}
 
 
 class BertDecoderQModel(RobertaDecoderQModel):

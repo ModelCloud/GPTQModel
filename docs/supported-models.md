@@ -46,7 +46,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | CPM-Ant | `cpmant` |
 | [CTRL language modeling and sequence classification](#ctrl-sequence-classification) | `ctrl` |
 | [DistilBERT encoder, masked language modeling, classification, question answering and multiple choice](#distilbert-encoder) | `distilbert` |
-| Data2Vec Text | `data2vec-text` |
+| [Data2Vec Text](#data2vec-text) | `data2vec-text` |
 | DBRX | `dbrx` |
 | DeciLM | `deci` |
 | Decision Transformer | `decision_transformer` |
@@ -796,6 +796,20 @@ flowchart TD
 The MLA cache owns normalized latents, rotary keys and index keys. The decoded
 `wkv_b` weight is local to the current forward. Released and legacy tensor
 names are resolved when loading, and exports use canonical tensor paths.
+
+### Data2Vec Text
+
+Load a standalone `Data2VecTextModel` checkpoint with `GPTQModel.load(path)`.
+An encoder export contains `embeddings`, `encoder` and `pooler` weights at
+the root. Check the tensor names because a release marked `Data2VecTextModel`
+can contain masked language model weights and omit the pooler. A newly
+initialized pooler needs training before use for a downstream task.
+
+Tokenize with `inputs = model.tokenizer(texts, padding=True, return_tensors="pt")`
+and read `model(**inputs).last_hidden_state` for token features or
+`pooler_output` for pooled features. Use token IDs and masks for calibration.
+GPTQ and AWQ pack six projections in each encoder layer and keep the
+embeddings and pooler dense. Causal checkpoints retain the decoder path.
 
 ### ELECTRA
 
