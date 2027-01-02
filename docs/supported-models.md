@@ -933,6 +933,10 @@ For [SwissBERT NER](https://huggingface.co/ZurichNLP/swissbert-ner), map
 scores to BIO tags using the checkpoint's `id2label` and exclude padding
 and special tokens. This checkpoint has four adapters.
 
+`XmodForQuestionAnswering` returns start and end logits for extractive
+questions. Encode each question and passage as a pair, supply the adapter
+ID for each pair and select an ordered span within the passage.
+
 `XmodModel` returns token states and a pooled first-token representation.
 Provide one integer `lang_ids` entry per example during calibration and inference,
 or configure `default_language`. IDs index `config.languages` in checkpoint order.

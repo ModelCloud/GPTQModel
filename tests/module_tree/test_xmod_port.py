@@ -147,3 +147,33 @@ def test_xmod_token_scores_and_ignored_labels():
     torch.testing.assert_close(actual.logits, expected.logits)
     torch.testing.assert_close(actual.loss, expected.loss)
     torch.testing.assert_close(actual.hidden_states, expected.hidden_states)
+
+
+@torch.inference_mode()
+def test_xmod_span_scores_and_loss():
+    from gptqmodel.models.definitions.xmod import XmodQuestionAnsweringQModel
+    from gptqmodel.models.ports.xmod import XmodForQuestionAnswering
+
+    reference = pytest.importorskip("transformers", minversion="5.26.0")
+    options = _TINY | {"architectures": ["XmodForQuestionAnswering"]}
+    config = XmodConfig(**options)
+    assert local_model_loader_for_config(config.to_dict()) is XmodQuestionAnsweringQModel.loader
+    assert select_model_definition("xmod", config) is XmodQuestionAnsweringQModel
+    assert XmodQuestionAnsweringQModel.module_tree == ["roberta", *XmodEncoderQModel.module_tree]
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(70)
+        oracle = reference.XmodForQuestionAnswering(reference.XmodConfig(**options)).eval()
+        model = XmodForQuestionAnswering(config).eval()
+    model.load_state_dict({checkpoint_key(k): t for k, t in oracle.state_dict().items()}, strict=True)
+    ids = torch.tensor([[0, 4, 2, 2, 6, 2, 1], [0, 5, 2, 2, 4, 7, 2]])
+    batch = {
+        "input_ids": ids, "attention_mask": ids.ne(1).long(), "lang_ids": torch.tensor([1, 0]),
+        "start_positions": torch.tensor([4, 4]), "end_positions": torch.tensor([4, 5]), "output_hidden_states": True,
+    }
+    actual, expected = model(**batch), oracle(**batch)
+    torch.testing.assert_close(actual.start_logits, expected.start_logits)
+    torch.testing.assert_close(actual.end_logits, expected.end_logits)
+    torch.testing.assert_close(actual.loss, expected.loss)
+    torch.testing.assert_close(actual.hidden_states, expected.hidden_states)
+    with pytest.raises(ValueError, match="start and end"):
+        XmodForQuestionAnswering(XmodConfig(**options, num_labels=3))

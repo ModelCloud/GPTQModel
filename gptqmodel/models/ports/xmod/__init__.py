@@ -10,6 +10,7 @@ from ..bert_decoders.modeling import _Backbone
 from ..native.roberta.modeling_roberta import (
     RobertaClassificationHead,
     RobertaForMaskedLM,
+    RobertaForQuestionAnswering,
     RobertaForSequenceClassification,
     RobertaForTokenClassification,
     RobertaLMHead,
@@ -92,3 +93,24 @@ class XmodForTokenClassification(_XmodPrediction, RobertaForTokenClassification)
         self.dropout = nn.Dropout(probability)
         self.classifier = nn.Linear(config.hidden_size, config.labels)
         self.post_init()
+
+
+class XmodForQuestionAnswering(RobertaForQuestionAnswering):
+    config_class = XmodConfig
+    no_split_modules = XmodModel.no_split_modules
+
+    def __init__(self, config):
+        RobertaModelBase.__init__(self, config)
+        if config.labels != 2:
+            raise ValueError("X-MOD question answering requires start and end scores")
+        self.roberta = XmodModel(config, add_pooling_layer=False)
+        self.qa_outputs = nn.Linear(config.hidden_size, 2)
+        self.post_init()
+
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, lang_ids=None, start_positions=None, end_positions=None, **kwargs):
+        return super().forward(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            position_ids=position_ids, inputs_embeds=inputs_embeds, lang_ids=lang_ids,
+            start_positions=start_positions, end_positions=end_positions, **kwargs,
+        )
