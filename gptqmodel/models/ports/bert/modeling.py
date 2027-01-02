@@ -1,11 +1,15 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import dataclass
+
+import torch
 from torch import nn
 
 from ..bert_decoders.configuration import BertConfig
+from ..bert_decoders.modeling import BertPredictionHead
 from ..native.roberta.modeling_roberta import RobertaModel, RobertaModelBase
-from ..runtime import SequenceClassifierOutput, can_return_tuple
+from ..runtime import ModelOutput, SequenceClassifierOutput, can_return_tuple
 from ..runtime.loss import aligned_cross_entropy
 
 
@@ -63,4 +67,47 @@ class BertForNextSentencePrediction(BertModelBase):
         return SequenceClassifierOutput(
             loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
             logits=logits, hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
+
+
+@dataclass
+class BertForPreTrainingOutput(ModelOutput):
+    loss: torch.Tensor | None = None
+    prediction_logits: torch.Tensor | None = None
+    seq_relationship_logits: torch.Tensor | None = None
+    hidden_states: tuple[torch.Tensor, ...] | None = None
+    attentions: tuple[torch.Tensor, ...] | None = None
+
+
+class BertForPreTraining(BertModelBase):
+    _tied_weights_keys = {
+        "cls.predictions.decoder.weight": "bert.embeddings.token_embedding.weight",
+        "cls.predictions.decoder.bias": "cls.predictions.bias",
+    }
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.cls = nn.Module()
+        self.cls.predictions = BertPredictionHead(config, with_transform=True)
+        self.cls.seq_relationship = nn.Linear(config.hidden_size, 2)
+        self.post_init()
+
+    def get_output_embeddings(self):
+        return self.cls.predictions.decoder
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, labels=None, next_sentence_label=None, **kwargs):
+        encoded = self.bert(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
+        )
+        predictions = self.cls.predictions(encoded.last_hidden_state)
+        relationship = self.cls.seq_relationship(encoded.pooler_output)
+        loss = None
+        if labels is not None and next_sentence_label is not None:
+            loss = aligned_cross_entropy(predictions, labels) + aligned_cross_entropy(relationship, next_sentence_label)
+        return BertForPreTrainingOutput(
+            loss=loss, prediction_logits=predictions, seq_relationship_logits=relationship,
+            hidden_states=encoded.hidden_states, attentions=encoded.attentions,
         )
