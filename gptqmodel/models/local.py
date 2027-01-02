@@ -394,6 +394,11 @@ def local_model_loader_for_config(payload):
 
         return DeformableDetrFeaturesQModel.loader
 
+    if payload.get("model_type") == "biogpt" and payload.get("architectures") == ["BioGptForSequenceClassification"]:
+        from .definitions.biogpt import BioGptSequenceClassificationQModel
+
+        return BioGptSequenceClassificationQModel.loader
+
     if payload.get("model_type") == "sew-d":
         from .definitions.sew_d import sewd_definition
 
