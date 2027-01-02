@@ -291,7 +291,7 @@ def test_t5_sequence_classification_capabilities():
 
 @pytest.mark.parametrize("architecture", [
     "ElectraModel", "ElectraForMaskedLM", "ElectraForSequenceClassification", "ElectraForTokenClassification",
-    "ElectraForQuestionAnswering",
+    "ElectraForQuestionAnswering", "ElectraForMultipleChoice",
 ])
 def test_electra_encoder_capabilities(architecture):
     from gptqmodel import capabilities as caps

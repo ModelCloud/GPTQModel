@@ -8,6 +8,7 @@ from gptqmodel_torch.bert_layers import BertPredictionTransform
 
 from ..bert_decoders.configuration import ElectraConfig
 from ..bert_decoders.modeling import _Backbone
+from ..native.gpt2.modeling_gpt2 import GPT2SequenceSummary
 from ..native.roberta.modeling_roberta import RobertaClassificationHead, RobertaModelBase
 from ..runtime import (
     GenericForQuestionAnswering,
@@ -17,6 +18,7 @@ from ..runtime import (
     can_return_tuple,
 )
 from ..runtime.loss import aligned_cross_entropy
+from ..runtime.multiple_choice import flatten_choices, multiple_choice_output
 
 
 class ElectraModel(_Backbone):
@@ -140,3 +142,21 @@ class ElectraForQuestionAnswering(GenericForQuestionAnswering, RobertaModelBase)
             position_ids=position_ids, inputs_embeds=inputs_embeds, start_positions=start_positions,
             end_positions=end_positions, **kwargs,
         )
+
+
+class ElectraForMultipleChoice(ElectraModelBase):
+    def __init__(self, config):
+        super().__init__(config)
+        if config.summary_type not in {"first", "last", "mean", "cls_index"}:
+            raise ValueError(f"Unsupported ELECTRA summary type {config.summary_type!r}")
+        self.sequence_summary = GPT2SequenceSummary(config)
+        self.classifier = nn.Linear(config.hidden_size, 1)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, labels=None, **kwargs):
+        choices, inputs = flatten_choices(input_ids, attention_mask, token_type_ids, position_ids, inputs_embeds)
+        encoded = self.electra(**inputs, **kwargs)
+        scores = self.classifier(self.sequence_summary(encoded.last_hidden_state))
+        return multiple_choice_output(scores, choices, encoded, labels)

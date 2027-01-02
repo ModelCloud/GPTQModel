@@ -47,6 +47,12 @@ class ErnieConfig(BertConfig):
 
 class ElectraConfig(BertConfig):
     model_type = "electra"
+    summary_type: str = "first"
+    summary_use_proj: bool = True
+    summary_proj_to_labels: bool = False
+    summary_activation: str | None = "gelu"
+    summary_first_dropout: float = 0.0
+    summary_last_dropout: float = 0.1
     embedding_size: int = 128
     hidden_size: int = 256
     intermediate_size: int = 1024

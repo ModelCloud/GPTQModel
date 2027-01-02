@@ -36,6 +36,7 @@ def test_electra_encoder_plan():
     ("ElectraForSequenceClassification", 16), ("ElectraForSequenceClassification", 32),
     ("ElectraForTokenClassification", 16), ("ElectraForTokenClassification", 32),
     ("ElectraForQuestionAnswering", 16), ("ElectraForQuestionAnswering", 32),
+    ("ElectraForMultipleChoice", 16), ("ElectraForMultipleChoice", 32),
 ])
 def checkpoint(tmp_path, request):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
@@ -50,6 +51,10 @@ def checkpoint(tmp_path, request):
     elif architecture == "ElectraForTokenClassification":
         config.num_labels = 5
         config.classifier_dropout = 0.0 if width == 16 else None
+    elif architecture == "ElectraForMultipleChoice" and width == 32:
+        config.summary_type = "mean"
+        config.summary_use_proj = False
+        config.summary_activation = "tanh"
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(47)
         reference = getattr(oracle, architecture)(config).eval()
@@ -61,6 +66,13 @@ def checkpoint(tmp_path, request):
     (tmp_path / "vocab.txt").write_text("\n".join(words) + "\n")
     (tmp_path / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "BertTokenizer"}))
     return reference
+
+
+def _batch(wrapper, checkpoint):
+    batch = _pair(wrapper)
+    if checkpoint.config.architectures == ["ElectraForMultipleChoice"]:
+        return {key: torch.stack((value, value.flip(0))) for key, value in batch.items()}
+    return batch
 
 
 def _outputs(checkpoint):
@@ -76,7 +88,7 @@ def test_electra_encoder_reference(tmp_path, checkpoint):
     wrapper = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), **_options(torch.float32))
     assert type(wrapper) is electra_definition(checkpoint.config.architectures)
     masked = checkpoint.config.architectures == ["ElectraForMaskedLM"]
-    batch = _pair(wrapper)
+    batch = _batch(wrapper, checkpoint)
     flags = {"output_attentions": True, "output_hidden_states": True}
     if masked:
         assert wrapper.model.get_input_embeddings().weight is wrapper.model.get_output_embeddings().weight
@@ -95,6 +107,10 @@ def test_electra_encoder_reference(tmp_path, checkpoint):
         flags["start_positions"] = torch.tensor([[4], [3]])
         assert wrapper.model(**batch, **flags).loss is None
         flags["end_positions"] = torch.tensor([[4], [99]])
+    elif checkpoint.config.architectures == ["ElectraForMultipleChoice"]:
+        flags["labels"] = torch.tensor([0, 1])
+        with pytest.raises(ValueError, match="choices"):
+            wrapper.model(**_pair(wrapper))
     actual = wrapper.model(**batch, **flags)
     expected = checkpoint(**batch, **flags)
     outputs = _outputs(checkpoint)
@@ -121,7 +137,7 @@ def test_electra_encoder_reload(tmp_path, checkpoint, recipe):
     options = _options(torch.bfloat16)
     quant = recipe(bits=4, group_size=16, placement=cpu, fallback=None)
     model = GPTQModel.load(tmp_path, quantization=quant, **options)
-    batch = _pair(model)
+    batch = _batch(model, checkpoint)
     model.quantize(CalibrationConfig(dataset=[dict(batch)], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     model.save(tmp_path / "packed")
     packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
@@ -140,7 +156,7 @@ def test_electra_encoder_reload(tmp_path, checkpoint, recipe):
         elif owner.rpartition(".")[0] not in targets:
             torch.testing.assert_close(weights[owner], value.bfloat16(), atol=0, rtol=0)
     with torch.inference_mode():
-        actual = packed(**_pair(packed))
+        actual = packed(**_batch(packed, checkpoint))
         expected = model(**batch)
         for key in _outputs(checkpoint):
             torch.testing.assert_close(actual[key], expected[key], atol=0, rtol=0)
