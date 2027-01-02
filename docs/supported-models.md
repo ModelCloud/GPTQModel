@@ -488,6 +488,9 @@ projects 128-dimensional embeddings to 768 dimensions. It runs one shared
 block at 12 logical depths. The model returns token features in
 `last_hidden_state` and a pooled first-token representation in `pooler_output`.
 
+`AlbertForPreTraining` requires both the masked-token head and the sentence-order
+classifier. GPTQ and AWQ pack the shared encoder while retaining both heads in floating point.
+
 Load `AlbertForMaskedLM` directly from the Base v2 checkpoint to predict
 masked tokens. Read `logits` at the mask positions or pass `labels` with
 `-100` at positions to ignore. The prediction head stays dense and shares

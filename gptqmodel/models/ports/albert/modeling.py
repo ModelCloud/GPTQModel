@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from copy import copy
+from dataclasses import dataclass
 
+import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
@@ -13,6 +15,7 @@ from ..native.roberta.modeling_roberta import RobertaEmbeddings, RobertaLayer, R
 from ..runtime import (
     BaseModelOutputWithPooling,
     MaskedLMOutput,
+    ModelOutput,
     QuestionAnsweringModelOutput,
     SequenceClassifierOutput,
     TokenClassifierOutput,
@@ -149,20 +152,62 @@ class AlbertPredictionHead(nn.Module):
         return self.decoder(self.LayerNorm(self.activation(self.dense(hidden))))
 
 
-class AlbertForMaskedLM(AlbertTaskModel):
-    objective = Objective.MASKED_LM
+class AlbertPredictionBase(AlbertTaskModel):
     _tied_weights_keys = {
         "predictions.decoder.weight": "albert.embeddings.token_embedding.weight",
         "predictions.bias": "predictions.decoder.bias",
     }
 
-    def __init__(self, config):
-        super().__init__(config)
+    def __init__(self, config, *, add_pooling_layer):
+        super().__init__(config, add_pooling_layer=add_pooling_layer)
         self.predictions = AlbertPredictionHead(config)
-        self.post_init()
 
     def get_output_embeddings(self):
         return self.predictions.decoder
+
+
+
+@dataclass
+class AlbertForPreTrainingOutput(ModelOutput):
+    loss: torch.Tensor | None = None
+    prediction_logits: torch.Tensor | None = None
+    sop_logits: torch.Tensor | None = None
+    hidden_states: tuple[torch.Tensor, ...] | None = None
+    attentions: tuple[torch.Tensor, ...] | None = None
+
+
+class AlbertForPreTraining(AlbertPredictionBase):
+    def __init__(self, config):
+        super().__init__(config, add_pooling_layer=True)
+        self.sop_classifier = nn.Module()
+        self.sop_classifier.dropout = nn.Dropout(config.classifier_dropout_prob)
+        self.sop_classifier.classifier = nn.Linear(config.hidden_size, 2)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, labels=None, sentence_order_label=None, **kwargs):
+        encoded = self.albert(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
+        )
+        predictions = self.predictions(encoded.last_hidden_state)
+        order = self.sop_classifier.classifier(self.sop_classifier.dropout(encoded.pooler_output))
+        loss = None
+        if labels is not None and sentence_order_label is not None:
+            loss = aligned_cross_entropy(predictions, labels) + aligned_cross_entropy(order, sentence_order_label)
+        return AlbertForPreTrainingOutput(
+            loss=loss, prediction_logits=predictions, sop_logits=order,
+            hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
+
+
+class AlbertForMaskedLM(AlbertPredictionBase):
+    objective = Objective.MASKED_LM
+
+    def __init__(self, config):
+        super().__init__(config, add_pooling_layer=False)
+        self.post_init()
 
     @can_return_tuple
     def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
