@@ -752,6 +752,11 @@ For `ElectraForTokenClassification`, `model(**inputs).logits` has shape
 one label per token and use `-100` to exclude padding, special tokens or
 unscored subtokens from the loss.
 
+For `ElectraForQuestionAnswering`, tokenize questions with the passages
+as `text_pair`. Read `start_logits` and `end_logits` at the passage token
+positions. Pass both `start_positions` and `end_positions` in the combined
+token sequence to compute the span loss. The span projection stays dense.
+
 For calibration, provide token IDs, padding masks and any segment IDs. GPTQ
 and AWQ pack six linear projections per encoder layer. The input embeddings,
 optional embedding projection and layer normalization stay dense. AWQ can
