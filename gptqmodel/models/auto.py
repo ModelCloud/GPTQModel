@@ -367,6 +367,7 @@ from .definitions.bamba import BambaQModel  # noqa: E402
 from .definitions.albert import AlbertQModel, albert_definition  # noqa: E402
 from .definitions.beam import BeamQModel  # noqa: E402
 from .definitions.bert import bert_definition  # noqa: E402
+from .definitions.deberta_v2 import DebertaV2QModel  # noqa: E402
 from .definitions.distilbert import DistilBertQModel, distilbert_definition  # noqa: E402
 from .definitions.bert_decoders import (  # noqa: E402
     BertDecoderQModel,
@@ -634,6 +635,7 @@ MODEL_MAP = {
     "ctrl": CTRLQModel,
     "cwm": CwmQModel,
     "data2vec-text": Data2VecTextDecoderQModel,
+    "deberta-v2": DebertaV2QModel,
     "distilbert": DistilBertQModel,
     "diffllama": DiffLlamaQModel,
     "doge": DogeQModel,

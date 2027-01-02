@@ -225,6 +225,12 @@ def test_albert_text_capabilities():
     assert "albert" in GPTQModel.list_models(traits=[caps.TRAIT.TEXT], supports=caps.SDPA)
 
 
+def test_deberta_v2_text_capabilities():
+    from gptqmodel import capabilities as caps
+
+    assert "deberta-v2" in GPTQModel.list_models(traits=[caps.TRAIT.TEXT], supports=caps.EAGER)
+
+
 def test_distilbert_text_capabilities():
     from gptqmodel import capabilities as caps
 
