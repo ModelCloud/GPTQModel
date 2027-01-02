@@ -26,7 +26,7 @@ from gptqmodel.models.definitions.data2vec_vision import Data2VecVisionFeaturesQ
 from gptqmodel.models.definitions.deit import DeiTMaskedQModel, DeiTQModel
 from gptqmodel.models.definitions.ijepa import IJepaQModel
 from gptqmodel.models.definitions.vit import ViTMaskedQModel, ViTQModel
-from gptqmodel.models.definitions.vit_msn import ViTMSNQModel
+from gptqmodel.models.definitions.vit_msn import ViTMSNClassificationQModel, ViTMSNQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.beit.checkpoint import checkpoint_key as beit_key
 from gptqmodel.models.ports.beit.configuration import BeitConfig
@@ -51,8 +51,9 @@ from gptqmodel.models.ports.vit.features import ViTModel
 from gptqmodel.models.ports.vit.masked import ViTForMaskedImageModeling
 from gptqmodel.models.ports.vit.modeling import ViTForImageClassification
 from gptqmodel.models.ports.vit_msn.checkpoint import checkpoint_key as msn_key
+from gptqmodel.models.ports.vit_msn.checkpoint import classifier_key
 from gptqmodel.models.ports.vit_msn.configuration import ViTMSNConfig
-from gptqmodel.models.ports.vit_msn.modeling import ViTMSNModel
+from gptqmodel.models.ports.vit_msn.modeling import ViTMSNForImageClassification, ViTMSNModel
 from gptqmodel.weight_loader import safe_open
 
 
@@ -88,9 +89,10 @@ _VARIANTS = pytest.mark.parametrize(
         (DeiTConfig, DeiTForImageClassification, deit_key, "deit.", "logits"),
         (DeiTConfig, DeiTForImageClassificationWithTeacher, deit_key, "deit.", "logits"),
         (IJepaConfig, IJepaModel, msn_key, "", "last_hidden_state"),
+        (ViTMSNConfig, ViTMSNForImageClassification, classifier_key, "vit.", "logits"),
         (ViTMSNConfig, ViTMSNModel, msn_key, "", "last_hidden_state"),
     ],
-    ids=["beit", "data2vec_vision", "data2vec_features", "vit", "vit_features", "deit_features", "deit_single", "deit", "ijepa", "vit_msn"],
+    ids=["beit", "data2vec_vision", "data2vec_features", "vit", "vit_features", "deit_features", "deit_single", "deit", "ijepa", "vit_msn_classifier", "vit_msn"],
 )
 
 
@@ -220,13 +222,20 @@ def test_vit_msn_released_projection_plan():
         assert {name for name in owners if plan.find(name).quantize} == _PROJECTIONS
 
 
-def test_vit_released_projection_plan():
-    config = ViTConfig.load(Path(__file__).parents[1] / "fixtures" / "ports" / "vit")
+@pytest.mark.parametrize("model_cls, definition, width", [
+    (ViTForImageClassification, ViTQModel, 768),
+    (ViTMSNForImageClassification, ViTMSNClassificationQModel, 384),
+])
+def test_vit_released_projection_plan(model_cls, definition, width):
+    cfg = model_cls.config_class
+    config = cfg.load(Path(__file__).parents[1] / "fixtures" / "ports" / cfg.model_type)
+    if model_cls is ViTMSNForImageClassification:
+        config.num_labels = 1000
     with torch.device("meta"):
-        model = ViTForImageClassification(config)
+        model = model_cls(config)
     assert len(model.state_dict()) == 200
-    assert model.classifier.weight.shape == (1000, 768)
-    plan = ModulePlan.from_tree(ViTQModel.module_tree)
+    assert model.classifier.weight.shape == (1000, width)
+    plan = ModulePlan.from_tree(definition.module_tree)
     for layer in model.vit.encoder.layers:
         owners = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
         assert {name for name in owners if plan.find(name).quantize} == _PROJECTIONS
@@ -355,7 +364,7 @@ def test_dit_packed_reload(tmp_path, recipe):
 def _packed_reload(tmp_path, recipe, config_cls, model_cls, key_fn, prefix, field, *, dit=False):
     source = tmp_path / "variants/base"
     options = _FEATURES if model_cls is Data2VecVisionModel else {}
-    if model_cls in (ViTModel, DeiTModel, DeiTForImageClassification):
+    if model_cls in (ViTModel, ViTMSNForImageClassification, DeiTModel, DeiTForImageClassification):
         options = {"architectures": [model_cls.__name__]}
     elif field == "reconstruction":
         options = {"architectures": [model_cls.__name__], "encoder_stride": 4}
@@ -390,6 +399,8 @@ def _packed_reload(tmp_path, recipe, config_cls, model_cls, key_fn, prefix, fiel
             ("attention.attention.relative_position_bias.relative_position_index", "self_attn.relative_position_index"),
         ):
             state[f"{prefix}encoder.layer.0.{old}"] = state.pop(f"{prefix}encoder.layers.0.{new}")
+    if model_cls is ViTMSNForImageClassification:
+        state = {k.removeprefix("vit.") if k.startswith("vit.encoder.layer.") else k: v for k, v in state.items()}
     assert set(map(key_fn, state)) == set(dense.state_dict())
     if model_cls is DeiTModel:
         state = {"deit." + key: tensor for key, tensor in state.items()}

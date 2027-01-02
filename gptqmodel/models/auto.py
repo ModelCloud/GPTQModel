@@ -463,7 +463,7 @@ from .definitions.siglip2 import Siglip2ClassificationQModel, Siglip2QModel, Sig
 from .definitions.vit import ViTMaskedQModel, ViTQModel  # noqa: E402
 from .definitions.vit_hybrid import ViTHybridFeaturesQModel, ViTHybridQModel  # noqa: E402
 from .definitions.ijepa import IJepaQModel  # noqa: E402
-from .definitions.vit_msn import ViTFeaturesQModel, ViTMSNQModel  # noqa: E402
+from .definitions.vit_msn import ViTFeaturesQModel, ViTMSNQModel, vit_msn_definition  # noqa: E402
 from .definitions.vjepa2 import VJEPA2QModel  # noqa: E402
 from .definitions.pvt import PvtQModel, pvt_definition  # noqa: E402
 from .definitions.pvt_v2 import PvtV2QModel, pvt_v2_definition  # noqa: E402
@@ -1571,6 +1571,8 @@ def select_model_definition(model_type: str, config) -> type:
         return ViTMAEFeaturesQModel
     if model_type == "vit" and getattr(config, "architectures", None) == ["ViTForMaskedImageModeling"]:
         return ViTMaskedQModel
+    if model_type == "vit_msn":
+        return vit_msn_definition(getattr(config, "architectures", None))
     if model_type == "vit" and getattr(config, "architectures", None) == ["ViTModel"]:
         return ViTFeaturesQModel
     if model_type == "vit-hybrid" and getattr(config, "architectures", None) == ["ViTHybridModel"]:

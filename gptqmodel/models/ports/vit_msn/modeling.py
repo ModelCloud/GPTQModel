@@ -2,14 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 """Extract normalized ViT-MSN class and patch features."""
 
+from functools import partial
+
 from torch import nn
 
 from gptqmodel.capabilities import FEATURE
 
 from ..depth_anything.modeling import DinoV2Embeddings, DinoV2ModelBase
 from ..runtime import BaseModelOutput, can_return_tuple, capture_outputs
-from ..vit.modeling import ViTAttn, ViTEncoder, ViTLayer
-from .checkpoint import normalize_checkpoint_state
+from ..vit.checkpoint import normalize_checkpoint_state as normalize_vit_state
+from ..vit.modeling import ViTAttn, ViTEncoder, ViTForImageClassification, ViTLayer
+from .checkpoint import classifier_key, normalize_checkpoint_state
 from .configuration import ViTMSNConfig
 
 
@@ -43,3 +46,8 @@ class ViTMSNModel(DinoV2ModelBase):
             raise ValueError("Image encoder requires the configured image size or interpolate_pos_encoding=True")
         encoded = self.encoder(self.embedder(pixel_values))
         return BaseModelOutput(last_hidden_state=self.final_layernorm(encoded.last_hidden_state))
+
+
+class ViTMSNForImageClassification(ViTForImageClassification):
+    config_class = ViTMSNConfig
+    _normalize_checkpoint_state_dict = staticmethod(partial(normalize_vit_state, key_fn=classifier_key))

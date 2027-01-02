@@ -1378,6 +1378,12 @@ layers remain dense.
 
 ### ViT-MSN Small
 
+For image classification, load a fine-tuned checkpoint whose `architectures`
+contains `ViTMSNForImageClassification` and whose weights include the linear
+classifier. Read `model(**model.processor(images=image)).logits` for class scores.
+GPTQ and plain AWQ quantize six projections per encoder block and keep the
+classification head dense. The original Small release supplies only the encoder.
+
 [ViT-MSN Small](https://huggingface.co/facebook/vit-msn-small/tree/a50267de5e56f5b66a7fec6d2d8a8c60db24a704)
 returns a class token and 196 patch tokens per image, each with 384 features.
 The original release uses PyTorch ZIP weights. Set `convert_bin=True` to let
