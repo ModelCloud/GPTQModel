@@ -240,6 +240,12 @@ class RoCBertDecoderQModel(BertDecoderQModel):
     loader = _loader("RoCBertConfig", "RoCBertForCausalLM")
     module_tree = _tree("roc_bert")
 
+    @classmethod
+    def encoder_tasks(cls):
+        from .roc_bert import RoCBertEncoderQModel
+
+        return {"RoCBertModel": RoCBertEncoderQModel}
+
 
 class XmodDecoderQModel(RobertaDecoderQModel):
     TRAITS = frozenset({caps.TRAIT.CAUSAL})

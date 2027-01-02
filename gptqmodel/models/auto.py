@@ -1625,6 +1625,7 @@ DEFINITION_ROUTES = {
     "rf_detr": by_head(rf_detr_definition),
     "roberta": by_decoder(roberta_definition),
     "roberta-prelayernorm": by_decoder(roberta_prelayernorm_definition),
+    "roc_bert": by_decoder(),
     "roformer": by_head(roformer_definition),
     "rt_detr_v2": any_head({
         "RTDetrV2Model": RTDetrV2FeaturesQModel,
