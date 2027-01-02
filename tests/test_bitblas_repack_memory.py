@@ -671,9 +671,8 @@ def test_bitblas_awq_pack_matches_oracle_across_tiles(device, zero_dtype):
 
 @pytest.mark.parametrize("device", DEVICES)
 def test_bitblas_awq_pack_transform_fallback_matches_oracle(device, monkeypatch):
-    # Small tiles force multiple staging batches and a tail tile.
+    # Small tiles force multiple transfers and a tail tile.
     monkeypatch.setattr(bitblas_awq_module, "BITBLAS_AWQ_CODE_TILE_BYTES", 8192)
-    monkeypatch.setattr(bitblas_awq_module, "BITBLAS_REPACK_CHUNK_BYTES", 8192)
     in_features, out_features, group_size = 256, 340, 128
     groups = in_features // group_size
     out_idx = torch.arange(out_features)
@@ -1008,3 +1007,21 @@ def test_bitblas_unpack_transposed_weight_without_copy(bits):
     scratch = torch.cuda.max_memory_allocated() - base - codes.nbytes
     assert torch.equal(codes.cpu(), _oracle_gptq_codes(words, bits, False))
     assert scratch <= 4096, scratch
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")
+def test_awq_affine_host_transfer_reuses_one_tile():
+    rows, cols = 4097, 4096
+    weight = torch.zeros((rows, cols), dtype=torch.float16, device="cuda")
+    scales = torch.ones((rows, cols // 128), dtype=weight.dtype, device="cuda")
+    zeros = torch.arange(rows, device="cuda", dtype=torch.int32).remainder_(13)[:, None].expand_as(scales)
+    expected = zeros[:, :1].cpu().to(torch.int8).expand(rows, cols)
+    torch.cuda.reset_peak_memory_stats()
+    base = torch.cuda.memory_allocated()
+    codes = bitblas_awq_module._awq_affine_codes_tiled(
+        weight, scales, zeros, 128, 4, compress=False, device=torch.device("cpu")
+    )
+    peak = torch.cuda.max_memory_allocated() - base
+    assert torch.equal(codes, expected)
+    # One 8 MiB FP32 tile, one 2 MiB transfer tile and small group metadata.
+    assert peak <= 11 * MiB
