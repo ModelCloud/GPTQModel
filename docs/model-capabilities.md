@@ -284,6 +284,7 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | longformer | text | Y | - | - | - | - | - | - | - | - |
 | longllama | causal, dense, rope | Y | - | - | - | - | - | - | - | - |
 | longt5 | encoder_decoder | Y | Y | - | - | - | - | - | - | - |
+| luke | text | Y | Y | - | - | - | - | - | - | - |
 | lw_detr | vision | Y | Y | - | - | - | - | - | - | - |
 | lxmert | vision | Y | Y | - | - | - | - | - | - | - |
 | m2m_100 | encoder_decoder | Y | Y | - | - | - | - | - | - | - |

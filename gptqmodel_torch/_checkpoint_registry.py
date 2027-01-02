@@ -617,6 +617,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.longt5.configuration.LongT5Config": [
         "longt5"
     ],
+    "gptqmodel.models.ports.luke.modeling.LukeConfig": [
+        "luke"
+    ],
     "gptqmodel.models.ports.lw_detr.configuration.LwDetrConfig": [
         "lw_detr"
     ],

@@ -157,6 +157,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Mistral / Mistral 3 / Mistral Large 4 / Ministral / Ministral 3 | `mistral`, `mistral3`, `mistral_large4`, `ministral3`, `ministral` |
 | Mixtral | `mixtral` |
 | MobileLLM | `mobilellm` |
+| [LUKE](#luke) | `luke` |
 | [ModernBERT](#modernbert) | `modernbert` |
 | [ModernBERT Decoder](#modernbert-decoder) | `modernbert-decoder` |
 | Molmo2 4B / 8B | `molmo2` |
@@ -5619,6 +5620,15 @@ selected CLIP patch features before projecting them into the text decoder.
 GPTQ and AWQ quantize the seven linears per decoder block. The vision tower,
 projector, and language head stay in floating point by default. Use images
 and prompts for calibration through the checkpoint processor.
+
+### LUKE
+
+Load a standalone `LukeModel` with its pooler. For entity-aware inference supply
+`entity_ids`, `entity_attention_mask` and `entity_position_ids` alongside word inputs.
+Position lists use -1 padding. Read `last_hidden_state` for words and
+`entity_last_hidden_state` for entities. Provide entity IDs and positions directly.
+Text calibration packs the six standard encoder projections per layer while
+entity embeddings and the three extra pair-specific queries stay dense.
 
 ### ModernBERT
 
