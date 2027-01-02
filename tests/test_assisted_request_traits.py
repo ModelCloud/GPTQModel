@@ -57,10 +57,15 @@ class Tokenizer:
         self.mask = mask
         self.encoded = []
 
+    def get_vocab(self):
+        return {str(i): i ^ self.mask for i in range(64 - self.mask)}
+
     def decode(self, ids, **kwargs):
         return " ".join(str(i ^ self.mask) for i in ids.flatten().tolist())
 
     def __call__(self, text, **kwargs):
+        if text == " ":
+            return {"input_ids": []}
         ids = torch.tensor([[int(i) ^ self.mask for i in text.split()]])
         self.encoded.append(ids)
         return {"input_ids": ids}
@@ -103,3 +108,21 @@ def test_compressed_history_survives_verification():
         layer.compression_history["draft"].append(2)
     assert layer.record_past
     assert layer.compression_history == {"prior": [1]}
+
+
+def test_sampled_translation_preserves_assistant_and_masks_unmapped_logits(model):
+    from gptqmodel.models.ports.runtime.generation_candidate import AssistantVocabTranslatorCache
+
+    target, draft = Tokenizer(0), Tokenizer(1)
+    translator = AssistantVocabTranslatorCache.get_translator(target, draft, 64, model)
+    logits = torch.arange(64, dtype=torch.float).reshape(1, 1, -1)
+    mapped = translator.get_target_logits(logits)
+    assert torch.equal(mapped[0, 0, :63], logits[0, 0, torch.arange(63) ^ 1])
+    assert mapped[0, 0, 63].isneginf()
+    assert AssistantVocabTranslatorCache.get_translator(target, draft, 66, model).target_vocab_size == 66
+    previous = model.get_input_embeddings(), model.get_output_embeddings(), model.generation_config.repetition_penalty
+    ids = torch.tensor([[1, 5, 8]])
+    generated = model.generate(ids, assistant_model=model, tokenizer=target, assistant_tokenizer=draft,
+                               do_sample=True, max_new_tokens=5, eos_token_id=None)
+    assert generated.shape == (1, 8)
+    assert previous == (model.get_input_embeddings(), model.get_output_embeddings(), model.generation_config.repetition_penalty)

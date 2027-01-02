@@ -29,6 +29,7 @@ class InternS1QModel(BaseQModel):
     dynamic_expert_index = "num_experts"
     # Mixed dense/routed layers resolve only their declared MLP branch.
     layer_modules_strict = False
+    moe_root_optional = True
     moe_lifecycle_hooks = GateUpDownMoELifecycleHooks()
     # The routed `mlp:moe:?` root exists only in the effective tree; AWQ must
     # resolve it there to capture the shared router/expert input.

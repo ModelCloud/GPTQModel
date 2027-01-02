@@ -27,7 +27,7 @@ import torch
 import torch.nn as nn
 
 from .generation_config import GenerationConfig
-from .generation_helpers import is_sklearn_available, prune_linear_layer
+from .generation_helpers import is_sklearn_available
 from .generation_logits import MinLengthLogitsProcessor
 from .generation_primitives import LogitsProcessorList, SuppressTokensLogitsProcessor
 from .model_output import ModelOutput
@@ -642,63 +642,6 @@ class AssistedCandidateGeneratorDifferentTokenizers(AssistedCandidateGenerator):
         return new_target_ids
 
 
-class _PruneReindexingLMHead(nn.Module):
-    """
-    A class to prune and reindex the language model head.
-
-    This class prunes the language model head to only include the specified token IDs and reindexes the logits
-    to map back to the original vocabulary.
-
-    Args:
-        original_lm_head (nn.Module): The original language model head.
-        token_ids (list[int]): The list of token IDs to keep.
-    """
-
-    def __init__(self, original_lm_head, assistant_overlap_token_ids):
-        super().__init__()
-        self.pruned_lm_head = prune_linear_layer(original_lm_head, assistant_overlap_token_ids).to(
-            original_lm_head.weight.dtype
-        )
-
-    def forward(self, hidden_states):
-        pruned_logits = self.pruned_lm_head(hidden_states)
-        return pruned_logits
-
-
-class _MapInputEmbedding(nn.Module):
-    def __init__(self, original_embedding: nn.Embedding, assistant_overlap_token_ids):
-        """
-        Wraps an existing embedding layer and remaps token IDs before lookup.
-
-        Args:
-            original_embedding (nn.Embedding): Pre-trained or existing embedding layer.
-            assistant_overlap_token_ids (dict): Mapping from original token IDs to new token IDs.
-                          Example: {old_id: new_id}
-        """
-        super().__init__()
-        self.original_embedding = original_embedding
-        self.weight = original_embedding.weight
-        self.assistant_overlap_token_ids = assistant_overlap_token_ids
-        self.map = False
-
-    def forward(self, input_ids: torch.LongTensor) -> torch.Tensor:
-        """
-        Args:
-            input_ids (torch.LongTensor): Tensor of token IDs (batch_size, seq_len).
-
-        Returns:
-            torch.Tensor: Corresponding input embeddings.
-        """
-        if self.map:
-            # Get the last item from input_ids
-            my_input_ids = self.assistant_overlap_token_ids[input_ids[0, -1]].unsqueeze(0).unsqueeze(0)
-        else:
-            self.map = True
-            my_input_ids = input_ids
-
-        return self.original_embedding(my_input_ids)
-
-
 class AssistantToTargetTranslator:
     """
     Translates token ids and logits between assistant and target model vocabularies. This class is used to handle
@@ -714,10 +657,7 @@ class AssistantToTargetTranslator:
             The tokenizer used by the assistant model.
         target_vocab_size (`int`):
             The size of the target model's vocabulary. If not provided, will be inferred from the target tokenizer.
-        assistant_model (Optional[ModelBase], optional): The assistant model to be used. Defaults to None for backward compatibility.
-        assistant_prune_lm_head (bool): Whether to prune the assistant model's language model
-            head to match the target vocabulary. This is only applicable if `assistant_model` is provided.
-            Defaults to False for backward compatibility.
+        assistant_model: Supplies the device and padded output vocabulary size.
     """
 
     FILTER_VALUE: float = -float("Inf")  # The value used to filter out unmapped tokens in the logits.
@@ -729,67 +669,32 @@ class AssistantToTargetTranslator:
         assistant_tokenizer: "TokenizerBase",
         target_vocab_size: int,  # required since target_vocab_size can be different from the length of target_tokenizer.get_vocab()
         assistant_model: Optional["ModelBase"] = None,
-        assistant_prune_lm_head: bool = False,
     ):
-        self._target_tokenizer: TokenizerBase = target_tokenizer
-        self._assistant_tokenizer: TokenizerBase = assistant_tokenizer
         self._assistant_model_device = assistant_model.device if assistant_model is not None else "cpu"
-        self.target_vocab_size: int = target_vocab_size
+        self.target_vocab_size = target_vocab_size
+        assistant_size = assistant_model.config.get_text_config().vocab_size if assistant_model is not None else 0
         self._assistant_to_target_input_ids, self.target_to_assistant_input_ids = (
-            self._get_assistant_to_target_input_ids()
+            self._get_assistant_to_target_input_ids(target_tokenizer, assistant_tokenizer, assistant_size)
         )
-        self._suppress_input_ids: list[int] = self._get_suppress_input_ids()
-        self.logits_processors: LogitsProcessorList | None = None
-        self.assistant_prune_lm_head = assistant_prune_lm_head and assistant_model is not None
-        if len(self._suppress_input_ids) > 0:
-            # the assistant vocab is not a subset of the target vocab
-            if self.assistant_prune_lm_head and assistant_model is not None:
-                self.assistant_overlap_token_ids = torch.tensor(
-                    list(self.target_to_assistant_input_ids.values()),
-                    dtype=torch.long,
-                    device=self._assistant_model_device,
-                )
-                original_lm_head = assistant_model.get_output_embeddings()
-                pruned_lm_head = _PruneReindexingLMHead(original_lm_head, self.assistant_overlap_token_ids)
-                del original_lm_head
-                assistant_model.set_output_embeddings(pruned_lm_head)
+        suppressed = torch.where(self._assistant_to_target_input_ids == self.SUPPRESS_TOKEN_ID)[0]
+        self.logits_processors = None
+        if suppressed.numel():
+            self.logits_processors = LogitsProcessorList(
+                [SuppressTokensLogitsProcessor(suppressed, self._assistant_model_device)]
+            )
 
-                original_input_embeddings = assistant_model.get_input_embeddings()
-                map_input_embeddings = _MapInputEmbedding(original_input_embeddings, self.assistant_overlap_token_ids)
-                del original_input_embeddings
-                assistant_model.set_input_embeddings(map_input_embeddings)
-                self.map_input_embeddings = map_input_embeddings
-            else:
-                self.logits_processors = LogitsProcessorList(
-                    [SuppressTokensLogitsProcessor(self._get_suppress_input_ids(), self._assistant_model_device)]
-                )
-
-    def unmap_input_ids(self):
-        """
-        Disables the mapping of input ids despite the assistant pruning for the language model head being enabled.
-
-        This method is required for the first forward pass of `_MapInputEmbedding` where input ids are already in the assistant vocabulary space. By disabling the mapping, it ensures that the input ids are processed correctly without remapping.
-
-        """
-        # map_input_embeddings is only initialized when _suppress_input_ids is non-empty
-        # (i.e., the assistant vocab is not a strict subset of the target vocab, such as
-        # when models share the same tokenizer but have different vocab sizes due to padding,
-        # e.g., Qwen2.5-7B (152064) + Qwen2.5-0.5B (151936))
-        if self.assistant_prune_lm_head and len(self._suppress_input_ids) > 0:
-            self.map_input_embeddings.map = False
-
-    def _get_assistant_to_target_input_ids(self):
-        target_vocab = self._target_tokenizer.get_vocab()
-        assistant_vocab = self._assistant_tokenizer.get_vocab()
+    def _get_assistant_to_target_input_ids(self, target_tokenizer, assistant_tokenizer, assistant_size):
+        target_vocab = target_tokenizer.get_vocab()
+        assistant_vocab = assistant_tokenizer.get_vocab()
 
         space_str = " "
-        target_space_ids = self._target_tokenizer(space_str, add_special_tokens=False)["input_ids"]
+        target_space_ids = target_tokenizer(space_str, add_special_tokens=False)["input_ids"]
         if len(target_space_ids) > 0:
-            target_space_sign = self._target_tokenizer.convert_ids_to_tokens(target_space_ids)[0][0]
+            target_space_sign = target_tokenizer.convert_ids_to_tokens(target_space_ids)[0][0]
 
-            assistant_space_ids = self._assistant_tokenizer(space_str, add_special_tokens=False)["input_ids"]
+            assistant_space_ids = assistant_tokenizer(space_str, add_special_tokens=False)["input_ids"]
             if len(assistant_space_ids) > 0:
-                assistant_space_sign = self._assistant_tokenizer.convert_ids_to_tokens(assistant_space_ids)[0][0]
+                assistant_space_sign = assistant_tokenizer.convert_ids_to_tokens(assistant_space_ids)[0][0]
 
                 if target_space_sign != assistant_space_sign:
                     # If the assistant tokenizer has a different space sign than the target tokenizer,
@@ -803,21 +708,17 @@ class AssistantToTargetTranslator:
                         for tok, idx in assistant_vocab.items()
                     }
 
-        max_assistant_index = max(assistant_vocab.values())
-        assistant_to_target_input_ids = torch.full((max_assistant_index + 1,), self.SUPPRESS_TOKEN_ID, dtype=int)
+        assistant_size = assistant_size or max(assistant_vocab.values()) + 1
+        assistant_to_target_input_ids = torch.full((assistant_size,), self.SUPPRESS_TOKEN_ID, dtype=int)
         target_to_assistant_input_ids: dict[int, int] = {}
         for tok, assistant_id in assistant_vocab.items():
             target_id = target_vocab.get(tok)
-            if target_id is not None:
+            if target_id is not None and 0 <= target_id < self.target_vocab_size and 0 <= assistant_id < assistant_size:
                 assistant_to_target_input_ids[assistant_id] = target_id
                 target_to_assistant_input_ids[target_id] = assistant_id
+        if not target_to_assistant_input_ids:
+            raise ValueError("Sampled assisted decoding requires overlapping token vocabularies")
         return assistant_to_target_input_ids.to(self._assistant_model_device), target_to_assistant_input_ids
-
-    def _get_suppress_input_ids(self) -> list[int]:
-        """
-        Get the input ids that are in the assistant vocab but not in the target vocab.
-        """
-        return torch.where(self._assistant_to_target_input_ids == self.SUPPRESS_TOKEN_ID)[0]
 
     def get_target_ids(
         self, assistant_input_ids, target_input_ids, assistant_candidate_ids: torch.LongTensor
@@ -834,9 +735,6 @@ class AssistantToTargetTranslator:
         else:
             # Get last `num_new_tokens` candidate IDs
             last_candidate_ids = assistant_candidate_ids[0, -num_new_tokens:]
-            if self.assistant_prune_lm_head:
-                # Map assistant IDs -> target input IDs
-                last_candidate_ids = self.assistant_overlap_token_ids[last_candidate_ids]
             transformed_slice = self._assistant_to_target_input_ids[last_candidate_ids]
             return torch.cat((target_input_ids, transformed_slice.unsqueeze(0)), dim=1)
 
@@ -852,11 +750,7 @@ class AssistantToTargetTranslator:
         # Exclude invalid indices
         target_logits_supported_indices = self._assistant_to_target_input_ids[assistant_indices_mask]
 
-        if self.assistant_prune_lm_head:
-            target_logits[..., target_logits_supported_indices] = assistant_logits
-        else:
-            valid_assistant_logits = assistant_logits[..., : self._assistant_to_target_input_ids.shape[0]]
-            target_logits[..., target_logits_supported_indices] = valid_assistant_logits[..., assistant_indices_mask]
+        target_logits[..., target_logits_supported_indices] = assistant_logits[..., assistant_indices_mask]
         return target_logits
 
 
@@ -875,43 +769,23 @@ class AssistantVocabTranslatorCache:
         assistant_tokenizer: "TokenizerBase",
         target_vocab_size: int,
         assistant_model: Optional["ModelBase"] = None,
-        assistant_prune_lm_head: bool = False,
     ) -> AssistantToTargetTranslator:
         assistant_dict = cls._cache.get(target_tokenizer)
         if assistant_dict is None:
             assistant_dict = weakref.WeakKeyDictionary()
             cls._cache[target_tokenizer] = assistant_dict
 
-        mapping = assistant_dict.get(assistant_tokenizer)
-        if mapping is None:
-            mapping = AssistantToTargetTranslator(
-                target_tokenizer,
-                assistant_tokenizer,
-                target_vocab_size,
-                assistant_model,
-                assistant_prune_lm_head,
-            )
-            assistant_dict[assistant_tokenizer] = mapping
-
-        return mapping
-
-    @classmethod
-    def cleanup(cls):
-        """
-        Clean up dead references in the cache.
-        This removes entries where either the target_tokenizer or assistant_tokenizer
-        has been garbage collected.
-        """
-        # Remove entries from the outer cache where the target_tokenizer is no longer alive
-        dead_keys = [key for key in cls._cache if key is None]
-        for key in dead_keys:
-            del cls._cache[key]
-
-        # For each assistant_dict, remove entries where assistant_tokenizer is no longer alive
-        for assistant_dict in cls._cache.values():
-            dead_keys = [key for key in assistant_dict if key is None]
-            for key in dead_keys:
-                del assistant_dict[key]
+        # A tokenizer pair can serve models with different padding or devices.
+        key = (target_vocab_size, assistant_model.device, assistant_model.config.get_text_config().vocab_size) if (
+            assistant_model is not None
+        ) else (target_vocab_size, "cpu", None)
+        cached = assistant_dict.get(assistant_tokenizer)
+        if cached is None or cached[0] != key:
+            cached = (key, AssistantToTargetTranslator(
+                target_tokenizer, assistant_tokenizer, target_vocab_size, assistant_model,
+            ))
+            assistant_dict[assistant_tokenizer] = cached
+        return cached[1]
 
 
 class UniversalSpeculativeDecodingGenerator(AssistedCandidateGeneratorDifferentTokenizers):
@@ -1032,7 +906,6 @@ class UniversalSpeculativeDecodingGenerator(AssistedCandidateGeneratorDifferentT
                 self._prev_assistant_ids = self._prev_assistant_ids[:, :-tokens_to_remove]
             assistant_input_ids = torch.cat([self._prev_assistant_ids, assistant_new_ids], dim=-1)
         assistant_input_ids = assistant_input_ids.to(dtype=torch.long)
-        self._atm_translator.unmap_input_ids()
         return assistant_input_ids, len(assistant_new_ids[0])
 
 
