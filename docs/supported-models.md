@@ -6928,6 +6928,10 @@ and plain AWQ pack the decoder projections and keep the span head dense.
 CPU parity used T5 Small with a seeded span head. Answer quality requires
 a trained head.
 
+For sequence classification, load a fine-tuned `MT5ForSequenceClassification`
+checkpoint. Supply source IDs with the same number of EOS tokens in each row.
+The classifier uses the final EOS position and stays dense during decoder quantization.
+
 For encoder-only mT5 features, load an `MT5EncoderModel` export and provide
 source IDs and attention masks. The returned `last_hidden_state` contains
 one vector per token. GPTQ and plain AWQ pack seven projections per gated
