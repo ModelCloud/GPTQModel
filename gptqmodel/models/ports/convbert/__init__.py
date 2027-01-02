@@ -17,6 +17,7 @@ from ..bert.checkpoint import checkpoint_key
 from ..bert_decoders.configuration import BertConfig
 from ..native.roberta.modeling_roberta import (
     RobertaAttn,
+    RobertaClassificationHead,
     RobertaEmbeddings,
     RobertaEncoder,
     RobertaFFNOutput,
@@ -29,6 +30,7 @@ from ..runtime import (
     BaseModelOutput,
     GradientCheckpointingLayer,
     MaskedLMOutput,
+    SequenceClassifierOutput,
     can_return_tuple,
     capture_outputs,
     create_bidirectional_mask,
@@ -211,4 +213,36 @@ class ConvBertForMaskedLM(ConvBertTaskModel):
         return MaskedLMOutput(
             logits=logits, loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
             hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
+
+
+class ConvBertClassificationHead(RobertaClassificationHead):
+    def __init__(self, config):
+        super().__init__(config)
+        self.activation = ACT2FN[config.hidden_act]
+
+    def forward(self, hidden_states):
+        pooled = self.activation(self.dense(self.dropout(hidden_states[:, 0])))
+        return self.out_proj(self.dropout(pooled))
+
+
+class ConvBertForSequenceClassification(ConvBertTaskModel):
+    objective = Objective.SEQUENCE_CLASSIFICATION
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.classifier = ConvBertClassificationHead(config)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, labels=None, **kwargs):
+        encoded = self.convbert(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
+        )
+        logits = self.classifier(encoded.last_hidden_state)
+        loss = None if labels is None else self.loss_function(labels=labels, pooled_logits=logits, config=self.config)
+        return SequenceClassifierOutput(
+            logits=logits, loss=loss, hidden_states=encoded.hidden_states, attentions=encoded.attentions,
         )
