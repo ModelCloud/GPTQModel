@@ -1008,6 +1008,12 @@ positions. Provide both `start_positions` and `end_positions` relative
 to the combined sequence to compute the span loss. The span projection
 stays dense by default.
 
+For `Data2VecTextForMultipleChoice`, tokenize each prompt and candidate
+as a pair, pad the pairs together and reshape each input tensor to
+`[batch, choices, tokens]` for inference and calibration. Logits have shape
+`[batch, choices]`. Supply one zero-based choice index per prompt for loss.
+The pooler and classifier stay dense by default.
+
 Tokenize with `inputs = model.tokenizer(texts, padding=True, return_tensors="pt")`
 and read `model(**inputs).last_hidden_state` for token features or
 `pooler_output` for pooled features. Use token IDs and masks for calibration.

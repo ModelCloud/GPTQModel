@@ -13,6 +13,7 @@ from gptqmodel.models.definitions.bert_decoders import Data2VecTextDecoderQModel
 from gptqmodel.models.definitions.data2vec_text import (
     Data2VecTextEncoderQModel,
     Data2VecTextMaskedLMQModel,
+    Data2VecTextMultipleChoiceQModel,
     Data2VecTextQAQModel,
     Data2VecTextSequenceQModel,
     Data2VecTextTokenQModel,
@@ -22,12 +23,13 @@ from gptqmodel.models.ports.bert.checkpoint import checkpoint_key
 from gptqmodel.models.ports.data2vec_text.modeling import (
     Data2VecTextConfig,
     Data2VecTextForMaskedLM,
+    Data2VecTextForMultipleChoice,
     Data2VecTextForQuestionAnswering,
     Data2VecTextForSequenceClassification,
     Data2VecTextForTokenClassification,
     Data2VecTextModel,
 )
-from tests.module_tree.test_roberta_encoder_port import _PROJECTIONS, _batch, _options
+from tests.module_tree.test_roberta_encoder_port import _PROJECTIONS, _options
 
 
 _LABELS = {
@@ -41,6 +43,7 @@ _CASES = [
     (Data2VecTextForSequenceClassification, Data2VecTextSequenceQModel, 201),
     (Data2VecTextForTokenClassification, Data2VecTextTokenQModel, 199),
     (Data2VecTextForQuestionAnswering, Data2VecTextQAQModel, 199),
+    (Data2VecTextForMultipleChoice, Data2VecTextMultipleChoiceQModel, 201),
 ]
 
 
@@ -81,11 +84,20 @@ def checkpoint(tmp_path, request):
     return reference
 
 
+def _batch(model):
+    if isinstance(model, Data2VecTextMultipleChoiceQModel):
+        pairs = model.tokenizer(
+            ["a"] * 3 + ["b"] * 3, text_pair=["aba", "b", "ab", "ba", "a", "b"], padding=True, return_tensors="pt",
+        )
+        return {key: value.reshape(2, 3, -1) for key, value in pairs.items()}
+    return model.tokenizer(["a", "b"], text_pair=["aba", "b"], padding=True, return_tensors="pt")
+
+
 @torch.inference_mode()
 def test_data2vec_text_reference(tmp_path, checkpoint):
     model = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), **_options(torch.float32))
     assert type(model) is Data2VecTextDecoderQModel.for_architecture(checkpoint.config.architectures)
-    batch = model.tokenizer(["a", "b"], text_pair=["aba", "b"], padding=True, return_tensors="pt")
+    batch = _batch(model)
     flags = {"output_hidden_states": True, "output_attentions": True}
     if checkpoint.config.architectures == ["Data2VecTextForMaskedLM"]:
         labels = torch.full_like(batch["input_ids"], -100)
@@ -106,6 +118,10 @@ def test_data2vec_text_reference(tmp_path, checkpoint):
         flags["start_positions"] = torch.tensor([[4], [4]])
         assert model.model(**batch, **flags).loss is None
         flags["end_positions"] = torch.tensor([[6], [99]])
+    elif checkpoint.config.architectures == ["Data2VecTextForMultipleChoice"]:
+        flags["labels"] = torch.tensor([1, 2])
+        with pytest.raises(ValueError, match="choices"):
+            model.model(input_ids=batch["input_ids"][:, 0])
     actual = model.model(**batch, **flags)
     expected = checkpoint(**batch, **flags)
     assert actual.keys() == expected.keys()
@@ -115,6 +131,11 @@ def test_data2vec_text_reference(tmp_path, checkpoint):
         checkpoint.config.problem_type = model.model.config.problem_type = "multi_label_classification"
         targets = torch.tensor([[1., 0., 1.], [0., 1., 0.]])
         torch.testing.assert_close(model(**batch, labels=targets).loss, checkpoint(**batch, labels=targets).loss)
+    if checkpoint.config.architectures == ["Data2VecTextForMultipleChoice"]:
+        assert actual.logits.shape == (2, 3)
+        embeds = model.model.get_input_embeddings()(batch["input_ids"])
+        values = model.model(inputs_embeds=embeds, attention_mask=batch["attention_mask"], return_dict=False)
+        torch.testing.assert_close(values, (expected.logits,))
     assert actual.attentions[0][0, :, 0, -1].min() > 0
     assert actual.attentions[0][1, :, :, -1].count_nonzero() == 0
 
