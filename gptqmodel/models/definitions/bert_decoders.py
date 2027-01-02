@@ -108,12 +108,18 @@ class Data2VecTextDecoderQModel(RobertaDecoderQModel):
 
     @classmethod
     def encoder_tasks(cls):
-        from .data2vec_text import Data2VecTextEncoderQModel, Data2VecTextMaskedLMQModel, Data2VecTextSequenceQModel
+        from .data2vec_text import (
+            Data2VecTextEncoderQModel,
+            Data2VecTextMaskedLMQModel,
+            Data2VecTextSequenceQModel,
+            Data2VecTextTokenQModel,
+        )
 
         return {
             "Data2VecTextModel": Data2VecTextEncoderQModel,
             "Data2VecTextForMaskedLM": Data2VecTextMaskedLMQModel,
             "Data2VecTextForSequenceClassification": Data2VecTextSequenceQModel,
+            "Data2VecTextForTokenClassification": Data2VecTextTokenQModel,
         }
 
 
