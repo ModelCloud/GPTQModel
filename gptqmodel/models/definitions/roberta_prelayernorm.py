@@ -72,9 +72,24 @@ class RobertaPreLayerNormQuestionAnsweringQModel(RobertaPreLayerNormEncoderQMode
     lm_head = "qa_outputs"
 
 
+class RobertaPreLayerNormMultipleChoiceQModel(RobertaPreLayerNormEncoderQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        RobertaPreLayerNormEncoderQModel.loader,
+        model_class="gptqmodel.models.ports.bert_decoders.roberta_prelayernorm.RobertaPreLayerNormForMultipleChoice",
+    )
+    module_tree = RobertaPreLayerNormDecoderQModel.module_tree
+    calibration_device_modules = ("roberta_prelayernorm.embeddings",)
+    lm_head = "classifier"
+
+
 def roberta_prelayernorm_definition(architectures, is_decoder=False, add_cross_attention=False):
     if is_decoder or add_cross_attention:
         return RobertaPreLayerNormDecoderQModel
+    if architectures == ["RobertaPreLayerNormForMultipleChoice"]:
+        return RobertaPreLayerNormMultipleChoiceQModel
     if architectures == ["RobertaPreLayerNormForQuestionAnswering"]:
         return RobertaPreLayerNormQuestionAnsweringQModel
     if architectures == ["RobertaPreLayerNormForTokenClassification"]:

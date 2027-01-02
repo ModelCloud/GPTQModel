@@ -431,6 +431,11 @@ and tokenize each question with its context. The dense span head returns
 excluding padding and special tokens. Supply both `start_positions` and
 `end_positions` to compute loss.
 
+For `RobertaPreLayerNormForMultipleChoice`, tokenize each prompt with each
+candidate. Group token IDs and masks as `[batch, choices, tokens]` for
+calibration and inference. The dense pooler and classifier produce one logit
+per choice. For loss, pass one zero-based choice index per example as `labels`.
+
 GPTQ and AWQ pack the query, key, value, attention output and both feed-forward
 projections per encoder block. Embeddings, normalization and pooling stay
 dense. `RobertaPreLayerNormForCausalLM` uses the existing decoder route.

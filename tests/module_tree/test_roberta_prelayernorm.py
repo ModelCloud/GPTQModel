@@ -22,6 +22,7 @@ from gptqmodel.models.definitions.bert_decoders import RobertaPreLayerNormDecode
 from gptqmodel.models.definitions.roberta_prelayernorm import (
     RobertaPreLayerNormEncoderQModel,
     RobertaPreLayerNormMaskedLMQModel,
+    RobertaPreLayerNormMultipleChoiceQModel,
     RobertaPreLayerNormQuestionAnsweringQModel,
     RobertaPreLayerNormSequenceClassificationQModel,
     RobertaPreLayerNormTokenClassificationQModel,
@@ -43,6 +44,7 @@ _PROJECTIONS = {"attention.self.q", "attention.self.k", "attention.self.v", "att
 _TASKS = {
     "RobertaPreLayerNormModel": RobertaPreLayerNormEncoderQModel,
     "RobertaPreLayerNormForMaskedLM": RobertaPreLayerNormMaskedLMQModel,
+    "RobertaPreLayerNormForMultipleChoice": RobertaPreLayerNormMultipleChoiceQModel,
     "RobertaPreLayerNormForQuestionAnswering": RobertaPreLayerNormQuestionAnsweringQModel,
     "RobertaPreLayerNormForSequenceClassification": RobertaPreLayerNormSequenceClassificationQModel,
     "RobertaPreLayerNormForTokenClassification": RobertaPreLayerNormTokenClassificationQModel,
@@ -97,6 +99,11 @@ def _options(dtype):
 
 
 def _batch(wrapper):
+    if isinstance(wrapper, RobertaPreLayerNormMultipleChoiceQModel):
+        pairs = wrapper.tokenizer(
+            ["a"] * 3 + ["b"] * 3, text_pair=["a", "b", "ab", "ba", "a", "b"], padding=True, return_tensors="pt",
+        )
+        return {key: value.reshape(2, 3, -1) for key, value in pairs.items()}
     return wrapper.tokenizer(["ab", "a"], text_pair=["ba", "b"], padding=True, return_tensors="pt")
 
 
@@ -128,6 +135,11 @@ def test_prelayernorm_encoder_reference(tmp_path, checkpoint, attn):
         outputs["start_positions"] = torch.tensor([[5], [99]])
         outputs["end_positions"] = torch.tensor([[6], [99]])
         assert wrapper.model(**batch, start_positions=outputs["start_positions"]).loss is None
+    elif architecture == "RobertaPreLayerNormForMultipleChoice":
+        assert wrapper.model.base_model.pooler is not None
+        outputs["labels"] = torch.tensor([0, 2])
+        with pytest.raises(ValueError, match="attention_mask"):
+            wrapper.model(input_ids=batch["input_ids"], attention_mask=batch["attention_mask"][:, 0])
     actual = wrapper.model(**batch, **outputs)
     expected = checkpoint(**batch, **outputs)
     assert actual.keys() == expected.keys()
