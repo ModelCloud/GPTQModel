@@ -89,7 +89,7 @@ class Qwen4DecodeGraph:
         self.device = model.device
         self.model, self.runner = model, runner
         self.experts = config.experts_plan
-        self.attention = config.attention_plan
+        self.attn_plan = config.attention_plan
         self.batch, self.capacity = batch, capacity
         self.stream = torch.cuda.current_stream(model.device)
         self.workspace = GraphWorkspace(
@@ -111,7 +111,7 @@ class Qwen4DecodeGraph:
             or self.stream != torch.cuda.current_stream(self.device)
             or torch.nn.modules.module._global_forward_hooks
             or torch.nn.modules.module._global_forward_pre_hooks
-            or self.model.config.attention_plan is not self.attention
+            or self.model.config.attention_plan is not self.attn_plan
             or self.model.training
             or self.model.config.experts_plan is not self.experts
             or self.model._execution_policy is not self.runner.policy
