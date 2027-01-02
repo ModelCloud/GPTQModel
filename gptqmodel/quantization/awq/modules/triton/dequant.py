@@ -116,8 +116,14 @@ def awq_dequantize_kernel(
     scales = tl.broadcast_to(scales, (BLOCK_SIZE_Y, BLOCK_SIZE_X * 8))
 
     if PARO:
-        # Preserve Paro's scale-dependent rounding before the output cast.
+        # Match the native decoder: an FP16 scale rounds the product in half
+        # before a narrower/wider output cast, while FP32 and BF16 scales
+        # already carry the output precision needed.  This keeps direct
+        # FP16-scale -> BF16/FP32 decode bitwise equal to decoding in the
+        # scale dtype and casting afterwards.
         iweights = (iweights - zeros) * scales
+        if scales_ptr.dtype.element_ty == tl.float16:
+            iweights = iweights.to(tl.float16)
     else:
         COMPUTE_DTYPE: tl.constexpr = (
             tl.float64 if result_ptr.type.element_ty == tl.float64 else tl.float32

@@ -11090,10 +11090,12 @@ base commit `4de17d186` the eight peak tests fail with the pre-tiling peaks
 150, 300, 90, 200, 90, 250, 170 and 250 MiB limits.
 
 Limitations: the Triton dense plan still materializes one full activation-dtype
-weight above 64 rows and when the weight is below 64 MiB; tiling is not applied
-to autograd calls, 2D bias, non-4-bit layers or cross-device operands. The
-measurements cover SM 8.9 and SM 12.0 only; ROCm and other architectures were
-not run.
+weight for the 65-511 row band and when the weight is below 64 MiB; prefill
+batches from 512 rows tile under the newer policy described in
+[Paro Triton dense prefill tiles](#paro-triton-dense-prefill-tiles), and tiling
+is not applied to autograd calls, 2D bias, non-4-bit layers or cross-device
+operands. The measurements cover SM 8.9 and SM 12.0 only; ROCm and other
+architectures were not run.
 
 ## AWQ Torch output-column tiles
 
@@ -11326,12 +11328,14 @@ oracle/parity tests pass on the base.
 
 Limitations: row chunking changes the FP32 GEMM M dimension, so it is not
 bitwise identical to the unchunked path even though column tiling remains
-bitwise. The Paro Triton dense plan still materializes one full activation-dtype
-weight for rows above 64 when the weight is below the tile threshold. The
-Paro dense tiled CPU path trades 16% latency for a 1 MiB reduction on a
-128x256 layer, and SINQ at 8192 rows is about 10% slower at the 8 MiB chunk
-budget. The GPU numbers cover SM 8.9 only; CPU numbers ran on the shared host
-with four Torch threads.
+bitwise. The Paro Triton dense plan materializes one full activation-dtype weight
+in the 65-511 row band and below the tile threshold; prefill batches from 512
+rows use 32 MiB column tiles, see
+[Paro Triton dense prefill tiles](#paro-triton-dense-prefill-tiles). The Paro
+dense tiled CPU path trades 16% latency for a 1 MiB reduction on a 128x256
+layer, and SINQ at 8192 rows is about 10% slower at the 8 MiB chunk budget. The
+GPU numbers cover SM 8.9 only; CPU numbers ran on the shared host with four
+Torch threads.
 
 ## GPTQ quantization block scratch
 
@@ -28476,6 +28480,180 @@ so the full-gradient peak is one plane above the stage-tile-only scratch. The
 angle gradient sums rows per tile, so its rounding can differ from the
 reference by a few FP32 ULP (FP64 measurements differ by about 5e-8 relative);
 the existing fused CUDA path and compiled traces are unchanged.
+
+## Paro Triton dense prefill tiles
+
+`ParoTritonLinear._forward_triton_dense` reconstructed the whole
+activation-dtype weight whenever a layer exceeded the 64 MiB tile threshold and
+the batch had more than 64 rows.  At `4096x14336` FP16 that transient weight was
+112 MiB; at `8192x28672` it was 448 MiB.  The dtype-mismatch branch also staged
+a full source-dtype weight and copied it into a second full target-dtype
+weight, and its decode tiles kept both a 64 MiB source tile and a 64 MiB target
+tile live.
+
+The dense fallback now applies the column-tile budget to prefill batches from
+512 rows (32 MiB target tile, at most 16 tiles), keeps the historical 64 MiB
+tile through 64 rows, and keeps the full-weight path for the measured-faster
+65-511 row band.  The tiled epilogue also row-chunks its FP32 product on long
+prefill batches under the same 64 MiB budget as the full-weight path.  FP16
+scales promoted to BF16 activations now decode directly into the activation
+dtype: both `dequant.cu` and the shared Triton fallback round the product in
+FP16 before the output cast, so this is bitwise identical to decoding FP16 and
+then casting, while the source and target tiles never coexist.  The
+BF16-scale-to-FP16 mismatch keeps the source-dtype decode and streamed cast
+because direct decoding would skip the BF16 rounding of the intermediate
+product.  Autograd, 2D bias, non-4-bit and cross-device calls keep the
+full-weight path.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: full activation-dtype weight above 64 rows"]
+        X1["x: M x K"] --> W1["decode full K x N weight<br/>112 MiB at 4096x14336"]
+        W1 --> M1["row-chunked wide matmul"]
+        M1 --> B1["bias and cast"]
+        S1["FP16 scales, BF16 activation"] --> W2["decode full FP16 weight"]
+        W2 --> C1["cast full plane to BF16"]
+        C1 --> M1
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: column tiles and direct target-dtype decode"]
+        X2["x: M x K"] --> P2{"row count"}
+        P2 -- "64 rows or fewer" --> T2["64 MiB tile budget<br/>direct target-dtype decode"]
+        P2 -- "65 to 511 rows" --> F2["full-weight fast path"]
+        P2 -- "512 rows or more" --> T3["32 MiB tile budget, up to 16 tiles"]
+        T3 --> D3["decode K x tile into activation dtype"]
+        D3 --> M3["wide matmul per tile"]
+        M3 --> C3{"rows >= 2048?"}
+        C3 -- "Yes" --> R3["64 MiB row chunks into output"]
+        C3 -- "No" --> O3["copy tile into output"]
+        R3 --> O3
+        T2 --> O3
+        F2 --> O3
+    end
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Prefill `4096x14336` FP16 | Full 112 MiB weight beside the output | 32 MiB tile (4096 columns), up to 16 tiles |
+| Prefill `8192x28672` FP16 | Full 448 MiB weight beside the output | 32 MiB tile (2048 columns), up to 16 tiles |
+| Decode FP16 scales to BF16 activation | 64 MiB source tile plus 64 MiB target tile (128 MiB) | Direct BF16 decode into one 64 MiB tile |
+| Mid-band 65-511 rows | Full weight (measured faster than splitting) | Unchanged full-weight path |
+| Tiled prefill epilogue | Full `M x tile` FP32 product | 64 MiB row-chunked FP32 product on long batches |
+| Autograd, 2D bias, non-4-bit, cross-device | Full-weight path | Unchanged full-weight path |
+
+Measured with `scripts/bench_paro_triton_prefill_scratch.py`, which runs the
+pre-change decision and the shipped path in one process with alternating order
+through `scripts/bench_ab.py`.  Peak is the delta of
+`torch.cuda.max_memory_allocated()` around one forward including its required
+output; latency is the alternating round median.  The shared host had the
+selected GPU idle (0% utilization, 4 MiB resident before the run) while other
+agents used GPU 0.  Hardware: RTX 4090 (SM 8.9, GPU 1) and RTX 5090 (SM 12.0,
+GPU 4), torch `2.15.0+cu132`, Triton 3.9.0.  Both runs used `--rounds 8 --iters
+15 --warmup 3`; the A/A self-check reported 0.996-1.000x with a 3.0% noise floor
+on both GPUs.
+
+```bash
+CUDA_VISIBLE_DEVICES=1 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_paro_triton_prefill_scratch.py --device cuda:0 \
+  --rounds 8 --iters 15 --warmup 3
+CUDA_VISIBLE_DEVICES=4 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_paro_triton_prefill_scratch.py --device cuda:0 \
+  --rounds 8 --iters 15 --warmup 3
+```
+
+RTX 4090 (SM 8.9):
+
+| Shape and case | Rows | Peak before | Peak after | Saved | Latency before | Latency after | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 4096x14336 direct | 1 | 65.1 MiB | 65.1 MiB | 0.0 | 215.3 us | 216.0 us | within noise |
+| 4096x14336 direct | 16 | 65.9 MiB | 65.9 MiB | 0.0 | 198.0 us | 197.9 us | within noise |
+| 4096x14336 direct | 64 | 68.8 MiB | 68.8 MiB | 0.0 | 226.7 us | 227.5 us | within noise |
+| 4096x14336 direct | 256 | 133.0 MiB | 133.0 MiB | 0.0 | 391.0 us | 391.2 us | within noise |
+| 4096x14336 direct | 512 | 141.0 MiB | 55.0 MiB | 86.0 | 566.1 us | 479.2 us | faster |
+| 4096x14336 direct | 2048 | 197.0 MiB | 121.0 MiB | 76.0 | 1773.9 us | 1670.8 us | faster |
+| 4096x14336 mismatch | 1 | 128.0 MiB | 65.1 MiB | 63.0 | 500.7 us | 213.5 us | faster |
+| 4096x14336 mismatch | 16 | 128.4 MiB | 65.9 MiB | 62.5 | 497.7 us | 196.4 us | faster |
+| 4096x14336 mismatch | 64 | 129.8 MiB | 68.8 MiB | 61.0 | 508.9 us | 232.7 us | faster |
+| 4096x14336 mismatch | 256 | 144.0 MiB | 133.0 MiB | 11.0 | 506.3 us | 400.2 us | faster |
+| 4096x14336 mismatch | 512 | 144.0 MiB | 55.0 MiB | 89.0 | 644.9 us | 484.2 us | faster |
+| 4096x14336 mismatch | 2048 | 197.0 MiB | 121.0 MiB | 76.0 | 1820.7 us | 1341.9 us | faster |
+| 8192x28672 direct | 1 | 65.1 MiB | 65.1 MiB | 0.0 | 814.2 us | 813.7 us | within noise |
+| 8192x28672 direct | 16 | 66.1 MiB | 66.1 MiB | 0.0 | 834.9 us | 835.4 us | within noise |
+| 8192x28672 direct | 64 | 69.5 MiB | 69.5 MiB | 0.0 | 962.9 us | 963.4 us | within noise |
+| 8192x28672 direct | 256 | 490.0 MiB | 490.0 MiB | 0.0 | 1476.9 us | 1479.5 us | within noise |
+| 8192x28672 direct | 512 | 505.0 MiB | 65.0 MiB | 440.0 | 1808.3 us | 1754.6 us | faster |
+| 8192x28672 direct | 2048 | 617.0 MiB | 161.0 MiB | 456.0 | 5425.2 us | 5117.5 us | faster |
+| 8192x28672 mismatch | 1 | 128.1 MiB | 65.1 MiB | 63.0 | 2052.2 us | 798.0 us | faster |
+| 8192x28672 mismatch | 16 | 128.9 MiB | 66.1 MiB | 62.8 | 2054.1 us | 821.7 us | faster |
+| 8192x28672 mismatch | 64 | 131.5 MiB | 69.5 MiB | 62.0 | 2020.8 us | 947.7 us | faster |
+| 8192x28672 mismatch | 256 | 490.0 MiB | 490.0 MiB | 0.0 | 2032.0 us | 1582.5 us | faster |
+| 8192x28672 mismatch | 512 | 505.0 MiB | 65.0 MiB | 440.0 | 2559.8 us | 1747.5 us | faster |
+| 8192x28672 mismatch | 2048 | 617.0 MiB | 161.0 MiB | 456.0 | 6881.2 us | 5803.0 us | faster |
+
+RTX 5090 (SM 12.0):
+
+| Shape and case | Rows | Peak before | Peak after | Saved | Latency before | Latency after | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 4096x14336 direct | 1 | 65.1 MiB | 65.1 MiB | 0.0 | 137.9 us | 138.8 us | within noise |
+| 4096x14336 direct | 16 | 65.9 MiB | 65.9 MiB | 0.0 | 137.8 us | 137.6 us | within noise |
+| 4096x14336 direct | 64 | 68.8 MiB | 68.8 MiB | 0.0 | 148.2 us | 148.9 us | within noise |
+| 4096x14336 direct | 256 | 133.0 MiB | 133.0 MiB | 0.0 | 290.9 us | 294.2 us | within noise |
+| 4096x14336 direct | 512 | 141.0 MiB | 55.0 MiB | 86.0 | 444.9 us | 436.8 us | within noise |
+| 4096x14336 direct | 2048 | 197.0 MiB | 121.0 MiB | 76.0 | 1506.7 us | 1429.3 us | faster |
+| 4096x14336 mismatch | 1 | 128.0 MiB | 65.1 MiB | 63.0 | 296.8 us | 134.7 us | faster |
+| 4096x14336 mismatch | 16 | 128.4 MiB | 65.9 MiB | 62.5 | 270.8 us | 135.6 us | faster |
+| 4096x14336 mismatch | 64 | 129.8 MiB | 68.8 MiB | 61.0 | 281.1 us | 145.5 us | faster |
+| 4096x14336 mismatch | 256 | 144.0 MiB | 133.0 MiB | 11.0 | 362.0 us | 289.0 us | faster |
+| 4096x14336 mismatch | 512 | 144.0 MiB | 55.0 MiB | 89.0 | 519.7 us | 436.5 us | faster |
+| 4096x14336 mismatch | 2048 | 197.0 MiB | 121.0 MiB | 76.0 | 1557.0 us | 1415.9 us | faster |
+| 8192x28672 direct | 1 | 65.1 MiB | 65.1 MiB | 0.0 | 400.5 us | 400.7 us | within noise |
+| 8192x28672 direct | 16 | 66.1 MiB | 66.1 MiB | 0.0 | 500.5 us | 502.1 us | within noise |
+| 8192x28672 direct | 64 | 69.5 MiB | 69.5 MiB | 0.0 | 578.3 us | 578.2 us | within noise |
+| 8192x28672 direct | 256 | 490.0 MiB | 490.0 MiB | 0.0 | 1126.5 us | 1125.4 us | within noise |
+| 8192x28672 direct | 512 | 505.0 MiB | 65.0 MiB | 440.0 | 1816.0 us | 1587.9 us | faster |
+| 8192x28672 direct | 2048 | 617.0 MiB | 161.0 MiB | 456.0 | 6522.8 us | 5623.4 us | faster |
+| 8192x28672 mismatch | 1 | 128.1 MiB | 65.1 MiB | 63.0 | 992.7 us | 394.7 us | faster |
+| 8192x28672 mismatch | 16 | 128.9 MiB | 66.1 MiB | 62.8 | 1100.0 us | 502.9 us | faster |
+| 8192x28672 mismatch | 64 | 131.5 MiB | 69.5 MiB | 62.0 | 1168.9 us | 585.7 us | faster |
+| 8192x28672 mismatch | 256 | 490.0 MiB | 490.0 MiB | 0.0 | 1349.3 us | 1139.6 us | faster |
+| 8192x28672 mismatch | 512 | 505.0 MiB | 65.0 MiB | 440.0 | 2087.0 us | 1606.5 us | faster |
+| 8192x28672 mismatch | 2048 | 617.0 MiB | 161.0 MiB | 456.0 | 6762.9 us | 5600.6 us | faster |
+
+The `65-511` row band and the decode rows keep their full-weight / 64 MiB tile
+behavior on both GPUs, so every measured cell is equal, faster, or within its
+reported 3.0-5.4% cell noise band.  The maximum absolute output difference from
+the pre-change full-weight path was `0.5-8.0` on outputs of magnitude
+`870-1830`, inside the `2e-3` inference tolerance; decode mismatch rows that
+avoid column tiling were bitwise equal.  The row-chunked prefill outputs change
+only the FP32 GEMM M dimension and are validated against an independent FP64
+oracle.
+
+The regression tests live in
+[`tests/kernels/test_paro_dense_tile_memory.py`](../tests/kernels/test_paro_dense_tile_memory.py).
+They pin the row policy, the FP64 oracle over decode and prefill rows
+`1,16,64,128,256,512,2048` for both direct and mismatch scales, the row-chunked
+tiled epilogue, the prefill dispatch to tiling, and peak ceilings for
+`4096x14336` and `8192x28672` on both direct and mismatch paths.  On unmodified
+base `5910288` the new peak and dispatch nodes fail at their intended
+assertions: direct rows 512/2048 at 141.0/197.0 MiB against 80/150 MiB, mismatch
+rows 1/16/64/256/512/2048 at 128.0/128.4/129.8/144.0/144.0/197.0 MiB against
+100/100/100/140/80/150 MiB, wide prefill rows 512 at 505.0 MiB against 100 MiB,
+and the dispatch spy records zero tiled calls.  The three control peak nodes at
+rows 1/64/256 direct pass on both trees.  On the change all 104 nodes in the file
+pass, including the existing dense and rotation tests and the FP16-scale
+direct-decode rounding test on both native and Triton fallback paths.
+
+Limitations: the benchmark covers RTX 4090 (SM 8.9) and RTX 5090 (SM 12.0)
+only; ROCm, MPS, Hopper and other CUDA families were not run.  The `65-511` row
+band intentionally keeps the full activation-dtype weight because both 64 MiB
+and 32 MiB column tiles measured slower on SM 12.0 at 256 rows and only the
+512+ band won on both families.  Autograd, 2D bias, non-4-bit layers and
+cross-device operands keep the full-weight path.  Column tiling can change the
+cuBLAS N dimension, so large-shape outputs may differ by a few activation ULPs
+from the full-weight path; the FP64 oracle bounds remain unchanged.
 
 ## Tetra solver and rotation scratch
 
