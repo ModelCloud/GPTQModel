@@ -14,6 +14,7 @@ from gptqmodel.models.definitions.qwen4 import Qwen4MoeTextQModel
 from gptqmodel.models.fusion import ContinuousProjections
 from gptqmodel.models.ports.native.qwen3_moe.configuration_qwen3_moe import Qwen3MoeConfig
 from gptqmodel.models.ports.native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeForCausalLM
+from gptqmodel.models.ports.qwen4.decode_graph import Qwen4DecodeGraph
 from gptqmodel.models.ports.qwen4_moe import Qwen4MoeForCausalLM, Qwen4MoeTextConfig
 from gptqmodel.models.ports.runtime.moe import decode_experts
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
@@ -110,7 +111,9 @@ def build(qwen3):
 
 
 @torch.inference_mode()
-def benchmark(qwen3, batch, prompt_length, steps):
+def benchmark(qwen3, batch, prompt_length, steps, compact_kv=True):
+    if not qwen3:
+        print("Qwen4 compact_kv", compact_kv, flush=True)
     wrapper = build(qwen3)
     model = wrapper.model
     model.set_input_embeddings(NF12Embedding.from_embedding(model.get_input_embeddings()).eval())
@@ -155,6 +158,11 @@ def benchmark(qwen3, batch, prompt_length, steps):
         else:
             runner = ContinuousProjections(policy)
             runner.prefill_width = batch * 128
+            graph = (
+                Qwen4DecodeGraph(model, runner, batch, prompt_length + steps, compact_kv=compact_kv)
+                if optimized
+                else None
+            )
 
         def measure(inputs, decode_steps):
             length = inputs.shape[1]
@@ -174,14 +182,21 @@ def benchmark(qwen3, batch, prompt_length, steps):
                 assert all(len(e) == batch for e in out)
                 return p, rate, torch.tensor([[v for _, v, _ in e] for e in out])
             t = start()
-            cache = None
-            with runner(True, batch * 128):
-                for part in inputs.split(128, dim=1):
-                    r = model(input_ids=part, cache=cache, use_cache=True, logits_to_keep=1)
-                    cache = r.cache
-            out = [r.logits[:, -1].argmax(-1)]
+            if graph:
+                out = [graph.prefill(inputs)]
+            else:
+                cache = None
+                with runner(True, batch * 128):
+                    for part in inputs.split(128, dim=1):
+                        r = model(input_ids=part, cache=cache, use_cache=True, logits_to_keep=1)
+                        cache = r.cache
+                out = [r.logits[:, -1].argmax(-1)]
             p = stop(t, batch * length)
             t = start()
+            if graph:
+                generated = graph.decode(out[0], decode_steps)
+                rate = stop(t, batch * decode_steps)
+                return p, rate, torch.cat((out[0][None], generated)).cpu()
             with runner(False, batch), decode_experts(model.config):
                 for _ in range(decode_steps):
                     r = model(input_ids=out[-1][:, None], cache=r.cache, use_cache=True, logits_to_keep=1)
@@ -190,7 +205,11 @@ def benchmark(qwen3, batch, prompt_length, steps):
             return p, rate, torch.stack(out).cpu()
 
         def stats():
-            return dispatch.graph_stats() if qwen3 else (runner.captures, runner.replays, len(runner.prefill_regions))
+            if qwen3:
+                return dispatch.graph_stats()
+            if graph:
+                return graph.workspace.captures, graph.workspace.replays, len(runner.prefill_regions)
+            return 0, 0, 0
 
         measure(ids[:, :4096] if qwen3 else ids[:, :512], 4)
         warm = stats()
@@ -198,7 +217,7 @@ def benchmark(qwen3, batch, prompt_length, steps):
         def captures():
             if qwen3:
                 return {name: item["captures"] for name, item in stats().items()}
-            return runner.captures, len(runner.prefill_regions)
+            return stats()[0], len(runner.prefill_regions)
 
         before = captures()
         print("WARM", warm, flush=True)
@@ -208,7 +227,7 @@ def benchmark(qwen3, batch, prompt_length, steps):
             if qwen3:
                 assert stats()["decode"]["replays"] - warm["decode"]["replays"] == steps
             else:
-                assert runner.replays - warm[1] == steps
+                assert graph.workspace.replays - warm[1] == steps
         print(
             "optimized", optimized, "prefill (tok/s, MiB)", p, "decode (tok/s, MiB)", r, "graphs", stats(), flush=True
         )
@@ -227,7 +246,14 @@ if __name__ == "__main__":
     parser.add_argument("--batch", type=int, default=4, choices=range(1, 9))
     parser.add_argument("--prompt", type=int, default=32768)
     parser.add_argument("--steps", type=int, default=256)
+    parser.add_argument(
+        "--compact-kv",
+        action=argparse.BooleanOptionalAction,
+        help="Gather selected Qwen4 rows before SDPA (default enabled)",
+    )
     args = parser.parse_args()
+    if args.compact_kv is not None and args.model != "qwen4":
+        parser.error("--compact-kv is specific to Qwen4")
     if args.prompt < 4096 or args.prompt % 4096 or args.steps < 1 or args.prompt + args.steps > 40960:
         parser.error("Use full 4096-token pages, positive decode steps and at most 40960 total tokens")
-    benchmark(args.model == "qwen3", args.batch, args.prompt, args.steps)
+    benchmark(args.model == "qwen3", args.batch, args.prompt, args.steps, args.compact_kv is not False)

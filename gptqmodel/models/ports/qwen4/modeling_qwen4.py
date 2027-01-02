@@ -124,9 +124,14 @@ class Qwen4IndexedAttn(nn.Module):
         query, key = apply_rotary_pos_emb(
             self.q_norm(query).transpose(1, 2), self.k_norm(key).transpose(1, 2), *position_embeddings,
         )
-        if cache is not None:
-            key, value = cache.update(key, value, self.layer_idx)
-        allowed = self.indexer(hidden_states, position_embeddings, compression_mask, cache, packed_bounds)
+        if getattr(cache, "device_indexed_decode", False):
+            key, value, allowed = cache.indexed[self.layer_idx].attend(
+                cache.position, self.indexer, hidden_states, position_embeddings, key, value,
+            )
+        else:
+            if cache is not None:
+                key, value = cache.update(key, value, self.layer_idx)
+            allowed = self.indexer(hidden_states, position_embeddings, compression_mask, cache, packed_bounds)
         backend = self.config.resolved_attn
         mask = allowed if backend == "sdpa" else torch.zeros_like(allowed, dtype=query.dtype).masked_fill(
             ~allowed, torch.finfo(query.dtype).min,

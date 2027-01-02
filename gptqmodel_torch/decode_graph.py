@@ -9,7 +9,7 @@ from functools import lru_cache
 
 import torch
 
-from .graph_workspace import BufferSpec, GraphTraits, GraphWorkspace
+from .graph_workspace import BufferSpec, GraphBindings, GraphTraits, GraphWorkspace
 from .kv_policy import KVBitsConfig
 from .paged_kv import SealedRows
 
@@ -121,7 +121,7 @@ class DecodePlan:
                 finally:
                     self.runner.whole_decode = False
             # Captured weight pointers must never outlive their physical storage.
-            state.check_bindings()
+            state.bindings.check()
             tokens = state.workspace.replay(state.graph, "tokens")
             self.replays += 1
             return tokens
@@ -205,15 +205,6 @@ class DecodeState:
         for row, req in enumerate(requests):
             req.cuda_tables["decode"] = (self.generation, row)
 
-    def check_bindings(self):
-        for slots, name, tensor, pointer in self.bindings:
-            if slots.get(name) is not tensor or tensor.data_ptr() != pointer:
-                raise RuntimeError("Decode weight storage changed. Recreate the dispatcher.")
-        for module, children in self.modules:
-            if (module.training or module._forward_hooks or module._forward_pre_hooks
-                    or module._modules != children):
-                raise RuntimeError("Decode module tree changed. Recreate the dispatcher.")
-
     def capture(self, forward):
         def step():
             self.visited = []
@@ -225,10 +216,7 @@ class DecodeState:
 
         self.mask = torch.zeros((self.batch, 1, 1, 1), device=self.plan.device, dtype=self.plan.traits.dtype)
         graph = self.workspace.capture(step)
-        self.modules = [(m, m._modules.copy()) for m in self.plan.model.modules()]
-        self.bindings = [(slots, name, tensor, tensor.data_ptr())
-                         for m, _ in self.modules for slots in (m._buffers, m._parameters)
-                         for name, tensor in slots.items() if tensor is not None]
+        self.bindings = GraphBindings(self.plan.model)
         self.graph = graph
 
     def sealkv_decode(self, module, query, key, value, mask, options):
