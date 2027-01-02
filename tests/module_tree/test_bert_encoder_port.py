@@ -24,6 +24,7 @@ from gptqmodel.models.definitions.bert import (
     BertNSPQModel,
     BertPreTrainingQModel,
     BertSequenceClassificationQModel,
+    BertTokenClassificationQModel,
     bert_definition,
 )
 from gptqmodel.models.definitions.bert_decoders import BertDecoderQModel
@@ -35,6 +36,7 @@ from gptqmodel.models.ports.bert.modeling import (
     BertForNextSentencePrediction,
     BertForPreTraining,
     BertForSequenceClassification,
+    BertForTokenClassification,
     BertModel,
 )
 
@@ -49,6 +51,7 @@ _PROJECTIONS = {"attention.self.q", "attention.self.k", "attention.self.v", "att
     (BertForNextSentencePrediction, BertNSPQModel, 201),
     (BertForPreTraining, BertPreTrainingQModel, 208),
     (BertForSequenceClassification, BertSequenceClassificationQModel, 201),
+    (BertForTokenClassification, BertTokenClassificationQModel, 199),
 ])
 def test_bert_encoder_plan(architecture, definition, tensors):
     assert bert_definition(["BertLMHeadModel"]) is BertDecoderQModel
@@ -84,6 +87,7 @@ def test_bert_sequence_loss(labels, count, dropout):
 
 @pytest.fixture(params=[
     "BertModel", "BertForMaskedLM", "BertForNextSentencePrediction", "BertForPreTraining", "BertForSequenceClassification",
+    "BertForTokenClassification",
 ])
 def checkpoint(tmp_path, request):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
@@ -130,6 +134,9 @@ def test_bert_encoder_reference(tmp_path, checkpoint):
         if pretraining:
             options["next_sentence_label"] = torch.tensor([0, 1])
             assert wrapper.model(**batch, labels=options["labels"]).loss is None
+    elif checkpoint.config.architectures == ["BertForTokenClassification"]:
+        assert wrapper.model.bert.pooler is None
+        options["labels"] = torch.tensor([[-100, 0, 1, -100, 0, -100], [-100, 1, -100, 0, -100, -100]])
     elif not standalone:
         options["labels"] = torch.tensor([0, 1])
     actual = wrapper.model(**batch, **options)

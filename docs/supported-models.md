@@ -603,6 +603,11 @@ GPTQ and AWQ keep both the pooler and classifier in floating point.
 For single-label classification, map each row’s highest-scoring index through
 `model.config.id2label`.
 
+For `BertForTokenClassification`, `model(**inputs).logits` has one score per
+token and label. Align training labels with the tokenizer’s subword positions
+and use `-100` to exclude positions from the loss. The token classifier skips
+pooling and remains in floating point during GPTQ and AWQ quantization.
+
 For `BertForMaskedLM`, encode text containing `[MASK]` with the model tokenizer.
 Read `model(**inputs).logits` at the masked positions for vocabulary scores.
 To compute loss, pass original token IDs as `labels` at those positions and
