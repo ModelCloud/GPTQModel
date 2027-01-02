@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from ..backbone import BackboneOutput, backbone_indices
 from ..convnext.modeling import ChannelNorm
 from ..donut.modeling import DonutVisionMLP
 from ..model_entry import TypedModelBase
@@ -190,4 +191,21 @@ class FocalNetForMaskedImageModeling(FocalNetBase):
             reconstruction=reconstruction,
             hidden_states=output.hidden_states,
             reshaped_hidden_states=output.reshaped_hidden_states,
+        )
+
+
+class FocalNetBackbone(FocalNetBase):
+    def __init__(self, config):
+        super().__init__(config)
+        names = ("stem", "stage1", "stage2", "stage3", "stage4")
+        self.out_indices = backbone_indices(names, config.out_features, config.out_indices)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, pixel_values, output_hidden_states=False, **kwargs):
+        pixels = pixel_values.to(dtype=self.get_input_embeddings().weight.dtype)
+        _, grids = self.encoder(self.embeddings(pixels), output_hidden_states=True)
+        return BackboneOutput(
+            feature_maps=tuple(grids[i] for i in self.out_indices),
+            hidden_states=tuple(_tokens(grid) for grid in grids) if output_hidden_states else None,
         )
