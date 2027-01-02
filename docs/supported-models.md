@@ -2416,6 +2416,11 @@ choosing between the two plans.
 
 ### FNet encoder
 
+For `FNetForTokenClassification`, read `logits` with shape
+`[batch, sequence, labels]`. Use `-100` to exclude positions from the loss.
+The [FNet NER checkpoint](https://huggingface.co/kizunasunhy/fnet-base-finetuned-ner)
+uses numbered labels. Consult the training label order before assigning entity names.
+
 For `FNetForSequenceClassification`, read `logits` for one score per class
 and sequence. The [SST-2 checkpoint](https://huggingface.co/gchhablani/fnet-base-finetuned-sst2)
 orders its scores as negative then positive. Quantization keeps the pooler

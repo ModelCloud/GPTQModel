@@ -59,7 +59,19 @@ class FNetSequenceQModel(FNetTaskQModel):
     lm_head = "classifier"
 
 
+class FNetTokenQModel(FNetTaskQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = frozenset()
+
+    loader = replace(
+        FNetQModel.loader, model_class="gptqmodel.models.ports.fnet.modeling.FNetForTokenClassification",
+    )
+    lm_head = "classifier"
+
+
 def fnet_definition(architectures):
+    if architectures == ["FNetForTokenClassification"]:
+        return FNetTokenQModel
     if architectures == ["FNetForSequenceClassification"]:
         return FNetSequenceQModel
     if architectures == ["FNetForMaskedLM"]:
