@@ -963,6 +963,12 @@ For `Data2VecTextForTokenClassification`, `model(**inputs).logits` has shape
 `[batch, tokens, labels]`. Supply one label per token. Use `-100` for padding
 and unscored positions. The token classifier stays dense by default.
 
+For `Data2VecTextForQuestionAnswering`, tokenize questions with passages
+as `text_pair`. Read `start_logits` and `end_logits` at passage token
+positions. Provide both `start_positions` and `end_positions` relative
+to the combined sequence to compute the span loss. The span projection
+stays dense by default.
+
 Tokenize with `inputs = model.tokenizer(texts, padding=True, return_tensors="pt")`
 and read `model(**inputs).last_hidden_state` for token features or
 `pooler_output` for pooled features. Use token IDs and masks for calibration.
