@@ -1051,6 +1051,10 @@ the input embeddings when weight tying is enabled.
 
 ### BigBird
 
+Use `BigBirdForTokenClassification` for per-token labels. The classifier
+reads the final hidden states directly. Assign ignored positions the label
+`-100` to exclude them from the loss.
+
 For sequence classification, use `BigBirdForSequenceClassification`. The
 classifier applies the configured activation to a projection of the first
 token. Keep both members of a sentence pair together during calibration.
