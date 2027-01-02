@@ -135,6 +135,11 @@ def _g_idx_is_contiguous(g_idx: Optional[torch.Tensor], in_features: int, group_
     if g_idx.numel() != in_features:
         return False
     group = group_size if group_size and group_size > 0 else in_features
+    # Normal checkpoint indices and all reference positions fit INT32.
+    # Divide the private reference in place and compare without widening.
+    if g_idx.dtype == torch.int32 and in_features < 2**31 and isinstance(group, int) and group < 2**31:
+        expected = torch.arange(in_features, device=g_idx.device, dtype=torch.int32)
+        return torch.equal(g_idx, expected.floor_divide_(group))
     expected = torch.arange(in_features, device=g_idx.device, dtype=torch.long) // group
     return torch.equal(g_idx.to(torch.long), expected)
 
