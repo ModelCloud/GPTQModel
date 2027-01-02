@@ -5,6 +5,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import EAGER
+from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.execution_traits import Objective
 
 from ..bert_decoders.modeling import BertPredictionHead
@@ -20,6 +21,7 @@ from ..runtime import (
     BaseModelOutput,
     GradientCheckpointingLayer,
     MaskedLMOutput,
+    SequenceClassifierOutput,
     can_return_tuple,
     capture_outputs,
     merge_with_config_defaults,
@@ -189,4 +191,39 @@ class NystromformerForMaskedLM(NystromformerTaskModel):
         return MaskedLMOutput(
             logits=logits, loss=None if labels is None else aligned_cross_entropy(logits, labels),
             hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
+
+
+class NystromformerClassificationHead(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        self.dropout = nn.Dropout(config.hidden_dropout_prob)
+        self.dense = nn.Linear(config.hidden_size, config.hidden_size)
+        self.out_proj = nn.Linear(config.hidden_size, config.labels)
+        self.activation = ACT2FN[config.hidden_act]
+
+    def forward(self, x):
+        pooled = self.dense(self.dropout(x[:, 0]))
+        return self.out_proj(self.dropout(self.activation(pooled)))
+
+
+class NystromformerForSequenceClassification(NystromformerTaskModel):
+    objective = Objective.SEQUENCE_CLASSIFICATION
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.classifier = NystromformerClassificationHead(config)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, labels=None, **kwargs):
+        encoded = self.nystromformer(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
+        )
+        logits = self.classifier(encoded.last_hidden_state)
+        loss = None if labels is None else self.loss_function(labels=labels, pooled_logits=logits, config=self.config)
+        return SequenceClassifierOutput(
+            logits=logits, loss=loss, hidden_states=encoded.hidden_states, attentions=encoded.attentions,
         )
