@@ -24,10 +24,6 @@ class LongformerConfig(RobertaConfig):
     layer_norm_eps: float = 1e-5
     use_cache: bool = False
 
-    @property
-    def attention_dropout(self):
-        return self.attention_probs_dropout_prob
-
 
 @dataclass
 class LongformerOutput(BaseModelOutputWithPooling):
@@ -38,7 +34,7 @@ class LongformerLayer(nn.Module):
     def __init__(self, config, window, padding_window):
         super().__init__()
         self.padding_window = padding_window
-        self.self_attn = LEDAttn(config, window)
+        self.self_attn = LEDAttn(config, window, dropout=config.attention_probs_dropout_prob)
         self.dropout = nn.Dropout(config.hidden_dropout_prob)
         self.attn_norm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.intermediate = RobertaIntermediate(config)
