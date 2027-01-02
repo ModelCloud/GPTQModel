@@ -5514,6 +5514,10 @@ and prompts for calibration through the checkpoint processor.
 
 ### ModernBERT
 
+For `ModernBertForSequenceClassification`, supply an attention mask with padded
+batches. The model uses either the first token or the mean over unmasked tokens
+according to `classifier_pooling`. It returns one vector of logits per sequence.
+
 For masked token prediction, load [ModernBERT-base](https://huggingface.co/answerdotai/ModernBERT-base)
 and tokenize a sentence containing `[MASK]` with the loaded tokenizer. Select
 `logits` at each mask position. The prediction head and vocabulary decoder stay dense.
