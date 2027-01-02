@@ -4,7 +4,7 @@
 from gptqmodel import capabilities as caps
 
 from ..local import DecoderCheckpointLoader
-from ..ports.chinese_clip.checkpoint import checkpoint_key
+from ..ports.bert.checkpoint import checkpoint_key
 from .bert_decoders import BertDecoderQModel
 
 
