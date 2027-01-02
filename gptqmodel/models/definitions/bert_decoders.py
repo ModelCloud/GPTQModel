@@ -86,6 +86,12 @@ class Data2VecTextDecoderQModel(RobertaDecoderQModel):
     loader = _loader("Data2VecTextConfig", "Data2VecTextForCausalLM")
     module_tree = _tree("data2vec_text")
 
+    @classmethod
+    def encoder_tasks(cls):
+        from .data2vec_text import Data2VecTextEncoderQModel
+
+        return {"Data2VecTextModel": Data2VecTextEncoderQModel}
+
 
 class BertDecoderQModel(RobertaDecoderQModel):
     TRAITS = frozenset({caps.TRAIT.TEXT})
