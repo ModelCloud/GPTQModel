@@ -47,7 +47,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [CTRL language modeling and sequence classification](#ctrl-sequence-classification) | `ctrl` |
 | [ALBERT encoder, masked LM, classification, question answering and multiple choice](#albert-encoder) | `albert` |
 | [ConvBERT encoder, masked LM and sequence classification](#convbert-encoder) | `convbert` |
-| DeBERTa-v2 encoder and [masked language modeling](#deberta-v2-masked-language-modeling) (non-convolutional DeBERTa-v3 checkpoints, eager attention) | `deberta-v2` |
+| DeBERTa-v2 encoder, sequence classification and [masked language modeling](#deberta-v2-masked-language-modeling) (non-convolutional DeBERTa-v3 checkpoints, eager attention) | `deberta-v2` |
 | [DistilBERT encoder, masked language modeling, classification, question answering and multiple choice](#distilbert-encoder) | `distilbert` |
 | [Data2Vec Text](#data2vec-text) | `data2vec-text` |
 | DBRX | `dbrx` |

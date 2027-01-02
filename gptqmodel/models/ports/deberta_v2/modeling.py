@@ -19,6 +19,7 @@ from ..runtime import (
     BaseModelOutput,
     GradientCheckpointingLayer,
     MaskedLMOutput,
+    SequenceClassifierOutput,
     can_return_tuple,
     capture_outputs,
     merge_with_config_defaults,
@@ -51,6 +52,9 @@ class DebertaV2Config(ModelingConfig):
     layer_norm_eps: float = 1e-7
     tie_word_embeddings: bool = True
     legacy: bool = True
+    pooler_hidden_act: str = "gelu"
+    pooler_dropout: float = 0.0
+    cls_dropout: float | None = None
     embedding_size: int | None = None
 
     def __post_init__(self, **kwargs):
@@ -267,5 +271,55 @@ class DebertaV2ForMaskedLM(DebertaV2TaskModel):
             logits = F.linear(head(encoded.last_hidden_state), self.get_input_embeddings().weight, head.bias)
         return MaskedLMOutput(
             logits=logits, loss=None if labels is None else aligned_cross_entropy(logits, labels),
+            hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
+
+
+class DebertaV2Pooler(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        self.dropout = nn.Dropout(config.pooler_dropout)
+        self.dense = nn.Linear(config.hidden_size, config.hidden_size)
+        self.activation = ACT2FN[config.pooler_hidden_act]
+
+    def forward(self, x):
+        return self.activation(self.dense(self.dropout(x[:, 0])))
+
+
+class DebertaV2ForSequenceClassification(DebertaV2TaskModel):
+    objective = Objective.SEQUENCE_CLASSIFICATION
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.pooler = DebertaV2Pooler(config)
+        self.dropout = nn.Dropout(config.hidden_dropout_prob if config.cls_dropout is None else config.cls_dropout)
+        self.classifier = nn.Linear(config.hidden_size, config.labels)
+        self.post_init()
+
+    def classification_loss(self, logits, labels):
+        labels = labels.to(logits.device)
+        if self.config.problem_type is not None:
+            return self.loss_function(labels=labels, pooled_logits=logits, config=self.config)
+        if self.config.labels == 1:
+            return F.mse_loss(logits.flatten(), labels.flatten().to(logits.dtype))
+        if labels.ndim > 1 and labels.shape[-1] != 1:
+            return F.cross_entropy(logits, labels)
+        # DeBERTa ignores negative class IDs in partially labelled batches.
+        targets = labels.flatten()
+        valid = targets >= 0
+        return F.cross_entropy(logits[valid], targets[valid]) if valid.any() else logits.sum() * 0
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, labels=None, **kwargs):
+        encoded = self.deberta(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
+        )
+        logits = self.classifier(self.dropout(self.pooler(encoded.last_hidden_state)))
+        if labels is not None and self.config.problem_type is None and self.config.labels == 1:
+            logits = logits.flatten()
+        return SequenceClassifierOutput(
+            logits=logits, loss=None if labels is None else self.classification_loss(logits, labels),
             hidden_states=encoded.hidden_states, attentions=encoded.attentions,
         )
