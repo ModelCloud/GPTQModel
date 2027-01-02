@@ -527,6 +527,7 @@ from .definitions.persimmon import PersimmonClassificationQModel, PersimmonQMode
 from .definitions.prophetnet import ProphetNetQModel  # noqa: E402
 from .definitions.recurrent_gemma import RecurrentGemmaQModel  # noqa: E402
 from .definitions.reformer import ReformerQModel, ReformerSequenceClassificationQModel  # noqa: E402
+from .definitions.reformer_qa import ReformerQuestionAnsweringQModel  # noqa: E402
 from .definitions.rwkv import RwkvQModel  # noqa: E402
 from .definitions.deformable_detr import DeformableDetrFeaturesQModel, DeformableDetrQModel  # noqa: E402
 from .definitions.conditional_detr import ConditionalDetrFeaturesQModel, ConditionalDetrQModel  # noqa: E402
@@ -1401,6 +1402,8 @@ def select_model_definition(model_type: str, config) -> type:
         return Florence2FeaturesQModel
     if model_type == "reformer" and getattr(config, "architectures", None) == ["ReformerForSequenceClassification"]:
         return ReformerSequenceClassificationQModel
+    if model_type == "reformer" and getattr(config, "architectures", None) == ["ReformerForQuestionAnswering"]:
+        return ReformerQuestionAnsweringQModel
     if model_type == "t5" and getattr(config, "architectures", None) == ["T5ForSequenceClassification"]:
         return T5SequenceClassificationQModel
     if model_type == "t5" and getattr(config, "architectures", None) == ["T5EncoderModel"]:
