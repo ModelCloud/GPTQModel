@@ -19,6 +19,7 @@ from gptqmodel import (
 from gptqmodel.models.definitions.deberta import (
     DebertaMaskedQModel,
     DebertaQModel,
+    DebertaQuestionAnsweringQModel,
     DebertaSequenceQModel,
     DebertaTokenQModel,
 )
@@ -27,6 +28,7 @@ from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.deberta.modeling import (
     DebertaConfig,
     DebertaForMaskedLM,
+    DebertaForQuestionAnswering,
     DebertaForSequenceClassification,
     DebertaForTokenClassification,
     DebertaModel,
@@ -78,6 +80,7 @@ def test_deberta_features(tmp_path, relative):
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 @pytest.mark.parametrize("architecture, definition, settings", [
     (DebertaModel, DebertaQModel, {}),
+    (DebertaForQuestionAnswering, DebertaQuestionAnsweringQModel, {}),
     (DebertaForSequenceClassification, DebertaSequenceQModel, {"num_labels": 3}),
     (DebertaForTokenClassification, DebertaTokenQModel, {"num_labels": 4}),
     (DebertaForMaskedLM, DebertaMaskedQModel, {"legacy": True}),
@@ -87,6 +90,8 @@ def test_deberta_packed(tmp_path, method, architecture, definition, settings):
     _, batch = checkpoint(tmp_path, architecture=architecture, **settings)
     prefix = "" if architecture is DebertaModel else "deberta."
     fields = ("last_hidden_state",) if architecture is DebertaModel else ("logits",)
+    if architecture is DebertaForQuestionAnswering:
+        fields = ("start_logits", "end_logits")
     cpu = PlacementConfig(device="cpu")
     options = {
         "backend": BACKEND.TORCH, "hub": HubConfig(offline=True), "dtypes": DtypeConfig(compute=torch.bfloat16),
@@ -158,3 +163,19 @@ def test_deberta_token_classification(tmp_path):
     embeds = native.get_input_embeddings()(batch["input_ids"])
     result = native(inputs_embeds=embeds, attention_mask=batch["attention_mask"], return_dict=False)
     torch.testing.assert_close(result[0], expected.logits)
+
+
+@torch.inference_mode()
+def test_deberta_question_answering(tmp_path):
+    reference, batch = checkpoint(tmp_path, architecture=DebertaForQuestionAnswering)
+    native = DebertaQuestionAnsweringQModel.loader.load(tmp_path, attn_implementation="eager").eval()
+    options = {
+        "start_positions": torch.tensor([[1], [12]]), "end_positions": torch.tensor([[3], [12]]),
+        "output_hidden_states": True, "output_attentions": True,
+    }
+    expected, actual = reference(**batch, **options), native(**batch, **options)
+    for key in ("start_logits", "end_logits", "loss", "hidden_states", "attentions"):
+        torch.testing.assert_close(actual[key], expected[key])
+    embeds = native.get_input_embeddings()(batch["input_ids"])
+    result = native(inputs_embeds=embeds, attention_mask=batch["attention_mask"], return_dict=False)
+    torch.testing.assert_close(result, (expected.start_logits, expected.end_logits))

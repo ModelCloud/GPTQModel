@@ -638,6 +638,10 @@ For token classification, `DebertaForTokenClassification` returns logits shaped
 `[batch, tokens, labels]`. The classifier stays dense. Use `-100` in the labels to exclude
 padding or special tokens from the loss.
 
+For extractive question answering, pass the question and passage as a tokenized pair to
+`DebertaForQuestionAnswering`. The dense head returns `start_logits` and `end_logits`
+for each token. Select an ordered span within the passage.
+
 ### DeBERTa-v2 multiple choice
 
 Use `DebertaV2ForMultipleChoice` with eager attention and a non-convolutional encoder.

@@ -398,7 +398,7 @@ class DebertaV2ForQuestionAnswering(DebertaV2TaskModel):
     def __init__(self, config):
         super().__init__(config)
         if config.labels != 2:
-            raise ValueError("DeBERTa-v2 question answering requires two span scores per token")
+            raise ValueError("DeBERTa question answering requires two span scores per token")
         self.qa_outputs = nn.Linear(config.hidden_size, 2)
         self.post_init()
 

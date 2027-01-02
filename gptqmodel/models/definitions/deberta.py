@@ -74,7 +74,19 @@ class DebertaTokenQModel(DebertaTaskQModel):
     )
 
 
+class DebertaQuestionAnsweringQModel(DebertaTaskQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.EAGER
+
+    loader = replace(
+        DebertaQModel.loader,
+        model_class="gptqmodel.models.ports.deberta.modeling.DebertaForQuestionAnswering",
+    )
+
+
 def deberta_definition(architectures):
+    if architectures == ["DebertaForQuestionAnswering"]:
+        return DebertaQuestionAnsweringQModel
     if architectures == ["DebertaForTokenClassification"]:
         return DebertaTokenQModel
     if architectures == ["DebertaForSequenceClassification"]:
