@@ -60,7 +60,19 @@ class LongformerSequenceQModel(LongformerQModel):
     lm_head = "classifier.out_proj"
 
 
+class LongformerTokenQModel(LongformerSequenceQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.EAGER
+    loader = replace(
+        LongformerQModel.loader,
+        model_class="gptqmodel.models.ports.longformer.modeling.LongformerForTokenClassification",
+    )
+    lm_head = "classifier"
+
+
 def longformer_definition(architectures):
+    if architectures == ["LongformerForTokenClassification"]:
+        return LongformerTokenQModel
     if architectures == ["LongformerForSequenceClassification"]:
         return LongformerSequenceQModel
     if architectures == ["LongformerForMaskedLM"]:
