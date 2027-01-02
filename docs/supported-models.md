@@ -778,6 +778,12 @@ as `text_pair`. Read `start_logits` and `end_logits` over the combined input.
 Provide both `start_positions` and `end_positions` for loss. The two-output
 span projection stays in floating point during GPTQ and AWQ quantization.
 
+For `XLMRobertaForMultipleChoice`, tokenize the prompt with each candidate
+as `text_pair`, pad the pairs together and reshape each tensor to
+`[batch, choices, tokens]` for inference and calibration. Read one score per
+candidate from `model(**inputs).logits` and pass one zero-based choice index
+per example as `labels` for loss. The pooler and classifier stay dense.
+
 For `XLMRobertaForMaskedLM`, tokenize text containing `<mask>` and read
 `model(**inputs).logits` at each masked position for vocabulary scores.
 Pass the original token IDs as `labels` at those positions and `-100`
