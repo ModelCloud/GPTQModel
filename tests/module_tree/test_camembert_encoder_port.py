@@ -11,6 +11,7 @@ from gptqmodel.models.definitions.bert_decoders import CamembertDecoderQModel
 from gptqmodel.models.definitions.camembert import (
     CamembertEncoderQModel,
     CamembertMaskedLMQModel,
+    CamembertQuestionAnsweringQModel,
     CamembertSequenceClassificationQModel,
     CamembertTokenClassificationQModel,
 )
@@ -19,6 +20,7 @@ from gptqmodel.models.ports.bert.checkpoint import checkpoint_key
 from gptqmodel.models.ports.camembert.modeling import (
     CamembertConfig,
     CamembertForMaskedLM,
+    CamembertForQuestionAnswering,
     CamembertForSequenceClassification,
     CamembertForTokenClassification,
     CamembertModel,
@@ -35,6 +37,7 @@ _LABELS = {
 _CASES = [
     (CamembertModel, CamembertEncoderQModel, 199),
     (CamembertForMaskedLM, CamembertMaskedLMQModel, 204),
+    (CamembertForQuestionAnswering, CamembertQuestionAnsweringQModel, 199),
     (CamembertForSequenceClassification, CamembertSequenceClassificationQModel, 201),
     (CamembertForTokenClassification, CamembertTokenClassificationQModel, 199),
 ]
@@ -87,6 +90,10 @@ def checkpoint(tmp_path, request):
 
 
 def _batch(model):
+    if isinstance(model, CamembertQuestionAnsweringQModel):
+        return model.tokenizer(
+            ["bonjour", "été"], text_pair=["bonjour monde", "monde"], padding=True, return_tensors="pt",
+        )
     return model.tokenizer(["bonjour monde", "été"], padding=True, return_tensors="pt")
 
 
@@ -95,8 +102,13 @@ def test_camembert_reference(tmp_path, checkpoint):
     model = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), **_options(torch.float32))
     assert type(model) is CamembertDecoderQModel.for_architecture(checkpoint.config.architectures)
     batch = _batch(model)
-    assert batch["input_ids"].tolist() == [[5, 7, 8, 6], [5, 9, 6, 1]]
     options = {"output_hidden_states": True, "output_attentions": True}
+    if isinstance(model, CamembertQuestionAnsweringQModel):
+        assert batch["input_ids"].tolist() == [[5, 7, 6, 6, 7, 8, 6], [5, 9, 6, 6, 8, 6, 1]]
+        options["start_positions"] = torch.tensor([4, 4])
+        options["end_positions"] = torch.tensor([5, 4])
+    else:
+        assert batch["input_ids"].tolist() == [[5, 7, 8, 6], [5, 9, 6, 1]]
     if checkpoint.config.architectures[0] in _LABELS:
         assert model.model.config.id2label == checkpoint.config.id2label
     if isinstance(model, CamembertMaskedLMQModel):

@@ -9,6 +9,7 @@ from .bert_decoders import CamembertDecoderQModel
 from .roberta import (
     RobertaEncoderQModel,
     RobertaMaskedLMQModel,
+    RobertaQuestionAnsweringQModel,
     RobertaSequenceClassificationQModel,
     RobertaTokenClassificationQModel,
 )
@@ -52,4 +53,14 @@ class CamembertTokenClassificationQModel(RobertaTokenClassificationQModel):
     loader = replace(
         CamembertEncoderQModel.loader,
         model_class="gptqmodel.models.ports.camembert.modeling.CamembertForTokenClassification",
+    )
+
+
+class CamembertQuestionAnsweringQModel(RobertaQuestionAnsweringQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        CamembertEncoderQModel.loader,
+        model_class="gptqmodel.models.ports.camembert.modeling.CamembertForQuestionAnswering",
     )

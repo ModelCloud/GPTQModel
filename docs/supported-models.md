@@ -847,6 +847,13 @@ checkpoint. The dense classifier returns `model(**inputs).logits` with shape
 align labels with the tokenized input and use `-100` for padding, special
 tokens and any subword positions you want to ignore.
 
+For extractive question answering, load a `CamembertForQuestionAnswering`
+checkpoint. Encode the question and passage together with
+`inputs = model.tokenizer(question, text_pair=context, return_tensors="pt")`.
+Use the same paired format for calibration. The dense span head returns
+`start_logits` and `end_logits` for each token. For loss, pass `start_positions`
+and `end_positions` as indices into the combined sequence.
+
 ### BioGPT
 
 Use `GPTQModel.load(path)` with a fine-tuned `BioGptForSequenceClassification`
