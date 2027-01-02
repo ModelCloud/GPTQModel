@@ -19,6 +19,7 @@ from gptqmodel.models.definitions.bert_decoders import ErnieDecoderQModel
 from gptqmodel.models.definitions.ernie import (
     ErnieEncoderQModel,
     ErnieMaskedQModel,
+    ErnieQuestionAnsweringQModel,
     ErnieSequenceQModel,
     ErnieTokenQModel,
     ernie_definition,
@@ -27,6 +28,7 @@ from gptqmodel.models.ports.bert.checkpoint import checkpoint_key
 from gptqmodel.models.ports.ernie.modeling import (
     ErnieConfig,
     ErnieForMaskedLM,
+    ErnieForQuestionAnswering,
     ErnieForSequenceClassification,
     ErnieForTokenClassification,
     ErnieModel,
@@ -42,11 +44,14 @@ def test_ernie_encoder_selection():
     assert MODEL_MAPPING["ernie"] is ErnieModel
     with pytest.raises(ValueError, match="Bidirectional"):
         ErnieModel(ErnieConfig(is_decoder=True))
+    with pytest.raises(ValueError, match="two labels"):
+        ErnieForQuestionAnswering(ErnieConfig(num_labels=3))
 
 
 @pytest.fixture(params=[
     (ErnieModel, ErnieEncoderQModel),
     (ErnieForMaskedLM, ErnieMaskedQModel),
+    (ErnieForQuestionAnswering, ErnieQuestionAnsweringQModel),
     (ErnieForSequenceClassification, ErnieSequenceQModel),
     (ErnieForTokenClassification, ErnieTokenQModel),
 ])
@@ -84,6 +89,10 @@ def test_ernie_tasks_and_bidirectional_attention(tmp_path, reference):
     elif definition is ErnieTokenQModel:
         assert wrapper.model.ernie.pooler is None
         batch["labels"] = torch.tensor([[-100, 1, 0, -100, 1, -100], [-100, 0, -100, 1, -100, -100]])
+    elif definition is ErnieQuestionAnsweringQModel:
+        assert wrapper.model.ernie.pooler is None
+        batch["start_positions"] = torch.tensor([[3], [8]])
+        batch["end_positions"] = torch.tensor([[4], [9]])
     elif definition is ErnieMaskedQModel:
         batch["labels"] = torch.tensor([[-100, 9, -100, -100, -100, -100], [-100, -100, -100, 7, -100, -100]])
     expected = reference(**batch, **options)

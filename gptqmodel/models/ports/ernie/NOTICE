@@ -13,3 +13,7 @@ BitesBytesLab/ernie-3.0-mini-zh-finetune-dianping at revision
 Token classification verified against Transformers 5.26 with
 gyr66/Ernie-3.0-base-chinese-finetuned-ner at revision
 3f3c3fa40cf87298586dbbed55fd7ca1988719a8.
+
+Extractive question answering verified against Transformers 5.26 with
+tamhuynh27/ernie-base-2.0en-finetuned-recipeqa-modified at revision
+6d348381ef031af5c5113a55887934b3cdc331c1.

@@ -59,7 +59,21 @@ class ErnieTokenQModel(ErnieSequenceQModel):
     )
 
 
+class ErnieQuestionAnsweringQModel(ErnieEncoderQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        ErnieEncoderQModel.loader, model_class="gptqmodel.models.ports.ernie.modeling.ErnieForQuestionAnswering"
+    )
+    calibration_device_modules = ("ernie.embeddings",)
+    module_tree = ErnieDecoderQModel.module_tree
+    lm_head = "qa_outputs"
+
+
 def ernie_definition(architectures):
+    if architectures == ["ErnieForQuestionAnswering"]:
+        return ErnieQuestionAnsweringQModel
     if architectures == ["ErnieForTokenClassification"]:
         return ErnieTokenQModel
     if architectures == ["ErnieForSequenceClassification"]:

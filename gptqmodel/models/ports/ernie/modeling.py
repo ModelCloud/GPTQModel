@@ -8,6 +8,7 @@ from ..bert_decoders.modeling import BertPredictionHead, _Backbone
 from ..native.roberta.modeling_roberta import RobertaModelBase, RobertaPooler
 from ..runtime import (
     BaseModelOutputWithPoolingAndCrossAttentions,
+    GenericForQuestionAnswering,
     MaskedLMOutput,
     SequenceClassifierOutput,
     TokenClassifierOutput,
@@ -124,4 +125,22 @@ class ErnieForTokenClassification(_ErnieClassifier):
         return TokenClassifierOutput(
             logits=logits, loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
             hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
+
+
+class ErnieForQuestionAnswering(GenericForQuestionAnswering, RobertaModelBase):
+    config_class = ErnieConfig
+    base_model_prefix = "ernie"
+
+    def _build_base_model(self, config):
+        if config.num_labels != 2:
+            raise ValueError("ERNIE question answering requires two labels for start and end positions")
+        return ErnieModel(config, add_pooling_layer=False)
+
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, task_type_ids=None,
+                position_ids=None, inputs_embeds=None, start_positions=None, end_positions=None, **kwargs):
+        return super().forward(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            task_type_ids=task_type_ids, position_ids=position_ids, inputs_embeds=inputs_embeds,
+            start_positions=start_positions, end_positions=end_positions, **kwargs,
         )
