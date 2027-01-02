@@ -1671,19 +1671,15 @@ def _ggml_native_output_needs_exact_epilogue(
 def _ggml_exact_bias_product(
     module: GGUFTorchLinear, x_flat: torch.Tensor, bias: torch.Tensor,
 ) -> torch.Tensor:
-    """Form the full biased product in FP32 and round once on return."""
-    with torch.autocast(device_type=x_flat.device.type, enabled=False):
-        weight = module.dequantize_weight(device=x_flat.device, dtype=torch.float32)
-        output = x_flat.float() @ weight
-        # The weight is not needed after the product; release it before the
-        # bias add and output cast so those stages cannot overlap it.
-        del weight
-        bias = bias.to(device=x_flat.device, dtype=torch.float32)
-        if torch.is_grad_enabled() and (output.requires_grad or bias.requires_grad):
-            output = output + bias
-        else:
-            output.add_(bias)
-    return output.to(x_flat.dtype)
+    """Form the biased product in FP32 and round once on return.
+
+    The wide dequantizing fallback tiles large layers and keeps small layers
+    on the historical full-plane path.  The stored bias is narrowed to FP32
+    first, matching the original epilogue's bias dtype for every activation
+    dtype.
+    """
+    bias_fp32 = bias.to(device=x_flat.device, dtype=torch.float32)
+    return module._forward_wide_dequant(x_flat, bias_fp32)
 
 
 def _finish_ggml_output(

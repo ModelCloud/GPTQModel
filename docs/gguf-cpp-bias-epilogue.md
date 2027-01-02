@@ -49,9 +49,9 @@ The CUDA regression also checks a finite 50000 product that GGML rounded to
 49984, and the 100000 case with FP16, BF16, and FP32 activations. Biased CUDA
 forwards resolve the canonical shared packed weight then go directly to the
 temporary FP32 decode and matmul. No native ggml plan is needed for that
-branch. This costs
-`4 × in_features × out_features` bytes of transient weight storage per call;
-no expanded weight survives the forward. Unbiased CUDA forwards keep the
+branch. Small layers still materialize one transient FP32 weight; large layers
+reconstruct bounded output-feature tiles and row chunks, as described below.
+No expanded weight survives the forward. Unbiased CUDA forwards keep the
 native result.
 
 On an RTX 4090 with PyTorch 2.15.0+cu132, the independent FP64 oracle for
@@ -72,3 +72,29 @@ fell from 96.0 MiB to 34.0 MiB, the full forward allocation peak from 160.0 MiB
 to 98.0 MiB, and median latency from 81.20 ms to 72.55 ms across three alternating runs (the shared host load varied widely); outputs stay
 bitwise equal to the full-plane add. Grad-enabled calls keep the out-of-place
 add. See [GGUF residual decoder, packer, epilogue and FP16 load scratch](kernel-scratch-lifecycle.md#gguf-residual-decoder-packer-epilogue-and-fp16-load-scratch).
+
+## Exact-bias fallback tiling
+
+`_ggml_exact_bias_product` used to build its own full FP32 decoded weight and
+full FP32 product before adding the FP32 bias and rounding once.  It now narrows
+the stored bias to FP32 and delegates to `GGUFTorchLinear._forward_wide_dequant`,
+which tiles large layers into bounded output-feature tiles and row chunks while
+keeping the same FP32 reduction, single output rounding, and no retained dense
+weight.  Small layers, grad-enabled calls, and biases that cannot be sliced keep
+the historical full-plane path.  A CPU low-precision native fallback also gains
+the existing per-tile non-finite repair; finite outputs are unchanged.
+
+The same commit A/B on an RTX 4090 (SM89, GPU 0, torch 2.15.0+cu132, Q8_0,
+`2048 x 8192`, BF16, `bias=True`, six alternating rounds of ten synchronized
+calls) measured:
+
+| Rows | Peak before (MiB) | Peak after (MiB) | Median before (ms) | Median after (ms) | Speedup |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 128.00 | 48.02 | 0.4059 | 0.2160 | 1.88x |
+| 2048 | 152.13 | 104.13 | 1.7712 | 1.4968 | 1.18x |
+| 4096 | 232.13 | 136.13 | 3.1885 | 2.9410 | 1.08x |
+
+The noise floor was 3.0% for each row.  The full table, diagrams and CPU numbers
+are in [GGUF dense fallback output-column tiling scratch](kernel-scratch-lifecycle.md#gguf-dense-fallback-output-column-tiling).
+The regression is
+[`tests/kernels/test_gguf_dense_tiling_memory.py`](../tests/kernels/test_gguf_dense_tiling_memory.py).

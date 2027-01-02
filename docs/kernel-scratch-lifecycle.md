@@ -11167,6 +11167,164 @@ On the base tree the 11 peak nodes fail (for example sign-only NumPy 81.07 MiB,
 CUDA FP32/FP16 144.50/80.25 MiB, pack peaks 67.50-386.00 MiB, FP16 load
 96.01 MiB and CPU epilogue 96.0 MiB) while the parity nodes pass.
 
+## GGUF dense fallback output-column tiling
+
+`GGUFTorchLinear._forward_dequant_matmul` and `_forward_wide_dequant` used to
+reconstruct the whole `[in_features, out_features]` weight before one matmul,
+and `GGUFCudaKernel`'s biased exact fallback (`_ggml_exact_bias_product`) did
+the same in FP32.  For a 4096 x 4096 Q8_0 layer the wide fallback allocated a
+64 MiB FP32 weight plus a 64 MiB contiguous transpose while the activation and
+product planes were live; for a 2048 x 8192 biased layer the full FP32 weight
+and product peaked at 128 MiB even for one decode row.  Small layers and
+grad-enabled calls still take the historical full-plane path.
+
+Large dense layers now decode bounded output-feature tiles with
+`dequantize_weight_range`, stream activation rows through a 32 MiB row-chunk
+budget, and copy each finished tile into one preallocated result in the
+activation dtype.  The narrow path calls the existing `matmul_fp32_reduce`
+epilogue unless a direct CUDA `torch.mm`/`torch.addmm` with
+`out_dtype=torch.float32` is safe, and the wide path keeps the FP32 bias add,
+single final rounding, and CPU non-finite repair inside each tile.  The
+exact-bias CUDA path delegates to the same wide reduction.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Old: full-plane dense fallback"]
+        A0["GGUFTorchLinear._forward_dequant_matmul<br/>_forward_wide_dequant"] --> W0["dequantize_weight<br/>full [in_features, out_features]"]
+        W0 --> T0["transposed contiguous copy<br/>second full plane"]
+        T0 --> G0["single full-width GEMM"]
+        G0 --> P0["full FP32 product plane"]
+        P0 --> C0["bias add and cast"]
+        E0["GGUFCudaKernel bias<br/>_ggml_exact_bias_product"] --> W1["dequantize_weight(dtype=float32)<br/>full FP32 weight + product"]
+        W1 --> C0
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW["New: bounded output-column tiles and row chunks"]
+        A1["GGUFTorchLinear._forward_dequant_matmul /<br/>_forward_wide_dequant"] --> Q1{"_can_tile_dense:<br/>full plane > 16 MiB,<br/>inference, 1-D or scalar bias"}
+        Q1 -- "No: small layer, grad-enabled,<br/>unsupported bias shape" --> F1["legacy full-plane path<br/>(unchanged)"]
+        Q1 -- "Yes" --> R1["result = empty(rows, out_features)<br/>activation dtype"]
+        R1 --> T1["for each output tile [start, stop):<br/>dequantize_weight_range(start, stop)"]
+        T1 --> G1["for each row chunk:<br/>GEMM, FP32 bias, single rounding"]
+        G1 --> O1["copy tile into result"]
+        O1 --> T1
+        E1["GGUFCudaKernel.forward with bias"] --> B1["_ggml_exact_bias_product:<br/>bias.to(dtype=float32)"]
+        B1 --> W1["_forward_wide_dequant(x, bias_fp32)"]
+        W1 --> Q1
+    end
+    classDef fallback fill:#fce8e6,stroke:#a33,color:#111;
+    class F1 fallback;
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Narrow dense weight | `dequantize_weight` full plane (`gguf.py:2771` on the base tree) | `dequantize_weight_range` (`gguf.py:2934`) decodes one output-feature tile at a time under a 16 MiB budget in `_forward_narrow_tiled` (`gguf.py:3058`) |
+| Wide dense weight | `_forward_wide_dequant` full FP32 plane (`gguf.py:2895` on the base tree) | `_forward_wide_dequant_tiled` (`gguf.py:3149`) reconstructs FP32 output-feature tiles under a 24 MiB budget |
+| Activation and product | Full rows x out_features activation and product planes | Row chunks capped at the 32 MiB budget row count; no chunk-count cap, so the plane stays bounded for any row count |
+| CUDA exact-bias epilogue | `_ggml_exact_bias_product` (`gguf_cpp.py:1671`) built its own full FP32 weight and product | Delegates to `_forward_wide_dequant` with an FP32 bias, sharing the bounded tiles |
+| Small layers, grad-enabled calls, non-1-D/scalar bias | Full-plane path | Full-plane path unchanged |
+| Retained state | Packed `qweight` only | Packed `qweight` only; no dense cache |
+| Output contract | Activation dtype and one final rounding | Same dtype contract, bias addition order, and rounding |
+
+The tile size and row chunk size are internal constants
+(`_GGUF_DENSE_NARROW_TILE_BYTES = 16 MiB`,
+`_GGUF_DENSE_WIDE_TILE_BYTES = 24 MiB`,
+`_GGUF_DENSE_ROW_CHUNK_BYTES = 32 MiB`), with tiling gated to layers whose full
+weight exceeds `_GGUF_DENSE_TILE_MIN_BYTES = 16 MiB`.  No environment switch
+was added.  `_gguf_row_chunk_rows` divides a large row count into balanced
+contiguous chunks whose size never exceeds `budget_bytes // row_bytes`; it does
+not cap the number of chunks, so very large prefills cannot grow a chunk past
+the 32 MiB target.
+
+### Measurements
+
+`scripts/bench_gguf_dense_tiling_memory.py` interleaves the shipped path with a
+same-commit subclass that only disables `_can_tile_dense`, so both arms share
+the same dequantizers, epilogue and runtime.  Peak is the
+`torch.cuda.max_memory_allocated` delta around one forward on an RTX 4090
+(SM89, GPU 0, torch 2.15.0+cu132, shared host); latency is the median of six
+alternating rounds of ten synchronized calls through `scripts/bench_ab.py`.
+The measured GPU noise floor was 3.0% for every row.
+
+```bash
+CUDA_VISIBLE_DEVICES=0 /root/venv/bin/python \
+  scripts/bench_gguf_dense_tiling_memory.py --mode torch --bits q8_0 \
+  --dtype bfloat16 --in-features 4096 --out-features 4096 --rows 512 \
+  --rounds 6 --iters 10 --warmup 3
+CUDA_VISIBLE_DEVICES=0 /root/venv/bin/python \
+  scripts/bench_gguf_dense_tiling_memory.py --mode cuda-exact-bias --bits q8_0 \
+  --dtype bfloat16 --in-features 2048 --out-features 8192 --rows 4096 \
+  --rounds 6 --iters 10 --warmup 3
+```
+
+| Path | Shape (K x N) | Rows | Peak before (MiB) | Peak after (MiB) | Median before (ms) | Median after (ms) | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Torch BF16 wide | 4096 x 4096 | 512 | 128.00 | 60.00 | 0.6685 | 0.6243 | 1.07x, effect |
+| Torch BF16 wide | 4096 x 4096 | 2048 | 136.13 | 96.00 | 1.5970 | 1.4619 | 1.09x, effect |
+| Torch FP16 narrow | 4096 x 4096 | 64 | 64.00 | 32.50 | 0.1603 | 0.1616 | 0.99x, within noise |
+| Torch FP16 narrow | 4096 x 4096 | 512 | 64.00 | 36.00 | 0.2455 | 0.2299 | 1.07x, effect |
+| CUDA exact bias | 2048 x 8192 | 1 | 128.00 | 48.02 | 0.4059 | 0.2160 | 1.88x, effect |
+| CUDA exact bias | 2048 x 8192 | 2048 | 152.13 | 104.13 | 1.7712 | 1.4968 | 1.18x, effect |
+| CUDA exact bias | 2048 x 8192 | 4096 | 232.13 | 136.13 | 3.1885 | 2.9410 | 1.08x, effect |
+| Torch BF16 wide | 14336 x 384 | 4096 | 259.13 | 80.00 | 1.3536 | 1.4338 | 0.94x, effect |
+| Torch BF16 wide | 14336 x 1024 | 16384 | 1024.13 | 114.80 | 9.9816 | 15.8315 | 0.63x, effect |
+
+On CPU (shared host, four Torch threads, six alternating rounds of four calls,
+median wall latency, peak from Torch profiler allocation events), the same
+script measured:
+
+```bash
+/root/venv/bin/python scripts/bench_gguf_dense_tiling_memory.py \
+  --mode torch --device cpu --threads 4 --bits q8_0 --dtype float32 \
+  --in-features 4096 --out-features 4096 --rows 128 \
+  --rounds 6 --iters 4 --warmup 2
+```
+
+| Path | Dtype | Peak before (MiB) | Peak after (MiB) | Median before (ms) | Median after (ms) | Noise floor | Verdict |
+| --- | --- | ---: | ---: | ---: | :---: | ---: | ---: |
+| Torch wide | BF16 | 128.00 | 51.00 | 64.33 | 56.52 | 5.2% | 1.14x, effect |
+| Torch narrow | FP32 | 128.00 | 34.00 | 65.01 | 45.14 | 8.2% | 1.44x, effect |
+| `GGUFCppKernel(exact_matmul=True)` | BF16 | 128.00 | 51.00 | 67.07 | 58.82 | 5.3% | 1.14x, effect |
+
+The CPU rows are 128 because the CPU fused path handles rows up to 64; a
+65-128 row dense call is the smallest prefill that reaches the fallback.
+Host load varied widely, so the CPU noise floors are 5-8%.
+
+The two 14336-row-width stress cases exceed four times the 32 MiB row budget.
+The previous capped four-chunk split peaked at 136 MiB and 501 MiB on these
+shapes (1.43 ms and 14.00 ms medians); the uncapped budget lowers the peaks to
+80 MiB and 115 MiB.  Compared with the full-plane baseline they are 5.9% and
+58.6% slower at these extreme row counts, while using 3.2x and 8.9x less peak
+memory; ordinary decode and prefill rows keep their original latencies.
+
+### Numerics and coverage
+
+`dequantize_weight_range(start, stop)` is bitwise equal to the corresponding
+columns of `dequantize_weight` for Q4_0, Q8_0, Q4_K, Q5_K, Q6_K, Q1_0, Q2_0,
+Q8_K, TQ1_0 and TQ2_0 on CPU and CUDA in FP32, FP16 and BF16.  The tiled
+forward matches an independent NumPy GGUF decode plus an FP64 Torch matmul
+within the existing output-dtype tolerance, including small-M decode, large-M
+prefill, biased and unbiased calls, forced row chunks, and the exact-bias CUDA
+path.  Because cuBLAS selects a different GEMM kernel for a tiled N or chunked
+M, individual outputs can differ from the old full-plane GEMM by one output
+ULP (for example a 0.5 difference at magnitude ~70 in BF16); both remain
+inside the FP64 oracle tolerance.  Forward outputs still have the input dtype,
+bias is added before the single output rounding, and grad-enabled calls keep
+the original full-plane path.
+
+`tests/kernels/test_gguf_dense_tiling_memory.py` pins the eight peak bounds
+(they fail on the base tree at 128.00 / 64.00 / 128.00 / 152.12 / 232.12 /
+128.00 / 128.00 / 259.13 MiB), the row-chunk budget bound (the previous
+four-chunk cap returns 4096 rows for a 585-row budget and fails), the bitwise
+range parity, the FP64 oracle checks across all decoder families, row chunking,
+the unchanged grad path, and the absence of a retained dense tensor.  The same
+suite passes on an RTX 5090 (SM120) with
+architecture-adjusted peak limits (60, 140 and 180 MiB for the narrow and
+2048/4096-row exact-bias cases); its cuBLAS and allocator retention peaks are
+higher than SM89, while the base tree still exceeds each limit.
+
 ## Paro dense fallback weight tiles
 
 `ParoLinear` and `ParoTritonLinear` keep only packed AWQ weights, scales, zero
