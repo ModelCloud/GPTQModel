@@ -187,6 +187,7 @@ def test_independent_float64_visual_vocabulary_full_decoder_and_image_merge(layo
         expected = torch.cat((text[:, :1], visual_embeds, text[:, -2:]), dim=1)
     if model.config.llm_config.model_type == "gemma2":
         expected *= expected.new_tensor(32**0.5)
+    model.config.llm_config.model_type = "renamed_decoder"
     _, embeds, labels, mask = model.merge_multimodal(ids, pixel_values=pixels)
     torch.testing.assert_close(embeds, expected, atol=2e-6, rtol=1e-5)
     with torch.no_grad():
@@ -366,8 +367,10 @@ def test_released_generation_policy_public_load_and_two_safetensors_cycles(tmp_p
     for index in range(3):
         wrapper = GPTQModel.load(str(path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=True, tokenizer=True))
         generation = wrapper.model.generation_config
+        assert "_from_model_config" not in generation.to_dict()
         for name, value in policy.items():
-            assert getattr(generation, name) == value
+            if name != "_from_model_config":
+                assert getattr(generation, name) == value
         assert wrapper.model.can_generate()
         ids, pixels = inputs_for(wrapper.model)
         before = generation.to_dict()
@@ -637,3 +640,16 @@ def test_awq_scale_folds_are_neutral_on_every_decoder_variant(layout, kv_heads):
         # Gemma 2's post-attention norm is a sandwich post-norm on the residual
         # branch; folding gate/up into it would change the layer output.
         assert "post_feedforward_layernorm" not in {source for source, _targets in groups}
+
+
+def test_patch_padding_is_independent_of_image_partition_protocol():
+    payload = tiny_config("siglip-llama").to_dict()
+    payload["visual_tokenizer_config"]["hidden_stride"] = 2
+    pixels = torch.randn(1, 3, 6, 6)
+    with pytest.raises(ValueError, match="divisible patch grid"):
+        Ovis(OvisConfig(**payload)).visual_tokenizer.encode(pixels)
+    payload["pad_patch_grid"] = True
+    model = Ovis(OvisConfig(**payload)).eval()
+    assert model.visual_tokenizer.encode(pixels).shape == (1, 4, 64)
+    assert model.visual_media_tokens == (-200,)
+    assert OvisConfig(**model.config.to_dict()).pad_patch_grid

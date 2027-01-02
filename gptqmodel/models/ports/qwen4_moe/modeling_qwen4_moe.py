@@ -3,6 +3,8 @@
 
 from dataclasses import replace
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ..qwen4.modeling_qwen4 import (
     Qwen4ForCausalLM,
     Qwen4ForConditionalGeneration,
@@ -43,13 +45,15 @@ class Qwen4MoeModel(Qwen4Model):
 class _LoadShardedPLE:
     def _load_checkpoint_weights(self, state_dict, checkpoint_files, load_config):
         rules = get_checkpoint_conversion_mapping("qwen4_exp_text")
-        if self.config.model_type == "qwen4_moe":
+        if self.retain_language_model_prefix:
             rules = [rule for rule in rules if not is_prefix_change(rule)]
         selected = replace(load_config, weight_mapping=[*rules, *(load_config.weight_mapping or ())])
         return super()._load_checkpoint_weights(state_dict, checkpoint_files, selected)
 
 
 class Qwen4MoeForCausalLM(_LoadShardedPLE, Qwen4ForCausalLM):
+    text_traits = PAGED_TEXT
+    retain_language_model_prefix = False
     config_class = Qwen4MoeTextConfig
     model_class = Qwen4MoeTextModel
 
@@ -59,6 +63,8 @@ class Qwen4MoeForCausalLM(_LoadShardedPLE, Qwen4ForCausalLM):
 
 
 class Qwen4MoeForConditionalGeneration(_LoadShardedPLE, Qwen4ForConditionalGeneration):
+    text_traits = PAGED_TEXT
+    retain_language_model_prefix = True
     config_class = Qwen4MoeConfig
     model_class = Qwen4MoeModel
 

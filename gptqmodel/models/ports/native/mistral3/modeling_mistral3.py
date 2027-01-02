@@ -9,6 +9,7 @@ from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.pixtral_layers import Mistral3MultiModalProjector, Mistral3PatchMerger  # noqa: F401
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     GenerationMixin,
@@ -116,6 +117,7 @@ class Mistral3Model(Mistral3ModelBase):
 
 
 class Mistral3ForConditionalGeneration(Mistral3ModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head(pipeline=False, fsdp=False)
     backbone_class = Mistral3Model

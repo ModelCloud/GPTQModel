@@ -8,6 +8,8 @@ from __future__ import annotations
 import torch
 from torch import nn
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ...dispatch import is_dispatch_cache
 from ..native.qwen2.configuration_qwen2 import Qwen2Config
 from ..native.qwen2.modeling_qwen2 import Qwen2ForCausalLM, Qwen2Model, Qwen2ModelBase
@@ -203,6 +205,7 @@ class LocateAnythingQwen2Model(Qwen2Model):
 
 
 class LocateAnythingQwen2ForCausalLM(LocateAnythingGenerationMixin, Qwen2ForCausalLM):
+    text_traits = PAGED_TEXT
     def __init__(self, config: Qwen2Config):
         Qwen2ModelBase.__init__(self, config)
         self.model = LocateAnythingQwen2Model(config)
@@ -244,6 +247,7 @@ class LocateAnythingQwen2ForCausalLM(LocateAnythingGenerationMixin, Qwen2ForCaus
 
 class LocateAnythingQwen3ForCausalLM(LocateAnythingGenerationMixin, Qwen3ForCausalLM):
     """Native Qwen3 causal LM; only image injection is added (SPEC 6.6)."""
+    text_traits = PAGED_TEXT
 
     @can_return_tuple
     def forward(

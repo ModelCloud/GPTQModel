@@ -4,9 +4,10 @@
 
 import torch
 from torch import nn
-from ...runtime import create_compression_mask
 
-from ...runtime import OutputRecorder
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
+from ...runtime import OutputRecorder, create_compression_mask
 from ..deepseek_v3 import modeling_deepseek_v3 as mla
 from .configuration_deepseek_v32 import DeepseekV32Config
 
@@ -152,4 +153,5 @@ class DeepseekV32Model(DeepseekV32ModelBase, mla.DeepseekV3Model):
 
 
 class DeepseekV32ForCausalLM(DeepseekV32ModelBase, mla.DeepseekV3ForCausalLM):
+    text_traits = PAGED_TEXT
     decoder_class = DeepseekV32Model

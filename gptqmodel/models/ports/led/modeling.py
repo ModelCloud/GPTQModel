@@ -9,6 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import FEATURE, FLASH, SDPA
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
 from ..native.bart.modeling_bart import (
@@ -226,6 +227,7 @@ class LEDModel(LEDModelBase):
 
 
 class LEDForConditionalGeneration(BartVocabularyMixin, LEDModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.shared.weight"}
 
     def __init__(self, config):

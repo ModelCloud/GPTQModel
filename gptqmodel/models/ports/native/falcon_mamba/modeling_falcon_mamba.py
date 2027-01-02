@@ -13,6 +13,7 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.init_state import is_initialized
 from gptqmodel_torch.nn import rms_norm
 from gptqmodel_torch.norm import pre_norm_residual, scan_precision
+from gptqmodel_torch.text_traits import TextTraits
 
 from ...runtime import (
     Cache,
@@ -241,6 +242,7 @@ class FalconMambaModel(FalconMambaModelBase):
 
 
 class FalconMambaForCausalLM(FalconMambaModelBase, GenerationMixin):
+    text_traits = TextTraits(query_only_mask=True)
     _tied_weights_keys = {"lm_head.weight": "backbone.embeddings.weight"}
 
     def __init__(self, config):

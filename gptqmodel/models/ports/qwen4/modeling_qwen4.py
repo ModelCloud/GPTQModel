@@ -9,6 +9,7 @@ from torch import nn
 
 from gptqmodel_torch.qwen4_ops import Qwen4Indexer
 from gptqmodel_torch.qwen4_ple import recover_embedding_ids
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..native._qwen4_components import (
     Qwen4ExpModelBase,
@@ -403,6 +404,7 @@ class Qwen4Head(Qwen4ExpModelBase):
 
 
 class Qwen4ForCausalLM(Qwen4Head, GenerationMixin):
+    text_traits = PAGED_TEXT
     config_class = Qwen4TextConfig
     model_class = Qwen4TextModel
 
@@ -412,6 +414,7 @@ class Qwen4ForCausalLM(Qwen4Head, GenerationMixin):
 
 
 class Qwen4ForConditionalGeneration(Qwen4Head, Qwen3_5ForConditionalGeneration):
+    text_traits = PAGED_TEXT
     config_class = Qwen4Config
     model_class = Qwen4Model
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}

@@ -4,18 +4,18 @@
 
 
 from torch import nn
-from ...runtime import GenericForSequenceClassification, GenericForTokenClassification
 
 from gptqmodel.utils.leapquant import LeapQuantGenerationMixin
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
-from ...runtime import BaseModelOutputWithPooling
+from ...runtime import BaseModelOutputWithPooling, GenericForSequenceClassification, GenericForTokenClassification
 from .._qwen_delta import GatedDeltaNet, GatedRMSNorm, OffsetRMSNorm
 from .._qwen_delta import l2norm as l2norm
 from .._qwen_hybrid import (
     HybridAttn,
     HybridDecoderLayer,
-    HybridMultimodalRotaryEmbedding,
     HybridModelBase,
+    HybridMultimodalRotaryEmbedding,
     HybridTextModel,
 )
 from ..qwen2.modeling_qwen2 import Qwen2ForCausalLM
@@ -85,6 +85,7 @@ class Qwen3_5TextModel(HybridTextModel, Qwen3_5ModelBase):
 
 
 class Qwen3_5ForCausalLM(LeapQuantGenerationMixin, Qwen2ForCausalLM, Qwen3_5ModelBase):
+    text_traits = PAGED_TEXT
     config_class = Qwen3_5TextConfig
     no_split_modules = Qwen3_5ModelBase.no_split_modules
 
@@ -141,6 +142,7 @@ class Qwen3_5Model(Qwen3VLModel, Qwen3_5ModelBase):
 
 
 class Qwen3_5ForConditionalGeneration(LeapQuantGenerationMixin, Qwen3VLForConditionalGeneration, Qwen3_5ModelBase):
+    text_traits = PAGED_TEXT
     config_class = Qwen3_5Config
     no_split_modules = Qwen3_5ModelBase.no_split_modules
     composite_class = Qwen3_5Model

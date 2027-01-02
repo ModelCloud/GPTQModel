@@ -6,6 +6,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.text_traits import PAGED_TEXT
 from gptqmodel_torch.vision_windows import (
     grid_attn,
     partition_vision_windows,
@@ -158,6 +159,7 @@ class PPFormulaNetModel(TypedModelBase):
 
 
 class PPFormulaNetForConditionalGeneration(TypedModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     config_class = PPFormulaNetConfig
     base_model_prefix = "model"
     main_input_name = "pixel_values"

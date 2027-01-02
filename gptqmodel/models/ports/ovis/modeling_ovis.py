@@ -8,7 +8,10 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from gptqmodel.capabilities import EAGER, SDPA
+from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.text_traits import PAGED_TEXT
+from gptqmodel_torch.visual_prompt import VisualPreparation
+from gptqmodel_torch.visual_tokens import OVIS_IMAGE_ATOM_ID, OVIS_IMAGE_INDICATOR_IDS, OVIS_IMAGE_TOKEN_ID
 
 from ..model_entry import TypedModelBase
 from ..native.clip.modeling_clip import CLIPVisionModel
@@ -18,7 +21,7 @@ from ..native.qwen2.modeling_qwen2 import Qwen2ForCausalLM
 from ..native.siglip.modeling_siglip import SiglipVisionModel
 from ..runtime import GenerationConfig, GenerationMixin
 from ..visual_embedding import VisualEmbedding
-from .configuration_ovis import IGNORE_ID, IMAGE_ATOM_ID, IMAGE_INDICATOR_IDS, IMAGE_TOKEN_ID, OvisConfig
+from .configuration_ovis import IGNORE_ID, IMAGE_INDICATOR_IDS, IMAGE_TOKEN_ID, OvisConfig
 from .processing_ovis import (
     ConversationFormatter,
     OvisProcessor,
@@ -36,10 +39,10 @@ class VisualTokenizer(nn.Module):
         visual = self.config
         self.image_processor = image_processor_for_config(config)
         self.backbone = nn.Module()
-        cls = CLIPVisionModel if visual.model_type == "clip_visual_tokenizer" else SiglipVisionModel
+        cls = {"clip_visual_tokenizer": CLIPVisionModel, "siglip_visual_tokenizer": SiglipVisionModel}[visual.model_type]
         # Transformers 5 flattened these native classes; retain the released prefix.
         self.backbone.vision_model = cls(visual.backbone_config)
-        reserve = 5 if config.ovis_version == "1.6" else (2 if visual.use_indicators else 0)
+        reserve = 5 if config.partition_images else (2 if visual.use_indicators else 0)
         self.head = nn.Sequential(nn.Linear(visual.backbone_config.hidden_size * visual.hidden_stride**2 *
                                             (2 if visual.hd_booster else 1), visual.vocab - reserve, bias=False),
                                   nn.LayerNorm(visual.vocab - reserve))
@@ -68,12 +71,12 @@ class VisualTokenizer(nn.Module):
 
     def preprocess_image(self, image, **kwargs):
         pixels, placeholders = process_image(image, self.image_processor, self.ovis_config, **kwargs)
-        return (pixels, placeholders) if self.ovis_config.ovis_version == "1.6" else pixels
+        return (pixels, placeholders) if self.ovis_config.partition_images else pixels
 
     def mock_input(self):
         size = self.config.backbone_config.image_size
         channels = 15 if self.config.hd_booster else 3
-        return torch.zeros(1, channels, size, size), image_placeholders((1, 1)) if self.ovis_config.ovis_version == "1.6" else [IMAGE_TOKEN_ID]
+        return torch.zeros(1, channels, size, size), image_placeholders((1, 1)) if self.ovis_config.partition_images else [IMAGE_TOKEN_ID]
 
     def get_zero_pixel_values(self, n=1):
         return self.mock_input()[0].expand(n, -1, -1, -1).clone()
@@ -99,7 +102,7 @@ class VisualTokenizer(nn.Module):
                 pixels = pixels.masked_fill(torch.isinf(pixels), 0)
             pixels = pixels.reshape(batch * 5, 3, *pixels.shape[-2:])
         output = self.backbone.vision_model(pixels, output_hidden_states=True, return_dict=True)
-        features = output.last_hidden_state if self.ovis_config.ovis_version == "1.0" else output.hidden_states[-1]
+        features = output.last_hidden_state if self.ovis_config.use_final_vision_output else output.hidden_states[-1]
         if visual.drop_cls_token:
             features = features[:, 1:]
         if visual.hd_booster:
@@ -122,7 +125,7 @@ class VisualTokenizer(nn.Module):
                 raise ValueError("Ovis hidden stride requires square patch features")
             features = features.reshape(batch, side, side, width)
             padding = -side % stride
-            if padding and self.ovis_config.ovis_version != "1.6":
+            if padding and not self.ovis_config.pad_patch_grid:
                 raise ValueError("Legacy Ovis stride requires divisible patch grid")
             features = F.pad(features, (0, 0, 0, padding, 0, padding))
             side += padding
@@ -132,7 +135,7 @@ class VisualTokenizer(nn.Module):
 
     def forward(self, pixel_values):
         tokens = self.tokenize(self.head(self.encode(pixel_values)))
-        if self.ovis_config.ovis_version == "1.6":
+        if self.ovis_config.partition_images:
             return F.pad(tokens, (0, 5))
         if not self.config.use_indicators:
             return tokens
@@ -144,6 +147,8 @@ class VisualTokenizer(nn.Module):
 
 
 class Ovis(TypedModelBase, GenerationMixin):
+    visual_preparation = VisualPreparation.LEFT_PADDED_MERGE
+    text_traits = PAGED_TEXT
     config_class = OvisConfig
     base_model_prefix = "ovis"
     main_input_name = "input_ids"
@@ -152,10 +157,16 @@ class Ovis(TypedModelBase, GenerationMixin):
     _tied_weights_keys = {"llm.lm_head.weight": "llm.model.token_embedding.weight"}
 
     @property
-    def attn_features(self):
-        return EAGER if self.config.llm_config.model_type == "gemma2" else SDPA
+    def visual_media_tokens(self):
+        if self.config.partition_images:
+            return (OVIS_IMAGE_ATOM_ID, *OVIS_IMAGE_INDICATOR_IDS)
+        return (OVIS_IMAGE_TOKEN_ID,)
 
     def __init__(self, config, **kwargs):
+        decoder = {"llama": LlamaForCausalLM, "qwen2": Qwen2ForCausalLM, "gemma2": Gemma2ForCausalLM}[
+            config.llm_config.model_type
+        ]
+        self.attn_features = SDPA & decoder.attn_features
         super().__init__(config)
         text = config.llm_config
         if config.disable_tie_weight:
@@ -164,7 +175,7 @@ class Ovis(TypedModelBase, GenerationMixin):
         selected = config.resolved_attn
         text.resolved_attn = selected or "eager"
         config.visual_tokenizer_config.backbone_config.resolved_attn = selected or "eager"
-        self.llm = {"llama": LlamaForCausalLM, "qwen2": Qwen2ForCausalLM, "gemma2": Gemma2ForCausalLM}[text.model_type](text)
+        self.llm = decoder(text)
         self.visual_tokenizer = VisualTokenizer(config)
         self.vte = VisualEmbedding(config.visual_tokenizer_config.vocab, config.hidden_size)
         self.text_tokenizer = None
@@ -224,8 +235,9 @@ class Ovis(TypedModelBase, GenerationMixin):
 
     def _decoder_embeddings(self, embeds):
         # TF4 Gemma2 scaled *after* merging; TF5 moved that scale into token_embedding.
-        if self.config.llm_config.model_type == "gemma2":
-            embeds = embeds * embeds.new_tensor(self.config.hidden_size**0.5)
+        scale = getattr(self.get_wte(), "scalar_embed_scale", None)
+        if scale is not None:
+            embeds = embeds * embeds.new_tensor(scale)
         return embeds
 
     def merge_multimodal(self, text_input_ids, text_attention_masks=None, text_labels=None, pixel_values=None,
@@ -255,8 +267,8 @@ class Ovis(TypedModelBase, GenerationMixin):
         if text_labels is None:
             text_labels = torch.full_like(text_input_ids, IGNORE_ID)
         embeddings, masks, labels = [], [], []
-        atom = IMAGE_ATOM_ID if self.config.ovis_version == "1.6" else IMAGE_TOKEN_ID
-        allowed = [atom, *IMAGE_INDICATOR_IDS] if self.config.ovis_version == "1.6" else [atom]
+        allowed = self.visual_media_tokens
+        atom = allowed[0]
         for row, targets, mask, images, count in zip(text_input_ids, text_labels, text_attention_masks, visual_embeds, counts):
             if ((row < 0) & ~torch.isin(row, row.new_tensor(allowed))).any():
                 raise ValueError("Unknown Ovis negative placeholder")
@@ -264,7 +276,7 @@ class Ovis(TypedModelBase, GenerationMixin):
             if len(positions) != count and positions:
                 raise ValueError("Ovis image atoms and visual crops must match")
             text = self._raw_text_embeddings(row.clamp_min(0))
-            if self.config.ovis_version == "1.6":
+            if self.config.partition_images:
                 for index, token in enumerate(IMAGE_INDICATOR_IDS):
                     text[row == token] = self.vte.weight[-5 + index].to(text)
             parts, target_parts, mask_parts = [], [], []

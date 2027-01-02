@@ -10,6 +10,7 @@ from gptqmodel.capabilities import FEATURE
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.init_state import is_initialized
 from gptqmodel_torch.llama_layers import TwoProjectionMLP
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..kolibri1_1.modeling import Kolibri1_1ForCausalLM, Kolibri1_1Model
 from ..native.deepseek_v3.modeling_deepseek_v3 import (
@@ -252,11 +253,13 @@ class _Head(LlamaModelBase, GenerationMixin):
 
 
 class ArceeForCausalLM(_Head):
+    text_traits = PAGED_TEXT
     config_class = ArceeConfig
     decoder = ArceeModel
 
 
 class HyperCLOVAXForCausalLM(_Head):
+    text_traits = PAGED_TEXT
     config_class = HyperCLOVAXConfig
     decoder = HyperCLOVAXModel
 
@@ -301,11 +304,13 @@ class HyperCLOVAXForCausalLM(_Head):
 
 
 class NemotronForCausalLM(_Head):
+    text_traits = PAGED_TEXT
     config_class = NemotronConfig
     decoder = NemotronModel
 
 
 class MinistralForCausalLM(_Head):
+    text_traits = PAGED_TEXT
     config_class = MinistralConfig
     decoder = MinistralModel
 
@@ -342,6 +347,7 @@ class VaultGemmaModel(Gemma2ModelBase):
 
 
 class VaultGemmaForCausalLM(_Head):
+    text_traits = PAGED_TEXT
     attn_features = _Head.attn_features - {FEATURE.ATTN_SDPA}
     config_class = VaultGemmaConfig
     decoder = VaultGemmaModel
@@ -392,6 +398,7 @@ class AXK1Model(DeepseekV3Model):
 
 
 class AXK1ForCausalLM(_Head):
+    text_traits = PAGED_TEXT
     logits_in_fp32 = DeepseekV3ForCausalLM.logits_in_fp32
     config_class = AXK1Config
     decoder = AXK1Model
@@ -416,6 +423,7 @@ class YoutuModel(DeepseekV3Model):
 
 
 class YoutuForCausalLM(_Head):
+    text_traits = PAGED_TEXT
     config_class = YoutuConfig
     decoder = YoutuModel
 
@@ -425,6 +433,7 @@ class Kolibri1Model(Kolibri1_1Model):
 
 
 class Kolibri1ForCausalLM(_Head):
+    text_traits = PAGED_TEXT
     config_class = Kolibri1Config
     decoder = Kolibri1Model
     forward = Kolibri1_1ForCausalLM.forward

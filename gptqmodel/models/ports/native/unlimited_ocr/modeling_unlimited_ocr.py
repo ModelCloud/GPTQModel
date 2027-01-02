@@ -9,6 +9,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.text_traits import TextTraits
 
 from ...runtime import (
     BaseModelOutput,
@@ -463,6 +464,7 @@ class UnlimitedOcrModel(DeepseekOcr2Model, UnlimitedOcrModelBase):
 class UnlimitedOcrForConditionalGeneration(
     UnlimitedOcrGenerationMixin, DeepseekOcr2ForConditionalGeneration, UnlimitedOcrModelBase
 ):
+    text_traits = TextTraits(full_prefill=True)
     config_class = UnlimitedOcrConfig
     decoder_type = UnlimitedOcrModel
     output_type = UnlimitedOcrCausalLMOutputWithPast

@@ -10,6 +10,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import FLASH
 from gptqmodel_torch.attention import doge_attn_bias
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.llama.modeling_llama import LlamaMLP, LlamaRMSNorm, LlamaRotaryEmbedding
@@ -138,6 +139,7 @@ class DogeModel(Qwen3MoeModelBase):
 
 
 class DogeForCausalLM(Qwen3MoeForCausalLM):
+    text_traits = PAGED_TEXT
     supports_experts = False
     config_class = DogeConfig
     no_split_modules = DogeModel.no_split_modules

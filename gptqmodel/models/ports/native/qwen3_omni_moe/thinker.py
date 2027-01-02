@@ -3,6 +3,7 @@
 """Qwen3 Omni MoE audio-visual thinker."""
 
 from gptqmodel_torch.qwen3_vl_ops import Qwen3OmniMoeVisionPatchMerger as Qwen3OmniMoeVisionPatchMerger
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import MultimodalMoeBaseModelOutputWithPast, MultimodalMoeCausalLMOutputWithPast
 from .._qwen_omni_audio import OmniAudioEncoder
@@ -49,6 +50,7 @@ class Qwen3OmniMoeThinkerModel(OmniThinkerModel, Qwen3OmniMoeModelBaseForConditi
 class Qwen3OmniMoeThinkerForConditionalGeneration(
     OmniThinkerHead, Qwen3OmniMoeModelBaseForConditionalGeneration
 ):
+    text_traits = PAGED_TEXT
     config_class = Qwen3OmniMoeThinkerConfig
     composite_class = Qwen3OmniMoeThinkerModel
     output_class = MultimodalMoeCausalLMOutputWithPast

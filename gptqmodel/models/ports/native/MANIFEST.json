@@ -412,7 +412,7 @@
   "status": "verbatim"
  },
  "gemma4/configuration_gemma4.py": {
-  "sha256": "dd7bc9f143ac87c271f2276a3eadc6a6247efe0a755884d17aa3b021d1173f88",
+  "sha256": "0399b7b09b1128bc306e67463c46a5911be3ed9eeb7ff1c05a73b71975ff4526",
   "status": "patched"
  },
  "gemma4/feature_extraction_gemma4.py": {
@@ -440,7 +440,7 @@
   "status": "verbatim"
  },
  "gemma4_unified/configuration_gemma4_unified.py": {
-  "sha256": "66e3d75165b3e8cdef2ae4395775110e4a9d89c4cb7a57b0a597ed8a2a9650d0",
+  "sha256": "1697a26ef7988055ffd201492c7ce7244653d71b30f7c568cd454293d1e91258",
   "status": "patched"
  },
  "gemma4_unified/feature_extraction_gemma4_unified.py": {
@@ -1400,7 +1400,7 @@
   "status": "verbatim"
  },
  "qwen3/configuration_qwen3.py": {
-  "sha256": "30498d59cadcfc759ecbd18fa9d6e0ac1366a76be4dc1abd58dbd37d2ae4bd14",
+  "sha256": "4ed51268a66cca77833318de7a7ebac857ab2c21d33a22ae2e791f3aed748389",
   "status": "patched"
  },
  "qwen3_5/__init__.py": {
@@ -1428,7 +1428,7 @@
   "status": "verbatim"
  },
  "qwen3_moe/configuration_qwen3_moe.py": {
-  "sha256": "5466bf06db505f9c5ca984f74649bf656cb88941aea331c7b2144087ec47d31e",
+  "sha256": "e74c3c4ed27c8dbeff72b437452781fcbac8fd74e1e3bb027a274539a4346427",
   "status": "patched"
  },
  "qwen3_next/__init__.py": {

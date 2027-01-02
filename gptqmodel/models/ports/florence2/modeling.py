@@ -11,6 +11,7 @@ from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import encoder_eager_attn
 from gptqmodel_torch.llama_layers import TwoProjectionMLP
+from gptqmodel_torch.text_traits import PAGED_TEXT
 from gptqmodel_torch.vision_windows import partition_vision_windows, restore_vision_windows
 
 from ..internvl_chat.modeling_intern_vit import DropPath
@@ -241,6 +242,7 @@ class Florence2Model(TypedModelBase):
 
 
 class Florence2ForConditionalGeneration(Florence2Model, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {
         **Florence2Model._tied_weights_keys,
         "lm_head.weight": "model.language_model.shared.weight",

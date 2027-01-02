@@ -17,6 +17,7 @@ from gptqmodel_torch.model_nodes import (
 )
 from gptqmodel_torch.nn import rms_norm_with_float32_gain
 from gptqmodel_torch.norm import center_last, normalize_rms
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..native.auto import NativeModelBase
 from ..rotary import PatternRotaryEmbedding
@@ -1092,6 +1093,8 @@ def _select_logits_positions(tensor: torch.Tensor, logits_to_keep):
 
 
 class Step5ForCausalLM(NativeModelBase, GenerationMixin):
+    supports_default_dynamic_cache = False
+    text_traits = PAGED_TEXT
     config_class = Step5TextConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -1123,10 +1126,6 @@ class Step5ForCausalLM(NativeModelBase, GenerationMixin):
 
     def set_output_embeddings(self, new_embeddings):
         self.lm_head = inherit_module_node(self.lm_head, new_embeddings)
-
-    @classmethod
-    def _supports_default_dynamic_cache(cls) -> bool:
-        return False
 
     def _prepare_cache_for_generation(
         self, generation_config, model_kwargs, generation_mode, batch_size, max_cache_length
@@ -1448,6 +1447,8 @@ def _init_vision_module(module: nn.Module, config: Step5VisionConfig) -> None:
 
 
 class Step5ForConditionalGeneration(NativeModelBase, GenerationMixin):
+    supports_default_dynamic_cache = False
+    text_traits = PAGED_TEXT
     config_class = Step5Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -1787,10 +1788,6 @@ class Step5ForConditionalGeneration(NativeModelBase, GenerationMixin):
         if generation_config.use_cache is False or model_kwargs.get("cache") is not None:
             return
         model_kwargs["cache"] = Step5Cache(self.config.text_config)
-
-    @classmethod
-    def _supports_default_dynamic_cache(cls) -> bool:
-        return False
 
     def prepare_inputs_for_generation(
         self,

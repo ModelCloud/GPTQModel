@@ -10,6 +10,7 @@ from torch import nn
 
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.mixtral import apply_experts, biased_sigmoid_route
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
@@ -178,6 +179,7 @@ class KlearModel(KlearModelBase):
 
 
 class KlearMoeForCausalLM(KlearModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):

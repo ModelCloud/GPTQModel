@@ -9,6 +9,7 @@ from einops import rearrange, repeat
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
 from ..runtime import GenerationMixin
@@ -107,6 +108,7 @@ class DeepseekVLV2ModelBase(TypedModelBase):
 
 
 class DeepseekVLV2ForCausalLM(DeepseekVLV2ModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"language.lm_head.weight": "language.model.token_embedding.weight"}
 
     def __init__(self, config: DeepseekVLV2Config):

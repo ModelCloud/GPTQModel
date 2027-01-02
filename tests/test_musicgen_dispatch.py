@@ -101,3 +101,18 @@ def test_musicgen_eos_is_applied_to_each_codebook():
         actual = batcher.submit(ids, max_new_tokens=3, eos_token_ids=[0]).result(timeout=10)
     assert actual.shape == (1, 4, 1)
     torch.testing.assert_close(actual, expected)
+
+
+@pytest.mark.parametrize("melody", [False, True])
+def test_codebook_dispatch_uses_head_conditioning(melody):
+    from gptqmodel_torch.audio_traits import AudioGeneration
+
+    model = _model(melody)
+    model.config.model_type = "musicgen_decoder" if melody else "musicgen_melody_decoder"
+    expected = AudioGeneration.MELODY_CODEBOOK if melody else AudioGeneration.CODEBOOK
+    assert MusicgenDispatch(model).kind is expected
+
+
+def test_codebook_name_does_not_qualify_backbone():
+    with pytest.raises(ValueError, match="MusicgenDispatch"):
+        MusicgenDispatch(_model(False).model)

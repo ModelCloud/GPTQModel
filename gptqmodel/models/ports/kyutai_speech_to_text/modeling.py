@@ -6,6 +6,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..moshi import MoshiMLP
 from ..native.mistral.modeling_mistral import (
@@ -65,6 +66,7 @@ class KyutaiSpeechToTextModel(MistralModel):
 
 
 class KyutaiSpeechToTextForConditionalGeneration(MistralForCausalLM):
+    text_traits = PAGED_TEXT
     config_class = KyutaiSpeechToTextConfig
     _tied_weights_keys = {}
     no_split_modules = ["KyutaiSpeechToTextLayer"]

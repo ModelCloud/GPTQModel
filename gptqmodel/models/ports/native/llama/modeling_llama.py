@@ -11,6 +11,7 @@ from gptqmodel_torch.attention import split_heads
 from gptqmodel_torch.llama_layers import LlamaRMSNorm as TorchLlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
+from gptqmodel_torch.text_traits import TextTraits
 
 from ...residual_paths import lpcd_gqa
 from ...rotary import RotaryEmbedding
@@ -101,8 +102,17 @@ class LlamaModel(DenseDecoderForward, LlamaModelBase):
 
 
 class LlamaForCausalLM(IndexedCausalLMForward, LlamaModelBase, GenerationMixin):
-    supports_paged_prompt_chunks = True
-    supports_device_paged_decode = True
+    decoder_final_norm = "norm"
+    parallel_attn_mlp = False
+    @property
+    def text_traits(self):
+        rope = getattr(self.config, "rope_parameters", None) or {}
+        return TextTraits(
+            paged_prompt_chunks=True, device_paged_decode=True,
+            scheduler_mask=(rope.get("rope_type", "default") == "default"
+                            and self.config.resolved_attn in {"eager", "sdpa"}),
+        )
+
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()
 

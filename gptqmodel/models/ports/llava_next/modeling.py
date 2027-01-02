@@ -5,6 +5,8 @@
 import torch
 from torch import nn
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ..native.llava.configuration_llava import LlavaConfig
 from ..native.llava.modeling_llava import LlavaForConditionalGeneration, LlavaModel
 from ..runtime import BaseModelOutputWithPooling
@@ -73,6 +75,7 @@ class LlavaNextModel(LlavaModel):
 
 
 class LlavaNextForConditionalGeneration(LlavaForConditionalGeneration):
+    text_traits = PAGED_TEXT
     config_class = LlavaNextConfig
     decoder_type = LlavaNextModel
 

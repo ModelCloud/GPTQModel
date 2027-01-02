@@ -11,6 +11,7 @@ from gptqmodel_torch.attention import eager_grouped_attn as eager_attn_forward
 from gptqmodel_torch.attention import repeat_kv
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...rotary import RotaryEmbedding
 from ...runtime import (
@@ -186,6 +187,9 @@ class PhiModel(PhiModelBase):
 
 
 class PhiForCausalLM(SlicedCausalLMForward, PhiModelBase, GenerationMixin):
+    decoder_final_norm = "final_layernorm"
+    parallel_attn_mlp = True
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()
 

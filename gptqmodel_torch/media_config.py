@@ -3,6 +3,24 @@
 """Resolve media placeholder IDs from native checkpoint configuration."""
 
 from collections.abc import Mapping
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ConditionalInputTraits:
+    """Model-owned generation delegation, cache layout and text token restrictions."""
+
+    decoder_path: str = ""
+    text_decoder_path: str = ""
+    cross_attention_layers: tuple[int, ...] = ()
+    suppress_token_ids: tuple[int, ...] = ()
+
+
+_DEFAULT_INPUT_TRAITS = ConditionalInputTraits()
+
+
+def conditional_input_traits(model) -> ConditionalInputTraits:
+    return getattr(model, "conditional_input_traits", _DEFAULT_INPUT_TRAITS)
 
 
 def conditional_media_tokens(config):

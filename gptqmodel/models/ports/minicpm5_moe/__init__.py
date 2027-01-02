@@ -7,6 +7,8 @@ from dataclasses import field
 import torch
 from torch import nn
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ..configuration import ModelingConfig
 from ..native.glm4_moe.modeling_glm4_moe import (
     Glm4MoeDecoderLayer,
@@ -148,6 +150,7 @@ class MiniCPM5MoeModel(Glm4MoeModel):
 
 
 class MiniCPM5MoeForCausalLM(Glm4MoeForCausalLM):
+    text_traits = PAGED_TEXT
     config_class = MiniCPM5MoeConfig
     no_split_modules = MiniCPM5MoeModel.no_split_modules
     _can_record_outputs = MiniCPM5MoeModel._can_record_outputs

@@ -12,8 +12,9 @@ import torch
 
 from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
 from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
+from gptqmodel.models.ports.native.llama4.modeling_llama4 import Llama4ForCausalLM, Llama4ForConditionalGeneration
 from gptqmodel.models.ports.runtime import CompileConfig
-from gptqmodel.models.ports.runtime.model_base import ModelBase
+from gptqmodel.models.ports.runtime.model_base import CompileTraits, ModelBase
 
 
 pytestmark = [pytest.mark.cpu]
@@ -88,16 +89,32 @@ def test_default_compile_config_routes_special_accelerators(device_type):
     )
 
 
-def test_get_compiled_call_keeps_llama4_eager(monkeypatch):
+@pytest.mark.parametrize("owner", [Llama4ForCausalLM, Llama4ForConditionalGeneration])
+def test_llama4_stays_eager_with_renamed_config(owner, monkeypatch):
     model = _model()
-    model.config.model_type = "llama4_text"
+    model.compile_traits = owner.compile_traits
+    model._execution_policy = SimpleNamespace(compile_prefill=True)
 
     def fail_compile(*args, **kwargs):
-        raise AssertionError("llama4 must stay on the eager callable")
+        raise AssertionError("Both phases must stay eager")
 
-    monkeypatch.setattr(torch, "compile", fail_compile)
-
+    monkeypatch.setattr(model, "_compile_generation", fail_compile)
     assert model.get_compiled_call(None) == model.__call__
+    assert model.prefill_call() == model.__call__
+
+
+@pytest.mark.parametrize("prefill,decode", [(True, False), (False, True), (True, True)])
+def test_compile_phases_ignore_checkpoint_name(prefill, decode, monkeypatch):
+    model = _model()
+    model.config.model_type = "llama4_text"
+    model.compile_traits = CompileTraits(prefill=prefill, decode=decode)
+    model._execution_policy = SimpleNamespace(
+        compile_prefill=True, compile_decode=True, backend="inductor", mode="default", fullgraph=True,
+    )
+    compiled = object()
+    monkeypatch.setattr(model, "_compile_generation", lambda config: compiled)
+    assert model.get_compiled_call(None) == (compiled if decode else model.__call__)
+    assert model.prefill_call() == (compiled if prefill else model.__call__)
 
 
 def test_fullgraph_capability_is_local_to_each_model(monkeypatch):

@@ -7,9 +7,16 @@ import copy
 import torch
 from torch import nn
 from torch.nn import functional as F
-from ...runtime import get_vision_attn_seqlens, get_vision_position_ids
 
-from ...runtime import BaseModelOutputWithPooling, capture_outputs, merge_with_config_defaults
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
+from ...runtime import (
+    BaseModelOutputWithPooling,
+    capture_outputs,
+    get_vision_attn_seqlens,
+    get_vision_position_ids,
+    merge_with_config_defaults,
+)
 from .. import _qwen2_vision as vision
 from .._qwen2_multimodal import CompositeModel, ConditionalGeneration, MultimodalRotaryEmbedding, MultimodalTextModel
 from ..glm4.modeling_glm4 import Glm4Attn, Glm4DecoderLayer, Glm4MLP, Glm4ModelBase, Glm4RMSNorm
@@ -114,6 +121,7 @@ class Glm4vModel(CompositeModel, Glm4vModelBase):
 
 
 class Glm4vForConditionalGeneration(ConditionalGeneration, Glm4vModelBase):
+    text_traits = PAGED_TEXT
     config_class = Glm4vConfig
     composite_class = Glm4vModel
 

@@ -15,6 +15,7 @@ from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.attention import repeat_kv
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import apply_rotary, rms_norm
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
@@ -531,6 +532,7 @@ class Plamo3Model(Plamo3ModelBase):
 
 
 class Plamo3ForCausalLM(Plamo3ModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config: Plamo3Config):

@@ -65,7 +65,10 @@ def test_recurrent_cohort_preserves_each_rows_state_when_reordered(family):
 
 
 def test_dispatch_routes_explicit_cache_and_rejects_classification_heads():
+    from gptqmodel_torch.text_traits import PAGED_TEXT
+
     class ExampleForCausalLM:
+        text_traits = PAGED_TEXT
         config = SimpleNamespace(model_type="example")
 
         def forward(self, input_ids, cache):
@@ -130,6 +133,11 @@ def test_custom_kv_decoder_matches_full_context_batched_logits(family, factory):
             max_position_embeddings=32,
         )
         model = fixture._model(config)
+    elif family == "ernie4_5_moe":
+        # The upstream checkpoint fixture has no native cache declaration.
+        assert resolve_dispatch_model(fixture.tiny_model()) is None
+        config = fixture.VendoredErnie4_5_MoeConfig.from_dict(fixture.tiny_config().to_dict())
+        model = fixture.VendoredErnie4_5_MoeForCausalLM(config).eval()
     elif family in {"klear", "pangu_alpha"}:
         model = getattr(fixture, factory)(fixture.tiny_config()).eval()
     else:

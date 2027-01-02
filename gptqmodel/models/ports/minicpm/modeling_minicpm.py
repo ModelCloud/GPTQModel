@@ -26,6 +26,7 @@ from gptqmodel_torch.minicpm_layers import (
     _rotate,
     _row_parallel,
 )
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
@@ -196,6 +197,7 @@ class MiniCPMModel(MiniCPMModelBase):
 
 
 class MiniCPMForCausalLM(MiniCPMModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):

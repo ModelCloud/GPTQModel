@@ -5,6 +5,7 @@ from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.bert_layers import BertPredictionTransform, CharacterEmbeddings, RemBertPredictionHead
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..native.roberta.configuration_roberta import RobertaConfig
 from ..native.roberta.modeling_roberta import RobertaEmbeddings, RobertaEncoder, RobertaLMHead, RobertaModelBase
@@ -29,6 +30,8 @@ from .configuration import (
     ElectraConfig,
     ErnieConfig,
     MegatronBertConfig,
+    Positions,
+    Prediction,
     RemBertConfig,
     RobertaPreLayerNormConfig,
     RoCBertConfig,
@@ -36,6 +39,7 @@ from .configuration import (
     XLMRobertaConfig,
     XLMRobertaXLConfig,
     XmodConfig,
+    decoder_traits,
 )
 
 
@@ -47,9 +51,10 @@ class _AbsoluteEmbeddings(nn.Module):
         self.position_embeddings = None
         self.token_type_embeddings = None
         self.task_type_embeddings = None
-        if config.model_type != "roformer":
+        traits = decoder_traits(config)
+        if traits.positions is Positions.ABSOLUTE:
             self.position_embeddings = nn.Embedding(config.max_position_embeddings, width)
-        if config.model_type != "bert-generation":
+        if traits.token_types:
             self.token_type_embeddings = nn.Embedding(config.type_vocab_size, width)
         if config.use_task_id:
             self.task_type_embeddings = nn.Embedding(config.task_type_vocab_size, width)
@@ -83,31 +88,21 @@ class _CharacterEmbeddings(_AbsoluteEmbeddings, CharacterEmbeddings):
 class _Backbone(RobertaModelBase):
     def __init__(self, config):
         super().__init__(config)
-        self.relative_to_pad = config.model_type in {
-            "roberta",
-            "camembert",
-            "xlm-roberta",
-            "data2vec-text",
-            "roberta-prelayernorm",
-            "xlm-roberta-xl",
-            "xmod",
-        }
+        traits = decoder_traits(config)
+        self.relative_to_pad = traits.positions is Positions.PAD_RELATIVE
+        self.character_inputs = traits.character_inputs
         width = config.input_embedding_size
         if self.relative_to_pad:
             self.embeddings = RobertaEmbeddings(config)
-        elif config.model_type == "roc_bert":
+        elif self.character_inputs:
             self.embeddings = _CharacterEmbeddings(config)
         else:
             self.embeddings = _AbsoluteEmbeddings(config, width)
-        self.has_embeddings_project = width != config.hidden_size and config.model_type != "rembert"
+        self.has_embeddings_project = width != config.hidden_size and not traits.encoder_input_mapping
         if self.has_embeddings_project:
             self.embeddings_project = nn.Linear(width, config.hidden_size)
-        self.final_norm = {
-            "megatron-bert": "encoder.ln",
-            "roberta-prelayernorm": "LayerNorm",
-            "xlm-roberta-xl": "encoder.LayerNorm",
-        }.get(config.model_type)
-        if config.model_type == "xmod":
+        self.final_norm = traits.pre_norm.final if traits.pre_norm else None
+        if traits.language_adapters:
             from .adapters import AdapterEncoder
 
             self.encoder = AdapterEncoder(config)
@@ -119,24 +114,24 @@ class _Backbone(RobertaModelBase):
 
             self.encoder = PreNormEncoder(config)
             self.set_submodule(self.final_norm, nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps))
-            if config.model_type != "roberta-prelayernorm":
+            if not traits.pre_norm.normalize_embeddings:
                 self.embeddings.LayerNorm = nn.Identity()
         else:
             self.encoder = RobertaEncoder(config)
-        self.has_embedding_hidden_mapping = config.model_type == "rembert"
+        self.has_embedding_hidden_mapping = traits.encoder_input_mapping
         if self.has_embedding_hidden_mapping:
             self.encoder.embedding_hidden_mapping_in = nn.Linear(width, config.hidden_size)
-        if config.model_type == "big_bird":
+        if traits.pooler:
             self.pooler = nn.Linear(config.hidden_size, config.hidden_size)
-            if not config.use_bias:
-                for layer in self.encoder.layer:
-                    attentions = (
-                        (layer.attention, layer.cross_attn) if config.add_cross_attention else (layer.attention,)
-                    )
-                    for attn in attentions:
-                        for linear in (attn.self.q, attn.self.k, attn.self.v):
-                            linear.register_parameter("bias", None)
-        self.has_embed_positions = config.model_type == "roformer"
+        if traits.configurable_qkv_bias and not config.use_bias:
+            for layer in self.encoder.layer:
+                attentions = (
+                    (layer.attention, layer.cross_attn) if config.add_cross_attention else (layer.attention,)
+                )
+                for attn in attentions:
+                    for linear in (attn.self.q, attn.self.k, attn.self.v):
+                        linear.register_parameter("bias", None)
+        self.has_embed_positions = traits.positions is Positions.ROTARY
         if self.has_embed_positions:
             from .rotary import RotaryAttn, sinusoidal_positions
 
@@ -189,7 +184,7 @@ class _Backbone(RobertaModelBase):
         else:
             if position_ids is None:
                 position_ids = torch.arange(inputs.shape[1], device=inputs.device)[None] + offset
-            if self.config.model_type == "roc_bert":
+            if self.character_inputs:
                 hidden = self.embeddings(
                     input_ids,
                     inputs_embeds,
@@ -261,26 +256,28 @@ class _Decoder(RobertaModelBase, GenerationMixin):
     def __init__(self, config):
         if not config.is_decoder:
             raise ValueError(
-                f"{config.model_type} quantization requires an autoregressive checkpoint with is_decoder=true"
+                "Decoder quantization requires an autoregressive checkpoint with is_decoder=true"
             )
         super().__init__(config)
         setattr(self, self.base_model_prefix, self.backbone_class(config))
-        if self.head_path == "cls.predictions":
+        prediction = decoder_traits(config).prediction
+        self.has_generator_transform = prediction is Prediction.GENERATOR
+        if prediction in (Prediction.TRANSFORM, Prediction.PROJECTED):
             self.cls = nn.Module()
             self.cls.predictions = (
                 RemBertPredictionHead(
                     config.hidden_size, config.output_embedding_size, config.layer_norm_eps,
                     ACT2FN[config.hidden_act], config.vocab,
                 )
-                if config.model_type == "rembert"
+                if prediction is Prediction.PROJECTED
                 else BertPredictionHead(config, with_transform=True)
             )
-        elif self.head_path == "generator_lm_head":
+        elif self.has_generator_transform:
             self.generator_predictions = BertPredictionTransform(
                 config.hidden_size, config.embedding_size, config.layer_norm_eps, ACT2FN["gelu"]
             )
             self.generator_lm_head = nn.Linear(config.embedding_size, config.vocab)
-        elif config.model_type == "bert-generation":
+        elif prediction is Prediction.DIRECT:
             self.lm_head = BertPredictionHead(config, with_transform=False)
         else:
             self.lm_head = RobertaLMHead(config)
@@ -316,7 +313,7 @@ class _Decoder(RobertaModelBase, GenerationMixin):
         )
         selection = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
         hidden = outputs.last_hidden_state[:, selection]
-        if self.head_path == "generator_lm_head":
+        if self.has_generator_transform:
             hidden = self.generator_predictions(hidden)
         logits = self.get_submodule(self.head_path)(hidden)
         loss = None if labels is None else self.loss_function(logits, labels, self.config.vocab, **kwargs)
@@ -331,18 +328,22 @@ class _Decoder(RobertaModelBase, GenerationMixin):
 
 
 class RobertaForCausalLM(_Decoder):
+    text_traits = PAGED_TEXT
     config_class = RobertaConfig
 
 
 class CamembertForCausalLM(_Decoder):
+    text_traits = PAGED_TEXT
     config_class = CamembertConfig
 
 
 class XLMRobertaForCausalLM(_Decoder):
+    text_traits = PAGED_TEXT
     config_class = XLMRobertaConfig
 
 
 class Data2VecTextForCausalLM(_Decoder):
+    text_traits = PAGED_TEXT
     config_class = Data2VecTextConfig
     base_model_prefix = "data2vec_text"
     _tied_weights_keys = {
@@ -352,6 +353,7 @@ class Data2VecTextForCausalLM(_Decoder):
 
 
 class BertLMHeadModel(_Decoder):
+    text_traits = PAGED_TEXT
     config_class = BertConfig
     head_path = "cls.predictions"
     base_model_prefix = "bert"
@@ -362,6 +364,7 @@ class BertLMHeadModel(_Decoder):
 
 
 class BertGenerationDecoder(_Decoder):
+    text_traits = PAGED_TEXT
     config_class = BertGenerationConfig
     base_model_prefix = "bert"
     _tied_weights_keys = {
@@ -371,6 +374,7 @@ class BertGenerationDecoder(_Decoder):
 
 
 class ErnieForCausalLM(BertLMHeadModel):
+    text_traits = PAGED_TEXT
     config_class = ErnieConfig
     base_model_prefix = "ernie"
     _tied_weights_keys = {
@@ -380,6 +384,7 @@ class ErnieForCausalLM(BertLMHeadModel):
 
 
 class ElectraForCausalLM(_Decoder):
+    text_traits = PAGED_TEXT
     config_class = ElectraConfig
     head_path = "generator_lm_head"
     base_model_prefix = "electra"
@@ -387,6 +392,7 @@ class ElectraForCausalLM(_Decoder):
 
 
 class BigBirdForCausalLM(BertLMHeadModel):
+    text_traits = PAGED_TEXT
     config_class = BigBirdConfig
 
     def __init__(self, config):
@@ -396,6 +402,7 @@ class BigBirdForCausalLM(BertLMHeadModel):
 
 
 class RoFormerForCausalLM(BertLMHeadModel):
+    text_traits = PAGED_TEXT
     config_class = RoFormerConfig
     base_model_prefix = "roformer"
     _tied_weights_keys = {
@@ -405,16 +412,19 @@ class RoFormerForCausalLM(BertLMHeadModel):
 
 
 class RemBertForCausalLM(BertLMHeadModel):
+    text_traits = PAGED_TEXT
     config_class = RemBertConfig
     base_model_prefix = "rembert"
     _tied_weights_keys = {}
 
 
 class MegatronBertForCausalLM(BertLMHeadModel):
+    text_traits = PAGED_TEXT
     config_class = MegatronBertConfig
 
 
 class RobertaPreLayerNormForCausalLM(_Decoder):
+    text_traits = PAGED_TEXT
     config_class = RobertaPreLayerNormConfig
     base_model_prefix = "roberta_prelayernorm"
     _tied_weights_keys = {
@@ -424,10 +434,12 @@ class RobertaPreLayerNormForCausalLM(_Decoder):
 
 
 class XLMRobertaXLForCausalLM(_Decoder):
+    text_traits = PAGED_TEXT
     config_class = XLMRobertaXLConfig
 
 
 class RoCBertForCausalLM(BertLMHeadModel):
+    text_traits = PAGED_TEXT
     config_class = RoCBertConfig
     base_model_prefix = "roc_bert"
     _tied_weights_keys = {
@@ -453,4 +465,5 @@ class RoCBertForCausalLM(BertLMHeadModel):
 
 
 class XmodForCausalLM(_Decoder):
+    text_traits = PAGED_TEXT
     config_class = XmodConfig

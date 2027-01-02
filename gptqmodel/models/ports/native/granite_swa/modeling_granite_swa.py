@@ -9,6 +9,7 @@ from torch import nn
 
 from gptqmodel.capabilities import FEATURE
 from gptqmodel_torch.attention import eager_gqa
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import create_masks_for_generate
 from ..granite.modeling_granite import (
@@ -101,6 +102,7 @@ class GraniteSWAModel(GraniteModel, GraniteSWAModelBase):
 
 
 class GraniteSWAForCausalLM(GraniteForCausalLM, GraniteSWAModelBase):
+    text_traits = PAGED_TEXT
     config_class = GraniteSWAConfig
     model_class = GraniteSWAModel
 

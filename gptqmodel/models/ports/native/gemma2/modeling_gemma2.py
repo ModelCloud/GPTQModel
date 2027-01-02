@@ -11,6 +11,7 @@ from gptqmodel_torch.attention import softcapped_eager_attn as eager_attn_forwar
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
 from gptqmodel_torch.qwen_delta import OffsetRMSNorm
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...residual_paths import lpcd_gqa, lpcd_residual_paths, postnorm_residual_paths
 from ...rotary import RotaryEmbedding
@@ -139,6 +140,7 @@ class Gemma2Model(Gemma2ModelBase):
 
 
 class Gemma2ForCausalLM(Gemma2ModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()
 

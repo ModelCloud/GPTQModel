@@ -8,6 +8,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     BaseModelOutput,
@@ -273,6 +274,7 @@ class DeepseekOcr2Model(ImageTokenDecoder, DeepseekOcr2ModelBase):
 
 
 class DeepseekOcr2ForConditionalGeneration(ImageTokenGeneration, DeepseekOcr2ModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     decoder_type = DeepseekOcr2Model
     output_type = DeepseekOcr2CausalLMOutputWithPast
 

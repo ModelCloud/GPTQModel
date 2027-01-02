@@ -13,6 +13,7 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_attn as eager_attn_forward
 from gptqmodel_torch.bert_layers import BertPredictionTransform
 from gptqmodel_torch.llama_layers import TwoProjectionMLP
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
 from ..native.clip.modeling_clip import (
@@ -269,6 +270,7 @@ class BlipCaptionOutput(ModelOutput):
 
 
 class BlipForConditionalGeneration(TypedModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     config_class = BlipConfig
     main_input_name = "pixel_values"
     supports_gradient_checkpointing = True

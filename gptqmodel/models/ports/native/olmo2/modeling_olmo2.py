@@ -12,6 +12,7 @@ from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb_cast as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rms_norm_with_float32_gain
 from gptqmodel_torch.nn import rotate_half as rotate_half
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...residual_paths import lpcd_gqa
 from ...rope_parameters import dynamic_rope_update
@@ -113,6 +114,7 @@ class Olmo2Model(CausalMaskDecoderForward528, Olmo2ModelBase):
 
 
 class Olmo2ForCausalLM(SlicedCausalLMForward, Olmo2ModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()
 

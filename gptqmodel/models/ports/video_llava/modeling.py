@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Route still images and frames through the two released CLIP towers."""
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ..llava_next.multimodal import LlavaImageVideoForConditionalGeneration, LlavaImageVideoModel
 from ..native.auto import NativeModel
 from ..native.llava.modeling_llava import LlavaModel
@@ -31,6 +33,7 @@ class VideoLlavaModel(LlavaImageVideoModel, LlavaModel):
 
 
 class VideoLlavaForConditionalGeneration(LlavaImageVideoForConditionalGeneration):
+    text_traits = PAGED_TEXT
     config_class = VideoLlavaConfig
     decoder_type = VideoLlavaModel
 

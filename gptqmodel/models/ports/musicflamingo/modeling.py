@@ -8,6 +8,7 @@ import torch
 from torch.nn import functional as F
 
 from gptqmodel_torch.nn import rotate_pairs
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..audioflamingo3.modeling import AudioFlamingo3ForConditionalGeneration, AudioFlamingo3Model
 from ..rotary import INTERLEAVED, RotaryEmbedding, default_rope_frequencies
@@ -91,5 +92,6 @@ class MusicFlamingoModel(AudioFlamingo3Model):
 
 
 class MusicFlamingoForConditionalGeneration(AudioFlamingo3ForConditionalGeneration):
+    text_traits = PAGED_TEXT
     config_class = MusicFlamingoConfig
     model_class = MusicFlamingoModel

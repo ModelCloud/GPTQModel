@@ -45,13 +45,14 @@
      r"""
      use_bidirectional_attention (`str`, *optional*):
          Controls bidirectional attention behavior. When set to `"vision"`, vision tokens
-@@ -119,29 +123,31 @@
+@@ -119,29 +123,32 @@
          Only used when `enable_moe_block=True`.
      """
  
 +    PleConfig = GemmaPleConfig
 +    config_groups = {"ple": GemmaPleConfig}
      model_type = "gemma4_text"
++    local_only_vision_bidirectionality = True
      base_model_tp_plan = {
 -        "layers.*.self_attn.q_proj": "colwise",
 -        "layers.*.self_attn.k_proj": "colwise",
@@ -89,7 +90,7 @@
          "layers": (["hidden_states", "attention_mask"], ["hidden_states"]),
          "norm": (["hidden_states"], ["hidden_states"]),
      }
-@@ -151,6 +157,7 @@
+@@ -151,6 +158,7 @@
      intermediate_size: int = 9216
      num_hidden_layers: int = 30
      num_attention_heads: int = 8
@@ -97,7 +98,7 @@
      num_key_value_heads: int = 4
      head_dim: int = 256
      hidden_activation: str = "gelu_pytorch_tanh"
-@@ -179,48 +186,6 @@
+@@ -179,48 +187,6 @@
      top_k_experts: int | None = None
      moe_intermediate_size: int | None = None
  
@@ -146,7 +147,7 @@
      @property
      def kv_sharing_modes(self) -> list[str | None]:
          # In this case all layers are shared
-@@ -249,23 +214,10 @@
+@@ -249,23 +215,10 @@
  
          return kv_sharing_modes
  
@@ -171,7 +172,7 @@
      r"""
      pooling_kernel_size (`int`, *optional*):
          Spatial pooling kernel size applied after patchification.
-@@ -279,17 +231,19 @@
+@@ -279,17 +232,19 @@
          If true, applies a bias and scale to the soft tokens returned from the pooler.
      """
  
@@ -198,7 +199,7 @@
      }
  
      default_theta = 100.0
-@@ -317,7 +271,7 @@
+@@ -317,7 +272,7 @@
  
  @auto_docstring(checkpoint="google/gemma-4-e2b-it")
  @strict

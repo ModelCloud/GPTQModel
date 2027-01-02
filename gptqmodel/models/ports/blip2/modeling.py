@@ -8,6 +8,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import FEATURE, SDPA
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..blip.modeling import BlipMultimodalLayer, BlipVisionModel
 from ..model_entry import TypedModelBase
@@ -198,6 +199,7 @@ class Blip2Base(TypedModelBase):
 
 
 class Blip2ForConditionalGeneration(Blip2Base, GenerationMixin):
+    text_traits = PAGED_TEXT
     def _position_ids(self, position_ids, mask):
         if position_ids is None:
             return None

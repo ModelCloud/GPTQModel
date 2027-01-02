@@ -9,6 +9,7 @@ passes a Tensor to torch.cat. Encode and prune once, before LM generation.
 
 import torch
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
 from gptqmodel_torch.vision_patches import compute_retention_mask
 
 from ..native.nemotron_h_omni.modeling_nemotron_h_omni import (
@@ -19,6 +20,7 @@ from .configuration import NemotronOmniConfig
 
 
 class NemotronH_Omni_Reasoning_V3(NativeOmni):
+    text_traits = PAGED_TEXT
     config_class = NemotronOmniConfig
 
     def __init__(self, config):

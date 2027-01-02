@@ -7,6 +7,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.audio_traits import AudioGeneration
 from gptqmodel_torch.musicgen_inputs import MusicgenInputPreparation, musicgen_positions
 
 from ..configuration import ModelingConfig
@@ -60,7 +61,7 @@ class MusicgenMelodyDecoderConfig(MusicgenDecoderConfig):
 
 
 class MusicgenDecoderLayer(GradientCheckpointingLayer):
-    def __init__(self, config, index):
+    def __init__(self, config, index, *, cross_attention):
         super().__init__()
         args = {
             "embed_dim": config.hidden_size, "num_heads": config.attn_heads, "dropout": config.attention_dropout,
@@ -68,7 +69,7 @@ class MusicgenDecoderLayer(GradientCheckpointingLayer):
         }
         self.self_attn = BartAttn(**args, is_causal=True)
         self.self_attn_layer_norm = nn.LayerNorm(config.hidden_size)
-        if config.model_type == "musicgen_decoder":
+        if cross_attention:
             self.cross_attn = BartAttn(**args)
             self.cross_attn_layer_norm = nn.LayerNorm(config.hidden_size)
         self.up = nn.Linear(config.hidden_size, config.ffn_dim, bias=False)
@@ -93,18 +94,21 @@ class MusicgenDecoderLayer(GradientCheckpointingLayer):
 class MusicgenDecoder(nn.Module):
     positions = staticmethod(musicgen_positions)
 
-    def __init__(self, config):
+    def __init__(self, config, *, cross_attention):
         super().__init__()
         self.config = config
         self.token_embedding = nn.ModuleList(nn.Embedding(config.vocab + 1, config.hidden_size)
                                           for _ in range(config.codebooks))
-        self.layers = nn.ModuleList(MusicgenDecoderLayer(config, i) for i in range(config.layers_hidden))
+        self.layers = nn.ModuleList(
+            MusicgenDecoderLayer(config, i, cross_attention=cross_attention) for i in range(config.layers_hidden)
+        )
         self.layer_norm = nn.LayerNorm(config.hidden_size)
         self.dropout = nn.Dropout(config.dropout)
 
 
 
 class MusicgenModel(NativeModelBase):
+    conditioning = AudioGeneration.CODEBOOK
     config_class = MusicgenDecoderConfig
     base_model_prefix = "model"
     no_split_modules = ["MusicgenDecoderLayer"]
@@ -113,7 +117,7 @@ class MusicgenModel(NativeModelBase):
 
     def __init__(self, config):
         super().__init__(config)
-        self.decoder = MusicgenDecoder(config)
+        self.decoder = MusicgenDecoder(config, cross_attention=self.conditioning is AudioGeneration.CODEBOOK)
         self.gradient_checkpointing = False
         self.post_init()
 
@@ -134,7 +138,7 @@ class MusicgenModel(NativeModelBase):
         x = inputs_embeds
         if attention_mask is not None and attention_mask.shape[0] != x.shape[0]:
             attention_mask = attention_mask.view(x.shape[0], self.config.codebooks, -1)[:, 0]
-        if encoder_hidden_states is not None and self.config.model_type == "musicgen_melody_decoder":
+        if encoder_hidden_states is not None and self.conditioning is AudioGeneration.MELODY_CODEBOOK:
             x = torch.cat([encoder_hidden_states, x], dim=1)
             if attention_mask is not None or encoder_attention_mask is not None:
                 if attention_mask is None:
@@ -157,6 +161,7 @@ class MusicgenModel(NativeModelBase):
 
 
 class MusicgenMelodyModel(MusicgenModel):
+    conditioning = AudioGeneration.MELODY_CODEBOOK
     config_class = MusicgenMelodyDecoderConfig
 
 
@@ -167,6 +172,7 @@ class MusicgenForCausalLM(MusicgenInputPreparation, NativeModelBase, GenerationM
     attn_features = SDPA
     _can_record_outputs = MusicgenModel._can_record_outputs
     backbone = MusicgenModel
+    audio_generation = backbone.conditioning
 
     def __init__(self, config):
         super().__init__(config)
@@ -263,3 +269,4 @@ class MusicgenForCausalLM(MusicgenInputPreparation, NativeModelBase, GenerationM
 class MusicgenMelodyForCausalLM(MusicgenForCausalLM):
     config_class = MusicgenMelodyDecoderConfig
     backbone = MusicgenMelodyModel
+    audio_generation = backbone.conditioning

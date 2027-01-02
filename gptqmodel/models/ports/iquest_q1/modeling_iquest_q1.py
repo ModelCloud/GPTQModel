@@ -18,6 +18,7 @@ from gptqmodel_torch.iquest_q1_attention import (
 )
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import apply_rotary_prefix, rms_norm_with_float32_gain, topk_softmax
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..native.auto import NativeModelBase
 from ..rotary import PatternRotaryEmbedding
@@ -975,6 +976,7 @@ class IQuestQ1LMHead(nn.Linear):
 
 
 class IQuestQ1ForCausalLM(NativeModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     config_class = IQuestQ1Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True

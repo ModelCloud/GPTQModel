@@ -6,6 +6,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..ctc import greedy_ctc_output
 from ..model_entry import TypedModelBase
@@ -143,6 +144,7 @@ class OmniASRModel(TypedModelBase):
 
 
 class OmniASRForConditionalGeneration(TypedModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     config_class = OmniASRConfig
     attn_features = SDPA
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}

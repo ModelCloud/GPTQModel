@@ -9,6 +9,7 @@ from gptqmodel.capabilities import FEATURE
 from gptqmodel_torch.attention import eager_gqa
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 from gptqmodel_torch.mixtral import select_expert_scores
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     MoeCausalLMOutputWithPast,
@@ -158,6 +159,7 @@ class FlintModel(FlintModelBase, GptOssModel):
 
 
 class FlintForCausalLM(FlintModelBase, mixtral.MixtralForCausalLM):
+    text_traits = PAGED_TEXT
     decoder_class = FlintModel
 
     @can_return_tuple

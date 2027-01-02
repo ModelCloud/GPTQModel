@@ -32,6 +32,7 @@ from torch import nn
 
 from gptqmodel.capabilities import SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
 from ..native.deepseek_v2.modeling_deepseek_v2 import DeepseekV2RMSNorm
@@ -513,6 +514,7 @@ class DeepseekV2Model(DeepseekV2ModelBase):
 
 
 class DeepseekV2ForCausalLM(DeepseekV2ModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):

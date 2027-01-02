@@ -9,6 +9,7 @@ from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     BaseModelOutputWithPooling,
@@ -297,6 +298,7 @@ class Lfm3VlModel(Lfm3VlModelBase):
 
 
 class Lfm3VlForConditionalGeneration(Lfm3VlModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     model_class = Lfm3VlModel
     output_class = Lfm3VlCausalLMOutputWithPast
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}

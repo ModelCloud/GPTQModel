@@ -5,16 +5,18 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from ...runtime import DynamicCache
-from ...runtime import create_causal_mask, create_recurrent_attn_mask
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...dbrx_ops import eager_attn_forward
 from ...runtime import (
     BaseModelOutputWithPast,
+    DynamicCache,
     GradientCheckpointingLayer,
     capture_outputs,
+    create_causal_mask,
+    create_recurrent_attn_mask,
     merge_with_config_defaults,
 )
 from ..jamba.modeling_jamba import apply_mask_to_padding_states, causal_conv1d_forward, selective_scan
@@ -263,6 +265,7 @@ class ZambaModel(ZambaModelBase):
 
 
 class ZambaForCausalLM(ZambaModelBase, mistral.MistralForCausalLM):
+    text_traits = PAGED_TEXT
     decoder_class = ZambaModel
 
 

@@ -7,7 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
-
+from gptqmodel_torch.text_traits import PAGED_TEXT
 from gptqmodel_torch.vision_windows import grid_attn, partition_vision_windows, restore_vision_windows
 
 from ...runtime import (
@@ -216,6 +216,7 @@ class GotOcr2Model(ImageTokenDecoder, GotOcr2ModelBase):
 
 
 class GotOcr2ForConditionalGeneration(ImageTokenGeneration, GotOcr2ModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     decoder_type = GotOcr2Model
     output_type = GotOcr2CausalLMOutputWithPast
 

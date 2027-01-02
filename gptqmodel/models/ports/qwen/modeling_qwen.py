@@ -14,6 +14,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
+from gptqmodel_torch.text_traits import TextTraits
 
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
@@ -303,6 +304,15 @@ class StopWordsLogitsProcessor(LogitsProcessor):
 
 
 class QWenLMHeadModel(QWenModelBase, GenerationMixin):
+    # The forward creates QWenCache with NTK ownership.
+    supports_default_dynamic_cache = False
+
+    @property
+    def text_traits(self):
+        return TextTraits(
+            track_ntk_alpha=True, full_prefill=self.config.use_dynamic_ntk
+        )
+
     _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
 
     def __init__(self, config):
@@ -310,10 +320,6 @@ class QWenLMHeadModel(QWenModelBase, GenerationMixin):
         self.transformer = QWenModel(config)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
-
-    @classmethod
-    def _supports_default_dynamic_cache(cls):
-        return False  # The forward creates QWenCache with NTK ownership.
 
     def get_input_embeddings(self):
         return self.transformer.token_embedding

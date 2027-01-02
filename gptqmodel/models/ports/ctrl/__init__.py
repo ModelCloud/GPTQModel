@@ -4,6 +4,8 @@
 import torch
 from torch import nn
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ..absolute_decoder import AbsoluteDecoder
 from ..configuration import ModelingConfig
 from ..native.gpt2.modeling_gpt2 import GPT2LMHeadModel, GPT2ModelBase
@@ -93,6 +95,7 @@ class CTRLModel(AbsoluteDecoder, GPT2ModelBase):
 
 
 class CTRLLMHeadModel(GPT2ModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     config_class = CTRLConfig
     no_split_modules = CTRLModel.no_split_modules
     _can_record_outputs = CTRLModel._can_record_outputs

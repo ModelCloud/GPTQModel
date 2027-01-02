@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """GLM-4.6V conditional generation with the GLM-4V vision and text towers."""
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from .._qwen2_multimodal import ConditionalGeneration
 from ..glm4v.modeling_glm4v import Glm4vModel, Glm4vModelBase
 from .configuration_glm46v import Glm46VConfig
@@ -16,6 +18,7 @@ class Glm46VModel(Glm4vModel, Glm46VModelBase):
 
 
 class Glm46VForConditionalGeneration(ConditionalGeneration, Glm46VModelBase):
+    text_traits = PAGED_TEXT
     config_class = Glm46VConfig
     composite_class = Glm46VModel
 

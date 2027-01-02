@@ -105,6 +105,7 @@ def test_native_bidirectional_refinement_returns_only_generated_tokens(family):
         expected = model.generate(ids, gen_length=3, eos_id=None, eos_early_stop=False, **options)
         if family == "2.0-mini-preview":
             expected = expected[:, 2:]
+    model.config.model_type = "unrelated_checkpoint_alias"
     dispatcher = DiffusionDispatch(model, generation_kwargs=options)
     dispatcher.submit("request", ids[0], max_new_tokens=3)
     torch.manual_seed(28)
@@ -123,3 +124,33 @@ def test_cancel_discards_draft_and_reused_id_starts_with_empty_cache():
     dispatcher.submit("same", [7], max_new_tokens=1)
     assert dispatcher.step() == []
     assert len(_drain(dispatcher, 1)) == 1
+
+
+def test_sampler_requires_explicit_traits_even_for_recognized_metadata():
+    from types import SimpleNamespace
+
+    from gptqmodel_torch.diffusion_dispatch import supports_diffusion_dispatch
+
+    model = SimpleNamespace(config={"model_type": "dream"}, diffusion_generate=lambda: None)
+    assert not supports_diffusion_dispatch(model)
+    model.diffusion_traits = "dream"
+    with pytest.raises(TypeError, match="DiffusionTraits"):
+        supports_diffusion_dispatch(model)
+
+
+@pytest.mark.parametrize("incremental", [False, True])
+def test_sequence_protocol_uses_declared_step_ownership(incremental):
+    from gptqmodel_torch.diffusion_dispatch import _native_refinement
+    from gptqmodel_torch.diffusion_traits import DiffusionTraits, Sampling
+
+    class SequenceSampler:
+        diffusion_traits = DiffusionTraits(Sampling.SEQUENCE, incremental)
+
+        def dispatch_refinement(self, ids, budget, options):
+            yield ids.new_full((1, budget), 2)
+
+        def diffusion_generate(self, ids, max_new_tokens):
+            return torch.cat([ids, ids.new_full((1, max_new_tokens), 3)], dim=1)
+
+    steps = _native_refinement(SequenceSampler(), torch.tensor([[4]]), 1, set(), {}, 8, None)
+    assert next(steps).item() == (2 if incremental else 3)

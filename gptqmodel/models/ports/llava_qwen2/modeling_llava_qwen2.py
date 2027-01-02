@@ -6,6 +6,8 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.fastvlm.vision import build_vision_projector
+from gptqmodel_torch.text_traits import PAGED_TEXT
+from gptqmodel_torch.visual_prompt import VisualPreparation
 
 from ..native.qwen2.modeling_qwen2 import Qwen2ForCausalLM, Qwen2Model
 from ..runtime import initialization as init
@@ -32,6 +34,8 @@ class LlavaQwen2Model(Qwen2Model):
 
 
 class LlavaQwen2ForCausalLM(LlavaMultimodalMixin, Qwen2ForCausalLM):
+    visual_preparation = VisualPreparation.IMAGE_TOKEN_EXPANSION
+    text_traits = PAGED_TEXT
     config_class = LlavaConfig
     supports_fullgraph = False
 

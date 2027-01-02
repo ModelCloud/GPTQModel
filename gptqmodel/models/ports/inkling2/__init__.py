@@ -3,6 +3,7 @@
 
 from gptqmodel_torch.inkling2_loop_config import SinglePassConfig
 from gptqmodel_torch.inkling_sliding import Inkling2SlidingAttnConfig
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..inkling2_loop.configuration import Inkling2LoopConfig, Inkling2LoopTextConfig, Inkling2LoopVisionConfig
 from ..inkling2_loop.modeling import (
@@ -59,8 +60,10 @@ class Inkling2Model(Inkling2LoopModel):
 
 
 class Inkling2ForConditionalGeneration(Inkling2LoopForConditionalGeneration):
+    text_traits = PAGED_TEXT
     config_class = Inkling2Config
 
 
 class Inkling2ForCausalLM(Inkling2LoopForCausalLM):
+    text_traits = PAGED_TEXT
     config_class = Inkling2TextConfig

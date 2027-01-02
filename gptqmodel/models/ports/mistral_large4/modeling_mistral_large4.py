@@ -17,6 +17,7 @@ from gptqmodel_torch.attention import eager_gqa_forward
 from gptqmodel_torch.model_nodes import describe_multimodal_model, describe_text_model
 from gptqmodel_torch.nn import rms_norm_with_float32_gain
 from gptqmodel_torch.pixtral_layers import PixtralMLP, PixtralVisionRotaryEmbedding
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..native.auto import NativeModelBase
 from ..native.auto.checkpoint import canonical_checkpoint_load_config
@@ -2081,6 +2082,7 @@ class MistralLarge4Model(MistralLarge4ModelBase):
 class MistralLarge4ForConditionalGeneration(
     MistralLarge4ModelBase, GenerationMixin
 ):
+    text_traits = PAGED_TEXT
     config_class = MistralLarge4Config
     base_model_prefix = "model"
     _tied_weights_keys = {}
@@ -2230,6 +2232,7 @@ class MistralLarge4ForConditionalGeneration(
 
 
 class MistralLarge4ForCausalLM(MistralLarge4ModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     config_class = MistralLarge4TextConfig
     base_model_prefix = "model"
     _tied_weights_keys = {}

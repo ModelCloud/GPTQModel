@@ -12,6 +12,7 @@ from torch import nn
 from .checkpoint_metadata import checkpoint_config
 from .diffusion_dispatch import DiffusionDispatch, _GemmaPagedHistory, gemma_encoder_masks
 from .diffusion_gemma_config import self_conditioning_width
+from .diffusion_traits import DiffusionTraits, Sampling
 from .dispatch import ContinuousBatcher
 from .gemma import GemmaScaledRMSNorm, _GemmaEmbedding, _GemmaMLP
 from .gemma4 import Gemma4FeedForwardLayer, _Attn, gemma4_rotary_embeddings, normalize_gemma4_expert_index
@@ -98,6 +99,8 @@ def _settings(options):
 
 
 class StandaloneDiffusionGemma(_StandaloneDecoder):
+    diffusion_traits = DiffusionTraits(Sampling.CANVAS, incremental=True)
+
     family = "diffusion_gemma"
     tied_embedding_key = f"{_DECODER}.token_embedding.weight"
     diffusion_processor_inputs = frozenset(_MEDIA_INPUTS)

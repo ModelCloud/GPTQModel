@@ -5,6 +5,7 @@ from torch import nn
 
 from gptqmodel.capabilities import FEATURE, FLASH
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..absolute_decoder import AbsoluteDecoder
 from ..native.gpt2.configuration_gpt2 import GPT2Config
@@ -65,6 +66,7 @@ class OpenAIGPTModel(AbsoluteDecoder, GPT2ModelBase):
 
 
 class OpenAIGPTLMHeadModel(GPT2ModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     config_class = OpenAIGPTConfig
     no_split_modules = OpenAIGPTModel.no_split_modules
     _can_record_outputs = OpenAIGPTModel._can_record_outputs

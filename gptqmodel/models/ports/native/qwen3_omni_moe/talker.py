@@ -6,12 +6,12 @@ from dataclasses import dataclass
 
 import torch
 from torch import nn
-from ...runtime import GenerationMixin
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.router_loss import load_balancing_loss_func
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
-from ...runtime import CausalLMOutputWithPast, MoeCausalLMOutputWithPast, can_return_tuple
+from ...runtime import CausalLMOutputWithPast, GenerationMixin, MoeCausalLMOutputWithPast, can_return_tuple
 from .._qwen_hybrid import HybridMoE
 from ..qwen3.modeling_qwen3 import Qwen3Model
 from ..qwen3_vl_moe.modeling_qwen3_vl_moe import Qwen3VLMoeTextDecoderLayer
@@ -54,6 +54,7 @@ class Qwen3OmniMoeTalkerCodePredictorModel(Qwen3Model, Qwen3OmniMoeModelBase):
 
 
 class Qwen3OmniMoeTalkerCodePredictorModelForConditionalGeneration(Qwen3OmniMoeModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     config_class = Qwen3OmniMoeTalkerCodePredictorConfig
     _tied_weights_keys = {}
 
@@ -150,6 +151,7 @@ class Qwen3OmniMoeTalkerModel(Qwen3OmniMoeThinkerTextModel):
 
 
 class Qwen3OmniMoeTalkerForConditionalGeneration(Qwen3OmniMoeThinkerTextModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     config_class = Qwen3OmniMoeTalkerConfig
     _tied_weights_keys = {}
 

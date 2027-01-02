@@ -7,6 +7,7 @@ from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     BaseModelOutputWithPooling,
@@ -38,6 +39,7 @@ class NemotronH_Omni_Reasoning_V3MultiModalProjector(nn.Module):
 
 
 class NemotronH_Omni_Reasoning_V3(NativeModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     config_class = NemotronH_Omni_Reasoning_V3_Config
     attn_features = SDPA | FLASH
     supports_gradient_checkpointing = True

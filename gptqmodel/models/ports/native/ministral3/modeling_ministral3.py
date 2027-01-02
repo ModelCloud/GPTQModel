@@ -4,6 +4,8 @@
 
 import torch
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ...residual_paths import lpcd_gqa
 from ..mistral import modeling_mistral as mistral
 from .configuration_ministral3 import Ministral3Config
@@ -60,6 +62,7 @@ class Ministral3Model(Ministral3ModelBase, mistral.MistralModel):
 
 
 class Ministral3ForCausalLM(Ministral3ModelBase, mistral.MistralForCausalLM):
+    text_traits = PAGED_TEXT
     decoder_class = Ministral3Model
 
 

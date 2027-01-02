@@ -34,6 +34,7 @@ import torch.nn.functional as F
 
 from gptqmodel.capabilities import EAGER, SDPA
 from gptqmodel_torch.activations import GELUTanh as PytorchGELUTanh
+from gptqmodel_torch.text_traits import TextTraits
 
 from ..configuration import ModelingConfig
 from ..model_entry import TypedModelBase
@@ -800,11 +801,9 @@ class ProjectorConfig:
 
 # ref https://github.com/huggingface/transformers/blob/78b2929c0554b79e0489b451ce4ece14d265ead2/src/transformers/models/llava/modeling_llava.py#L240
 class KimiK3ForConditionalGeneration(KimiK3ModelBase, GenerationMixin):
+    supports_default_dynamic_cache = False
+    text_traits = TextTraits(full_prefill=True)
     _tied_weights_keys = {"language_model.lm_head.weight": "language_model.model.token_embedding.weight"}
-
-    @classmethod
-    def _supports_default_dynamic_cache(cls) -> bool:
-        return False
 
     def __init__(self, config: KimiK3Config):
         super().__init__(config)

@@ -34,6 +34,7 @@ def native_config(value, classes, default):
 
 class BaseVisualTokenizerConfig(ModelingConfig):
     sub_configs = {"backbone_config": SiglipVisionConfig}
+    has_class_token = False
 
     def __init__(self, vocab_size=16384, tokenize_function="softmax", tau=1.0, depths=None,
                  drop_cls_token=False, backbone_config=None, hidden_stride=1, use_indicators=False,
@@ -46,8 +47,8 @@ class BaseVisualTokenizerConfig(ModelingConfig):
         self.hidden_stride = hidden_stride
         self.use_indicators = use_indicators
         self.hd_booster = hd_booster
-        self.drop_cls_token = drop_cls_token if self.model_type == "clip_visual_tokenizer" else False
-        cls = CLIPVisionConfig if self.model_type == "clip_visual_tokenizer" else SiglipVisionConfig
+        self.drop_cls_token = drop_cls_token if self.has_class_token else False
+        cls = self.sub_configs["backbone_config"]
         self.backbone_config = native_config(backbone_config, {cls.model_type: cls}, cls)
         if self.depths:
             if len(self.depths) != 1:
@@ -71,6 +72,7 @@ class SiglipVisualTokenizerConfig(BaseVisualTokenizerConfig):
 class ClipVisualTokenizerConfig(BaseVisualTokenizerConfig):
     model_type = "clip_visual_tokenizer"
     sub_configs = {"backbone_config": CLIPVisionConfig}
+    has_class_token = True
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -86,7 +88,7 @@ class OvisConfig(ModelingConfig):
 
     def __init__(self, llm_config=None, visual_tokenizer_config=None, multimodal_max_length=8192,
                  hidden_size=None, conversation_formatter_class=None, llm_attn_implementation=None,
-                 disable_tie_weight=False, ovis_version=None, **kwargs):
+                 disable_tie_weight=False, ovis_version=None, pad_patch_grid=None, use_final_vision_output=None, **kwargs):
         raw_visual = visual_tokenizer_config.to_dict() if isinstance(visual_tokenizer_config, ConfigBase) else visual_tokenizer_config
         if ovis_version is None:
             if raw_visual and "hd_booster" in raw_visual:
@@ -100,12 +102,17 @@ class OvisConfig(ModelingConfig):
         self.llm_config = native_config(llm_config, TEXT_CONFIGS, LlamaConfig)
         self.visual_tokenizer_config = native_config(visual_tokenizer_config, VISUAL_CONFIGS, SiglipVisualTokenizerConfig)
         self.ovis_version = ovis_version
+        # Older checkpoints encode these independent choices in the release version.
+        self.pad_patch_grid = self.partition_images if pad_patch_grid is None else pad_patch_grid
+        self.use_final_vision_output = ovis_version == "1.0" if use_final_vision_output is None else use_final_vision_output
+        if type(self.pad_patch_grid) is not bool or type(self.use_final_vision_output) is not bool:
+            raise TypeError("Ovis patch padding and final vision output must be boolean")
         visual = self.visual_tokenizer_config
         if ovis_version == "1.6" and (visual.model_type != "siglip_visual_tokenizer" or visual.hd_booster is not None):
             raise ValueError("Ovis1.6 requires its partitioned SigLIP visual tokenizer")
         if ovis_version == "1.0" and (visual.model_type != "clip_visual_tokenizer" or visual.hd_booster is not None):
             raise ValueError("Ovis1.0 requires its CLIP visual tokenizer")
-        if visual.model_type == "clip_visual_tokenizer" and visual.hidden_stride != 1:
+        if visual.has_class_token and visual.hidden_stride != 1:
             raise ValueError("Source CLIP Ovis does not support hidden_stride != 1")
         self.hidden_size = hidden_size if hidden_size is not None else self.llm_config.hidden_size
         if self.hidden_size != self.llm_config.hidden_size or multimodal_max_length < 1:
@@ -120,6 +127,10 @@ class OvisConfig(ModelingConfig):
         self.disable_tie_weight = disable_tie_weight
         kwargs.setdefault("tie_word_embeddings", self.llm_config.tie_word_embeddings and not disable_tie_weight)
         super().__init__(**kwargs)
+
+    @property
+    def partition_images(self):
+        return self.ovis_version == "1.6"
 
     def get_text_config(self, decoder=False, encoder=False):
         return self.llm_config

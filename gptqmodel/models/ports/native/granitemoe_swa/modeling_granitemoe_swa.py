@@ -6,6 +6,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import FlashAttnKwargs, MoeModelOutputWithPast, OutputRecorder
 from ..granite_swa.modeling_granite_swa import (
@@ -23,8 +24,8 @@ from ..granitemoe.modeling_granitemoe import (
     GraniteMoeDecoderLayer,
     GraniteMoeExperts,
     GraniteMoeForCausalLM,
-    GraniteMoeMoE,
     GraniteMoeModelBase,
+    GraniteMoeMoE,
     GraniteMoeTopKRouter,
     load_balancing_loss_func,
 )
@@ -113,6 +114,7 @@ class GraniteMoeSWAModel(GraniteSWAModel, GraniteMoeSWAModelBase):
 
 
 class GraniteMoeSWAForCausalLM(GraniteMoeForCausalLM, GraniteMoeSWAModelBase):
+    text_traits = PAGED_TEXT
     config_class = GraniteMoeSWAConfig
     model_class = GraniteMoeSWAModel
 

@@ -7,6 +7,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
 from ..molmo3.modeling_molmo3 import Molmo3TextModel, Molmo3VisionModel, VisionAttn, VisionProjection
@@ -178,6 +179,7 @@ class Molmo2Model(Molmo2ModelBase):
 
 
 class Molmo2ForConditionalGeneration(Molmo2ModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     def __init__(self, config):
         super().__init__(config)
         self.model = Molmo2Model(config)

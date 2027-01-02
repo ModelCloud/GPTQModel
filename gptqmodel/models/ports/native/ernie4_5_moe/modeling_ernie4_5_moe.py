@@ -10,6 +10,7 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.ernie45_layers import Ernie4_5_MoeStatics, Ernie4_5_MoeTopKRouter
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.router_loss import load_balancing_loss_func as load_balancing_loss_func
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...rotary import RotaryEmbedding
 from ...runtime import (
@@ -166,6 +167,7 @@ class Ernie4_5_MoeModel(Ernie4_5_MoeModelBase):
 
 
 class Ernie4_5_MoeForCausalLM(RoutedCausalLMForward, Ernie4_5_MoeModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()
 

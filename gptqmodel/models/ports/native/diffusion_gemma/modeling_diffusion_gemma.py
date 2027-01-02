@@ -7,18 +7,21 @@ from dataclasses import dataclass
 
 import torch
 from torch import nn
-from ...runtime import DynamicCache
-from ...runtime import create_bidirectional_mask, create_causal_mask, create_sliding_window_causal_mask
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.diffusion_traits import DiffusionTraits, Sampling
 from gptqmodel_torch.gemma4_media import Gemma4UnifiedMultimodalEmbedder
 
 from ...runtime import (
     BaseModelOutput,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
+    DynamicCache,
     can_return_tuple,
     capture_outputs,
+    create_bidirectional_mask,
+    create_causal_mask,
+    create_sliding_window_causal_mask,
     merge_with_config_defaults,
 )
 from ..gemma3.modeling_gemma3 import Gemma3TextScaledWordEmbedding, eager_attn_forward, rotate_half
@@ -447,6 +450,8 @@ class DiffusionGemmaModel(DiffusionGemmaModelBase):
 
 
 class DiffusionGemmaForBlockDiffusion(DiffusionGemmaModelBase, DiffusionGemmaGenerationMixin):
+    diffusion_traits = DiffusionTraits(Sampling.CANVAS, incremental=False)
+
     generation_config_class = DiffusionGemmaGenerationConfig
     _tied_weights_keys = {"lm_head.weight": "model.decoder.token_embedding.weight"}
 

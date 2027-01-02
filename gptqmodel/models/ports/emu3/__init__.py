@@ -4,6 +4,8 @@
 
 from torch import nn
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.llama.modeling_llama import (
     LlamaDecoderLayer,
@@ -63,6 +65,7 @@ class Emu3TextModel(LlamaModel):
 
 
 class Emu3ForCausalLM(LlamaForCausalLM):
+    text_traits = PAGED_TEXT
     config_class = Emu3TextConfig
     no_split_modules = Emu3TextModel.no_split_modules
 

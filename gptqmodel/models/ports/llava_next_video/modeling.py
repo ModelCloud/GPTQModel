@@ -4,6 +4,8 @@
 
 from torch import nn
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ..llava_next.modeling import LlavaNextConfig, LlavaNextModel
 from ..llava_next.multimodal import LlavaImageVideoForConditionalGeneration, LlavaImageVideoModel
 from ..runtime import BaseModelOutputWithPooling
@@ -64,5 +66,6 @@ class LlavaNextVideoModel(LlavaImageVideoModel, LlavaNextModel):
 
 
 class LlavaNextVideoForConditionalGeneration(LlavaImageVideoForConditionalGeneration):
+    text_traits = PAGED_TEXT
     config_class = LlavaNextVideoConfig
     decoder_type = LlavaNextVideoModel

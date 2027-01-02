@@ -633,3 +633,16 @@ def test_openvla_public_image_awq_pack_and_two_exact_reloads(tmp_path, monkeypat
         with torch.inference_mode():
             torch.testing.assert_close(wrapper.model(**sample, use_cache=False).logits, logits, atol=0, rtol=0)
         assert wrapper.processor(PROMPT, image)["input_ids"].tolist() == [TOKEN_IDS]
+
+
+@pytest.mark.parametrize("llm, expected", [("phi-2-3b", "final_layernorm"), ("llama2-7b-pure", "norm")])
+def test_decoder_norm_uses_loaded_layout_after_alias(tmp_path, llm, expected):
+    model = _model(llm=llm, text_config={"vocab_size": 32064})
+    model.save(tmp_path)
+    _write_assets(tmp_path, model.config)
+    model.config.text_config.model_type = "renamed"
+    wrapper = OpenVLAQModel(model, quantized=False, quantization=None, model_local_path=str(tmp_path))
+    path = f"language_model.model.{expected}"
+    assert wrapper.pre_lm_head_norm_module == path
+    assert path in wrapper.calibration_device_module_paths()
+    assert model.get_submodule(path) is getattr(model.language_model.model, expected)

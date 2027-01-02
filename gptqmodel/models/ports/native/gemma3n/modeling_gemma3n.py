@@ -45,6 +45,7 @@ from gptqmodel_torch.gemma3n_media import (
 from gptqmodel_torch.gemma3n_media import (
     Gemma3nAudioSubSampleConvProjection as Gemma3nAudioSubSampleConvProjection,
 )
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     BaseModelOutputWithPast,
@@ -355,6 +356,7 @@ class Gemma3nTextModel(Gemma3nModelBase):
 
 
 class Gemma3nForCausalLM(Gemma3nModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     config_class = Gemma3nTextConfig
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
@@ -439,6 +441,7 @@ class Gemma3nModel(MediaInputs, Gemma3nModelBase):
 
 
 class Gemma3nForConditionalGeneration(Gemma3nModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     accepts_loss_kwargs = False
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
 

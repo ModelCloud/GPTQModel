@@ -8,6 +8,7 @@ from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.attention import repeat_kv
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 from gptqmodel_torch.nn import rotate_adjacent_pairs as rotate_half
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     GenerationMixin,
@@ -108,6 +109,7 @@ class HeliumModel(CausalMaskDecoderForward, HeliumModelBase):
 
 
 class HeliumForCausalLM(SlicedCausalLMForward, HeliumModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()
 

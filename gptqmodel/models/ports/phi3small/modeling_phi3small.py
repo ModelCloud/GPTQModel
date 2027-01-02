@@ -13,6 +13,7 @@ from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import apply_rotary
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
@@ -794,6 +795,7 @@ def _configure_generation_config(generation_config, config):
 
 
 class Phi3SmallForCausalLM(Phi3SmallModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config: Phi3SmallConfig):

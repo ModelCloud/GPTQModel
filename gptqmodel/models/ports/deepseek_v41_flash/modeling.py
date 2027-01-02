@@ -19,6 +19,7 @@ from gptqmodel_torch.deepseek_v41.backbone import (
 from gptqmodel_torch.deepseek_v41.backbone import (
     _draft_config as _draft_config,
 )
+from gptqmodel_torch.text_traits import TextTraits
 
 from ..model_entry import TypedModelBase
 from ..runtime import CausalLMOutputWithPast, GenerationMixin, can_return_tuple
@@ -34,6 +35,9 @@ class V41CausalLMOutput(CausalLMOutputWithPast):
 
 
 class DeepSeekV41FlashForCausalLM(V41Backbone, TypedModelBase, GenerationMixin):
+    # Hugging Face generation lets forward create and return the architecture's cache.
+    supports_default_dynamic_cache = False
+    text_traits = TextTraits(full_prefill=True)
     config_class = DeepSeekV41FlashConfig
     no_split_modules = ["V41DecoderLayer", "V41DraftLayer", "V41VisionTower", "V41Aligner"]
     stateful = True
@@ -68,11 +72,6 @@ class DeepSeekV41FlashForCausalLM(V41Backbone, TypedModelBase, GenerationMixin):
 
     def get_output_embeddings(self):
         return self.head
-
-    @classmethod
-    def _supports_default_dynamic_cache(cls):
-        # Hugging Face generation lets forward create and return the architecture's cache.
-        return False
 
     @can_return_tuple
     @torch.no_grad()

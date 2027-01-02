@@ -8,6 +8,7 @@ from torch import nn
 
 from gptqmodel_torch.prophetnet_config import RelativePositionConfig
 from gptqmodel_torch.prophetnet_layers import ProphetNetDecoder, ProphetNetLayer, decode_streams
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..configuration import ModelingConfig
 from ..configuration_group import GroupedConfigMixin
@@ -72,6 +73,7 @@ class ProphetNetDecoderLayer(ProphetNetLayer, GradientCheckpointingLayer):
 
 
 class ProphetNetForCausalLM(NativeModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     config_class = ProphetNetConfig
     base_model_prefix = "prophetnet"
     no_split_modules = ["ProphetNetDecoderLayer"]

@@ -3,6 +3,7 @@
 from torch import nn
 
 from ..native.roberta.modeling_roberta import RobertaEncoder, RobertaLayer
+from .configuration import decoder_traits
 
 
 class PreNormLayer(RobertaLayer):
@@ -10,22 +11,15 @@ class PreNormLayer(RobertaLayer):
 
     def __init__(self, config, index):
         super().__init__(config, index)
-        self.attn_norm = {
-            "megatron-bert": "ln",
-            "roberta-prelayernorm": "LayerNorm",
-            "xlm-roberta-xl": "self_attn_layer_norm",
-        }[config.model_type]
+        pre_norm = decoder_traits(config).pre_norm
+        self.attn_norm = pre_norm.attn
         attentions = (self.attention, self.cross_attn) if config.add_cross_attention else (self.attention,)
         self.attn_norms = {}
         for name, attn in zip(("self", "cross"), attentions):
             self.attn_norms[name] = attn.output.LayerNorm
             setattr(attn, self.attn_norm, attn.output.LayerNorm)
             attn.output.LayerNorm = nn.Identity()
-        self.ff_norm = {
-            "megatron-bert": "ln",
-            "roberta-prelayernorm": "intermediate.LayerNorm",
-            "xlm-roberta-xl": "LayerNorm",
-        }[config.model_type]
+        self.ff_norm = pre_norm.feed_forward
         self.set_submodule(self.ff_norm, self.output.LayerNorm)
         self.output.LayerNorm = nn.Identity()
 

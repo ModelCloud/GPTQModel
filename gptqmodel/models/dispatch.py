@@ -8,6 +8,9 @@ from types import SimpleNamespace
 
 import torch
 
+from gptqmodel_torch.execution_traits import model_execution_traits
+from gptqmodel_torch.text_traits import StateLayout, TextTraits
+
 
 def create_speech_dispatch(model, **kwargs):
     from gptqmodel_torch.speech_dispatch import SpeechDispatch
@@ -19,34 +22,6 @@ def create_speech_dispatch(model, **kwargs):
 
 def is_dispatch_cache(cache):
     return getattr(cache, "is_paged_dispatch_cache", False) is True
-
-
-# A new byte can repartition BLT's final patch and change earlier global representations.
-_PREFIX_MODELS = frozenset({"blt"})
-
-_NON_CAUSAL = {
-    "decision_transformer",
-    "diffusion_gemma",
-    "dream",
-    "jev",
-    "llada2_moe",
-    "musicgen",
-    "musicgen_decoder",
-    "musicgen_melody_decoder",
-    "nemotron_labs_diffusion",
-    "sdar",
-}
-_TOKEN_HEAD_SUFFIXES = ("ForCausalLM", "LMHeadModel", "WithLMHeadModel", "ForConditionalGeneration", "ModelWithLMHead")
-_TOKEN_HEAD_NAMES = {
-    "BertGenerationDecoder",
-    "MiniCPMV",
-    "MiniCPMO",
-    "Ovis",
-    "Ovis2_5",
-    "InternVLChatModel",
-    "NemotronH_Omni_Reasoning_V3",
-    "OpenVLAForActionPrediction",
-}
 
 
 class _LearnedPrefixCache:
@@ -87,97 +62,122 @@ class DispatchModel:
     forward: object
     parameters: frozenset
     variadic: bool
-    family: str
-    replay_prefix: bool
-    independent_prefix_replay: bool
-    model_masks: bool
-    full_prefill: bool
+    traits: TextTraits
+    suppress_token_ids: tuple[int, ...]
+
+    @property
+    def replay_prefix(self):
+        return self.traits.replay_prefix
+
+    @property
+    def independent_prefix_replay(self):
+        return self.traits.independent_prefix_replay
+
+    @property
+    def full_prefill(self):
+        return self.traits.full_prefill
+
+    @property
+    def model_masks(self):
+        return not self.traits.scheduler_mask
 
     def __call__(self, input_ids, *, cache=None, **kwargs):
-        if self.family == "cpmant":
-            if cache.get_seq_length():
-                input_ids = input_ids.new_tensor([r.tokens[: r.position + input_ids.shape[1]] for r in cache.requests])
-            return self.forward(
-                input_ids=input_ids, cache=_LearnedPrefixCache(cache, self.model.config.prompt_length), use_cache=True
-            )
-        if self.family == "reformer":
-            # LSH rotation seeds and bucket-factor decisions are local to a generation.
-            # Preserve each request's decoder-owned cache as cohorts regroup.
-            logits = []
-            for i, request in enumerate(cache.requests):
-                output = self.forward(
-                    input_ids=input_ids[i : i + 1], cache=request.model_state.get("reformer"), use_cache=True
-                )
-                request.model_state["reformer"] = output.cache
-                logits.append(output.logits)
-            return SimpleNamespace(logits=torch.cat(logits))
-        if self.family == "xlnet":
-            from gptqmodel_torch.xlnet_state import xlnet_recurrent_step
+        output = self._step(input_ids, cache=cache, **kwargs)
+        if self.suppress_token_ids:
+            output.logits[..., list(self.suppress_token_ids)] = float("-inf")
+        return output
 
-            return xlnet_recurrent_step(
-                self.forward, self.model.prepare_inputs_for_generation, cache, input_ids, len(self.model.transformer.layer),
-            )
-        if self.family == "chatglm" and self.model.config.pre_seq_len:
-            cache = _LearnedPrefixCache(cache, self.model.config.pre_seq_len, separate_prefix=True)
-        if self.family == "qwen":
-            cache.ntk_alpha = cache.get_recurrent_state(0) if cache.get_seq_length() else None
-        if self.family in {"mamba", "falcon_mamba"} and kwargs.get("attention_mask") is not None:
-            # The recurrent mixer masks the current query, while the scheduler tracks the full history.
-            kwargs["attention_mask"] = kwargs["attention_mask"][:, -input_ids.size(1):]
-        kwargs["input_ids"] = input_ids
-        if self.replay_prefix:
-            kwargs["use_cache"] = False
-        elif self.family == "rwkv":
-            kwargs["state"] = [cache.get_recurrent_state(0, i) for i in range(5)] if cache.get_seq_length() else None
-        elif self.family == "xlstm":
-            states = {}
-            if cache.get_seq_length():
-                for i in range(len(self.model.backbone.blocks)):
-                    states[i] = tuple(cache.get_recurrent_state(i, j) for j in range(3))
-            kwargs["cache"] = SimpleNamespace(rnn_state=states, seqlen_offset=cache.get_seq_length())
-        else:
-            kwargs["cache"] = cache
+    def _step(self, input_ids, *, cache, **kwargs):
         if not self.variadic:
             kwargs = {k: v for k, v in kwargs.items() if k in self.parameters}
         if getattr(self.model.config, "return_dict", True) is False and (
             self.variadic or "return_dict" in self.parameters
         ):
             kwargs["return_dict"] = True
-        output = self.forward(**kwargs)
-        if self.family == "lfm3_omni":
-            from gptqmodel_torch.audio_text import suppress_lfm3_speech_tokens
+        if self.traits.query_only_mask and kwargs.get("attention_mask") is not None:
+            # The recurrent mixer masks the current query, while the scheduler tracks the full history.
+            kwargs["attention_mask"] = kwargs["attention_mask"][..., -input_ids.size(1):]
+        if self.traits.prompt_length and not self.traits.separate_prefix:
+            if cache.get_seq_length():
+                input_ids = input_ids.new_tensor([r.tokens[: r.position + input_ids.shape[1]] for r in cache.requests])
+            cache = _LearnedPrefixCache(cache, self.traits.prompt_length)
+            if self.variadic or "use_cache" in self.parameters:
+                kwargs["use_cache"] = True
+        if self.traits.state is StateLayout.REQUEST_CACHE:
+            # LSH rotation seeds and bucket-factor decisions are local to a generation.
+            # Preserve each request's decoder-owned cache as cohorts regroup.
+            logits = []
+            if self.variadic or "use_cache" in self.parameters:
+                kwargs["use_cache"] = True
+            for i, request in enumerate(cache.requests):
+                row = {
+                    key: value[i : i + 1] if torch.is_tensor(value) and value.ndim and value.size(0) == len(cache.requests)
+                    else value
+                    for key, value in kwargs.items()
+                }
+                output = self.forward(
+                    input_ids=input_ids[i : i + 1], cache=request.model_state.get("decoder_cache"), **row
+                )
+                request.model_state["decoder_cache"] = output.cache
+                logits.append(output.logits)
+            return SimpleNamespace(logits=torch.cat(logits))
+        if self.traits.state is StateLayout.RECURRENT_MEMS:
+            from gptqmodel_torch.xlnet_state import xlnet_recurrent_step
 
-            return SimpleNamespace(logits=suppress_lfm3_speech_tokens(output.logits, self.model.config))
-        if self.family == "qwen":
+            # The recurrent segment replays one token and appends a prediction query.
+            # Memory positions are masked separately inside the decoder.
+            kwargs.pop("use_cache", None)
+
+            def prepare(tokens, **state):
+                prepared = self.model.prepare_inputs_for_generation(tokens, **state)
+                mask = kwargs.get("attention_mask")
+                if mask is not None:
+                    width = prepared["input_ids"].size(1) - 1
+                    mask = mask[..., -width:]
+                    kwargs["attention_mask"] = torch.nn.functional.pad(mask, (width - mask.size(-1), 1), value=1)
+                return {**kwargs, **prepared}
+
+            return xlnet_recurrent_step(self.forward, prepare, cache, input_ids, len(self.model.transformer.layer))
+        if self.traits.separate_prefix:
+            cache = _LearnedPrefixCache(cache, self.traits.prompt_length, separate_prefix=True)
+        if self.traits.track_ntk_alpha:
+            cache.ntk_alpha = cache.get_recurrent_state(0) if cache.get_seq_length() else None
+        kwargs["input_ids"] = input_ids
+        if self.replay_prefix:
+            if self.variadic or "use_cache" in self.parameters:
+                kwargs["use_cache"] = False
+        elif self.traits.state is StateLayout.TENSOR_LIST:
+            kwargs["state"] = [cache.get_recurrent_state(0, i) for i in range(self.traits.state_slots)] if cache.get_seq_length() else None
+        elif self.traits.state is StateLayout.LAYER_TUPLES:
+            states = {}
+            if cache.get_seq_length():
+                for i in range(len(self.model.backbone.blocks)):
+                    states[i] = tuple(cache.get_recurrent_state(i, j) for j in range(self.traits.state_slots))
+            kwargs["cache"] = SimpleNamespace(rnn_state=states, seqlen_offset=cache.get_seq_length())
+        else:
+            kwargs["cache"] = cache
+        output = self.forward(**kwargs)
+        if self.traits.track_ntk_alpha:
             cache.update_recurrent_state(cache.ntk_alpha, 0)
-        elif self.family == "rwkv":
+        elif self.traits.state is StateLayout.TENSOR_LIST:
             for i, value in enumerate(output.state):
                 cache.update_recurrent_state(value, 0, i)
-        elif self.family == "xlstm":
+        elif self.traits.state is StateLayout.LAYER_TUPLES:
             for i, values in output.cache.rnn_state.items():
                 for j, value in enumerate(values):
                     cache.update_recurrent_state(value, i, j)
         return output
 
 
-def resolve_dispatch_model(model, *, forward=None):
+def resolve_dispatch_model(model, *, forward=None, execution=None):
     """Return a guarded cohort forward and its input requirements for a loaded text decoder."""
-    config = getattr(model, "config", None)
-    family = getattr(config, "model_type", "").lower()
-    # Outer speech/media generation wrappers use their actual text decoder for a
-    # text-only cohort. The scheduler holds its reader lock around this call.
-    if family in {"qwen2_5_omni", "qwen3_omni_moe"} and hasattr(model, "thinker"):
-        return resolve_dispatch_model(model.thinker)
-    if family in {"ovis2_6_moe", "ovis2_6_next"} and hasattr(model, "llm"):
-        return resolve_dispatch_model(model.llm)
-    name = type(model).__name__
-    if family in _NON_CAUSAL or getattr(config, "is_encoder_decoder", False):
+    execution = execution or model_execution_traits(model)
+    inputs = execution.inputs
+    if inputs.text_decoder_path:
+        return resolve_dispatch_model(model.get_submodule(inputs.text_decoder_path))
+    traits = execution.text
+    if traits is None or getattr(model.config, "is_encoder_decoder", False):
         return None
-    if name.endswith(("ForMaskedLM", "ForSequenceClassification", "ForTokenClassification", "ForQuestionAnswering")):
-        return None
-    if name not in _TOKEN_HEAD_NAMES and not name.endswith(_TOKEN_HEAD_SUFFIXES):
-        if not getattr(model, "can_generate", lambda: False)():
-            return None
     params = signature(model.forward).parameters
     if "input_ids" not in params:
         return None
@@ -189,43 +189,10 @@ def resolve_dispatch_model(model, *, forward=None):
     ):
         return None
     variadic = any(p.kind is Parameter.VAR_KEYWORD for p in params.values())
-    replay = family in _PREFIX_MODELS
-    if not replay and family not in {"rwkv", "xlnet"} and "cache" not in params and not variadic:
+    if (not traits.replay_prefix and traits.state not in {StateLayout.TENSOR_LIST, StateLayout.RECURRENT_MEMS}
+            and "cache" not in params and not variadic):
         return None
-    full_prefill = (
-        family.lower()
-        in {
-            "deepseek_v41",
-            "deepseek_v41_text",
-            "hymba",
-            "kimi_k3",
-            "raon1_mini",
-            "deci",
-            "nemotron-nas",
-            "internlm",
-            "longllama",
-            "unlimited_ocr",
-            "reformer",
-            "xlnet",
-            "cpmant",
-        }
-        or (family == "qwen" and config.use_dynamic_ntk)
-        or (family == "kimi_linear" and ".ports.kimi_k3." in type(model).__module__)
-    )
-    rope = getattr(config, "rope_parameters", None) or {}
-    mixed = (
-        family == "llama"
-        and rope.get("rope_type", "default") == "default"
-        and getattr(config, "resolved_attn", None) in {"eager", "sdpa"}
-    )
     return DispatchModel(
-        model,
-        model if forward is None else forward,
-        frozenset(params),
-        variadic,
-        family,
-        replay,
-        family == "blt",
-        not mixed,
-        full_prefill,
+        model, model if forward is None else forward, frozenset(params), variadic, traits,
+        inputs.suppress_token_ids,
     )

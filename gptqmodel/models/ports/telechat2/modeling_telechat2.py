@@ -15,6 +15,7 @@ from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary as _rotate
 from gptqmodel_torch.telechat import telechat_rotary
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
@@ -192,6 +193,7 @@ class TelechatModel(TelechatModelBase):
 
 
 class Telechat2ForCausalLM(TelechatModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
 
     @classmethod

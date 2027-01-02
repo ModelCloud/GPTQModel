@@ -16,6 +16,7 @@ from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
 from gptqmodel_torch.lightning import lightning_blocks, lightning_head_rates
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import apply_rotary_pos_emb, rms_norm_with_float32_gain
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
 from ..rotary import RotaryEmbedding
@@ -639,6 +640,8 @@ class MiniCPMSALAModel(MiniCPMSALAModelBase):
 
 
 class MiniCPMSALAForCausalLM(MiniCPMSALAModelBase, GenerationMixin):
+    supports_default_dynamic_cache = False
+    text_traits = PAGED_TEXT
     config_class = MiniCPMSALAConfig
     base_model_prefix = "model"
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
@@ -676,10 +679,6 @@ class MiniCPMSALAForCausalLM(MiniCPMSALAModelBase, GenerationMixin):
 
     def set_decoder(self, decoder):
         self.model = inherit_module_node(self.model, decoder)
-
-    @classmethod
-    def _supports_default_dynamic_cache(cls):
-        return False
 
     def _prepare_cache_for_generation(
         self, generation_config, model_kwargs, generation_mode, batch_size, max_cache_length

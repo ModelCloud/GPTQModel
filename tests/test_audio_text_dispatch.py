@@ -114,6 +114,8 @@ def test_audio_conditioned_text_generation_matches_native(family):
         output = model.generate(ids, **extra, **oracle_args, max_new_tokens=3, do_sample=False)
         sequences = output if torch.is_tensor(output) else output.sequences
         expected.append(sequences[0, ids.size(1) :].tolist())
+    if family == "lfm3_omni":
+        model.config.model_type = "renamed_speech_model"
     dispatcher = _dispatch(model)
     seen = []
     hook = encoder.register_forward_hook(lambda *_args: seen.append(True))
@@ -153,6 +155,8 @@ def test_native_audio_towers_and_paged_conditioned_decode(family, frames):
         model_cls = getattr(models, name)
         config = config_cls.from_dict(spec["config"])
     model = model_cls.build(config, attn_implementation="eager").eval()
+    if is_omni:
+        model.config.model_type = "renamed_audio_wrapper"
     dispatcher = _dispatch(model)
     audio_id = (model.thinker if is_omni else model).config.audio_token_id
     prefix = [10, 4] if is_omni else [10]

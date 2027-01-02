@@ -37,9 +37,11 @@
      r"""
      use_bidirectional_attention (`str`, *optional*):
          Controls bidirectional attention behavior. When set to `"vision"`, vision tokens
-@@ -96,19 +97,19 @@
+@@ -95,20 +96,21 @@
+     """
  
      model_type = "gemma4_unified_text"
++    local_only_vision_bidirectionality = False
      base_model_tp_plan = {
 -        "layers.*.self_attn.q_proj": "colwise",
 -        "layers.*.self_attn.k_proj": "colwise",
@@ -65,7 +67,7 @@
          "layers": (["hidden_states", "attention_mask"], ["hidden_states"]),
          "norm": (["hidden_states"], ["hidden_states"]),
      }
-@@ -118,6 +119,7 @@
+@@ -118,6 +120,7 @@
      intermediate_size: int = 9216
      num_hidden_layers: int = 30
      num_attention_heads: int = 8
@@ -73,7 +75,7 @@
      num_key_value_heads: int = 4
      head_dim: int = 256
      hidden_activation: str = "gelu_pytorch_tanh"
-@@ -141,48 +143,6 @@
+@@ -141,48 +144,6 @@
      num_kv_shared_layers: int = 0
      use_double_wide_mlp: bool = False
  
@@ -122,7 +124,7 @@
      @property
      def kv_sharing_modes(self) -> list[str | None]:
          # In this case all layers are shared
-@@ -211,23 +171,10 @@
+@@ -211,23 +172,10 @@
  
          return kv_sharing_modes
  
@@ -150,7 +152,7 @@
      r"""
      patch_size (`int`, defaults to 16):
          Size of the image patches in pixels. Images are first patchified at this resolution.
-@@ -244,6 +191,8 @@
+@@ -244,6 +192,8 @@
          This is set by the composite config's text_config.hidden_size at runtime.
      """
  
@@ -159,7 +161,7 @@
      model_type = "gemma4_unified_vision"
  
      patch_size: int = 16
-@@ -272,7 +221,7 @@
+@@ -272,7 +222,7 @@
  
  @auto_docstring(checkpoint="google/gemma-4-12B-it")
  @strict

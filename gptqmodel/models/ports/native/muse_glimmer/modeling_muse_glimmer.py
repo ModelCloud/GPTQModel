@@ -9,6 +9,7 @@ from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.nn import rms_norm, rms_norm_with_float32_gain
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     BaseModelOutputWithPast,
@@ -392,6 +393,7 @@ class MuseGlimmerModel(Lfm3VlModel, MuseGlimmerModelBase):
 
 
 class MuseGlimmerForConditionalGeneration(Lfm3VlForConditionalGeneration, MuseGlimmerModelBase):
+    text_traits = PAGED_TEXT
     config_class = MuseGlimmerConfig
     model_class = MuseGlimmerModel
     output_class = MuseGlimmerCausalLMOutputWithPast

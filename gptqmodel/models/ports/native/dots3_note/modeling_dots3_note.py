@@ -8,6 +8,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import FEATURE, FLASH
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...rotary import PatternRotaryEmbedding
 from ...runtime import (
@@ -224,6 +225,7 @@ class Dots3NoteTextModel(Dots3NoteModelBase, mla.DeepseekV3Model):
 
 
 class Dots3NoteForCausalLM(Dots3NoteModelBase, mla.DeepseekV3ForCausalLM):
+    text_traits = PAGED_TEXT
     config_class = Dots3NoteTextConfig
     decoder_class = Dots3NoteTextModel
 
@@ -608,6 +610,7 @@ class Dots3NoteModel(Dots3NoteModelBase):
 
 
 class Dots3NoteForConditionalGeneration(Dots3NoteModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     input_modalities = ("image", "video", "audio", "text")
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
 

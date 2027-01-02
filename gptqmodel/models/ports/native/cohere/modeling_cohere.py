@@ -10,6 +10,7 @@ from gptqmodel_torch.attention import eager_grouped_attn as eager_attn_forward
 from gptqmodel_torch.attention import repeat_kv as repeat_kv
 from gptqmodel_torch.nn import rotate_adjacent_pairs as rotate_half
 from gptqmodel_torch.norm import center_last, normalize_rms
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...residual_paths import lpcd_gqa, lpcd_residual_paths, parallel_residual_paths
 from ...rotary import INTERLEAVED, RotaryEmbedding
@@ -197,6 +198,7 @@ class CohereModel(CohereModelBase):
 
 
 class CohereForCausalLM(CohereModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     decoder_model_class = CohereModel
     lm_output_class = CausalLMOutputWithPast
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}

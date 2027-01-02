@@ -9,6 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import FLASH
+from gptqmodel_torch.text_traits import PAGED_TEXT
 from gptqmodel_torch.trocr_positions import TokenPositions
 
 from ..marian.modeling import MarianDecoderLayer, MarianEncoderLayer
@@ -104,6 +105,7 @@ class FSMTModel(nn.Module):
 
 
 class FSMTForConditionalGeneration(BartModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     config_class = FSMTConfig
     attn_features = BartModelBase.attn_features - FLASH
     no_split_modules = ["MarianEncoderLayer", "MarianDecoderLayer"]

@@ -1,9 +1,12 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 """Top-level embedding, model lifecycle and generation argument routing for Qwen Omni."""
+from gptqmodel_torch.media_config import ConditionalInputTraits
 
 
 class OmniGeneration:
+    conditional_input_traits = ConditionalInputTraits(decoder_path="thinker", text_decoder_path="thinker")
+
     def __init__(self, config):
         super().__init__(config)
         self.thinker = self.thinker_class(config.thinker_config)

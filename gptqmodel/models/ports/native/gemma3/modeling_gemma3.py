@@ -11,6 +11,7 @@ from gptqmodel_torch.attention import softcapped_eager_attn as eager_attn_forwar
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
 from gptqmodel_torch.qwen_delta import OffsetRMSNorm
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...rotary import PatternRotaryEmbedding
 from ...runtime import (
@@ -171,6 +172,7 @@ class Gemma3TextModel(Gemma3ModelBase):
 
 
 class Gemma3ForCausalLM(Gemma3ModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     config_class = Gemma3TextConfig
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()
@@ -295,6 +297,7 @@ class Gemma3Model(Gemma3ModelBase):
 
 
 class Gemma3ForConditionalGeneration(Gemma3ModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head(pipeline=False, fsdp=False)
     attn_features = Gemma3ModelBase.attn_features - FLASH

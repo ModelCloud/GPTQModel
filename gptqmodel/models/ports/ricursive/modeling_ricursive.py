@@ -15,6 +15,7 @@ from gptqmodel.models.ports.ricursive.configuration_ricursive import RicursiveCo
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
 from gptqmodel_torch.llama_layers import LlamaRMSNorm, clamped_glu
 from gptqmodel_torch.ricursive import ripple_attn_gate, ripple_rotary, ripple_value_input
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..runtime import (
     BaseModelOutputWithPast,
@@ -380,6 +381,7 @@ class RicursiveModel(RicursiveModelBase):
 
 class RicursiveForCausalLM(RicursiveModelBase, GenerationMixin):
     # Transformers 5 target-to-source tied-weight ownership.
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     # Transformers 5 no longer injects `GenerationMixin`; it is inherited explicitly.

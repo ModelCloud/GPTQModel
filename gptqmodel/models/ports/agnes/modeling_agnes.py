@@ -30,6 +30,7 @@ from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA
 from gptqmodel_torch.llava import _ImageTokenDecoder
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
@@ -981,6 +982,7 @@ class AgnesModel(AgnesModelBase):
 @auto_docstring
 class AgnesForCausalLM(AgnesModelBase, GenerationMixin):
     """Text-only head over `AgnesTextModel`."""
+    text_traits = PAGED_TEXT
 
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head(fsdp=False)
@@ -1032,6 +1034,7 @@ class AgnesForCausalLM(AgnesModelBase, GenerationMixin):
 
 
 class AgnesForConditionalGeneration(AgnesModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
     accepts_loss_kwargs = False
     config: AgnesConfig

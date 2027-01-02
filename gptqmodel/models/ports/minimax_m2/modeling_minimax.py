@@ -11,6 +11,7 @@ from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_masked_grouped_attn
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...dispatch import is_dispatch_cache
 from ..native.minimax.modeling_minimax import (
@@ -241,6 +242,7 @@ class MiniMaxText01Model(MiniMaxModel):
 
 
 class MiniMaxText01ForCausalLM(MiniMaxForCausalLM):
+    text_traits = PAGED_TEXT
     config_class = MiniMaxText01Config
 
     def __init__(self, config):

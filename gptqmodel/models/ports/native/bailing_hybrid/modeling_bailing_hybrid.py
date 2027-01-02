@@ -7,6 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.nn import rms_norm
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import OutputRecorder
 from .._qwen_delta import apply_mask_to_padding_states
@@ -230,4 +231,5 @@ class BailingHybridModel(BailingHybridModelBase, mla.DeepseekV3Model):
 
 
 class BailingHybridForCausalLM(BailingHybridModelBase, mla.DeepseekV3ForCausalLM):
+    text_traits = PAGED_TEXT
     decoder_class = BailingHybridModel

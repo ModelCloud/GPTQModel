@@ -535,3 +535,24 @@ def test_aligned_loss_with_accumulation_count(keep):
     output = model(ids, labels=ids, logits_to_keep=keep, shift_labels=targets, num_items_in_batch=6, use_cache=False)
     expected = torch.nn.functional.cross_entropy(output.logits.float().transpose(1, 2), targets, reduction="sum") / 6
     torch.testing.assert_close(output.loss, expected)
+
+
+@pytest.mark.parametrize("layout", ["dense", "mla_dense_q"])
+@torch.inference_mode()
+def test_mixed_layer_attn_drives_cache_mask_and_rotary(layout):
+    cfg = tiny_config(layout, num_hidden_layers=3, layer_attn=["dense", "recurrent", "latent"])
+    cfg = BailingConfig.from_dict(cfg.to_dict())
+    cfg.model_type = "renamed"
+    model = BailingForCausalLM(cfg).eval()
+    ids = torch.tensor([[7, 6, 3, 9]])
+    expected = model(ids, use_cache=False).logits[:, -1:]
+    cache = model(ids[:, :-1], use_cache=True).cache
+    assert set(recurrent_states(cache)) == {1}
+    actual = model(ids[:, -1:], cache=cache, use_cache=True).logits
+    torch.testing.assert_close(actual, expected, atol=2e-6, rtol=2e-6)
+
+
+@pytest.mark.parametrize("layout", [["dense"], ["dense", "unknown"], ["recurrent", "recurrent"]])
+def test_invalid_layer_attn_layout(layout):
+    with pytest.raises(ValueError):
+        tiny_config(layer_attn=layout)

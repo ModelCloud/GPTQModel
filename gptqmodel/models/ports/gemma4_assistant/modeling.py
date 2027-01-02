@@ -8,6 +8,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ..configuration import ModelingConfig
 from ..model_entry import TypedModelBase
 from ..native.gemma4.configuration_gemma4 import Gemma4TextConfig
@@ -71,6 +73,8 @@ class OrderedVocabulary(nn.Module):
 
 
 class Gemma4AssistantForCausalLM(TypedModelBase, GenerationMixin):
+    consumes_shared_kv_states = True
+    text_traits = PAGED_TEXT
     config_class = Gemma4AssistantConfig
     model_class = Gemma4TextModel
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
@@ -122,6 +126,7 @@ class Gemma4AssistantForCausalLM(TypedModelBase, GenerationMixin):
 
 
 class Gemma4UnifiedAssistantForCausalLM(Gemma4AssistantForCausalLM):
+    text_traits = PAGED_TEXT
     config_class = Gemma4UnifiedAssistantConfig
     model_class = Gemma4UnifiedTextModel
 

@@ -394,7 +394,7 @@ def test_enable_rejects_sliding_window_layout(loaded_models):
 def test_enable_rejects_nonstandard_cache_model(loaded_models, monkeypatch):
     # Ports with their own generation cache, such as Brumby, use this capability.
     _, quant = loaded_models
-    monkeypatch.setattr(quant.model, "_supports_default_dynamic_cache", lambda: False)
+    monkeypatch.setattr(quant.model, "supports_default_dynamic_cache", False)
     with pytest.raises(ValueError, match="standard dynamic cache"):
         quant.configure_kv(KVCacheConfig(quantization=_DEFAULT_KV))
 

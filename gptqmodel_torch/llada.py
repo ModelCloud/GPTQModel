@@ -9,6 +9,7 @@ import torch
 from .bailing import _PackedGroupedAttn
 from .deepseek import _RoutedMLP
 from .diffusion_dispatch import DiffusionDispatch
+from .diffusion_traits import DiffusionTraits, Sampling
 from .dispatch import _BatchCache, _Page
 from .llada_sampling import LLADA_VERSIONS, LLaDA2Generation, block_visibility, prepare_attn_mask
 from .llama import _MLP, _Layer, _rotary, _StandaloneDecoder
@@ -188,6 +189,8 @@ class _LladaRefiner(LLaDA2Generation):
 
 class StandaloneLlada2(_StandaloneDecoder, LLaDA2Generation):
     """Standalone inference using the pinned LLaDA2 block generation policy."""
+    diffusion_traits = DiffusionTraits(Sampling.EDIT, incremental=True)
+
 
     family = "llada2_moe"
     layer_class = _LladaLayer

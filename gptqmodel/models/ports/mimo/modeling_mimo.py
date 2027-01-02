@@ -12,6 +12,8 @@ rotary pair; speculative decoding and MTP training are not implemented here.
 import torch
 from torch import nn
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ..native.qwen2.modeling_qwen2 import (
     Qwen2Attn,
     Qwen2ForCausalLM,
@@ -84,6 +86,7 @@ class MiMoModel(Qwen2Model):
 
 
 class MiMoForCausalLM(Qwen2ForCausalLM):
+    text_traits = PAGED_TEXT
     config_class = MiMoConfig
 
     def __init__(self, config: MiMoConfig):

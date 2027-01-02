@@ -11,6 +11,7 @@ from torch.nn import functional as F
 from gptqmodel.capabilities import EAGER
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import softcapped_eager_attn
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..internvl_chat.modeling_intern_vit import DropPath
 from ..mbart.configuration import MBartStackConfig
@@ -272,6 +273,8 @@ class DonutVisionEncoder(TypedModelBase):
 
 
 class DonutForConditionalGeneration(VisionEncoderDecoderBase):
+    preserve_decoder_prefix = True
+    text_traits = PAGED_TEXT
     config_class = DonutConfig
     no_split_modules = ["DonutVisionLayer", "Speech2TextLayer"]
     _tied_weights_keys = {"lm_head.weight": "decoder.token_embedding.weight"}

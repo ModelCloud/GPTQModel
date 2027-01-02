@@ -6,6 +6,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ..mellum import MellumModelBase
 from ..native.laguna.modeling_laguna import LagunaRotaryEmbedding
 from ..native.llama.configuration_llama import LlamaConfig
@@ -278,6 +280,7 @@ class ZayaModel(MellumModelBase):
 
 
 class ZayaForCausalLM(Qwen3MoeForCausalLM, MellumModelBase):
+    text_traits = PAGED_TEXT
     _can_set_experts_implementation = Qwen3MoeForCausalLM._can_set_experts_implementation
     config_class = ZayaConfig
     no_split_modules = ZayaModel.no_split_modules

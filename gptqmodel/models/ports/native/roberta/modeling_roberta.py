@@ -10,6 +10,7 @@ from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import encoder_eager_attn as eager_attn_forward
 from gptqmodel_torch.nn import positions_from_nonpadding_ids
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     BaseModelOutputWithPastAndCrossAttentions,
@@ -358,6 +359,7 @@ class _RobertaLanguageModel(RobertaModelBase):
 
 
 class RobertaForCausalLM(_RobertaLanguageModel, GenerationMixin):
+    text_traits = PAGED_TEXT
     @can_return_tuple
     def forward(
         self,

@@ -13,6 +13,7 @@ from torch.nn import functional as F
 from gptqmodel_torch.llava import _ImageTokenDecoder
 from gptqmodel_torch.model_nodes import describe_multimodal_model, inherit_module_node
 from gptqmodel_torch.nn import rotate_adjacent_pairs
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..native.auto import NativeModelBase
 from ..native.auto.checkpoint import canonical_checkpoint_load_config
@@ -304,6 +305,7 @@ class _StepRoboticsCheckpointLoad:
 class Step3VL10BForCausalLM(
     _StepRoboticsCheckpointLoad, NativeModelBase, GenerationMixin
 ):
+    text_traits = PAGED_TEXT
     config_class = StepRoboticsConfig
     _tied_weights_keys = {}
     no_split_modules = ["Qwen3DecoderLayer", "StepRoboticsVisionBlock"]

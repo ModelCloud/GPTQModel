@@ -3,41 +3,45 @@
 """Qwen3 Omni text, multilayer speech codes and waveform generation."""
 
 import torch
+
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ...runtime import GenerationMixin
 from .._qwen_omni_generation import OmniGeneration
-from .configuration_qwen3_omni_moe import (  # noqa: F401 (configuration exports)
-    Qwen3OmniMoeAudioEncoderConfig,
-    Qwen3OmniMoeVisionEncoderConfig,
-    Qwen3OmniMoeTextConfig,
-    Qwen3OmniMoeThinkerConfig,
-    Qwen3OmniMoeTalkerCodePredictorConfig,
-    Qwen3OmniMoeTalkerTextConfig,
-    Qwen3OmniMoeTalkerConfig,
-    Qwen3OmniMoeCode2WavConfig,
-    Qwen3OmniMoeConfig,
-)
 from .base import (
     Qwen3OmniMoeModelBase,
     Qwen3OmniMoeModelBaseForConditionalGeneration,
     Qwen3OmniMoeThinkerTextModelBase,
 )
+from .code2wav import Qwen3OmniMoeCode2Wav, Qwen3OmniMoeCode2WavDecoderBlock, Qwen3OmniMoeCode2WavTransformerModel
+from .configuration_qwen3_omni_moe import (  # noqa: F401 (configuration exports)
+    Qwen3OmniMoeAudioEncoderConfig,
+    Qwen3OmniMoeCode2WavConfig,
+    Qwen3OmniMoeConfig,
+    Qwen3OmniMoeTalkerCodePredictorConfig,
+    Qwen3OmniMoeTalkerConfig,
+    Qwen3OmniMoeTalkerTextConfig,
+    Qwen3OmniMoeTextConfig,
+    Qwen3OmniMoeThinkerConfig,
+    Qwen3OmniMoeVisionEncoderConfig,
+)
+from .talker import (
+    Qwen3OmniMoeTalkerCodePredictorModel,
+    Qwen3OmniMoeTalkerCodePredictorModelForConditionalGeneration,
+    Qwen3OmniMoeTalkerForConditionalGeneration,
+    Qwen3OmniMoeTalkerModel,
+)
 from .thinker import (  # noqa: F401 (encoder exports)
+    Qwen3OmniMoeAudioEncoder,
     Qwen3OmniMoeThinkerForConditionalGeneration,
     Qwen3OmniMoeThinkerModel,
     Qwen3OmniMoeThinkerTextModel,
     Qwen3OmniMoeVisionEncoder,
-    Qwen3OmniMoeAudioEncoder,
 )
-from .talker import (
-    Qwen3OmniMoeTalkerForConditionalGeneration,
-    Qwen3OmniMoeTalkerModel,
-    Qwen3OmniMoeTalkerCodePredictorModel,
-    Qwen3OmniMoeTalkerCodePredictorModelForConditionalGeneration,
-)
-from .code2wav import Qwen3OmniMoeCode2Wav, Qwen3OmniMoeCode2WavTransformerModel, Qwen3OmniMoeCode2WavDecoderBlock
 
 
 class Qwen3OmniMoeForConditionalGeneration(OmniGeneration, Qwen3OmniMoeModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     config_class = Qwen3OmniMoeConfig
     thinker_class = Qwen3OmniMoeThinkerForConditionalGeneration
     talker_class = Qwen3OmniMoeTalkerForConditionalGeneration

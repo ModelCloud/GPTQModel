@@ -5,21 +5,23 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from ...runtime import initialization as init
-from ...runtime import DynamicCache
-from ...runtime import create_causal_mask, create_recurrent_attn_mask
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...dbrx_ops import eager_attn_forward
 from ...runtime import (
+    DynamicCache,
     GenericForSequenceClassification,
     GradientCheckpointingLayer,
     MoeModelOutputWithPast,
     OutputRecorder,
     capture_outputs,
+    create_causal_mask,
+    create_recurrent_attn_mask,
     merge_with_config_defaults,
 )
+from ...runtime import initialization as init
 from ..mamba_scan import parallel_mamba_scan, should_parallel_mamba_scan
 from ..mistral import modeling_mistral as mistral
 from ..mixtral import modeling_mixtral as mixtral
@@ -275,6 +277,7 @@ class JambaModel(JambaModelBase):
 
 
 class JambaForCausalLM(JambaModelBase, mixtral.MixtralForCausalLM):
+    text_traits = PAGED_TEXT
     decoder_class = JambaModel
 
 

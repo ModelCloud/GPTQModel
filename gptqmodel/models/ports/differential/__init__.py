@@ -9,6 +9,7 @@ from torch.nn import functional as F
 from gptqmodel.capabilities import FEATURE, FLASH
 from gptqmodel_torch.bitnet_ops import bitnet_input, normalize_online_source, ternary_weights
 from gptqmodel_torch.diffllama_attention import DifferentialMaps
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.llama.modeling_llama import (
@@ -162,6 +163,7 @@ class BitNetModel(DiffLlamaModel):
 
 
 class DiffLlamaForCausalLM(LlamaModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     forward = LlamaForCausalLM.forward
     _tied_weights_keys = LlamaForCausalLM._tied_weights_keys
     parallel_defaults = ParallelPlan.lm_head(fsdp=False)
@@ -179,5 +181,6 @@ class DiffLlamaForCausalLM(LlamaModelBase, GenerationMixin):
 
 
 class BitNetForCausalLM(DiffLlamaForCausalLM):
+    text_traits = PAGED_TEXT
     config_class = BitNetConfig
     backbone = BitNetModel

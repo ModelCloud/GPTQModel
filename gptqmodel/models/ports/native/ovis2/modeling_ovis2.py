@@ -8,6 +8,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ...runtime import (
     BaseModelOutput,
     BaseModelOutputWithPooling,
@@ -252,6 +254,7 @@ class Ovis2Model(ImageTokenDecoder, Ovis2ModelBase):
 
 
 class Ovis2ForConditionalGeneration(ImageTokenGeneration, Ovis2ModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     decoder_type = Ovis2Model
     output_type = Ovis2CausalLMOutputWithPast
 

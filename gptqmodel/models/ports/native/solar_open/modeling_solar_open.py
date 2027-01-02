@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Solar Open grouped-query decoder with shared and routed experts."""
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ...runtime import OutputRecorder
 from ..deepseek_v3 import modeling_deepseek_v3 as moe
 from ..llama.modeling_llama import (
@@ -72,6 +74,7 @@ class SolarOpenModel(SolarOpenModelBase, moe.DeepseekV3Model):
 
 
 class SolarOpenForCausalLM(SolarOpenModelBase, moe.DeepseekV3ForCausalLM):
+    text_traits = PAGED_TEXT
     decoder_class = SolarOpenModel
 
 

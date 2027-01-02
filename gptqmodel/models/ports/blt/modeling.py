@@ -29,6 +29,7 @@ from gptqmodel_torch.blt_ops import (
     positions as _positions,
 )
 from gptqmodel_torch.nn import rotate_pairs
+from gptqmodel_torch.text_traits import TextTraits
 
 from ..native.auto import NativeModelBase
 from ..native.llama.modeling_llama import (
@@ -332,6 +333,8 @@ class BltModel(NativeModelBase):
 
 
 class BltForCausalLM(NativeModelBase, GenerationMixin):
+    supports_default_dynamic_cache = False
+    text_traits = TextTraits(replay_prefix=True, independent_prefix_replay=True)
     config_class = BltConfig
     base_model_prefix = "model"
     no_split_modules = _Backbone.no_split_modules
@@ -350,10 +353,6 @@ class BltForCausalLM(NativeModelBase, GenerationMixin):
         return super().prepare_inputs_for_generation(
             input_ids, attention_mask=attention_mask, position_ids=position_ids, **kwargs
         )
-
-    @classmethod
-    def _supports_default_dynamic_cache(cls):
-        return False
 
     def __init__(self, config):
         super().__init__(config)

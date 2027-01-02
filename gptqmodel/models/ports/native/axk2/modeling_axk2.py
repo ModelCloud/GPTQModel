@@ -9,6 +9,7 @@ from torch.nn import functional as F
 from gptqmodel_torch.attention import split_gated_query
 from gptqmodel_torch.axk2 import _AXK2GatedNorm, _AXK2GateMLP
 from gptqmodel_torch.mla import scaled_index_scores
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import OutputRecorder
 from ..deepseek_v3 import modeling_deepseek_v3 as mla
@@ -166,6 +167,7 @@ class AXK2Model(AXK2ModelBase, indexed.DeepseekV32Model):
 
 
 class AXK2ForCausalLM(AXK2ModelBase, mla.DeepseekV3ForCausalLM):
+    text_traits = PAGED_TEXT
     decoder_class = AXK2Model
 
 

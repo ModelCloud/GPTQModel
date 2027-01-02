@@ -9,6 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
 from ..native.clip.modeling_clip import CLIPAttn, CLIPEncoder, CLIPEncoderLayer
@@ -111,6 +112,7 @@ class TrOCRVisionEncoder(TypedModelBase):
 
 
 class TrOCRForConditionalGeneration(VisionEncoderDecoderBase):
+    text_traits = PAGED_TEXT
     config_class = TrOCRImageTextConfig
     no_split_modules = ["TrOCRVisionLayer", "BartDecoderLayer"]
 

@@ -5,6 +5,7 @@
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
 from ..native.bart.modeling_bart import BartScaledWordEmbedding, shift_tokens_right
@@ -69,6 +70,7 @@ class M2M100Model(nn.Module):
 
 
 class M2M100ForConditionalGeneration(TypedModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     config_class = M2M100Config
     base_model_prefix = "model"
     attn_features = SDPA

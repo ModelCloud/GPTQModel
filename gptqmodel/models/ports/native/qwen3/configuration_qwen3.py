@@ -42,6 +42,7 @@ class Qwen3Config(TokenClassificationConfig):
     """
 
     model_type = "qwen3"
+    routes_experts = False
 
     # Default tensor parallel plan for base model `Qwen3`
     base_model_tp_plan = {

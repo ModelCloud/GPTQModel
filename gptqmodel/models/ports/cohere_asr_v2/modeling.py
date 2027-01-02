@@ -6,6 +6,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.nn import rotate_half
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..configuration import ModelingConfig
 from ..model_entry import TypedModelBase
@@ -204,6 +205,7 @@ class SpeechEncoder(CohereAsrV2Encoder):
 
 
 class CohereAsrV2ForConditionalGeneration(TypedModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     config_class = CohereAsrV2Config
     main_input_name = "input_features"
     _keys_to_ignore_on_load_unexpected = [r"^preprocessor\.featurizer\."]

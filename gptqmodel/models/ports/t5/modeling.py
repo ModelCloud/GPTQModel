@@ -11,6 +11,7 @@ from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import softcapped_eager_attn
 from gptqmodel_torch.baichuan_layers import RMSNorm
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
 from ..native.bart.modeling_bart import shift_tokens_right
@@ -390,6 +391,7 @@ class T5Model(T5EncoderDecoder):
 
 
 class T5ForConditionalGeneration(T5EncoderDecoder, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "encoder.token_embedding.weight"}
 
     def __init__(self, config):
@@ -422,6 +424,7 @@ class T5ForConditionalGeneration(T5EncoderDecoder, GenerationMixin):
 
 
 class MT5ForConditionalGeneration(T5ForConditionalGeneration):
+    text_traits = PAGED_TEXT
     config_class = MT5Config
 
     def _use_scaled_head(self):
@@ -429,4 +432,5 @@ class MT5ForConditionalGeneration(T5ForConditionalGeneration):
 
 
 class UMT5ForConditionalGeneration(T5ForConditionalGeneration):
+    text_traits = PAGED_TEXT
     config_class = UMT5Config

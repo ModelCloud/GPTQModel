@@ -192,6 +192,11 @@ def test_interns1_released_headers(moe, count, packed_projections, digest):
         model = decoder_class(config)(config)
     shapes, projections = _source_shapes(model)
     assert len(shapes) == count and len(projections) == packed_projections
+    # The released inventory digest predates the canonical decoder norm spelling.
+    assert any(".post_attn_layernorm." in key for key in shapes)
+    assert not any(".post_attention_layernorm." in key for key in shapes)
+    shapes = {key.replace(".post_attn_layernorm.", ".post_attention_layernorm."): shape
+              for key, shape in shapes.items()}
     assert sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest() == digest
 
 

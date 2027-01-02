@@ -16,6 +16,7 @@ from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.mla import deepseek_v3_topk
 from gptqmodel_torch.model_nodes import describe_multimodal_model, inherit_module_node
 from gptqmodel_torch.nn import apply_rotary_prefix, rotate_pairs
+from gptqmodel_torch.text_traits import PAGED_TEXT
 from gptqmodel_torch.vision_patches import patch_windows
 
 from ..model_entry import TypedModelBase
@@ -471,6 +472,7 @@ class _Projector(nn.Module):
 
 class KimiVLForConditionalGeneration(TypedModelBase, GenerationMixin):
     """Kimi-VL A3B-Instruct multimodal causal language model."""
+    text_traits = PAGED_TEXT
 
     config_class = KimiVLConfig
     attn_features = SDPA

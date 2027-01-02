@@ -6,6 +6,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ...runtime import (
     DynamicCache,
     MoeModelOutputWithPast,
@@ -156,6 +158,7 @@ class MiniMaxM2Model(MiniMaxM2ModelBase, MixtralModel):
 
 
 class MiniMaxM2ForCausalLM(MiniMaxM2ModelBase, MixtralForCausalLM):
+    text_traits = PAGED_TEXT
     decoder_class = MiniMaxM2Model
     forward = MixtralForCausalLM.forward
 

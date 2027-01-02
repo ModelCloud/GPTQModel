@@ -5,6 +5,8 @@ from collections import deque
 
 import torch
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ..native.minicpmv4_6.modeling_minicpmv4_6 import MiniCPMV4_6ForConditionalGeneration, MiniCPMV4_6Model
 from ..runtime import can_return_tuple
 from ..runtime.cache import cache_multimodal_rope_delta
@@ -103,6 +105,7 @@ class MiniCPMV4_7Model(MiniCPMV4_6Model):
 
 
 class MiniCPMV4_7ForConditionalGeneration(MiniCPMV4_6ForConditionalGeneration):
+    text_traits = PAGED_TEXT
     config_class = MiniCPMV4_7Config
     decoder_type = MiniCPMV4_7Model
 

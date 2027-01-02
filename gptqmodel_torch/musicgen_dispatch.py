@@ -12,14 +12,12 @@ from threading import Condition, Lock
 
 import torch
 
+from .audio_traits import AudioGeneration, audio_generation
 from .dimensions import dispatch_layers_hidden, dispatch_vocab
 from .dispatch import _BatchCache, _Page, _PrefixPageIndex
 from .encoder_decoder import _CrossAttnCache, _CrossLayer, _EncoderDecoderCache
 from .kv_policy import dispatch_batch_size
 from .speech_dispatch import SpeechBatcher
-
-
-MUSICGEN_MODEL_TYPES = frozenset({"musicgen_decoder", "musicgen_melody_decoder"})
 
 
 @dataclass
@@ -67,9 +65,10 @@ class MusicgenDispatch:
         self, model, *, batching=None, page_size=16, max_prefix_pages=256,
         generation_kwargs=None, forward_context=nullcontext,
     ):
-        self.config = model.codebook_config if isinstance(model.config, dict) else model.config
-        if self.config.model_type not in MUSICGEN_MODEL_TYPES or model.training:
+        self.kind = audio_generation(model)
+        if self.kind is None or not self.kind.is_music or model.training:
             raise ValueError("MusicgenDispatch requires an evaluation-mode MusicGen decoder")
+        self.config = model.codebook_config if isinstance(model.config, dict) else model.config
         self.vocab = dispatch_vocab(model.config)
         self.layers_hidden = dispatch_layers_hidden(model.config)
         self.codebooks = model.config["codebooks"] if isinstance(model.config, dict) else model.config.num_codebooks
@@ -216,7 +215,7 @@ class MusicgenDispatch:
         branches = len(first.rows)
         past = rows[0].position
         width = first.ids.size(1) - past
-        if first.condition is not None and self.config.model_type == "musicgen_melody_decoder":
+        if first.condition is not None and self.kind is AudioGeneration.MELODY_CODEBOOK:
             width += first.condition.size(1)
         page_count = (past + width + self.page_size - 1) // self.page_size
         for row in rows:

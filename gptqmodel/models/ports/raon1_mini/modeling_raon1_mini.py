@@ -52,6 +52,7 @@ from gptqmodel_torch.raon1_mini_ops import (
 from gptqmodel_torch.raon1_mini_ops import (
     torch_recurrent_rda as torch_recurrent_rda,
 )
+from gptqmodel_torch.text_traits import TextTraits
 
 from ..model_entry import TypedModelBase
 from ..runtime import (
@@ -364,13 +365,11 @@ class Raon1MiniPresencePenaltyLogitsProcessor:
 
 class Raon1MiniForCausalLM(Raon1MiniModelBase, GenerationMixin):
     """raon-1-mini causal language model with the untied ``lm_head``."""
+    # RDA conv windows and recurrent state require the Raon hybrid cache.
+    supports_default_dynamic_cache = False
+    text_traits = TextTraits(full_prefill=True)
 
     _tied_weights_keys = None
-
-    @classmethod
-    def _supports_default_dynamic_cache(cls) -> bool:
-        # RDA conv windows and recurrent state require the Raon hybrid cache.
-        return False
 
     def generate(self, *args, presence_penalty: float | None = None, **kwargs):
         # GenerationConfig rejects keys it does not define, so carry this one in ourselves.

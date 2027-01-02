@@ -10,6 +10,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.log_mel_encoder import log_mel_embeddings
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     BaseModelOutput,
@@ -164,6 +165,7 @@ class Qwen2AudioModel(Qwen2AudioModelBase):
 
 
 class Qwen2AudioForConditionalGeneration(Qwen2AudioModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     def __init__(self, config):
         super().__init__(config)
         self.model = Qwen2AudioModel(config)

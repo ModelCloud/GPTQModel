@@ -10,6 +10,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from .activations import ACT2FN
+from .audio_traits import AudioGeneration
 from .bart import _SelfCache, _SourceLayer
 from .checkpoint import CheckpointIndexView, rename_checkpoint_prefixes
 from .checkpoint_inspection import checkpoint_config
@@ -80,7 +81,8 @@ class StandaloneMusicgen(MusicgenInputPreparation, nn.Module, metaclass=Standalo
             None, [], [_ARCHITECTURES[self.family]],
         ):
             raise ValueError("Expected a MusicGen or MusicGen Melody codebook decoder")
-        self.melody = self.family == "musicgen_melody_decoder"
+        self.audio_generation = (AudioGeneration.MELODY_CODEBOOK if self.family == "musicgen_melody_decoder"
+                                 else AudioGeneration.CODEBOOK)
         self.config = dict(config)
         self.config.setdefault("audio_channels", 1)
         self.config.setdefault("activation_function", "gelu")
@@ -95,7 +97,7 @@ class StandaloneMusicgen(MusicgenInputPreparation, nn.Module, metaclass=Standalo
             raise ValueError("MusicGen requires a terminal padding index and separate codebook heads")
 
         group = packed_group_size(self.config)
-        layer_config = dict(self.config, enable_bias=False, do_layer_norm_before=True, add_cross_attention=not self.melody)
+        layer_config = dict(self.config, enable_bias=False, do_layer_norm_before=True, add_cross_attention=self.audio_generation is AudioGeneration.CODEBOOK)
         activation = ACT2FN[options.activation_function]
         cross_linear = partial(packed_linear, layer_config, group_size=group)
         self.model = nn.Module()
@@ -191,7 +193,7 @@ class StandaloneMusicgen(MusicgenInputPreparation, nn.Module, metaclass=Standalo
         hidden = inputs_embeds
         if attention_mask is not None and attention_mask.size(0) != hidden.size(0):
             attention_mask = attention_mask.reshape(hidden.size(0), books, -1)[:, 0]
-        if condition is not None and self.melody:
+        if condition is not None and self.audio_generation is AudioGeneration.MELODY_CODEBOOK:
             hidden = torch.cat((condition, hidden), dim=1)
             if attention_mask is not None or encoder_attention_mask is not None:
                 prefix = hidden.new_ones(condition.shape[:2]) if encoder_attention_mask is None else encoder_attention_mask

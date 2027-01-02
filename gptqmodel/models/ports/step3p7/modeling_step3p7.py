@@ -19,6 +19,7 @@ from gptqmodel_torch.attention import eager_gqa_forward
 from gptqmodel_torch.model_nodes import describe_multimodal_model, describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import apply_partial_rotary_pos_emb
 from gptqmodel_torch.norm import offset_rms
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
 from ..rotary import PatternRotaryEmbedding
@@ -1157,6 +1158,7 @@ class Step3p7Model(TypedModelBase):
 
 
 class Step3p7ForConditionalGeneration(TypedModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     config_class = Step3p7Config
     base_model_prefix = "model"
     _tied_weights_keys = {

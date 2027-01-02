@@ -25,7 +25,9 @@ from gptqmodel_torch.openvla_ops import (
     insert_visual_tokens,
     unnormalize_action,
 )
+from gptqmodel_torch.text_traits import PAGED_TEXT
 from gptqmodel_torch.vision_transformer import vision_transformer
+from gptqmodel_torch.visual_prompt import VisualPreparation
 
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
@@ -68,6 +70,8 @@ class PrismaticCausalLMOutputWithPast(CausalLMOutputWithPast):
 
 
 class PrismaticForConditionalGeneration(TypedModelBase, GenerationMixin):
+    visual_preparation = VisualPreparation.PROJECTED_PATCH_INSERTION
+    text_traits = PAGED_TEXT
     config_class = PrismaticConfig
     base_model_prefix = ""
     main_input_name = "input_ids"
@@ -88,7 +92,7 @@ class PrismaticForConditionalGeneration(TypedModelBase, GenerationMixin):
         self.language_model = classes[config.text_config.model_type].build(
             config.text_config, attn_implementation=config.resolved_attn,
         )
-        if config.text_config.model_type == "phi":
+        if self.language_model.parallel_attn_mlp:
             # Phi runs attention and the MLP in parallel from one norm, so the
             # shared norm cannot absorb a scale for either branch alone, the
             # attention output never feeds `fc1`, and GELU separates fc1/fc2.
@@ -215,6 +219,7 @@ class PrismaticForConditionalGeneration(TypedModelBase, GenerationMixin):
 
 
 class OpenVLAForActionPrediction(PrismaticForConditionalGeneration):
+    text_traits = PAGED_TEXT
     config_class = OpenVLAConfig
 
     def __init__(self, config):

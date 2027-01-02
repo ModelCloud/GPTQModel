@@ -11,6 +11,7 @@ from threading import Lock
 
 import torch
 
+from .diffusion_traits import DiffusionTraits, Sampling
 from .dimensions import dispatch_layers_hidden, dispatch_vocab
 from .dispatch import (
     _BatchCache,
@@ -26,22 +27,15 @@ from .dispatch import (
 from .kv_policy import dispatch_batch_size
 
 
-_NEMOTRON_DIFFUSION = {"nemotron_labs_diffusion", "nemotron_labs_diffusion_vlm"}
-
-
 def _config_value(config, name, default=None):
     return config.get(name, default) if isinstance(config, dict) else getattr(config, name, default)
 
 
 def supports_diffusion_dispatch(model):
-    family = _config_value(getattr(model, "config", None), "model_type", "").lower()
-    if family == "diffusion_gemma":
-        return callable(getattr(model, "_generate_canvases", None)) or callable(getattr(model, "_denoising_step", None))
-    if family in _NEMOTRON_DIFFUSION:
-        return callable(getattr(model, "_generate_blocks", None))
-    if family == "dream":
-        return callable(getattr(model, "diffusion_generate", None))
-    return family == "llada2_moe" and callable(getattr(model, "generate", None))
+    traits = getattr(model, "diffusion_traits", None)
+    if traits is not None and not isinstance(traits, DiffusionTraits):
+        raise TypeError("diffusion_traits must be DiffusionTraits")
+    return traits is not None
 
 
 @dataclass(eq=False)
@@ -224,9 +218,8 @@ def gemma_encoder_masks(text_config, cache, position, query_length, dtype, visio
 def _gemma_canvases(model, ids, budget, _eos, options, page_size, prefix_index):
     """Yield between encoder and denoiser passes, and expose only accepted complete canvases."""
 
-    native = getattr(model, "_generate_canvases", None)
-    if native is not None:
-        yield from native(ids, budget, options, page_size, prefix_index)
+    if model.diffusion_traits.incremental:
+        yield from model._generate_canvases(ids, budget, options, page_size, prefix_index)
         return
     batch, prompt_length = ids.shape
     width = model.config.canvas_length
@@ -293,7 +286,7 @@ def _nemotron_blocks(model, ids, budget, eos, options, page_size, prefix_index, 
         # of the requested budget when the caller did not specify a width.
         from math import gcd
         opts["block_length"] = gcd(budget, _config_value(model.config, "block_size", 32))
-    if isinstance(model.config, dict):
+    if model.diffusion_traits.incremental:
         yield from model._generate_blocks(
             ids, max_new_tokens=budget, page_size=page_size, eos_token_ids=eos,
             prefix_index=prefix_index, prompt_key=prompt_key, **opts,
@@ -307,9 +300,9 @@ def _nemotron_blocks(model, ids, budget, eos, options, page_size, prefix_index, 
 
 def _native_refinement(model, ids, budget, eos, options, page_size, prefix_index):
     """Dream refines a bidirectional sequence; LLaDA2 uses its checkpoint's version-specific edit loop."""
-    if _config_value(model.config, "model_type").lower() == "dream":
-        if (refine := getattr(model, "dispatch_refinement", None)) is not None:
-            yield from refine(ids, budget, options)
+    if model.diffusion_traits.sampling is Sampling.SEQUENCE:
+        if model.diffusion_traits.incremental:
+            yield from model.dispatch_refinement(ids, budget, options)
             return
         output = model.diffusion_generate(ids, max_new_tokens=budget, **options)
         sequences = getattr(output, "sequences", output)
@@ -322,10 +315,9 @@ def _native_refinement(model, ids, budget, eos, options, page_size, prefix_index
     mask_id = _config_value(model.config, "mask_token_id")
     if mask_id is not None:
         options.setdefault("mask_id", mask_id)
-    refine = getattr(model, "dispatch_refinement", None)
     steps = (
         (model.generate(ids, gen_length=budget, **options),)
-        if refine is None else refine(ids, budget, options, page_size, prefix_index)
+        if not model.diffusion_traits.incremental else model.dispatch_refinement(ids, budget, options, page_size, prefix_index)
     )
     for output in steps:
         if output is not None and _config_value(model.config, "llada_version") == "2.0-mini-preview":
@@ -360,19 +352,19 @@ class DiffusionDispatch:
         self.model = model
         self.device = torch.device(model.device)
         self.stream = torch.cuda.current_stream(self.device) if self.device.type == "cuda" else None
-        self.family = _config_value(model.config, "model_type").lower()
+        self.traits = model.diffusion_traits
         # Bidirectional Nemotron prefill depends on the entire prompt. Gemma's
         # reduced-precision CUDA projections depend on the batch and suffix shape.
         exact_prefill = (
-            self.family in _NEMOTRON_DIFFUSION and isinstance(model.config, dict)
+            self.traits.sampling is Sampling.BLOCK and self.traits.incremental
         ) or (
-            self.family == "diffusion_gemma" and self.device.type == "cuda"
-            and callable(getattr(model, "_generate_canvases", None))
+            self.traits.sampling is Sampling.CANVAS and self.device.type == "cuda"
+            and self.traits.incremental
             and model.dtype in (torch.float16, torch.bfloat16)
         )
         prefix_type = _ExactPrefillIndex if exact_prefill else _PrefixPageIndex
         self._prefix = prefix_type(max_prefix_pages) if max_prefix_pages else None
-        text_config = _config_value(model.config, "text_config") if self.family == "diffusion_gemma" else model.config
+        text_config = _config_value(model.config, "text_config") if self.traits.sampling is Sampling.CANVAS else model.config
         self.vocab_size = dispatch_vocab(text_config)
         self.options = dict(generation_kwargs or {})
         self.processor_fields = getattr(model, "diffusion_processor_inputs", frozenset())
@@ -394,7 +386,7 @@ class DiffusionDispatch:
         tokens = tuple(map(index, input_ids))
         budget = index(max_new_tokens)
         eos = frozenset(map(index, eos_token_ids))
-        if self.family in _NEMOTRON_DIFFUSION and not eos:
+        if self.traits.sampling is Sampling.BLOCK and not eos:
             configured = self.options.get("eos_token_id", _config_value(self.model.config, "eos_token_id"))
             if configured is not None:
                 eos = frozenset([configured] if isinstance(configured, int) else configured)
@@ -439,7 +431,7 @@ class DiffusionDispatch:
         while self._waiting and room:
             first = self._waiting.popleft()
             rows = [first]
-            if self.family != "llada2_moe" and not first.processor_inputs:
+            if self.traits.sampling is not Sampling.EDIT and not first.processor_inputs:
                 for other in list(self._waiting):
                     if len(rows) == room:
                         break
@@ -456,9 +448,9 @@ class DiffusionDispatch:
                         tensor.record_stream(self.stream)
                 options = options | first.processor_inputs
             arguments = (self.model, ids, first.budget, first.eos, options, self.page_size)
-            if self.family == "diffusion_gemma":
+            if self.traits.sampling is Sampling.CANVAS:
                 steps = _gemma_canvases(*arguments, self._prefix)
-            elif self.family in _NEMOTRON_DIFFUSION:
+            elif self.traits.sampling is Sampling.BLOCK:
                 steps = _nemotron_blocks(*arguments, self._prefix, prompts)
             else:
                 steps = _native_refinement(*arguments, self._prefix)
@@ -482,7 +474,7 @@ class DiffusionDispatch:
                         for i, token in enumerate(values):
                             row.produced += 1
                             final_native_token = (
-                                self.family != "diffusion_gemma" and self.family not in _NEMOTRON_DIFFUSION
+                                self.traits.sampling not in {Sampling.CANVAS, Sampling.BLOCK}
                                 and i == len(values) - 1
                             )
                             done = row.produced == row.budget or token in row.eos or final_native_token

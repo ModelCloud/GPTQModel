@@ -40,6 +40,7 @@ from torch import nn
 from torch.nn.utils.parametrizations import weight_norm
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
 from ..native.llama.configuration_llama import LlamaConfig
@@ -104,6 +105,7 @@ class MiniCPMOModelBase(Qwen3ModelBase):
 
 
 class MiniCPMO(MiniCPMOModelBase):
+    text_traits = PAGED_TEXT
     def __new__(cls, config, *args, **kwargs):
         if cls is MiniCPMO and config.version == "2.6":
             from .modeling_minicpmo_26 import MiniCPMO26

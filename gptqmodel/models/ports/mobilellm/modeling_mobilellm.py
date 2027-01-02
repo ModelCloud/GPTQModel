@@ -20,6 +20,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
@@ -370,6 +371,9 @@ class MobileLLMModel(MobileLLMModelBase):
 
 
 class MobileLLMForCausalLM(MobileLLMModelBase, GenerationMixin):
+    # The model creates its own lazily growing cache with one slot per decoder use.
+    supports_default_dynamic_cache = False
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config: MobileLLMConfig):
@@ -382,11 +386,6 @@ class MobileLLMForCausalLM(MobileLLMModelBase, GenerationMixin):
         else:
             self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
-
-    @classmethod
-    def _supports_default_dynamic_cache(cls) -> bool:
-        # The model creates its own lazily growing cache with one slot per decoder use.
-        return False
 
     def get_output_embeddings(self):
         return self.model.token_embedding if self.config.share_embedding else self.lm_head

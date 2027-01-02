@@ -9,6 +9,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import FEATURE, SDPA
 from gptqmodel_torch.nn import sinusoidal_2d_positions
+from gptqmodel_torch.text_traits import PAGED_TEXT
 from gptqmodel_torch.visual_tokens import validate_media_groups
 
 from ..native.auto import NativeModelBase
@@ -284,6 +285,7 @@ class GraniteDoclingModel(NativeModelBase):
 
 
 class GraniteDoclingForConditionalGeneration(NativeModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     config_class = GraniteDoclingConfig
     attn_features = SDPA
     _keys_to_ignore_on_load_unexpected = [r"^mtp\."]

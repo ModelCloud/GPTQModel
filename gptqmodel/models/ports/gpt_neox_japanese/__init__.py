@@ -6,6 +6,7 @@ from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.model_nodes import inherit_module_node
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..native.gpt_neox.configuration_gpt_neox import GPTNeoXConfig
 from ..native.gpt_neox.modeling_gpt_neox import (
@@ -99,6 +100,7 @@ class GPTNeoXJapaneseModel(GPTNeoXModelBase):
 
 
 class GPTNeoXJapaneseForCausalLM(GPTNeoXModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     config_class = GPTNeoXJapaneseConfig
     base_model_prefix = "gpt_neox_japanese"
     no_split_modules = GPTNeoXJapaneseModel.no_split_modules

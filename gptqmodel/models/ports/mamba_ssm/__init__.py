@@ -9,6 +9,7 @@ from torch import nn
 
 from gptqmodel_torch.init_state import is_initialized
 from gptqmodel_torch.ssd_config import Zamba2MixerConfig
+from gptqmodel_torch.text_traits import PAGED_TEXT, TextTraits
 
 from ..native.falcon_mamba.configuration_falcon_mamba import FalconMambaConfig
 from ..native.falcon_mamba.modeling_falcon_mamba import (
@@ -142,6 +143,7 @@ class Mamba2Model(MambaModel):
 
 
 class MambaForCausalLM(FalconMambaModelBase, GenerationMixin):
+    text_traits = TextTraits(query_only_mask=True)
     forward = FalconMambaForCausalLM.forward
     get_input_embeddings = FalconMambaForCausalLM.get_input_embeddings
     set_input_embeddings = FalconMambaForCausalLM.set_input_embeddings
@@ -168,5 +170,6 @@ class MambaForCausalLM(FalconMambaModelBase, GenerationMixin):
 
 
 class Mamba2ForCausalLM(MambaForCausalLM):
+    text_traits = PAGED_TEXT
     config_class = Mamba2Config
     backbone_class = Mamba2Model

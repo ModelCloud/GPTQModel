@@ -286,6 +286,7 @@ class NemotronAsrStreamingEncoder(ParakeetModelBase):
 
 
 class NemotronAsrStreamingForRNNT(ParakeetForRNNT):
+    audio_generation = None  # Streaming encoder state requires a separate dispatcher.
     config_class = NemotronAsrStreamingConfig
     encoder_class = NemotronAsrStreamingEncoder
 

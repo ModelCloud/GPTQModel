@@ -153,6 +153,7 @@ def test_mllama_cached_image_cross_attention_matches_full_forward():
         },
     )
     model = MllamaForConditionalGeneration.build(config, attn_implementation="eager").eval()
+    model.config.model_type = "renamed_cross_attention_model"
     model.model.language_model.layers[1].cross_attn_attn_gate.fill_(1.0)
     tokens = torch.tensor([[config.image_token_index, 12, 13]])
     media = {

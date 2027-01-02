@@ -4,6 +4,8 @@
 
 from torch import nn
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ..native.olmo2.modeling_olmo2 import Olmo2Attn, Olmo2DecoderLayer, Olmo2RMSNorm, Olmo2RotaryEmbedding
 from ..native.olmoe.configuration_olmoe import OlmoeConfig
 from ..native.olmoe.modeling_olmoe import (
@@ -64,6 +66,7 @@ class FlexOlmoModel(OlmoeModelBase):
 
 
 class FlexOlmoForCausalLM(OlmoeModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     forward = OlmoeForCausalLM.forward
     _tied_weights_keys = OlmoeForCausalLM._tied_weights_keys
     parallel_defaults = ParallelPlan.lm_head()

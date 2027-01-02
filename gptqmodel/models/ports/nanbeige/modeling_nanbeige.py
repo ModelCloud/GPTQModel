@@ -23,6 +23,7 @@ from gptqmodel_torch.init_state import is_initialized
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_midpoint_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half  # noqa: F401
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
@@ -1062,6 +1063,7 @@ class NanbeigeDecoderLayer(GradientCheckpointingLayer):
 
 
 class NanbeigeModelBase(TypedModelBase):
+    supports_default_dynamic_cache = False
     config_class = NanbeigeConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -1072,10 +1074,6 @@ class NanbeigeModelBase(TypedModelBase):
         "hidden_states": OutputRecorder(NanbeigeHiddenStateTap, capture_initial_hidden_state=False),
         "attentions": OutputRecorder(NanbeigeAttn, index=1),
     }
-
-    @classmethod
-    def _supports_default_dynamic_cache(cls) -> bool:
-        return False
 
     @torch.no_grad()
     def _init_weights(self, module):
@@ -1340,6 +1338,7 @@ class NanbeigeModel(NanbeigeModelBase):
 
 
 class NanbeigeForCausalLM(NanbeigeModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {
         "lm_head.weight": "model.token_embedding.weight",
         "model.ngram_embeddings.token_embedding.weight": "model.token_embedding.weight",

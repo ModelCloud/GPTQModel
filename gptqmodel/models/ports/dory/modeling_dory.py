@@ -10,6 +10,7 @@ from torch import nn
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.dory import DoryL2Norm, dory_ffn_input, dory_gate, dory_interpolate
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..layer_rotary import LayerRotaryEmbedding
 from ..model_entry import TypedModelBase
@@ -190,6 +191,8 @@ class DoryLMHead(nn.Linear):
 
 
 class DoryForCausalLM(DoryModelBase, GenerationMixin):
+    supports_default_dynamic_cache = False
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     forward = LlamaForCausalLM.forward
 
@@ -207,10 +210,6 @@ class DoryForCausalLM(DoryModelBase, GenerationMixin):
         self.model = DoryModel(config)
         self.lm_head = DoryLMHead(config)
         self.post_init()
-
-    @classmethod
-    def _supports_default_dynamic_cache(cls):
-        return False
 
     def _prepare_cache_for_generation(self, generation_config, model_kwargs, *args, **kwargs):
         if generation_config.cache_implementation not in (None, "dynamic"):

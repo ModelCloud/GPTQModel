@@ -7,6 +7,7 @@ from torch import nn
 
 from gptqmodel.capabilities import EAGER, FLASH
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     BaseModelOutputWithPast,
@@ -213,6 +214,7 @@ class GPTNeoModel(GPTNeoModelBase):
 
 
 class GPTNeoForCausalLM(GPTNeoModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head(fsdp=False)
 

@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Dots1 checkpoint decoder implemented for GPT-QModel."""
 
-from ...runtime import create_masks_for_generate
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
-from ...runtime import OutputRecorder
+from ...runtime import OutputRecorder, create_masks_for_generate
 from ..deepseek_v3 import modeling_deepseek_v3 as mla
 from ..dense_attention import DenseGqaAttn
 from ..llama.modeling_llama import LlamaRotaryEmbedding
@@ -105,4 +105,5 @@ class Dots1Model(Dots1ModelBase, mla.DeepseekV3Model):
 
 
 class Dots1ForCausalLM(Dots1ModelBase, mla.DeepseekV3ForCausalLM):
+    text_traits = PAGED_TEXT
     decoder_class = Dots1Model

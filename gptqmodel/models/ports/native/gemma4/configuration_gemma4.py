@@ -126,6 +126,7 @@ class Gemma4TextConfig(Gemma4TextConfigMixin, GroupedConfigMixin, ModelingConfig
     PleConfig = GemmaPleConfig
     config_groups = {"ple": GemmaPleConfig}
     model_type = "gemma4_text"
+    local_only_vision_bidirectionality = True
     base_model_tp_plan = {
         "layers.*.self_attn.q": "colwise",
         "layers.*.self_attn.k": "colwise",

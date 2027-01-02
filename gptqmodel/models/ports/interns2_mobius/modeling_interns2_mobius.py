@@ -23,6 +23,7 @@ from gptqmodel_torch.model_nodes import (
     inherit_module_node,
 )
 from gptqmodel_torch.qwen3_vl_ops import Qwen3VLVisionMLP, Qwen3VLVisionPatchMerger
+from gptqmodel_torch.text_traits import PAGED_TEXT
 from gptqmodel_torch.vision_patches import SpatiotemporalPatchEmbedding
 
 from ..native._qwen2_vision import AxialRotaryEmbedding, apply_rotary_pos_emb_vision
@@ -928,6 +929,7 @@ class InternS2MobiusModel(InternS2MobiusModelBase):
 
 
 class InternS2MobiusForCausalLM(LeapQuantGenerationMixin, RoutedCausalLMForward, InternS2MobiusModelBase):
+    text_traits = PAGED_TEXT
     config_class = InternS2MobiusTextConfig
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
@@ -950,6 +952,7 @@ class InternS2MobiusForCausalLM(LeapQuantGenerationMixin, RoutedCausalLMForward,
 
 
 class InternS2MobiusForConditionalGeneration(LeapQuantGenerationMixin, InternS2MobiusModelBase):
+    text_traits = PAGED_TEXT
     config_class = InternS2MobiusConfig
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
     output_class = InternS2MobiusCausalLMOutputWithPast

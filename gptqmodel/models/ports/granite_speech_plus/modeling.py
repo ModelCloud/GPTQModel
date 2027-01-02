@@ -4,6 +4,8 @@
 
 import torch
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ..granite_speech.audio import GraniteSpeechEncoder
 from ..granite_speech.modeling import GraniteSpeechForConditionalGeneration, GraniteSpeechModel
 from .configuration import GraniteSpeechPlusConfig
@@ -24,5 +26,6 @@ class GraniteSpeechPlusModel(GraniteSpeechModel):
 
 
 class GraniteSpeechPlusForConditionalGeneration(GraniteSpeechForConditionalGeneration):
+    text_traits = PAGED_TEXT
     config_class = GraniteSpeechPlusConfig
     model_class = GraniteSpeechPlusModel

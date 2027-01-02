@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING
 import torch
 from torch import nn
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ..native.auto import NativeModel
 from ..native.kimi_k25.configuration_kimi_k25 import Kimi_K25Config
 from ..native.kimi_k25.modeling_kimi_k25 import (
@@ -59,6 +61,7 @@ class Kimi_K25Model(NativeKimiModel):
 
 
 class Kimi_K25ForConditionalGeneration(NativeKimiForConditionalGeneration):
+    text_traits = PAGED_TEXT
     def __init__(self, config):
         Kimi_K25ModelBase.__init__(self, config)
         self.model = Kimi_K25Model(config)

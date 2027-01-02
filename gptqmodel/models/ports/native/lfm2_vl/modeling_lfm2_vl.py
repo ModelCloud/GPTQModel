@@ -3,6 +3,7 @@
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.lfm2_vl import Lfm2VlMultiModalProjector
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     GenerationMixin,
@@ -87,6 +88,7 @@ class Lfm2VlModel(ImageTokenDecoder, Lfm2VlModelBase):
 
 
 class Lfm2VlForConditionalGeneration(ImageTokenGeneration, Lfm2VlModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     decoder_type = Lfm2VlModel
     output_type = Lfm2VlCausalLMOutputWithPast
 

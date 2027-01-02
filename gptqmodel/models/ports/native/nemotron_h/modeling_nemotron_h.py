@@ -12,6 +12,7 @@ from gptqmodel_torch.init_state import is_initialized
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 from gptqmodel_torch.norm import pre_norm_residual
 from gptqmodel_torch.ssd_config import Zamba2MixerConfig
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import GradientCheckpointingLayer, MoeModelOutputWithPast, OutputRecorder, use_experts_implementation
 from ...runtime import initialization as init
@@ -237,6 +238,7 @@ class NemotronHModel(NemotronHModelBase):
 
 
 class NemotronHForCausalLM(NemotronHModelBase, deepseek.DeepseekV3ForCausalLM):
+    text_traits = PAGED_TEXT
     decoder_class = NemotronHModel
     logits_in_fp32 = True
     _tied_weights_keys = {"lm_head.weight": "model.embeddings.weight"}

@@ -5,6 +5,7 @@ from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.moshi import MoshiProjection
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..inkling2_loop.conversion import CheckpointRename
 from ..native.llama.configuration_llama import LlamaConfig
@@ -92,6 +93,7 @@ class MoshiModel(LlamaModelBase):
 
 
 class MoshiForCausalLM(LlamaForCausalLM):
+    text_traits = PAGED_TEXT
     config_class = MoshiConfig
     no_split_modules = MoshiModel.no_split_modules
     _can_record_outputs = MoshiModel._can_record_outputs

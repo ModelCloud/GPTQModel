@@ -50,6 +50,7 @@ class Qwen3MoeConfig(InferredHeadDim, TokenClassificationConfig):
     """
 
     model_type = "qwen3_moe"
+    routes_experts = True
 
     attribute_map = {
         "num_experts": "num_local_experts",

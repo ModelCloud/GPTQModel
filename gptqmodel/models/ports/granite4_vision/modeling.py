@@ -11,6 +11,7 @@ from torch.nn import functional as F
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.nn import apply_rotary_pos_emb
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..blip2.modeling import Blip2QFormerModel
 from ..llava_next.geometry import content_slices, tile_grid
@@ -369,6 +370,7 @@ class Granite4VisionModel(TypedModelBase):
 
 
 class Granite4VisionForConditionalGeneration(TypedModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     config_class = Granite4VisionConfig
     base_model_prefix = "model"
     input_modalities = ("text", "image")

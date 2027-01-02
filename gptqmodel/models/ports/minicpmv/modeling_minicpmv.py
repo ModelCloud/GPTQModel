@@ -13,7 +13,9 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.text_traits import PAGED_TEXT
 from gptqmodel_torch.vision_transformer import vision_transformer
+from gptqmodel_torch.visual_prompt import VisualPreparation
 
 from ..model_entry import TypedModelBase
 from ..native.llama.modeling_llama import LlamaForCausalLM
@@ -28,6 +30,8 @@ from .vision import SiglipVisionTransformer
 
 
 class MiniCPMV(TypedModelBase, GenerationMixin):
+    visual_preparation = VisualPreparation.BOUNDED_IMAGE_EMBEDDINGS
+    text_traits = PAGED_TEXT
     config_class = MiniCPMVConfig
     base_model_prefix = ""
     main_input_name = "input_ids"

@@ -7,19 +7,20 @@ import math
 import torch
 from torch import nn
 from torch.nn import functional as F
-from ...runtime import initialization as init
-from ...runtime import DynamicCache
-from ...runtime import create_causal_mask
 
 from gptqmodel_torch.nn import rms_norm
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
+    DynamicCache,
     GradientCheckpointingLayer,
     MoeModelOutputWithPast,
     OutputRecorder,
     capture_outputs,
+    create_causal_mask,
     merge_with_config_defaults,
 )
+from ...runtime import initialization as init
 from ..deepseek_v3.modeling_deepseek_v3 import (
     DeepseekV3Attn,
     DeepseekV3Experts,
@@ -269,6 +270,7 @@ class KimiLinearModel(KimiLinearModelBase):
 
 
 class KimiLinearForCausalLM(KimiLinearModelBase, MixtralForCausalLM):
+    text_traits = PAGED_TEXT
     decoder_class = KimiLinearModel
 
 

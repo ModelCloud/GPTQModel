@@ -351,3 +351,19 @@ def test_all_boolean_and_disabled_replay_policies_are_unchanged(policy, padded):
         expected = expected & padding.bool()
         allowed = mask if mask.dtype == torch.bool else mask == 0
         assert torch.equal(allowed, expected[None, None])
+
+
+@pytest.mark.parametrize("unified", [False, True])
+def test_vision_group_scope_is_independent_of_checkpoint_alias(unified):
+    from gptqmodel.models.ports.native.gemma4_unified.modeling_gemma4_unified import resolve_gemma4_attn_masks
+
+    config = _text_model(unified, "vision").config
+    states = torch.zeros(1, 5, 32)
+    ids = torch.tensor([[0, 1, 1, 1, 0]])
+    positions = torch.arange(5).unsqueeze(0)
+    masks = resolve_gemma4_attn_masks(config, states, None, position_ids=positions, mm_token_type_ids=ids)
+    config.model_type = "alias"
+    config.text_config.model_type = "alias"
+    actual = resolve_gemma4_attn_masks(config, states, None, position_ids=positions, mm_token_type_ids=ids)
+    torch.testing.assert_close(actual, masks)
+    assert config.text_config.local_only_vision_bidirectionality is not unified

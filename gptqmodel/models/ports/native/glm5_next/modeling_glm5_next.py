@@ -10,6 +10,7 @@ from gptqmodel.capabilities import FEATURE, FLASH
 from gptqmodel.utils.leapquant import LeapQuantGenerationMixin, make_leapquant_cache, validate_leapquant_inputs
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.router_loss import load_balancing_loss_func
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     BaseModelOutputWithPooling,
@@ -603,6 +604,7 @@ class Glm5NextModel(Glm5NextModelBase, CompositeModel):
 
 
 class Glm5NextForConditionalGeneration(LeapQuantGenerationMixin, Glm5NextModelBase, ConditionalGeneration):
+    text_traits = PAGED_TEXT
     composite_class = Glm5NextModel
     output_class = MultimodalMoeCausalLMOutputWithPast
     _can_record_outputs = None

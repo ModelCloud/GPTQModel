@@ -22,6 +22,7 @@ from gptqmodel_torch.iquestloopcoder_ops import (
 )
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import rms_norm
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
 from ..rotary import RotaryEmbedding
@@ -473,6 +474,7 @@ class IQuestLoopCoderModel(IQuestLoopCoderModelBase):
 
 
 class IQuestLoopCoderForCausalLM(IQuestLoopCoderModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {}
 
     def __init__(self, config):

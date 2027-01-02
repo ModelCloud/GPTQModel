@@ -4,6 +4,8 @@
 
 from torch import nn
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ..native.granitemoe.configuration_granitemoe import GraniteMoeConfig
 from ..native.granitemoe.modeling_granitemoe import (
     GraniteMoeDecoderLayer,
@@ -33,6 +35,7 @@ class GraniteMoeSharedModel(GraniteMoeModel):
 
 
 class GraniteMoeSharedForCausalLM(GraniteMoeForCausalLM):
+    text_traits = PAGED_TEXT
     _can_set_experts_implementation = GraniteMoeModel._can_set_experts_implementation
     config_class = GraniteMoeSharedConfig
 

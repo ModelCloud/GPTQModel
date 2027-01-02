@@ -22,6 +22,7 @@ from torch import nn
 
 from gptqmodel.capabilities import ATTN, EAGER, FEATURE
 from gptqmodel.placement_policy import PlacementPolicy
+from gptqmodel_torch.execution_traits import CompileTraits
 from gptqmodel_torch.init_state import is_initialized, mark_initialized
 
 from ..rope_parameters import ROPE_INIT_FUNCTIONS
@@ -116,6 +117,7 @@ class ModelBase(_ParallelPlanMixin, PlacementPolicy, nn.Module):
     generation_config_class = GenerationConfig
     attn_features: frozenset[FEATURE] = EAGER
     stateful: bool = False
+    compile_traits = CompileTraits()
     supports_fullgraph: bool | None = None
     supports_gradient_checkpointing = False
     _can_record_outputs = {}
@@ -520,7 +522,7 @@ class ModelBase(_ParallelPlanMixin, PlacementPolicy, nn.Module):
 
     def get_compiled_call(self, compile_config: CompileConfig | None) -> Callable:
         """Return a ``torch.compile``'d ``__call__`` for the given config."""
-        if "llama4" in self.config.model_type:
+        if not self.compile_traits.decode:
             return self.__call__
         compile_config = compile_config or self._default_compile_config()
         # A port may use data-dependent control flow. Keep the caller's request
@@ -549,12 +551,12 @@ class ModelBase(_ParallelPlanMixin, PlacementPolicy, nn.Module):
         policy = getattr(self, "_execution_policy", None)
         if getattr(generation_config, "disable_compile", False):
             return self.__call__
-        if not policy or not policy.compile_prefill or "llama4" in self.config.model_type:
+        if not policy or not policy.compile_prefill or not self.compile_traits.prefill:
             return self.__call__
         cached = getattr(self, "_prefill_compile_cache", None)
         if cached is None or cached[0] != policy:
             config = CompileConfig(backend=policy.backend, mode=policy.mode,
-                                   dynamic=True if policy.compile_decode else None,
+                                   dynamic=True if policy.compile_decode and self.compile_traits.decode else None,
                                    fullgraph=policy.fullgraph and self.supports_fullgraph is not False)
             cached = (policy, self._compile_generation(config))
             self._prefill_compile_cache = cached

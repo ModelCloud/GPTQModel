@@ -20,7 +20,11 @@
      r"""
      ```python
      >>> from transformers import Qwen3Model, Qwen3Config
-@@ -44,18 +45,18 @@
+@@ -41,21 +42,22 @@
+     """
+ 
+     model_type = "qwen3"
++    routes_experts = False
  
      # Default tensor parallel plan for base model `Qwen3`
      base_model_tp_plan = {

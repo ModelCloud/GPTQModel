@@ -96,6 +96,7 @@ class Gemma4UnifiedTextConfig(Gemma4TextConfigMixin, ModelingConfig):
     """
 
     model_type = "gemma4_unified_text"
+    local_only_vision_bidirectionality = False
     base_model_tp_plan = {
         "layers.*.self_attn.q": "colwise",
         "layers.*.self_attn.k": "colwise",

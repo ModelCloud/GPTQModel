@@ -31,6 +31,7 @@ from torch import nn
 from gptqmodel.capabilities import SDPA
 from gptqmodel.models.dispatch import is_dispatch_cache
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.text_traits import TextTraits
 
 from ....utils.leapquant import (
     LeapQuantCacheMixin,
@@ -1136,9 +1137,8 @@ class KimiLinearModel(KimiModelBase):
 
 
 class KimiLinearForCausalLM(KimiModelBase, GenerationMixin):
-    @classmethod
-    def _supports_default_dynamic_cache(cls) -> bool:
-        return False
+    supports_default_dynamic_cache = False
+    text_traits = TextTraits(full_prefill=True)
 
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 

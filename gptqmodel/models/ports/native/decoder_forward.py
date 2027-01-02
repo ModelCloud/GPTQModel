@@ -45,6 +45,12 @@ class CausalMaskDecoderForward528(DenseDecoderForward):
     input_error = "Supply exactly one of input_ids and inputs_embeds."
 
 
+def layer_type_masks(layer_types, *args, **kwargs):
+    """Construct just the attention masks the decoder consumes, including prefix overrides."""
+    builders = {"full_attention": create_causal_mask, "sliding_attention": create_sliding_window_causal_mask}
+    return {kind: builders[kind](*args, **kwargs) for kind in set(layer_types)}
+
+
 class LayerTypeMaskDecoderForward:
     @merge_with_config_defaults
     @capture_outputs
@@ -61,8 +67,7 @@ class LayerTypeMaskDecoderForward:
         masks = attention_mask
         if not isinstance(masks, dict):
             mask_args = (self.config, states, attention_mask, cache, position_ids)
-            builders = {"full_attention": create_causal_mask, "sliding_attention": create_sliding_window_causal_mask}
-            masks = {kind: builders[kind](*mask_args) for kind in set(self.config.layer_types)}
+            masks = layer_type_masks(self.config.layer_types, *mask_args)
         positions = self.rotary_emb(states, position_ids)
         for kind, layer in zip(self.config.layer_types, self.layers):
             states = layer(states, attention_mask=masks[kind], position_ids=position_ids, cache=cache,

@@ -12,6 +12,7 @@ from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
 from gptqmodel_torch.router_loss import load_balancing_loss_func as load_balancing_loss_func
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...rotary import RotaryEmbedding
 from ...runtime import (
@@ -182,6 +183,7 @@ class Qwen2MoeModel(Qwen2MoeModelBase):
 
 
 class Qwen2MoeForCausalLM(RoutedCausalLMForward, Qwen2MoeModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()
 

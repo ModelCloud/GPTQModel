@@ -10,6 +10,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import FLASH, SDPA
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     BaseModelOutputWithPooling,
@@ -331,6 +332,7 @@ class MiniMaxM3VLTextModel(MiniMaxM3VLModelBase, mistral.MistralModel):
 
 
 class MiniMaxM3VLForCausalLM(MiniMaxM3VLModelBase, mistral.MistralForCausalLM):
+    text_traits = PAGED_TEXT
     attn_features = MiniMaxM3VLTextModel.attn_features
     config_class = MiniMaxM3VLTextConfig
     decoder_class = MiniMaxM3VLTextModel
@@ -621,6 +623,7 @@ class MiniMaxM3VLModel(MiniMaxM3VLModelBase):
 
 
 class MiniMaxM3SparseForConditionalGeneration(MiniMaxM3VLModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
 
     def __init__(self, config):

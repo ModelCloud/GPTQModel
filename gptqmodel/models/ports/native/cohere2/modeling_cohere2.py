@@ -4,6 +4,8 @@
 
 import torch
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ...residual_paths import lpcd_gqa, lpcd_residual_paths, parallel_residual_paths
 from ...runtime import (
     BaseModelOutputWithPast,
@@ -134,6 +136,7 @@ class Cohere2Model(CohereModel, Cohere2ModelBase):
 
 
 class Cohere2ForCausalLM(CohereForCausalLM, Cohere2ModelBase):
+    text_traits = PAGED_TEXT
     config_class = Cohere2Config
     decoder_model_class = Cohere2Model
 

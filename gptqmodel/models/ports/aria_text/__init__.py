@@ -6,6 +6,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..native.dense_mlp import ActivatedGatedMLP
 from ..native.llama.configuration_llama import LlamaConfig
@@ -121,6 +122,7 @@ class AriaTextModel(LlamaModelBase):
 
 
 class AriaTextForCausalLM(LlamaForCausalLM):
+    text_traits = PAGED_TEXT
     config_class = AriaTextConfig
     no_split_modules = AriaTextModel.no_split_modules
     _can_record_outputs = AriaTextModel._can_record_outputs
