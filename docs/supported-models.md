@@ -107,7 +107,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Janus-Pro-1B](#janus-pro-1b) | `janus` |
 | JAIS 2 | `jais2` |
 | Jamba / Jamba2 | `jamba` |
-| JetMoE | `jetmoe` |
+| JetMoE (causal LM and sequence classification) | `jetmoe` |
 | Jet-Nemotron 2B | `jet_nemotron` |
 | JEV decision models | `jev` |
 | K2-Horizon (Dense / MoVA) | `k2_horizon` |
