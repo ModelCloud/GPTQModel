@@ -498,7 +498,7 @@ from .definitions.moonshine_streaming import MoonshineStreamingQModel  # noqa: E
 from .definitions.canary import CanaryQModel  # noqa: E402
 from .definitions.speech_to_text import Speech2TextQModel  # noqa: E402
 from .definitions.seamless_m4t import SeamlessM4TQModel, SeamlessM4TTextQModel  # noqa: E402
-from .definitions.seamless_m4t_v2 import SeamlessM4Tv2QModel  # noqa: E402
+from .definitions.seamless_m4t_v2 import SeamlessM4Tv2QModel, SeamlessM4Tv2TextQModel  # noqa: E402
 from .definitions.speecht5 import SpeechT5QModel  # noqa: E402
 from .definitions.data2vec_audio import Data2VecAudioCTCQModel, data2vec_audio_definition  # noqa: E402
 from .definitions.unispeech_sat import UniSpeechSatCTCQModel, unispeech_sat_definition  # noqa: E402
@@ -1460,6 +1460,8 @@ def select_model_definition(model_type: str, config) -> type:
         return Swin2SRFeaturesQModel
     if model_type == "switch_transformers" and getattr(config, "architectures", None) == ["SwitchTransformersModel"]:
         return SwitchTransformersFeaturesQModel
+    if model_type == "seamless_m4t_v2" and getattr(config, "architectures", None) == ["SeamlessM4Tv2ForTextToText"]:
+        return SeamlessM4Tv2TextQModel
     if model_type == "swinv2":
         return swinv2_definition(getattr(config, "architectures", None))
     if model_type == "maskformer" and getattr(config, "architectures", None) == ["MaskFormerModel"]:

@@ -299,6 +299,11 @@ def local_model_loader_for_config(payload):
 
         return SwitchTransformersFeaturesQModel.loader
 
+    if payload.get("model_type") == "seamless_m4t_v2" and payload.get("architectures") == ["SeamlessM4Tv2ForTextToText"]:
+        from .definitions.seamless_m4t_v2 import SeamlessM4Tv2TextQModel
+
+        return SeamlessM4Tv2TextQModel.loader
+
     if payload.get("model_type") == "swin":
         from .definitions.swin import swin_definition
 
