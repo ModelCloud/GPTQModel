@@ -53,7 +53,20 @@ class MPNetTokenQModel(MPNetSequenceQModel):
     lm_head = "classifier"
 
 
+class MPNetQuestionAnsweringQModel(MPNetQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+    loader = replace(
+        MPNetQModel.loader, model_class="gptqmodel.models.ports.mpnet.modeling.MPNetForQuestionAnswering",
+    )
+    module_tree = ["mpnet", *MPNetQModel.module_tree]
+    calibration_device_modules = ("mpnet.embeddings", "mpnet.encoder.relative_attn_bias", "qa_outputs")
+    lm_head = "qa_outputs"
+
+
 def mpnet_definition(architectures):
+    if architectures == ["MPNetForQuestionAnswering"]:
+        return MPNetQuestionAnsweringQModel
     if architectures == ["MPNetForTokenClassification"]:
         return MPNetTokenQModel
     if architectures == ["MPNetForSequenceClassification"]:
