@@ -19,6 +19,7 @@ from gptqmodel import (
 from gptqmodel.models.definitions.deberta_v2 import (
     DebertaV2MaskedQModel,
     DebertaV2QModel,
+    DebertaV2QuestionAnsweringQModel,
     DebertaV2SequenceQModel,
     DebertaV2TokenQModel,
 )
@@ -28,6 +29,7 @@ from gptqmodel.models.ports.deberta_v2.checkpoint import checkpoint_key
 from gptqmodel.models.ports.deberta_v2.modeling import (
     DebertaV2Config,
     DebertaV2ForMaskedLM,
+    DebertaV2ForQuestionAnswering,
     DebertaV2ForSequenceClassification,
     DebertaV2ForTokenClassification,
     DebertaV2Model,
@@ -78,6 +80,7 @@ def test_deberta_v2_features(tmp_path, shared, relative):
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 @pytest.mark.parametrize("architecture, definition, settings", [
     (DebertaV2Model, DebertaV2QModel, {}),
+    (DebertaV2ForQuestionAnswering, DebertaV2QuestionAnsweringQModel, {}),
     (DebertaV2ForMaskedLM, DebertaV2MaskedQModel, {"legacy": True}),
     (DebertaV2ForMaskedLM, DebertaV2MaskedQModel, {"legacy": False}),
     (DebertaV2ForSequenceClassification, DebertaV2SequenceQModel, {"num_labels": 3}),
@@ -86,7 +89,9 @@ def test_deberta_v2_features(tmp_path, shared, relative):
 def test_deberta_v2_packed(tmp_path, method, architecture, definition, settings):
     _, batch = checkpoint(tmp_path, architecture=architecture, **settings)
     prefix = "" if architecture is DebertaV2Model else "deberta."
-    field = "last_hidden_state" if architecture is DebertaV2Model else "logits"
+    fields = ("last_hidden_state",) if architecture is DebertaV2Model else ("logits",)
+    if architecture is DebertaV2ForQuestionAnswering:
+        fields = ("start_logits", "end_logits")
     cpu = PlacementConfig(device="cpu")
     options = {
         "backend": BACKEND.TORCH, "hub": HubConfig(offline=True), "dtypes": DtypeConfig(compute=torch.bfloat16),
@@ -103,10 +108,10 @@ def test_deberta_v2_packed(tmp_path, method, architecture, definition, settings)
     assert len(targets) == 12
     assert all(name.startswith(prefix + "encoder.layer.") for name in targets)
     with torch.inference_mode():
-        before = wrapped(**batch)[field]
-        after = packed(**batch)[field]
-        assert torch.isfinite(after).all()
-        torch.testing.assert_close(after, before, atol=0, rtol=0)
+        before, after = wrapped(**batch), packed(**batch)
+        for field in fields:
+            assert torch.isfinite(after[field]).all()
+            torch.testing.assert_close(after[field], before[field], atol=0, rtol=0)
 
 
 @pytest.mark.parametrize("legacy", [True, False])
@@ -158,3 +163,19 @@ def test_deberta_v2_token_classification(tmp_path):
     embeds = native.get_input_embeddings()(batch["input_ids"])
     result = native(inputs_embeds=embeds, attention_mask=batch["attention_mask"], return_dict=False)
     torch.testing.assert_close(result[0], expected.logits)
+
+
+@torch.inference_mode()
+def test_deberta_v2_question_answering(tmp_path):
+    reference, batch = checkpoint(tmp_path, architecture=DebertaV2ForQuestionAnswering)
+    native = DebertaV2QuestionAnsweringQModel.loader.load(tmp_path, attn_implementation="eager").eval()
+    options = {
+        "start_positions": torch.tensor([[1], [12]]), "end_positions": torch.tensor([[3], [12]]),
+        "output_hidden_states": True, "output_attentions": True,
+    }
+    expected, actual = reference(**batch, **options), native(**batch, **options)
+    for key in ("start_logits", "end_logits", "loss", "hidden_states", "attentions"):
+        torch.testing.assert_close(actual[key], expected[key])
+    embeds = native.get_input_embeddings()(batch["input_ids"])
+    result = native(inputs_embeds=embeds, attention_mask=batch["attention_mask"], return_dict=False)
+    torch.testing.assert_close(result, (expected.start_logits, expected.end_logits))

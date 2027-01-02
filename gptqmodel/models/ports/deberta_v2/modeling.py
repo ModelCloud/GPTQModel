@@ -19,6 +19,7 @@ from ..runtime import (
     BaseModelOutput,
     GradientCheckpointingLayer,
     MaskedLMOutput,
+    QuestionAnsweringModelOutput,
     SequenceClassifierOutput,
     TokenClassifierOutput,
     can_return_tuple,
@@ -345,5 +346,30 @@ class DebertaV2ForTokenClassification(DebertaV2TaskModel):
         logits = self.classifier(self.dropout(encoded.last_hidden_state))
         return TokenClassifierOutput(
             logits=logits, loss=None if labels is None else aligned_cross_entropy(logits, labels),
+            hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
+
+
+class DebertaV2ForQuestionAnswering(DebertaV2TaskModel):
+    objective = Objective.QUESTION_ANSWERING
+
+    def __init__(self, config):
+        super().__init__(config)
+        if config.labels != 2:
+            raise ValueError("DeBERTa-v2 question answering requires two span scores per token")
+        self.qa_outputs = nn.Linear(config.hidden_size, 2)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, start_positions=None, end_positions=None, **kwargs):
+        encoded = self.deberta(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
+        )
+        start, end = self.qa_outputs(encoded.last_hidden_state).unbind(-1)
+        return QuestionAnsweringModelOutput(
+            loss=self.loss_function(start, end, start_positions, end_positions),
+            start_logits=start.contiguous(), end_logits=end.contiguous(),
             hidden_states=encoded.hidden_states, attentions=encoded.attentions,
         )
