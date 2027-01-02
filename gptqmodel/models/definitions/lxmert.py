@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import replace
+
 from gptqmodel import capabilities as caps
 
 from ..local import LocalModelLoader
@@ -51,3 +53,11 @@ class LxmertFeaturesQModel(LxmertQModel):
     calibration_device_modules = ("embeddings",)
     lm_head = "pooler"
     module_tree = LxmertQModel.module_tree[1:]
+
+
+class LxmertPreTrainingQModel(LxmertQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(LxmertQModel.loader, model_class="gptqmodel.models.ports.lxmert.modeling.LxmertForPreTraining")
+    lm_head = "cls.predictions.decoder"

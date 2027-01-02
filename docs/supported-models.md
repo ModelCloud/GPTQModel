@@ -231,7 +231,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Chinese CLIP vision](#chinese-clip-vision) | `chinese_clip_vision_model` |
 | [Chinese CLIP](#chinese-clip) | `chinese_clip` |
 | [LayoutLM Base, masked language modeling, document QA, token and document classification](#layoutlm-base) | `layoutlm` |
-| [LXMERT encoder](#lxmert-encoder), [LXMERT VQA](#lxmert-vqa) | `lxmert` |
+| [LXMERT encoder](#lxmert-encoder), [LXMERT pretraining](#lxmert-pretraining), [LXMERT VQA](#lxmert-vqa) | `lxmert` |
 | [VisualBERT encoder](#visualbert-encoder), [VisualBERT pretraining](#visualbert-pretraining), [VisualBERT VQA](#visualbert-vqa), [VisualBERT NLVR2](#visualbert-nlvr2), [VisualBERT VCR](#visualbert-vcr) | `visual_bert` |
 | [LayoutLMv3 Base](#layoutlmv3-base), [FUNSD token classification](#layoutlmv3-funsd), [document QA](#layoutlmv3-document-qa), [RVL-CDIP](#layoutlmv3-rvl-cdip) | `layoutlmv3` |
 | [BridgeTower retrieval, masked tokens and joint features](#bridgetower-retrieval) | `bridgetower` |
@@ -2603,6 +2603,18 @@ token IDs, region features, boxes and masks as for VQA. Read
 `language_output`, `vision_output` and `pooled_output` from
 `model.model(**inputs)`. GPTQ and plain AWQ pack the same 54 language
 projections as VQA. The encoder has no answer head.
+
+### LXMERT pretraining
+
+Set `architectures` to `["LxmertForPreTraining"]` in a local copy of
+[unc-nlp/lxmert-base-uncased](https://huggingface.co/unc-nlp/lxmert-base-uncased/tree/628572c96242d1496147beec1c13a1bb7869605d).
+Use `convert_bin=True` for the original weights. Supply the same inputs as
+[VQA](#lxmert-vqa). Read masked-token scores from `prediction_logits`,
+image-text matching scores from `cross_relationship_score` and 9,500 answer
+scores from `question_answering_score`. This route requires the answer head
+and supports inference only. GPTQ and plain AWQ pack the same 54 language
+projections as VQA. All prediction heads remain dense, including the visual
+prediction weights used only for training.
 
 ### LXMERT VQA
 

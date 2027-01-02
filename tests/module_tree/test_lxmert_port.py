@@ -21,7 +21,7 @@ from gptqmodel import (
 from gptqmodel.models.definitions.lxmert import LxmertQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.lxmert.configuration import LxmertConfig
-from gptqmodel.models.ports.lxmert.modeling import LxmertForQuestionAnswering
+from gptqmodel.models.ports.lxmert.modeling import LxmertForPreTraining, LxmertForQuestionAnswering
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
 
@@ -43,10 +43,11 @@ def test_lxmert_release():
 
 
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-def test_lxmert_reload(tmp_path, recipe):
+@pytest.mark.parametrize("model_cls", [LxmertForPreTraining, LxmertForQuestionAnswering])
+def test_lxmert_reload(tmp_path, recipe, model_cls):
     config = LxmertConfig(vocab_size=64, hidden_size=64, intermediate_size=128, num_attention_heads=4,
                               l_layers=2, r_layers=1, x_layers=1, visual_feat_dim=32, num_qa_labels=7)
-    native = LxmertForQuestionAnswering(config).eval()
+    native = model_cls(config).eval()
     state = native.state_dict()
     state["lxmert.encoder.layer.0.attention.self.query.weight"] = state.pop(
         "lxmert.encoder.layer.0.attention.self.q.weight"
@@ -73,6 +74,12 @@ def test_lxmert_reload(tmp_path, recipe):
         f"lxmert.encoder.layer.{i}.{path}" for i in range(2) for path in TARGETS
     }
     with torch.inference_mode():
+        assert type(packed.model) is model_cls
+        if model_cls is LxmertForPreTraining:
+            assert packed.model.get_output_embeddings().weight is packed.model.get_input_embeddings().weight
+            torch.testing.assert_close(dict(packed.model(**row)), dict(loaded.model(**row)), rtol=0, atol=0)
+            for key, weight in native.obj_predict_head.state_dict().items():
+                torch.testing.assert_close(packed.model.obj_predict_head.state_dict()[key], weight.bfloat16(), atol=0, rtol=0)
         result = packed.model(**row).question_answering_score
         assert result.shape == (1, 7) and result.isfinite().all()
         torch.testing.assert_close(result, loaded.model(**row).question_answering_score, rtol=0, atol=0)
@@ -131,3 +138,20 @@ def test_lxmert_features(tmp_path, recipe):
         for key in ("language_output", "vision_output", "pooled_output"):
             assert actual[key].isfinite().all()
             torch.testing.assert_close(actual[key], expected[key], rtol=0, atol=0)
+
+
+@torch.inference_mode()
+def test_lxmert_pretraining_heads():
+    reference = pytest.importorskip("transformers", minversion="5.26.0")
+    options = {"vocab_size": 64, "hidden_size": 64, "intermediate_size": 128, "num_attention_heads": 4,
+               "l_layers": 2, "r_layers": 1, "x_layers": 1, "visual_feat_dim": 32, "num_qa_labels": 7,
+               "num_attr_labels": 3, "num_object_labels": 5, "pad_token_id": 0}
+    oracle = reference.LxmertForPreTraining(reference.LxmertConfig(**options, attn_implementation="eager")).eval()
+    model = LxmertForPreTraining(LxmertConfig(**options)).eval()
+    model.load_state_dict({LxmertQModel.checkpoint_key_for_load(k): v for k, v in oracle.state_dict().items()})
+    inputs = {"input_ids": torch.tensor([[2, 3, 4, 0]]), "attention_mask": torch.tensor([[1, 1, 1, 0]]),
+              "visual_feats": torch.randn(1, 4, 32), "visual_pos": torch.rand(1, 4, 4),
+              "visual_attention_mask": torch.tensor([[1, 1, 1, 0]])}
+    torch.testing.assert_close(dict(model(**inputs)), dict(oracle(**inputs)))
+    with pytest.raises(ValueError, match="inference"):
+        model(**inputs, labels=inputs["input_ids"])

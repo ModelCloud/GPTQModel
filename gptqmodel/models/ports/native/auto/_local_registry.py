@@ -569,6 +569,7 @@ MULTIMODAL_LM = vendored.MULTIMODAL_LM | _CONDITIONAL | SPEECH_SEQ2SEQ | {
     "moss_transcribe_diarize": CAUSAL_LM["moss_transcribe_diarize"],
 }
 PRETRAINING = vendored.PRETRAINING | {k: _CONDITIONAL[k] for k in ("inkling2", "inkling2_loop")} | SPEECH_SEQ2SEQ | _entries({
+    "lxmert": "lxmert.modeling.LxmertForPreTraining",
     "fsmt": "fsmt.modeling.FSMTForConditionalGeneration",
 })
 AUDIO_TOKENIZATION = {"wavtokenizer": MODEL["wavtokenizer"]}
