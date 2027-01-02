@@ -3651,6 +3651,13 @@ with Image.open("scene.jpg") as image, torch.inference_mode():
     )[0]
 ```
 
+For query features, load a standalone `DFineModel` Nano checkpoint.
+For a 640 × 640 image, `last_hidden_state` holds 300 query vectors of width
+128. The three decoder layers use fixed encoder proposals. Their states
+are stacked along the first dimension of `intermediate_hidden_states`.
+Use `enc_topk_bboxes` for normalized proposals. The standalone checkpoint
+omits the decoder classification and box refinement heads.
+
 GPTQ and plain AWQ pack the six self-attention and feed-forward projections
 in the hybrid encoder. The HGNetV2 backbone, feature pyramid, class heads
 and iterative box-refinement decoder stay dense. Pass each processor output

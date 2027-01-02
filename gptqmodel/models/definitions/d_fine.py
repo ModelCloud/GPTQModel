@@ -2,11 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize D-FINE's intra-scale attention and feed-forward projections."""
 
+from dataclasses import replace
+
 from gptqmodel import capabilities as caps
 
 from ..base import BaseQModel
 from ..local import LocalModelLoader
-from ..ports.d_fine.checkpoint import checkpoint_key
+from ..ports.d_fine.checkpoint import checkpoint_key, feature_key
 
 
 class DFineQModel(BaseQModel):
@@ -37,3 +39,16 @@ class DFineQModel(BaseQModel):
 
     def awq_fold_declarations(self, layer):
         return []
+
+
+class DFineFeaturesQModel(DFineQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        DFineQModel.loader,
+        model_class="gptqmodel.models.ports.d_fine.features.DFineModel",
+        checkpoint_key_for_load=feature_key,
+    )
+    checkpoint_key_for_load = staticmethod(feature_key)
+    checkpoint_key_for_lazy_load = checkpoint_key_for_load

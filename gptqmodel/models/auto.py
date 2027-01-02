@@ -538,7 +538,7 @@ from .definitions.rt_detr_v2 import RTDetrQModel, RTDetrV2FeaturesQModel, RTDetr
 from .definitions.owlvit import OwlViTDualQModel, OwlViTQModel, OwlViTTextQModel, OwlViTVisionQModel  # noqa: E402
 from .definitions.owlv2 import Owlv2DualQModel, Owlv2QModel, Owlv2TextQModel, Owlv2VisionQModel  # noqa: E402
 from .definitions.yolos import YolosFeaturesQModel, YolosQModel  # noqa: E402
-from .definitions.d_fine import DFineQModel  # noqa: E402
+from .definitions.d_fine import DFineFeaturesQModel, DFineQModel  # noqa: E402
 from .definitions.deimv2 import Deimv2FeaturesQModel, Deimv2QModel  # noqa: E402
 from .definitions.fsmt import FSMTQModel
 from .definitions.marian import marian_definition
@@ -1525,6 +1525,8 @@ def select_model_definition(model_type: str, config) -> type:
     if model_type == "rf_detr":
         return rf_detr_definition(getattr(config, "architectures", None))
 
+    if model_type == "d_fine" and getattr(config, "architectures", None) == ["DFineModel"]:
+        return DFineFeaturesQModel
     if model_type == "deimv2" and getattr(config, "architectures", None) == ["Deimv2Model"]:
         return Deimv2FeaturesQModel
     if model_type == "conditional_detr" and getattr(config, "architectures", None) == ["ConditionalDetrModel"]:
