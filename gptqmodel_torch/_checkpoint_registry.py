@@ -701,6 +701,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.moss_transcribe_diarize.MossTranscribeDiarizeConfig": [
         "moss_transcribe_diarize"
     ],
+    "gptqmodel.models.ports.mpnet.modeling.MPNetConfig": [
+        "mpnet"
+    ],
     "gptqmodel.models.ports.musicflamingo.configuration.MusicFlamingoConfig": [
         "musicflamingo"
     ],

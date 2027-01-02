@@ -260,6 +260,7 @@ from .definitions.mobilellm import MobileLLMQModel  # noqa: E402
 from .definitions.molmo2 import Molmo2QModel  # noqa: E402
 from .definitions.molmo3 import Molmo3QModel  # noqa: E402
 from .definitions.moss import MossQModel  # noqa: E402
+from .definitions.mpnet import MPNetQModel, mpnet_definition  # noqa: E402
 from .definitions.mpt import MptQModel  # noqa: E402
 from .definitions.muse_glimmer import MuseGlimmerQModel  # noqa: E402
 from .definitions.nanbeige import NanbeigeQModel  # noqa: E402
@@ -985,6 +986,7 @@ MODEL_MAP = {
     "phi3small": Phi3SmallQModel,
     "phi4mm": Phi4MMGPTQ,
     "phimoe": PhiMoEGPTQForCausalLM,
+    "mpnet": MPNetQModel,
     "mpt": MptQModel,
     "minicpm": MiniCPMGPTQ,
     "minicpm3": MiniCpm3QModel,
@@ -1563,6 +1565,7 @@ DEFINITION_ROUTES = {
     "mobilebert": by_head(mobilebert_definition),
     "mobilevit": by_head(mobilevit_definition),
     "modernbert-decoder": by_head(modernbert_decoder_definition),
+    "mpnet": by_head(mpnet_definition),
     "openai-gpt": exact_head({
         "OpenAIGPTForSequenceClassification": OpenAIGPTClassificationQModel,
     }),

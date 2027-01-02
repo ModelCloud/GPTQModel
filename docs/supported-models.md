@@ -481,6 +481,15 @@ GPTQ and plain AWQ pack the query, key, value, attention output and both
 feed-forward projections in each layer. The embeddings, rotary position
 table, optional embedding projection and layer norms stay dense.
 
+### MPNet encoder
+
+Load a standalone `MPNetModel` checkpoint with its pooler. For
+[all-mpnet-base-v2](https://huggingface.co/sentence-transformers/all-mpnet-base-v2),
+set `architectures` to `["MPNetModel"]` in a local copy because the published
+configuration names a masked-token head absent from the weights. GPTQ and AWQ
+quantize the six projections per layer and retain the shared relative bias.
+Apply sentence pooling and normalization separately to the token features.
+
 ### ALBERT encoder
 
 Load a standalone `AlbertModel` export with the tokenizer and pooler weights.

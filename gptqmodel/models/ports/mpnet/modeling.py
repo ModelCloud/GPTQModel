@@ -1,0 +1,100 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+import torch
+from torch import nn
+
+from gptqmodel_torch.nn import positions_from_nonpadding_ids
+
+from ..native.roberta.configuration_roberta import RobertaConfig
+from ..native.roberta.modeling_roberta import RobertaEncoder, RobertaModelBase, RobertaPooler
+from ..runtime import (
+    BaseModelOutputWithPooling,
+    capture_outputs,
+    create_bidirectional_mask,
+    merge_with_config_defaults,
+)
+from ..t5.modeling import T5RelativeAttnBias
+from .checkpoint import checkpoint_key
+
+
+class MPNetConfig(RobertaConfig):
+    model_type = "mpnet"
+    vocab_size: int = 30527
+    max_position_embeddings: int = 514
+    relative_attention_num_buckets: int = 32
+    layer_norm_eps: float = 1e-5
+    use_cache: bool = False
+
+
+class MPNetEmbeddings(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.position_embeddings = nn.Embedding(config.max_position_embeddings, config.hidden_size, config.pad_token_id)
+        self.LayerNorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.dropout = nn.Dropout(config.hidden_dropout_prob)
+
+    def forward(self, input_ids, position_ids, inputs_embeds):
+        padding = self.token_embedding.padding_idx
+        if inputs_embeds is None:
+            inputs_embeds = self.token_embedding(input_ids)
+        if position_ids is None:
+            if input_ids is None:
+                position_ids = torch.arange(inputs_embeds.shape[1], device=inputs_embeds.device) + padding + 1
+            else:
+                position_ids = positions_from_nonpadding_ids(input_ids, padding, 0)
+        return self.dropout(self.LayerNorm(inputs_embeds + self.position_embeddings(position_ids)))
+
+
+class MPNetBias(T5RelativeAttnBias):
+    def __init__(self, config):
+        nn.Embedding.__init__(self, config.relative_attention_num_buckets, config.attn_heads)
+        self.bidirectional = True
+        self.max_distance = 128
+
+
+class MPNetModel(RobertaModelBase):
+    config_class = MPNetConfig
+    base_model_prefix = "mpnet"
+
+    def __init__(self, config, add_pooling_layer=True):
+        super().__init__(config)
+        if config.is_decoder or config.add_cross_attention:
+            raise ValueError("MPNet requires bidirectional self-attention")
+        self.embeddings = MPNetEmbeddings(config)
+        self.encoder = RobertaEncoder(config)
+        self.encoder.relative_attn_bias = MPNetBias(config)
+        self.pooler = RobertaPooler(config) if add_pooling_layer else None
+        self.post_init()
+
+    @staticmethod
+    def _normalize_checkpoint_state_dict(state_dict):
+        return {checkpoint_key(name): value for name, value in state_dict.items()}
+
+    def get_input_embeddings(self):
+        return self.embeddings.token_embedding
+
+    def set_input_embeddings(self, value):
+        self.embeddings.token_embedding = value
+
+    @merge_with_config_defaults
+    @capture_outputs
+    def forward(self, input_ids=None, attention_mask=None, position_ids=None, inputs_embeds=None,
+                output_attentions=None, output_hidden_states=None, **kwargs):
+        if (input_ids is None) == (inputs_embeds is None):
+            raise ValueError("MPNet expects exactly one of input_ids and inputs_embeds")
+        x = self.embeddings(input_ids, position_ids, inputs_embeds)
+        # Relative distances use sequence offsets even for explicitly positioned tokens.
+        offsets = torch.arange(x.shape[1], device=x.device)
+        bias = self.encoder.relative_attn_bias(offsets, offsets)
+        mask = create_bidirectional_mask(self.config, x, attention_mask)
+        if mask is not None:
+            if mask.dtype == torch.bool:
+                bias = bias.masked_fill(~mask, torch.finfo(x.dtype).min)
+            else:
+                bias = bias + mask
+        encoded = self.encoder(x, attention_mask=bias, **kwargs)
+        hidden = encoded.last_hidden_state
+        pooled = self.pooler(hidden) if self.pooler is not None else None
+        return BaseModelOutputWithPooling(last_hidden_state=hidden, pooler_output=pooled)
