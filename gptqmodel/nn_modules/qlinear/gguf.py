@@ -253,7 +253,9 @@ def _gguf_row_chunk_rows(rows: int, row_bytes: int, budget_bytes: int) -> int:
     budget_rows = max(1, budget_bytes // max(1, row_bytes))
     if rows <= budget_rows:
         return rows
-    chunks = min(4, max(1, (rows + budget_rows - 1) // budget_rows))
+    # Balance the chunks without a chunk-count cap: every chunk stays at or
+    # below the row budget even for very large prefill row counts.
+    chunks = max(1, (rows + budget_rows - 1) // budget_rows)
     return (rows + chunks - 1) // chunks
 
 

@@ -181,11 +181,12 @@ weight for large layers.  When the full decoded plane would exceed 16 MiB and
 the call is inference-only with a sliceable 1-D or scalar bias,
 `GGUFTorchLinear._forward_dequant_matmul` and `_forward_wide_dequant` use
 output-feature tiles decoded by `dequantize_weight_range` and bounded row
-chunks.  The narrow path keeps `matmul_fp32_reduce`'s rounding and wide-bias
-rules; the wide path keeps FP32 operands, the stored bias promoted before one
-final cast, and CPU non-finite repair.  Small layers and grad-enabled calls keep
-the full-plane path, so no dense weight cache is introduced and the forward
-dtype contract is unchanged.
+chunks whose row count never exceeds the 32 MiB budget, even for very large
+prefill row counts.  The narrow path keeps `matmul_fp32_reduce`'s rounding and
+wide-bias rules; the wide path keeps FP32 operands, the stored bias promoted
+before one final cast, and CPU non-finite repair.  Small layers and grad-enabled
+calls keep the full-plane path, so no dense weight cache is introduced and the
+forward dtype contract is unchanged.
 
 On an RTX 4090 (SM89, torch 2.15.0+cu132), a 4096 x 4096 Q8_0 BF16 layer at
 512 rows fell from a 128.00 MiB peak to 60.00 MiB and 0.6685 ms to 0.6243 ms

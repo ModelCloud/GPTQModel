@@ -282,6 +282,48 @@ def test_cpu_dense_tiling_peak_is_bounded(dtype: torch.dtype, limit_mib: int):
     )
 
 
+@pytest.mark.parametrize("rows", [0, 1, 585, 586, 4096, 16384])
+def test_row_chunks_stay_within_budget(rows: int):
+    row_bytes = 14336 * torch.float32.itemsize
+    budget_bytes = 32 * MIB
+    budget_rows = budget_bytes // row_bytes
+    chunk_rows = gguf_module._gguf_row_chunk_rows(rows, row_bytes, budget_bytes)
+
+    if rows == 0:
+        assert chunk_rows == 0
+        return
+    assert 1 <= chunk_rows <= min(rows, budget_rows)
+    covered = 0
+    while covered < rows:
+        stop = min(covered + chunk_rows, rows)
+        assert stop - covered <= budget_rows
+        covered = stop
+    assert covered == rows
+
+
+@requires_cuda
+@pytest.mark.cuda
+def test_large_row_wide_peak_is_bounded():
+    in_features, out_features, rows = 14336, 384, 4096
+    module = _make_module("q8_0", in_features, out_features).cuda()
+    x = torch.randn(rows, in_features, dtype=torch.bfloat16, device="cuda")
+    assert module._can_tile_dense(
+        x, module.bias, weight_element_bytes=torch.float32.itemsize
+    )
+
+    with torch.inference_mode():
+        peak, output = _peak_bytes(lambda: module(x))
+
+    assert output.shape == (rows, out_features)
+    assert output.dtype == torch.bfloat16
+    # The full-plane fallback peaks at 259 MiB; a four-chunk cap still peaks
+    # at 136 MiB for this row count.  The bounded budget stays near 80 MiB.
+    assert peak <= 100 * MIB, (
+        f"large-row tiled fallback peaked at {peak / MIB:.2f} MiB "
+        "(limit 100 MiB)"
+    )
+
+
 _RANGE_QTYPES = [
     "q4_0",
     "q8_0",
