@@ -380,7 +380,7 @@ from .definitions.bert_decoders import (  # noqa: E402
     XLMRobertaXLDecoderQModel,
     XmodDecoderQModel,
 )
-from .definitions.biogpt import BioGptQModel, BioGptSequenceClassificationQModel  # noqa: E402
+from .definitions.biogpt import BioGptQModel, biogpt_definition  # noqa: E402
 from .definitions.blt import BltQModel  # noqa: E402
 from .definitions.cpmant import CpmAntQModel  # noqa: E402
 from .definitions.ctrl import CTRLClassificationQModel, CTRLQModel  # noqa: E402
@@ -1412,8 +1412,8 @@ def select_model_definition(model_type: str, config) -> type:
         return T5SequenceClassificationQModel
     if model_type == "t5" and getattr(config, "architectures", None) == ["T5EncoderModel"]:
         return T5EncoderQModel
-    if model_type == "biogpt" and getattr(config, "architectures", None) == ["BioGptForSequenceClassification"]:
-        return BioGptSequenceClassificationQModel
+    if model_type == "biogpt":
+        return biogpt_definition(getattr(config, "architectures", None))
     if model_type == "hrm_text" and getattr(config, "prefix_lm", True) is False:
         return HrmTextCausalQModel
 

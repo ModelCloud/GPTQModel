@@ -536,6 +536,11 @@ checkpoint. Install the `moses` extra for Tokenicer to read the legacy
 `inputs = model.tokenizer(texts, padding=True, return_tensors="pt")` and
 read `model(**inputs).logits`. Each row uses the last non-padding token.
 
+For token classification, load a fine-tuned `BioGptForTokenClassification`
+checkpoint. Its logits have shape `[batch, sequence_length, num_labels]`.
+Use `inputs.attention_mask` to exclude padding when interpreting token scores.
+When supplying token labels, set ignored positions to `-100`.
+
 For calibration, pass batches with `input_ids` and `attention_mask`. GPTQ and
 plain AWQ pack the six attention and feed-forward projections per layer.
 The score projection stays dense. The original `microsoft/biogpt` checkpoint
