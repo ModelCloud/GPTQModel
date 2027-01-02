@@ -524,7 +524,7 @@ from .definitions.musicgen import (  # noqa: E402
 from .definitions.nanochat import NanoChatQModel  # noqa: E402
 from .definitions.native_media_decoders import GotOcr2QModel, Phi4MultimodalQModel  # noqa: E402
 from .definitions.openai_gpt import OpenAIGPTClassificationQModel, OpenAIGPTQModel  # noqa: E402
-from .definitions.persimmon import PersimmonClassificationQModel, PersimmonQModel  # noqa: E402
+from .definitions.persimmon import PersimmonClassificationQModel, PersimmonQModel, PersimmonTokenClassificationQModel  # noqa: E402
 from .definitions.prophetnet import ProphetNetQModel  # noqa: E402
 from .definitions.recurrent_gemma import RecurrentGemmaQModel  # noqa: E402
 from .definitions.reformer_masked import ReformerMaskedQModel  # noqa: E402
@@ -1545,6 +1545,8 @@ def select_model_definition(model_type: str, config) -> type:
 
     if model_type == "persimmon" and "PersimmonForSequenceClassification" in (getattr(config, "architectures", None) or ()):
         return PersimmonClassificationQModel
+    if model_type == "persimmon" and "PersimmonForTokenClassification" in (getattr(config, "architectures", None) or ()):
+        return PersimmonTokenClassificationQModel
     if model_type == "pvt":
         return pvt_definition(getattr(config, "architectures", None))
     if model_type == "pvt_v2":
