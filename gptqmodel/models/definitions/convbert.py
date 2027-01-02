@@ -61,7 +61,17 @@ class ConvBertSequenceQModel(ConvBertQModel):
     lm_head = "classifier"
 
 
+class ConvBertTokenQModel(ConvBertSequenceQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+    loader = replace(
+        ConvBertQModel.loader, model_class="gptqmodel.models.ports.convbert.ConvBertForTokenClassification",
+    )
+
+
 def convbert_definition(architectures):
+    if architectures == ["ConvBertForTokenClassification"]:
+        return ConvBertTokenQModel
     if architectures == ["ConvBertForSequenceClassification"]:
         return ConvBertSequenceQModel
     if architectures == ["ConvBertForMaskedLM"]:
