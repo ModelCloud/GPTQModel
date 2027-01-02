@@ -42,6 +42,29 @@ _CANDIDATE_BLOCK_SIZES = (64, 32, 16, 8, 4)
 #: longer keeps several ``[in, out]`` planes alive at once.
 _DENSE_DECODE_TILE_BYTES = 8 * 1024 * 1024
 
+#: Budget for the int32 code tile while packing an AWQ checkpoint into the
+#: ATen int4pack layout. A full plane is four bytes per weight, so tiling by
+#: ATen row blocks keeps the transient code plane proportional to this bound.
+_PACK_CODE_TILE_BYTES = 8 * 1024 * 1024
+
+#: Budget for the unpacked uint8 code tile in the dense runtime decode. The
+#: decode already bounds the affine product tile; bounding the code plane as
+#: well removes the remaining full ``[out, in]`` plane beside the output.
+_DENSE_CODE_TILE_BYTES = 2 * 1024 * 1024
+
+#: Budget for the unpacked uint8 code tile while rebuilding checkpoint words.
+_REBUILD_CODE_TILE_BYTES = 2 * 1024 * 1024
+
+#: AVX512 AWQ group tiles carry low/high and stack intermediates, so one
+#: 4 MiB output group chunk balances the bounded plane against the per-tile
+#: column packer overhead.
+_REBUILD_AVX512_AWQ_TILE_BYTES = 4 * 1024 * 1024
+
+#: The int4pack AWQ rebuild already runs a column-wise packer per tile; a
+#: 4 MiB code tile keeps it within the same latency band as the single-plane
+#: inverse while still dropping the full code plane and its lane scratch.
+_REBUILD_AWQ_CODE_TILE_BYTES = 4 * 1024 * 1024
+
 
 def _element_size(dtype: torch.dtype) -> int:
     if dtype in (torch.float16, torch.bfloat16):
@@ -59,14 +82,74 @@ def pack_awq_int4_cpu(module) -> tuple[torch.Tensor, torch.Tensor]:
 
     words = module.qweight.t()
     shifts = _derive_awq_shifts(words.device, module.bits).int()
+    in_features = words.size(1)
+    out_features = words.size(0) * shifts.numel()
     # AWQ interleaves the output channels in each word. Applying the inverse
     # order in the shifts avoids both a full column gather and a transpose copy.
-    codes = torch.empty((words.size(0), shifts.numel(), words.size(1)), device=words.device, dtype=torch.int32)
-    torch.bitwise_right_shift(words[:, None, :], shifts[:, None], out=codes)
-    codes.bitwise_and_(15)
-    packed = torch.ops.aten._convert_weight_to_int4pack_for_cpu(codes.flatten(0, 1), 1).contiguous()
-    del codes
-    zeros = _unpack_columnwise(module.qzeros, module.bits, dtype=torch.int32, shifts=shifts)
+    block = int4pack_block_size()
+    if block is None:
+        block = 0
+    align = max(16, block)
+    tile_rows = max(
+        align,
+        ((_PACK_CODE_TILE_BYTES // 4) // max(1, in_features) // align) * align,
+    )
+    if (
+        block == 0
+        or out_features % shifts.numel() != 0
+        or out_features <= align
+        or tile_rows >= out_features
+    ):
+        # Splitting a vector block changes the nibble pairing. Keep the
+        # original single call on builds whose layout the probe cannot
+        # identify, or when one bounded tile already covers the whole layer.
+        codes = torch.empty(
+            (words.size(0), shifts.numel(), words.size(1)),
+            device=words.device,
+            dtype=torch.int32,
+        )
+        torch.bitwise_right_shift(words[:, None, :], shifts[:, None], out=codes)
+        codes.bitwise_and_(15)
+        packed = torch.ops.aten._convert_weight_to_int4pack_for_cpu(
+            codes.flatten(0, 1), 1
+        ).contiguous()
+        del codes
+        zeros = _unpack_columnwise(
+            module.qzeros, module.bits, dtype=torch.int32, shifts=shifts
+        )
+        return packed, zeros.reshape_as(module.scales).to(torch.uint8)
+
+    # AWQ stores eight output codes per word; rows of the flattened operand
+    # are natural output channels. Tile at ATen block boundaries so every tile
+    # keeps the same vector-block pairing as one full call.
+    packed = torch.empty(
+        (out_features, in_features // 2),
+        dtype=torch.uint8,
+        device=words.device,
+    )
+    for start in range(0, out_features, tile_rows):
+        stop = min(start + tile_rows, out_features)
+        word_start = start // shifts.numel()
+        word_stop = stop // shifts.numel()
+        tile_codes = torch.empty(
+            (word_stop - word_start, shifts.numel(), in_features),
+            device=words.device,
+            dtype=torch.int32,
+        )
+        torch.bitwise_right_shift(
+            words[word_start:word_stop, None, :],
+            shifts[:, None],
+            out=tile_codes,
+        )
+        tile_codes.bitwise_and_(15)
+        tile = torch.ops.aten._convert_weight_to_int4pack_for_cpu(
+            tile_codes.flatten(0, 1), 1
+        ).contiguous()
+        packed[start:stop].copy_(tile)
+        del tile_codes, tile
+    zeros = _unpack_columnwise(
+        module.qzeros, module.bits, dtype=torch.int32, shifts=shifts
+    )
     return packed, zeros.reshape_as(module.scales).to(torch.uint8)
 
 
@@ -147,6 +230,65 @@ def _unpack_blocks(packed: torch.Tensor, block_size: int) -> torch.Tensor:
     return codes
 
 
+def _unpack_blocks_columns(
+    packed: torch.Tensor,
+    block_size: int,
+    col_start: int,
+    col_stop: int,
+) -> torch.Tensor:
+    """Decode only input-code columns ``[col_start, col_stop)``.
+
+    Each ATen block maps its flattened words onto ``[in_features, block//2]``
+    before the transpose, so a contiguous range of input columns is a column
+    slice of that view. Decoding one input window at a time bounds the uint8
+    code plane while callers still write contiguous full output rows.
+    """
+
+    rows, half = packed.shape
+    in_features = half * 2
+    if col_start < 0 or col_stop > in_features or col_start > col_stop:
+        raise ValueError(
+            f"invalid code-column range [{col_start}, {col_stop}) for "
+            f"in_features={in_features}"
+        )
+    columns = col_stop - col_start
+    codes = torch.empty((rows, columns), dtype=torch.uint8, device=packed.device)
+    if rows == 0 or columns == 0:
+        return codes
+    if block_size in (32, 64) and rows % block_size == 0:
+        # Batch every full vector block through one view: [blocks, block,
+        # half] -> [blocks, in_features, block//2] -> [blocks, block//2, in].
+        blocks = rows // block_size
+        lanes = (
+            packed.reshape(blocks, block_size, half)
+            .reshape(blocks, in_features, block_size // 2)
+            .transpose(1, 2)
+        )
+        window = lanes[:, :, col_start:col_stop]
+        target = codes.reshape(blocks, block_size, columns)
+        low = target[:, : block_size // 2]
+        high = target[:, block_size // 2 :]
+        low.copy_(window)
+        low.bitwise_and_(0x0F)
+        high.copy_(window)
+        high.bitwise_right_shift_(4)
+        return codes
+
+    for start in range(0, rows, block_size):
+        size = min(block_size, rows - start)
+        block = packed[start : start + size]
+        lanes = block.reshape(in_features, size // 2).t()
+        window = lanes[:, col_start:col_stop]
+        target = codes[start : start + size]
+        if block_size in (32, 64) and size == block_size:
+            low, high = target[: size // 2], target[size // 2 :]
+        else:
+            low, high = target[::2], target[1::2]
+        low.copy_(window).bitwise_and_(0x0F)
+        high.copy_(window).bitwise_right_shift_(4)
+    return codes
+
+
 def _round_trips(block_size: int, rows: int, columns: int) -> bool:
     op = _int4pack_op()
     if op is None:
@@ -208,6 +350,24 @@ def int4pack_to_codes(
     if block_size is None:
         raise RuntimeError("cannot verify the local CPU int4pack layout")
     return _unpack_blocks(packed, block_size)
+
+
+def _require_packed_codes(
+    packed: torch.Tensor, block_size: int | None
+) -> int:
+    """Validate a live packed operand and its probed block size."""
+
+    if not isinstance(packed, torch.Tensor) or packed.dim() != 2:
+        raise RuntimeError("CPU int4pack qweight must be a 2D tensor")
+    if packed.dtype != torch.uint8:
+        raise RuntimeError(
+            f"CPU int4pack qweight must be uint8, got {packed.dtype}"
+        )
+    if block_size is None:
+        raise RuntimeError("cannot verify the local CPU int4pack layout")
+    if block_size not in _CANDIDATE_BLOCK_SIZES:
+        raise RuntimeError(f"unsupported CPU int4pack block size: {block_size}")
+    return block_size
 
 
 def int4pack_decode_dtype(module, activation_dtype: torch.dtype | None = None) -> torch.dtype:
@@ -298,8 +458,9 @@ def runtime_int4pack_dense_weight(
         if fresh_zeros is not None:
             zeros = fresh_zeros
 
-    codes = int4pack_to_codes(qweight, block_size=block_size)  # [out, in]
-    out_features, in_features = codes.shape
+    _require_packed_codes(qweight, block_size)
+    out_features = int(qweight.shape[0])
+    in_features = int(qweight.shape[1]) * 2
     if scales.dim() != 2 or zeros.dim() != 2:
         raise RuntimeError(
             f"{type(module).__name__} CPU int4pack metadata must be 2D: "
@@ -314,18 +475,18 @@ def runtime_int4pack_dense_weight(
     ):
         raise RuntimeError(
             f"{type(module).__name__} CPU int4pack metadata does not match the "
-            f"packed weight: codes={tuple(codes.shape)}, "
+            f"packed weight: codes={(out_features, in_features)}, "
             f"scales={tuple(scales.shape)}, zeros={tuple(zeros.shape)}"
         )
 
     group_size = in_features // groups
     # The op dequantizes with one scale/offset per input group. Decode one
-    # bounded row tile at a time and broadcast that group's row instead of
-    # expanding every group to a full ``[in_features, out_features]`` plane.
+    # bounded input-column window at a time and broadcast that group's row
+    # instead of expanding either the unpacked codes or every group to a full
+    # plane. Input windows keep the output rows contiguous.
     weight = torch.empty(
-        (in_features, out_features), dtype=decode_dtype, device=codes.device
+        (in_features, out_features), dtype=decode_dtype, device=qweight.device
     )
-    rows_per_tile = dense_decode_rows_per_tile(out_features, decode_dtype)
     center = 1 << (bits - 1)
     if zero_codes is not None:
         # Match the checkpoint dequantizer's arithmetic so a scale gradient
@@ -338,37 +499,61 @@ def runtime_int4pack_dense_weight(
         for tensor in grad_operands
     )
 
-    for group in range(groups):
-        group_start = group * group_size
-        scale_row = scales[group].to(decode_dtype)
-        if zero_codes is not None:
-            zero_row = zero_codes[group].to(decode_dtype)
-        else:
-            zero_row = zeros[group].to(decode_dtype)
-        for offset in range(0, group_size, rows_per_tile):
-            start = group_start + offset
-            stop = group_start + min(offset + rows_per_tile, group_size)
-            tile = torch.empty(
-                (stop - start, out_features),
-                dtype=decode_dtype,
-                device=codes.device,
-            )
-            tile.copy_(codes[:, start:stop].t())
+    rows_per_tile = dense_decode_rows_per_tile(out_features, decode_dtype)
+    window_rows = max(
+        group_size,
+        (
+            _DENSE_CODE_TILE_BYTES
+            // max(1, out_features)
+            // group_size
+        )
+        * group_size,
+    )
+    for window_start in range(0, in_features, window_rows):
+        window_stop = min(window_start + window_rows, in_features)
+        codes = _unpack_blocks_columns(
+            qweight, block_size, window_start, window_stop
+        )
+        for group in range(window_start // group_size, window_stop // group_size):
+            group_start = group * group_size
+            scale_row = scales[group].to(decode_dtype)
             if zero_codes is not None:
-                if track_grad:
-                    weight[start:stop] = (tile - zero_row) * scale_row
-                else:
-                    tile.sub_(zero_row)
-                    tile.mul_(scale_row)
-                    weight[start:stop].copy_(tile)
+                zero_row = zero_codes[group].to(decode_dtype)
             else:
-                if track_grad:
-                    weight[start:stop] = scale_row * (tile - center) + zero_row
+                zero_row = zeros[group].to(decode_dtype)
+            for offset in range(0, group_size, rows_per_tile):
+                start = group_start + offset
+                stop = group_start + min(offset + rows_per_tile, group_size)
+                tile = torch.empty(
+                    (stop - start, out_features),
+                    dtype=decode_dtype,
+                    device=qweight.device,
+                )
+                tile.copy_(
+                    codes[
+                        :,
+                        start - window_start : stop - window_start,
+                    ].t()
+                )
+                if zero_codes is not None:
+                    if track_grad:
+                        weight[start:stop] = (tile - zero_row) * scale_row
+                    else:
+                        tile.sub_(zero_row)
+                        tile.mul_(scale_row)
+                        weight[start:stop].copy_(tile)
                 else:
-                    tile.sub_(center)
-                    tile.mul_(scale_row)
-                    tile.add_(zero_row)
-                    weight[start:stop].copy_(tile)
+                    if track_grad:
+                        weight[start:stop] = (
+                            scale_row * (tile - center) + zero_row
+                        )
+                    else:
+                        tile.sub_(center)
+                        tile.mul_(scale_row)
+                        tile.add_(zero_row)
+                        weight[start:stop].copy_(tile)
+                del tile
+        del codes
     return weight
 
 
@@ -602,12 +787,45 @@ def rebuild_avx512_awq_qweight(module) -> torch.Tensor:
     #   byte = code(low_col) | code(high_col) << 4
     # at ``group * k_half * 32 + (k // 2) * 32 + row * 2 + (k % 2)``, where
     # ``low_col = group * 32 + row`` and ``high_col = low_col + 16``.
-    blocks = packed.reshape(groups, k_half, 16, 2)
-    low = (blocks & 0x0F).permute(1, 3, 0, 2)  # [k_half, pair, group, row]
-    high = torch.bitwise_right_shift(blocks, 4).permute(1, 3, 0, 2)
-    codes = torch.stack((low, high), dim=3).reshape(in_features, out_features)
-    del low, high  # The packer widens one lane at a time from byte codes.
-    return pack_awq_columns(codes, int(module.bits), order=AWQ_ORDER)
+    # Each group of 32 output columns is independent in the packed layout.
+    # Decode a bounded group tile into codes, pack it, and copy its words into
+    # the preallocated checkpoint tensor instead of holding a full uint8 code
+    # plane and its low/high permutations beside the result.
+    all_blocks = packed.reshape(groups, k_half, 16, 2)
+    pack_factor = 32 // int(module.bits)
+    tile_groups = max(
+        1, _REBUILD_AVX512_AWQ_TILE_BYTES // max(1, in_features * 32)
+    )
+    result = torch.empty(
+        (in_features, out_features // pack_factor),
+        dtype=torch.int32,
+        device=packed.device,
+    )
+    for group_start in range(0, groups, tile_groups):
+        group_stop = min(group_start + tile_groups, groups)
+        blocks = all_blocks[group_start:group_stop]
+        low = (blocks & 0x0F).permute(1, 3, 0, 2)  # [k_half, pair, group, row]
+        high = torch.bitwise_right_shift(blocks, 4).permute(1, 3, 0, 2)
+        tile_groups_here = group_stop - group_start
+        codes = torch.empty(
+            (k_half, 2, tile_groups_here, 2, 16),
+            dtype=torch.uint8,
+            device=packed.device,
+        )
+        codes[:, :, :, 0, :] = low
+        codes[:, :, :, 1, :] = high
+        del low, high  # The packer widens one lane at a time from byte codes.
+        codes = codes.reshape(in_features, tile_groups_here * 32)
+        word_start = group_start * 32 // pack_factor
+        word_stop = group_stop * 32 // pack_factor
+        pack_awq_columns(
+            codes,
+            int(module.bits),
+            order=AWQ_ORDER,
+            out=result[:, word_start:word_stop],
+        )
+        del codes
+    return result
 
 
 def avx512_checkpoint_byte_index(module) -> torch.Tensor | None:
@@ -685,25 +903,62 @@ def rebuild_avx512_qweight(module) -> torch.Tensor:
     in_features = module.in_features
     identity = module._ret_idx_is_identity()
     byte_index = None if identity else avx512_checkpoint_byte_index(module)
+    split_ret_idx = None
     if not identity and byte_index is None:
         # Split pairs require a code scatter. Avoid building checkpoint bytes
         # in runtime order because the scatter would immediately replace them.
-        ret_idx = module._build_ret_idx().to(device=module.qweight.device, dtype=torch.long)
-        codes = unpack_hf_int4(module.qweight, out_features=out_features, in_features=in_features)
-        restored = torch.empty_like(codes)
-        restored.index_copy_(1, ret_idx, codes)
-        del codes
-        checkpoint_bytes = _checkpoint_bytes_from_codes(restored, out_features, in_features)
-        del restored
-    else:
-        checkpoint_bytes = avx512_checkpoint_bytes(
-            module.qweight, out_features=out_features, in_features=in_features
+        split_ret_idx = module._build_ret_idx().to(
+            device=module.qweight.device, dtype=torch.long
         )
-        if byte_index is not None:
-            restored_bytes = torch.empty_like(checkpoint_bytes)
-            restored_bytes.index_copy_(1, byte_index, checkpoint_bytes)
-            checkpoint_bytes = restored_bytes
-    return _checkpoint_words(checkpoint_bytes, out_features, in_features)
+
+    # Bound the checkpoint byte plane and code scatter to a tile of output
+    # channels. The packed AVX512 layout groups output rows by 32, so a tile
+    # at that boundary unpacks and scatters exactly the same bytes.
+    tile_rows = max(
+        32,
+        (
+            _REBUILD_CODE_TILE_BYTES
+            // max(1, in_features // 2)
+            // 32
+        )
+        * 32,
+    )
+    words = torch.empty(
+        (in_features // 8, out_features),
+        dtype=torch.int32,
+        device=module.qweight.device,
+    )
+    for out_start in range(0, out_features, tile_rows):
+        out_stop = min(out_start + tile_rows, out_features)
+        tile_out = out_stop - out_start
+        if split_ret_idx is not None:
+            codes = unpack_hf_int4(
+                module.qweight[out_start:out_stop],
+                out_features=tile_out,
+                in_features=in_features,
+            )
+            restored = torch.empty_like(codes)
+            restored.index_copy_(1, split_ret_idx, codes)
+            del codes
+            checkpoint_bytes = _checkpoint_bytes_from_codes(
+                restored, tile_out, in_features
+            )
+            del restored
+        else:
+            checkpoint_bytes = avx512_checkpoint_bytes(
+                module.qweight[out_start:out_stop],
+                out_features=tile_out,
+                in_features=in_features,
+            )
+            if byte_index is not None:
+                restored_bytes = torch.empty_like(checkpoint_bytes)
+                restored_bytes.index_copy_(1, byte_index, checkpoint_bytes)
+                checkpoint_bytes = restored_bytes
+        words[:, out_start:out_stop].copy_(
+            _checkpoint_words(checkpoint_bytes, tile_out, in_features)
+        )
+        del checkpoint_bytes
+    return words
 
 
 def rebuild_awq_qweight(module) -> torch.Tensor:
@@ -715,8 +970,39 @@ def rebuild_awq_qweight(module) -> torch.Tensor:
 
     from ...quantization.awq.utils.packing_utils import AWQ_ORDER, pack_awq_columns
 
-    codes = int4pack_to_codes(module.qweight)  # [out_features, in_features]
-    return pack_awq_columns(codes.t(), module.bits, order=AWQ_ORDER)
+    packed = module.qweight
+    block_size = getattr(module, "_cpu_int4pack_block_size", None)
+    if block_size is None:
+        codes = int4pack_to_codes(packed)  # [out_features, in_features]
+        return pack_awq_columns(codes.t(), module.bits, order=AWQ_ORDER)
+    _require_packed_codes(packed, block_size)
+    out_features, half = packed.shape
+    in_features = half * 2
+    pack_factor = 32 // int(module.bits)
+    if out_features % pack_factor != 0:
+        codes = int4pack_to_codes(packed, block_size=block_size)
+        return pack_awq_columns(codes.t(), module.bits, order=AWQ_ORDER)
+    result = torch.empty(
+        (in_features, out_features // pack_factor),
+        dtype=torch.int32,
+        device=packed.device,
+    )
+    align = max(pack_factor, block_size)
+    tile_rows = max(
+        align,
+        (_REBUILD_AWQ_CODE_TILE_BYTES // max(1, in_features) // align) * align,
+    )
+    for start in range(0, out_features, tile_rows):
+        stop = min(start + tile_rows, out_features)
+        codes = _unpack_blocks(packed[start:stop], block_size)
+        pack_awq_columns(
+            codes.t(),
+            module.bits,
+            order=AWQ_ORDER,
+            out=result[:, start // pack_factor : stop // pack_factor],
+        )
+        del codes
+    return result
 
 
 __all__ = [

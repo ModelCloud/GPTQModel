@@ -144,7 +144,13 @@ def pack_awq(iweights: torch.Tensor, izeros: torch.Tensor, bits: int):
     return _pack_contiguous(iweights, bits), _pack_contiguous(izeros, bits)
 
 
-def pack_awq_columns(codes: torch.Tensor, bits: int, order=None) -> torch.Tensor:
+def pack_awq_columns(
+    codes: torch.Tensor,
+    bits: int,
+    order=None,
+    *,
+    out: torch.Tensor | None = None,
+) -> torch.Tensor:
     """Pack code columns into 32-bit words with the classic shift/OR order.
 
     ``codes`` is ``[rows, columns]``; every ``32 // bits`` consecutive columns
@@ -160,7 +166,16 @@ def pack_awq_columns(codes: torch.Tensor, bits: int, order=None) -> torch.Tensor
     pack_num = 32 // bits
     leading_shape = codes.shape[:-1]
     columns = codes.shape[-1] // pack_num
-    packed = torch.empty((*leading_shape, columns), dtype=torch.int32, device=codes.device)
+    shape = (*leading_shape, columns)
+    if out is None:
+        packed = torch.empty(shape, dtype=torch.int32, device=codes.device)
+    else:
+        if tuple(out.shape) != shape or out.dtype != torch.int32 or out.device != codes.device:
+            raise ValueError(
+                f"out must be int32 shape={shape} on {codes.device}, got "
+                f"{out.dtype} shape={tuple(out.shape)} on {out.device}"
+            )
+        packed = out
     if packed.numel() == 0:
         return packed
 
@@ -168,7 +183,11 @@ def pack_awq_columns(codes: torch.Tensor, bits: int, order=None) -> torch.Tensor
     # each output tile directly from its first lane and reuse one scratch tile.
     row_bytes = packed[0].numel() * packed.element_size()
     tile_rows = max(1, _AWQ_COLUMN_TILE_BYTES // row_bytes)
-    lane_buffer = torch.empty_like(packed[:tile_rows])
+    # The destination may be a non-contiguous result slice; the scratch tile
+    # stays contiguous so its layout does not inherit a strided view.
+    lane_buffer = torch.empty(
+        packed[:tile_rows].shape, dtype=packed.dtype, device=packed.device
+    )
     lanes = range(pack_num)
     mask = (1 << bits) - 1
     for start in range(0, packed.shape[0], tile_rows):

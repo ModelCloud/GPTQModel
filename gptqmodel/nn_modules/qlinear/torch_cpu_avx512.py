@@ -33,6 +33,11 @@ log = setup_logger()
 # window larger than one affine group bounds the scratch without paying a
 # separate unpack launch per group.
 _AVX512_UNPACK_TILE_BYTES = 2 * 1024 * 1024
+# One checkpoint-byte tile for the inverse packer; keeps the nibble
+# reconstruction and transpose temporaries bounded beside the result.
+_AVX512_CHECKPOINT_TILE_BYTES = 1024 * 1024
+# One packed-nibble tile for the forward HF int4 packer.
+_AVX512_PACK_TILE_BYTES = 1024 * 1024
 
 
 def _avx512_unpack_rows_per_tile(out_features: int) -> int:
@@ -65,11 +70,23 @@ def pack_hf_int4(codes: torch.Tensor) -> torch.Tensor:
         raise ValueError("in_features must be even")
 
     groups = out_features // 32
-    grouped = codes.reshape(groups, 32, in_features // 2, 2)
-    low_rows = grouped[:, :16]
-    high_rows = grouped[:, 16:]
-    packed = (low_rows | (high_rows << 4)).permute(0, 2, 1, 3)
-    return packed.reshape(out_features, in_features // 2).contiguous()
+    half_in = in_features // 2
+    grouped = codes.reshape(groups, 32, half_in, 2)
+    tile_groups = max(1, _AVX512_PACK_TILE_BYTES // max(1, 32 * half_in))
+    result = torch.empty(
+        (out_features, half_in), dtype=torch.uint8, device=codes.device
+    )
+    for group_start in range(0, groups, tile_groups):
+        group_stop = min(group_start + tile_groups, groups)
+        block = grouped[group_start:group_stop]
+        low_rows = block[:, :16]
+        high_rows = block[:, 16:]
+        tile = (low_rows | (high_rows << 4)).permute(0, 2, 1, 3)
+        result[group_start * 32 : group_stop * 32].copy_(
+            tile.reshape((group_stop - group_start) * 32, half_in)
+        )
+        del tile
+    return result
 
 
 def unpack_hf_int4(
@@ -165,24 +182,40 @@ def avx512_checkpoint_bytes(
     groups = out_features // 32
     half_in = in_features // 2
     grouped = packed.reshape(groups, half_in, 16, 2)
-    low = grouped[..., 0]
-    high = grouped[..., 1]
     # Rows 0..15 take the low nibble, rows 16..31 the high nibble, and each
     # byte pairs the two adjacent input channels of one output row.
-    low_bytes = torch.bitwise_or(
-        torch.bitwise_and(low, 0x0F),
-        torch.bitwise_left_shift(torch.bitwise_and(high, 0x0F), 4),
-    )
-    high_bytes = torch.bitwise_or(
-        torch.bitwise_right_shift(low, 4),
-        torch.bitwise_and(high, 0xF0),
+    tile_groups = max(
+        1, _AVX512_CHECKPOINT_TILE_BYTES // max(1, 32 * half_in)
     )
     checkpoint = torch.empty(
-        (groups, 32, half_in), dtype=torch.uint8, device=packed.device
+        (out_features, half_in), dtype=torch.uint8, device=packed.device
     )
-    checkpoint[:, :16] = low_bytes.transpose(1, 2)
-    checkpoint[:, 16:] = high_bytes.transpose(1, 2)
-    return checkpoint.reshape(out_features, half_in)
+    for group_start in range(0, groups, tile_groups):
+        group_stop = min(group_start + tile_groups, groups)
+        block = grouped[group_start:group_stop]
+        low = block[..., 0]
+        high = block[..., 1]
+        low_bytes = torch.bitwise_or(
+            torch.bitwise_and(low, 0x0F),
+            torch.bitwise_left_shift(torch.bitwise_and(high, 0x0F), 4),
+        )
+        high_bytes = torch.bitwise_or(
+            torch.bitwise_right_shift(low, 4),
+            torch.bitwise_and(high, 0xF0),
+        )
+        tile = torch.empty(
+            (group_stop - group_start, 32, half_in),
+            dtype=torch.uint8,
+            device=packed.device,
+        )
+        tile[:, :16] = low_bytes.transpose(1, 2)
+        tile[:, 16:] = high_bytes.transpose(1, 2)
+        del low_bytes, high_bytes
+        checkpoint[group_start * 32 : group_stop * 32].copy_(
+            tile.reshape((group_stop - group_start) * 32, half_in)
+        )
+        del tile
+    return checkpoint
 
 
 def _avx512_launch_bias(bias: torch.Tensor | None) -> torch.Tensor | None:

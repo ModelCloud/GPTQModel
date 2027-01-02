@@ -235,5 +235,39 @@ def planar_unpack_cols(packed: torch.Tensor, bits: int) -> torch.Tensor:
         raise ValueError(
             f"planar {bits}-bit qzeros expects columns divisible by {bits}, got shape {tuple(packed.shape)}"
         )
-    unpacked = planar_unpack_rows(packed.transpose(0, 1).contiguous(), bits)
-    return unpacked.transpose(0, 1).contiguous()
+
+    blocks = cols // bits
+    result = torch.empty((rows, blocks * _WORD_BITS), dtype=torch.int32, device=packed.device)
+    if result.numel() == 0:
+        return result
+
+    # Decode directly into int32 row tiles.  This avoids the full transposed
+    # input copy, the full transposed unpacked plane, and the second transpose
+    # copy that the old row-wrapper path materialized.
+    bytes_per_row = blocks * _WORD_BITS * result.element_size()
+    tile_rows = max(1, min(rows, _UNPACK_TILE_BYTES // bytes_per_row))
+    planes = []
+    for width, offset in _PLANES[bits]:
+        pack_factor = _WORD_BITS // width
+        shifts = torch.arange(pack_factor, dtype=torch.int32, device=packed.device).view(1, 1, 1, pack_factor) * width
+        planes.append((width, offset, shifts))
+
+    for start in range(0, rows, tile_rows):
+        stop = min(start + tile_rows, rows)
+        tile = stop - start
+        words = packed[start:stop].reshape(tile, blocks, bits)
+        out = result[start:stop].reshape(tile, blocks, _WORD_BITS)
+        row = 0
+        for plane_index, (width, offset, shifts) in enumerate(planes):
+            codes = torch.bitwise_right_shift(words[:, :, row : row + width].unsqueeze(3), shifts)
+            codes.bitwise_and_((1 << width) - 1)
+            if offset:
+                codes.bitwise_left_shift_(offset)
+            codes = codes.reshape(tile, blocks, _WORD_BITS)
+            if plane_index == 0:
+                out.copy_(codes)
+            else:
+                out.bitwise_or_(codes)
+            del codes
+            row += width
+    return result
