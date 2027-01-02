@@ -19,6 +19,7 @@ from gptqmodel import (
 )
 from gptqmodel.models.definitions.distilbert import (
     DistilBertMaskedQModel,
+    DistilBertMultipleChoiceQModel,
     DistilBertQAQModel,
     DistilBertQModel,
     DistilBertSequenceQModel,
@@ -30,6 +31,7 @@ from gptqmodel.models.ports.distilbert.checkpoint import checkpoint_key
 from gptqmodel.models.ports.distilbert.modeling import (
     DistilBertConfig,
     DistilBertForMaskedLM,
+    DistilBertForMultipleChoice,
     DistilBertForQuestionAnswering,
     DistilBertForSequenceClassification,
     DistilBertForTokenClassification,
@@ -68,6 +70,8 @@ def checkpoint(tmp_path, architecture="DistilBertModel", **settings):
     (tmp_path / "vocab.txt").write_text("\n".join(words) + "\n")
     (tmp_path / "tokenizer_config.json").write_text(json.dumps({"do_lower_case": True}))
     ids = torch.tensor([[2, 5, 6, 3], [2, 5, 3, 0]])
+    if architecture == "DistilBertForMultipleChoice":
+        ids = torch.stack((ids, ids.flip(0), torch.tensor([[2, 6, 3, 0], [2, 6, 5, 3]])), dim=1)
     return reference, {"input_ids": ids, "attention_mask": ids.ne(0).long()}
 
 
@@ -91,6 +95,7 @@ def test_distilbert_features(tmp_path):
 @pytest.mark.parametrize("architecture, definition, prefix, field", [
     (DistilBertModel, DistilBertQModel, "", "last_hidden_state"),
     (DistilBertForMaskedLM, DistilBertMaskedQModel, "distilbert.", "logits"),
+    (DistilBertForMultipleChoice, DistilBertMultipleChoiceQModel, "distilbert.", "logits"),
     (DistilBertForSequenceClassification, DistilBertSequenceQModel, "distilbert.", "logits"),
     (DistilBertForTokenClassification, DistilBertTokenQModel, "distilbert.", "logits"),
     (DistilBertForQuestionAnswering, DistilBertQAQModel, "distilbert.", "start_logits"),
@@ -185,3 +190,20 @@ def test_distilbert_question_answering(tmp_path):
     embeds = model.get_input_embeddings()(batch["input_ids"])
     result = model(inputs_embeds=embeds, attention_mask=batch["attention_mask"], return_dict=False)
     torch.testing.assert_close(result, (expected.start_logits, expected.end_logits))
+
+
+@torch.inference_mode()
+def test_distilbert_multiple_choice(tmp_path):
+    reference, batch = checkpoint(tmp_path, "DistilBertForMultipleChoice")
+    model = DistilBertMultipleChoiceQModel.loader.load(tmp_path, attn_implementation="eager").eval()
+    options = {"labels": torch.tensor([2, 0]), "output_hidden_states": True, "output_attentions": True}
+    expected, actual = reference(**batch, **options), model(**batch, **options)
+    for key in ("logits", "loss", "hidden_states", "attentions"):
+        torch.testing.assert_close(actual[key], expected[key])
+    embeds = model.get_input_embeddings()(batch["input_ids"])
+    result = model(inputs_embeds=embeds, attention_mask=batch["attention_mask"], return_dict=False)
+    torch.testing.assert_close(result[0], expected.logits)
+    smaller = {key: value[:, ::2] for key, value in batch.items()}
+    torch.testing.assert_close(model(**smaller).logits, expected.logits[:, ::2])
+    with pytest.raises(ValueError, match="choices"):
+        model(batch["input_ids"][:, 0])
