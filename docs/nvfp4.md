@@ -29,6 +29,26 @@ flowchart TD
     G --> H[Select using the comparison mask]
 ```
 
+### Scale encoding scratch
+
+The 126 positive E4M3 entries fit in INT32 indices. For flat, same-dtype
+scale encoding tiles, `index_select` gathers the endpoints into private
+buffers. Each buffer becomes an absolute distance in place. Both distances
+use the endpoint minus the input since absolute value removes the sign.
+Mixed dtypes retain promoted arithmetic. Other users of the grid lookup
+keep their INT64 indices.
+
+```mermaid
+flowchart TD
+    A[Flat FP32 scale tile] --> B[Before]
+    B --> C[INT64 endpoints and separate distance buffers]
+    A --> D[After]
+    D --> E[Gather with INT32 endpoints]
+    E --> F[Reuse gathered values for absolute distances]
+    C --> G[Compare distances and encode one-based bytes]
+    F --> G
+```
+
 ## E2M1 packing scratch
 
 After calibrated replay, the packer maps magnitudes to eight bins. Asking

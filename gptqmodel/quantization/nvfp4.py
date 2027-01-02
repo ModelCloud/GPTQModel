@@ -420,17 +420,26 @@ def dequantize_nvfp4(
     return blocks.mul_(scale.unsqueeze(-1)).reshape(rows, columns).to(target_dtype)
 
 
-def _nearest_grid_index(values: torch.Tensor, grid: torch.Tensor) -> torch.Tensor:
+def _nearest_grid_index(
+    values: torch.Tensor, grid: torch.Tensor, *, out_int32: bool = False
+) -> torch.Tensor:
     """Nearest index in ``grid`` for every element of ``values``."""
 
     max_index = grid.numel() - 1
-    upper = torch.searchsorted(grid, values.contiguous())
+    # Flat scale-code tiles can use index_select directly with INT32
+    # indices. The positive E4M3 grid contains just 126 entries.
+    flat = out_int32 and values.ndim == 1 and values.dtype == grid.dtype
+    upper = torch.searchsorted(grid, values.contiguous(), out_int32=out_int32)
     # Derive the predecessor before clamping insertions past the grid.
     # Both endpoints own their storage, so clamp each in place.
     lower = (upper - 1).clamp_(0, max_index)
     upper.clamp_(0, max_index)
-    lower_distance = (values - grid[lower]).abs()
-    upper_distance = (grid[upper] - values).abs()
+    if flat:
+        lower_distance = grid.index_select(0, lower).sub_(values).abs_()
+        upper_distance = grid.index_select(0, upper).sub_(values).abs_()
+    else:
+        lower_distance = (values - grid[lower]).abs()
+        upper_distance = (grid[upper] - values).abs()
     # Deterministic: ties select the lower (smaller) scale.
     prefer_upper = upper_distance < lower_distance
     del upper_distance, lower_distance
@@ -438,7 +447,7 @@ def _nearest_grid_index(values: torch.Tensor, grid: torch.Tensor) -> torch.Tenso
 
 
 def _scale_codes_on_grid(scales: torch.Tensor, grid: torch.Tensor) -> torch.Tensor:
-    return (_nearest_grid_index(scales, grid) + 1).to(torch.uint8)
+    return (_nearest_grid_index(scales, grid, out_int32=True) + 1).to(torch.uint8)
 
 
 def project_e4m3_scale(scale: torch.Tensor, global_scale: torch.Tensor) -> torch.Tensor:
@@ -570,7 +579,7 @@ def _scale_codes_on_grid_tiled(
 ) -> torch.Tensor:
     """Map block scales to E4M3 codes over bounded flat tiles.
 
-    ``_nearest_grid_index`` materializes two INT64 endpoint planes the
+    ``_nearest_grid_index`` materializes two INT32 endpoint planes the
     size of its input.  A tiled pass bounds those planes while writing the
     same ``[rows, groups]`` code bytes.
     """
