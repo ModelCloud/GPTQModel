@@ -31,3 +31,14 @@ class Data2VecTextMaskedLMQModel(Data2VecTextEncoderQModel):
     module_tree = Data2VecTextDecoderQModel.module_tree
     calibration_device_modules = ("data2vec_text.embeddings",)
     lm_head = "lm_head.decoder"
+
+
+class Data2VecTextSequenceQModel(Data2VecTextMaskedLMQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        Data2VecTextEncoderQModel.loader,
+        model_class="gptqmodel.models.ports.data2vec_text.modeling.Data2VecTextForSequenceClassification",
+    )
+    lm_head = "classifier.out_proj"

@@ -10,12 +10,17 @@ from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQMod
 from gptqmodel import capabilities as caps
 from gptqmodel.models.auto import select_model_definition
 from gptqmodel.models.definitions.bert_decoders import Data2VecTextDecoderQModel
-from gptqmodel.models.definitions.data2vec_text import Data2VecTextEncoderQModel, Data2VecTextMaskedLMQModel
+from gptqmodel.models.definitions.data2vec_text import (
+    Data2VecTextEncoderQModel,
+    Data2VecTextMaskedLMQModel,
+    Data2VecTextSequenceQModel,
+)
 from gptqmodel.models.local import local_model_loader_for_config
 from gptqmodel.models.ports.bert.checkpoint import checkpoint_key
 from gptqmodel.models.ports.data2vec_text.modeling import (
     Data2VecTextConfig,
     Data2VecTextForMaskedLM,
+    Data2VecTextForSequenceClassification,
     Data2VecTextModel,
 )
 from tests.module_tree.test_roberta_encoder_port import _PROJECTIONS, _batch, _options
@@ -24,6 +29,7 @@ from tests.module_tree.test_roberta_encoder_port import _PROJECTIONS, _batch, _o
 _CASES = [
     (Data2VecTextModel, Data2VecTextEncoderQModel, 199),
     (Data2VecTextForMaskedLM, Data2VecTextMaskedLMQModel, 204),
+    (Data2VecTextForSequenceClassification, Data2VecTextSequenceQModel, 201),
 ]
 
 
@@ -49,6 +55,9 @@ def checkpoint(tmp_path, request):
         vocab_size=32, hidden_size=32, num_hidden_layers=2, num_attention_heads=4,
         intermediate_size=64, max_position_embeddings=32, type_vocab_size=1, attn_implementation="eager",
     )
+    if request.param == "Data2VecTextForSequenceClassification":
+        config.id2label = dict(enumerate(("entailment", "neutral", "contradiction")))
+        config.label2id = {label: index for index, label in config.id2label.items()}
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(53)
         reference = getattr(oracle, request.param)(config).eval()
@@ -72,11 +81,18 @@ def test_data2vec_text_reference(tmp_path, checkpoint):
         batch["input_ids"][:, 1] = 6
         flags["labels"] = labels
         assert model.model.get_input_embeddings().weight is model.model.get_output_embeddings().weight
+    elif checkpoint.config.architectures == ["Data2VecTextForSequenceClassification"]:
+        flags["labels"] = torch.tensor([0, 2])
+        assert model.model.config.id2label == checkpoint.config.id2label
     actual = model.model(**batch, **flags)
     expected = checkpoint(**batch, **flags)
     assert actual.keys() == expected.keys()
     for key in expected:
         torch.testing.assert_close(actual[key], expected[key])
+    if checkpoint.config.architectures == ["Data2VecTextForSequenceClassification"]:
+        checkpoint.config.problem_type = model.model.config.problem_type = "multi_label_classification"
+        targets = torch.tensor([[1., 0., 1.], [0., 1., 0.]])
+        torch.testing.assert_close(model(**batch, labels=targets).loss, checkpoint(**batch, labels=targets).loss)
     assert actual.attentions[0][0, :, 0, -1].min() > 0
     assert actual.attentions[0][1, :, :, -1].count_nonzero() == 0
 
@@ -97,6 +113,9 @@ def test_data2vec_text_reload(tmp_path, checkpoint, recipe):
         head = packed.model.lm_head
         assert head.decoder.weight is packed.model.get_input_embeddings().weight
         assert head.decoder.bias is head.bias
+    elif checkpoint.config.architectures == ["Data2VecTextForSequenceClassification"]:
+        assert packed.model.config.id2label == checkpoint.config.id2label
+        assert packed.model.config.label2id == checkpoint.config.label2id
     targets = {f"{prefix}encoder.layer.{i}.{leaf}" for i in range(2) for leaf in _PROJECTIONS}
     assert {key for key, layer in packed.model.named_modules() if hasattr(layer, "qweight")} == targets
     weights = packed.model.state_dict()
@@ -106,3 +125,13 @@ def test_data2vec_text_reload(tmp_path, checkpoint, recipe):
             torch.testing.assert_close(weights[owner], value.bfloat16(), atol=0, rtol=0)
     with torch.inference_mode():
         torch.testing.assert_close(packed(**_batch(packed)).to_tuple(), model(**batch).to_tuple(), atol=0, rtol=0)
+
+
+def test_data2vec_text_regression():
+    config = Data2VecTextConfig(
+        hidden_size=16, intermediate_size=32, num_attention_heads=2, num_hidden_layers=1, vocab_size=32, num_labels=1,
+    )
+    model = Data2VecTextForSequenceClassification(config).eval()
+    labels = torch.tensor([0.25, -0.5])
+    out = model(torch.tensor([[0, 7, 2], [0, 9, 2]]), labels=labels)
+    torch.testing.assert_close(out.loss, torch.nn.functional.mse_loss(out.logits.squeeze(-1), labels))
