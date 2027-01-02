@@ -562,6 +562,11 @@ Use the checkpoint tokenizer to insert the mask. For [Korean ConvBERT](https://h
 the mask is `<mask>`. The generator projection stays dense and the output
 weights follow the checkpoint’s embedding tie setting.
 
+`ConvBertForQuestionAnswering` predicts start and end scores for each token.
+For [Turkish extractive QA](https://huggingface.co/incidelen/convbert-base-turkish-cased-qa),
+tokenize the question and passage as a pair with segment IDs. Select the
+highest-scoring ordered span within the passage.
+
 `ConvBertForTokenClassification` returns one label distribution per token.
 For [Turkish named entities](https://huggingface.co/akdeniz27/convbert-base-turkish-cased-ner),
 select the highest logit per token and use `id2label` to read the BIO tags.

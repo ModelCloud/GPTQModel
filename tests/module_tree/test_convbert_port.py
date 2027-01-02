@@ -131,3 +131,31 @@ def test_convbert_token_scores_and_ignored_labels():
     torch.testing.assert_close(actual.logits, expected.logits)
     torch.testing.assert_close(actual.loss, expected.loss)
     torch.testing.assert_close(actual.hidden_states, expected.hidden_states)
+
+
+@torch.inference_mode()
+def test_convbert_question_answering_spans():
+    from gptqmodel.models.definitions.convbert import ConvBertQuestionAnsweringQModel
+    from gptqmodel.models.ports.convbert import ConvBertForQuestionAnswering
+
+    reference = pytest.importorskip("transformers", minversion="5.26.0")
+    options = _TINY | {"architectures": ["ConvBertForQuestionAnswering"], "embedding_size": 32}
+    config = ConvBertConfig(**options)
+    assert select_model_definition("convbert", config) is ConvBertQuestionAnsweringQModel
+    assert ConvBertQuestionAnsweringQModel.module_tree == ["convbert", *ConvBertQModel.module_tree]
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(64)
+        oracle = reference.ConvBertForQuestionAnswering(reference.ConvBertConfig(**options)).eval()
+        model = ConvBertForQuestionAnswering(config).eval()
+    model.load_state_dict({checkpoint_key(k): t for k, t in oracle.state_dict().items()}, strict=True)
+    ids = torch.tensor([[2, 4, 1, 3, 6, 1, 0], [2, 7, 2, 1, 4, 5, 1]])
+    segments = torch.tensor([[0, 0, 0, 1, 1, 1, 0], [0, 0, 0, 0, 1, 1, 1]])
+    batch = {
+        "input_ids": ids, "attention_mask": ids.ne(0).long(), "token_type_ids": segments,
+        "start_positions": torch.tensor([3, 4]), "end_positions": torch.tensor([3, 5]), "output_hidden_states": True,
+    }
+    actual, expected = model(**batch), oracle(**batch)
+    torch.testing.assert_close(actual.start_logits, expected.start_logits)
+    torch.testing.assert_close(actual.end_logits, expected.end_logits)
+    torch.testing.assert_close(actual.loss, expected.loss)
+    torch.testing.assert_close(actual.hidden_states, expected.hidden_states)
