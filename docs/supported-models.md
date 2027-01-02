@@ -5672,6 +5672,9 @@ and prompts for calibration through the checkpoint processor.
 
 ### LUKE
 
+`LukeForTokenClassification` predicts one label per word token. Entity mentions
+can influence those predictions without adding rows to the logits.
+
 `LukeForSequenceClassification` uses the pooled word representation for
 classification or regression. You can supply entity mentions alongside the text.
 

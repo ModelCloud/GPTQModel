@@ -253,7 +253,7 @@ class LukeForMaskedLM(LukeTaskModel):
 
 
 @dataclass
-class LukeSequenceOutput(ModelOutput):
+class LukeClassifierOutput(ModelOutput):
     loss: torch.Tensor | None = None
     logits: torch.Tensor | None = None
     hidden_states: tuple | None = None
@@ -261,11 +261,11 @@ class LukeSequenceOutput(ModelOutput):
     attentions: tuple | None = None
 
 
-class LukeForSequenceClassification(LukeTaskModel):
-    objective = Objective.SEQUENCE_CLASSIFICATION
+class LukeClassifier(LukeTaskModel):
+    pool = True
 
     def __init__(self, config):
-        super().__init__(config)
+        super().__init__(config, add_pooling_layer=self.pool)
         dropout = config.classifier_dropout
         self.dropout = nn.Dropout(config.hidden_dropout_prob if dropout is None else dropout)
         self.classifier = nn.Linear(config.hidden_size, config.labels)
@@ -280,9 +280,23 @@ class LukeForSequenceClassification(LukeTaskModel):
             entity_ids=entity_ids, entity_attention_mask=entity_attention_mask, entity_token_type_ids=entity_token_type_ids,
             entity_position_ids=entity_position_ids, inputs_embeds=inputs_embeds, **kwargs,
         )
-        logits = self.classifier(self.dropout(encoded.pooler_output))
-        loss = None if labels is None else self.loss_function(labels=labels, pooled_logits=logits, config=self.config)
-        return LukeSequenceOutput(
+        states = encoded.pooler_output if self.pool else encoded.last_hidden_state
+        logits = self.classifier(self.dropout(states))
+        loss = None if labels is None else self._loss(logits, labels)
+        return LukeClassifierOutput(
             entity_hidden_states=encoded.entity_hidden_states,
             loss=loss, logits=logits, hidden_states=encoded.hidden_states, attentions=encoded.attentions,
         )
+
+
+class LukeForSequenceClassification(LukeClassifier):
+    objective = Objective.SEQUENCE_CLASSIFICATION
+
+    def _loss(self, logits, labels):
+        return self.loss_function(labels=labels, pooled_logits=logits, config=self.config)
+
+
+class LukeForTokenClassification(LukeClassifier):
+    objective = Objective.TOKEN_CLASSIFICATION
+    pool = False
+    _loss = staticmethod(aligned_cross_entropy)

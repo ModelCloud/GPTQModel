@@ -54,7 +54,9 @@ def test_luke_entity_attention(tmp_path, aware):
 
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-@pytest.mark.parametrize("architecture", ["LukeModel", "LukeForMaskedLM", "LukeForSequenceClassification"])
+@pytest.mark.parametrize("architecture", [
+    "LukeModel", "LukeForMaskedLM", "LukeForSequenceClassification", "LukeForTokenClassification",
+])
 def test_luke_reloads_dense_entity_queries(tmp_path, method, architecture):
     _, words, entities = checkpoint(tmp_path, architecture=architecture)
     prefix = "" if architecture == "LukeModel" else "luke."
@@ -108,4 +110,17 @@ def test_luke_sequence_predictions(tmp_path, labels):
     for inputs in (words, words | entities):
         actual = model(**inputs, labels=labels, output_hidden_states=True, output_attentions=True)
         expected = reference(**inputs, labels=labels, output_hidden_states=True, output_attentions=True)
+        torch.testing.assert_close(actual.to_tuple(), expected.to_tuple())
+
+
+@torch.inference_mode()
+def test_luke_token_predictions_exclude_entity_rows(tmp_path):
+    architecture = "LukeForTokenClassification"
+    reference, words, entities = checkpoint(tmp_path, architecture=architecture, num_labels=3)
+    model = luke_definition([architecture]).loader.load(tmp_path, attn_implementation="eager").eval()
+    labels = (words["input_ids"] % 3).masked_fill(words["attention_mask"] == 0, -100)
+    for inputs in (words, words | entities):
+        actual = model(**inputs, labels=labels, output_hidden_states=True, output_attentions=True)
+        expected = reference(**inputs, labels=labels, output_hidden_states=True, output_attentions=True)
+        assert actual.logits.shape == (*labels.shape, 3)
         torch.testing.assert_close(actual.to_tuple(), expected.to_tuple())

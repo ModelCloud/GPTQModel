@@ -36,7 +36,15 @@ class LukeSequenceQModel(LukeMaskedQModel):
     lm_head = "classifier"
 
 
+class LukeTokenQModel(LukeSequenceQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+    loader = replace(LukeQModel.loader, model_class="gptqmodel.models.ports.luke.modeling.LukeForTokenClassification")
+
+
 def luke_definition(architectures):
+    if architectures == ["LukeForTokenClassification"]:
+        return LukeTokenQModel
     if architectures == ["LukeForSequenceClassification"]:
         return LukeSequenceQModel
     if architectures == ["LukeForMaskedLM"]:
