@@ -421,11 +421,11 @@ class AQLMLinear(WeightOnlyQuantLinear):
             device=device,
         )
         with torch.inference_mode(False):
-            self.codebooks.copy_(codebooks.to(device=device, dtype=self.codebooks.dtype))
-            self.scales.copy_(scales.to(device=device, dtype=self.scales.dtype))
-            self.codes.copy_(codes.to(device=device, dtype=self.codes.dtype))
+            self.codebooks.copy_(codebooks)
+            self.scales.copy_(scales)
+            self.codes.copy_(codes)
             if bias is not None:
-                self.bias.copy_(bias.detach().to(device=device))
+                self.bias.copy_(bias.detach())
         self._validate_loaded_state()
         self.clear_weight_cache()
 
