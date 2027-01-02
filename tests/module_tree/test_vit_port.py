@@ -24,7 +24,7 @@ from gptqmodel.models.auto import select_model_definition
 from gptqmodel.models.definitions.beit import BeitQModel
 from gptqmodel.models.definitions.data2vec_vision import Data2VecVisionFeaturesQModel, Data2VecVisionQModel
 from gptqmodel.models.definitions.deit import DeiTMaskedQModel, DeiTQModel
-from gptqmodel.models.definitions.ijepa import IJepaQModel
+from gptqmodel.models.definitions.ijepa import IJepaClassificationQModel, IJepaQModel
 from gptqmodel.models.definitions.vit import ViTMaskedQModel, ViTQModel
 from gptqmodel.models.definitions.vit_msn import ViTMSNQModel
 from gptqmodel.models.module_plan import ModulePlan
@@ -43,8 +43,9 @@ from gptqmodel.models.ports.deit.modeling import (
     DeiTForMaskedImageModeling,
     DeiTModel,
 )
+from gptqmodel.models.ports.ijepa.checkpoint import classifier_key as ijepa_key
 from gptqmodel.models.ports.ijepa.configuration import IJepaConfig
-from gptqmodel.models.ports.ijepa.modeling import IJepaModel
+from gptqmodel.models.ports.ijepa.modeling import IJepaForImageClassification, IJepaModel
 from gptqmodel.models.ports.vit.checkpoint import checkpoint_key
 from gptqmodel.models.ports.vit.configuration import ViTConfig
 from gptqmodel.models.ports.vit.features import ViTModel
@@ -236,6 +237,15 @@ def test_vit_released_projection_plan():
 @_VARIANTS
 @torch.inference_mode()
 def test_vit_matches_reference(config_cls, model_cls, key_fn, prefix, field):
+    _check_vit_reference(config_cls, model_cls, key_fn, prefix, field)
+
+
+@torch.inference_mode()
+def test_ijepa_classifier_reference():
+    _check_vit_reference(IJepaConfig, IJepaForImageClassification, ijepa_key, "ijepa.", "logits")
+
+
+def _check_vit_reference(config_cls, model_cls, key_fn, prefix, field):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
     opts = dict(**_TINY, attn_implementation="eager")
     if prefix in {"beit.", "data2vec_vision."}:
@@ -245,7 +255,7 @@ def test_vit_matches_reference(config_cls, model_cls, key_fn, prefix, field):
     kwargs = {"add_pooling_layer": False} if model_cls is DeiTModel else {}
     reference = getattr(oracle, model_cls.__name__)(getattr(oracle, config_cls.__name__)(**opts), **kwargs).eval()
     native = model_cls(config_cls(**opts)).eval()
-    assert (prefix + "embeddings.cls_token" in reference.state_dict()) == (model_cls is not IJepaModel)
+    assert (prefix + "embeddings.cls_token" in reference.state_dict()) == (config_cls is not IJepaConfig)
     if model_cls is Data2VecVisionModel:
         reference.encoder.relative_position_bias.relative_position_bias_table.normal_()
     weights = {key_fn(key): value for key, value in reference.state_dict().items()}
@@ -371,7 +381,7 @@ def _packed_reload(tmp_path, recipe, config_cls, model_cls, key_fn, prefix, fiel
     if model_cls is Data2VecVisionModel:
         state["encoder.relative_position_bias.relative_position_bias_table"] = state.pop("position_bias.relative_position_bias")
         state["encoder.relative_position_bias.relative_position_index"] = state.pop("position_bias.relative_position_index")
-    if model_cls is IJepaModel:
+    if config_cls is IJepaConfig:
         state["embeddings.position_embeddings"] = state.pop("embedder.position_embedding")
     else:
         state[prefix + "embeddings.cls_token"] = state.pop(prefix + "embedder.class_embedding")
@@ -450,6 +460,11 @@ def test_data2vec_features_released_projection_plan():
     _check_encoder_inventory(model, released, data2vec_vision_key, "93b3aa170c6c5c79b29b53423a6ce61d1d6a7413399cc7633eeda25f3cd29c26")
 
 
+@pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
+def test_ijepa_classifier_packed_reload(tmp_path, recipe):
+    _packed_reload(tmp_path, recipe, IJepaConfig, IJepaForImageClassification, ijepa_key, "", "logits")
+
+
 def test_ijepa_released_projection_plan():
     config = IJepaConfig.load(Path(__file__).parents[1] / "fixtures" / "ports" / "ijepa")
     with torch.device("meta"):
@@ -460,7 +475,14 @@ def test_ijepa_released_projection_plan():
     }
     _check_encoder_inventory(model, released, msn_key, "6bca71e7fd83e5fd20b689c5b7555a35f8d031bd0c29e778246cc7431dea08d2")
     with pytest.raises(ValueError, match="feature encoder"):
-        IJepaConfig(architectures=["IJepaForImageClassification"])
+        IJepaConfig(architectures=["IJepaUnknown"])
+    config.architectures = ["IJepaForImageClassification"]
+    with torch.device("meta"):
+        classifier = IJepaForImageClassification(config)
+    assert set(classifier.state_dict()) - set(model.state_dict()) == {"classifier.weight", "classifier.bias"}
+    assert IJepaClassificationQModel.module_tree == IJepaQModel.module_tree
+    with pytest.raises(ValueError, match="Multiple"):
+        classifier._normalize_checkpoint_state_dict({"ijepa.embeddings.position_embeddings": 1, "embedder.position_embedding": 2})
     assert model.embedder.position_embedding.shape == (1, 256, 1280)
     assert len(model.encoder.layers) == 32
     plan = ModulePlan.from_tree(IJepaQModel.module_tree)

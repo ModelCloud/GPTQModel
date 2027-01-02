@@ -1565,6 +1565,10 @@ def select_model_definition(model_type: str, config) -> type:
         return SiglipClassificationQModel
     if model_type == "timesformer" and getattr(config, "architectures", None) == ["TimesformerModel"]:
         return TimesformerFeaturesQModel
+    if model_type == "ijepa":
+        from .definitions.ijepa import ijepa_definition
+
+        return ijepa_definition(getattr(config, "architectures", None))
     if model_type == "yolos" and getattr(config, "architectures", None) == ["YolosModel"]:
         return YolosFeaturesQModel
     if model_type == "vit_mae" and getattr(config, "architectures", None) == ["ViTMAEModel"]:

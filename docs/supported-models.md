@@ -1371,6 +1371,11 @@ Load it with `encoder = GPTQModel.load("facebook/ijepa_vith14_1k", placement=Pla
 Use `encoder(**encoder.processor(images=image)).last_hidden_state` for the
 full grid. The first token represents the top-left patch. There is no class token.
 
+For classification, load a fine-tuned directory declaring `IJepaForImageClassification`
+with its classifier weight and bias. Read `model(**model.processor(images=image)).logits`.
+The classifier averages all normalized patch vectors before applying its dense linear
+head. The linked feature checkpoint provides only the encoder.
+
 Pass a list of processor outputs containing `pixel_values` for calibration.
 GPTQ and plain AWQ quantize all 192 attention and feed-forward projections
 across the 32 encoder layers. Patch and position embeddings and normalization

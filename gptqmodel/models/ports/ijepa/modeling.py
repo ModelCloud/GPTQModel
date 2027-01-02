@@ -6,8 +6,11 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from ..runtime import ImageClassifierOutput, can_return_tuple
 from ..runtime import initialization as init
+from ..vit.checkpoint import normalize_checkpoint_state
 from ..vit_msn.modeling import ViTMSNModel
+from .checkpoint import classifier_key
 from .configuration import IJepaConfig
 
 
@@ -38,3 +41,22 @@ class IJepaModel(ViTMSNModel):
         super()._init_weights(module)
         if isinstance(module, IJepaEmbeddings):
             init.trunc_normal_(module.position_embedding, std=self.config.initializer_range)
+
+
+class IJepaForImageClassification(IJepaModel):
+    def __init__(self, config):
+        super().__init__(config)
+        self.classifier = nn.Linear(config.hidden_size, config.num_labels)
+        self.post_init()
+
+    @staticmethod
+    def _normalize_checkpoint_state_dict(state_dict):
+        return normalize_checkpoint_state(state_dict, key_fn=classifier_key)
+
+    @can_return_tuple
+    def forward(self, pixel_values, labels=None, interpolate_pos_encoding=False, **kwargs):
+        if labels is not None:
+            raise NotImplementedError("I-JEPA supports classifier inference only")
+        features = super().forward(pixel_values, interpolate_pos_encoding, return_dict=True, **kwargs)
+        logits = self.classifier(features.last_hidden_state.mean(dim=1))
+        return ImageClassifierOutput(logits=logits, hidden_states=features.hidden_states, attentions=features.attentions)

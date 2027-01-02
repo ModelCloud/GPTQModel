@@ -298,6 +298,11 @@ def local_model_loader_for_config(payload):
 
         return swin_definition(payload.get("architectures")).loader
 
+    if payload.get("model_type") == "ijepa":
+        from .definitions.ijepa import ijepa_definition
+
+        return ijepa_definition(payload.get("architectures")).loader
+
     if payload.get("model_type") in ("dinov2", "dinov2_with_registers"):
         from .definitions.dinov2 import dinov2_definition
 
