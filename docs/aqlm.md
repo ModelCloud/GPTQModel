@@ -312,3 +312,30 @@ flowchart LR
 | Next chunk | Previous distances still live | Previous distances released |
 
 The empty input shortcut, chunk boundaries and error handling are unchanged.
+
+## Gradient scratch lifetime
+
+During Adam optimization, `AQLM._gradients` processes 256 output rows at a time
+by default. The two gradient accumulators survive across chunks.
+
+```mermaid
+flowchart TD
+    A["_adam_optimize calls _gradients"] --> B["Accumulate unscaled rows and release each gather"]
+    B --> C["Compute error and release decoded rows"]
+    C --> D{"Hessian supplied?"}
+    D -->|Yes| E["Multiply error by Hessian"]
+    D -->|No| F["Reuse error"]
+    E --> G["Scale gradient and release error references"]
+    F --> G
+    G --> H["Accumulate codebook gradients and release contributions"]
+    H --> I["Compute scale gradients and release remaining dense tiles"]
+    I -->|More rows| B
+    I -->|Done| J["Return gradients to Adam"]
+```
+
+| Stage | Previous lifetime | Current lifetime |
+| --- | --- | --- |
+| Grouped reduction | Gathers, decoded rows and errors still live | Released after their last read |
+| Next chunk | Old gradient and contribution views retained their storage | Views and owners released before decoding |
+
+Both Hessian paths keep the same arithmetic and propagate errors to the caller.
