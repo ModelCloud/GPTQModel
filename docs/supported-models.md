@@ -19,7 +19,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | BART / PLBART | `bart`, `plbart` |
 | mBART and mBART-50 translation, sequence classification, question answering and standalone decoder | `mbart` |
 | Beam | `beam` |
-| [BERT](#bert-next-sentence-prediction) / BERT Generation / Megatron-BERT / RemBERT / RoCBert | `bert`, `bert-generation`, `megatron-bert`, `rembert`, `roc_bert` |
+| [BERT](#bert-next-sentence-prediction-and-pretraining) / BERT Generation / Megatron-BERT / RemBERT / RoCBert | `bert`, `bert-generation`, `megatron-bert`, `rembert`, `roc_bert` |
 | BigBird / BigBird-Pegasus | `big_bird`, `bigbird_pegasus` |
 | [BioGPT](#biogpt) | `biogpt` |
 | BitNet | `bitnet` |
@@ -505,7 +505,7 @@ MusicGen uses cross-attention to the encoder states. MusicGen Melody consumes co
 
 These entry points load safetensors locally with `load`. WavTokenizer and PI0.5 have task-specific inference coverage. The OmniASR encoder-decoder quantization definition targets the language decoder. See the [release-by-release model inventory](transformers5-model-ports.md#models-introduced-in-transformers-523-through-5251).
 
-### BERT next sentence prediction
+### BERT next sentence prediction and pretraining
 
 Load a `BertForNextSentencePrediction` checkpoint with `model = GPTQModel.load(path)`.
 Encode both sentences together with
@@ -514,6 +514,14 @@ The two scores in `model(**inputs).logits` correspond to a continuation and
 an unrelated sentence, respectively. Supply the token IDs, segment IDs and
 attention masks together for calibration. GPTQ and AWQ pack six projections
 per encoder layer and leave the pooler and sentence classifier dense.
+
+For both pretraining heads, load a checkpoint whose configuration declares
+`BertForPreTraining` and whose weights include both heads. Use the same sentence
+pair inputs and read `prediction_logits` for per-token vocabulary scores and
+`seq_relationship_logits` for the two sentence scores. Pass both `labels`
+(use `-100` for ignored tokens) and `next_sentence_label` for the combined loss.
+The vocabulary decoder stays dense and shares the token embedding weights
+when `tie_word_embeddings` is enabled.
 
 ### BioGPT
 

@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import replace
+
 from gptqmodel import capabilities as caps
 
 from ..local import DecoderCheckpointLoader
@@ -25,7 +27,17 @@ class BertNSPQModel(BertDecoderQModel):
     lm_head = "cls.seq_relationship"
 
 
+class BertPreTrainingQModel(BertNSPQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(BertNSPQModel.loader, model_class="gptqmodel.models.ports.bert.modeling.BertForPreTraining")
+    lm_head = "cls.predictions.decoder"
+
+
 def bert_definition(architectures):
+    if architectures == ["BertForPreTraining"]:
+        return BertPreTrainingQModel
     if architectures == ["BertForNextSentencePrediction"]:
         return BertNSPQModel
     return BertDecoderQModel
