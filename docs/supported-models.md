@@ -576,6 +576,11 @@ For [Turkish extractive QA](https://huggingface.co/incidelen/convbert-base-turki
 tokenize the question and passage as a pair with segment IDs. Select the
 highest-scoring ordered span within the passage.
 
+`ConvBertForMultipleChoice` expects input IDs and masks shaped
+`[batch, choices, tokens]` during calibration and inference. Pair each
+prompt with each candidate. The default sequence summary uses the final
+position, including padding. The model returns one score per choice.
+
 `ConvBertForTokenClassification` returns one label distribution per token.
 For [Turkish named entities](https://huggingface.co/akdeniz27/convbert-base-turkish-cased-ner),
 select the highest logit per token and use `id2label` to read the BIO tags.
