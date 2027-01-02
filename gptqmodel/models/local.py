@@ -409,6 +409,11 @@ def local_model_loader_for_config(payload):
 
         return T5QuestionAnsweringQModel.loader
 
+    if payload.get("model_type") == "openai-gpt" and payload.get("architectures") == ["OpenAIGPTForSequenceClassification"]:
+        from .definitions.openai_gpt import OpenAIGPTClassificationQModel
+
+        return OpenAIGPTClassificationQModel.loader
+
     if payload.get("model_type") == "longt5" and "LongT5Model" in (payload.get("architectures") or ()):
         from .definitions.longt5 import LongT5FeaturesQModel
 
