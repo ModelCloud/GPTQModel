@@ -202,6 +202,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.data2vec_vision.configuration.Data2VecVisionConfig": [
         "data2vec-vision"
     ],
+    "gptqmodel.models.ports.deberta.modeling.DebertaConfig": [
+        "deberta"
+    ],
     "gptqmodel.models.ports.deberta_v2.modeling.DebertaV2Config": [
         "deberta-v2"
     ],

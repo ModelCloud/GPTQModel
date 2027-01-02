@@ -1,0 +1,4 @@
+DeBERTa by Pengcheng He and collaborators.
+https://arxiv.org/abs/2006.03654
+Independent implementation checked against the encoder of cross-encoder/nli-deberta-base
+using Transformers 5.26.0 as an isolated reference.

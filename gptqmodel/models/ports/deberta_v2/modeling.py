@@ -97,17 +97,28 @@ class DisentangledAttn(nn.Module):
         width = config.hidden_size
         self.attn_heads = config.attn_heads
         self.head_dim = width // self.attn_heads
-        self.q = nn.Linear(width, width)
-        self.k = nn.Linear(width, width)
-        self.v = nn.Linear(width, width)
+        self.fused = config.model_type == "deberta"
+        if self.fused:
+            self.in_proj = nn.Linear(width, 3 * width, bias=False)
+            self.q_bias = nn.Parameter(torch.zeros(width))
+            self.v_bias = nn.Parameter(torch.zeros(width))
+        else:
+            self.q = nn.Linear(width, width)
+            self.k = nn.Linear(width, width)
+            self.v = nn.Linear(width, width)
         self.dropout = nn.Dropout(config.attention_probs_dropout_prob)
         self.pos_dropout = nn.Dropout(config.hidden_dropout_prob)
         terms = config.pos_att_type or ()
         self.c2p = config.relative_attention and "c2p" in terms
         self.p2c = config.relative_attention and "p2c" in terms
-        if self.c2p and not config.share_att_key:
+        if self.fused:
+            if self.c2p:
+                self.pos_proj = nn.Linear(width, width, bias=False)
+            if self.p2c:
+                self.pos_q_proj = nn.Linear(width, width)
+        elif self.c2p and not config.share_att_key:
             self.pos_key_proj = nn.Linear(width, width)
-        if self.p2c and not config.share_att_key:
+        if self.p2c and not self.fused and not config.share_att_key:
             self.pos_query_proj = nn.Linear(width, width)
         self.scale = math.sqrt(self.head_dim * (1 + self.c2p + self.p2c))
 
@@ -115,16 +126,25 @@ class DisentangledAttn(nn.Module):
         return x.unflatten(-1, (self.attn_heads, self.head_dim)).transpose(1, 2)
 
     def forward(self, x, attention_mask, table, offsets):
-        q, k, v = self.split(self.q(x)), self.split(self.k(x)), self.split(self.v(x))
+        if self.fused:
+            # Original DeBERTa interleaves Q, K and V within each head.
+            packed = self.in_proj(x).unflatten(-1, (self.attn_heads, 3, self.head_dim))
+            q, k, v = packed.transpose(1, 2).unbind(3)
+            q = q + self.q_bias.view(self.attn_heads, 1, self.head_dim)
+            v = v + self.v_bias.view(self.attn_heads, 1, self.head_dim)
+        else:
+            q, k, v = self.split(self.q(x)), self.split(self.k(x)), self.split(self.v(x))
         scores = q @ k.transpose(-1, -2)
         if table is not None:
             positions = self.pos_dropout(table.unsqueeze(0))
             indices = offsets.expand_as(scores)
             if self.c2p:
-                keys = self.split(getattr(self, "pos_key_proj", self.k)(positions))
+                project = self.pos_proj if self.fused else getattr(self, "pos_key_proj", self.k)
+                keys = self.split(project(positions))
                 scores = scores + (q @ keys.transpose(-1, -2)).gather(-1, indices)
             if self.p2c:
-                queries = self.split(getattr(self, "pos_query_proj", self.q)(positions))
+                project = self.pos_q_proj if self.fused else getattr(self, "pos_query_proj", self.q)
+                queries = self.split(project(positions))
                 bias = (k @ queries.transpose(-1, -2)).gather(-1, indices.transpose(-1, -2))
                 scores = scores + bias.transpose(-1, -2)
         logits = (scores / self.scale).masked_fill(~attention_mask, torch.finfo(scores.dtype).min)
