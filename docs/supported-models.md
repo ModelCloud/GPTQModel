@@ -420,6 +420,11 @@ checkpoint. Keep the classification token first and pad on the right. The
 dense classifier uses the first token's hidden state and returns one row
 of `logits` per example. Use `token_type_ids` for sentence pairs.
 
+For token classification, load a trained `RoFormerForTokenClassification`
+checkpoint. Its dense classifier returns `logits` with shape
+`[batch, sequence, labels]`. Use `attention_mask` to exclude padding from
+predictions and set ignored targets to `-100` when computing loss.
+
 GPTQ and plain AWQ pack the query, key, value, attention output and both
 feed-forward projections in each layer. The embeddings, rotary position
 table, optional embedding projection and layer norms stay dense.
