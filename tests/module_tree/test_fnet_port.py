@@ -22,6 +22,7 @@ from gptqmodel.models.ports.bert.checkpoint import checkpoint_key
 from gptqmodel.models.ports.fnet.modeling import (
     FNetConfig,
     FNetForMaskedLM,
+    FNetForMultipleChoice,
     FNetForQuestionAnswering,
     FNetForSequenceClassification,
     FNetForTokenClassification,
@@ -57,6 +58,8 @@ def checkpoint(tmp_path, architecture="FNetModel", **settings):
     (tmp_path / "vocab.txt").write_text("\n".join(words) + "\n")
     (tmp_path / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "BertTokenizer"}))
     ids = torch.tensor([[2, 5, 6, 8, 3], [2, 5, 9, 3, 3]])
+    if architecture == "FNetForMultipleChoice":
+        ids = torch.stack((ids, ids.flip(0), ids.flip(1)), dim=1)
     return reference, {"input_ids": ids, "token_type_ids": ids.remainder(2)}
 
 
@@ -120,9 +123,24 @@ def test_fnet_question_answering(tmp_path):
     torch.testing.assert_close(scores, (expected.start_logits, expected.end_logits))
 
 
+@torch.inference_mode()
+def test_fnet_multiple_choice(tmp_path):
+    reference, batch = checkpoint(tmp_path, "FNetForMultipleChoice")
+    model = fnet_definition(["FNetForMultipleChoice"]).loader.load(tmp_path).eval()
+    labels = torch.tensor([2, 0])
+    expected = reference(**batch, labels=labels, output_hidden_states=True)
+    actual = model(**batch, labels=labels, output_hidden_states=True)
+    torch.testing.assert_close(actual.to_tuple(), expected.to_tuple())
+    with pytest.raises(ValueError, match="choices"):
+        model(input_ids=batch["input_ids"][:, 0])
+    batch["inputs_embeds"] = model.get_input_embeddings()(batch.pop("input_ids"))
+    torch.testing.assert_close(model(**batch, return_dict=False), (expected.logits,))
+
+
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 @pytest.mark.parametrize("architecture", [
-    FNetModel, FNetForMaskedLM, FNetForQuestionAnswering, FNetForSequenceClassification, FNetForTokenClassification,
+    FNetModel, FNetForMaskedLM, FNetForMultipleChoice, FNetForQuestionAnswering,
+    FNetForSequenceClassification, FNetForTokenClassification,
 ])
 def test_fnet_packed(tmp_path, method, architecture):
     reference, batch = checkpoint(tmp_path, architecture.__name__)
