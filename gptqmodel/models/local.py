@@ -345,6 +345,13 @@ def local_model_loader_for_config(payload):
             payload.get("architectures"), payload.get("is_decoder", False), payload.get("add_cross_attention", False),
         ).loader
 
+    if payload.get("model_type") == "xlm-roberta-xl":
+        from .definitions.xlm_roberta_xl import xlm_roberta_xl_definition
+
+        return xlm_roberta_xl_definition(
+            payload.get("architectures"), payload.get("is_decoder", False), payload.get("add_cross_attention", False),
+        ).loader
+
     if payload.get("model_type") == "roformer":
         from .definitions.roformer import roformer_definition
 

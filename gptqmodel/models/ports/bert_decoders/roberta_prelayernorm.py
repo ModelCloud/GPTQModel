@@ -15,7 +15,7 @@ from ..runtime import (
 )
 from ..runtime.loss import aligned_cross_entropy
 from ..runtime.multiple_choice import flatten_choices, multiple_choice_output
-from .configuration import RobertaPreLayerNormConfig
+from .configuration import RobertaPreLayerNormConfig, XLMRobertaXLConfig
 from .modeling import _Backbone
 
 
@@ -25,7 +25,7 @@ class RobertaPreLayerNormModel(_Backbone):
 
     def __init__(self, config, add_pooling_layer=True):
         if config.is_decoder or config.add_cross_attention:
-            raise ValueError("Bidirectional RoBERTa PreLayerNorm requires an encoder without cross-attention")
+            raise ValueError("Bidirectional pre-norm RoBERTa requires an encoder without cross-attention")
         super().__init__(config)
         self.pooler = RobertaPooler(config) if add_pooling_layer else None
         self.post_init()
@@ -42,6 +42,13 @@ class RobertaPreLayerNormModel(_Backbone):
             last_hidden_state=hidden, pooler_output=self.pooler(hidden) if self.pooler is not None else None,
             hidden_states=encoded.hidden_states, attentions=encoded.attentions, cross_attentions=encoded.cross_attentions,
         )
+
+
+class XLMRobertaXLModel(RobertaPreLayerNormModel):
+    """The XL configuration selects the encoder-owned final norm and unnormalized embeddings."""
+
+    config_class = XLMRobertaXLConfig
+    base_model_prefix = "roberta"
 
 
 class RobertaPreLayerNormModelBase(RobertaModelBase):

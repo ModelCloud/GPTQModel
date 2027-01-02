@@ -880,7 +880,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | X-MOD | `xmod` |
 | XGLM | `xglm` |
 | [Xing4.0 (29B-A4B)](https://huggingface.co/XingChen-AGI/Xing4.0-29B-A4B) | `xing4_0` |
-| XLM / XLM-RoBERTa / XLM-RoBERTa XL | `xlm`, `xlm-roberta`, `xlm-roberta-xl` |
+| XLM / XLM-RoBERTa / [XLM-RoBERTa XL](docs/supported-models.md#xlm-roberta-xl) | `xlm`, `xlm-roberta`, `xlm-roberta-xl` |
 | XLNet | `xlnet` |
 | xLSTM | `xlstm` |
 | XVERSE | `xverse` |

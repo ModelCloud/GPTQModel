@@ -377,7 +377,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | X-MOD | `xmod` |
 | XGLM | `xglm` |
 | [Xing4.0 (29B-A4B)](https://huggingface.co/XingChen-AGI/Xing4.0-29B-A4B) | `xing4_0` |
-| XLM / XLM-RoBERTa / XLM-RoBERTa XL | `xlm`, `xlm-roberta`, `xlm-roberta-xl` |
+| XLM / XLM-RoBERTa / [XLM-RoBERTa XL](#xlm-roberta-xl) | `xlm`, `xlm-roberta`, `xlm-roberta-xl` |
 | XLNet | `xlnet` |
 | xLSTM | `xlstm` |
 | XVERSE | `xverse` |
@@ -866,6 +866,14 @@ prediction head and its shared token embeddings in floating point.
 For dense BF16 inference with this FP32 release, set
 `dtypes=DtypeConfig(compute=torch.bfloat16, weights=torch.bfloat16)`
 to keep the tied prediction biases at the same precision.
+
+### XLM-RoBERTa XL
+
+Load a standalone `XLMRobertaXLModel` export with its tokenizer and pooler.
+The encoder applies the final normalization after its last block. Use
+`last_hidden_state` for token features or `pooler_output` for pooled features.
+GPTQ and AWQ pack six projections per block and keep the pooler dense.
+The original masked language release lacks pretrained pooling weights.
 
 ### XLM-RoBERTa encoder
 
