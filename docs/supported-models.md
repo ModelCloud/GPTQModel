@@ -5866,6 +5866,23 @@ cross-attention, and selected feed-forward linears. The encoder, router,
 relative-position bias, and tied token embedding and output head remain
 dense.
 
+For encoder and decoder features, load a checkpoint declaring
+`"architectures": ["SwitchTransformersModel"]`. Supply `input_ids`,
+`attention_mask`, and `decoder_input_ids`. Read
+`output.encoder_last_hidden_state` for source tokens and
+`output.last_hidden_state` for decoder tokens. Both have width 768 on
+Switch-base-8. This model omits the vocabulary projection and retains
+the same decoder quantization plan. Of its 204 eligible linear layers,
+96 belong to the routed experts.
+
+```mermaid
+flowchart LR
+    A[Switch checkpoint] --> B[Encoder and decoder]
+    B --> C[SwitchTransformersModel hidden states]
+    B --> D[Conditional generation vocabulary projection]
+    D --> E[Token logits]
+```
+
 The router selects one expert per token. Within each sequence, it accepts
 assignments up to each expert's capacity in token order. An overflow token
 receives a zero feed-forward update and retains its residual. A cached

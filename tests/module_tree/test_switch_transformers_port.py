@@ -19,7 +19,7 @@ from gptqmodel import (
     OffloadConfig,
     PlacementConfig,
 )
-from gptqmodel.models.definitions.switch_transformers import SwitchTransformersQModel
+from gptqmodel.models.definitions.switch_transformers import SwitchTransformersFeaturesQModel, SwitchTransformersQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.switch_transformers.checkpoint import checkpoint_key
 from gptqmodel.models.ports.switch_transformers.configuration import SwitchTransformersConfig
@@ -27,6 +27,7 @@ from gptqmodel.models.ports.switch_transformers.modeling import (
     SwitchRouter,
     SwitchSparseMLP,
     SwitchTransformersForConditionalGeneration,
+    SwitchTransformersModel,
 )
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel_torch.tokenization.legacy_t5 import T5Tokenizer
@@ -42,21 +43,29 @@ SETTINGS = {
 ATTN = {f"{kind}.{projection}" for kind in ("self_attn", "cross_attn") for projection in ("q", "k", "v", "out")}
 
 
-def test_released_switch_module_plan():
+@pytest.mark.parametrize("model_class, definition", [
+    (SwitchTransformersModel, SwitchTransformersFeaturesQModel),
+    (SwitchTransformersForConditionalGeneration, SwitchTransformersQModel),
+])
+def test_released_switch_module_plan(model_class, definition):
     config = SwitchTransformersConfig.from_dict(json.loads(RELEASE.read_text()))
     with torch.device("meta"):
-        model = SwitchTransformersForConditionalGeneration(config)
+        model = model_class(config)
     # The released ZIP contains 440 entries, including two token embedding
-    # aliases. Its canonical inventory includes every routed expert and head.
+    # aliases. The standalone feature checkpoint also omits the vocabulary head.
     owners = {key: list(value.shape) for key, value in model.state_dict().items()}
     digest = hashlib.sha256(json.dumps(owners, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    assert len(owners) == 438
-    assert digest == "a25ab76d15de10b4959eea0a3a75be43d98a5add3af0b9b6579c19af130a309d"
+    if model_class is SwitchTransformersModel:
+        assert len(owners) == 437 and model.get_output_embeddings() is None
+        assert digest == "2a843639821101c9a4fb5ae29e700e2f21a0898f4ddab6624e24f043985a7666"
+    else:
+        assert len(owners) == 438
+        assert digest == "a25ab76d15de10b4959eea0a3a75be43d98a5add3af0b9b6579c19af130a309d"
     for stack in (model.encoder, model.decoder):
         assert [i for i, layer in enumerate(stack.layers) if isinstance(layer.mlp, SwitchSparseMLP)] == list(
             range(1, 12, 2)
         )
-    wrapper = object.__new__(SwitchTransformersQModel)
+    wrapper = object.__new__(definition)
     plan = ModulePlan.from_tree(wrapper.module_tree)
     for index, layer in enumerate(model.decoder.layers):
         leaves = {name.rpartition(".")[0] for name in layer.state_dict()}
@@ -86,21 +95,25 @@ def test_routing_capacity_is_per_sequence_and_ties_go_to_first_expert():
     assert confidence[:, 0].min() > confidence[:, 2].max()
 
 
+@pytest.mark.parametrize("model_class, field", [
+    (SwitchTransformersModel, "last_hidden_state"),
+    (SwitchTransformersForConditionalGeneration, "logits"),
+])
 @torch.inference_mode()
-def test_switch_matches_independent_reference():
+def test_switch_matches_independent_reference(model_class, field):
     transformers = pytest.importorskip("transformers", minversion="5.26.0")
     reference_config = transformers.SwitchTransformersConfig(**{**SETTINGS, "expert_capacity": 2})
     reference_config._attn_implementation = "eager"
-    reference = transformers.SwitchTransformersForConditionalGeneration(reference_config).eval()
+    reference = getattr(transformers, model_class.__name__)(reference_config).eval()
     config = SwitchTransformersConfig(**{**SETTINGS, "expert_capacity": 2}, attn_implementation="eager")
-    model = SwitchTransformersForConditionalGeneration(config).eval()
+    model = model_class(config).eval()
     model.load_state_dict({checkpoint_key(key): value for key, value in reference.state_dict().items()}, strict=True)
     source = torch.tensor([[8, 13, 25, 1], [15, 36, 1, 0]])
     target = torch.tensor([[0, 25, 26, 27], [0, 36, 21, 1]])
     arguments = {"input_ids": source, "attention_mask": source.ne(0), "decoder_input_ids": target}
     expected = reference(**arguments, use_cache=False)
     observed = model(**arguments, use_cache=False)
-    torch.testing.assert_close(observed.logits, expected.logits, atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(observed[field], expected[field], atol=1e-5, rtol=1e-5)
     torch.testing.assert_close(observed.encoder_last_hidden_state, expected.encoder_last_hidden_state)
     prefix = model(**{**arguments, "decoder_input_ids": target[:, :2]}, use_cache=True)
     cached_args = {**arguments, "decoder_input_ids": target[:, 2:3]}
@@ -111,14 +124,15 @@ def test_switch_matches_independent_reference():
     ref_cached = reference(
         **ref_args, decoder_input_ids=target[:, 2:3], past_key_values=ref_prefix.past_key_values, use_cache=True
     )
-    torch.testing.assert_close(cached.logits, ref_cached.logits, atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(cached[field], ref_cached[field], atol=1e-5, rtol=1e-5)
 
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-def test_switch_native_experts_pack_and_reload(tmp_path, method):
+@pytest.mark.parametrize("model_class", [SwitchTransformersModel, SwitchTransformersForConditionalGeneration])
+def test_switch_native_experts_pack_and_reload(tmp_path, method, model_class):
     with torch.random.fork_rng():
         torch.manual_seed(3)
-        dense = SwitchTransformersForConditionalGeneration(SwitchTransformersConfig(**SETTINGS)).eval()
+        dense = model_class(SwitchTransformersConfig(**SETTINGS)).eval()
     source = tmp_path / "assets/model"
     pieces = ["<pad>", "</s>", "<unk>", "▁", *"abcdefghijklmnopqrstuvwxyz"]
     T5Tokenizer(vocab=[(piece, -float(index)) for index, piece in enumerate(pieces)], extra_ids=0).save(source)
@@ -131,7 +145,8 @@ def test_switch_native_experts_pack_and_reload(tmp_path, method):
         assert checkpoint_key(legacy) == canonical
         state[legacy] = state.pop(canonical)
     # Tied head is recoverable from the shared source key.
-    state.pop("lm_head.weight")
+    if model_class is SwitchTransformersForConditionalGeneration:
+        state.pop("lm_head.weight")
     dense.save(source, state_dict=state)
     options = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH, 'attn': EagerAttn()}
     quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=method is GPTQConfig))
@@ -146,7 +161,11 @@ def test_switch_native_experts_pack_and_reload(tmp_path, method):
     destination = tmp_path / "packed"
     wrapper.save(destination)
     restored = GPTQModel.load(destination, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), **options)
-    assert restored.model.lm_head.weight is restored.model.encoder.token_embedding.weight
+    assert type(restored.model) is model_class
+    if model_class is SwitchTransformersModel:
+        assert not hasattr(restored.model, "lm_head")
+    else:
+        assert restored.model.lm_head.weight is restored.model.encoder.token_embedding.weight
     expected = {f"decoder.layers.{layer}.{leaf}" for layer in range(2) for leaf in ATTN}
     expected |= {"decoder.layers.0.mlp.up", "decoder.layers.0.mlp.down"}
     expected |= {f"decoder.layers.1.mlp.experts.{expert}.{leaf}"
@@ -155,6 +174,9 @@ def test_switch_native_experts_pack_and_reload(tmp_path, method):
     assert names == expected
     assert isinstance(restored.model.decoder.layers[1].mlp.router, SwitchRouter)
     with torch.inference_mode():
-        logits = restored(**rows[0], use_cache=False).logits
-        assert torch.isfinite(logits).all()
-        torch.testing.assert_close(logits, wrapper(**rows[0], use_cache=False).logits, atol=0, rtol=0)
+        actual = restored(**rows[0], use_cache=False)
+        live = wrapper(**rows[0], use_cache=False)
+        field = "last_hidden_state" if model_class is SwitchTransformersModel else "logits"
+        assert torch.isfinite(actual[field]).all()
+        torch.testing.assert_close(actual[field], live[field], atol=0, rtol=0)
+        torch.testing.assert_close(actual.encoder_last_hidden_state, live.encoder_last_hidden_state, atol=0, rtol=0)

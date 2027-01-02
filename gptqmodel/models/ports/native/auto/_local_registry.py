@@ -381,6 +381,7 @@ MODEL = vendored.MODEL | _entries({
     "levit": "levit.modeling.LevitModel",
     "swiftformer": "swiftformer.modeling.SwiftFormerModel",
     "swin2sr": "swin2sr.modeling.Swin2SRModel",
+    "switch_transformers": "switch_transformers.modeling.SwitchTransformersModel",
     "glpn": "glpn.modeling.GLPNModel",
     "segformer": "segformer.modeling.SegformerModel",
     "seggpt": "seggpt.modeling.SegGptModel",

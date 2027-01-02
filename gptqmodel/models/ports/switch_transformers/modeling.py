@@ -6,7 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from ..t5.modeling import T5MLP, T5Decoder, T5Encoder, T5ForConditionalGeneration, T5Layer
+from ..t5.modeling import T5MLP, T5Decoder, T5Encoder, T5ForConditionalGeneration, T5Layer, T5Model
 from .configuration import SwitchStackConfig, SwitchTransformersConfig
 
 
@@ -67,6 +67,14 @@ class SwitchEncoder(T5Encoder):
 class SwitchDecoder(T5Decoder):
     config_class = SwitchStackConfig
     _layer_class = SwitchLayer
+
+
+class SwitchTransformersModel(T5Model):
+    _keys_to_ignore_on_load_unexpected = [r"^lm_head\.weight$"]
+    config_class = SwitchTransformersConfig
+    no_split_modules = ["SwitchLayer"]
+    _encoder_class = SwitchEncoder
+    _decoder_class = SwitchDecoder
 
 
 class SwitchTransformersForConditionalGeneration(T5ForConditionalGeneration):

@@ -293,6 +293,12 @@ def local_model_loader_for_config(payload):
         from .definitions.hiera import hiera_definition
 
         return hiera_definition(payload.get("architectures")).loader
+
+    if payload.get("model_type") == "switch_transformers" and payload.get("architectures") == ["SwitchTransformersModel"]:
+        from .definitions.switch_transformers import SwitchTransformersFeaturesQModel
+
+        return SwitchTransformersFeaturesQModel.loader
+
     if payload.get("model_type") == "swin":
         from .definitions.swin import swin_definition
 

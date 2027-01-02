@@ -333,7 +333,7 @@ from .definitions.led import LEDQModel, LEDQuestionAnsweringQModel  # noqa: E402
 from .definitions.pegasus_x import PegasusXQModel  # noqa: E402
 from .definitions.longt5 import LongT5FeaturesQModel, LongT5QModel  # noqa: E402
 from .definitions.m2m100 import M2M100QModel  # noqa: E402
-from .definitions.switch_transformers import SwitchTransformersQModel  # noqa: E402
+from .definitions.switch_transformers import SwitchTransformersFeaturesQModel, SwitchTransformersQModel  # noqa: E402
 from .definitions.t5 import MT5QModel, T5EncoderQModel, T5QModel, UMT5QModel  # noqa: E402
 from .definitions.udop import UdopQModel  # noqa: E402
 from .definitions.telechat2 import TeleChat2QModel
@@ -1454,6 +1454,8 @@ def select_model_definition(model_type: str, config) -> type:
         return hiera_definition(getattr(config, "architectures", None))
     if model_type == "swin2sr" and getattr(config, "architectures", None) == ["Swin2SRModel"]:
         return Swin2SRFeaturesQModel
+    if model_type == "switch_transformers" and getattr(config, "architectures", None) == ["SwitchTransformersModel"]:
+        return SwitchTransformersFeaturesQModel
     if model_type == "swinv2":
         return swinv2_definition(getattr(config, "architectures", None))
     if model_type == "maskformer" and getattr(config, "architectures", None) == ["MaskFormerModel"]:

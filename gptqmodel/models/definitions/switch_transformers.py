@@ -4,6 +4,7 @@
 
 from gptqmodel import capabilities as caps
 
+from ..local import DecoderCheckpointLoader
 from ..ports.switch_transformers.checkpoint import checkpoint_key, checkpoint_key_for_lazy_load
 from .t5 import T5QModel, T5SharedHeadCheckpointLoader
 
@@ -43,3 +44,15 @@ class SwitchTransformersQModel(T5QModel):
             # have no routed root to supply a shared pre-router activation.
             policy.pop("capture_root", None)
         return policy
+
+
+class SwitchTransformersFeaturesQModel(SwitchTransformersQModel):
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.ENCODER_DECODER})
+    SUPPORTS = caps.SDPA
+
+    loader = DecoderCheckpointLoader(
+        config_class=SwitchTransformersQModel.loader.config_class,
+        model_class="gptqmodel.models.ports.switch_transformers.modeling.SwitchTransformersModel",
+        checkpoint_key_for_load=checkpoint_key,
+    )
+    lm_head = "decoder.norm"
