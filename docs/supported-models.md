@@ -6999,6 +6999,12 @@ prefix replay counts all positions supplied in that call.
 
 ### UMT5
 
+For `UMT5ForSequenceClassification`, pass `input_ids` and `attention_mask`
+for calibration and inference. Include the same positive number of EOS tokens
+in every example. The model shifts the source IDs to form decoder inputs
+and classifies the decoder state at the final source EOS position. Read
+class scores from `logits`. The classification head stays in floating point.
+
 For standalone `UMT5EncoderModel` checkpoints, supply `input_ids` and
 `attention_mask` for calibration and inference. GPTQ and AWQ pack seven
 linear projections per encoder layer and retain the relative attention biases

@@ -15,10 +15,10 @@ from gptqmodel import (
     GPTQModel,
     PlacementConfig,
 )
-from gptqmodel.models.definitions.umt5 import UMT5EncoderQModel, UMT5FeaturesQModel
-from gptqmodel.models.ports.t5.checkpoint import checkpoint_key
+from gptqmodel.models.definitions.umt5 import UMT5EncoderQModel, UMT5FeaturesQModel, UMT5SequenceClassificationQModel
+from gptqmodel.models.ports.t5.checkpoint import checkpoint_key, classification_checkpoint_key
 from gptqmodel.models.ports.t5.configuration import UMT5Config
-from gptqmodel.models.ports.t5.umt5 import UMT5EncoderModel, UMT5Model
+from gptqmodel.models.ports.t5.umt5 import UMT5EncoderModel, UMT5ForSequenceClassification, UMT5Model
 from tests.module_tree.test_t5_local_port import checkpoint, example, tiny_settings
 
 
@@ -108,3 +108,54 @@ def test_umt5_features_round_trip(tmp_path, method, model_cls, definition):
         assert not any(hasattr(module, "qweight") for module in model.encoder.modules())
     with torch.inference_mode():
         torch.testing.assert_close(model(**row).last_hidden_state, source.model(**row).last_hidden_state, atol=0, rtol=0)
+
+
+@torch.inference_mode()
+def test_umt5_classifier_final_eos():
+    transformers = pytest.importorskip("transformers", minversion="5.26.0")
+    settings = {**tiny_settings(True), "num_labels": 3, "attn_implementation": "eager"}
+    reference = transformers.UMT5ForSequenceClassification(transformers.UMT5Config(**settings)).eval()
+    native = UMT5ForSequenceClassification(UMT5Config(**settings)).eval()
+    native.load_state_dict({classification_checkpoint_key(k): v for k, v in reference.state_dict().items()}, strict=True)
+    tokens = torch.tensor([[3, 1, 4, 1, 0], [8, 1, 1, 0, 0]])
+    batch = {"input_ids": tokens, "attention_mask": tokens.ne(0).long(), "labels": torch.tensor([1, 2])}
+    actual = native(**batch)
+    expected = reference(**batch)
+    torch.testing.assert_close(actual.logits, expected.logits)
+    torch.testing.assert_close(actual.loss, expected.loss)
+    torch.testing.assert_close(actual.encoder_last_hidden_state, expected.encoder_last_hidden_state)
+    with pytest.raises(ValueError, match="EOS"):
+        native(input_ids=tokens[:, :3])
+
+
+@pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
+def test_umt5_classifier_packed_reload(tmp_path, method):
+    original = checkpoint(tmp_path, True, "umt5", encoder_class=UMT5ForSequenceClassification)
+    weights = {
+        key if key.startswith("classification_head.") else "transformer." + key: value
+        for key, value in original.state_dict().items()
+    }
+    weights["transformer.shared.weight"] = weights.pop("transformer.encoder.token_embedding.weight")
+    original.save(tmp_path, state_dict=weights)
+    if method is GPTQConfig:
+        path = tmp_path / "config.json"
+        config = json.loads(path.read_text())
+        config.pop("model_type")
+        path.write_text(json.dumps(config))
+    cpu = PlacementConfig(device="cpu")
+    opts = {"backend": BACKEND.TORCH, "dtypes": DtypeConfig(compute=torch.bfloat16)}
+    quant = method(bits=4, group_size=16, placement=cpu, fallback=None)
+    source = GPTQModel.load(tmp_path, quantization=quant, **opts)
+    assert type(source) is UMT5SequenceClassificationQModel
+    row = example()
+    row.pop("labels")
+    source.quantize(CalibrationConfig(dataset=[row], batch_size=1), backend=BACKEND.TORCH)
+    source.save(tmp_path / "packed")
+    model = GPTQModel.load(tmp_path / "packed", placement=cpu, **opts).model
+    assert type(model) is UMT5ForSequenceClassification
+    assert sum(hasattr(module, "qweight") for module in model.decoder.modules()) == 33
+    assert not any(hasattr(module, "qweight") for module in model.encoder.modules())
+    for key, value in original.classification_head.state_dict().items():
+        torch.testing.assert_close(model.classification_head.state_dict()[key], value.bfloat16(), atol=0, rtol=0)
+    with torch.inference_mode():
+        torch.testing.assert_close(model(**row).logits, source.model(**row).logits, atol=0, rtol=0)
