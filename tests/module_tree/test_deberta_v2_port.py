@@ -18,6 +18,7 @@ from gptqmodel import (
 )
 from gptqmodel.models.definitions.deberta_v2 import (
     DebertaV2MaskedQModel,
+    DebertaV2MultipleChoiceQModel,
     DebertaV2QModel,
     DebertaV2QuestionAnsweringQModel,
     DebertaV2SequenceQModel,
@@ -29,6 +30,7 @@ from gptqmodel.models.ports.deberta_v2.checkpoint import checkpoint_key
 from gptqmodel.models.ports.deberta_v2.modeling import (
     DebertaV2Config,
     DebertaV2ForMaskedLM,
+    DebertaV2ForMultipleChoice,
     DebertaV2ForQuestionAnswering,
     DebertaV2ForSequenceClassification,
     DebertaV2ForTokenClassification,
@@ -62,6 +64,8 @@ def checkpoint(tmp_path, shared=True, relative=True, architecture=DebertaV2Model
 
     save_tokenizer(tmp_path)
     ids = torch.tensor([[2, 5, 6, 3, 6, 5], [2, 5, 3, 0, 0, 0]])
+    if architecture is DebertaV2ForMultipleChoice:
+        ids = torch.stack((ids, ids.flip(0), ids.roll(1, dims=1)), dim=1)
     return reference, {"input_ids": ids, "attention_mask": ids.ne(0).long()}
 
 
@@ -80,6 +84,7 @@ def test_deberta_v2_features(tmp_path, shared, relative):
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 @pytest.mark.parametrize("architecture, definition, settings", [
     (DebertaV2Model, DebertaV2QModel, {}),
+    (DebertaV2ForMultipleChoice, DebertaV2MultipleChoiceQModel, {}),
     (DebertaV2ForQuestionAnswering, DebertaV2QuestionAnsweringQModel, {}),
     (DebertaV2ForMaskedLM, DebertaV2MaskedQModel, {"legacy": True}),
     (DebertaV2ForMaskedLM, DebertaV2MaskedQModel, {"legacy": False}),
@@ -179,3 +184,19 @@ def test_deberta_v2_question_answering(tmp_path):
     embeds = native.get_input_embeddings()(batch["input_ids"])
     result = native(inputs_embeds=embeds, attention_mask=batch["attention_mask"], return_dict=False)
     torch.testing.assert_close(result, (expected.start_logits, expected.end_logits))
+
+
+@torch.inference_mode()
+def test_deberta_v2_multiple_choice(tmp_path):
+    reference, batch = checkpoint(tmp_path, architecture=DebertaV2ForMultipleChoice, type_vocab_size=2)
+    native = DebertaV2MultipleChoiceQModel.loader.load(tmp_path, attn_implementation="eager").eval()
+    batch["token_type_ids"] = batch["input_ids"] % 2
+    options = {"labels": torch.tensor([2, 0]), "output_hidden_states": True, "output_attentions": True}
+    expected, actual = reference(**batch, **options), native(**batch, **options)
+    for key in ("logits", "loss", "hidden_states", "attentions"):
+        torch.testing.assert_close(actual[key], expected[key])
+    smaller = {k: v[:, ::2] for k, v in batch.items()}
+    embeds = native.get_input_embeddings()(smaller.pop("input_ids"))
+    torch.testing.assert_close(native(inputs_embeds=embeds, **smaller).logits, expected.logits[:, ::2])
+    with pytest.raises(ValueError, match="choices"):
+        native(batch["input_ids"][:, 0])

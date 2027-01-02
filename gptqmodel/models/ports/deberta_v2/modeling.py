@@ -27,6 +27,7 @@ from ..runtime import (
     merge_with_config_defaults,
 )
 from ..runtime.loss import aligned_cross_entropy
+from ..runtime.multiple_choice import flatten_choices, multiple_choice_output
 from .checkpoint import checkpoint_key
 
 
@@ -288,15 +289,35 @@ class DebertaV2Pooler(nn.Module):
         return self.activation(self.dense(self.dropout(x[:, 0])))
 
 
-class DebertaV2ForSequenceClassification(DebertaV2TaskModel):
-    objective = Objective.SEQUENCE_CLASSIFICATION
-
-    def __init__(self, config):
+class DebertaV2PooledClassifier(DebertaV2TaskModel):
+    def __init__(self, config, outputs):
         super().__init__(config)
         self.pooler = DebertaV2Pooler(config)
         self.dropout = nn.Dropout(config.hidden_dropout_prob if config.cls_dropout is None else config.cls_dropout)
-        self.classifier = nn.Linear(config.hidden_size, config.labels)
+        self.classifier = nn.Linear(config.hidden_size, outputs)
         self.post_init()
+
+    def classify(self, encoded):
+        return self.classifier(self.dropout(self.pooler(encoded.last_hidden_state)))
+
+
+class DebertaV2ForMultipleChoice(DebertaV2PooledClassifier):
+    def __init__(self, config):
+        super().__init__(config, 1)
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, labels=None, **kwargs):
+        choices, inputs = flatten_choices(input_ids, attention_mask, token_type_ids, position_ids, inputs_embeds)
+        encoded = self.deberta(**inputs, **kwargs)
+        return multiple_choice_output(self.classify(encoded), choices, encoded, labels)
+
+
+class DebertaV2ForSequenceClassification(DebertaV2PooledClassifier):
+    objective = Objective.SEQUENCE_CLASSIFICATION
+
+    def __init__(self, config):
+        super().__init__(config, config.labels)
 
     def classification_loss(self, logits, labels):
         labels = labels.to(logits.device)
@@ -318,7 +339,7 @@ class DebertaV2ForSequenceClassification(DebertaV2TaskModel):
             input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
             position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
         )
-        logits = self.classifier(self.dropout(self.pooler(encoded.last_hidden_state)))
+        logits = self.classify(encoded)
         if labels is not None and self.config.problem_type is None and self.config.labels == 1:
             logits = logits.flatten()
         return SequenceClassifierOutput(
