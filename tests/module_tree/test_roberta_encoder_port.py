@@ -30,6 +30,7 @@ from gptqmodel.models.definitions.roberta import (
 from gptqmodel.models.definitions.xlm_roberta import (
     XLMRobertaEncoderQModel,
     XLMRobertaMaskedLMQModel,
+    XLMRobertaMultipleChoiceQModel,
     XLMRobertaQuestionAnsweringQModel,
     XLMRobertaSequenceClassificationQModel,
     XLMRobertaTokenClassificationQModel,
@@ -47,6 +48,7 @@ from gptqmodel.models.ports.native.roberta.modeling_roberta import (
 )
 from gptqmodel.models.ports.xlm_roberta.modeling import (
     XLMRobertaForMaskedLM,
+    XLMRobertaForMultipleChoice,
     XLMRobertaForQuestionAnswering,
     XLMRobertaForSequenceClassification,
     XLMRobertaForTokenClassification,
@@ -68,6 +70,7 @@ _LABELS = {
 _CASES = [
     (RobertaModel, RobertaEncoderQModel, 199),
     (XLMRobertaModel, XLMRobertaEncoderQModel, 199),
+    (XLMRobertaForMultipleChoice, XLMRobertaMultipleChoiceQModel, 201),
     (XLMRobertaForQuestionAnswering, XLMRobertaQuestionAnsweringQModel, 199),
     (XLMRobertaForTokenClassification, XLMRobertaTokenClassificationQModel, 199),
     (XLMRobertaForSequenceClassification, XLMRobertaSequenceClassificationQModel, 201),
@@ -140,13 +143,15 @@ def _options(dtype):
 
 
 def _batch(model):
+    if isinstance(model, RobertaMultipleChoiceQModel):
+        if model.config.model_type == "xlm-roberta":
+            a, b, ab, ba = "hello", "world", "hello world", "world hello"
+        else:
+            a, b, ab, ba = "a", "b", "ab", "ba"
+        pairs = model.tokenizer([a] * 3 + [b] * 3, text_pair=[a, b, ab, ba, a, b], padding=True, return_tensors="pt")
+        return {key: value.reshape(2, 3, -1) for key, value in pairs.items()}
     if model.config.model_type == "xlm-roberta":
         return model.tokenizer(["hello world", "hello"], text_pair=["world", "hello"], padding=True, return_tensors="pt")
-    if isinstance(model, RobertaMultipleChoiceQModel):
-        pairs = model.tokenizer(
-            ["a"] * 3 + ["b"] * 3, text_pair=["a", "b", "ab", "ba", "a", "b"], padding=True, return_tensors="pt",
-        )
-        return {key: value.reshape(2, 3, -1) for key, value in pairs.items()}
     if isinstance(model, RobertaQuestionAnsweringQModel):
         return model.tokenizer(["a", "b"], text_pair=["aba", "b"], padding=True, return_tensors="pt")
     return model.tokenizer(["aba", "b"], padding=True, return_tensors="pt")
@@ -158,11 +163,11 @@ def test_roberta_encoder_reference(tmp_path, checkpoint):
     architecture = checkpoint.config.architectures[0]
     assert type(wrapper) is select_model_definition(checkpoint.config.model_type, checkpoint.config)
     batch = _batch(wrapper)
-    if checkpoint.config.model_type == "xlm-roberta":
-        assert batch["input_ids"].tolist() == [[0, 4, 5, 2, 2, 5, 2], [0, 4, 2, 2, 4, 2, 1]]
-    elif architecture == "RobertaForMultipleChoice":
+    if isinstance(wrapper, RobertaMultipleChoiceQModel):
         assert batch["input_ids"].shape == (2, 3, 7)
         assert batch["input_ids"][1, 0].tolist() == [0, 5, 2, 2, 5, 4, 2]
+    elif checkpoint.config.model_type == "xlm-roberta":
+        assert batch["input_ids"].tolist() == [[0, 4, 5, 2, 2, 5, 2], [0, 4, 2, 2, 4, 2, 1]]
     elif architecture == "RobertaForQuestionAnswering":
         assert batch["input_ids"].tolist() == [[0, 4, 2, 2, 4, 5, 4, 2], [0, 5, 2, 2, 5, 2, 1, 1]]
     else:
@@ -170,7 +175,7 @@ def test_roberta_encoder_reference(tmp_path, checkpoint):
     options = {"output_hidden_states": True, "output_attentions": True}
     if architecture in _LABELS:
         assert wrapper.model.config.id2label == checkpoint.config.id2label
-    if architecture == "RobertaForMultipleChoice":
+    if isinstance(wrapper, RobertaMultipleChoiceQModel):
         options["labels"] = torch.tensor([2, 1])
     elif isinstance(wrapper, RobertaQuestionAnsweringQModel):
         # Score the context after the double separator, plus a no-answer example.
