@@ -359,7 +359,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | UMT5 | `umt5` |
 | [Switch Transformers](#switch-transformers) | `switch_transformers` |
 | LongT5 Local and Transient-Global | `longt5` |
-| [LED long-document summarization](#led-long-document-summarization) | `led` |
+| [LED long-document summarization](#led-long-document-summarization), [question answering](#led-question-answering) | `led` |
 | [Pegasus-X long-document summarization](#pegasus-x-long-document-summarization) | `pegasus_x` |
 | [MMS VITS speech synthesis](#mms-vits-speech-synthesis) | `vits` |
 | M2M100 and dense NLLB | `m2m_100` |
@@ -5989,6 +5989,20 @@ with `labels` or `decoder_input_ids`.
 GPTQ and plain AWQ quantize the decoder's self-attention, cross-attention,
 and MLP projections. The sparse encoder, tied embeddings, and output head
 stay dense.
+
+### LED question answering
+
+Load an `LEDForQuestionAnswering` checkpoint with `GPTQModel.load`. Pass
+`input_ids`, `attention_mask` and an aligned `global_attention_mask` to
+`model.model(**inputs)`. The result contains `start_logits` and `end_logits`
+for each decoder position. The decoder shifts source IDs by one position
+unless you supply `decoder_input_ids`. Provide `start_positions` and
+`end_positions` together to compute the span loss.
+
+GPTQ and plain AWQ use the same decoder projections as summarization and
+keep the span head dense. CPU verification used LED Base Book Summary with
+a seeded span head to check numerical parity. Answer quality requires a
+trained span head.
 
 ### Pegasus-X long-document summarization
 

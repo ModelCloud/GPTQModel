@@ -2,11 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize all LED text-decoder attention and MLP projections."""
 
+from dataclasses import replace
+
 from gptqmodel import capabilities as caps
 from gptqmodel_torch.checkpoint_keys import BART_SHARED_EMBEDDING_ALIASES
 
 from ..base import BaseQModel
-from ..local import DecoderCheckpointLoader
+from ..local import LocalModelLoader
 from ..ports.led.checkpoint import LAZY_CHECKPOINT_ALIASES, checkpoint_key
 
 
@@ -14,7 +16,7 @@ class LEDQModel(BaseQModel):
     TRAITS = frozenset({caps.TRAIT.ENCODER_DECODER})
     SUPPORTS = caps.SDPA
 
-    loader = DecoderCheckpointLoader(
+    loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.led.configuration.LEDConfig",
         model_class="gptqmodel.models.ports.led.modeling.LEDForConditionalGeneration",
         checkpoint_key_for_load=checkpoint_key,
@@ -46,3 +48,12 @@ class LEDQModel(BaseQModel):
 
     def awq_fold_declarations(self, layer):
         return []
+
+
+class LEDQuestionAnsweringQModel(LEDQModel):
+    TRAITS = frozenset({caps.TRAIT.ENCODER_DECODER})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(LEDQModel.loader, model_class="gptqmodel.models.ports.led.modeling.LEDForQuestionAnswering")
+    # The shared decoder vocabulary remains tied independently of the span projection.
+    lm_head = "model.decoder.token_embedding"

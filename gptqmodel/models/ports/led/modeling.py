@@ -24,12 +24,13 @@ from ..runtime import (
     OutputRecorder,
     Seq2SeqLMOutput,
     Seq2SeqModelOutput,
+    Seq2SeqQuestionAnsweringModelOutput,
     can_return_tuple,
     capture_outputs,
     merge_with_config_defaults,
 )
 from ..runtime import initialization as init
-from ..runtime.loss import seq2seq_logits_and_loss
+from ..runtime.loss import ForQuestionAnsweringLoss, seq2seq_logits_and_loss
 from ..speech_to_text.modeling import Speech2TextMLP
 from .attention import LEDAttn, LEDAttnMask
 from .checkpoint import normalize_checkpoint_state
@@ -166,6 +167,10 @@ class LEDModelBase(TypedModelBase):
     attn_features = SDPA
     no_split_modules = ["LEDLayer"]
 
+    @staticmethod
+    def _normalize_checkpoint_state_dict(state_dict):
+        return normalize_checkpoint_state(state_dict, with_head=True)
+
 
 class LEDModel(LEDModelBase):
     _tied_weights_keys = {
@@ -177,6 +182,8 @@ class LEDModel(LEDModelBase):
         super().__init__(config)
         self.shared = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.encoder = LEDEncoder(config.encoder)
+        # Packed loading can select attention after the stack configs were created.
+        config.decoder.resolved_attn = config.resolved_attn
         self.decoder = LEDStack(config.decoder)
         self.post_init()
 
@@ -228,10 +235,6 @@ class LEDForConditionalGeneration(BartVocabularyMixin, LEDModelBase, GenerationM
         self.register_buffer("final_logits_bias", torch.zeros(1, config.vocab))
         self.post_init()
 
-    @staticmethod
-    def _normalize_checkpoint_state_dict(state_dict):
-        return normalize_checkpoint_state(state_dict, with_head=True)
-
     def _init_weights(self, module):
         super()._init_weights(module)
         if module is self:
@@ -260,3 +263,37 @@ class LEDForConditionalGeneration(BartVocabularyMixin, LEDModelBase, GenerationM
         )
         fields = {name: value for name, value in outputs.items() if name != "last_hidden_state"}
         return LEDSeq2SeqLMOutput(loss=loss, logits=logits, **fields)
+
+
+@dataclass
+class LEDQuestionAnsweringOutput(Seq2SeqQuestionAnsweringModelOutput):
+    encoder_global_attentions: tuple[torch.Tensor, ...] | None = None
+
+
+class LEDForQuestionAnswering(LEDModelBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.model = LEDModel(config)
+        self.qa_outputs = nn.Linear(config.hidden_size, 2)
+        self.post_init()
+
+    def get_input_embeddings(self):
+        return self.model.shared
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, decoder_input_ids=None, decoder_attention_mask=None,
+                encoder_outputs=None, global_attention_mask=None, start_positions=None, end_positions=None,
+                inputs_embeds=None, decoder_inputs_embeds=None, use_cache=None, **kwargs):
+        labeled = start_positions is not None and end_positions is not None
+        outputs = self.model(
+            input_ids, attention_mask=attention_mask, global_attention_mask=global_attention_mask,
+            decoder_input_ids=decoder_input_ids, decoder_attention_mask=decoder_attention_mask,
+            encoder_outputs=encoder_outputs, inputs_embeds=inputs_embeds, decoder_inputs_embeds=decoder_inputs_embeds,
+            use_cache=False if labeled else use_cache, **kwargs,
+        )
+        start, end = self.qa_outputs(outputs.last_hidden_state).unbind(-1)
+        fields = {name: value for name, value in outputs.items() if name != "last_hidden_state"}
+        return LEDQuestionAnsweringOutput(
+            loss=ForQuestionAnsweringLoss(start, end, start_positions, end_positions),
+            start_logits=start.contiguous(), end_logits=end.contiguous(), **fields,
+        )

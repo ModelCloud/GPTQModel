@@ -329,7 +329,7 @@ from .definitions.step3p5 import Step3p5QModel  # noqa: E402
 from .definitions.step3p7 import Step3p7QModel  # noqa: E402
 from .definitions.step5 import Step5TextQModel, Step5VLQModel  # noqa: E402
 from .definitions.step_robotics import StepRoboticsQModel  # noqa: E402
-from .definitions.led import LEDQModel  # noqa: E402
+from .definitions.led import LEDQModel, LEDQuestionAnsweringQModel  # noqa: E402
 from .definitions.pegasus_x import PegasusXQModel  # noqa: E402
 from .definitions.longt5 import LongT5QModel  # noqa: E402
 from .definitions.m2m100 import M2M100QModel  # noqa: E402
@@ -1616,6 +1616,14 @@ def select_model_definition(model_type: str, config) -> type:
         return data2vec_vision_definition(getattr(config, "architectures", None))
     if model_type == "beit":
         return beit_definition(getattr(config, "architectures", None))
+
+    if model_type == "led":
+        architectures = getattr(config, "architectures", None)
+        if architectures == ["LEDForQuestionAnswering"]:
+            return LEDQuestionAnsweringQModel
+        if architectures and "LEDForConditionalGeneration" not in architectures:
+            raise ValueError(f"Unsupported LED architecture: {architectures}")
+        return LEDQModel
 
     if model_type == "mbart":
         return mbart_definition(getattr(config, "architectures", None), config.is_encoder_decoder)

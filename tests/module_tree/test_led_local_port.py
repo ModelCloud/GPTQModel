@@ -16,6 +16,7 @@ from gptqmodel import (
     AWQConfig,
     CalibrationConfig,
     DtypeConfig,
+    EagerAttn,
     GPTQConfig,
     GPTQModel,
     HubConfig,
@@ -27,7 +28,7 @@ from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.led.attention import LEDAttnMask
 from gptqmodel.models.ports.led.checkpoint import checkpoint_key
 from gptqmodel.models.ports.led.configuration import LEDConfig
-from gptqmodel.models.ports.led.modeling import LEDForConditionalGeneration
+from gptqmodel.models.ports.led.modeling import LEDForConditionalGeneration, LEDForQuestionAnswering
 from gptqmodel.weight_loader import safe_open, send_to_device
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
@@ -181,6 +182,14 @@ def test_left_padded_source_and_global_masks_survive_cached_generation(use_stati
         model.get_encoder()(tokens[:, :0])
 
 
+def save_released_checkpoint(dense, source):
+    source.mkdir(parents=True)
+    dense.config.save(source)
+    write_tiny_tokenizer(source)
+    entries = {released_name(key): value.contiguous() for key, value in dense.state_dict().items() if key not in TIED}
+    save_file(entries, source / "model.safetensors")
+
+
 @pytest.mark.parametrize(("quant_type", "device"), [
     (GPTQConfig, "cpu"),
     (AWQConfig, "cpu"),
@@ -192,11 +201,7 @@ def test_released_namespace_quantization_round_trip(tmp_path, quant_type, device
     root = tmp_path / "source"
     folder = "published/variant"
     source = root / folder
-    source.mkdir(parents=True)
-    dense.config.save(source)
-    write_tiny_tokenizer(source)
-    entries = {released_name(key): value.contiguous() for key, value in dense.state_dict().items() if key not in TIED}
-    save_file(entries, source / "model.safetensors")
+    save_released_checkpoint(dense, source)
     eager = LEDQModel.loader.load(source, local_files_only=True, dtype=torch.float32, attn_implementation="eager")
     ids = torch.tensor([[0, 5, 8, 20, 31, 7, 2], [0, 14, 10, 7, 31, 2, 1]])
     keep = ids.ne(1)
@@ -255,3 +260,55 @@ def test_led_resize_preserves_logits_and_updates_both_stacks(tied):
         assert model.final_logits_bias[0, 7] == 0.5
         assert not model.final_logits_bias[:, 64:].any()
         torch.testing.assert_close(model(ids, decoder_input_ids=ids).logits[..., :64], expected[..., :padded])
+
+
+@pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
+def test_led_span_checkpoint_and_packed_reload(tmp_path, recipe):
+    config = tiny_config()
+    config.architectures = ["LEDForQuestionAnswering"]
+    dense = LEDForQuestionAnswering(config).eval()
+    source = tmp_path / "source"
+    save_released_checkpoint(dense, source)
+    ids = torch.tensor([[0, 5, 8, 20, 31, 7, 2], [0, 14, 10, 7, 31, 2, 1]])
+    inputs = {"input_ids": ids, "attention_mask": ids.ne(1), "global_attention_mask": ids.eq(0)}
+    cpu = PlacementConfig(device="cpu")
+    options = {"backend": BACKEND.TORCH, "hub": HubConfig(offline=True), "attn": EagerAttn(),
+               "dtypes": DtypeConfig(compute=torch.bfloat16)}
+    quant = recipe(bits=4, group_size=16, placement=cpu, fallback=None)
+    wrapper = GPTQModel.load(source, quantization=quant, **options)
+    rows = [{key: value[i:i + 1] for key, value in inputs.items()} for i in range(2)]
+    wrapper.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    packed = tmp_path / "packed"
+    wrapper.save(packed)
+    with safe_open(packed / "model.safetensors", framework="pt") as archive:
+        quantized = {key for key in archive.keys() if key.endswith(".qweight")}
+    assert quantized == {f"model.decoder.layers.{i}.{name}.qweight" for i in range(2) for name in PACKED}
+    restored = GPTQModel.load(packed, placement=cpu, **options)
+    assert type(restored.model) is LEDForQuestionAnswering
+    assert restored.model.model.decoder.config.resolved_attn == "eager"
+    assert restored.model.model.shared.weight is restored.model.model.decoder.token_embedding.weight
+    torch.testing.assert_close(restored.model.qa_outputs.weight, dense.qa_outputs.weight.bfloat16(), rtol=0, atol=0)
+    with torch.inference_mode():
+        expected = wrapper.model(**inputs, use_cache=False)
+        actual = restored.model(**inputs, use_cache=False)
+        torch.testing.assert_close(dict(actual), dict(expected), rtol=0, atol=0)
+
+
+@torch.inference_mode()
+def test_led_span_scores_and_loss():
+    reference = pytest.importorskip("transformers", minversion="5.26.0")
+    config = tiny_config()
+    model = LEDForQuestionAnswering(config).eval()
+    oracle = reference.LEDForQuestionAnswering(reference.LEDConfig(
+        vocab_size=64, d_model=32, encoder_layers=2, decoder_layers=2, encoder_attention_heads=4,
+        decoder_attention_heads=4, encoder_ffn_dim=64, decoder_ffn_dim=64, max_encoder_position_embeddings=31,
+        max_decoder_position_embeddings=20, attention_window=[4, 8], attn_implementation="eager",
+    )).eval()
+    model.load_state_dict({checkpoint_key(k): v for k, v in oracle.state_dict().items()})
+    ids = torch.tensor([[0, 5, 8, 20, 31, 7, 2], [0, 14, 10, 7, 31, 2, 1]])
+    inputs = {"input_ids": ids, "attention_mask": ids.ne(1), "global_attention_mask": ids.eq(0),
+              "start_positions": torch.tensor([2, 1]), "end_positions": torch.tensor([4, 3])}
+    expected = oracle(**inputs)
+    actual = model(**inputs)
+    for key in ("start_logits", "end_logits", "loss"):
+        torch.testing.assert_close(actual[key], expected[key])
