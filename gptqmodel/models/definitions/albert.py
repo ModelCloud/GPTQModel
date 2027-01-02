@@ -64,7 +64,20 @@ class AlbertMaskedQModel(AlbertQModel):
     lm_head = "predictions.decoder"
 
 
+class AlbertSequenceQModel(AlbertQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+    loader = replace(
+        AlbertQModel.loader, model_class="gptqmodel.models.ports.albert.modeling.AlbertForSequenceClassification",
+    )
+    module_tree = ["albert", *AlbertQModel.module_tree]
+    calibration_device_modules = ("albert.embeddings", "albert.encoder.embedding_hidden_mapping_in", "albert.pooler")
+    lm_head = "classifier"
+
+
 def albert_definition(architectures):
+    if architectures == ["AlbertForSequenceClassification"]:
+        return AlbertSequenceQModel
     if architectures == ["AlbertForMaskedLM"]:
         return AlbertMaskedQModel
     if not architectures or architectures == ["AlbertModel"]:

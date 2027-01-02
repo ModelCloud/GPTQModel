@@ -23,10 +23,10 @@ from gptqmodel.models.ports.albert.modeling import AlbertConfig, AlbertModel
 from gptqmodel.models.ports.native.auto import NativeModel
 
 
-def checkpoint(path, groups=1, inner=1, *, architecture="AlbertModel", tied=True):
+def checkpoint(path, groups=1, inner=1, *, architecture="AlbertModel", tied=True, num_labels=2):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
     config = oracle.AlbertConfig(
-        vocab_size=32, embedding_size=16, hidden_size=32, intermediate_size=64,
+        num_labels=num_labels, vocab_size=32, embedding_size=16, hidden_size=32, intermediate_size=64,
         num_attention_heads=4, max_position_embeddings=32, num_hidden_layers=4,
         tie_word_embeddings=tied, num_hidden_groups=groups, inner_group_num=inner, attn_implementation="eager",
     )
@@ -84,7 +84,26 @@ def test_albert_masked_lm(tmp_path, tied):
     torch.testing.assert_close(result, (expected.logits,))
 
 
-@pytest.mark.parametrize("architecture", ["AlbertModel", "AlbertForMaskedLM"])
+@pytest.mark.parametrize("num_labels, labels", [
+    (1, torch.tensor([0.1, -0.5])),
+    (3, torch.tensor([2, 0])),
+    (3, torch.tensor([[1., 0., 1.], [0., 0., 1.]])),
+])
+@torch.inference_mode()
+def test_albert_sequence_classification(tmp_path, num_labels, labels):
+    architecture = "AlbertForSequenceClassification"
+    reference, batch = checkpoint(tmp_path, architecture=architecture, num_labels=num_labels)
+    model = albert_definition([architecture]).loader.load(tmp_path, attn_implementation="eager").eval()
+    options = {"output_hidden_states": True, "output_attentions": True, "labels": labels}
+    actual, expected = model(**batch, **options), reference(**batch, **options)
+    for key in ("logits", "loss", "hidden_states", "attentions"):
+        torch.testing.assert_close(actual[key], expected[key])
+    embeds = model.get_input_embeddings()(batch.pop("input_ids"))
+    result = model(inputs_embeds=embeds, **batch, return_dict=False)
+    torch.testing.assert_close(result, (expected.logits,))
+
+
+@pytest.mark.parametrize("architecture", ["AlbertModel", "AlbertForMaskedLM", "AlbertForSequenceClassification"])
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_albert_group_replay_and_packing(tmp_path, method, monkeypatch, architecture):
     reference, batch = checkpoint(tmp_path, groups=2, inner=2, architecture=architecture)
@@ -123,7 +142,7 @@ def test_albert_group_replay_and_packing(tmp_path, method, monkeypatch, architec
     with torch.inference_mode():
         actual, expected = packed(**batch), wrapped(**batch)
         torch.testing.assert_close(actual.to_tuple(), expected.to_tuple(), atol=0, rtol=0)
-        if prefix:
+        if architecture == "AlbertForMaskedLM":
             assert packed.model.get_input_embeddings().weight is packed.model.get_output_embeddings().weight
     for handle in handles:
         handle.remove()
