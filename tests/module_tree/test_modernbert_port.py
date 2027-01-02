@@ -32,6 +32,8 @@ def checkpoint(path, architecture="ModernBertModel", **kwargs):
     (path / "vocab.txt").write_text("[PAD]\n[UNK]\n[CLS]\n[SEP]\n[MASK]\nhello\nworld\n")
     (path / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "BertTokenizer"}))
     ids = torch.tensor([[2, 5, 3, 6, 3, 0, 0], [2, 5, 3, 5, 6, 5, 3]])
+    if architecture == "ModernBertForMultipleChoice":
+        ids = torch.stack((ids, ids.flip(0), ids.roll(1, dims=1)), dim=1)
     return reference, {"input_ids": ids, "attention_mask": ids.ne(0).long()}
 
 
@@ -49,7 +51,7 @@ def test_modernbert_bidirectional_windows(tmp_path):
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 @pytest.mark.parametrize("architecture", [
     "ModernBertModel", "ModernBertForMaskedLM", "ModernBertForSequenceClassification", "ModernBertForTokenClassification",
-    "ModernBertForQuestionAnswering",
+    "ModernBertForQuestionAnswering", "ModernBertForMultipleChoice",
 ])
 def test_modernbert_packed_encoder(tmp_path, method, architecture):
     _, batch = checkpoint(tmp_path, architecture)
@@ -130,3 +132,20 @@ def test_modernbert_span_predictions(tmp_path):
     torch.testing.assert_close(actual.start_logits, expected.start_logits)
     torch.testing.assert_close(actual.end_logits, expected.end_logits)
     torch.testing.assert_close(actual.loss, expected.loss)
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize("pooling", ["cls", "mean"])
+def test_modernbert_multiple_choice(tmp_path, pooling):
+    architecture = "ModernBertForMultipleChoice"
+    reference, batch = checkpoint(tmp_path, architecture, classifier_pooling=pooling)
+    model = modernbert_definition([architecture]).loader.load(tmp_path, attn_implementation="eager").eval()
+    labels = torch.tensor([2, 0])
+    expected = reference(**batch, labels=labels)
+    actual = model(**batch, labels=labels)
+    assert actual.logits.shape == (2, 3)
+    torch.testing.assert_close(actual.logits, expected.logits)
+    torch.testing.assert_close(actual.loss, expected.loss)
+    embeds = model.get_input_embeddings()(batch.pop("input_ids"))
+    reversed_choices = model(inputs_embeds=embeds.flip(1), attention_mask=batch["attention_mask"].flip(1))
+    torch.testing.assert_close(reversed_choices.logits, expected.logits.flip(1))

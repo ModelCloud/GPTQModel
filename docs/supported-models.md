@@ -5577,6 +5577,10 @@ and prompts for calibration through the checkpoint processor.
 
 ### ModernBERT
 
+For `ModernBertForMultipleChoice`, group tokenized alternatives into
+`[batch, choices, tokens]` tensors for both inference and calibration.
+Each choice receives one logit.
+
 `ModernBertForQuestionAnswering` uses the prediction head and a two-output
 classifier. Pass a tokenized question and context pair to get `start_logits`
 and `end_logits` at each position.
