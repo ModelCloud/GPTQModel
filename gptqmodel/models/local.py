@@ -477,6 +477,11 @@ def local_model_loader_for_config(payload):
 
         return OpenAIGPTClassificationQModel.loader
 
+    if payload.get("model_type") == "mt5" and payload.get("architectures") == ["MT5EncoderModel"]:
+        from .definitions.mt5 import MT5EncoderQModel
+
+        return MT5EncoderQModel.loader
+
     if payload.get("model_type") == "mt5" and payload.get("architectures") == ["MT5Model"]:
         from .definitions.mt5 import MT5FeaturesQModel
 

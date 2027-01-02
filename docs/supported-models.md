@@ -6908,6 +6908,11 @@ and plain AWQ pack the decoder projections and keep the span head dense.
 CPU parity used T5 Small with a seeded span head. Answer quality requires
 a trained head.
 
+For encoder-only mT5 features, load an `MT5EncoderModel` export and provide
+source IDs and attention masks. The returned `last_hidden_state` contains
+one vector per token. GPTQ and plain AWQ pack seven projections per gated
+encoder layer and keep the embedding, norms and relative bias dense.
+
 For mT5 features, load an `MT5Model` export with its tokenizer. Provide
 source and decoder token IDs and read `encoder_last_hidden_state` and
 `last_hidden_state`. GPTQ and AWQ pack the decoder projections and retain
