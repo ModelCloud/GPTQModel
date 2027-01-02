@@ -47,6 +47,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [CTRL language modeling and sequence classification](#ctrl-sequence-classification) | `ctrl` |
 | [ALBERT encoder, masked LM, classification, question answering and multiple choice](#albert-encoder) | `albert` |
 | [ConvBERT](#convbert-encoder) | `convbert` |
+| [DeBERTa](#deberta) | `deberta` |
 | DeBERTa-v2 encoder, sequence classification and [masked language modeling](#deberta-v2-masked-language-modeling) (non-convolutional DeBERTa-v3 checkpoints, eager attention) | `deberta-v2` |
 | [DistilBERT encoder, masked language modeling, classification, question answering and multiple choice](#distilbert-encoder) | `distilbert` |
 | [Data2Vec Text](#data2vec-text) | `data2vec-text` |
@@ -592,6 +593,12 @@ Exclude padding and special tokens when interpreting predictions.
 `ConvBertForSequenceClassification` applies a dense classifier to the first
 token. For [Turkish hotel sentiment](https://huggingface.co/Apoksk1/dbmdz-convbert-base-turkish-cased-HotelSentiment),
 take the highest logit in each row. Regression checkpoints emit one score per example.
+
+### DeBERTa
+
+Load a standalone `DebertaModel` encoder with eager attention. GPTQ and AWQ quantize the fused
+query, key and value projection, attention output and both feed-forward projections.
+Relative position projections remain dense. Talking-head attention is unsupported.
 
 ### DeBERTa-v2 multiple choice
 

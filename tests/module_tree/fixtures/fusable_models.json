@@ -6190,6 +6190,10 @@
       "definition": "Data2VecTextDecoderQModel",
       "reason": "Definition does not opt this model type into projection fusion."
     },
+    "deberta": {
+      "definition": "DebertaQModel",
+      "reason": "The attention input projection already interleaves QKV within each head."
+    },
     "deberta-v2": {
       "definition": "DebertaV2QModel",
       "reason": "Disentangled attention reuses individual projections for relative positions."

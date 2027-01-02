@@ -1754,6 +1754,15 @@
       }
     }
   },
+  "deberta": {
+    "default": {
+      "layers": {
+        "encoder.layer": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "deberta-v2": {
     "default": {
       "layers": {
