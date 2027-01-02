@@ -684,3 +684,14 @@ def test_mdbf_truncated_svd_releases_basis_before_scaling(device):
     # The basis and unscaled left factor each take 16.25 MiB. Allow workspace,
     # but exclude overlap of both with the 24 MiB scaled results.
     assert peak < 55, f"MDBF truncated SVD peaked at {peak:.2f} MiB"
+
+
+def test_mdbf_truncated_svd_releases_unscaled_left_factor(device):
+    generator = torch.Generator(device=device).manual_seed(109)
+    matrix = torch.randn(2048, 2048, generator=generator, device=device)
+    # Track tensor storage independently of backend-specific solver workspaces.
+    with _LiveBytesProbe((matrix,)) as probe:
+        left, right = mdbf._truncated_svd(matrix, 128, generator)
+    assert left.shape == right.shape == (2048, 128)
+    # Each scaled output is 1 MiB and each unscaled factor is slightly larger.
+    assert probe.peak < 4 * MIB

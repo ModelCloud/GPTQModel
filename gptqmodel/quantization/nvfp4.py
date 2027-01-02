@@ -424,13 +424,17 @@ def _nearest_grid_index(values: torch.Tensor, grid: torch.Tensor) -> torch.Tenso
     """Nearest index in ``grid`` for every element of ``values``."""
 
     max_index = grid.numel() - 1
-    index = torch.searchsorted(grid, values.contiguous())
-    upper = index.clamp(0, max_index)
-    lower = (index - 1).clamp(0, max_index)
+    upper = torch.searchsorted(grid, values.contiguous())
+    # Derive the predecessor before clamping insertions past the grid.
+    # Both endpoints own their storage, so clamp each in place.
+    lower = (upper - 1).clamp_(0, max_index)
+    upper.clamp_(0, max_index)
     lower_distance = (values - grid[lower]).abs()
     upper_distance = (grid[upper] - values).abs()
     # Deterministic: ties select the lower (smaller) scale.
-    return torch.where(upper_distance < lower_distance, upper, lower)
+    prefer_upper = upper_distance < lower_distance
+    del upper_distance, lower_distance
+    return torch.where(prefer_upper, upper, lower)
 
 
 def _scale_codes_on_grid(scales: torch.Tensor, grid: torch.Tensor) -> torch.Tensor:
@@ -566,7 +570,7 @@ def _scale_codes_on_grid_tiled(
 ) -> torch.Tensor:
     """Map block scales to E4M3 codes over bounded flat tiles.
 
-    ``_nearest_grid_index`` materializes several INT64 distance planes the
+    ``_nearest_grid_index`` materializes two INT64 endpoint planes the
     size of its input.  A tiled pass bounds those planes while writing the
     same ``[rows, groups]`` code bytes.
     """

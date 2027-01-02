@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **544 registered model types**: **76 qualified** and **468 not
+accounts for all **545 registered model types**: **76 qualified** and **469 not
 qualified for the standard dense executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. The standard matrix
@@ -455,6 +455,7 @@ layout alone does not authorize it.
 | `ministral` | `MinistralQModel` | Definition does not opt this model type into projection fusion. |
 | `mistral_large4` | `MistralLarge4QModel` | Package-owned multimodal MLA/MoE with KV sharing and shared-indexer replay; fusion executor is not qualified. |
 | `mixtral` | `MixtralQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
+| `mobilebert` | `MobileBertQModel` | Queries and keys use bottleneck features while values use the wider residual stream. |
 | `mobilellm` | `MobileLLMQModel` | Package-owned MobileLLM shared embedding/repeated-decoder cache port; fusion executor has not been qualified. |
 | `mobilevit` | `MobileViTQModel` | MobileViT patch attention has no qualified fusion profile. |
 | `modernbert-decoder` | `ModernBertDecoderQModel` | Definition does not opt this model type into projection fusion. |

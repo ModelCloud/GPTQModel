@@ -339,3 +339,30 @@ flowchart TD
 | Next chunk | Old gradient and contribution views retained their storage | Views and owners released before decoding |
 
 Both Hessian paths keep the same arithmetic and propagate errors to the caller.
+
+## Objective scratch lifetime
+
+`AQLM._quantize_weight` scores rounded checkpoint parameters in FP64.
+`_objective_loss` releases dense row blocks after their final read.
+
+```mermaid
+flowchart TD
+    A["_objective_loss"] --> B["Accumulate rows and release each gather"]
+    B --> C["Scale rows and release unscaled block"]
+    C --> D["Subtract source rows and release decoded block"]
+    D --> E{"Hessian supplied?"}
+    E -->|Yes| F["Accumulate weighted squared error"]
+    E -->|No| G["Accumulate squared error"]
+    F --> H["Release error block"]
+    G --> H
+    H -->|More rows| B
+    H -->|Done| I["_quantize_weight checks finite loss"]
+    I -->|Nonfinite| J["Raise ValueError"]
+    I -->|Finite| K["Prepare checkpoint tensors"]
+```
+
+| Stage | Previous lifetime | Current lifetime |
+| --- | --- | --- |
+| Error evaluation | Last gather and unscaled block still live | Both released |
+| Loss reduction | Decoded rows retained | Released after subtraction |
+| Next block | Previous error retained | Only scalar loss carried forward |

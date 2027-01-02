@@ -639,3 +639,25 @@ def test_gradient_chunks_release_dense_scratch(device, with_hessian):
     assert torch.equal(grad_scales, torch.full_like(scales, 8 * cols / rows))
     # Each 256-row FP32 tile is 1 MiB. Include grouping and sorting workspace.
     assert peak < 7, f"{device} gradient peak {peak:.2f} MiB"
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("with_hessian", [False, True])
+def test_objective_releases_dense_tiles(device, with_hessian):
+    rows, cols = 513, 512
+    task = AQLM(_layer(rows, cols, device), _config())
+    weight = torch.ones(rows, cols, device=device)
+    hessian = 2 * torch.eye(cols, dtype=torch.float64, device=device) if with_hessian else None
+    books = torch.ones(2, 16, 8, device=device)
+    scales = torch.full((rows,), 2.0, device=device)
+    scales[-1] = 0
+    codes = torch.zeros(rows, cols // 8, 2, device=device, dtype=torch.long)
+    inputs = (weight, hessian, books, scales, codes)
+    probe = _LiveBytesProbe(ignore=inputs)
+    with probe:
+        loss = task._objective_loss(*inputs)
+    # Error is three on the two full chunks and minus one on the last row.
+    expected = ((rows - 1) * 9 + 1) * cols * (2 if with_hessian else 1) / rows
+    assert loss == expected
+    # At most three 1 MiB FP64 tiles plus small codebooks and indices.
+    assert probe.peak < 4 * MIB

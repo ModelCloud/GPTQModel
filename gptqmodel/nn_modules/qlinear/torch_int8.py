@@ -1340,17 +1340,28 @@ class TorchInt8Linear(GPTQQuantLinear):
         # Whole, already ordered panels can be filled in their final storage.
         # Oversized panels accept consecutive column slices from each tile.
         panel_rows = width // pack_factor
-        direct = (
-            uniform and group_lengths == group_widths and panel_rows > 0
-            and width % pack_factor == 0 and packed_rows * pack_factor == self.in_features
+        ordered = (
+            packed_rows * pack_factor == self.in_features
             and torch.equal(input_perm, torch.arange(self.in_features))
         )
+        direct = (
+            ordered and uniform and group_lengths == group_widths
+            and panel_rows > 0 and width % pack_factor == 0
+        )
+        stream_ragged = ordered and not uniform
+        group_offsets = None
         if direct:
             # Prefer half-size tiles to bound the simultaneous shift and byte buffers.
             if panel_rows <= chunk_rows:
                 chunk_rows = max(panel_rows, chunk_rows // 2)
                 chunk_rows -= chunk_rows % panel_rows
             grouped_codes = torch.empty((num_groups, self.out_features, width), dtype=torch.int8)
+        elif stream_ragged:
+            # Ordered channels advance monotonically through the flat panels.
+            grouped_codes = torch.empty(self.out_features * sum(group_widths), dtype=torch.int8)
+            group_offsets = torch.tensor((0, *group_widths), dtype=torch.int64).cumsum(0)
+            group_offsets.mul_(self.out_features)
+            group = column = offset = 0
         else:
             inverse_perm = torch.argsort(input_perm, stable=True)
             ordered_codes = torch.empty((self.in_features, self.out_features), dtype=torch.int8)
@@ -1382,6 +1393,23 @@ class TorchInt8Linear(GPTQQuantLinear):
                 panels = grouped_codes[row_start // panel_rows:row_stop // panel_rows]
                 panels.copy_(signed.view(-1, width, self.out_features).transpose(1, 2))
                 del panels
+            elif stream_ragged:
+                start = 0
+                while start < signed.shape[0]:
+                    length, width = group_lengths[group], group_widths[group]
+                    end = offset + self.out_features * width
+                    panel = grouped_codes[offset:end].view(self.out_features, width)
+                    count = min(length - column, signed.shape[0] - start)
+                    panel[:, column:column + count].copy_(signed[start:start + count].T)
+                    start += count
+                    column += count
+                    # Empty groups also advance here without consuming channels.
+                    if column == length:
+                        if length < width:
+                            panel[:, length:].fill_(-128)
+                        group += 1
+                        offset = end
+                        column = 0
             else:
                 ordered_codes.index_copy_(0, inverse_perm[channel_start:channel_stop], signed)
             del shifted, signed
@@ -1389,8 +1417,7 @@ class TorchInt8Linear(GPTQQuantLinear):
         # keeps the single dense ``[G, N, W]`` tensor; unequal widths use one
         # flat buffer with per-group element offsets, so a short or empty group
         # cannot inflate every other group (#5824).
-        group_offsets = None
-        if not direct:
+        if not direct and not stream_ragged:
             if uniform and group_lengths == group_widths:
                 grouped_codes = ordered_codes.reshape(
                     num_groups, group_widths[0], self.out_features

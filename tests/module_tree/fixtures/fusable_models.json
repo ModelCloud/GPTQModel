@@ -229,6 +229,10 @@
       "definition": "VitPoseBackboneQModel",
       "reason": "ViTPose crop features and dataset-specific projections have no qualified fusion profile."
     },
+    "mobilebert": {
+      "definition": "MobileBertQModel",
+      "reason": "Queries and keys use bottleneck features while values use the wider residual stream."
+    },
     "mobilevit": {
       "definition": "MobileViTQModel",
       "reason": "MobileViT patch attention has no qualified fusion profile."

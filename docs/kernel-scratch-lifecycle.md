@@ -30815,6 +30815,25 @@ helpers live in `gptqmodel/utils/model_dequant.py`; the embedding helper is
 rows and writes through `_decode_248_contiguous_weight(..., out=...)`. The
 `_checkpoint_layout.py` metadata rules were audited and left unchanged.
 
+### GPTQ zero-point correction scratch
+
+GPTQ v1 correction and its inverse adjust each logical zero point by one
+with wraparound. All column unpackers return private INT32 fields, so the
+addition and mask can reuse those fields. The ordinary column packer also
+shifts its private masked values in place before the same bitwise OR.
+The three-bit split-word and planar packers keep their existing layouts.
+Neither the caller's packed words nor its logical input values are modified.
+
+```mermaid
+flowchart LR
+    A[Decode private fields] --> B[Before - separate addition and mask] --> C[Pack]
+    A --> D[After - add and mask in place] --> C
+    C --> E[Ordinary packing - mask into private fields]
+    E --> F[Before - separate shifted fields] --> H[OR packed lanes]
+    E --> G[After - shift in place] --> H
+    C --> I[Split-word or planar packing unchanged]
+```
+
 ### Old and new tensor lifecycle
 
 ```mermaid
@@ -30953,14 +30972,17 @@ In `gptqmodel/nn_modules/qlinear/gguf.py:2406`, `_pad_pack_rows` preserves the s
 
 | Source | Before | After |
 | --- | --- | --- |
-| Eligible CPU or GPU weights with partial blocks | Widen and pad the entire matrix | Widen and pad complete row chunks |
-| Eligible aligned weights | Row chunks | Row chunks |
+| FP32 requiring transfer, padding or contiguous copy | Whole-matrix staging | Stage one row chunk at a time |
+| Aligned contiguous CPU FP32 | Direct NumPy input | Direct NumPy input |
+| Eligible FP16 and BF16 | Row chunks | Row chunks |
 | Other inputs | Whole-matrix preparation | Whole-matrix preparation |
 
 ```mermaid
 flowchart TD
-    A["_pack_weight_tensor"] --> B{"CPU or CUDA API, FP16 or BF16, matrix within padded width<br/>over 1,048,576 elements, no smoothing or MLX?"}
-    B -->|Yes| C["to_cpu on complete rows, at least one"]
+    A["_pack_weight_tensor"] --> B{"CPU or CUDA API, FP16, BF16 or FP32, matrix within padded width<br/>over 1,048,576 elements, no smoothing or MLX?"}
+    B -->|Yes| R{"Aligned contiguous CPU FP32?"}
+    R -->|Yes| F
+    R -->|No| C["to_cpu on complete rows, at least one"]
     C --> P["_pad_pack_rows"]
     P --> D["_gguf_quantize into packed row slice"]
     D -->|Release FP32 and repeat| C
