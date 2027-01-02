@@ -174,6 +174,8 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Data2Vec Audio encoder and CTC](#data2vec-audio-ctc) | `data2vec-audio` |
 | [UniSpeech CTC](#unispeech-ctc), [encoder](#unispeech-encoder), [classification](#unispeech-classification) | `unispeech` |
 | [UniSpeech-SAT CTC](#unispeech-sat-ctc), [encoder](#unispeech-sat-encoder), [UniSpeech-SAT XVector](#unispeech-sat-xvector), [diarization](#unispeech-sat-diarization), [classification](#unispeech-sat-classification) | `unispeech-sat` |
+| [MobileBERT encoder](#mobilebert-encoder) | `mobilebert` |
+| [MPNet encoder](#mpnet-encoder) | `mpnet` |
 | MPT | `mpt` |
 | Muse Glimmer | `muse_glimmer` |
 | MusicGen and MusicGen Melody | `musicgen`, `musicgen_melody`, `musicgen_decoder`, `musicgen_melody_decoder` |

@@ -31,6 +31,7 @@
     "vitmatte": "VitMatteQModel",
     "vitpose": "VitPoseQModel",
     "vitpose_backbone": "VitPoseBackboneQModel",
+    "mpnet": "MPNetQModel",
     "mobilebert": "MobileBertQModel",
     "mobilevit": "MobileViTQModel",
     "levit": "LevitQModel",
@@ -1835,6 +1836,17 @@
         ["mlp.up"],
         ["mlp.down"],
         ["residual:!"]
+      ]
+    },
+    "MPNetQModel/gptq": {
+      "layers": ["encoder.layer"],
+      "blocks": [
+        ["attention.self.q", "attention.self.k", "attention.self.v"],
+        ["attention.output.out", "attention.output.LayerNorm:!"],
+        ["cross_attn.self.q:!", "cross_attn.self.k:!", "cross_attn.self.v:!"],
+        ["cross_attn.output.out:!", "cross_attn.output.LayerNorm:!"],
+        ["intermediate.up"],
+        ["output.down", "output.LayerNorm:!"]
       ]
     },
     "MobileBertQModel/gptq": {
