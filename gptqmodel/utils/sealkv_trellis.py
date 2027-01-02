@@ -98,7 +98,9 @@ def standalone_encode_supported(rows):
     return _cuda_rows_supported(rows) and (driver is not None or _persistent_available())
 
 
-def encode(rows, bits, book):
+def encode(rows, bits, book, *, native_only=False):
+    if native_only and driver is None:
+        raise RuntimeError("Native SealKV requires the CUDA driver")
     if bits not in (2, 3, 4) or rows.dtype != torch.float32 or not standalone_encode_supported(rows):
         raise ValueError("SealKV CUDA encode requires FP32 rows with supported geometry and 2, 3 or 4 bits")
     _check_book(book, rows.device)
@@ -109,7 +111,7 @@ def encode(rows, bits, book):
         return payload.reshape(*rows.shape[:-1], width * bits // 8)
     device = rows.device.index
     lower, upper = _native_encode_range(device, width, bits)
-    if driver is not None and (lower <= len(flat) <= upper or not _persistent_available()):
+    if driver is not None and (native_only or lower <= len(flat) <= upper or not _persistent_available()):
         with _device_context(device):
             _, kernel = _trellis_kernel(device, width, bits)
             args = (flat.data_ptr(), book.data_ptr(), payload.data_ptr())
@@ -121,3 +123,25 @@ def encode(rows, bits, book):
 
         _encode_persistent(flat, bits, book, payload)
     return payload.view(*rows.shape[:-1], -1)
+
+
+class CudaPageCodec:
+    """Native K4V4 trellis and replay for immutable, per-request paged KV."""
+
+    @staticmethod
+    def supports(rows, bits):
+        return (bits == 4 and driver is not None and rows.ndim == 3 and rows.size(-1) == 64
+                and rows.dtype in (torch.float16, torch.bfloat16) and _cuda_rows_supported(rows))
+
+    @staticmethod
+    def encode(rows, bits, book):
+        return encode(rows, bits, book, native_only=True)
+
+    @staticmethod
+    def decode(codes, mean, step, scale, bits, book, signs, dtype):
+        from .sealkv_cuda import replay
+
+        # The native replay API accepts a leading batch dimension.
+        chunk = {"kv_codes": codes.unsqueeze(0), "kv_mean": mean.unsqueeze(0),
+                 "kv_step": step.unsqueeze(0), "kv_scale": scale.unsqueeze(0)}
+        return replay(chunk, "kv", bits, book, signs, dtype).squeeze(0)

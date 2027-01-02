@@ -3,6 +3,7 @@
 """Page storage policy and single-query attention for continuous decoding."""
 
 from dataclasses import dataclass
+from typing import Callable
 
 import torch
 
@@ -44,9 +45,10 @@ class SealedRows:
     dtype: torch.dtype
     dense_bytes: int
     storage: torch.Tensor | None = None
+    decoder: Callable | None = None
 
     def read(self):
-        return replay_rows(*self.fields, self.bits, self.book, self.signs, self.dtype)
+        return (self.decoder or replay_rows)(*self.fields, self.bits, self.book, self.signs, self.dtype)
 
     @property
     def nbytes(self):
@@ -56,7 +58,8 @@ class SealedRows:
 class PageCodec:
     """Seal immutable pages only. Tables are shared across layers and requests."""
 
-    def __init__(self, config, device):
+    def __init__(self, config, device, backend=None):
+        self.backend = backend
         self.config = config
         self.device = device
         self.tables = {}
@@ -98,12 +101,14 @@ class PageCodec:
         signs, book = self.tables[width]
         bits = self.config.bits.value if slot else self.config.bits.key
         rows = _unrotate(tensor.float(), signs)
-        fields = seal_rows(rows, rows.mean(-2, keepdim=True), bits, book)
+        backend = self.backend if self.backend is not None and self.backend.supports(tensor, bits) else None
+        fields = seal_rows(rows, rows.mean(-2, keepdim=True), bits, book,
+                           encoder=backend.encode if backend else None)
         if storage is not None or self._compact(tensor):
             storage = torch.cat([t.view(torch.uint8).reshape(-1) for t in fields], out=storage)
             chunks = storage.split([t.nbytes for t in fields])
             fields = tuple(chunk.view(t.dtype).view_as(t) for chunk, t in zip(chunks, fields))
-        return SealedRows(fields, bits, book, signs, tensor.dtype, tensor.nbytes, storage)
+        return SealedRows(fields, bits, book, signs, tensor.dtype, tensor.nbytes, storage, backend.decode if backend else None)
 
 
 def read_rows(rows):
