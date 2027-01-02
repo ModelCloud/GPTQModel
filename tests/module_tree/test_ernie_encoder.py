@@ -16,9 +16,9 @@ from gptqmodel import (
     PlacementConfig,
 )
 from gptqmodel.models.definitions.bert_decoders import ErnieDecoderQModel
-from gptqmodel.models.definitions.ernie import ErnieEncoderQModel, ernie_definition
+from gptqmodel.models.definitions.ernie import ErnieEncoderQModel, ErnieMaskedQModel, ernie_definition
 from gptqmodel.models.ports.bert.checkpoint import checkpoint_key
-from gptqmodel.models.ports.ernie.modeling import ErnieConfig, ErnieModel
+from gptqmodel.models.ports.ernie.modeling import ErnieConfig, ErnieForMaskedLM, ErnieModel
 from gptqmodel.models.ports.native.auto import MODEL_MAPPING
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from tests.tiny_tokenizer import write_tiny_tokenizer
@@ -32,14 +32,14 @@ def test_ernie_encoder_selection():
         ErnieModel(ErnieConfig(is_decoder=True))
 
 
-@pytest.fixture
-def reference(tmp_path):
+@pytest.fixture(params=["ErnieModel", "ErnieForMaskedLM"])
+def reference(tmp_path, request):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
     config = oracle.ErnieConfig(
         vocab_size=64, hidden_size=32, num_hidden_layers=2, num_attention_heads=4,
         intermediate_size=64, max_position_embeddings=32, use_task_id=True, attn_implementation="eager",
     )
-    model = oracle.ErnieModel(config).eval()
+    model = getattr(oracle, request.param)(config).eval()
     model.save_pretrained(tmp_path)
     write_tiny_tokenizer(tmp_path)
     return model
@@ -56,16 +56,20 @@ def _batch():
 def test_ernie_tasks_and_bidirectional_attention(tmp_path, reference):
     wrapper = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH,
                              dtypes=DtypeConfig(compute=torch.float32), hub=HubConfig(offline=True), attn=EagerAttn())
-    assert type(wrapper) is ErnieEncoderQModel
+    masked = type(reference).__name__ == "ErnieForMaskedLM"
+    assert type(wrapper) is (ErnieMaskedQModel if masked else ErnieEncoderQModel)
     batch = _batch()
     options = {"output_attentions": True, "output_hidden_states": True}
+    if masked:
+        batch["labels"] = torch.tensor([[-100, 9, -100, -100, -100, -100], [-100, -100, -100, 7, -100, -100]])
     expected = reference(**batch, **options)
     actual = wrapper.model(**batch, **options)
     torch.testing.assert_close(dict(actual), dict(expected))
     assert actual.attentions[0][0, 0, 0, -1] > 0
     embeds = wrapper.model.get_input_embeddings()(batch.pop("input_ids"))
     output = wrapper.model(**batch, inputs_embeds=embeds, return_dict=False)
-    torch.testing.assert_close(output, (actual.last_hidden_state, actual.pooler_output))
+    expected_tuple = (actual.loss, actual.logits) if masked else (actual.last_hidden_state, actual.pooler_output)
+    torch.testing.assert_close(output, expected_tuple)
 
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
@@ -78,10 +82,16 @@ def test_ernie_encoder_reload(tmp_path, reference, method):
     wrapper.quantize(CalibrationConfig(dataset=[batch], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     wrapper.save(tmp_path / "packed")
     packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
-    assert type(packed.model) is ErnieModel
+    masked = type(reference).__name__ == "ErnieForMaskedLM"
+    assert type(packed.model) is (ErnieForMaskedLM if masked else ErnieModel)
+    if masked:
+        decoder = packed.model.get_output_embeddings()
+        assert decoder.weight is packed.model.get_input_embeddings().weight
+        assert decoder.bias is packed.model.cls.predictions.bias
+    prefix = "ernie." if masked else ""
     leaves = ("attention.self.q", "attention.self.k", "attention.self.v", "attention.output.out",
               "intermediate.up", "output.down")
-    targets = {f"encoder.layer.{i}.{leaf}" for i in range(2) for leaf in leaves}
+    targets = {f"{prefix}encoder.layer.{i}.{leaf}" for i in range(2) for leaf in leaves}
     assert {k for k, layer in packed.model.named_modules() if isinstance(layer, BaseQuantLinear)} == targets
     state = packed.model.state_dict()
     for key, value in reference.state_dict().items():

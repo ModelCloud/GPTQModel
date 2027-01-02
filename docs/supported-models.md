@@ -603,8 +603,13 @@ text. Checkpoints with `use_task_id` also accept per-token `task_type_ids`,
 which default to zero. Read token vectors from `last_hidden_state` and
 the pooled first-token representation from `pooler_output`.
 
+For masked-token prediction, load an `ErnieForMaskedLM` checkpoint such as
+the [ERNIE 3.0 Chinese safetensors conversion](https://huggingface.co/nghuyong/ernie-3.0-base-zh/tree/be1c25ce81315ef12b16b47aee74ab902a63bb93).
+Read `logits` at the input mask positions. Optional `labels` align with
+the input tokens and use `-100` to exclude positions from the loss.
+
 GPTQ and AWQ pack six attention and feed-forward projections per layer.
-The embeddings, layer norms and pooler stay dense. For autoregressive
+The embeddings, layer norms, pooler and masked-token head stay dense. For autoregressive
 generation, load an `ErnieForCausalLM` checkpoint with `is_decoder: true`.
 
 ### ERNIE 5.5 Flash
