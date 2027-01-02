@@ -159,3 +159,42 @@ def test_convbert_question_answering_spans():
     torch.testing.assert_close(actual.end_logits, expected.end_logits)
     torch.testing.assert_close(actual.loss, expected.loss)
     torch.testing.assert_close(actual.hidden_states, expected.hidden_states)
+
+
+@pytest.mark.parametrize("summary", [{}, {"summary_type": "first", "summary_use_proj": True, "summary_activation": "tanh"}])
+@torch.inference_mode()
+def test_convbert_choice_order_and_loss(summary):
+    from gptqmodel.models.definitions.convbert import ConvBertMultipleChoiceQModel
+    from gptqmodel.models.ports.convbert import ConvBertForMultipleChoice
+
+    reference = pytest.importorskip("transformers", minversion="5.26.0")
+    options = _TINY | {"architectures": ["ConvBertForMultipleChoice"], "embedding_size": 32} | summary
+    config = ConvBertConfig(**options)
+    assert select_model_definition("convbert", config) is ConvBertMultipleChoiceQModel
+    assert ConvBertMultipleChoiceQModel.module_tree == ["convbert", *ConvBertQModel.module_tree]
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(65)
+        oracle = reference.ConvBertForMultipleChoice(reference.ConvBertConfig(**options)).eval()
+        model = ConvBertForMultipleChoice(config).eval()
+    model.load_state_dict({checkpoint_key(k): t for k, t in oracle.state_dict().items()}, strict=True)
+    ids = torch.arange(1, 31).reshape(2, 3, 5)
+    ids[0, 1, -1] = 0
+    batch = {
+        "input_ids": ids, "attention_mask": ids.ne(0).long(),
+        "token_type_ids": torch.tensor([0, 0, 0, 1, 1]).expand_as(ids).contiguous(),
+        "labels": torch.tensor([2, 0]), "output_hidden_states": True,
+    }
+    actual, expected = model(**batch), oracle(**batch)
+    torch.testing.assert_close(actual.logits, expected.logits)
+    torch.testing.assert_close(actual.loss, expected.loss)
+    torch.testing.assert_close(actual.hidden_states, expected.hidden_states)
+    with pytest.raises(ValueError, match="choices"):
+        model(ids.flatten(0, 1))
+
+
+def test_convbert_choice_summary_width():
+    from gptqmodel.models.ports.convbert import ConvBertForMultipleChoice
+
+    config = ConvBertConfig(**_TINY, summary_use_proj=True, summary_proj_to_labels=True)
+    with pytest.raises(ValueError, match="hidden-width summary"):
+        ConvBertForMultipleChoice(config)

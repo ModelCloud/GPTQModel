@@ -15,6 +15,7 @@ from gptqmodel_torch.execution_traits import Objective
 
 from ..bert.checkpoint import checkpoint_key
 from ..bert_decoders.configuration import BertConfig
+from ..native.gpt2.modeling_gpt2 import GPT2SequenceSummary
 from ..native.roberta.modeling_roberta import (
     RobertaAttn,
     RobertaClassificationHead,
@@ -39,6 +40,7 @@ from ..runtime import (
     merge_with_config_defaults,
 )
 from ..runtime.loss import aligned_cross_entropy
+from ..runtime.multiple_choice import flatten_choices, multiple_choice_output
 
 
 class ConvBertConfig(BertConfig):
@@ -48,6 +50,12 @@ class ConvBertConfig(BertConfig):
     conv_kernel_size: int = 9
     num_groups: int = 1
     use_cache: bool = False
+    summary_type: str = "last"
+    summary_use_proj: bool = False
+    summary_proj_to_labels: bool = False
+    summary_activation: str | None = None
+    summary_first_dropout: float = 0.0
+    summary_last_dropout: float = 0.0
 
 
 class SpanKeys(nn.Module):
@@ -288,3 +296,23 @@ class ConvBertForQuestionAnswering(GenericForQuestionAnswering, RobertaModelBase
             position_ids=position_ids, inputs_embeds=inputs_embeds, start_positions=start_positions,
             end_positions=end_positions, **kwargs,
         )
+
+
+class ConvBertForMultipleChoice(ConvBertTaskModel):
+    def __init__(self, config):
+        super().__init__(config)
+        if config.summary_type not in {"first", "last", "mean", "cls_index"}:
+            raise ValueError(f"Unsupported ConvBERT summary type {config.summary_type!r}")
+        if config.summary_use_proj and config.summary_proj_to_labels and config.labels != config.hidden_size:
+            raise ValueError("ConvBERT multiple choice requires a hidden-width summary")
+        self.sequence_summary = GPT2SequenceSummary(config)
+        self.classifier = nn.Linear(config.hidden_size, 1)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, labels=None, **kwargs):
+        choices, inputs = flatten_choices(input_ids, attention_mask, token_type_ids, position_ids, inputs_embeds)
+        encoded = self.convbert(**inputs, **kwargs)
+        scores = self.classifier(self.sequence_summary(encoded.last_hidden_state))
+        return multiple_choice_output(scores, choices, encoded, labels)

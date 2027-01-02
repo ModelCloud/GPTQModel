@@ -78,7 +78,16 @@ class ConvBertQuestionAnsweringQModel(ConvBertSequenceQModel):
     lm_head = "qa_outputs"
 
 
+class ConvBertMultipleChoiceQModel(ConvBertSequenceQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+    loader = replace(ConvBertQModel.loader, model_class="gptqmodel.models.ports.convbert.ConvBertForMultipleChoice")
+    calibration_device_modules = (*ConvBertSequenceQModel.calibration_device_modules, "sequence_summary")
+
+
 def convbert_definition(architectures):
+    if architectures == ["ConvBertForMultipleChoice"]:
+        return ConvBertMultipleChoiceQModel
     if architectures == ["ConvBertForQuestionAnswering"]:
         return ConvBertQuestionAnsweringQModel
     if architectures == ["ConvBertForTokenClassification"]:
