@@ -855,6 +855,15 @@
       }
     }
   },
+  "convbert": {
+    "default": {
+      "layers": {
+        "encoder.layer": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "convnext": {
     "default": {
       "spec": {"fixture": "fixtures/ports/convnext/config.json"},

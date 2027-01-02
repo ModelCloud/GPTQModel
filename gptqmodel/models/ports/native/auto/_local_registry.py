@@ -27,6 +27,7 @@ def _entries(names):
 _FAMILIES = {
     "albert": "albert.modeling.Albert",
     "mobilebert": "mobilebert.modeling.MobileBert",
+    "convbert": "convbert.ConvBert",
     "distilbert": "distilbert.modeling.DistilBert",
     "beam": "beam.Beam",
     "blip": "blip.configuration.Blip",

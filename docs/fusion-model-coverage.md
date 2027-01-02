@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **546 registered model types**: **76 qualified** and **470 not
+accounts for all **547 registered model types**: **76 qualified** and **471 not
 qualified for the standard dense executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. The standard matrix
@@ -248,6 +248,7 @@ layout alone does not authorize it.
 | `cohere_asr_v2` | `CohereAsrV2QModel` | Cross-attention keys and values consume speech encoder features. |
 | `cohere_compass_text` | `CohereCompassTextQModel` | Definition does not opt this model type into projection fusion. |
 | `conditional_detr` | `ConditionalDetrQModel` | Conditional DETR adds spatial positions to encoder query and key inputs and has no fusion qualification. |
+| `convbert` | `ConvBertQModel` | Attention and convolution share queries and retain separate projections. |
 | `convnext` | `ConvNextQModel` | ConvNeXt has no attention projections. |
 | `convnextv2` | `ConvNextV2QModel` | ConvNeXt V2 has no attention projections. |
 | `cpmant` | `CpmAntQModel` | Definition does not opt this model type into projection fusion. |

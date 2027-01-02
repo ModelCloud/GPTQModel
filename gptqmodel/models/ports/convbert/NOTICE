@@ -1,0 +1,4 @@
+ConvBERT by Zihang Jiang et al. (https://arxiv.org/abs/2008.02496).
+The mixed attention block uses the span-based dynamic convolution described
+in the paper. The mrm8488/convbert-small-spanish checkpoint and isolated
+Transformers outputs provided the layout and numerical references.

@@ -1,0 +1,165 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""ConvBERT encoders with parallel token attention and dynamic convolution."""
+
+from copy import copy
+
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+from gptqmodel_torch.attention import encoder_eager_attn
+
+from ..bert.checkpoint import checkpoint_key
+from ..bert_decoders.configuration import BertConfig
+from ..native.roberta.modeling_roberta import (
+    RobertaAttn,
+    RobertaEmbeddings,
+    RobertaEncoder,
+    RobertaFFNOutput,
+    RobertaIntermediate,
+    RobertaLayer,
+    RobertaModelBase,
+    RobertaOutput,
+)
+from ..runtime import (
+    BaseModelOutput,
+    GradientCheckpointingLayer,
+    capture_outputs,
+    create_bidirectional_mask,
+    merge_with_config_defaults,
+)
+
+
+class ConvBertConfig(BertConfig):
+    model_type = "convbert"
+    embedding_size: int = 768
+    head_ratio: int = 2
+    conv_kernel_size: int = 9
+    num_groups: int = 1
+    use_cache: bool = False
+
+
+class SpanKeys(nn.Module):
+    def __init__(self, width, channels, kernel):
+        super().__init__()
+        self.depthwise = nn.Conv1d(width, width, kernel, padding=kernel // 2, groups=width, bias=False)
+        self.pointwise = nn.Conv1d(width, channels, 1, bias=False)
+        self.bias = nn.Parameter(torch.zeros(channels, 1))
+
+    def forward(self, x):
+        features = self.pointwise(self.depthwise(x.transpose(1, 2)))
+        return (features + self.bias).transpose(1, 2)
+
+
+class ConvBertSelfAttn(nn.Module):
+    is_causal = False
+
+    def __init__(self, config, index):
+        super().__init__()
+        self.config = config
+        self.layer_idx = index
+        self.attn_heads = max(1, config.attn_heads // config.head_ratio)
+        width = config.hidden_size
+        channels = width // 2
+        self.head_dim = channels // self.attn_heads
+        self.kernel = config.conv_kernel_size
+        self.scaling = self.head_dim**-0.5
+        self.q = nn.Linear(width, channels)
+        self.k = nn.Linear(width, channels)
+        self.v = nn.Linear(width, channels)
+        self.key_conv_attn_layer = SpanKeys(width, channels, self.kernel)
+        self.conv_kernel_layer = nn.Linear(channels, self.attn_heads * self.kernel)
+        self.conv_out_layer = nn.Linear(width, channels)
+
+    def forward(self, hidden_states, attention_mask=None, cache=None, encoder_hidden_states=None, **kwargs):
+        shape = (*hidden_states.shape[:2], self.attn_heads, self.head_dim)
+        query = self.q(hidden_states)
+        key = self.k(hidden_states)
+        value = self.v(hidden_states)
+        attention = self.config.attention_plan.kernel or encoder_eager_attn
+        context, weights = attention(
+            self, *(tensor.reshape(shape).transpose(1, 2) for tensor in (query, key, value)),
+            attention_mask, scaling=self.scaling,
+            dropout=self.config.attention_probs_dropout_prob if self.training else 0.0, **kwargs,
+        )
+        # Predict a separate distribution over neighbouring positions per token and head.
+        logits = self.conv_kernel_layer(query * self.key_conv_attn_layer(hidden_states))
+        kernels = logits.reshape(*shape[:-1], self.kernel).softmax(-1)
+        radius = self.kernel // 2
+        values = self.conv_out_layer(hidden_states).reshape(shape)
+        spans = F.pad(values, (0, 0, 0, 0, radius, radius)).unfold(1, self.kernel, 1)
+        local = (spans * kernels.unsqueeze(-2)).sum(-1)
+        return torch.cat((context, local), dim=2).flatten(2), weights
+
+
+class ConvBertAttn(nn.Module):
+    forward = RobertaAttn.forward
+
+    def __init__(self, config, index):
+        super().__init__()
+        self.self = ConvBertSelfAttn(config, index)
+        self.output = RobertaOutput(config, config.hidden_size)
+
+
+class ConvBertLayer(GradientCheckpointingLayer):
+    forward = RobertaLayer.forward
+
+    def __init__(self, config, index):
+        super().__init__()
+        self.attention = ConvBertAttn(config, index)
+        self.intermediate = RobertaIntermediate(config)
+        self.output = RobertaFFNOutput(config, config.intermediate_size)
+
+
+class ConvBertEncoder(nn.Module):
+    forward = RobertaEncoder.forward
+
+    def __init__(self, config):
+        super().__init__()
+        self.layer = nn.ModuleList(ConvBertLayer(config, i) for i in range(config.layers_hidden))
+
+
+class ConvBertModel(RobertaModelBase):
+    config_class = ConvBertConfig
+    base_model_prefix = "convbert"
+    no_split_modules = ["ConvBertLayer"]
+    _can_record_outputs = {"hidden_states": ConvBertLayer, "attentions": ConvBertSelfAttn}
+
+    def __init__(self, config):
+        super().__init__(config)
+        if config.is_decoder or config.add_cross_attention or config.num_groups != 1:
+            raise ValueError("ConvBERT requires a bidirectional encoder with ungrouped feed-forward layers")
+        if config.head_ratio < 1 or config.hidden_size % (2 * max(1, config.attn_heads // config.head_ratio)):
+            raise ValueError("ConvBERT needs equal head widths across both branches")
+        if config.conv_kernel_size < 1 or config.conv_kernel_size % 2 == 0:
+            raise ValueError("ConvBERT requires an odd positive kernel size")
+        embedding_config = copy(config)
+        embedding_config.hidden_size = config.embedding_size
+        self.embeddings = RobertaEmbeddings(embedding_config)
+        self.embeddings.position_embeddings.padding_idx = None
+        self.embeddings_project = (nn.Linear(config.embedding_size, config.hidden_size)
+                                   if config.embedding_size != config.hidden_size else nn.Identity())
+        self.encoder = ConvBertEncoder(config)
+        self.post_init()
+
+    @staticmethod
+    def _normalize_checkpoint_state_dict(state_dict):
+        return {checkpoint_key(name): value for name, value in state_dict.items()}
+
+    def get_input_embeddings(self):
+        return self.embeddings.token_embedding
+
+    @merge_with_config_defaults
+    @capture_outputs
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, output_attentions=None, output_hidden_states=None, **kwargs):
+        if (input_ids is None) == (inputs_embeds is None):
+            raise ValueError("Provide one input representation")
+        if position_ids is None:
+            tokens = input_ids if input_ids is not None else inputs_embeds
+            position_ids = self.embeddings.position_ids[:, :tokens.shape[1]]
+        x = self.embeddings_project(self.embeddings(input_ids, token_type_ids, position_ids, inputs_embeds))
+        mask = create_bidirectional_mask(self.config, x, attention_mask)
+        encoded = self.encoder(x, attention_mask=mask, **kwargs)
+        return BaseModelOutput(last_hidden_state=encoded.last_hidden_state)
