@@ -21,6 +21,7 @@ from gptqmodel import (
     PlacementConfig,
 )
 from gptqmodel.models.definitions.t5 import MT5QModel, T5EncoderQModel, T5QModel, UMT5QModel
+from gptqmodel.models.definitions.t5_token import T5TokenQModel, token_checkpoint_key
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.t5.checkpoint import checkpoint_key
 from gptqmodel.models.ports.t5.configuration import MT5Config, T5Config, T5StackConfig, UMT5Config
@@ -32,6 +33,7 @@ from gptqmodel.models.ports.t5.modeling import (
     T5RelativeAttnBias,
     UMT5ForConditionalGeneration,
 )
+from gptqmodel.models.ports.t5.token_classification import T5ForTokenClassification
 from gptqmodel_torch.tokenization.legacy_t5 import T5Tokenizer
 
 
@@ -159,14 +161,14 @@ def tiny_settings(gated):
     }
 
 
-def checkpoint(tmp_path, gated, model_type="t5", *, shared_only=False, encoder_only=False):
+def checkpoint(tmp_path, gated, model_type="t5", *, shared_only=False, encoder_class=None):
     pieces = ["<pad>", "</s>", "<unk>", "▁", *"abcdefghijklmnopqrstuvwxyz"]
     T5Tokenizer(vocab=[(piece, -float(index)) for index, piece in enumerate(pieces)], extra_ids=0).save(tmp_path)
     with torch.random.fork_rng():
         torch.manual_seed(37)
         _, config_class, model_class = _FAMILIES[model_type]
-        if encoder_only:
-            model_class = T5EncoderModel
+        if encoder_class is not None:
+            model_class = encoder_class
         model = model_class(config_class(**tiny_settings(gated))).eval()
     state = model.state_dict()
     for source, runtime in (
@@ -176,10 +178,12 @@ def checkpoint(tmp_path, gated, model_type="t5", *, shared_only=False, encoder_o
         ("decoder.block.0.layer.1.EncDecAttention.o.weight", "decoder.layers.0.cross_attn.out.weight"),
         ("decoder.block.0.layer.2.DenseReluDense.wo.weight", "decoder.layers.0.mlp.down.weight"),
     ):
-        if encoder_only and runtime.startswith("decoder."):
+        if encoder_class is not None and runtime.startswith("decoder."):
             continue
         state[source] = state.pop(runtime)
-    if encoder_only:
+    if encoder_class is not None:
+        if encoder_class is T5ForTokenClassification:
+            state = {key if key.startswith("classifier.") else "transformer." + key: value for key, value in state.items()}
         model.save(tmp_path, state_dict=state)
         return model
     if model_type == "t5":
@@ -377,11 +381,15 @@ def test_t5_encoder_features(gated):
 
 @pytest.mark.parametrize("gated", [False, True])
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-def test_t5_encoder_packed_reload(tmp_path, gated, method):
-    original = checkpoint(tmp_path, gated, encoder_only=True)
-    tree = T5EncoderQModel._resolve_effective_module_tree(original, None)
+@pytest.mark.parametrize("model_cls, definition, field", [
+    (T5EncoderModel, T5EncoderQModel, "last_hidden_state"),
+    (T5ForTokenClassification, T5TokenQModel, "logits"),
+])
+def test_t5_encoder_packed_reload(tmp_path, gated, method, model_cls, definition, field):
+    original = checkpoint(tmp_path, gated, encoder_class=model_cls)
+    tree = definition._resolve_effective_module_tree(original, None)
     plan = ModulePlan.from_tree(tree)
-    targets = {name for name, module in original.named_modules() if isinstance(module, torch.nn.Linear)}
+    targets = {name for name, module in original.named_modules() if name.startswith("encoder.") and isinstance(module, torch.nn.Linear)}
     assert len(targets) == 2 * (7 if gated else 6)
     for layer in original.encoder.layers:
         for name, module in layer.named_modules():
@@ -396,7 +404,7 @@ def test_t5_encoder_packed_reload(tmp_path, gated, method):
     wrapper.quantize(CalibrationConfig(dataset=[row], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     wrapper.save(tmp_path / "packed")
     packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **opts)
-    assert isinstance(packed.model, T5EncoderModel)
+    assert isinstance(packed.model, model_cls)
     assert not packed.model.config.is_encoder_decoder
     assert not hasattr(packed.model, "decoder")
     assert {k for k, module in packed.model.named_modules() if hasattr(module, "qweight")} == targets
@@ -405,4 +413,24 @@ def test_t5_encoder_packed_reload(tmp_path, gated, method):
         if key.removesuffix(".weight") not in targets:
             torch.testing.assert_close(restored[key], tensor.bfloat16(), atol=0, rtol=0)
     with torch.inference_mode():
-        torch.testing.assert_close(packed(**row).last_hidden_state, wrapper(**row).last_hidden_state, atol=0, rtol=0)
+        torch.testing.assert_close(packed(**row)[field], wrapper(**row)[field], atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("gated", [False, True])
+@torch.inference_mode()
+def test_t5_token_classification(gated):
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    options = dict(**tiny_settings(gated), num_labels=4, attn_implementation="eager")
+    reference = oracle.T5ForTokenClassification(oracle.T5Config(**options)).eval()
+    native = T5ForTokenClassification(T5Config(**options, architectures=["T5ForTokenClassification"])).eval()
+    native.load_state_dict({token_checkpoint_key(k): v for k, v in reference.state_dict().items()}, strict=True)
+    row = example()
+    row["labels"] = (row["input_ids"] % 4).masked_fill(row["attention_mask"] == 0, -100)
+    expected = reference(**row, output_hidden_states=True, output_attentions=True)
+    actual = native(**row, output_hidden_states=True, output_attentions=True)
+    assert actual.logits.shape == (2, 5, 4)
+    for name in ("logits", "loss", "hidden_states", "attentions"):
+        torch.testing.assert_close(actual[name], expected[name])
+    embedded = native.get_input_embeddings()(row.pop("input_ids"))
+    result = native(**row, inputs_embeds=embedded, return_dict=False)
+    torch.testing.assert_close(result, (actual.loss, actual.logits))
