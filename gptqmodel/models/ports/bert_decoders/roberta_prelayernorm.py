@@ -12,6 +12,7 @@ from ..runtime import (
     can_return_tuple,
 )
 from ..runtime.loss import aligned_cross_entropy
+from ..runtime.multiple_choice import flatten_choices, multiple_choice_output
 from .configuration import RobertaPreLayerNormConfig
 from .modeling import _Backbone
 
@@ -45,9 +46,9 @@ class RobertaPreLayerNormModelBase(RobertaModelBase):
     config_class = RobertaPreLayerNormConfig
     base_model_prefix = "roberta_prelayernorm"
 
-    def __init__(self, config):
+    def __init__(self, config, *, add_pooling_layer=False):
         super().__init__(config)
-        self.roberta_prelayernorm = RobertaPreLayerNormModel(config, add_pooling_layer=False)
+        self.roberta_prelayernorm = RobertaPreLayerNormModel(config, add_pooling_layer=add_pooling_layer)
 
 
 class RobertaPreLayerNormForMaskedLM(RobertaPreLayerNormModelBase):
@@ -141,3 +142,22 @@ class RobertaPreLayerNormForQuestionAnswering(GenericForQuestionAnswering, Rober
             position_ids=position_ids, inputs_embeds=inputs_embeds,
             start_positions=start_positions, end_positions=end_positions, **kwargs,
         )
+
+
+class RobertaPreLayerNormForMultipleChoice(RobertaPreLayerNormModelBase):
+    def __init__(self, config):
+        super().__init__(config, add_pooling_layer=True)
+        self.dropout = nn.Dropout(config.hidden_dropout_prob)
+        self.classifier = nn.Linear(config.hidden_size, 1)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, labels=None, **kwargs):
+        choices, inputs = flatten_choices(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            position_ids=position_ids, inputs_embeds=inputs_embeds,
+        )
+        encoded = self.roberta_prelayernorm(**inputs, **kwargs)
+        scores = self.classifier(self.dropout(encoded.pooler_output))
+        return multiple_choice_output(scores, choices, encoded, labels)
