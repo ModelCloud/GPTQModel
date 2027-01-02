@@ -693,6 +693,11 @@ score per choice and pass one zero-based choice index per question for loss.
 
 ### RemBERT
 
+For [RemBERT extractive question answering](https://huggingface.co/Sindhu/rembert-squad2/discussions/1),
+encode the question and passage as a pair. `RemBertForQuestionAnswering`
+returns `start_logits` and `end_logits` for token positions. The span head
+stays dense during quantization.
+
 For `RemBertForTokenClassification`, read `logits` with shape
 `[batch, sequence, labels]`. Set ignored training labels to `-100`.
 The [RemBERT NER checkpoint](https://huggingface.co/malduwais/rembert-finetuned-ner)

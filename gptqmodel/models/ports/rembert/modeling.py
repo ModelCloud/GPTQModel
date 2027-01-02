@@ -13,6 +13,7 @@ from ..bert_decoders.modeling import _Backbone
 from ..native.roberta.modeling_roberta import RobertaModelBase, RobertaPooler
 from ..runtime import (
     BaseModelOutputWithPoolingAndCrossAttentions,
+    GenericForQuestionAnswering,
     MaskedLMOutput,
     SequenceClassifierOutput,
     TokenClassifierOutput,
@@ -127,4 +128,20 @@ class RemBertForSequenceClassification(RemBertClassificationBase):
         loss = None if labels is None else self.loss_function(labels=labels, pooled_logits=logits, config=self.config)
         return SequenceClassifierOutput(
             loss=loss, logits=logits, hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
+
+
+class RemBertForQuestionAnswering(GenericForQuestionAnswering, RobertaModelBase):
+    config_class = RemBertConfig
+    base_model_prefix = "rembert"
+
+    def _build_base_model(self, config):
+        return RemBertModel(config, add_pooling_layer=False)
+
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, start_positions=None, end_positions=None, **kwargs):
+        return super().forward(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            position_ids=position_ids, inputs_embeds=inputs_embeds, start_positions=start_positions,
+            end_positions=end_positions, **kwargs,
         )
