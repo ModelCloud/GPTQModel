@@ -37,6 +37,10 @@ _EIGH_JITTER = 1e-24
 
 _FORMAT_VERSION = 2
 _FINITE_CHUNK_ELEMENTS = 1 << 21
+# Bound the transient FP32 planes built while unpacking, replaying and
+# projecting one state.  Tiles are contiguous slices of one or more heads, so
+# their arithmetic is element-for-element the same as the full-plane form.
+_PLANE_SCRATCH_ELEMS = 1 << 19
 _STATE_TENSORS = (
     "codes",
     "key_scale",
@@ -72,31 +76,61 @@ def _pack_codes(codes: torch.Tensor, bits: int) -> torch.Tensor:
     little-endian 24-bit group. Partial groups are padded with zero codes.
     """
 
-    if bits == 8:
-        return codes.to(torch.int8)
     if codes.shape[-1] == 0:
         return torch.empty(
-            (*codes.shape[:-1], _packed_code_width(bits, 0)), dtype=torch.uint8, device=codes.device,
+            (*codes.shape[:-1], _packed_code_width(bits, 0)),
+            dtype=_code_dtype(bits), device=codes.device,
         )
+    dst = torch.empty(
+        (*codes.shape[:-1], _packed_code_width(bits, codes.shape[-1])),
+        dtype=_code_dtype(bits), device=codes.device,
+    )
+    _pack_codes_into(dst, codes, bits)
+    return dst
+
+
+def _pack_codes_into(dst: torch.Tensor, codes: torch.Tensor, bits: int) -> None:
+    """Pack ``codes`` into ``dst`` in bounded row chunks."""
+
+    if codes.shape[-1] == 0:
+        return
+    if bits not in (4, 6, 8):
+        raise ValueError(f"unsupported LeapQuant code width: {bits}")
+    if not codes.is_contiguous():
+        codes = codes.contiguous()
+    rows = codes.reshape(-1, codes.shape[-1])
+    packed_rows = dst.reshape(-1, dst.shape[-1])
+    row_chunk = max(1, _PLANE_SCRATCH_ELEMS // codes.shape[-1])
+    if bits == 8:
+        for start in range(0, rows.shape[0], row_chunk):
+            stop = min(rows.shape[0], start + row_chunk)
+            packed_rows[start:stop].copy_(rows[start:stop])
+        return
+    for start in range(0, rows.shape[0], row_chunk):
+        stop = min(rows.shape[0], start + row_chunk)
+        packed = _pack_code_chunk(rows[start:stop], bits)
+        packed_rows[start:stop].copy_(packed)
+        del packed
+
+
+def _pack_code_chunk(chunk: torch.Tensor, bits: int) -> torch.Tensor:
+    """Pack one bounded block of rows."""
+
     if bits == 4:
-        pad = (-codes.shape[-1]) % 2
+        pad = (-chunk.shape[-1]) % 2
         if pad:
-            codes = F.pad(codes, (0, pad))
-        unsigned = (codes.to(torch.uint8) & 0xF).reshape(*codes.shape[:-1], -1, 2)
-        packed = unsigned[..., 0] | (unsigned[..., 1] << 4)
-        return packed
-    if bits == 6:
-        pad = (-codes.shape[-1]) % 4
-        if pad:
-            codes = F.pad(codes, (0, pad))
-        unsigned = (codes.to(torch.uint8) & 0x3F).reshape(*codes.shape[:-1], -1, 4)
-        first, second, third, fourth = unsigned.unbind(dim=-1)
-        byte0 = first | ((second & 0x3) << 6)
-        byte1 = (second >> 2) | ((third & 0xF) << 4)
-        byte2 = (third >> 4) | (fourth << 2)
-        packed = torch.stack((byte0, byte1, byte2), dim=-1).reshape(*codes.shape[:-1], -1)
-        return packed
-    raise ValueError(f"unsupported LeapQuant code width: {bits}")
+            chunk = F.pad(chunk, (0, pad))
+        unsigned = (chunk.to(torch.uint8) & 0xF).reshape(chunk.shape[0], -1, 2)
+        return unsigned[..., 0] | (unsigned[..., 1] << 4)
+    pad = (-chunk.shape[-1]) % 4
+    if pad:
+        chunk = F.pad(chunk, (0, pad))
+    unsigned = (chunk.to(torch.uint8) & 0x3F).reshape(chunk.shape[0], -1, 4)
+    first, second, third, fourth = unsigned.unbind(dim=-1)
+    byte0 = first | ((second & 0x3) << 6)
+    byte1 = (second >> 2) | ((third & 0xF) << 4)
+    byte2 = (third >> 4) | (fourth << 2)
+    return torch.stack((byte0, byte1, byte2), dim=-1).reshape(chunk.shape[0], -1)
 
 
 def _unpack_codes(packed: torch.Tensor, bits: int, value_dim: int) -> torch.Tensor:
@@ -126,6 +160,169 @@ def _unpack_codes(packed: torch.Tensor, bits: int, value_dim: int) -> torch.Tens
         values.sub_(0x20)
         return values
     raise ValueError(f"unsupported LeapQuant code width: {bits}")
+
+
+def _plane_tiles(batch_heads: int, key_dim: int, value_dim: int):
+    """Yield bounded ``(h0, h1, k0, k1, v0, v1)`` state tiles."""
+
+    plane = key_dim * value_dim
+    if plane <= _PLANE_SCRATCH_ELEMS:
+        heads = max(1, _PLANE_SCRATCH_ELEMS // plane)
+        for h0 in range(0, batch_heads, heads):
+            yield h0, min(batch_heads, h0 + heads), 0, key_dim, 0, value_dim
+        return
+    # A single head plane exceeds the cap: tile its rows and columns.
+    cols = min(value_dim, _PLANE_SCRATCH_ELEMS)
+    rows = max(1, _PLANE_SCRATCH_ELEMS // cols)
+    for head in range(batch_heads):
+        for k0 in range(0, key_dim, rows):
+            for v0 in range(0, value_dim, cols):
+                yield (
+                    head,
+                    head + 1,
+                    k0,
+                    min(key_dim, k0 + rows),
+                    v0,
+                    min(value_dim, v0 + cols),
+                )
+
+
+def _dot_tiles(batch_heads: int, key_dim: int, value_dim: int):
+    """Yield bounded ``(h0, h1, v0, v1)`` tiles with the full reduction axis."""
+
+    columns = max(1, _PLANE_SCRATCH_ELEMS // max(1, key_dim))
+    if value_dim >= columns:
+        heads, cols = 1, min(value_dim, columns)
+    else:
+        cols = value_dim
+        heads = max(1, columns // value_dim)
+    for h0 in range(0, batch_heads, heads):
+        for v0 in range(0, value_dim, cols):
+            yield (
+                h0,
+                min(batch_heads, h0 + heads),
+                v0,
+                min(value_dim, v0 + cols),
+            )
+
+
+def _state_dot(state: torch.Tensor, vector: torch.Tensor) -> torch.Tensor:
+    """Reduce ``state`` against ``vector`` over the key axis in bounded tiles."""
+
+    batch, heads, key_dim, value_dim = state.shape
+    batch_heads = batch * heads
+    flat_state = state.reshape(batch_heads, key_dim, value_dim)
+    flat_vector = vector.reshape(batch_heads, key_dim)
+    output = torch.empty(
+        (batch_heads, value_dim), dtype=state.dtype, device=state.device,
+    )
+    for h0, h1, v0, v1 in _dot_tiles(batch_heads, key_dim, value_dim):
+        product = flat_state[h0:h1, :, v0:v1] * flat_vector[h0:h1, :, None]
+        output[h0:h1, v0:v1] = product.sum(dim=-2)
+        del product
+    return output.reshape(batch, heads, value_dim)
+
+
+def _add_outer(state: torch.Tensor, left: torch.Tensor, right: torch.Tensor) -> None:
+    """Add ``left[..., k] * right[..., v]`` to ``state`` in bounded tiles."""
+
+    batch, heads, key_dim, value_dim = state.shape
+    batch_heads = batch * heads
+    flat_state = state.reshape(batch_heads, key_dim, value_dim)
+    flat_left = left.reshape(batch_heads, key_dim)
+    flat_right = right.reshape(batch_heads, value_dim)
+    for h0, h1, k0, k1, v0, v1 in _plane_tiles(batch_heads, key_dim, value_dim):
+        flat_state[h0:h1, k0:k1, v0:v1].add_(
+            flat_left[h0:h1, k0:k1, None] * flat_right[h0:h1, None, v0:v1]
+        )
+
+
+def _accumulate_factor_terms(
+    state: torch.Tensor,
+    factors_key: torch.Tensor,
+    factors_value: torch.Tensor,
+    *,
+    value: float = 1.0,
+) -> None:
+    """Accumulate ``factors_key @ factors_value.T`` without a BLAS workspace."""
+
+    rank = factors_key.shape[-1]
+    if rank == 0:
+        return
+    key = factors_key.float()
+    value_factors = factors_value.float()
+    batch, heads, key_dim, value_dim = state.shape
+    for index in range(rank):
+        key_term = key[..., index][..., :, None].expand(batch, heads, key_dim, value_dim)
+        value_term = value_factors[..., index][..., None, :].expand(
+            batch, heads, key_dim, value_dim,
+        )
+        state.addcmul_(key_term, value_term, value=value)
+
+
+def _factor_product(
+    factors_key: torch.Tensor, factors_value: torch.Tensor,
+) -> torch.Tensor:
+    """Return the FP32 compensator product in a fresh state-shaped tensor."""
+
+    batch, heads, key_dim, _ = factors_key.shape
+    value_dim = factors_value.shape[-2]
+    state = torch.zeros(
+        (batch, heads, key_dim, value_dim),
+        dtype=torch.float32, device=factors_key.device,
+    )
+    _accumulate_factor_terms(state, factors_key, factors_value)
+    return state
+
+
+def _subtract_factor_product(
+    state: torch.Tensor,
+    factors_key: torch.Tensor,
+    factors_value: torch.Tensor,
+) -> None:
+    """Subtract ``factors_key @ factors_value.T`` in place in bounded tiles."""
+
+    batch, heads, key_dim, value_dim = state.shape
+    batch_heads = batch * heads
+    flat_state = state.reshape(batch_heads, key_dim, value_dim)
+    key = factors_key.float().reshape(batch_heads, key_dim, -1)
+    value_factors = factors_value.float().reshape(batch_heads, value_dim, -1)
+    rank = key.shape[-1]
+    if rank == 0:
+        return
+    for h0, h1, k0, k1, v0, v1 in _plane_tiles(
+        batch_heads, key_dim, value_dim,
+    ):
+        tile = torch.zeros(
+            (h1 - h0, k1 - k0, v1 - v0),
+            dtype=torch.float32, device=state.device,
+        )
+        for index in range(rank):
+            key_term = key[h0:h1, k0:k1, index][..., :, None].expand(
+                h1 - h0, k1 - k0, v1 - v0,
+            )
+            value_term = value_factors[h0:h1, v0:v1, index][..., None, :].expand(
+                h1 - h0, k1 - k0, v1 - v0,
+            )
+            tile.addcmul_(key_term, value_term)
+        flat_state[h0:h1, k0:k1, v0:v1].sub_(tile)
+        del tile
+
+
+def _codes_in_range(
+    packed: torch.Tensor, bits: int, value_dim: int, qmax: int,
+) -> bool:
+    """Validate packed codes in bounded row chunks."""
+
+    rows = packed.reshape(-1, packed.shape[-1])
+    row_chunk = max(1, _PLANE_SCRATCH_ELEMS // max(1, value_dim))
+    for start in range(0, rows.shape[0], row_chunk):
+        logical = _unpack_codes(rows[start:start + row_chunk], bits, value_dim)
+        in_range = ((logical >= -qmax) & (logical <= qmax)).all()
+        del logical
+        if not in_range:
+            return False
+    return True
 
 
 def _check_finite(name: str, tensor: torch.Tensor) -> None:
@@ -542,26 +739,50 @@ class LeapQuantState:
             factors_value = factors_value.to(torch.float16)
             if self.rank == 0:
                 residual = state if consume else state.clone()
-            elif consume:
-                # ``consume`` is reserved for a transient state owned by the
-                # caller, such as the boundary state produced by ``step``.
-                # Subtract the compensator in place instead of allocating a
-                # second full-size residual tensor.
-                residual = state
-                batch = state.shape[0] * state.shape[1]
-                residual_flat = state.reshape(batch, self.key_dim, self.value_dim)
-                torch.baddbmm(
-                    residual_flat,
-                    factors_key.float().reshape(batch, self.key_dim, self.rank),
-                    factors_value.float().reshape(batch, self.value_dim, self.rank).transpose(-1, -2),
-                    beta=1.0,
-                    alpha=-1.0,
-                    out=residual_flat,
-                )
             else:
-                # Reuse the matmul output as the residual buffer.
-                residual = factors_key.float() @ factors_value.float().transpose(-1, -2)
-                torch.sub(state, residual, out=residual)
+                from . import leapquant_cuda
+
+                if consume:
+                    # ``consume`` is reserved for a transient state owned by
+                    # the caller, such as the boundary state produced by
+                    # ``step``. Subtract the compensator in place instead of
+                    # allocating a second full-size residual tensor.
+                    residual = state
+                    used = (
+                        self.config.use_cuda
+                        and state.device.type == "cuda"
+                        and leapquant_cuda.combine(
+                            factors_key=factors_key,
+                            factors_value=factors_value,
+                            source=state,
+                            out=state,
+                            subtract=True,
+                            device=state.device,
+                        )
+                    )
+                    if not used:
+                        _subtract_factor_product(
+                            residual, factors_key, factors_value,
+                        )
+                else:
+                    residual = torch.empty(
+                        state.shape, dtype=torch.float32, device=state.device,
+                    )
+                    used = (
+                        self.config.use_cuda
+                        and state.device.type == "cuda"
+                        and leapquant_cuda.combine(
+                            factors_key=factors_key,
+                            factors_value=factors_value,
+                            source=state,
+                            out=residual,
+                            subtract=True,
+                            device=state.device,
+                        )
+                    )
+                    if not used:
+                        residual = _factor_product(factors_key, factors_value)
+                        torch.sub(state, residual, out=residual)
 
         if self.config.smooth:
             if residual.device.type == "cuda":
@@ -570,7 +791,17 @@ class LeapQuantState:
                 key_scale = torch.linalg.vector_norm(residual, ord=1, dim=-1)
                 key_scale = (key_scale / residual.shape[-2]).sqrt()
             else:
-                key_scale = residual.abs().mean(dim=-1).sqrt()
+                # Bound the CPU ``abs`` plane by reducing row tiles.
+                key_scale = torch.empty(
+                    residual.shape[:-1], dtype=residual.dtype, device=residual.device,
+                )
+                rows = residual.reshape(-1, residual.shape[-1])
+                scaled_rows = key_scale.reshape(-1)
+                row_chunk = max(1, _PLANE_SCRATCH_ELEMS // residual.shape[-1])
+                for start in range(0, rows.shape[0], row_chunk):
+                    stop = min(rows.shape[0], start + row_chunk)
+                    scaled_rows[start:stop] = rows[start:stop].abs().mean(dim=-1)
+                key_scale.sqrt_()
             key_scale = torch.where(key_scale == 0, _EPS, key_scale)
         else:
             key_scale = torch.ones_like(residual[..., 0])
@@ -590,7 +821,7 @@ class LeapQuantState:
             ("factors value", factors_value),
         )
 
-        self.codes.copy_(_pack_codes(codes, self.config.bits))
+        _pack_codes_into(self.codes, codes, self.config.bits)
         self.key_scale.copy_(key_scale)
         self.value_scale.copy_(value_scale)
         self.factors_key.copy_(factors_key)
@@ -608,30 +839,87 @@ class LeapQuantState:
 
         return _unpack_codes(self.codes, self.config.bits, self.value_dim)
 
+    def _native_replay(self, window_count: int) -> Optional[torch.Tensor]:
+        if not self.config.use_cuda or self.device.type != "cuda":
+            return None
+        from . import leapquant_cuda
+
+        return leapquant_cuda.replay(
+            factors_key=self.factors_key,
+            factors_value=self.factors_value,
+            codes=self.codes,
+            key_scale=self.key_scale,
+            value_scale=self.value_scale,
+            buffer_keys=self.buffer_keys,
+            buffer_updates=self.buffer_updates,
+            buffer_alpha=self.buffer_alpha,
+            window_count=window_count,
+            window=self.config.window,
+            gate_dim=self.gate_dim,
+            bits=self.config.bits,
+            buffer_dtype=self.config.buffer_dtype,
+            device=self.device,
+        )
+
+    def _dequantize_torch(self) -> torch.Tensor:
+        with _fp32_context(self.codes.device):
+            state = _factor_product(self.factors_key, self.factors_value)
+        batch, heads, key_dim, value_dim = state.shape
+        batch_heads = batch * heads
+        flat_state = state.reshape(batch_heads, key_dim, value_dim)
+        flat_codes = self.codes.reshape(batch_heads, key_dim, -1)
+        flat_key_scale = self.key_scale.reshape(batch_heads, key_dim)
+        flat_value_scale = self.value_scale.reshape(batch_heads, value_dim)
+        qmax = self.config.qmax
+        bits = self.config.bits
+        for h0, h1, k0, k1, v0, v1 in _plane_tiles(
+            batch_heads, key_dim, value_dim,
+        ):
+            if bits == 8:
+                logical = flat_codes[h0:h1, k0:k1, v0:v1]
+            else:
+                logical = _unpack_codes(
+                    flat_codes[h0:h1, k0:k1], bits, value_dim,
+                )[..., v0:v1]
+            residual = logical.to(torch.float32)
+            residual.div_(qmax)
+            residual.mul_(flat_value_scale[h0:h1, None, v0:v1])
+            residual.mul_(flat_key_scale[h0:h1, k0:k1, None])
+            flat_state[h0:h1, k0:k1, v0:v1].add_(residual)
+            del residual, logical
+        return state
+
     @torch.no_grad()
     def dequantize(self) -> torch.Tensor:
         """Materialize the checkpoint state in FP32 (transient)."""
 
-        with _fp32_context(self.codes.device):
-            state = self.factors_key.float() @ self.factors_value.float().transpose(-1, -2)
-        residual = self._codes_i8().float()
-        residual.div_(self.config.qmax)
-        residual.mul_(self.value_scale[..., None, :])
-        residual.mul_(self.key_scale[..., :, None])
-        state.add_(residual)
-        return state
+        state = self._native_replay(0)
+        if state is not None:
+            return state
+        return self._dequantize_torch()
 
     @torch.no_grad()
     def _replay_window(self) -> torch.Tensor:
         """Return the checkpoint plus every buffered token update."""
 
-        state = self.dequantize()
+        state = self._native_replay(self.window_count)
+        if state is not None:
+            return state
+        state = self._dequantize_torch()
+        batch, heads, key_dim, value_dim = state.shape
+        batch_heads = batch * heads
+        flat_state = state.reshape(batch_heads, key_dim, value_dim)
         for index in range(self.window_count):
-            state.mul_(self._decay_row_scale(self.buffer_alpha[:, :, index]))
-            state.add_(
-                self.buffer_keys[:, :, index].float()[..., :, None]
-                * self.buffer_updates[:, :, index].float()[..., None, :]
-            )
+            decay = self._decay_row_scale(self.buffer_alpha[:, :, index])
+            flat_state.mul_(decay.reshape(batch_heads, *decay.shape[2:]))
+            keys = self.buffer_keys[:, :, index].float().reshape(batch_heads, key_dim)
+            updates = self.buffer_updates[:, :, index].float().reshape(batch_heads, value_dim)
+            for h0, h1, k0, k1, v0, v1 in _plane_tiles(
+                batch_heads, key_dim, value_dim,
+            ):
+                flat_state[h0:h1, k0:k1, v0:v1].add_(
+                    keys[h0:h1, k0:k1, None] * updates[h0:h1, None, v0:v1]
+                )
         return state
 
     @torch.no_grad()
@@ -723,11 +1011,11 @@ class LeapQuantState:
 
         decayed = self._replay_window()
         decayed.mul_(self._decay_row_scale(alpha))
-        prediction = (decayed * key[..., :, None]).sum(dim=-2)
+        prediction = _state_dot(decayed, key)
         update = beta[..., None] * (value - prediction)
-        decayed.add_(key[..., :, None] * update[..., None, :])
+        _add_outer(decayed, key, update)
         next_state = decayed
-        output = (next_state * query[..., :, None]).sum(dim=-2)
+        output = _state_dot(next_state, query)
 
         buffered_key = key.to(self.config.buffer_dtype)
         buffered_update = update.to(self.config.buffer_dtype)
@@ -914,8 +1202,9 @@ class LeapQuantState:
             if name in ("key_scale", "value_scale") and not (value > 0).all():
                 raise ValueError(f"LeapQuant packed-state {name} must be positive")
             if name == "codes":
-                logical = _unpack_codes(value, self.config.bits, self.value_dim)
-                if not ((logical >= -self.config.qmax) & (logical <= self.config.qmax)).all():
+                if not _codes_in_range(
+                    value, self.config.bits, self.value_dim, self.config.qmax,
+                ):
                     raise ValueError("LeapQuant packed-state codes are outside the configured bit range")
             tensors[name] = value
         self.__dict__.update(tensors)

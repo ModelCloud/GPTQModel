@@ -871,6 +871,182 @@ def test_fused_boundary_step_peak_is_bounded():
     )
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires a CUDA device")
+@pytest.mark.parametrize("bits", [4, 6, 8])
+@pytest.mark.parametrize("buffer_dtype", [torch.float32, torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("gate_dim", [1, 7])
+@pytest.mark.parametrize("rank", [0, 2])
+def test_native_state_replay_matches_torch_bitwise(bits, buffer_dtype, gate_dim, rank):
+    if not _cuda_ready("cuda"):
+        pytest.skip("native CUDA is unavailable")
+    batch, heads, key_dim, value_dim, window = 1, 2, 7, 11, 4
+    generator = torch.Generator(device="cpu").manual_seed(321 + bits + rank)
+
+    def draw(*shape, scale=1.0):
+        return torch.randn(*shape, generator=generator).to("cuda") * scale
+
+    dense = draw(batch, heads, key_dim, value_dim, scale=0.05)
+    query = draw(batch, heads, key_dim, scale=0.1)
+    key = draw(batch, heads, key_dim, scale=0.1)
+    value = draw(batch, heads, value_dim, scale=0.1)
+    alpha = torch.rand(batch, heads, gate_dim, generator=generator).to("cuda") * 0.3 + 0.7
+    beta = torch.rand(batch, heads, generator=generator).to("cuda") * 0.5 + 0.2
+    common = {
+        "bits": bits,
+        "window": window,
+        "rank": rank,
+        "buffer_dtype": buffer_dtype,
+        "smooth": False,
+    }
+    native = LeapQuantState(
+        batch, heads, key_dim, value_dim,
+        LeapQuantConfig(use_cuda=True, **common),
+        gate_dim=gate_dim, device="cuda",
+    )
+    reference = LeapQuantState(
+        batch, heads, key_dim, value_dim,
+        LeapQuantConfig(use_cuda=False, **common),
+        gate_dim=gate_dim, device="cuda",
+    )
+    native.quantize_(dense)
+    reference.load_packed_state(native.packed_state())
+    assert torch.equal(native.dequantize(), reference.dequantize())
+
+    for _ in range(window - 1):
+        native.step(query, key, value, alpha, beta)
+    reference.load_packed_state(native.packed_state())
+    assert torch.equal(native.materialize(), reference.materialize())
+    assert torch.equal(native.dequantize(), reference.dequantize())
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires a CUDA device")
+@pytest.mark.parametrize("rank", [1, 2, 4, 8, 16])
+def test_native_combine_matches_torch_product_and_residual(rank):
+    if not _cuda_ready("cuda"):
+        pytest.skip("native CUDA is unavailable")
+    from gptqmodel.utils import leapquant_cuda
+
+    generator = torch.Generator(device="cpu").manual_seed(91 + rank)
+    factors_key = torch.randn(1, 2, 7, rank, generator=generator).half().to("cuda")
+    factors_value = torch.randn(1, 2, 11, rank, generator=generator).half().to("cuda")
+    source = torch.randn(1, 2, 7, 11, generator=generator).to("cuda")
+    product = factors_key.float() @ factors_value.float().transpose(-1, -2)
+
+    actual = torch.empty_like(source)
+    assert leapquant_cuda.combine(
+        factors_key=factors_key,
+        factors_value=factors_value,
+        source=source,
+        out=actual,
+        subtract=False,
+        device=torch.device("cuda"),
+    )
+    assert torch.equal(actual, product)
+
+    expected = source - product
+    assert leapquant_cuda.combine(
+        factors_key=factors_key,
+        factors_value=factors_value,
+        source=source,
+        out=actual,
+        subtract=True,
+        device=torch.device("cuda"),
+    )
+    assert torch.equal(actual, expected)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires a CUDA device")
+def test_native_state_replay_peak_is_bounded():
+    if not _cuda_ready("cuda"):
+        pytest.skip("native CUDA is unavailable")
+    batch, heads, key_dim, value_dim = 4, 16, 128, 128
+    state_mib = batch * heads * key_dim * value_dim * 4 / 2**20
+    generator = torch.Generator(device="cpu").manual_seed(17)
+    dense = torch.randn(batch, heads, key_dim, value_dim, generator=generator).to("cuda") * 0.05
+    state = LeapQuantState(
+        batch, heads, key_dim, value_dim,
+        LeapQuantConfig(bits=8, window=8, rank=4, use_cuda=True),
+        gate_dim=1, device="cuda",
+    )
+    state.quantize_(dense)
+    state.dequantize()
+    dequant_peak = _peak_mib(lambda: state.dequantize())
+    assert dequant_peak < state_mib + 2.5, (
+        f"native dequant peaked at {dequant_peak:.3f} MiB for a {state_mib:.3f} MiB state"
+    )
+
+    query = torch.randn(batch, heads, key_dim, device="cuda") * 0.1
+    key = torch.randn(batch, heads, key_dim, device="cuda") * 0.1
+    value = torch.randn(batch, heads, value_dim, device="cuda") * 0.1
+    alpha = torch.full((batch, heads, 1), 0.9, device="cuda")
+    beta = torch.full((batch, heads), 0.5, device="cuda")
+    for _ in range(state.config.window - 1):
+        state.step(query, key, value, alpha, beta)
+    replay_peak = _peak_mib(lambda: state.materialize())
+    assert replay_peak < state_mib + 2.5, (
+        f"native replay peaked at {replay_peak:.3f} MiB for a {state_mib:.3f} MiB state"
+    )
+
+    fit_peak = _peak_mib(lambda: state._fit_compensator(dense))
+    quantize_peak = _peak_mib(lambda: state._quantize_state(dense, consume=False))
+    assert quantize_peak < fit_peak + 1.5, (
+        f"quantize staged {quantize_peak - fit_peak:.3f} MiB above the "
+        f"{fit_peak:.3f} MiB fit floor"
+    )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires a CUDA device")
+@pytest.mark.parametrize("bits", [4, 6])
+def test_packed_code_staging_peak_is_bounded(bits):
+    if not _cuda_ready("cuda"):
+        pytest.skip("native CUDA is unavailable")
+    batch, heads, key_dim, value_width = 4, 16, 128, 128
+    qmax = 2 ** (bits - 1) - 1
+    codes = torch.randint(
+        -qmax, qmax + 1, (batch, heads, key_dim, value_width), device="cuda", dtype=torch.int8,
+    ).float()
+    packed = _pack_codes(codes, bits)
+    packed_mib = packed.numel() * packed.element_size() / 2**20
+    peak_mib = _peak_mib(lambda: _pack_codes(codes, bits))
+    margin = 1.3 if bits == 4 else 1.4
+    assert peak_mib < packed_mib + margin, (
+        f"{bits}-bit packing peaked at {peak_mib:.3f} MiB for a {packed_mib:.3f} MiB container"
+    )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires a CUDA device")
+def test_torch_state_step_and_materialize_peak_are_bounded():
+    if not _cuda_ready("cuda"):
+        pytest.skip("native CUDA is unavailable")
+    batch, heads, key_dim, value_width = 4, 16, 128, 128
+    state_mib = batch * heads * key_dim * value_width * 4 / 2**20
+    generator = torch.Generator(device="cpu").manual_seed(29)
+    dense = torch.randn(batch, heads, key_dim, value_width, generator=generator).to("cuda") * 0.05
+    state = LeapQuantState(
+        batch, heads, key_dim, value_width,
+        LeapQuantConfig(bits=8, window=8, rank=4, use_cuda=False),
+        gate_dim=1, device="cuda",
+    )
+    state.quantize_(dense)
+    query = torch.randn(batch, heads, key_dim).to("cuda") * 0.1
+    key = torch.randn(batch, heads, key_dim).to("cuda") * 0.1
+    value = torch.randn(batch, heads, value_width).to("cuda") * 0.1
+    alpha = torch.full((batch, heads, 1), 0.9, device="cuda")
+    beta = torch.full((batch, heads), 0.5, device="cuda")
+    state.step(query, key, value, alpha, beta)
+    step_peak = _peak_mib(lambda: state.step(query, key, value, alpha, beta))
+    assert step_peak < state_mib + 4.0, (
+        f"Torch step peaked at {step_peak:.3f} MiB for a {state_mib:.3f} MiB state"
+    )
+    for _ in range(state.config.window - 3):
+        state.step(query, key, value, alpha, beta)
+    materialize_peak = _peak_mib(lambda: state.materialize())
+    assert materialize_peak < state_mib + 4.0, (
+        f"Torch materialize peaked at {materialize_peak:.3f} MiB for a "
+        f"{state_mib:.3f} MiB state"
+    )
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 @pytest.mark.parametrize("operand", ["query", "key", "value", "alpha", "beta"])
 def test_cuda_step_respects_logical_token_signs(operand):

@@ -26783,6 +26783,112 @@ SVD oracle; `test_compensator_fit_uses_bounded_workspace` and
 `tests/test_leapquant_models.py` keeps the rank-deficient model fixture and
 the SVD-failure `eigh` fallback test.
 
+## LeapQuant state replay and residual staging
+
+The packed LeapQuant checkpoint and window buffer are bounded, but the Python
+host previously materialized full `[B, H, K, V]` FP32 planes for compensator
+products, residual subtraction, replay and Torch projections.  In addition,
+every `factors_key @ factors_value.T` call paid cuBLAS's fixed workspace:
+about 8 MiB on RTX 4090 and 32 MiB on RTX 5090, even for a rank-4 product over
+a 4 MiB state.  The state kernels now compute products, residuals, packed-code
+staging and window replay directly on the packed buffers, and the explicit
+Torch fallback bounds its intermediate planes by row tiles.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Old: full-plane host staging"]
+        A1["dequantize"] --> B1["factors_key @ factors_value.T<br/>cuBLAS workspace + output plane"]
+        B1 --> C1["codes.float()<br/>full residual plane"]
+        C1 --> D1["state + residual"]
+        D1 --> E1["materialize"]
+        E1 --> F1["per-token outer product<br/>full FP32 plane"]
+        G1["quantize_"] --> H1["bmm residual plane"]
+        H1 --> I1["_pack_codes<br/>full-plane cast and packing"]
+        J1["Torch step"] --> K1["full-plane prediction, update, readout"]
+    end
+```
+
+```mermaid
+flowchart TD
+    A2["dequantize or materialize"] --> B2{"use_cuda and native kernel available"}
+    B2 -->|yes| C2["cutlass_leapquant_replay<br/>factor product + packed residual + window replay"]
+    C2 --> D2["one FP32 state output"]
+    B2 -->|no| E2["_dequantize_torch and _replay_window<br/>head/key/value tiles <= 2 MiB FP32"]
+    G2["quantize_"] --> H2{"use_cuda and native kernel available"}
+    H2 -->|yes| I2["cutlass_leapquant_combine<br/>product or source - product"]
+    H2 -->|no| J2["_factor_product or _subtract_factor_product"]
+    I2 --> K2["_pack_codes_into<br/>row chunks <= 2 MiB FP32"]
+    J2 --> K2
+    L2["Torch step"] --> M2["_state_dot and _add_outer<br/>bounded head/key/value tiles"]
+```
+
+The native replay kernel runs the compensator product, packed-code decode,
+scale application and buffered delta-rule updates in one launch and writes
+only the returned state plane.  `cutlass_leapquant_combine` writes either the
+product or `source - product` directly into the destination buffer, so the
+boundary fit consumes its transient state in place without a second full
+plane.  `_pack_codes_into` writes packed rows in bounded chunks instead of
+materializing a full cast and packing intermediate.  When the native kernels
+are unavailable or `use_cuda=False`, the Torch path tiles heads, key rows and
+value columns at `_PLANE_SCRATCH_ELEMS = 1 << 19` elements (2 MiB of FP32) and
+retains the same arithmetic order.
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Compensator product | Batched BLAS matmul with fixed 8–32 MiB workspace | `cutlass_leapquant_combine` FP32 register accumulation |
+| Residual subtraction at boundary | `torch.baddbmm` workspace plus in-place state | Same destination, `subtract` mode in the state kernel |
+| `dequantize` / `materialize` | Full residual plane and per-token full-plane outer products | One `cutlass_leapquant_replay` launch; one returned state |
+| `quantize_` packed staging | Full-plane `_pack_codes` intermediates | Row chunks into `self.codes`, at most 2 MiB FP32 scratch |
+| Torch fallback step | Full-plane prediction, update and readout temporaries | `_state_dot` / `_add_outer` tiles with the reduction axis intact |
+| Persistent retention | None beyond the packed checkpoint and window | Unchanged; the new kernels allocate only the returned state |
+
+Measured with `scripts/bench_leapquant_residual_scratch.py --rounds 6 --iters 10`
+on a shared host with the selected GPU idle at the start and no lock.  Both
+arms run in one process with alternating order; `scripts/bench_ab.py
+--self-check` and the script's A/A control reported a 3.0% noise floor on both
+GPUs.  Peak values are MiB above the pre-call `torch.cuda.memory_allocated()`
+baseline for a `4x16x128x128` state (4 MiB), `window=8`, `rank=4`, 8-bit;
+`quantize_` peaks include the unchanged compensator-fit matmul floor.  The
+`torch-fallback` rows force `use_cuda=False`; the `native` rows use the
+default CUDA path.  Prefill is `T=512` on `1x8x128x128`.
+
+| GPU | Path | Operation | Peak before (MiB) | Peak after (MiB) | Median before | Median after | Verdict |
+| --- | --- | --- | ---: | ---: | ---: | ---: | --- |
+| RTX 4090 | native | `dequantize` | 12.375 | 4.000 | 48.8 µs | 32.7 µs | 1.49x, outside 3.0% noise |
+| RTX 4090 | native | `materialize` | 12.375 | 4.000 | 241.1 µs | 40.4 µs | 5.98x, outside 3.0% noise |
+| RTX 4090 | native | `quantize_` | 12.500 | 9.144 | 780.5 µs | 768.6 µs | within 3.0% noise |
+| RTX 4090 | native | 8-token cycle | — | — | 2245.0 µs | 2318.6 µs | within 3.6% noise |
+| RTX 4090 | native | boundary step | 13.175 | 13.175 | — | — | peak only; fit floor dominates |
+| RTX 4090 | native | prefill T=512 | 10.942 | 10.942 | 93620.2 µs | 95023.3 µs | within 3.0% noise |
+| RTX 4090 | torch-fallback | `dequantize` | 12.375 | 6.000 | 49.1 µs | 113.8 µs | bounded tradeoff |
+| RTX 4090 | torch-fallback | `materialize` | 12.375 | 6.062 | 242.0 µs | 435.8 µs | bounded tradeoff |
+| RTX 4090 | torch-fallback | `quantize_` | 12.500 | 9.144 | 1176.6 µs | 1229.6 µs | 0.96x, outside 3.0% noise |
+| RTX 4090 | torch-fallback | 8-token cycle | — | — | 5032.0 µs | 6880.2 µs | bounded tradeoff |
+| RTX 5090 | native | `dequantize` | 36.250 | 4.000 | 48.4 µs | 31.9 µs | 1.52x, outside 3.0% noise |
+| RTX 5090 | native | `materialize` | 36.250 | 4.000 | 244.7 µs | 38.0 µs | 6.44x, outside 3.0% noise |
+| RTX 5090 | native | `quantize_` | 36.375 | 33.019 | 771.2 µs | 752.4 µs | within 3.0% noise |
+
+RTX 5090's native cycle (`2135.3` to `2151.8` µs), boundary peak (`37.050` to
+`37.050` MiB) and prefill (`86458.5` to `87705.1` µs, 3.7% noise) are within
+noise.  The explicit Torch fallback trades latency for bounded scratch:
+`dequantize` drops from 36.250 to 6.000 MiB but takes 49.3 to 114.6 µs,
+`materialize` drops from 36.250 to 6.062 MiB and takes 247.2 to 440.5 µs, and
+the 8-token cycle takes 5158.4 to 7001.4 µs.  The default CUDA path is faster
+and retains only the returned state; the Torch fallback is the documented
+portable reference and remains bitwise identical to the native state kernels.
+
+The regressions are in `tests/test_leapquant_state.py`:
+`test_native_state_replay_matches_torch_bitwise` covers 4/6/8-bit, all three
+buffer dtypes, both gate dimensions and rank zero/nonzero;
+`test_native_combine_matches_torch_product_and_residual` checks ranks 1–16
+bitwise; `test_native_state_replay_peak_is_bounded`,
+`test_packed_code_staging_peak_is_bounded` and
+`test_torch_state_step_and_materialize_peak_are_bounded` pin the peak limits.
+On base `5d34273` the three peak tests fail at the peak assertions (12.375 MiB
+for dequant, 2.000/2.500 MiB for 4/6-bit packing, 12.375 MiB for Torch step);
+they pass on the change.  The bitwise replay and combine tests also pass on
+base because the old and new implementations produce identical states.
+
 ## EBSS and AGQ calibration scratch
 
 MoEQuant calibration holds two transient buffers whose size follows the
