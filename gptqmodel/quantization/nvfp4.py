@@ -199,7 +199,9 @@ def e4m3_positive_values(
     return _e4m3_grid(target, dtype)
 
 
-def _e2m1_index_finite(x: torch.Tensor, *, out_int32: bool = False) -> torch.Tensor:
+def _e2m1_index_finite(
+    x: torch.Tensor, *, out_int32: bool = False, magnitude_out: Optional[torch.Tensor] = None
+) -> torch.Tensor:
     """E2M1 magnitude index for finite inputs.
 
     ``_e2m1_thresholds`` encodes the round-to-nearest-even ties, so one
@@ -209,7 +211,8 @@ def _e2m1_index_finite(x: torch.Tensor, *, out_int32: bool = False) -> torch.Ten
     """
 
     thresholds = _e2m1_thresholds(x.device, x.dtype)
-    return torch.searchsorted(thresholds, x.abs(), right=True, out_int32=out_int32)
+    magnitude = torch.abs(x, out=magnitude_out)
+    return torch.searchsorted(thresholds, magnitude, right=True, out_int32=out_int32)
 
 
 def _e2m1_index(x: torch.Tensor) -> torch.Tensor:
@@ -1064,12 +1067,15 @@ def _quantize_rtn(weight: torch.Tensor) -> NVFP4QuantResult:
         del blocks, tile
         # Eight magnitude bins fit in int32. Gather into the result tile
         # directly so the replay never needs a separate FP32 units tensor.
-        indices = _e2m1_index_finite(normalized, out_int32=True)
         units = out_weight[start:stop].view_as(normalized)
+        # The gather overwrites the magnitude scratch after bucket lookup.
+        indices = _e2m1_index_finite(normalized, out_int32=True, magnitude_out=units)
         torch.index_select(levels, 0, indices.flatten(), out=units.detach().view(-1))
         units.copysign_(normalized)
-        codes = _e2m1_codes_from_index(normalized, indices)
-        del normalized, indices
+        # copysign preserves the sign even for values rounded to zero.
+        del normalized
+        codes = _e2m1_codes_from_index(units, indices)
+        del indices
         units.mul_(scales)
         packed[start:stop].copy_(pack_e2m1_codes(codes.reshape(stop - start, columns)))
         del scales, units, codes

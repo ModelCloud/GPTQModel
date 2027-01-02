@@ -927,7 +927,7 @@ def test_nvfp4_rtn_tile_scratch():
     result = _quantize_rtn(weight)
     peak = torch.cuda.max_memory_allocated() - before
     # One full tile including the dense result, packed payload and scratch.
-    assert peak <= 19 * weight.numel()
+    assert peak <= 14 * weight.numel()
     reference = _rtn_full_projection_reference(weight)
     for name in ("weight", "packed", "scale_codes", "global_scale"):
         assert torch.equal(getattr(result, name), reference[name])
