@@ -320,11 +320,11 @@ class NVFP4Linear(WeightOnlyQuantLinear):
 
         require_no_forward(self, "load quantization results")
         device = self.weight.device
-        self.weight.data.copy_(result.packed.to(device=device, dtype=torch.uint8))
-        self.weight_scale.data.copy_(result.scale_codes.to(device=device, dtype=torch.uint8))
-        self.weight_scale_2.data.copy_(
-            result.global_scale.to(device=device, dtype=torch.float32).reshape(())
-        )
+        # Copy directly into the registered buffers to avoid staging a second
+        # packed matrix on the destination device.
+        self.weight.data.copy_(result.packed)
+        self.weight_scale.data.copy_(result.scale_codes)
+        self.weight_scale_2.data.copy_(result.global_scale.reshape(()))
         if bias is not None and self.bias is not None:
             # Keep the source dtype: the epilogue adds it after the FP32
             # reduction, so narrowing here would lose a value that cancels

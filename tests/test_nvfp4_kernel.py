@@ -1256,3 +1256,24 @@ def test_nvfp4_transposed_projection_matches_contiguous(dtype, selector):
     for name in ("weight", "packed", "scale_codes", "global_scale"):
         assert torch.equal(getattr(actual, name), getattr(expected, name))
     assert actual.stats == expected.stats
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CPU to CUDA transfer")
+def test_nvfp4_load_cpu_result_without_device_staging():
+    rows, cols = 2048, 4096
+    linear = nvfp4_module.NVFP4Linear(bits=4, in_features=cols, out_features=rows).cuda()
+    result = NVFP4QuantResult(
+        weight=torch.empty(0),
+        packed=torch.randint(256, (rows, cols // 2), dtype=torch.uint8),
+        scale_codes=torch.randint(1, 127, (rows, cols // NVFP4_BLOCK), dtype=torch.uint8),
+        global_scale=torch.tensor([0.125]),
+        stats=None,
+    )
+    torch.cuda.reset_peak_memory_stats()
+    baseline = torch.cuda.memory_allocated()
+    linear.load_quant_result(result)
+    extra = torch.cuda.max_memory_allocated() - baseline
+    assert extra < result.scale_codes.nbytes
+    assert torch.equal(linear.weight.cpu(), result.packed)
+    assert torch.equal(linear.weight_scale.cpu(), result.scale_codes)
+    assert linear.weight_scale_2.item() == 0.125
