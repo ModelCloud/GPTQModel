@@ -459,6 +459,12 @@ The dense classifier uses the first token. For single-label tasks, map the
 highest-scoring index through the checkpoint's `id2label` mapping. Pass one
 integer label per sequence to compute the classification loss.
 
+For token classification, load a `RobertaForTokenClassification` checkpoint.
+The dense classifier returns `model(**inputs).logits` with shape
+`[batch, tokens, labels]`. Align labels to the tokenized inputs and use
+`-100` for padding, special tokens and any subword positions to ignore in the
+loss. Decode predicted indices with the checkpoint's `id2label` mapping.
+
 ### Reformer masked language modeling
 
 Load a bidirectional `ReformerForMaskedLM` checkpoint such as

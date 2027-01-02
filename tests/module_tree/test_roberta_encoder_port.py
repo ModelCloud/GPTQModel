@@ -22,6 +22,7 @@ from gptqmodel.models.definitions.roberta import (
     RobertaEncoderQModel,
     RobertaMaskedLMQModel,
     RobertaSequenceClassificationQModel,
+    RobertaTokenClassificationQModel,
     roberta_definition,
 )
 from gptqmodel.models.module_plan import ModulePlan
@@ -30,6 +31,7 @@ from gptqmodel.models.ports.native.roberta.modeling_roberta import (
     RobertaConfig,
     RobertaForMaskedLM,
     RobertaForSequenceClassification,
+    RobertaForTokenClassification,
     RobertaModel,
 )
 
@@ -38,10 +40,16 @@ _PROJECTIONS = {"attention.self.q", "attention.self.k", "attention.self.v", "att
                 "intermediate.up", "output.down"}
 
 
+_LABELS = {
+    "RobertaForSequenceClassification": ("negative", "neutral", "positive"),
+    "RobertaForTokenClassification": ("O", "B-ORG", "I-ORG"),
+}
+
 _CASES = [
     (RobertaModel, RobertaEncoderQModel, 199),
     (RobertaForMaskedLM, RobertaMaskedLMQModel, 204),
     (RobertaForSequenceClassification, RobertaSequenceClassificationQModel, 201),
+    (RobertaForTokenClassification, RobertaTokenClassificationQModel, 199),
 ]
 
 
@@ -69,8 +77,8 @@ def checkpoint(tmp_path, request):
         vocab_size=32, hidden_size=32, num_hidden_layers=2, num_attention_heads=4,
         intermediate_size=64, max_position_embeddings=32, type_vocab_size=1, attn_implementation="eager",
     )
-    if request.param == "RobertaForSequenceClassification":
-        config.id2label = {0: "negative", 1: "neutral", 2: "positive"}
+    if request.param in _LABELS:
+        config.id2label = dict(enumerate(_LABELS[request.param]))
         config.label2id = {label: index for index, label in config.id2label.items()}
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(47)
@@ -94,15 +102,18 @@ def _batch(model):
 @torch.inference_mode()
 def test_roberta_encoder_reference(tmp_path, checkpoint):
     wrapper = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), **_options(torch.float32))
-    architecture = checkpoint.config.architectures
-    assert type(wrapper) is roberta_definition(architecture)
+    architecture = checkpoint.config.architectures[0]
+    assert type(wrapper) is roberta_definition([architecture])
     batch = _batch(wrapper)
     assert batch["input_ids"].tolist() == [[0, 4, 5, 4, 2], [0, 5, 2, 1, 1]]
     options = {"output_hidden_states": True, "output_attentions": True}
-    if architecture == ["RobertaForSequenceClassification"]:
+    if architecture in _LABELS:
         assert wrapper.model.config.id2label == checkpoint.config.id2label
+    if architecture == "RobertaForTokenClassification":
+        options["labels"] = torch.tensor([[-100, 1, 2, 0, -100], [-100, 0, -100, -100, -100]])
+    elif architecture == "RobertaForSequenceClassification":
         options["labels"] = torch.tensor([2, 0])
-    elif architecture == ["RobertaForMaskedLM"]:
+    elif architecture == "RobertaForMaskedLM":
         labels = torch.full_like(batch["input_ids"], -100)
         labels[:, 1] = batch["input_ids"][:, 1]
         batch["input_ids"][:, 1] = 6
@@ -124,11 +135,12 @@ def test_roberta_encoder_round_trip(tmp_path, checkpoint, recipe):
     model.quantize(CalibrationConfig(dataset=[dict(batch)], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     model.save(tmp_path / "packed")
     packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
-    if checkpoint.config.architectures == ["RobertaForSequenceClassification"]:
+    architecture = checkpoint.config.architectures[0]
+    if architecture in _LABELS:
         assert packed.model.config.id2label == checkpoint.config.id2label
         assert packed.model.config.label2id == checkpoint.config.label2id
-    prefix = "" if checkpoint.config.architectures == ["RobertaModel"] else "roberta."
-    if checkpoint.config.architectures == ["RobertaForMaskedLM"]:
+    prefix = "" if architecture == "RobertaModel" else "roberta."
+    if architecture == "RobertaForMaskedLM":
         head = packed.model.lm_head
         assert head.decoder.weight is packed.model.roberta.get_input_embeddings().weight
         assert head.decoder.bias is head.bias
