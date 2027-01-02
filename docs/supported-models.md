@@ -409,6 +409,19 @@ GPTQ and AWQ pack the local and LSH attention projections and feed-forward
 layers. The embeddings, normalization layers and classifier stay dense.
 For reproducible long-input LSH routing, set `hash_seed` in the checkpoint.
 
+### Reformer question answering
+
+Use `GPTQModel.load` with a `ReformerForQuestionAnswering` checkpoint.
+Pass `input_ids` and `attention_mask` to obtain `start_logits` and
+`end_logits` for each token. Supply `start_positions` and `end_positions`
+together for span loss. The projection reads both reversible streams.
+Set `hash_seed` for reproducible routing across LSH chunks.
+
+GPTQ and plain AWQ pack the local and LSH attention projections and the
+feed-forward layers. The span projection stays dense. CPU verification
+used the six-layer classifier backbone in bidirectional mode with a seeded
+span projection. Answer quality requires a trained head.
+
 ### Choosing a decoder checkpoint
 
 Of the 200 model types in the Transformers 5.25.1 causal-LM registry, GPT-QModel recognizes 196 directly. MusicGen and MusicGen Melody use the two standalone decoder types listed below. The two Gemma 4 speculative assistants require a parent model's embeddings and KV cache during inference.
