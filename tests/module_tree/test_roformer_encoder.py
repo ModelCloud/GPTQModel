@@ -19,7 +19,7 @@ from gptqmodel import (
     SDPAttn,
 )
 from gptqmodel.models.definitions.bert_decoders import RoFormerDecoderQModel
-from gptqmodel.models.definitions.roformer import RoFormerEncoderQModel, roformer_definition
+from gptqmodel.models.definitions.roformer import RoFormerEncoderQModel, RoFormerMaskedLMQModel, roformer_definition
 from gptqmodel.models.local import local_model_loader_for_config
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.bert.checkpoint import checkpoint_key
@@ -43,8 +43,7 @@ def test_roformer_encoder_plan():
         RoFormerModel(RoFormerConfig(is_decoder=True))
 
 
-@pytest.fixture
-def checkpoint(tmp_path):
+def _checkpoint(tmp_path, architecture):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
     config = oracle.RoFormerConfig(
         vocab_size=32, hidden_size=32, embedding_size=16, num_hidden_layers=2, num_attention_heads=4,
@@ -52,7 +51,7 @@ def checkpoint(tmp_path):
     )
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(47)
-        reference = oracle.RoFormerModel(config).eval()
+        reference = getattr(oracle, architecture)(config).eval()
     reference.save_pretrained(tmp_path)
     words = ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]", "hello", "world", "today", "tomorrow"]
     (tmp_path / "vocab.txt").write_text("\n".join(words) + "\n")
@@ -70,7 +69,8 @@ def _pair(model):
 
 @pytest.mark.parametrize("attn", [EagerAttn(), SDPAttn()])
 @torch.inference_mode()
-def test_roformer_encoder_reference(tmp_path, checkpoint, attn):
+def test_roformer_encoder_reference(tmp_path, attn):
+    checkpoint = _checkpoint(tmp_path, "RoFormerModel")
     options = _options(torch.float32)
     options["attn"] = attn
     wrapper = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), **options)
@@ -91,8 +91,33 @@ def test_roformer_encoder_reference(tmp_path, checkpoint, attn):
     torch.testing.assert_close(values, (actual.last_hidden_state,))
 
 
+@pytest.mark.parametrize("attn", [EagerAttn(), SDPAttn()])
+@torch.inference_mode()
+def test_roformer_masked_lm_reference(tmp_path, attn):
+    checkpoint = _checkpoint(tmp_path, "RoFormerForMaskedLM")
+    options = _options(torch.float32)
+    options["attn"] = attn
+    wrapper = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), **options)
+    assert type(wrapper) is RoFormerMaskedLMQModel
+    assert local_model_loader_for_config(json.loads((tmp_path / "config.json").read_text())) is wrapper.loader
+    batch = _pair(wrapper)
+    labels = torch.full_like(batch["input_ids"], -100)
+    labels[:, 1] = batch["input_ids"][:, 1]
+    batch["input_ids"][:, 1] = 4
+    outputs = {"output_hidden_states": True, "output_attentions": isinstance(attn, EagerAttn)}
+    actual = wrapper.model(**batch, labels=labels, **outputs)
+    expected = checkpoint(**batch, labels=labels, **outputs)
+    for name in ("logits", "loss", "hidden_states", "attentions"):
+        torch.testing.assert_close(getattr(actual, name), getattr(expected, name))
+    embeddings = wrapper.model.get_input_embeddings()(batch.pop("input_ids"))
+    values = wrapper.model(**batch, inputs_embeds=embeddings, return_dict=False)
+    torch.testing.assert_close(values, (actual.logits,))
+
+
+@pytest.mark.parametrize("architecture", ["RoFormerModel", "RoFormerForMaskedLM"])
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-def test_roformer_encoder_round_trip(tmp_path, checkpoint, recipe):
+def test_roformer_encoder_round_trip(tmp_path, architecture, recipe):
+    checkpoint = _checkpoint(tmp_path, architecture)
     cpu = PlacementConfig(device="cpu")
     options = _options(torch.bfloat16)
     quant = recipe(bits=4, group_size=16, placement=cpu, fallback=None)
@@ -101,7 +126,13 @@ def test_roformer_encoder_round_trip(tmp_path, checkpoint, recipe):
     model.quantize(CalibrationConfig(dataset=[dict(batch)], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     model.save(tmp_path / "packed")
     packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
-    targets = {f"encoder.layer.{i}.{leaf}" for i in range(2) for leaf in _PROJECTIONS}
+    prefix = ""
+    if architecture == "RoFormerForMaskedLM":
+        assert type(packed) is RoFormerMaskedLMQModel
+        assert packed.model.get_output_embeddings().weight is packed.model.get_input_embeddings().weight
+        assert packed.model.get_output_embeddings().bias is packed.model.cls.predictions.bias
+        prefix = "roformer."
+    targets = {f"{prefix}encoder.layer.{i}.{leaf}" for i in range(2) for leaf in _PROJECTIONS}
     assert {key for key, layer in packed.model.named_modules() if hasattr(layer, "qweight")} == targets
     weights = packed.model.state_dict()
     for key, value in checkpoint.state_dict().items():
