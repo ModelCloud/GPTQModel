@@ -8419,6 +8419,19 @@ a full-row FP32 product before adding the bias and rounding to the activation
 dtype; `MarlinLinear._unpack_checkpoint_weight` also built full unpacked code,
 zero-point and scale planes.
 
+The portable GPTQ unpackers used by Marlin checkpoint fallback and dense export
+previously held both shifted and masked fields. The shift creates a private
+tensor even when packed words alias a checkpoint. Masking this tensor in place
+preserves the input, field order and INT32 result. INT64 words still require
+the final narrowing cast. Planar and special three-bit paths are unchanged.
+
+```mermaid
+flowchart LR
+  A[Packed words] --> B[Shift into private fields]
+  B --> C[Before - allocate masked fields] --> E[Cast and reshape]
+  B --> D[After - mask private fields in place] --> E
+```
+
 Both fallbacks keep the original Ada (SM 8.9) `rows <= 64` 32 MiB FP32
 output-column tile. For layers whose full FP32 weight is at least 128 MiB, the
 bounded tile is extended only to the measured decode and small-batch cells:
