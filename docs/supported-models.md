@@ -308,7 +308,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | PLaMo 3 | `plamo3` |
 | Param-2 MoE | `param2moe` |
 | Pegasus | `pegasus` |
-| Persimmon | `persimmon` |
+| [Persimmon](#persimmon) | `persimmon` |
 | Phi 1-4 / Phi MoE | `phi`, `phi3`, `phi3_v`, `phi3small`, `phi4mm`, `phimoe`, `phi4_multimodal` |
 | ProphetNet | `prophetnet` |
 | Qianfan-OCR | `qianfan_ocr` |
@@ -528,6 +528,18 @@ flowchart TD
 The MLA cache owns normalized latents, rotary keys and index keys. The decoded
 `wkv_b` weight is local to the current forward. Released and legacy tensor
 names are resolved when loading, and exports use canonical tensor paths.
+
+### Persimmon
+
+Load a `PersimmonForSequenceClassification` checkpoint with `GPTQModel.load`.
+Supply `input_ids` and `attention_mask` and read `output.logits` for one
+score per label and sequence. Set `pad_token_id` in the checkpoint config
+for batched inputs. The classifier selects the last non-padding token
+for either left or right padding. Use a trained `score.weight` for prediction.
+
+GPTQ and plain AWQ pack the fused QKV, attention output and two MLP
+projections per block. The score head, token embeddings and normalization
+layers stay dense. Causal language model checkpoints keep their original route.
 
 ### PaddleOCR-VL
 

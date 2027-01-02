@@ -439,6 +439,11 @@ def local_model_loader_for_config(payload):
 
         return ConditionalDetrFeaturesQModel.loader
 
+    if payload.get("model_type") == "persimmon" and "PersimmonForSequenceClassification" in (payload.get("architectures") or ()):
+        from .definitions.persimmon import PersimmonClassificationQModel
+
+        return PersimmonClassificationQModel.loader
+
     if payload.get("model_type") == "rf_detr":
         from .definitions.rf_detr import rf_detr_definition
 

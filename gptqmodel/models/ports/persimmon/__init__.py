@@ -1,12 +1,12 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Persimmon causal decoder with per-head Q/K normalization and partial RoPE."""
+"""Persimmon decoder and sequence classifier with per-head Q/K normalization and partial RoPE."""
 from torch import nn
 
 from ..native.gpt_neox.modeling_gpt_neox import GPTNeoXMLP, GPTNeoXRotaryEmbedding, apply_rotary_pos_emb
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.llama.modeling_llama import LlamaForCausalLM, LlamaModel, LlamaModelBase, eager_attn_forward
-from ..runtime import GenerationMixin, GradientCheckpointingLayer
+from ..runtime import GenerationMixin, GenericForSequenceClassification, GradientCheckpointingLayer
 from ..runtime.parallel_plan import ParallelPlan
 
 
@@ -109,3 +109,10 @@ class PersimmonForCausalLM(LlamaModelBase, GenerationMixin):
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.vocab = config.vocab
         self.post_init()
+
+
+class PersimmonForSequenceClassification(GenericForSequenceClassification, LlamaModelBase):
+    config_class = PersimmonConfig
+    base_model_class = PersimmonModel
+    no_split_modules = PersimmonModel.no_split_modules
+    _can_record_outputs = PersimmonModel._can_record_outputs
