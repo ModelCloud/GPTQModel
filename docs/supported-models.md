@@ -6917,6 +6917,11 @@ on subsequent loads.
 
 ### Longformer
 
+For `LongformerForMultipleChoice`, pair a prompt with each candidate and use
+`[batch, choices, tokens]` inputs during calibration and inference. Tokens
+after the paired separator receive global attention by default. Supply an
+explicit mask to change which tokens can read the entire sequence.
+
 For extractive question answering, pass a question and context pair to
 `LongformerForQuestionAnswering`. With standard three-separator tokenization,
 tokens before the first separator receive global attention. Supply an explicit

@@ -37,6 +37,11 @@ def checkpoint(path, architecture="LongformerModel", tied=True, num_labels=2):
     global_mask = torch.zeros_like(ids)
     global_mask[:, 0] = 1
     global_mask[0, 8] = 1
+    if architecture == "LongformerForMultipleChoice":
+        ids[0, 3:5] = 2
+        ids[1, 2:4] = 2
+        ids = torch.stack((ids, ids.flip(0)), dim=1)
+        global_mask = torch.stack((global_mask, global_mask.flip(0)), dim=1)
     return reference, {
         "input_ids": ids, "attention_mask": ids.ne(1).long(), "global_attention_mask": global_mask,
     }
@@ -130,7 +135,24 @@ def test_longformer_qa_global_question(tmp_path, use_default):
         torch.testing.assert_close(actual[key], expected[key])
 
 
+@pytest.mark.parametrize("use_default", [True, False])
+@torch.inference_mode()
+def test_longformer_choice_scores(tmp_path, use_default):
+    architecture = "LongformerForMultipleChoice"
+    reference, batch = checkpoint(tmp_path, architecture)
+    model = longformer_definition([architecture]).loader.load(tmp_path, attn_implementation="eager").eval()
+    if use_default:
+        batch.pop("global_attention_mask")
+    options = {"labels": torch.tensor([1, 0]), "output_hidden_states": True, "output_attentions": True}
+    actual, expected = model(**batch, **options), reference(**batch, **options)
+    for key in ("loss", "logits", "hidden_states", "attentions", "global_attentions"):
+        torch.testing.assert_close(actual[key], expected[key])
+    swapped = model(**{key: value.flip(1) for key, value in batch.items()})
+    torch.testing.assert_close(swapped.logits, actual.logits.flip(1))
+
+
 @pytest.mark.parametrize("architecture", [
+    "LongformerForMultipleChoice",
     "LongformerForQuestionAnswering",
     "LongformerForTokenClassification",
     "LongformerModel", "LongformerForMaskedLM", "LongformerForSequenceClassification",
