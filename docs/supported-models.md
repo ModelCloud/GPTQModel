@@ -884,6 +884,10 @@ to keep the tied prediction biases at the same precision.
 
 ### XLM-RoBERTa XL
 
+For masked language modeling, use `facebook/xlm-roberta-xl` with
+`XLMRobertaXLForMaskedLM`. Read the logits at each mask position. GPTQ and
+AWQ preserve the shared token embedding and output projection in floating point.
+
 Load a standalone `XLMRobertaXLModel` export with its tokenizer and pooler.
 The encoder applies the final normalization after its last block. Use
 `last_hidden_state` for token features or `pooler_output` for pooled features.
