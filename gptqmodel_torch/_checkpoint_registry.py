@@ -611,6 +611,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.locateanything.configuration_locateanything.LocateAnythingConfig": [
         "locateanything"
     ],
+    "gptqmodel.models.ports.longformer.modeling.LongformerConfig": [
+        "longformer"
+    ],
     "gptqmodel.models.ports.longt5.configuration.LongT5Config": [
         "longt5"
     ],

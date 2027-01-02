@@ -33,6 +33,7 @@ _FAMILIES = {
     "beam": "beam.Beam",
     "blip": "blip.configuration.Blip",
     "fnet": "fnet.modeling.FNet",
+    "longformer": "longformer.modeling.Longformer",
     "florence2": "florence2.configuration.Florence2",
     "florence_vision": "florence2.configuration.Florence2Vision",
     "pp_chart2table": "pp_chart2table.configuration.PPChart2Table",

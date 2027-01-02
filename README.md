@@ -872,6 +872,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | mT5 | `mt5` |
 | UMT5 | `umt5` |
 | [Switch Transformers](docs/supported-models.md#switch-transformers) | `switch_transformers` |
+| [Longformer](docs/supported-models.md#longformer) | `longformer` |
 | LongT5 Local and Transient-Global | `longt5` |
 | [LED long-document summarization](docs/supported-models.md#led-long-document-summarization) | `led` |
 | [Pegasus-X long-document summarization](docs/supported-models.md#pegasus-x-long-document-summarization) | `pegasus_x` |

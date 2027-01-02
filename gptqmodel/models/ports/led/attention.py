@@ -31,7 +31,7 @@ class LEDAttnMask(NamedTuple):
 
 
 class LEDAttn(nn.Module):
-    def __init__(self, config, window):
+    def __init__(self, config, window, *, dropout=None):
         super().__init__()
         width = config.hidden_size
         self.q = nn.Linear(width, width)
@@ -45,7 +45,7 @@ class LEDAttn(nn.Module):
         self.head_dim = width // config.attn_heads
         self.scale = self.head_dim ** -0.5
         self.radius = window // 2
-        self.dropout = config.attention_dropout
+        self.dropout = config.attention_dropout if dropout is None else dropout
 
     def split_heads(self, state):
         return state.unflatten(-1, (self.attn_heads, self.head_dim)).transpose(1, 2)

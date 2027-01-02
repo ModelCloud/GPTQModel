@@ -6534,6 +6534,10 @@
       "definition": "LEDQModel",
       "reason": "LED decoder fusion with distinct self-attention and sparse-encoder cross-attention branches remains unqualified."
     },
+    "longformer": {
+      "definition": "LongformerQModel",
+      "reason": "Local and global projections follow separate sparse attention paths."
+    },
     "longt5": {
       "definition": "LongT5QModel",
       "reason": "LongT5 uses the split T5 decoder attention projections with learned relative bias and encoder memory."

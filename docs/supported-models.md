@@ -366,6 +366,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | mT5 | `mt5` |
 | UMT5 | `umt5` |
 | [Switch Transformers](#switch-transformers) | `switch_transformers` |
+| [Longformer](#longformer) | `longformer` |
 | LongT5 Local and Transient-Global | `longt5` |
 | [LED long-document summarization](#led-long-document-summarization), [question answering](#led-question-answering) | `led` |
 | [Pegasus-X long-document summarization](#pegasus-x-long-document-summarization) | `pegasus_x` |
@@ -6798,6 +6799,15 @@ Load `google/umt5-small` or `google/umt5-base` with
 `convert_bin=True` on the first load. GPT-QModel recognizes their
 `UMT5ForConditionalGeneration` architecture and reuses the converted weights
 on subsequent loads.
+
+### Longformer
+
+Load a standalone `LongformerModel` export of [Longformer Base](https://huggingface.co/allenai/longformer-base-4096)
+with its pooler and tokenizer. Pass `attention_mask` for valid tokens and
+`global_attention_mask` for tokens that attend across the entire document.
+GPTQ and AWQ pack the local query, key and value projections, the shared
+attention output and both feed-forward projections. The separate global
+projections remain in floating point.
 
 ### LongT5
 

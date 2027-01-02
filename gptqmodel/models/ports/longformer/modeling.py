@@ -1,0 +1,111 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+from dataclasses import dataclass
+
+import torch
+from torch import nn
+
+from gptqmodel.capabilities import EAGER
+
+from ..led.attention import LEDAttn, LEDAttnMask
+from ..native.auto import NativeModelBase
+from ..native.roberta.configuration_roberta import RobertaConfig
+from ..native.roberta.modeling_roberta import RobertaEmbeddings, RobertaFFNOutput, RobertaIntermediate, RobertaPooler
+from ..runtime import BaseModelOutputWithPooling, OutputRecorder, capture_outputs, merge_with_config_defaults
+from .checkpoint import checkpoint_key
+
+
+class LongformerConfig(RobertaConfig):
+    model_type = "longformer"
+    attention_window: int | tuple[int, ...] = 512
+    max_position_embeddings: int = 4098
+    type_vocab_size: int = 1
+    layer_norm_eps: float = 1e-5
+    use_cache: bool = False
+
+
+@dataclass
+class LongformerOutput(BaseModelOutputWithPooling):
+    global_attentions: tuple[torch.Tensor, ...] | None = None
+
+
+class LongformerLayer(nn.Module):
+    def __init__(self, config, window, padding_window):
+        super().__init__()
+        self.padding_window = padding_window
+        self.self_attn = LEDAttn(config, window, dropout=config.attention_probs_dropout_prob)
+        self.dropout = nn.Dropout(config.hidden_dropout_prob)
+        self.attn_norm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.intermediate = RobertaIntermediate(config)
+        self.output = RobertaFFNOutput(config, config.intermediate_size)
+
+    def forward(self, hidden_states, attention_mask, global_attention_mask, output_attentions=False, **kwargs):
+        # Keep the replay boundary tensor-only for per-layer calibration.
+        mask = LEDAttnMask.build(attention_mask, global_attention_mask, self.padding_window)
+        context, _, _ = self.self_attn(hidden_states, mask, output_attentions=output_attentions)
+        hidden = self.attn_norm(hidden_states + self.dropout(context))
+        return self.output(self.intermediate(hidden), hidden)
+
+
+class LongformerModel(NativeModelBase):
+    config_class = LongformerConfig
+    base_model_prefix = "longformer"
+    attn_features = EAGER
+    no_split_modules = ["LongformerLayer"]
+    _can_record_outputs = {
+        "hidden_states": LongformerLayer,
+        "attentions": OutputRecorder(LEDAttn, index=1),
+        "global_attentions": OutputRecorder(LEDAttn, index=2),
+    }
+
+    def __init__(self, config, add_pooling_layer=True):
+        super().__init__(config)
+        windows = config.attention_window
+        if isinstance(windows, int):
+            windows = [windows] * config.layers_hidden
+        if len(windows) != config.layers_hidden or any(w <= 0 or w % 2 for w in windows):
+            raise ValueError("Longformer needs one positive even attention window per layer")
+        self.window = max(windows)
+        self.embeddings = RobertaEmbeddings(config)
+        self.encoder = nn.Module()
+        self.encoder.layer = nn.ModuleList(LongformerLayer(config, w, self.window) for w in windows)
+        self.pooler = RobertaPooler(config) if add_pooling_layer else None
+        self.post_init()
+
+    @staticmethod
+    def _normalize_checkpoint_state_dict(state_dict):
+        return {checkpoint_key(name): value for name, value in state_dict.items()}
+
+    def get_input_embeddings(self):
+        return self.embeddings.token_embedding
+
+    def set_input_embeddings(self, value):
+        self.embeddings.token_embedding = value
+
+    @merge_with_config_defaults
+    def forward(self, input_ids=None, attention_mask=None, global_attention_mask=None, token_type_ids=None,
+                position_ids=None, inputs_embeds=None, output_attentions=None, **kwargs):
+        if (input_ids is None) == (inputs_embeds is None):
+            raise ValueError("Longformer requires exactly one of input_ids and inputs_embeds")
+        hidden = self.embeddings(input_ids, token_type_ids, position_ids, inputs_embeds)
+        shape = hidden.shape[:2]
+        if not all(shape) or any(m is not None and m.shape != shape for m in (attention_mask, global_attention_mask)):
+            raise ValueError("Longformer masks must match nonempty token rows")
+        keep = torch.ones(shape, device=hidden.device, dtype=torch.bool)
+        if attention_mask is not None:
+            keep = attention_mask.to(keep)
+        global_keep = torch.zeros_like(keep) if global_attention_mask is None else global_attention_mask.to(keep) & keep
+        return self.run_layers(
+            hidden, keep, global_keep, output_attentions=output_attentions,
+            output_global_attentions=output_attentions and bool(global_keep.any()), **kwargs,
+        )
+
+    @capture_outputs
+    def run_layers(self, hidden, keep, global_keep, *, output_attentions, **kwargs):
+        for layer in self.encoder.layer:
+            hidden = layer(
+                hidden, attention_mask=keep, global_attention_mask=global_keep, output_attentions=output_attentions,
+            )
+        pooled = self.pooler(hidden) if self.pooler is not None else None
+        return LongformerOutput(last_hidden_state=hidden, pooler_output=pooled)
