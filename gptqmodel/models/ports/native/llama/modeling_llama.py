@@ -102,6 +102,8 @@ class LlamaModel(DenseDecoderForward, LlamaModelBase):
 
 
 class LlamaForCausalLM(IndexedCausalLMForward, LlamaModelBase, GenerationMixin):
+    decoder_final_norm = "norm"
+    parallel_attn_mlp = False
     @property
     def text_traits(self):
         rope = getattr(self.config, "rope_parameters", None) or {}

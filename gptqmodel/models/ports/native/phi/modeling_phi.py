@@ -187,6 +187,8 @@ class PhiModel(PhiModelBase):
 
 
 class PhiForCausalLM(SlicedCausalLMForward, PhiModelBase, GenerationMixin):
+    decoder_final_norm = "final_layernorm"
+    parallel_attn_mlp = True
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()

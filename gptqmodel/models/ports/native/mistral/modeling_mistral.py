@@ -163,6 +163,8 @@ class MistralModel(MistralModelBase):
 
 
 class MistralForCausalLM(MistralModelBase, GenerationMixin):
+    decoder_final_norm = "norm"
+    parallel_attn_mlp = False
     text_traits = PAGED_TEXT
     decoder_class = MistralModel
 

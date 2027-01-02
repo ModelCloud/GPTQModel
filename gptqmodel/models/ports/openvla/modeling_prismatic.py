@@ -92,7 +92,7 @@ class PrismaticForConditionalGeneration(TypedModelBase, GenerationMixin):
         self.language_model = classes[config.text_config.model_type].build(
             config.text_config, attn_implementation=config.resolved_attn,
         )
-        if config.text_config.model_type == "phi":
+        if self.language_model.parallel_attn_mlp:
             # Phi runs attention and the MLP in parallel from one norm, so the
             # shared norm cannot absorb a scale for either branch alone, the
             # attention output never feeds `fc1`, and GELU separates fc1/fc2.

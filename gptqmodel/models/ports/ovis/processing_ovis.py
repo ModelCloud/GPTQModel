@@ -54,7 +54,7 @@ def process_image(image, processor, config, max_partition=9, covering_threshold=
         image = image.convert("RGB")
     visual = config.visual_tokenizer_config
     side = visual.backbone_config.image_size
-    if config.ovis_version != "1.6":
+    if not config.partition_images:
         if visual.hd_booster is None:
             return _square(image, processor, side), [IMAGE_TOKEN_ID]
         width, height = image.size

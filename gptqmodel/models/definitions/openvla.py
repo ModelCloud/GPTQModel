@@ -65,8 +65,7 @@ class OpenVLAQModel(BaseQModel):
     ]
 
     def __init__(self, model, *args, **kwargs):
-        if model.config.text_config.model_type == "phi":
-            self.pre_lm_head_norm_module = "language_model.model.final_layernorm"
+        self.pre_lm_head_norm_module = f"language_model.model.{model.language_model.decoder_final_norm}"
         super().__init__(model, *args, **kwargs)
 
     @classmethod
@@ -74,10 +73,9 @@ class OpenVLAQModel(BaseQModel):
         return ["language_model.model.layers"]
 
     def calibration_device_module_paths(self):
-        norm_name = "norm" if hasattr(self.model.language_model.model, "norm") else "final_layernorm"
         return (
             "language_model.model.token_embedding",
-            f"language_model.model.{norm_name}",
+            self.pre_lm_head_norm_module,
             "language_model.model.rotary_emb",
             "vision_backbone",
             "projector",
