@@ -5,14 +5,19 @@ from copy import copy
 
 from torch import nn
 
+from gptqmodel_torch.activations import ACT2FN
+
 from ..bert_decoders.configuration import BertConfig
 from ..native.roberta.modeling_roberta import RobertaEmbeddings, RobertaLayer, RobertaModelBase
 from ..runtime import (
     BaseModelOutputWithPooling,
+    MaskedLMOutput,
+    can_return_tuple,
     capture_outputs,
     create_bidirectional_mask,
     merge_with_config_defaults,
 )
+from ..runtime.loss import aligned_cross_entropy
 from .checkpoint import checkpoint_key
 
 
@@ -107,3 +112,61 @@ class AlbertModel(RobertaModelBase):
         hidden = self.encoder(x, attention_mask=mask, **kwargs)
         pooled = self.pooler(hidden[:, 0]).tanh() if self.pooler is not None else None
         return BaseModelOutputWithPooling(last_hidden_state=hidden, pooler_output=pooled)
+
+
+class AlbertTaskModel(RobertaModelBase):
+    config_class = AlbertConfig
+    base_model_prefix = "albert"
+    no_split_modules = AlbertModel.no_split_modules
+    _normalize_checkpoint_state_dict = staticmethod(AlbertModel._normalize_checkpoint_state_dict)
+
+    def __init__(self, config, *, add_pooling_layer=False):
+        super().__init__(config)
+        self.albert = AlbertModel(config, add_pooling_layer=add_pooling_layer)
+
+    def get_input_embeddings(self):
+        return self.albert.get_input_embeddings()
+
+    def set_input_embeddings(self, value):
+        self.albert.set_input_embeddings(value)
+
+
+class AlbertPredictionHead(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        self.dense = nn.Linear(config.hidden_size, config.embedding_size)
+        self.activation = ACT2FN[config.hidden_act]
+        self.LayerNorm = nn.LayerNorm(config.embedding_size, eps=config.layer_norm_eps)
+        self.decoder = nn.Linear(config.embedding_size, config.vocab_size)
+        self.bias = self.decoder.bias
+
+    def forward(self, hidden):
+        return self.decoder(self.LayerNorm(self.activation(self.dense(hidden))))
+
+
+class AlbertForMaskedLM(AlbertTaskModel):
+    _tied_weights_keys = {
+        "predictions.decoder.weight": "albert.embeddings.token_embedding.weight",
+        "predictions.bias": "predictions.decoder.bias",
+    }
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.predictions = AlbertPredictionHead(config)
+        self.post_init()
+
+    def get_output_embeddings(self):
+        return self.predictions.decoder
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, labels=None, **kwargs):
+        encoded = self.albert(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
+        )
+        logits = self.predictions(encoded.last_hidden_state)
+        return MaskedLMOutput(
+            loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
+            logits=logits, hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )

@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import replace
+
 from gptqmodel import capabilities as caps
 
 from ..base import AWQFoldDeclaration, BaseQModel
@@ -53,7 +55,18 @@ class AlbertQModel(LoopedLayerCaptureMixin, BaseQModel):
         ]
 
 
+class AlbertMaskedQModel(AlbertQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+    loader = replace(AlbertQModel.loader, model_class="gptqmodel.models.ports.albert.modeling.AlbertForMaskedLM")
+    module_tree = ["albert", *AlbertQModel.module_tree]
+    calibration_device_modules = ("albert.embeddings", "albert.encoder.embedding_hidden_mapping_in", "predictions")
+    lm_head = "predictions.decoder"
+
+
 def albert_definition(architectures):
+    if architectures == ["AlbertForMaskedLM"]:
+        return AlbertMaskedQModel
     if not architectures or architectures == ["AlbertModel"]:
         return AlbertQModel
     raise ValueError(f"Unsupported ALBERT architecture: {architectures}")

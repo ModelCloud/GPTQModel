@@ -45,7 +45,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Cohere 1 / 2 / 2 MoE / Compass (North Mini / Micro Vision) | `cohere`, `cohere2`, `cohere2_moe`, `cohere_compass`, `cohere_compass_text` |
 | CPM-Ant | `cpmant` |
 | [CTRL language modeling and sequence classification](#ctrl-sequence-classification) | `ctrl` |
-| [ALBERT encoder](#albert-encoder) | `albert` |
+| [ALBERT encoder and masked LM](#albert-encoder) | `albert` |
 | [DistilBERT encoder, masked language modeling, classification, question answering and multiple choice](#distilbert-encoder) | `distilbert` |
 | [Data2Vec Text](#data2vec-text) | `data2vec-text` |
 | DBRX | `dbrx` |
@@ -461,6 +461,11 @@ For example, the encoder from [ALBERT Base v2](https://huggingface.co/albert/alb
 projects 128-dimensional embeddings to 768 dimensions. It runs one shared
 block at 12 logical depths. The model returns token features in
 `last_hidden_state` and a pooled first-token representation in `pooler_output`.
+
+Load `AlbertForMaskedLM` directly from the Base v2 checkpoint to predict
+masked tokens. Read `logits` at the mask positions or pass `labels` with
+`-100` at positions to ignore. The prediction head stays dense and shares
+its vocabulary weights with the input embeddings by default.
 
 GPTQ and AWQ calibrate on the inputs to each invocation of a shared group,
 then pack each physical projection once. The embedding projection and pooler
