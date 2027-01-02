@@ -16,12 +16,13 @@ from ..native.roberta.modeling_roberta import RobertaModelBase
 from ..runtime import (
     BaseModelOutputWithPooling,
     MaskedLMOutput,
+    SequenceClassifierOutput,
     can_return_tuple,
     capture_outputs,
     create_bidirectional_mask,
     merge_with_config_defaults,
 )
-from ..runtime.loss import aligned_cross_entropy
+from ..runtime.loss import ForSequenceClassificationLoss, aligned_cross_entropy
 
 
 class MobileBertConfig(BertConfig):
@@ -260,5 +261,31 @@ class MobileBertForMaskedLM(MobileBertTaskModel):
         logits = self.cls.predictions(encoded.last_hidden_state)
         return MaskedLMOutput(
             logits=logits, loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
+            hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
+
+
+class MobileBertForSequenceClassification(MobileBertTaskModel):
+    objective = Objective.SEQUENCE_CLASSIFICATION
+
+    def __init__(self, config):
+        super().__init__(config, add_pooling_layer=True)
+        self.num_labels = config.num_labels
+        self.dropout = nn.Dropout(
+            config.hidden_dropout_prob if config.classifier_dropout is None else config.classifier_dropout
+        )
+        self.classifier = nn.Linear(config.hidden_size, self.num_labels)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, labels=None, **kwargs):
+        encoded = self.mobilebert(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
+        )
+        logits = self.classifier(self.dropout(encoded.pooler_output))
+        return SequenceClassifierOutput(
+            logits=logits, loss=ForSequenceClassificationLoss(labels, logits, self.config) if labels is not None else None,
             hidden_states=encoded.hidden_states, attentions=encoded.attentions,
         )

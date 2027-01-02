@@ -15,8 +15,17 @@ from gptqmodel import (
     HubConfig,
     PlacementConfig,
 )
-from gptqmodel.models.definitions.mobilebert import MobileBertMaskedQModel, MobileBertQModel, mobilebert_definition
-from gptqmodel.models.ports.mobilebert.modeling import MobileBertForMaskedLM, MobileBertModel
+from gptqmodel.models.definitions.mobilebert import (
+    MobileBertMaskedQModel,
+    MobileBertQModel,
+    MobileBertSequenceQModel,
+    mobilebert_definition,
+)
+from gptqmodel.models.ports.mobilebert.modeling import (
+    MobileBertForMaskedLM,
+    MobileBertForSequenceClassification,
+    MobileBertModel,
+)
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
@@ -31,6 +40,7 @@ def test_mobilebert_selection():
 @pytest.mark.parametrize("native,definition", [
     (MobileBertModel, MobileBertQModel),
     (MobileBertForMaskedLM, MobileBertMaskedQModel),
+    (MobileBertForSequenceClassification, MobileBertSequenceQModel),
 ])
 def test_mobilebert_reload(tmp_path, method, native, definition):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
@@ -52,6 +62,8 @@ def test_mobilebert_reload(tmp_path, method, native, definition):
         flags = {"output_attentions": True, "output_hidden_states": True}
         if native is MobileBertForMaskedLM:
             flags["labels"] = ids.masked_fill(ids.ne(3), -100)
+        elif native is MobileBertForSequenceClassification:
+            flags["labels"] = torch.tensor([0, 1])
         torch.testing.assert_close(dict(dense.model(**batch, **flags)), dict(reference(**batch, **flags)))
     quant = method(bits=4, group_size=16, placement=cpu, fallback=None)
     options["dtypes"] = DtypeConfig(compute=torch.bfloat16)
@@ -66,6 +78,9 @@ def test_mobilebert_reload(tmp_path, method, native, definition):
         assert head.decoder.weight is packed.model.get_input_embeddings().weight
         assert head.decoder.bias is head.bias
         torch.testing.assert_close(head.dense.weight, reference.cls.predictions.dense.weight.bfloat16(), rtol=0, atol=0)
+    elif native is MobileBertForSequenceClassification:
+        for name, value in reference.classifier.state_dict().items():
+            torch.testing.assert_close(packed.model.classifier.state_dict()[name], value.bfloat16(), atol=0, rtol=0)
     leaves = (
         "bottleneck.input.dense", "bottleneck.attention.dense", "attention.self.q", "attention.self.k",
         "attention.self.v", "attention.output.out", "ffn.0.intermediate.up", "ffn.0.output.down",

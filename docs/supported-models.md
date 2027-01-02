@@ -2171,6 +2171,9 @@ transformer stage are packed. The atrous pyramid and pixel classifier stay dense
 
 ### MobileBERT encoder
 
+Load `typeform/mobilebert-uncased-mnli` as `MobileBertForSequenceClassification`
+to score premise and hypothesis pairs. The first-token pooler and classifier stay dense.
+
 For masked language modeling, load a `MobileBertForMaskedLM` export with the prediction head.
 Only the first part of the vocabulary projection shares the input embedding table.
 Both that table and the additional prediction weights stay dense.
