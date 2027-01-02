@@ -1329,19 +1329,30 @@ class TorchInt8Linear(GPTQQuantLinear):
         # keeps the relative order inside a group and makes the mapping exactly
         # invertible for dequantization and export.
         input_perm = torch.argsort(groups, stable=True)
-        # Decode the packed checkpoint words in bounded packed-row chunks into
-        # the group-ordered signed residual buffer.  The inverse permutation
-        # scatters each chunk directly into its ordered rows, so no second
-        # full-layer INT16/INT8 plane is materialized.
-        inverse_perm = torch.argsort(input_perm, stable=True)
-        ordered_codes = torch.empty(
-            (self.in_features, self.out_features), dtype=torch.int8
-        )
+        group_widths = _group_panel_widths(group_lengths)
+        uniform = len(set(group_widths)) == 1
+        width = group_widths[0]
         packed_rows = int(self.qweight.shape[0])
         pack_factor = int(self.pack_factor)
         chunk_rows = max(
             1, _INT8_TRANSFORM_CHUNK_BYTES // (pack_factor * self.out_features * 4)
         )
+        # Whole, already ordered panels can be filled in their final storage.
+        # Keep the scatter path if even one panel exceeds the tile budget.
+        panel_rows = width // pack_factor
+        direct = (
+            uniform and group_lengths == group_widths and 0 < panel_rows <= chunk_rows
+            and width % pack_factor == 0 and packed_rows * pack_factor == self.in_features
+            and torch.equal(input_perm, torch.arange(self.in_features))
+        )
+        if direct:
+            # Prefer half-size tiles to bound the simultaneous shift and byte buffers.
+            chunk_rows = max(panel_rows, chunk_rows // 2)
+            chunk_rows -= chunk_rows % panel_rows
+            grouped_codes = torch.empty((num_groups, self.out_features, width), dtype=torch.int8)
+        else:
+            inverse_perm = torch.argsort(input_perm, stable=True)
+            ordered_codes = torch.empty((self.in_features, self.out_features), dtype=torch.int8)
         for row_start in range(0, packed_rows, chunk_rows):
             row_stop = min(row_start + chunk_rows, packed_rows)
             channel_start = row_start * pack_factor
@@ -1358,51 +1369,45 @@ class TorchInt8Linear(GPTQQuantLinear):
             ).reshape(-1, self.out_features)
             shifted = shifted[: channel_stop - channel_start]
             signed = shifted.bitwise_and_(self.maxq).sub_(128).to(torch.int8)
-            ordered_codes.index_copy_(
-                0,
-                inverse_perm[channel_start:channel_stop],
-                signed,
-            )
+            if direct:
+                panels = grouped_codes[row_start // panel_rows:row_stop // panel_rows]
+                panels.copy_(signed.view(-1, width, self.out_features).transpose(1, 2))
+                del panels
+            else:
+                ordered_codes.index_copy_(0, inverse_perm[channel_start:channel_stop], signed)
             del shifted, signed
         # Each group only stores its own kernel-aligned width. A common width
         # keeps the single dense ``[G, N, W]`` tensor; unequal widths use one
         # flat buffer with per-group element offsets, so a short or empty group
         # cannot inflate every other group (#5824).
-        group_widths = _group_panel_widths(group_lengths)
         group_offsets = None
-        uniform = len(set(group_widths)) == 1
-        if uniform and group_lengths == group_widths:
-            grouped_codes = ordered_codes.reshape(
-                num_groups, group_widths[0], self.out_features
-            ).permute(0, 2, 1)
-        else:
-            # Transpose directly into the final panels. Retaining per-group
-            # contiguous copies until cat would cost another full INT8 plane.
-            grouped_codes = ordered_codes.new_empty(self.out_features * sum(group_widths))
-            element_offsets = [0]
-            start = 0
-            for length, width in zip(group_lengths, group_widths):
-                end = element_offsets[-1] + self.out_features * width
-                panel = grouped_codes[element_offsets[-1]:end].view(self.out_features, width)
-                panel[:, :length].copy_(ordered_codes[start:start + length].T)
-                if length < width:
-                    panel[:, length:].fill_(-128)
-                start += length
-                element_offsets.append(end)
-            if uniform:
-                grouped_codes = grouped_codes.view(num_groups, self.out_features, group_widths[0])
+        if not direct:
+            if uniform and group_lengths == group_widths:
+                grouped_codes = ordered_codes.reshape(
+                    num_groups, group_widths[0], self.out_features
+                ).permute(0, 2, 1)
             else:
-                group_offsets = torch.tensor(element_offsets, dtype=torch.int64)
+                # Transpose directly into the final panels. Retaining per-group
+                # contiguous copies until cat would cost another full INT8 plane.
+                grouped_codes = ordered_codes.new_empty(self.out_features * sum(group_widths))
+                element_offsets = [0]
+                start = 0
+                for length, width in zip(group_lengths, group_widths):
+                    end = element_offsets[-1] + self.out_features * width
+                    panel = grouped_codes[element_offsets[-1]:end].view(self.out_features, width)
+                    panel[:, :length].copy_(ordered_codes[start:start + length].T)
+                    if length < width:
+                        panel[:, length:].fill_(-128)
+                    start += length
+                    element_offsets.append(end)
+                if uniform:
+                    grouped_codes = grouped_codes.view(num_groups, self.out_features, group_widths[0])
+                else:
+                    group_offsets = torch.tensor(element_offsets, dtype=torch.int64)
 
-        # ``ordered_codes`` already holds the signed residual ``code - 128``
-        # so every 8-bit checkpoint code (``0..255``) maps into the signed INT8
-        # kernel range. The residual zero point becomes a per-(group, output)
-        # offset that is exactly zero for symmetric GPTQ, in which case it is
-        # not stored.
-        grouped_codes = grouped_codes.to(torch.int8).contiguous()
-        # The final panels now own the codes. Release the row-major scratch
-        # before expanding zero points and scales to FP32.
-        del ordered_codes, inverse_perm, groups
+            grouped_codes = grouped_codes.contiguous()
+            del ordered_codes, inverse_perm
+        del groups
 
         # Defer zero-point decoding until the weight tiles are gone.
         # See `_dequantize_gptq_source_weight`: the shared decode drops the
