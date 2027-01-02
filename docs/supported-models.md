@@ -410,6 +410,11 @@ Pass token IDs and attention masks to obtain `last_hidden_state` after the
 final normalization and `pooler_output` from the first token. Use a trained
 pooler for predictions. Masked language modeling checkpoints can omit it.
 
+For masked prediction, load a `RobertaPreLayerNormForMaskedLM` checkpoint.
+Tokenize a sentence containing `<mask>` and read `logits` at the mask position.
+For loss, pass the original token IDs as `labels` at masked positions and
+`-100` elsewhere. The prediction head and its tied embeddings stay dense.
+
 GPTQ and AWQ pack the query, key, value, attention output and both feed-forward
 projections per encoder block. Embeddings, normalization and pooling stay
 dense. `RobertaPreLayerNormForCausalLM` uses the existing decoder route.

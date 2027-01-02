@@ -21,6 +21,7 @@ from gptqmodel import (
 from gptqmodel.models.definitions.bert_decoders import RobertaPreLayerNormDecoderQModel
 from gptqmodel.models.definitions.roberta_prelayernorm import (
     RobertaPreLayerNormEncoderQModel,
+    RobertaPreLayerNormMaskedLMQModel,
     roberta_prelayernorm_definition,
 )
 from gptqmodel.models.local import local_model_loader_for_config
@@ -36,11 +37,17 @@ _PROJECTIONS = {"attention.self.q", "attention.self.k", "attention.self.v", "att
                 "intermediate.up", "output.down"}
 
 
+_TASKS = {
+    "RobertaPreLayerNormModel": RobertaPreLayerNormEncoderQModel,
+    "RobertaPreLayerNormForMaskedLM": RobertaPreLayerNormMaskedLMQModel,
+}
+
+
 def test_prelayernorm_encoder_plan():
-    names = ["RobertaPreLayerNormModel"]
-    assert roberta_prelayernorm_definition(names) is RobertaPreLayerNormEncoderQModel
-    assert roberta_prelayernorm_definition(names, is_decoder=True) is RobertaPreLayerNormDecoderQModel
-    assert roberta_prelayernorm_definition(names, add_cross_attention=True) is RobertaPreLayerNormDecoderQModel
+    for architecture, definition in _TASKS.items():
+        assert roberta_prelayernorm_definition([architecture]) is definition
+        assert roberta_prelayernorm_definition([architecture], is_decoder=True) is RobertaPreLayerNormDecoderQModel
+        assert roberta_prelayernorm_definition([architecture], add_cross_attention=True) is RobertaPreLayerNormDecoderQModel
     assert roberta_prelayernorm_definition(["RobertaPreLayerNormForCausalLM"]) is RobertaPreLayerNormDecoderQModel
     with torch.device("meta"):
         model = RobertaPreLayerNormModel(RobertaPreLayerNormConfig())
@@ -53,8 +60,8 @@ def test_prelayernorm_encoder_plan():
         RobertaPreLayerNormModel(RobertaPreLayerNormConfig(is_decoder=True))
 
 
-@pytest.fixture
-def checkpoint(tmp_path):
+@pytest.fixture(params=list(_TASKS))
+def checkpoint(tmp_path, request):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
     config = oracle.RobertaPreLayerNormConfig(
         vocab_size=32, hidden_size=32, num_hidden_layers=2, num_attention_heads=4,
@@ -62,7 +69,7 @@ def checkpoint(tmp_path):
     )
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(53)
-        reference = oracle.RobertaPreLayerNormModel(config).eval()
+        reference = getattr(oracle, request.param)(config).eval()
     reference.save_pretrained(tmp_path)
     vocab = {"<s>": 0, "<pad>": 1, "</s>": 2, "<unk>": 3, "a": 4, "b": 5, "<mask>": 6}
     (tmp_path / "vocab.json").write_text(json.dumps(vocab))
@@ -85,10 +92,16 @@ def test_prelayernorm_encoder_reference(tmp_path, checkpoint, attn):
     options = _options(torch.float32)
     options["attn"] = attn
     wrapper = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), **options)
-    assert type(wrapper) is RobertaPreLayerNormEncoderQModel
+    architecture = checkpoint.config.architectures[0]
+    assert type(wrapper) is _TASKS[architecture]
     assert local_model_loader_for_config(json.loads((tmp_path / "config.json").read_text())) is wrapper.loader
     batch = _batch(wrapper)
     outputs = {"output_hidden_states": True, "output_attentions": isinstance(attn, EagerAttn)}
+    if architecture == "RobertaPreLayerNormForMaskedLM":
+        labels = torch.full_like(batch["input_ids"], -100)
+        labels[:, 1] = batch["input_ids"][:, 1]
+        batch["input_ids"][:, 1] = 6
+        outputs["labels"] = labels
     actual = wrapper.model(**batch, **outputs)
     expected = checkpoint(**batch, **outputs)
     assert actual.keys() == expected.keys()
@@ -105,15 +118,20 @@ def test_prelayernorm_encoder_round_trip(tmp_path, checkpoint, recipe):
     options = _options(torch.bfloat16)
     quant = recipe(bits=4, group_size=16, placement=cpu, fallback=None)
     model = GPTQModel.load(tmp_path, quantization=quant, **options)
-    for layer in model.model.encoder.layer:
+    for layer in model.model.base_model.encoder.layer:
         folds = model.awq_fold_declarations(layer)
         assert [(fold.source, fold.targets) for fold in folds] == [("attention.self.v", ("attention.output.out",))]
     batch = _batch(model)
     model.quantize(CalibrationConfig(dataset=[dict(batch)], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     model.save(tmp_path / "packed")
     packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
-    assert type(packed) is RobertaPreLayerNormEncoderQModel
-    targets = {f"encoder.layer.{i}.{leaf}" for i in range(2) for leaf in _PROJECTIONS}
+    architecture = checkpoint.config.architectures[0]
+    assert type(packed) is _TASKS[architecture]
+    prefix = "" if architecture == "RobertaPreLayerNormModel" else "roberta_prelayernorm."
+    if architecture == "RobertaPreLayerNormForMaskedLM":
+        assert packed.model.get_output_embeddings().weight is packed.model.get_input_embeddings().weight
+        assert packed.model.get_output_embeddings().bias is packed.model.lm_head.bias
+    targets = {f"{prefix}encoder.layer.{i}.{leaf}" for i in range(2) for leaf in _PROJECTIONS}
     assert {key for key, layer in packed.model.named_modules() if hasattr(layer, "qweight")} == targets
     weights = packed.model.state_dict()
     for key, value in checkpoint.state_dict().items():

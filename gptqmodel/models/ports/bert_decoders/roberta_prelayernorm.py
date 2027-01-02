@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-from ..native.roberta.modeling_roberta import RobertaPooler
-from ..runtime import BaseModelOutputWithPoolingAndCrossAttentions, can_return_tuple
+from ..native.roberta.modeling_roberta import RobertaLMHead, RobertaModelBase, RobertaPooler
+from ..runtime import BaseModelOutputWithPoolingAndCrossAttentions, MaskedLMOutput, can_return_tuple
+from ..runtime.loss import aligned_cross_entropy
 from .configuration import RobertaPreLayerNormConfig
 from .modeling import _Backbone
 
@@ -28,4 +29,39 @@ class RobertaPreLayerNormModel(_Backbone):
         return BaseModelOutputWithPoolingAndCrossAttentions(
             last_hidden_state=hidden, pooler_output=self.pooler(hidden) if self.pooler is not None else None,
             hidden_states=encoded.hidden_states, attentions=encoded.attentions, cross_attentions=encoded.cross_attentions,
+        )
+
+
+class RobertaPreLayerNormForMaskedLM(RobertaModelBase):
+    config_class = RobertaPreLayerNormConfig
+    base_model_prefix = "roberta_prelayernorm"
+    _tied_weights_keys = {
+        "lm_head.decoder.weight": "roberta_prelayernorm.embeddings.token_embedding.weight",
+        "lm_head.decoder.bias": "lm_head.bias",
+    }
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.roberta_prelayernorm = RobertaPreLayerNormModel(config, add_pooling_layer=False)
+        self.lm_head = RobertaLMHead(config)
+        self.post_init()
+
+    def get_output_embeddings(self):
+        return self.lm_head.decoder
+
+    def set_output_embeddings(self, value):
+        self.lm_head.decoder = value
+        self.lm_head.bias = value.bias
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, labels=None, **kwargs):
+        encoded = self.roberta_prelayernorm(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
+        )
+        logits = self.lm_head(encoded.last_hidden_state)
+        return MaskedLMOutput(
+            loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
+            logits=logits, hidden_states=encoded.hidden_states, attentions=encoded.attentions,
         )
