@@ -84,7 +84,19 @@ class DebertaV2QuestionAnsweringQModel(DebertaV2TaskQModel):
     )
 
 
+class DebertaV2MultipleChoiceQModel(DebertaV2TaskQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.EAGER
+
+    loader = replace(
+        DebertaV2QModel.loader,
+        model_class="gptqmodel.models.ports.deberta_v2.modeling.DebertaV2ForMultipleChoice",
+    )
+
+
 def deberta_v2_definition(architectures):
+    if architectures == ["DebertaV2ForMultipleChoice"]:
+        return DebertaV2MultipleChoiceQModel
     if architectures == ["DebertaV2ForQuestionAnswering"]:
         return DebertaV2QuestionAnsweringQModel
     if architectures == ["DebertaV2ForTokenClassification"]:

@@ -581,6 +581,12 @@ Exclude padding and special tokens when interpreting predictions.
 token. For [Turkish hotel sentiment](https://huggingface.co/Apoksk1/dbmdz-convbert-base-turkish-cased-HotelSentiment),
 take the highest logit in each row. Regression checkpoints emit one score per example.
 
+### DeBERTa-v2 multiple choice
+
+Use `DebertaV2ForMultipleChoice` with eager attention and a non-convolutional encoder.
+Pass token IDs and attention masks shaped `[batch, choices, tokens]` during calibration and inference.
+GPTQ and AWQ preserve the dense pooler and scalar classifier. Each example returns one score per choice.
+
 ### DeBERTa-v2 extractive question answering
 
 Use an eager, non-convolutional `DebertaV2ForQuestionAnswering` checkpoint. Pass the question and context as a tokenized pair.
