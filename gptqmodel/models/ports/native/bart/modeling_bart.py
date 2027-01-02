@@ -455,11 +455,19 @@ class BartForSequenceClassification(BartModelBase):
 
 
 class BartForQuestionAnswering(BartModelBase):
+    backbone_class = BartModel
+
     def __init__(self, config):
         super().__init__(config)
-        self.model = BartModel(config)
-        self.qa_outputs = nn.Linear(config.d_model, 2)
+        self.model = self.backbone_class(config)
+        self.qa_outputs = nn.Linear(config.hidden_size, 2)
         self.post_init()
+
+    def get_input_embeddings(self):
+        return self.model.get_input_embeddings()
+
+    def set_input_embeddings(self, value):
+        self.model.set_input_embeddings(value)
 
     @can_return_tuple
     def forward(self, input_ids=None, attention_mask=None, decoder_input_ids=None, decoder_attention_mask=None,
