@@ -2871,6 +2871,12 @@ The loader drops the classifier and keeps the encoder weights. For example,
 `[1, 256, 7, 7]` spatial feature map. The packed checkpoint preserves
 the encoder selection.
 
+For multiscale output, set `"architectures": ["PvtV2Backbone"]` and choose
+`out_features` (names `stage1` through `stage4`) or `out_indices` (0 through 3).
+The `feature_maps` tuple contains the selected channel-first grids in stage
+order and defaults to the last grid. Pass `output_hidden_states=True` to
+receive all four grids in `hidden_states` as well.
+
 For calibration, use batches from `model.processor(image)`. GPTQ and plain AWQ
 pack the 12 attention and MLP projections in the last two blocks. The first
 three stages, convolutions, normalization and classifier stay dense. The
