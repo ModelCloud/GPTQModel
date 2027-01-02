@@ -6170,6 +6170,10 @@
       "definition": "Data2VecTextDecoderQModel",
       "reason": "Definition does not opt this model type into projection fusion."
     },
+    "distilbert": {
+      "definition": "DistilBertQModel",
+      "reason": "The shared BERT encoder uses separate post-normalized projections."
+    },
     "diffllama": {
       "definition": "DiffLlamaQModel",
       "reason": "Definition does not opt this model type into projection fusion."

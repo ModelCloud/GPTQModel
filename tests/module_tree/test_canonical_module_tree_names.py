@@ -46,6 +46,7 @@ BERT_ROBERTA_ATTN_MODEL_TYPES = frozenset({
     "big_bird",
     "camembert",
     "data2vec-text",
+    "distilbert",
     "electra",
     "ernie",
     "git",
