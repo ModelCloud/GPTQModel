@@ -30,7 +30,19 @@ class BigBirdMaskedQModel(BigBirdEncoderQModel):
     lm_head = "cls.predictions.decoder"
 
 
+class BigBirdSequenceQModel(BigBirdEncoderQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.EAGER
+    loader = replace(
+        BigBirdEncoderQModel.loader, model_class="gptqmodel.models.ports.big_bird.modeling.BigBirdForSequenceClassification",
+    )
+    module_tree = ["bert", *BigBirdEncoderQModel.module_tree]
+    calibration_device_modules = ("bert.embeddings", "bert.pooler", "classifier")
+    lm_head = "classifier.out_proj"
+
+
 BIG_BIRD_TASKS = {
+    "BigBirdForSequenceClassification": BigBirdSequenceQModel,
     "BigBirdModel": BigBirdEncoderQModel,
     "BigBirdForMaskedLM": BigBirdMaskedQModel,
 }

@@ -1036,6 +1036,10 @@ the input embeddings when weight tying is enabled.
 
 ### BigBird
 
+For sequence classification, use `BigBirdForSequenceClassification`. The
+classifier applies the configured activation to a projection of the first
+token. Keep both members of a sentence pair together during calibration.
+
 For masked-token prediction, load a `BigBirdForMaskedLM` export with the
 pooler and vocabulary head. Both remain in floating point during quantization.
 The classifier scores all input positions after removing sparse block padding.

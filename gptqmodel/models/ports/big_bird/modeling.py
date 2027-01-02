@@ -6,11 +6,14 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import EAGER
+from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import Objective
 
 from ..bert.checkpoint import checkpoint_key
-from ..bert.modeling import BertForMaskedLM
+from ..bert.modeling import BertForMaskedLM, BertModelBase
 from ..bert_decoders.configuration import BigBirdConfig
 from ..native.roberta.modeling_roberta import (
+    RobertaClassificationHead,
     RobertaEmbeddings,
     RobertaLayer,
     RobertaModelBase,
@@ -18,6 +21,8 @@ from ..native.roberta.modeling_roberta import (
 )
 from ..runtime import (
     BaseModelOutputWithPooling,
+    SequenceClassifierOutput,
+    can_return_tuple,
     capture_outputs,
     create_bidirectional_mask,
     merge_with_config_defaults,
@@ -166,3 +171,38 @@ class BigBirdForMaskedLM(BertForMaskedLM):
     config_class = BigBirdConfig
     backbone_class = BigBirdModel
     attn_features = EAGER
+
+
+class BigBirdClassificationHead(RobertaClassificationHead):
+    def __init__(self, config):
+        super().__init__(config)
+        self.activation = ACT2FN[config.hidden_act]
+
+    def forward(self, hidden):
+        first = self.dropout(hidden[:, 0])
+        return self.out_proj(self.dropout(self.activation(self.dense(first))))
+
+
+class BigBirdForSequenceClassification(BertModelBase):
+    config_class = BigBirdConfig
+    backbone_class = BigBirdModel
+    attn_features = EAGER
+    objective = Objective.SEQUENCE_CLASSIFICATION
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.classifier = BigBirdClassificationHead(config)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, labels=None, **kwargs):
+        encoded = self.bert(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
+        )
+        logits = self.classifier(encoded.last_hidden_state)
+        loss = None if labels is None else self.loss_function(labels=labels, pooled_logits=logits, config=self.config)
+        return SequenceClassifierOutput(
+            loss=loss, logits=logits, hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
