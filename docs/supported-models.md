@@ -1986,6 +1986,11 @@ flowchart LR
 
 ### V-JEPA 2 video features
 
+For action classification, load [V-JEPA 2 SSV2](https://huggingface.co/facebook/vjepa2-vitl-fpc16-256-ssv2)
+and pass a batch of 16-frame clips to `model(**inputs).logits`. Each clip yields
+174 scores. The attention pooler and classifier stay dense. Classification skips
+the target predictor.
+
 [V-JEPA 2 ViT-L/16](https://huggingface.co/facebook/vjepa2-vitl-fpc64-256/tree/b3c1679b7c34d3255ef3547f27c7b226aefab26f)
 encodes sampled RGB clips. Use an even number of frames. Each token
 represents two frames and a 16 × 16 patch at 256 × 256 resolution.

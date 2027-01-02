@@ -7,7 +7,8 @@ from ..vit.configuration import ViTConfig
 class VJEPA2Config(ViTConfig):
     model_type = "vjepa2"
     layer_norm_eps: float = 1e-6
-    attribute_map = {**ViTConfig.attribute_map, "in_chans": "channels"}
+    attribute_map = {**ViTConfig.attribute_map, "in_chans": "channels", "num_pooler_layers": "pooler_layers_hidden"}
+    pooler_layers_hidden: int = 3
     image_size: int = 256
     frames_per_clip: int = 64
     tubelet_size: int = 2

@@ -474,7 +474,7 @@ from .definitions.vit import ViTMaskedQModel, ViTQModel  # noqa: E402
 from .definitions.vit_hybrid import ViTHybridFeaturesQModel, ViTHybridQModel  # noqa: E402
 from .definitions.ijepa import IJepaQModel, ijepa_definition  # noqa: E402
 from .definitions.vit_msn import ViTFeaturesQModel, ViTMSNQModel, vit_msn_definition  # noqa: E402
-from .definitions.vjepa2 import VJEPA2QModel  # noqa: E402
+from .definitions.vjepa2 import VJEPA2QModel, vjepa2_definition  # noqa: E402
 from .definitions.pvt import PvtQModel, pvt_definition  # noqa: E402
 from .definitions.pvt_v2 import PvtV2QModel, pvt_v2_definition  # noqa: E402
 from .definitions.glpn import GLPNQModel, glpn_definition  # noqa: E402
@@ -1517,6 +1517,7 @@ DEFINITION_ROUTES = {
     "hrm_text": when(lambda config: getattr(config, "prefix_lm", True) is False, HrmTextCausalQModel),
     "hubert": by_head(hubert_definition),
     "ijepa": by_head(ijepa_definition),
+    "vjepa2": by_head(vjepa2_definition),
     "instructblip": exact_head({
         "InstructBlipModel": InstructBlipFeaturesQModel,
     }),

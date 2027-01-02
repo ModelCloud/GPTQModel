@@ -21,6 +21,13 @@ _LAYER = {
 
 
 def checkpoint_key(name):
+    name = name.removeprefix("vjepa2.")
+    if name.startswith("pooler."):
+        name = name.replace("pooler.self_attention_layers.", "pooler.layers.")
+        name = name.replace("pooler.cross_attention_layer.", "pooler.")
+        name = name.replace(".layer_norm1.", ".input_layernorm.").replace(".layer_norm2.", ".post_attn_layernorm.")
+        name = name.replace(".mlp.fc1.", ".mlp.up.").replace(".mlp.fc2.", ".mlp.down.")
+        return name.replace("_proj.", ".")
     if name == "predictor.embeddings.mask_tokens":
         return "predictor.mask_embedding"
     owner, dot, leaf = name.rpartition(".")

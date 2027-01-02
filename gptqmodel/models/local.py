@@ -318,6 +318,11 @@ def local_model_loader_for_config(payload):
 
         return ernie_definition(payload.get("architectures")).loader
 
+    if payload.get("model_type") == "vjepa2":
+        from .definitions.vjepa2 import vjepa2_definition
+
+        return vjepa2_definition(payload.get("architectures")).loader
+
     if payload.get("model_type") == "ijepa":
         from .definitions.ijepa import ijepa_definition
 
