@@ -6969,6 +6969,10 @@ For mT5 token classification, load an `MT5ForTokenClassification` checkpoint.
 Supply source IDs and an attention mask. The dense classifier produces one
 row of label scores per token. Exclude padding from loss with label `-100`.
 
+For extractive question answering, load an `MT5ForQuestionAnswering` checkpoint.
+Supply a question and passage pair to get `start_logits` and `end_logits` at
+source positions. The decoder derives shifted input IDs when omitted.
+
 For encoder-only mT5 features, load an `MT5EncoderModel` export and provide
 source IDs and attention masks. The returned `last_hidden_state` contains
 one vector per token. GPTQ and plain AWQ pack seven projections per gated
