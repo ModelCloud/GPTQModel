@@ -28,7 +28,11 @@ from gptqmodel.models.definitions.roberta_prelayernorm import (
     RobertaPreLayerNormTokenClassificationQModel,
     roberta_prelayernorm_definition,
 )
-from gptqmodel.models.definitions.xlm_roberta_xl import XLMRobertaXLEncoderQModel, xlm_roberta_xl_definition
+from gptqmodel.models.definitions.xlm_roberta_xl import (
+    XLMRobertaXLEncoderQModel,
+    XLMRobertaXLMaskedLMQModel,
+    xlm_roberta_xl_definition,
+)
 from gptqmodel.models.local import local_model_loader_for_config
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.bert.checkpoint import checkpoint_key
@@ -86,13 +90,17 @@ def test_prelayernorm_encoder_plan():
         RobertaPreLayerNormModel(RobertaPreLayerNormConfig(is_decoder=True))
 
 
-_ENCODER_TASKS = {**_TASKS, "XLMRobertaXLModel": XLMRobertaXLEncoderQModel}
+_XL_TASKS = {
+    "XLMRobertaXLModel": XLMRobertaXLEncoderQModel,
+    "XLMRobertaXLForMaskedLM": XLMRobertaXLMaskedLMQModel,
+}
+_ENCODER_TASKS = {**_TASKS, **_XL_TASKS}
 
 
 @pytest.fixture(params=list(_ENCODER_TASKS))
 def checkpoint(tmp_path, request):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
-    config_cls = oracle.XLMRobertaXLConfig if request.param == "XLMRobertaXLModel" else oracle.RobertaPreLayerNormConfig
+    config_cls = oracle.XLMRobertaXLConfig if request.param in _XL_TASKS else oracle.RobertaPreLayerNormConfig
     config = config_cls(
         vocab_size=32, hidden_size=32, num_hidden_layers=2, num_attention_heads=4,
         intermediate_size=64, max_position_embeddings=32, type_vocab_size=1, attn_implementation="eager",
@@ -140,7 +148,7 @@ def test_prelayernorm_encoder_reference(tmp_path, checkpoint, attn):
     assert local_model_loader_for_config(json.loads((tmp_path / "config.json").read_text())) is wrapper.loader
     batch = _batch(wrapper)
     outputs = {"output_hidden_states": True, "output_attentions": isinstance(attn, EagerAttn)}
-    if architecture == "RobertaPreLayerNormForMaskedLM":
+    if architecture in {"RobertaPreLayerNormForMaskedLM", "XLMRobertaXLForMaskedLM"}:
         labels = torch.full_like(batch["input_ids"], -100)
         labels[:, 1] = batch["input_ids"][:, 1]
         batch["input_ids"][:, 1] = 6
@@ -192,8 +200,10 @@ def test_prelayernorm_encoder_round_trip(tmp_path, checkpoint, recipe):
     packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
     architecture = checkpoint.config.architectures[0]
     assert type(packed) is _ENCODER_TASKS[architecture]
-    prefix = "" if architecture in {"RobertaPreLayerNormModel", "XLMRobertaXLModel"} else "roberta_prelayernorm."
-    if architecture == "RobertaPreLayerNormForMaskedLM":
+    prefix = "roberta." if architecture in _XL_TASKS else "roberta_prelayernorm."
+    if architecture in {"RobertaPreLayerNormModel", "XLMRobertaXLModel"}:
+        prefix = ""
+    if architecture in {"RobertaPreLayerNormForMaskedLM", "XLMRobertaXLForMaskedLM"}:
         assert packed.model.get_output_embeddings().weight is packed.model.get_input_embeddings().weight
         assert packed.model.get_output_embeddings().bias is packed.model.lm_head.bias
     elif architecture in {"RobertaPreLayerNormForSequenceClassification", "RobertaPreLayerNormForTokenClassification"}:

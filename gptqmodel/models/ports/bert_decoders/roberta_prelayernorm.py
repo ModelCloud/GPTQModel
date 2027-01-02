@@ -52,12 +52,13 @@ class XLMRobertaXLModel(RobertaPreLayerNormModel):
 
 
 class RobertaPreLayerNormModelBase(RobertaModelBase):
+    backbone_class = RobertaPreLayerNormModel
     config_class = RobertaPreLayerNormConfig
     base_model_prefix = "roberta_prelayernorm"
 
     def __init__(self, config, *, add_pooling_layer=False):
         super().__init__(config)
-        self.roberta_prelayernorm = RobertaPreLayerNormModel(config, add_pooling_layer=add_pooling_layer)
+        setattr(self, self.base_model_prefix, self.backbone_class(config, add_pooling_layer=add_pooling_layer))
 
 
 class RobertaPreLayerNormForMaskedLM(RobertaPreLayerNormModelBase):
@@ -82,7 +83,7 @@ class RobertaPreLayerNormForMaskedLM(RobertaPreLayerNormModelBase):
     @can_return_tuple
     def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
                 inputs_embeds=None, labels=None, **kwargs):
-        encoded = self.roberta_prelayernorm(
+        encoded = self.base_model(
             input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
             position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
         )
@@ -174,3 +175,14 @@ class RobertaPreLayerNormForMultipleChoice(RobertaPreLayerNormModelBase):
         encoded = self.roberta_prelayernorm(**inputs, **kwargs)
         scores = self.classifier(self.dropout(encoded.pooler_output))
         return multiple_choice_output(scores, choices, encoded, labels)
+
+
+class XLMRobertaXLForMaskedLM(RobertaPreLayerNormForMaskedLM):
+    objective = Objective.MASKED_LM
+    config_class = XLMRobertaXLConfig
+    backbone_class = XLMRobertaXLModel
+    base_model_prefix = "roberta"
+    _tied_weights_keys = {
+        "lm_head.decoder.weight": "roberta.embeddings.token_embedding.weight",
+        "lm_head.decoder.bias": "lm_head.bias",
+    }
