@@ -109,7 +109,7 @@ class LlamaForCausalLM(IndexedCausalLMForward, LlamaModelBase, GenerationMixin):
     parallel_attn_mlp = False
     @property
     def text_traits(self):
-        rope = getattr(self.config, "rope_parameters", None) or {}
+        rope = self.config.rope_parameters or {}
         return TextTraits(
             paged_prompt_chunks=True, device_paged_decode=True,
             scheduler_mask=(rope.get("rope_type", "default") == "default"

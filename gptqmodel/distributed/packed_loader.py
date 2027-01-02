@@ -6,11 +6,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import torch
-from safetensors import safe_open
 
 from ..nn_modules.qlinear import qzeros_symmetric_word, qzeros_word_for_dtype
 from ..nn_modules.qlinear.torch import TorchLinear
 from ..quantization.config import FORMAT
+from ..weight_loader import safe_open
 from .loader import _read, _restore_buffers, _slices, _source_keys
 from .tensor import _reduce
 

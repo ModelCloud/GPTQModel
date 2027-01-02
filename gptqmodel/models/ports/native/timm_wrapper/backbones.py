@@ -4,7 +4,8 @@
 
 import torch
 from torch import nn
-from torch.utils.checkpoint import checkpoint
+
+from gptqmodel.utils.checkpointing import checkpoint
 
 
 _RESNETS = {
