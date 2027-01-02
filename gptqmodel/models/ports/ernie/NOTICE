@@ -17,3 +17,7 @@ gyr66/Ernie-3.0-base-chinese-finetuned-ner at revision
 Extractive question answering verified against Transformers 5.26 with
 tamhuynh27/ernie-base-2.0en-finetuned-recipeqa-modified at revision
 6d348381ef031af5c5113a55887934b3cdc331c1.
+
+Multiple choice verified against Transformers 5.26 with
+daze-unlv/nghuyong-ernie-2.0-base-en at revision
+48fa1854b8acc3ebdc31e10097125d9dcd2c00e0.

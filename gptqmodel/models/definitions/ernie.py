@@ -71,7 +71,18 @@ class ErnieQuestionAnsweringQModel(ErnieEncoderQModel):
     lm_head = "qa_outputs"
 
 
+class ErnieMultipleChoiceQModel(ErnieSequenceQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        ErnieEncoderQModel.loader, model_class="gptqmodel.models.ports.ernie.modeling.ErnieForMultipleChoice"
+    )
+
+
 def ernie_definition(architectures):
+    if architectures == ["ErnieForMultipleChoice"]:
+        return ErnieMultipleChoiceQModel
     if architectures == ["ErnieForQuestionAnswering"]:
         return ErnieQuestionAnsweringQModel
     if architectures == ["ErnieForTokenClassification"]:
