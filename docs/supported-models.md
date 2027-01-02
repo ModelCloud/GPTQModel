@@ -5799,6 +5799,13 @@ own batch dimension, and transcripts are optional.
 
 ### T5, FLAN-T5, and mT5
 
+Load a standalone `T5EncoderModel` checkpoint with `model = GPTQModel.load(path)`.
+Tokenize the source with `inputs = model.tokenizer(text, return_tensors="pt")`
+and read `model(**inputs).last_hidden_state` for one vector per token.
+For GPTQ or plain AWQ calibration, supply source IDs and attention masks.
+Each encoder layer packs six projections, or seven with a gated feed-forward
+network. Token embeddings, normalization and relative attention bias stay dense.
+
 Load conditional generation checkpoints such as `google-t5/t5-small` and
 `google/flan-t5-base` through `GPTQModel.load`. The local tokenizer handles
 inputs and paired targets. Pass tokenized inputs to `model.generate` for

@@ -303,10 +303,34 @@ class T5Decoder(T5Stack):
         return BaseModelOutputWithPastAndCrossAttentions(last_hidden_state=hidden, cache=cache)
 
 
-class T5EncoderDecoder(T5ModelBase):
+class T5EncoderBase(T5ModelBase):
     config_class = T5Config
     supports_gradient_checkpointing = True
     _encoder_class = T5Encoder
+
+    def __init__(self, config):
+        super().__init__(config)
+        config.encoder.resolved_attn = config.resolved_attn
+        self.encoder = self._encoder_class(config.encoder)
+
+    def get_input_embeddings(self):
+        return self.encoder.token_embedding
+
+    def set_input_embeddings(self, embeddings):
+        self.encoder.token_embedding = embeddings
+
+
+class T5EncoderModel(T5EncoderBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, inputs_embeds=None, **kwargs):
+        return self.encoder(input_ids=input_ids, attention_mask=attention_mask, inputs_embeds=inputs_embeds, **kwargs)
+
+
+class T5EncoderDecoder(T5EncoderBase):
     _decoder_class = T5Decoder
     # Original T5 archives include a cross-attention table the released text-to-text head never reads.
     _keys_to_ignore_on_load_unexpected = [
@@ -315,16 +339,8 @@ class T5EncoderDecoder(T5ModelBase):
 
     def __init__(self, config):
         super().__init__(config)
-        config.encoder.resolved_attn = config.resolved_attn
         config.decoder.resolved_attn = config.resolved_attn
-        self.encoder = self._encoder_class(config.encoder)
         self.decoder = self._decoder_class(config.decoder)
-
-    def get_input_embeddings(self):
-        return self.encoder.token_embedding
-
-    def set_input_embeddings(self, embeddings):
-        self.encoder.token_embedding = embeddings
 
     def prepare_decoder_input_ids_from_labels(self, labels):
         return shift_tokens_right(labels, self.config.pad_token_id, self.config.decoder_start_token_id)
