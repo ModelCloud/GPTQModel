@@ -13,6 +13,8 @@ spellings only.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from gptqmodel.models.auto import MODEL_MAP
@@ -41,21 +43,28 @@ FORBIDDEN_SELF_ATTN_CONTAINERS = {"attn", "attention", "self_attention"}
 # is narrow: the model type must be listed here and its tree must declare
 # both nested ``attention.self`` and ``attention.output``.
 BERT_ROBERTA_ATTN_MODEL_TYPES = frozenset({
+    "altclip_text_model",
     "bert",
     "bert-generation",
     "big_bird",
     "camembert",
+    "chinese_clip_text_model",
+    "clap_text_model",
     "data2vec-text",
     "distilbert",
     "electra",
     "ernie",
     "git",
+    "layoutlm",
+    "layoutlmv3",
+    "lxmert",
     "megatron-bert",
     "rembert",
     "roberta",
     "roberta-prelayernorm",
     "roc_bert",
     "roformer",
+    "visual_bert",
     "xlm-roberta",
     "xlm-roberta-xl",
     "xmod",
@@ -120,25 +129,22 @@ def _walk(node, path, in_attention, in_ffn):
             yield from _walk([], child, in_attention, in_ffn)
 
 
-def _declares_bert_attn_decomposition(tree):
-    names = set()
-    for variant in iter_variants(tree):
-        for _path, name, _parent_attention, _in_attention, _in_ffn in _walk(variant, "", False, False):
-            names.add(name)
-    return {"attention.self", "attention.output"} <= names
-
-
 def _violations(model_type, definition):
     tree = getattr(definition, "module_tree", None)
     if tree is None:
         return []
-    bert_attention_exception = (
-        model_type in BERT_ROBERTA_ATTN_MODEL_TYPES
-        and _declares_bert_attn_decomposition(tree)
-    )
     found = []
     for variant in iter_variants(tree):
-        for path, name, parent_attention, in_attention, in_ffn in _walk(variant, "", False, False):
+        nodes = list(_walk(variant, "", False, False))
+        # Nested dictionaries and dotted keys describe the same runtime paths.
+        paths = {path for path, *_ in nodes}
+        for path, name, parent_attention, in_attention, in_ffn in nodes:
+            bert_attention_exception = (
+                name == "attention"
+                and model_type in BERT_ROBERTA_ATTN_MODEL_TYPES
+                and f"{path}.self" in paths
+                and f"{path}.output" in paths
+            )
             if (
                 name in FORBIDDEN_SELF_ATTN_CONTAINERS
                 and not parent_attention
@@ -162,3 +168,19 @@ def _violations(model_type, definition):
 def test_module_tree_uses_canonical_names(model_type):
     violations = _violations(model_type, MODEL_MAP[model_type])
     assert not violations, violations
+
+
+def test_split_attention_exception_is_local_to_the_listed_block():
+    split = {"self": ("q", "k", "v"), "output": ("out",)}
+    definition = SimpleNamespace(module_tree=[{"attention": split}])
+    assert not _violations("visual_bert", definition)
+    assert _violations("unlisted", definition)
+
+    definition.module_tree = [
+        [{"attention": split, "attn": ("q",)}],
+        [{"attention": {"self": ("q",)}, "output": ("out",)}],
+    ]
+    assert _violations("visual_bert", definition) == [
+        ("visual_bert", "attn", "self_attention_container"),
+        ("visual_bert", "attention", "self_attention_container"),
+    ]
