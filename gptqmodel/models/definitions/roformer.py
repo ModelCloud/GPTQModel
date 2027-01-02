@@ -26,12 +26,30 @@ class RoFormerEncoderQModel(RoFormerDecoderQModel):
     calibration_device_modules = ("embeddings", "encoder.embed_positions")
 
     def calibration_device_module_paths(self):
-        if self.model.has_embeddings_project:
-            return (*self.calibration_device_modules, "embeddings_project")
-        return self.calibration_device_modules
+        encoder = self.model.base_model
+        paths = self.calibration_device_modules
+        if encoder.has_embeddings_project:
+            paths = (*paths, "embeddings_project")
+        if encoder is self.model:
+            return paths
+        return tuple(f"{self.model.base_model_prefix}.{path}" for path in paths)
+
+
+class RoFormerMaskedLMQModel(RoFormerEncoderQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        RoFormerEncoderQModel.loader,
+        model_class="gptqmodel.models.ports.bert_decoders.roformer.RoFormerForMaskedLM",
+    )
+    module_tree = RoFormerDecoderQModel.module_tree
+    lm_head = "cls.predictions.decoder"
 
 
 def roformer_definition(architectures):
+    if architectures == ["RoFormerForMaskedLM"]:
+        return RoFormerMaskedLMQModel
     if architectures == ["RoFormerModel"]:
         return RoFormerEncoderQModel
     return RoFormerDecoderQModel
