@@ -383,6 +383,11 @@ def local_model_loader_for_config(payload):
 
         return sewd_definition(payload.get("architectures")).loader
 
+    if payload.get("model_type") == "d_fine" and payload.get("architectures") == ["DFineModel"]:
+        from .definitions.d_fine import DFineFeaturesQModel
+
+        return DFineFeaturesQModel.loader
+
     if payload.get("model_type") == "deimv2" and payload.get("architectures") == ["Deimv2Model"]:
         from .definitions.deimv2 import Deimv2FeaturesQModel
 

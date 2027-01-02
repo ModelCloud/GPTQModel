@@ -21,13 +21,14 @@ from gptqmodel import (
     PlacementConfig,
     SDPAttn,
 )
-from gptqmodel.models.definitions.d_fine import DFineQModel
+from gptqmodel.models.definitions.d_fine import DFineFeaturesQModel, DFineQModel
 from gptqmodel.models.definitions.deimv2 import Deimv2FeaturesQModel, Deimv2QModel
 from gptqmodel.models.definitions.pp_doclayout_v2 import PPDocLayoutV2QModel
 from gptqmodel.models.definitions.pp_doclayout_v3 import PPDocLayoutV3QModel
 from gptqmodel.models.definitions.pp_doclayout_v4 import PPDocLayoutV4FeaturesQModel, PPDocLayoutV4QModel
 from gptqmodel.models.module_plan import ModulePlan
-from gptqmodel.models.ports.d_fine.checkpoint import checkpoint_key
+from gptqmodel.models.ports.d_fine.checkpoint import checkpoint_key, feature_key
+from gptqmodel.models.ports.d_fine.features import DFineModel
 from gptqmodel.models.ports.d_fine.modeling import DFineForObjectDetection
 from gptqmodel.models.ports.deimv2.checkpoint import checkpoint_key as deim_key
 from gptqmodel.models.ports.deimv2.features import Deimv2Model
@@ -50,6 +51,7 @@ DETECTORS = pytest.mark.parametrize("definition, detector, translate", [
     (PPDocLayoutV4QModel, PPDocLayoutV4ForObjectDetection, polygon_key),
     (PPDocLayoutV4FeaturesQModel, PPDocLayoutV4Model, polygon_feature_key),
     (DFineQModel, DFineForObjectDetection, checkpoint_key),
+    (DFineFeaturesQModel, DFineModel, feature_key),
     (Deimv2QModel, Deimv2ForObjectDetection, deim_key),
 ])
 TARGETS = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.up", "mlp.down"}
@@ -74,6 +76,9 @@ def test_d_fine_released_tensor_inventory_and_projection_plan(definition, detect
     elif issubclass(definition, PPDocLayoutV4QModel):
         assert len(owners) == 931
         assert digest == "c9eb1d48b1ae997a03c4b6eaf6b197e7408e68f398b38792231aca291916b488"
+    elif definition is DFineFeaturesQModel:
+        assert len(owners) == 620
+        assert digest == "d6a7106ef759c8ee4f948e79b1a94398f826320383a73c4cc5b02e6cfe1b8205"
     elif definition is Deimv2QModel:
         assert len(owners) == 619
         assert digest == "67dea682b57b528092b9e0516db146b1bac9e67051d6d49c7e36f52d349548c7"
@@ -129,6 +134,10 @@ def test_d_fine_rectangular_logits_and_boxes_match_reference(definition, detecto
     pixels = torch.rand(2, 3, 96, 128, generator=torch.Generator().manual_seed(19))
     expected = reference(pixel_values=pixels)
     actual = native(pixel_values=pixels)
+    if detector is DFineModel:
+        assert tuple(actual) == tuple(expected)
+        torch.testing.assert_close(actual.to_tuple(), expected.to_tuple(), atol=2e-4, rtol=1e-4)
+        return
     if definition in (PPDocLayoutV2QModel, PPDocLayoutV3QModel):
         torch.testing.assert_close(actual.order_logits, expected.order_logits, atol=2e-4, rtol=1e-4)
     if definition is PPDocLayoutV3QModel:
@@ -198,13 +207,13 @@ def _round_trip(tmp_path, method, definition, detector, translate):
     for released, owner in released_aliases.items():
         assert translate(released) == owner
         state[released] = state.pop(owner)
-    if definition in (Deimv2FeaturesQModel, PPDocLayoutV4FeaturesQModel):
+    if definition in (DFineFeaturesQModel, Deimv2FeaturesQModel, PPDocLayoutV4FeaturesQModel):
         state = {key.removeprefix("model."): value for key, value in state.items()}
     native.save(source, state_dict=state)
     DFineProcessor(DFineImageProcessor(size={"height": 192, "width": 224})).save(source)
     quant = method(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=method is GPTQConfig))
     options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH, "attn": EagerAttn()}
-    if detector is PPDocLayoutV4Model:
+    if detector in (DFineModel, PPDocLayoutV4Model):
         from gptqmodel.models.local import local_model_loader_for_config
 
         assert local_model_loader_for_config(json.loads((source / "config.json").read_text())) is definition.loader
@@ -246,8 +255,8 @@ def _round_trip(tmp_path, method, definition, detector, translate):
             torch.testing.assert_close(before.to_tuple(), after.to_tuple(), atol=0, rtol=0)
             return
         assert after.pred_boxes.shape == (1, 12, 10)
-    if definition is Deimv2FeaturesQModel:
-        assert isinstance(packed, Deimv2FeaturesQModel)
+    if definition in (DFineFeaturesQModel, Deimv2FeaturesQModel):
+        assert type(working) is type(packed) is definition
         assert not hasattr(packed.model.model.decoder, "class_embed")
         assert after.last_hidden_state.shape == (1, 12, 128)
         torch.testing.assert_close(after.intermediate_hidden_states[-1], after.last_hidden_state)

@@ -29,3 +29,7 @@ def checkpoint_key(name):
         ):
             name = name.replace(source, target)
     return canonicalize_checkpoint_key(name)
+
+
+def feature_key(name):
+    return checkpoint_key("model." + name.removeprefix("model."))
