@@ -12,7 +12,13 @@ from gptqmodel.capabilities import SDPA
 
 from ..d_fine.decoder import RegressionHead
 from ..model_entry import TypedModelBase
-from ..native.clip.modeling_clip import CLIPModel, CLIPTextModel, CLIPVisionModel
+from ..native.clip.modeling_clip import (
+    CLIPModel,
+    CLIPOutput,
+    CLIPTextModel,
+    CLIPVisionModel,
+    image_text_contrastive_loss,
+)
 from ..runtime import ModelOutput, can_return_tuple
 from .checkpoint import encoder_checkpoint_key, normalize_checkpoint_state
 from .configuration import OwlViTConfig, OwlViTTextConfig, OwlViTVisionConfig
@@ -85,6 +91,8 @@ class OwlViTForObjectDetection(TypedModelBase):
 
     def __init__(self, config):
         super().__init__(config)
+        if config.projection_dim != config.text_config.hidden_size:
+            raise ValueError("OWL detector queries require a projection matching the text width")
         self.owlvit = CLIPModel(config)
         # OWL pools at the largest token ID, matching the legacy CLIP pooling mode.
         self.owlvit.text_model.eos_token_id = 2
@@ -205,3 +213,34 @@ class OwlViTTextModel(TypedModelBase):
 
     def forward(self, input_ids, attention_mask=None, position_ids=None, **kwargs):
         return self.text_model(input_ids, attention_mask=attention_mask, position_ids=position_ids, **kwargs)
+
+
+class OwlViTModel(CLIPModel):
+    config_class = OwlViTConfig
+    base_model_prefix = "owlvit"
+    attn_features = SDPA
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.text_model.eos_token_id = 2
+
+    @staticmethod
+    def _normalize_checkpoint_state_dict(state_dict):
+        return normalize_checkpoint_state(state_dict, encoder_checkpoint_key)
+
+    def get_input_embeddings(self):
+        return self.text_model.get_input_embeddings()
+
+    @can_return_tuple
+    def forward(self, input_ids, pixel_values, attention_mask=None, position_ids=None, return_loss=False,
+                interpolate_pos_encoding=False, **kwargs):
+        # OWL exposes both unprojected tower outputs alongside the normalized embeddings.
+        vision = self.vision_model(pixel_values, interpolate_pos_encoding, return_dict=True, **kwargs)
+        text = self.text_model(input_ids, attention_mask, position_ids, return_dict=True, **kwargs)
+        images = F.normalize(self.visual_projection(vision.pooler_output), dim=-1)
+        words = F.normalize(self.text_projection(text.pooler_output), dim=-1)
+        scores = (words @ images.to(words.device).T) * self.logit_scale.exp().to(words.device)
+        return CLIPOutput(
+            image_text_contrastive_loss(scores) if return_loss else None,
+            scores.T, scores, words, images, text, vision,
+        )

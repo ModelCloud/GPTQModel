@@ -3383,6 +3383,15 @@ encoder blocks packs six projections. No tokenizer is needed.
 
 ### OWL-ViT Base Patch32
 
+For paired image and text retrieval, load a directory whose config declares
+`architectures: ["OwlViTModel"]` with the encoder weights, tokenizer and image
+processor. `model = GPTQModel.load(path)` selects the two encoders without
+detection heads. Call `model(input_ids=ids, attention_mask=mask, pixel_values=pixels)`
+for normalized embeddings and pairwise logits. Use equal batch sizes with aligned
+pairs for `return_loss=True`. GPTQ and plain AWQ calibrate on pixels and pack
+Q, K, V, attention output and both MLP linears per vision block. The text tower,
+feature projections and learned logit scale remain dense.
+
 Load [google/owlvit-base-patch32](https://huggingface.co/google/owlvit-base-patch32/tree/cbc355fb364588351c5d51c7f74465e8e7ec6f72)
 for text-guided object detection. With a PIL image, call
 `detector = GPTQModel.load("google/owlvit-base-patch32", placement=PlacementConfig(device="cpu"))` and
