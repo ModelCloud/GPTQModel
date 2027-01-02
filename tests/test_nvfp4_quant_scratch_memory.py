@@ -122,3 +122,20 @@ def test_gptq_noncontiguous_weight_matches_contiguous_control(selector):
     assert torch.equal(source, weight.t())
     assert actual.weight.shape == weight.shape
     assert actual.weight.shape[-1] % NVFP4_BLOCK == 0
+
+
+@_CUDA
+def test_e2m1_pack_tile_scratch_and_special_values():
+    # One full tile and a tail row. Include both signs of zero and NaN.
+    values = torch.tensor(
+        [0., -0., 0.25, -0.75, 1.25, -1.75, 2.5, -3.5,
+         5., -6., float("inf"), -float("inf"), float("nan"), -float("nan"), 1., -1.],
+        device="cuda",
+    ).repeat(257, 256)
+    pack = nvfp4_module._pack_e2m1_codes_tiled
+    # FP32 magnitudes and INT32 bins plus packed output and allocator slack.
+    assert _peak_cuda_bytes(lambda: pack(values)) <= 10 * _MIB
+    expected = torch.tensor(
+        [0x80, 0xA0, 0xC2, 0xE4, 0xF6, 0xF7, 0x80, 0xA2], dtype=torch.uint8, device="cuda"
+    ).repeat(257, 256)
+    assert torch.equal(pack(values), expected)
