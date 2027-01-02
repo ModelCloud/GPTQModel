@@ -693,6 +693,10 @@ score per choice and pass one zero-based choice index per question for loss.
 
 ### RemBERT
 
+For `RemBertForSequenceClassification`, read `logits` for one score per
+label and input sequence. The classifier uses the pooled first token.
+The pooler and classifier remain dense after quantization.
+
 For `RemBertForMaskedLM`, use a checkpoint with the masked prediction
 head, such as [RemBERT Sindhi extended](https://huggingface.co/Kashif786/rembert-sindhi-extended).
 Read `logits` at each `[MASK]` position. The output projection has its
