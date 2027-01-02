@@ -2719,6 +2719,14 @@ segmentation decoder are absent from the standalone export.
 
 ### CLIPSeg RD64 refined
 
+For paired image and text scoring, save the standalone `clip` submodel with
+`architectures=["CLIPSegModel"]` and include the image processor files. Pass
+Tokenicer-prepared `input_ids`, an optional `attention_mask` and `pixel_values`
+to `model.model`. Each row of `logits_per_text` scores one query against all
+images. GPTQ and AWQ calibrate on pixels and pack the six linear projections
+per vision block. The text tower and joint projections stay dense. AWQ uses
+no scale folding.
+
 [CIDAS CLIPSeg RD64 refined](https://huggingface.co/CIDAS/clipseg-rd64-refined/tree/999e0328d9e10b484360c477313983f9afdd7050)
 produces one foreground mask per image. Load it with
 `model = GPTQModel.load("CIDAS/clipseg-rd64-refined", placement=PlacementConfig(device="cpu"))`.

@@ -167,3 +167,18 @@ class CLIPSegTextModel(CLIPTextModel):
 
     def get_input_embeddings(self):
         return self.embeddings.token_embedding
+
+
+class CLIPSegModel(CLIPModel):
+    config_class = CLIPSegConfig
+
+    def get_input_embeddings(self):
+        return self.text_model.embeddings.token_embedding
+
+    def get_image_features(self, pixel_values, interpolate_pos_encoding=True, **kwargs):
+        return super().get_image_features(pixel_values, interpolate_pos_encoding, **kwargs)
+
+    def forward(self, input_ids=None, pixel_values=None, attention_mask=None, position_ids=None,
+                return_loss=None, interpolate_pos_encoding=True, **kwargs):
+        return super().forward(input_ids, pixel_values, attention_mask, position_ids,
+                               return_loss, interpolate_pos_encoding, **kwargs)
