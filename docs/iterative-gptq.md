@@ -417,6 +417,15 @@ the packed weights and escape table. The FP64 product belongs to one
 batch. The implementation reuses the warm-start factor and group order
 when available and returns a full-batch result without an extra copy.
 
+The native packer reserves the full bounded escape capacity before the live
+escape count is known. The wrapper releases that reserve before returning:
+when at least 2 MiB of reserved storage would be freed, the live escape rows
+are copied into an exact allocation and the full reserve is dropped. Smaller
+reserves stay attached to the logical view because their copy launch costs
+more than the allocation saves. The wire layout and decoded values are
+unchanged; the scratch comparison is in
+[Iterative-GPTQ NFX escape-table retention](kernel-scratch-lifecycle.md#iterative-gptq-nfx-escape-table-retention).
+
 ### Capture and diagnostics
 
 When shared-input deduplication is enabled, compatible Iterative-GPTQ projections
@@ -435,8 +444,9 @@ module name. DeepSeek V4.1 Flash and ERNIE 5.5 projection reports include
 - `escape_groups` counts groups requiring raw storage, including overflow attempts.
   Skipped packs do not contribute an escape count.
   `dense_bytes` and `allocated_bytes` sum source and retained payload sizes across
-  completed batches, including reserved escape capacity. These totals do not
-  measure peak VRAM.
+  completed batches. `allocated_bytes` counts the escape storage actually
+  retained, including a small reserve left attached to a logical view. These
+  totals do not measure peak VRAM.
 
 Run `PYTHONPATH=. python tests/benchmark/benchmark_iterative_nfx.py` on CUDA to
 compare a single exponent window with independent 1024-row and 256-row windows.
