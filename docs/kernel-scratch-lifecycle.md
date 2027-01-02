@@ -30949,19 +30949,20 @@ Per-format mechanisms and the contract table are in
 
 ## GGUF host staging during packing
 
-At `gptqmodel/nn_modules/qlinear/gguf.py:2417`, extend the existing CPU row loop to Torch CUDA devices (including HIP). The NumPy encoder, block layout, and publication checks stay unchanged.
+In `gptqmodel/nn_modules/qlinear/gguf.py:2406`, `_pad_pack_rows` preserves the sign-only tail mean and uses zero padding for other formats. Each row is independent. The loop sizes chunks using padded width so both FP32 planes fit within 4 MiB each unless a single row exceeds that budget.
 
 | Source | Before | After |
 | --- | --- | --- |
-| Eligible GPU weights | Transfer and widen the whole matrix | Transfer and widen complete row chunks |
-| Eligible CPU weights | Row chunks | Row chunks |
+| Eligible CPU or GPU weights with partial blocks | Widen and pad the entire matrix | Widen and pad complete row chunks |
+| Eligible aligned weights | Row chunks | Row chunks |
 | Other inputs | Whole-matrix preparation | Whole-matrix preparation |
 
 ```mermaid
 flowchart TD
-    A["_pack_weight_tensor"] --> B{"CPU or CUDA API, FP16 or BF16, aligned matrix<br/>over 1,048,576 elements, no smoothing or MLX?"}
+    A["_pack_weight_tensor"] --> B{"CPU or CUDA API, FP16 or BF16, matrix within padded width<br/>over 1,048,576 elements, no smoothing or MLX?"}
     B -->|Yes| C["to_cpu on complete rows, at least one"]
-    C --> D["_gguf_quantize into packed row slice"]
+    C --> P["_pad_pack_rows"]
+    P --> D["_gguf_quantize into packed row slice"]
     D -->|Release FP32 and repeat| C
     D -->|Done| E["pack_original validates shape"]
     B -->|No| F["Whole-matrix preparation and encoding"]
