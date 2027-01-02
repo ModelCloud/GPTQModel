@@ -1455,6 +1455,7 @@ DEFINITION_ROUTES = {
     }),
     "beit": by_head(beit_definition),
     "bert": by_head(bert_definition),
+    "big_bird": by_decoder(),
     "biogpt": by_head(biogpt_definition),
     "blip": any_head({
         "BlipModel": BlipFeaturesQModel,

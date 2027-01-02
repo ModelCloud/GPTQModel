@@ -1,0 +1,89 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+import json
+
+import pytest
+import torch
+
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
+from gptqmodel.models.definitions.bert_decoders import BigBirdDecoderQModel
+from gptqmodel.models.definitions.big_bird import BigBirdEncoderQModel
+from gptqmodel.models.ports.native.auto import NativeModel
+
+
+def checkpoint(path, *, mode="block_sparse", bias=True, rescale=False):
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    config = oracle.BigBirdConfig(
+        vocab_size=64, hidden_size=32, intermediate_size=64, num_attention_heads=4,
+        max_position_embeddings=64, num_hidden_layers=2, block_size=2, num_random_blocks=2,
+        attention_type=mode, use_bias=bias, rescale_embeddings=rescale, attn_implementation="eager",
+    )
+    reference = oracle.BigBirdModel(config).eval()
+    reference.save_pretrained(path)
+    words = ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]", "hello", "world"]
+    (path / "vocab.txt").write_text("\n".join(words) + "\n")
+    (path / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "BertTokenizer"}))
+    ids = torch.arange(1, 24).repeat(2, 1)
+    ids[1, -4:] = 0
+    return reference, {"input_ids": ids, "attention_mask": ids.ne(0).long()}
+
+
+def test_big_bird_encoder_selection():
+    select = BigBirdDecoderQModel.for_architecture
+    assert select(["BigBirdModel"]) is BigBirdEncoderQModel
+    assert select(["BigBirdForCausalLM"]) is BigBirdDecoderQModel
+    assert select(["BigBirdModel"], is_decoder=True) is BigBirdDecoderQModel
+    assert select(["BigBirdModel"], add_cross_attention=True) is BigBirdDecoderQModel
+
+
+@pytest.mark.parametrize("mode,length,bias,rescale", [
+    ("original_full", 23, True, False), ("block_sparse", 18, True, False),
+    ("block_sparse", 23, True, False), ("block_sparse", 23, False, True),
+])
+@torch.inference_mode()
+def test_big_bird_encoder_features(tmp_path, mode, length, bias, rescale):
+    reference, batch = checkpoint(tmp_path, mode=mode, bias=bias, rescale=rescale)
+    model = NativeModel.load(tmp_path, attn_implementation="eager").eval()
+    inputs = {key: value[:, :length] for key, value in batch.items()}
+    options = {"output_hidden_states": True, "output_attentions": True}
+    actual, expected = model(**inputs, **options), reference(**inputs, **options)
+    # A reference model switching kernels at runtime drops attention hooks.
+    # Compare against its equivalent explicit full-attention path in that case.
+    if mode == "block_sparse" and length == 18:
+        reference.config.attention_type = "original_full"
+        full = type(reference)(reference.config).eval()
+        full.load_state_dict(reference.state_dict())
+        expected = full(**inputs, **options)
+    for key in ("last_hidden_state", "pooler_output", "hidden_states", "attentions"):
+        torch.testing.assert_close(actual[key], expected[key])
+
+
+@pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
+def test_big_bird_packing(tmp_path, method):
+    _, batch = checkpoint(tmp_path)
+    cpu = PlacementConfig(device="cpu")
+    options = {
+        "backend": BACKEND.TORCH, "hub": HubConfig(offline=True), "dtypes": DtypeConfig(compute=torch.bfloat16),
+        "attn": EagerAttn(),
+    }
+    quant = method(bits=4, group_size=16, placement=cpu, fallback=None)
+    wrapped = GPTQModel.load(tmp_path, quantization=quant, **options)
+    wrapped.quantize(CalibrationConfig(dataset=[batch], batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    wrapped.save(tmp_path / "packed")
+    packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
+    targets = {name for name, mod in packed.model.named_modules() if hasattr(mod, "qweight")}
+    assert len(targets) == 12
+    assert all(name.startswith("encoder.layer.") for name in targets)
+    with torch.inference_mode():
+        torch.testing.assert_close(packed(**batch).to_tuple(), wrapped(**batch).to_tuple(), atol=0, rtol=0)
