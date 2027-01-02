@@ -118,3 +118,32 @@ def test_xmod_sequence_scores_and_loss(labels):
     torch.testing.assert_close(actual.logits, expected.logits)
     torch.testing.assert_close(actual.loss, expected.loss)
     torch.testing.assert_close(actual.hidden_states, expected.hidden_states)
+
+
+@torch.inference_mode()
+def test_xmod_token_scores_and_ignored_labels():
+    from gptqmodel.models.definitions.xmod import XmodTokenQModel
+    from gptqmodel.models.ports.xmod import XmodForTokenClassification
+
+    reference = pytest.importorskip("transformers", minversion="5.26.0")
+    options = _TINY | {"architectures": ["XmodForTokenClassification"], "num_labels": 9, "classifier_dropout": 0.0}
+    config = XmodConfig(**options)
+    assert local_model_loader_for_config(config.to_dict()) is XmodTokenQModel.loader
+    assert select_model_definition("xmod", config) is XmodTokenQModel
+    assert XmodTokenQModel.module_tree == ["roberta", *XmodEncoderQModel.module_tree]
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(69)
+        oracle = reference.XmodForTokenClassification(reference.XmodConfig(**options)).eval()
+        model = XmodForTokenClassification(config).eval()
+    model.load_state_dict({checkpoint_key(k): t for k, t in oracle.state_dict().items()}, strict=True)
+    assert model.dropout.p == oracle.dropout.p
+    ids = torch.tensor([[0, 4, 2, 1], [0, 5, 4, 2], [0, 4, 2, 1]])
+    batch = {
+        "input_ids": ids, "attention_mask": ids.ne(1).long(), "lang_ids": torch.tensor([0, 1, 1]),
+        "labels": torch.tensor([[-100, 8, -100, -100], [-100, 3, 7, -100], [-100, 0, -100, -100]]),
+        "output_hidden_states": True,
+    }
+    actual, expected = model(**batch), oracle(**batch)
+    torch.testing.assert_close(actual.logits, expected.logits)
+    torch.testing.assert_close(actual.loss, expected.loss)
+    torch.testing.assert_close(actual.hidden_states, expected.hidden_states)
