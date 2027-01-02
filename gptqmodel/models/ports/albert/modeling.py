@@ -137,7 +137,7 @@ class AlbertPredictionHead(nn.Module):
         self.dense = nn.Linear(config.hidden_size, config.embedding_size)
         self.activation = ACT2FN[config.hidden_act]
         self.LayerNorm = nn.LayerNorm(config.embedding_size, eps=config.layer_norm_eps)
-        self.decoder = nn.Linear(config.embedding_size, config.vocab_size)
+        self.decoder = nn.Linear(config.embedding_size, config.vocab)
         self.bias = self.decoder.bias
 
     def forward(self, hidden):
