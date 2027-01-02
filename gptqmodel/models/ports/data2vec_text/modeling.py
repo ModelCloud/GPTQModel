@@ -1,9 +1,11 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from torch import nn
+
 from ..bert_decoders.configuration import Data2VecTextConfig
 from ..native.roberta.modeling_roberta import RobertaClassificationHead, RobertaLMHead, RobertaModel, RobertaModelBase
-from ..runtime import MaskedLMOutput, SequenceClassifierOutput, can_return_tuple
+from ..runtime import MaskedLMOutput, SequenceClassifierOutput, TokenClassifierOutput, can_return_tuple
 from ..runtime.loss import aligned_cross_entropy
 
 
@@ -70,4 +72,28 @@ class Data2VecTextForSequenceClassification(Data2VecTextModelBase):
         loss = None if labels is None else self.loss_function(labels=labels, pooled_logits=logits, config=self.config)
         return SequenceClassifierOutput(
             logits=logits, loss=loss, hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
+
+
+class Data2VecTextForTokenClassification(Data2VecTextModelBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.num_labels = config.labels
+        self.dropout = nn.Dropout(
+            config.hidden_dropout_prob if config.classifier_dropout is None else config.classifier_dropout
+        )
+        self.classifier = nn.Linear(config.hidden_size, config.labels)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, labels=None, **kwargs):
+        encoded = self.data2vec_text(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
+        )
+        logits = self.classifier(self.dropout(encoded.last_hidden_state))
+        return TokenClassifierOutput(
+            logits=logits, loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
+            hidden_states=encoded.hidden_states, attentions=encoded.attentions,
         )

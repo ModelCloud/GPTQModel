@@ -931,6 +931,10 @@ per example. The classifier uses the first token and stays dense by default.
 Use class indices for single-label tasks, floating target vectors for
 multilabel tasks, or scalar targets for regression.
 
+For `Data2VecTextForTokenClassification`, `model(**inputs).logits` has shape
+`[batch, tokens, labels]`. Supply one label per token. Use `-100` for padding
+and unscored positions. The token classifier stays dense by default.
+
 Tokenize with `inputs = model.tokenizer(texts, padding=True, return_tensors="pt")`
 and read `model(**inputs).last_hidden_state` for token features or
 `pooler_output` for pooled features. Use token IDs and masks for calibration.

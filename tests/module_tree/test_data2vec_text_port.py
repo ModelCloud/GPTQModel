@@ -14,6 +14,7 @@ from gptqmodel.models.definitions.data2vec_text import (
     Data2VecTextEncoderQModel,
     Data2VecTextMaskedLMQModel,
     Data2VecTextSequenceQModel,
+    Data2VecTextTokenQModel,
 )
 from gptqmodel.models.local import local_model_loader_for_config
 from gptqmodel.models.ports.bert.checkpoint import checkpoint_key
@@ -21,15 +22,22 @@ from gptqmodel.models.ports.data2vec_text.modeling import (
     Data2VecTextConfig,
     Data2VecTextForMaskedLM,
     Data2VecTextForSequenceClassification,
+    Data2VecTextForTokenClassification,
     Data2VecTextModel,
 )
 from tests.module_tree.test_roberta_encoder_port import _PROJECTIONS, _batch, _options
 
 
+_LABELS = {
+    "Data2VecTextForSequenceClassification": ("entailment", "neutral", "contradiction"),
+    "Data2VecTextForTokenClassification": ("O", "B-ORG", "I-ORG", "B-LOC", "I-LOC"),
+}
+
 _CASES = [
     (Data2VecTextModel, Data2VecTextEncoderQModel, 199),
     (Data2VecTextForMaskedLM, Data2VecTextMaskedLMQModel, 204),
     (Data2VecTextForSequenceClassification, Data2VecTextSequenceQModel, 201),
+    (Data2VecTextForTokenClassification, Data2VecTextTokenQModel, 199),
 ]
 
 
@@ -55,8 +63,9 @@ def checkpoint(tmp_path, request):
         vocab_size=32, hidden_size=32, num_hidden_layers=2, num_attention_heads=4,
         intermediate_size=64, max_position_embeddings=32, type_vocab_size=1, attn_implementation="eager",
     )
-    if request.param == "Data2VecTextForSequenceClassification":
-        config.id2label = dict(enumerate(("entailment", "neutral", "contradiction")))
+    if request.param in _LABELS:
+        config.classifier_dropout = 0.0
+        config.id2label = dict(enumerate(_LABELS[request.param]))
         config.label2id = {label: index for index, label in config.id2label.items()}
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(53)
@@ -84,6 +93,12 @@ def test_data2vec_text_reference(tmp_path, checkpoint):
     elif checkpoint.config.architectures == ["Data2VecTextForSequenceClassification"]:
         flags["labels"] = torch.tensor([0, 2])
         assert model.model.config.id2label == checkpoint.config.id2label
+    elif checkpoint.config.architectures == ["Data2VecTextForTokenClassification"]:
+        assert model.model.dropout.p == 0.0
+        flags["labels"] = torch.tensor([
+            [-100, 0, -100, -100, 1, 2, 0, -100],
+            [-100, 3, -100, -100, 4, -100, -100, -100],
+        ])
     actual = model.model(**batch, **flags)
     expected = checkpoint(**batch, **flags)
     assert actual.keys() == expected.keys()
@@ -113,7 +128,7 @@ def test_data2vec_text_reload(tmp_path, checkpoint, recipe):
         head = packed.model.lm_head
         assert head.decoder.weight is packed.model.get_input_embeddings().weight
         assert head.decoder.bias is head.bias
-    elif checkpoint.config.architectures == ["Data2VecTextForSequenceClassification"]:
+    elif checkpoint.config.architectures[0] in _LABELS:
         assert packed.model.config.id2label == checkpoint.config.id2label
         assert packed.model.config.label2id == checkpoint.config.label2id
     targets = {f"{prefix}encoder.layer.{i}.{leaf}" for i in range(2) for leaf in _PROJECTIONS}

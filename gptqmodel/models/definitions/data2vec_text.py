@@ -42,3 +42,14 @@ class Data2VecTextSequenceQModel(Data2VecTextMaskedLMQModel):
         model_class="gptqmodel.models.ports.data2vec_text.modeling.Data2VecTextForSequenceClassification",
     )
     lm_head = "classifier.out_proj"
+
+
+class Data2VecTextTokenQModel(Data2VecTextMaskedLMQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        Data2VecTextEncoderQModel.loader,
+        model_class="gptqmodel.models.ports.data2vec_text.modeling.Data2VecTextForTokenClassification",
+    )
+    lm_head = "classifier"
