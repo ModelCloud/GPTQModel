@@ -64,3 +64,22 @@ class CLIPSegTextQModel(ViTMSNQModel):
     checkpoint_key_for_lazy_load = staticmethod(text_checkpoint_key)
     require_load_processor = False
     calibration_device_modules = ("embeddings",)
+
+
+class CLIPSegFeaturesQModel(CLIPSegQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION, caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = LocalModelLoader(
+        config_class=CLIPSegQModel.loader.config_class,
+        model_class="gptqmodel.models.ports.clipseg.modeling.CLIPSegModel",
+        processor_class=CLIPSegQModel.loader.processor_class,
+        checkpoint_key_for_load=checkpoint_key,
+    )
+    modality = []
+    calibration_device_modules = ("vision_model.embeddings", "vision_model.pre_layrnorm")
+    lm_head = "visual_projection"
+    module_tree = ["vision_model", *ViTQModel.module_tree[1:]]
+
+    def run_input_capture(self, example, use_cache, data_device):
+        return self.model.vision_model(example["pixel_values"], interpolate_pos_encoding=True)

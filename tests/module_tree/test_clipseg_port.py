@@ -23,7 +23,12 @@ from gptqmodel.models.definitions.clipseg import CLIPSegQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.clipseg.checkpoint import checkpoint_key, text_checkpoint_key, vision_checkpoint_key
 from gptqmodel.models.ports.clipseg.configuration import CLIPSegConfig, CLIPSegTextConfig, CLIPSegVisionConfig
-from gptqmodel.models.ports.clipseg.modeling import CLIPSegForImageSegmentation, CLIPSegTextModel, CLIPSegVisionModel
+from gptqmodel.models.ports.clipseg.modeling import (
+    CLIPSegForImageSegmentation,
+    CLIPSegModel,
+    CLIPSegTextModel,
+    CLIPSegVisionModel,
+)
 from gptqmodel.models.ports.native.auto import NativeConfig, NativeProcessor
 from gptqmodel.weight_loader import safe_open
 
@@ -112,17 +117,20 @@ def test_clipseg_matches_reference(refined):
 
 
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-@pytest.mark.parametrize("vision", [True, False])
-def test_clipseg_packed_reload(tmp_path, recipe, vision):
+@pytest.mark.parametrize("task", ["vision", "paired", "mask"])
+def test_clipseg_packed_reload(tmp_path, recipe, task):
+    vision = task == "vision"
     source = tmp_path / "nested/clipseg"
     if vision:
         dense = CLIPSegVisionModel(CLIPSegVisionConfig(**_options()["vision_config"])).eval().bfloat16()
+    elif task == "paired":
+        dense = CLIPSegModel(CLIPSegConfig(architectures=["CLIPSegModel"], **_options())).eval().bfloat16()
     else:
         dense = CLIPSegForImageSegmentation(CLIPSegConfig(**_options())).eval().bfloat16()
-    encoder = "encoder.layers" if vision else _ENCODER
+    encoder = "encoder.layers" if vision else ("vision_model.encoder.layers" if task == "paired" else _ENCODER)
     state = dense.state_dict()
     state[f"{encoder}.0.self_attn.q_proj.weight"] = state.pop(f"{encoder}.0.self_attn.q.weight")
-    if not vision:
+    if task == "mask":
         state["decoder.layers.0.layer_norm1.weight"] = state.pop("decoder.layers.0.post_attn_layernorm.weight")
     dense.save(source, state_dict=state)
     (source / "preprocessor_config.json").write_text(json.dumps({"size": 48}), encoding="utf-8")
@@ -157,6 +165,11 @@ def test_clipseg_packed_reload(tmp_path, recipe, vision):
             torch.testing.assert_close(result, working.model(pixel_values=pixels), atol=0, rtol=0)
             return
         inputs = {"pixel_values": pixels, "input_ids": torch.tensor([[1, 6, 63]])}
+        if task == "paired":
+            scores = packed.model(**inputs).logits_per_text
+            assert scores.shape == (1, 1) and scores.isfinite().all()
+            torch.testing.assert_close(scores, working.model(**inputs).logits_per_text, atol=0, rtol=0)
+            return
         logits = packed.model(**inputs).logits
         assert logits.shape == (1, 48, 48) and logits.isfinite().all()
         torch.testing.assert_close(logits, working.model(**inputs).logits, atol=0, rtol=0)
@@ -241,3 +254,32 @@ def test_clipseg_text_pretokenized_reload(tmp_path, recipe):
         actual = packed.model(input_ids=ids)
         torch.testing.assert_close(actual, working.model(input_ids=ids), atol=0, rtol=0)
         torch.testing.assert_close(actual.pooler_output, actual.last_hidden_state[:, 2])
+
+
+def test_clipseg_paired_features(tmp_path):
+    from gptqmodel.models.definitions.clipseg import CLIPSegFeaturesQModel
+
+    options = _options()
+    options.pop("extract_layers")
+    model = CLIPSegModel(CLIPSegConfig(architectures=["CLIPSegModel"], **options)).eval()
+    model.save(tmp_path, state_dict=model.state_dict())
+    (tmp_path / "preprocessor_config.json").write_text("{}")
+    wrapper = GPTQModel.load(
+        tmp_path, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True),
+        backend=BACKEND.TORCH, attn=EagerAttn(), dtypes=DtypeConfig(compute=torch.float32),
+    )
+    assert isinstance(wrapper, CLIPSegFeaturesQModel)
+    plan = ModulePlan.from_tree(wrapper.module_tree)
+    for layer in wrapper.model.vision_model.encoder.layers:
+        owners = {name.rpartition(".")[0] for name in layer.state_dict()}
+        assert {name for name in owners if plan.find(name).quantize} == _PROJECTIONS
+        assert wrapper.awq_fold_declarations(layer) == []
+    ids = torch.tensor([[1, 4, 2], [1, 7, 2]])
+    pixels = torch.randn(1, 3, 32, 32)
+    with torch.no_grad():
+        output = wrapper.model(input_ids=ids, pixel_values=pixels)
+        text = model.text_projection(model.text_model(ids).pooler_output)
+        image = model.visual_projection(model.vision_model(pixels).pooler_output)
+        scores = torch.nn.functional.normalize(text) @ torch.nn.functional.normalize(image).T
+        torch.testing.assert_close(output.logits_per_text, scores * model.logit_scale.exp())
+        torch.testing.assert_close(output.logits_per_image, output.logits_per_text.T)

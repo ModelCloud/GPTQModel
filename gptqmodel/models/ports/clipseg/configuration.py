@@ -32,6 +32,8 @@ class CLIPSegConfig(CLIPConfig):
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
+        if self.architectures == ["CLIPSegModel"]:
+            return
         if self.architectures and self.architectures != ["CLIPSegForImageSegmentation"]:
             raise ValueError("CLIPSeg requires an image segmentation checkpoint")
         if not 0 <= self.conditional_layer < len(self.extract_layers):

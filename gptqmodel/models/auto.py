@@ -456,7 +456,7 @@ from .definitions.layoutlmv3 import (  # noqa: E402
 from .definitions.bridgetower import BridgeTowerQModel, bridgetower_definition  # noqa: E402
 from .definitions.vilt import ViltFeaturesQModel, ViltPairQModel, ViltQModel, ViltRetrievalQModel  # noqa: E402
 from .definitions.groupvit import GroupViTQModel, GroupViTTextQModel, GroupViTVisionQModel  # noqa: E402
-from .definitions.clipseg import CLIPSegQModel, CLIPSegTextQModel, CLIPSegVisionQModel  # noqa: E402
+from .definitions.clipseg import CLIPSegFeaturesQModel, CLIPSegQModel, CLIPSegTextQModel, CLIPSegVisionQModel  # noqa: E402
 from .definitions.siglip import SiglipClassificationQModel, SiglipQModel, SiglipTextQModel, SiglipVisionQModel  # noqa: E402
 from .definitions.siglip2 import Siglip2ClassificationQModel, Siglip2QModel, Siglip2TextQModel, Siglip2VisionQModel  # noqa: E402
 from .definitions.vit import ViTMaskedQModel, ViTQModel  # noqa: E402
@@ -1471,6 +1471,8 @@ def select_model_definition(model_type: str, config) -> type:
             return ViltPairQModel
         if "ViltForImageAndTextRetrieval" in architectures:
             return ViltRetrievalQModel
+    if model_type == "clipseg" and "CLIPSegModel" in (getattr(config, "architectures", None) or ()):
+        return CLIPSegFeaturesQModel
     if model_type == "blip" and "BlipModel" in (getattr(config, "architectures", None) or ()):
         return BlipFeaturesQModel
     if model_type == "blip" and "BlipForQuestionAnswering" in (getattr(config, "architectures", None) or ()):
