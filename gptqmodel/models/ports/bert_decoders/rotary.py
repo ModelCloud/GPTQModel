@@ -27,7 +27,7 @@ def _rotate(value, sine, cosine):
 
 class RotaryAttn(RobertaSelfAttn):
     def __init__(self, config, layer_index):
-        super().__init__(config, is_causal=True, layer_idx=layer_index)
+        super().__init__(config, is_causal=config.is_decoder, layer_idx=layer_index)
         self.rotary_value = config.rotary_value
 
     def forward(self, hidden_states, attention_mask=None, cache=None, rotary_angles=None, **kwargs):

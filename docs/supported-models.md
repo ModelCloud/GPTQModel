@@ -401,6 +401,17 @@ Pass token IDs and attention masks together during calibration. GPTQ and AWQ
 pack the four attention projections and two feed-forward projections in each
 encoder layer. The embeddings and pooler stay dense.
 
+### RoFormer encoder
+
+Load a standalone `RoFormerModel` checkpoint with `is_decoder: false`.
+Pass `input_ids`, an `attention_mask` for padded batches and optional
+`token_type_ids` for sentence pairs. Read `last_hidden_state` for a
+bidirectional representation of each token.
+
+GPTQ and plain AWQ pack the query, key, value, attention output and both
+feed-forward projections in each layer. The embeddings, rotary position
+table, optional embedding projection and layer norms stay dense.
+
 ### Reformer masked language modeling
 
 Load a bidirectional `ReformerForMaskedLM` checkpoint such as
@@ -442,7 +453,7 @@ The same model type can describe several tasks. Check the checkpoint's `config.j
 
 | Checkpoint family | Quantization scope |
 | --- | --- |
-| BERT-family decoders, RoFormer and `ReformerModelWithLMHead` | The trained checkpoint must declare `is_decoder: true`. BigBird also requires `attention_type: "original_full"`. X-MOD needs a language ID or its configured default language. |
+| BERT-family decoders, `RoFormerForCausalLM` and `ReformerModelWithLMHead` | The trained checkpoint must declare `is_decoder: true`. BigBird also requires `attention_type: "original_full"`. X-MOD needs a language ID or its configured default language. |
 | XLM and XLNet | XLM requires `causal: true`. XLNet requires `attn_type: "uni"`. |
 | BART, BigBird-Pegasus, BlenderBot, BlenderBot Small, Marian, mBART, MVP, Pegasus, PLBART, ProphetNet, and TrOCR | Load a standalone causal decoder checkpoint such as `BartForCausalLM`. The quantization plan targets the autoregressive decoder. Encoder cross-attention retains its checkpoint precision for callers that provide encoder states. |
 | Whisper | Use `WhisperForAudioClassification` for language identification. Load the full audio-to-text checkpoint for waveform calibration and generation, or load a standalone `WhisperForCausalLM` checkpoint for text calibration and caller-provided encoder states. |
