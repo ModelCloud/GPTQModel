@@ -6,12 +6,18 @@ from gptqmodel import capabilities as caps
 
 from ..base import BaseQModel
 from ..local import DecoderCheckpointLoader, _checkpoint_keys
-from ..ports.t5.checkpoint import LAZY_CHECKPOINT_ALIASES, checkpoint_key, checkpoint_key_for_lazy_load
+from ..ports.t5.checkpoint import (
+    LAZY_CHECKPOINT_ALIASES,
+    checkpoint_key,
+    checkpoint_key_for_lazy_load,
+    classification_checkpoint_key,
+    classification_lazy_key,
+)
 
 
 class T5SharedHeadCheckpointLoader(DecoderCheckpointLoader):
     def validate_checkpoint(self, config):
-        if config.model_type == "t5" and config.architectures == ["T5EncoderModel"]:
+        if config.model_type == "t5" and config.architectures in (["T5EncoderModel"], ["T5ForSequenceClassification"]):
             return
         super().validate_checkpoint(config)
 
@@ -119,3 +125,17 @@ class T5EncoderQModel(BaseQModel):
 
     def awq_fold_declarations(self, layer):
         return []
+
+
+class T5SequenceClassificationQModel(T5QModel):
+    TRAITS = frozenset({caps.TRAIT.ENCODER_DECODER})
+    SUPPORTS = caps.SDPA
+
+    loader = DecoderCheckpointLoader(
+        config_class=T5QModel.loader.config_class,
+        model_class="gptqmodel.models.ports.t5.sequence_classification.T5ForSequenceClassification",
+        checkpoint_key_for_load=classification_checkpoint_key,
+    )
+    checkpoint_key_for_load = staticmethod(classification_checkpoint_key)
+    checkpoint_key_for_lazy_load = staticmethod(classification_lazy_key)
+    lm_head = None

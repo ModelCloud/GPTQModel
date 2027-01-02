@@ -334,7 +334,7 @@ from .definitions.pegasus_x import PegasusXQModel  # noqa: E402
 from .definitions.longt5 import LongT5FeaturesQModel, LongT5QModel  # noqa: E402
 from .definitions.m2m100 import M2M100QModel  # noqa: E402
 from .definitions.switch_transformers import SwitchTransformersFeaturesQModel, SwitchTransformersQModel  # noqa: E402
-from .definitions.t5 import MT5QModel, T5EncoderQModel, T5QModel, UMT5QModel  # noqa: E402
+from .definitions.t5 import MT5QModel, T5EncoderQModel, T5SequenceClassificationQModel, T5QModel, UMT5QModel  # noqa: E402
 from .definitions.udop import UdopQModel, udop_definition  # noqa: E402
 from .definitions.t5_token import T5TokenQModel  # noqa: E402
 from .definitions.telechat2 import TeleChat2QModel
@@ -1398,6 +1398,8 @@ def select_model_definition(model_type: str, config) -> type:
     definition = MODEL_MAP_CASEFOLD.get(model_type, BaseQModel)
     if model_type == "florence2" and getattr(config, "architectures", None) == ["Florence2Model"]:
         return Florence2FeaturesQModel
+    if model_type == "t5" and getattr(config, "architectures", None) == ["T5ForSequenceClassification"]:
+        return T5SequenceClassificationQModel
     if model_type == "t5" and getattr(config, "architectures", None) == ["T5EncoderModel"]:
         return T5EncoderQModel
     if model_type == "hrm_text" and getattr(config, "prefix_lm", True) is False:

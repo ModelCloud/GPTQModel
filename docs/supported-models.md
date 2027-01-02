@@ -5831,6 +5831,12 @@ For GPTQ or plain AWQ calibration, supply source IDs and attention masks.
 Each encoder layer packs six projections, or seven with a gated feed-forward
 network. Token embeddings, normalization and relative attention bias stay dense.
 
+Load a fine-tuned `T5ForSequenceClassification` checkpoint to read
+`model(**inputs).logits`. Each source sequence must have the same positive
+number of EOS tokens. The classifier uses the decoder state at the final
+source EOS position. Source IDs and attention masks suffice for calibration.
+GPTQ and plain AWQ pack decoder projections and keep the classifier dense.
+
 Load conditional generation checkpoints such as `google-t5/t5-small` and
 `google/flan-t5-base` through `GPTQModel.load`. The local tokenizer handles
 inputs and paired targets. Pass tokenized inputs to `model.generate` for

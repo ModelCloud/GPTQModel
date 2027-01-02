@@ -47,3 +47,16 @@ def checkpoint_key(name):
 def checkpoint_key_for_lazy_load(name):
     # The shared owner can coexist with both aliases. Register only the owner in the direct index.
     return name if name in _EMBEDDING_FALLBACKS else checkpoint_key(name)
+
+
+def classification_checkpoint_key(name):
+    name = name.removeprefix("transformer.")
+    # Native gated T5 layers own a dense gate even inside a prefixed task checkpoint.
+    if name.startswith(("encoder.layers.", "decoder.layers.")) and ".mlp.gate." in name:
+        return name
+    return checkpoint_key(name)
+
+
+def classification_lazy_key(name):
+    name = name.removeprefix("transformer.")
+    return name if name in _EMBEDDING_FALLBACKS else classification_checkpoint_key(name)

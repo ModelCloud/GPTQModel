@@ -426,6 +426,15 @@ class BartClassificationHead(nn.Module):
         self.dropout = nn.Dropout(pooler_dropout)
         self.out_proj = nn.Linear(inner_dim, num_classes)
 
+    def pool_eos(self, outputs, input_ids, eos_token_id):
+        # EOS belongs to the source layout even when a language tag follows it.
+        eos = input_ids.eq(eos_token_id)
+        counts = eos.sum(dim=1)
+        if (counts == 0).any() or (counts != counts[0]).any():
+            raise ValueError("Classification requires the same positive number of EOS tokens per sequence")
+        hidden = outputs.last_hidden_state
+        return hidden[eos].reshape(input_ids.size(0), -1, hidden.size(-1))[:, -1]
+
     def forward(self, hidden_states):
         return self.out_proj(self.dropout(self.dense(self.dropout(hidden_states)).tanh()))
 
@@ -445,10 +454,7 @@ class BartForSequenceClassification(BartModelBase):
         outputs = self.model(input_ids, attention_mask, decoder_input_ids, decoder_attention_mask, encoder_outputs,
                              inputs_embeds=inputs_embeds, decoder_inputs_embeds=decoder_inputs_embeds,
                              use_cache=False if labels is not None else use_cache, **kwargs)
-        mask = input_ids.eq(self.config.eos_token_id)
-        if mask.sum(1).unique().numel() != 1:
-            raise ValueError("Each sequence must contain the same number of EOS tokens")
-        pooled = outputs.last_hidden_state[mask].reshape(input_ids.size(0), -1, self.config.d_model)[:, -1]
+        pooled = self.classification_head.pool_eos(outputs, input_ids, self.config.eos_token_id)
         logits = self.classification_head(pooled)
         loss = None if labels is None else self.loss_function(labels=labels, pooled_logits=logits, config=self.config)
         return Seq2SeqSequenceClassifierOutput(loss=loss, logits=logits, **_head_fields(outputs))
