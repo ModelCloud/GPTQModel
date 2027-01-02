@@ -7,12 +7,27 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import EAGER
+from gptqmodel_torch.execution_traits import Objective
 
 from ..led.attention import LEDAttn, LEDAttnMask
 from ..native.auto import NativeModelBase
 from ..native.roberta.configuration_roberta import RobertaConfig
-from ..native.roberta.modeling_roberta import RobertaEmbeddings, RobertaFFNOutput, RobertaIntermediate, RobertaPooler
-from ..runtime import BaseModelOutputWithPooling, OutputRecorder, capture_outputs, merge_with_config_defaults
+from ..native.roberta.modeling_roberta import (
+    RobertaEmbeddings,
+    RobertaFFNOutput,
+    RobertaIntermediate,
+    RobertaLMHead,
+    RobertaPooler,
+)
+from ..runtime import (
+    BaseModelOutputWithPooling,
+    MaskedLMOutput,
+    OutputRecorder,
+    can_return_tuple,
+    capture_outputs,
+    merge_with_config_defaults,
+)
+from ..runtime.loss import aligned_cross_entropy
 from .checkpoint import checkpoint_key
 
 
@@ -109,3 +124,60 @@ class LongformerModel(NativeModelBase):
             )
         pooled = self.pooler(hidden) if self.pooler is not None else None
         return LongformerOutput(last_hidden_state=hidden, pooler_output=pooled)
+
+
+class LongformerTaskModel(NativeModelBase):
+    config_class = LongformerConfig
+    base_model_prefix = "longformer"
+    attn_features = EAGER
+    no_split_modules = LongformerModel.no_split_modules
+    _normalize_checkpoint_state_dict = staticmethod(LongformerModel._normalize_checkpoint_state_dict)
+
+    def __init__(self, config, *, add_pooling_layer=False):
+        super().__init__(config)
+        self.longformer = LongformerModel(config, add_pooling_layer=add_pooling_layer)
+
+    def get_input_embeddings(self):
+        return self.longformer.get_input_embeddings()
+
+    def set_input_embeddings(self, value):
+        self.longformer.set_input_embeddings(value)
+
+
+@dataclass
+class LongformerMaskedLMOutput(MaskedLMOutput):
+    global_attentions: tuple[torch.Tensor, ...] | None = None
+
+
+class LongformerForMaskedLM(LongformerTaskModel):
+    objective = Objective.MASKED_LM
+    _tied_weights_keys = {
+        "lm_head.decoder.weight": "longformer.embeddings.token_embedding.weight",
+        "lm_head.decoder.bias": "lm_head.bias",
+    }
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.lm_head = RobertaLMHead(config)
+        self.post_init()
+
+    def get_output_embeddings(self):
+        return self.lm_head.decoder
+
+    def set_output_embeddings(self, value):
+        self.lm_head.decoder = value
+        self.lm_head.bias = value.bias
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, global_attention_mask=None, token_type_ids=None,
+                position_ids=None, inputs_embeds=None, labels=None, **kwargs):
+        output = self.longformer(
+            input_ids=input_ids, attention_mask=attention_mask, global_attention_mask=global_attention_mask,
+            token_type_ids=token_type_ids, position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
+        )
+        logits = self.lm_head(output.last_hidden_state)
+        return LongformerMaskedLMOutput(
+            loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
+            logits=logits, hidden_states=output.hidden_states, attentions=output.attentions,
+            global_attentions=output.global_attentions,
+        )

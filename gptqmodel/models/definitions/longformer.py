@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import replace
+
 from gptqmodel import capabilities as caps
 
 from ..base import BaseQModel
@@ -35,7 +37,20 @@ class LongformerQModel(BaseQModel):
         return []
 
 
+class LongformerMaskedQModel(LongformerQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.EAGER
+    loader = replace(
+        LongformerQModel.loader, model_class="gptqmodel.models.ports.longformer.modeling.LongformerForMaskedLM",
+    )
+    module_tree = ["longformer", *LongformerQModel.module_tree]
+    calibration_device_modules = ("longformer.embeddings", "lm_head")
+    lm_head = "lm_head.decoder"
+
+
 def longformer_definition(architectures):
+    if architectures == ["LongformerForMaskedLM"]:
+        return LongformerMaskedQModel
     if not architectures or architectures == ["LongformerModel"]:
         return LongformerQModel
     raise ValueError(f"Unsupported Longformer architecture: {architectures}")

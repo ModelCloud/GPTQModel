@@ -6828,6 +6828,11 @@ on subsequent loads.
 
 ### Longformer
 
+For masked-token prediction, use a `LongformerForMaskedLM` checkpoint with its
+vocabulary projection. The original Longformer Base configuration omits
+`architectures`. Set it to `["LongformerForMaskedLM"]` in the local export
+to select the prediction head. The projection stays in floating point.
+
 Load a standalone `LongformerModel` export of [Longformer Base](https://huggingface.co/allenai/longformer-base-4096)
 with its pooler and tokenizer. Pass `attention_mask` for valid tokens and
 `global_attention_mask` for tokens that attend across the entire document.
