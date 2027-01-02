@@ -73,7 +73,19 @@ class MegatronBertQuestionAnsweringQModel(MegatronBertMaskedLMQModel):
     lm_head = "qa_outputs"
 
 
+class MegatronBertMultipleChoiceQModel(MegatronBertSequenceQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        MegatronBertEncoderQModel.loader,
+        model_class="gptqmodel.models.ports.megatron_bert.modeling.MegatronBertForMultipleChoice",
+    )
+
+
 def megatron_bert_definition(architectures):
+    if architectures == ["MegatronBertForMultipleChoice"]:
+        return MegatronBertMultipleChoiceQModel
     if architectures == ["MegatronBertForQuestionAnswering"]:
         return MegatronBertQuestionAnsweringQModel
     if architectures == ["MegatronBertForTokenClassification"]:

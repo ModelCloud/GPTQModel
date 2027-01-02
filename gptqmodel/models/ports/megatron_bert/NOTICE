@@ -18,3 +18,7 @@ e4470edd74f00b8ce0a5ce1eb370bd2762e973d3.
 Extractive question answering verified against Transformers 5.26 with
 longluu/Medical-QA-gatortrons-COVID-QA at revision
 70f1ed6af03a477139cdcf3f4ed2024dec912db8.
+
+Multiple choice verified against Transformers 5.26 with
+RUI525/GatorTron-finetune-MedMCQA-wo-context at revision
+dac8bea5c25b33d1f9e20736714152253dfdcbe7.

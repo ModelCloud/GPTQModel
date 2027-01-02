@@ -3,6 +3,7 @@
 
 from ..bert.modeling import (
     BertForMaskedLM,
+    BertForMultipleChoice,
     BertForQuestionAnswering,
     BertForSequenceClassification,
     BertForTokenClassification,
@@ -72,3 +73,7 @@ class MegatronBertForQuestionAnswering(BertForQuestionAnswering):
         if config.num_labels != 2:
             raise ValueError("Megatron-BERT question answering requires two labels for start and end positions")
         super().__init__(config)
+
+
+class MegatronBertForMultipleChoice(_MegatronBertClassifierMixin, BertForMultipleChoice):
+    pass
