@@ -1336,6 +1336,15 @@
       }
     }
   },
+  "albert": {
+    "default": {
+      "layers": {
+        "encoder.groups": [
+        {"layers": "0", "groups": [{"source": "layers.0.attention.self.v", "targets": ["layers.0.attention.output.out"], "boundary": null, "feature": "layers.0.attention.output.out", "status": "ok"}]}
+        ]
+      }
+    }
+  },
   "altclip": {
     "default": {
       "spec": {"fixture": "fixtures/ports/altclip/config.json"},

@@ -146,6 +146,7 @@
     "doge": "DogeQModel",
     "cpmant": "CpmAntQModel",
     "cohere_compass_text": "CohereCompassTextQModel",
+    "albert": "AlbertQModel",
     "beam": "BeamQModel",
     "axk1": "AXK1QModel",
     "arcee": "ArceeQModel",
@@ -717,6 +718,15 @@
         ["final_layernorm:!"],
         ["up"],
         ["down"]
+      ]
+    },
+    "AlbertQModel/gptq": {
+      "layers": ["encoder.groups"],
+      "blocks": [
+        ["layers.0.attention.self.q", "layers.0.attention.self.k", "layers.0.attention.self.v"],
+        ["layers.0.attention.output.out", "layers.0.attention.output.LayerNorm:!"],
+        ["layers.0.intermediate.up"],
+        ["layers.0.output.down", "layers.0.output.LayerNorm:!"]
       ]
     },
     "BeamQModel/gptq": {

@@ -1,0 +1,109 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+from copy import copy
+
+from torch import nn
+
+from ..bert_decoders.configuration import BertConfig
+from ..native.roberta.modeling_roberta import RobertaEmbeddings, RobertaLayer, RobertaModelBase
+from ..runtime import (
+    BaseModelOutputWithPooling,
+    capture_outputs,
+    create_bidirectional_mask,
+    merge_with_config_defaults,
+)
+from .checkpoint import checkpoint_key
+
+
+class AlbertConfig(BertConfig):
+    model_type = "albert"
+    vocab_size: int = 30000
+    embedding_size: int = 128
+    hidden_size: int = 4096
+    intermediate_size: int = 16384
+    num_attention_heads: int = 64
+    num_hidden_groups: int = 1
+    inner_group_num: int = 1
+    hidden_act: str = "gelu_new"
+    hidden_dropout_prob: float = 0.0
+    attention_probs_dropout_prob: float = 0.0
+    classifier_dropout_prob: float = 0.1
+    bos_token_id: int = 2
+    eos_token_id: int = 3
+    use_cache: bool = False
+
+
+class AlbertGroup(nn.Module):
+    """One physical set of weights, invoked at several logical depths."""
+
+    def __init__(self, config):
+        super().__init__()
+        self.layers = nn.ModuleList(RobertaLayer(config, i) for i in range(config.inner_group_num))
+
+    def forward(self, hidden_states, attention_mask=None, **kwargs):
+        for layer in self.layers:
+            hidden_states = layer(hidden_states, attention_mask=attention_mask, **kwargs)
+        return hidden_states
+
+
+class AlbertEncoder(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        self.embedding_hidden_mapping_in = nn.Linear(config.embedding_size, config.hidden_size)
+        self.groups = nn.ModuleList(AlbertGroup(config) for _ in range(config.hidden_groups))
+        self.depth = config.layers_hidden
+
+    def forward(self, hidden_states, attention_mask=None, **kwargs):
+        x = self.embedding_hidden_mapping_in(hidden_states)
+        for depth in range(self.depth):
+            group = self.groups[depth * len(self.groups) // self.depth]
+            x = group(x, attention_mask=attention_mask, **kwargs)
+        return x
+
+
+class AlbertModel(RobertaModelBase):
+    config_class = AlbertConfig
+    base_model_prefix = "albert"
+    no_split_modules = ["AlbertGroup"]
+
+    def __init__(self, config, add_pooling_layer=True):
+        super().__init__(config)
+        if config.is_decoder or config.add_cross_attention:
+            raise ValueError("ALBERT requires bidirectional self-attention")
+        if not 1 <= config.hidden_groups <= config.layers_hidden or config.inner_group_num < 1:
+            raise ValueError("ALBERT requires at least one layer per group and no more groups than logical layers")
+        if config.hidden_size % config.attn_heads:
+            raise ValueError("ALBERT hidden width must divide evenly across heads")
+        embedding_config = copy(config)
+        embedding_config.hidden_size = config.embedding_size
+        self.embeddings = RobertaEmbeddings(embedding_config)
+        self.embeddings.position_embeddings.padding_idx = None
+        self.encoder = AlbertEncoder(config)
+        self.pooler = nn.Linear(config.hidden_size, config.hidden_size) if add_pooling_layer else None
+        self.post_init()
+
+    @staticmethod
+    def _normalize_checkpoint_state_dict(state_dict):
+        return {checkpoint_key(name): value for name, value in state_dict.items()}
+
+    def get_input_embeddings(self):
+        return self.embeddings.token_embedding
+
+    def set_input_embeddings(self, value):
+        self.embeddings.token_embedding = value
+
+    @merge_with_config_defaults
+    @capture_outputs
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, output_attentions=None, output_hidden_states=None, **kwargs):
+        if (input_ids is None) == (inputs_embeds is None):
+            raise ValueError("ALBERT requires exactly one of input_ids and inputs_embeds")
+        if position_ids is None:
+            tokens = input_ids if input_ids is not None else inputs_embeds
+            position_ids = self.embeddings.position_ids[:, :tokens.shape[1]]
+        x = self.embeddings(input_ids, token_type_ids, position_ids, inputs_embeds)
+        mask = create_bidirectional_mask(self.config, x, attention_mask)
+        hidden = self.encoder(x, attention_mask=mask, **kwargs)
+        pooled = self.pooler(hidden[:, 0]).tanh() if self.pooler is not None else None
+        return BaseModelOutputWithPooling(last_hidden_state=hidden, pooler_output=pooled)

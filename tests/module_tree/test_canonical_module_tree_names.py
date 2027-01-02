@@ -44,6 +44,7 @@ FORBIDDEN_SELF_ATTN_CONTAINERS = {"attn", "attention", "self_attention"}
 # both nested ``attention.self`` and ``attention.output``.
 BERT_ROBERTA_ATTN_MODEL_TYPES = frozenset({
     "altclip_text_model",
+    "albert",
     "bert",
     "bert-generation",
     "big_bird",

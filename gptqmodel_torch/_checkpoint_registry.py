@@ -6,6 +6,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.agnes.configuration_agnes.AgnesConfig": [
         "agnes"
     ],
+    "gptqmodel.models.ports.albert.modeling.AlbertConfig": [
+        "albert"
+    ],
     "gptqmodel.models.ports.altclip.configuration.AltCLIPConfig": [
         "altclip"
     ],

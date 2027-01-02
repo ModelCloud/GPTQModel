@@ -6106,6 +6106,10 @@
       "definition": "BartQModel",
       "reason": "Definition does not opt this model type into projection fusion."
     },
+    "albert": {
+      "definition": "AlbertQModel",
+      "reason": "The shared encoder groups use separate attention projections."
+    },
     "beam": {
       "definition": "BeamQModel",
       "reason": "Definition does not opt this model type into projection fusion."

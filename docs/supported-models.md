@@ -45,6 +45,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Cohere 1 / 2 / 2 MoE / Compass (North Mini / Micro Vision) | `cohere`, `cohere2`, `cohere2_moe`, `cohere_compass`, `cohere_compass_text` |
 | CPM-Ant | `cpmant` |
 | [CTRL language modeling and sequence classification](#ctrl-sequence-classification) | `ctrl` |
+| [ALBERT encoder](#albert-encoder) | `albert` |
 | [DistilBERT encoder, masked language modeling, classification, question answering and multiple choice](#distilbert-encoder) | `distilbert` |
 | [Data2Vec Text](#data2vec-text) | `data2vec-text` |
 | DBRX | `dbrx` |
@@ -441,6 +442,19 @@ per example for loss.
 GPTQ and plain AWQ pack the query, key, value, attention output and both
 feed-forward projections in each layer. The embeddings, rotary position
 table, optional embedding projection and layer norms stay dense.
+
+### ALBERT encoder
+
+Load a standalone `AlbertModel` export with the tokenizer and pooler weights.
+For example, the encoder from [ALBERT Base v2](https://huggingface.co/albert/albert-base-v2)
+projects 128-dimensional embeddings to 768 dimensions. It runs one shared
+block at 12 logical depths. The model returns token features in
+`last_hidden_state` and a pooled first-token representation in `pooler_output`.
+
+GPTQ and AWQ calibrate on the inputs to each invocation of a shared group,
+then pack each physical projection once. The embedding projection and pooler
+stay dense. For paired sentences, request `return_token_type_ids=True` when
+tokenizing and pass the resulting segment IDs with the attention mask.
 
 ### DistilBERT encoder
 
