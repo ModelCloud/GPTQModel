@@ -4,6 +4,8 @@
 
 from torch import nn
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from .. import _qwen2_vision as vision
 from .._qwen2_multimodal import ConditionalGeneration
 from ..glm4v.modeling_glm4v import Glm4vModel, Glm4vModelBase, Glm4vTextModel
@@ -57,6 +59,7 @@ class GlmOcrModel(Glm4vModel, GlmOcrModelBase):
 
 
 class GlmOcrForConditionalGeneration(ConditionalGeneration, GlmOcrModelBase):
+    text_traits = PAGED_TEXT
     config_class = GlmOcrConfig
     composite_class = GlmOcrModel
 

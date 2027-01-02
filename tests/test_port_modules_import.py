@@ -38,7 +38,6 @@ PACKAGES = ("gptqmodel.models.ports", "gptqmodel_torch")
 OPTIONAL_IMPORT_ROOTS = {
     "PIL": ("media", "pillow"),
     "torchvision": ("media", "torchvision"),
-    "timm": ("media", "timm"),
     "einops": ("media", "einops"),
     "mlx": ("mlx", "mlx"),
 }
@@ -158,7 +157,8 @@ def _torch_requires(dist):
     return False
 
 
-@pytest.mark.parametrize("blocked", ["", MEDIA_ROOTS, "triton"], ids=["installed", "without-media", "without-triton"])
+@pytest.mark.parametrize("blocked", ["", MEDIA_ROOTS, "triton", "timm"],
+                         ids=["installed", "without-media", "without-triton", "without-timm"])
 def test_every_port_module_imports(blocked):
     result = _scan(blocked)
     assert result.returncode == 0, result.stderr[-6000:]

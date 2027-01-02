@@ -39,6 +39,7 @@ from gptqmodel_torch.llama4_vision import (
     vision_apply_rotary_emb as vision_apply_rotary_emb,
 )
 from gptqmodel_torch.nn import rms_norm
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...rope_parameters import dynamic_rope_update
 from ...runtime import (
@@ -58,6 +59,7 @@ from ...runtime import (
     merge_with_config_defaults,
 )
 from ...runtime import initialization as init
+from ...runtime.model_base import CompileTraits
 from ..auto import NativeModelBase
 from ..llama.modeling_llama import LlamaRMSNorm, LlamaRotaryEmbedding, eager_attn_forward
 from .configuration_llama4 import Llama4Config, Llama4TextConfig, Llama4VisionConfig
@@ -196,6 +198,7 @@ class Llama4ModelBase(NativeModelBase):
     config_class = Llama4Config
     supports_gradient_checkpointing = True
     attn_features = SDPA_FLEX | FLASH
+    compile_traits = CompileTraits(prefill=False, decode=False)
     supports_fullgraph = True
 
     def _init_weights(self, module):
@@ -251,6 +254,7 @@ class Llama4TextModel(Llama4ModelBase):
 
 
 class Llama4ForCausalLM(Llama4ModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     config_class = Llama4TextConfig
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     base_model_prefix = "language_model"
@@ -358,6 +362,7 @@ class Llama4VisionModel(Llama4ModelBase):
 
 
 class Llama4ForConditionalGeneration(Llama4ModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     base_model_prefix = "model"
     no_split_modules = ["Llama4TextDecoderLayer", "Llama4VisionEncoderLayer"]
 

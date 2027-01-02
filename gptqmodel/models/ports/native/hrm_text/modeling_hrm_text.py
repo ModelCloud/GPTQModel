@@ -6,6 +6,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.nn import rms_norm
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     BaseModelOutputWithPast,
@@ -203,6 +204,7 @@ class HrmTextModel(HrmTextModelBase):
 
 
 class HrmTextForCausalLM(HrmTextModelBase, decoder.MistralForCausalLM):
+    text_traits = PAGED_TEXT
     decoder_class = HrmTextModel
 
 

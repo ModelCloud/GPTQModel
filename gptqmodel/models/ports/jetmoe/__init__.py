@@ -8,6 +8,7 @@ from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.mixtral import select_expert_scores
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.llama.modeling_llama import (
@@ -182,6 +183,7 @@ class JetMoeModel(Qwen3MoeModelBase):
 
 
 class JetMoeForCausalLM(Qwen3MoeForCausalLM):
+    text_traits = PAGED_TEXT
     supports_experts = False
     config_class = JetMoeConfig
     no_split_modules = JetMoeModel.no_split_modules

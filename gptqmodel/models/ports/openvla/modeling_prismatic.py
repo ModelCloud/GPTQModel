@@ -25,50 +25,33 @@ from gptqmodel_torch.openvla_ops import (
     insert_visual_tokens,
     unnormalize_action,
 )
+from gptqmodel_torch.text_traits import PAGED_TEXT
+from gptqmodel_torch.vision_transformer import vision_transformer
+from gptqmodel_torch.visual_prompt import VisualPreparation
 
-from ....utils.dependency import require_timm_version
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
 from ..runtime import CausalLMOutputWithPast, DynamicCache, GenerationMixin
 from .configuration_prismatic import OpenVLAConfig, PrismaticConfig
 
 
-class _ScaleFactor(nn.Module):
-    def __init__(self, source):
-        super().__init__()
-        self.scale_factor = source.gamma
-        self.inplace = source.inplace
-
-    def forward(self, inputs):
-        return inputs.mul_(self.scale_factor) if self.inplace else inputs * self.scale_factor
-
-
 class PrismaticVisionBackbone(nn.Module):
     def __init__(self, config):
         super().__init__()
-        timm = require_timm_version()
-        from timm.layers import LayerScale
-
         self.use_fused_vision_backbone = config.use_fused_vision_backbone
         self.embed_dim = 0
         for i, name in enumerate(("featurizer", "fused_featurizer")[:len(config.timm_model_ids)]):
-            model = timm.create_model(
-                config.timm_model_ids[i], pretrained=False, num_classes=0,
+            model = vision_transformer(
+                config.timm_model_ids[i], scale_key="scale_factor",
                 img_size=config.image_sizes[i], act_layer=config.timm_override_act_layers[i],
                 **config.vision_backbone_kwargs[i],
             )
-            # The released checkpoint calls LayerScale's parameter scale_factor, not gamma.
-            for module in list(model.modules()):
-                for child_name, child in list(module.named_children()):
-                    if isinstance(child, LayerScale):
-                        setattr(module, child_name, _ScaleFactor(child))
             setattr(self, name, model)
             self.embed_dim += model.embed_dim
 
     @staticmethod
     def _patches(model, pixels):
-        # timm 1.x returns a list; the original tuple-only unwrapping is insufficient.
-        return model.get_intermediate_layers(pixels, n={len(model.blocks) - 2})[0]
+        return model.penultimate_patches(pixels)
 
     def forward(self, pixel_values):
         channels = 6 if self.use_fused_vision_backbone else 3
@@ -87,6 +70,8 @@ class PrismaticCausalLMOutputWithPast(CausalLMOutputWithPast):
 
 
 class PrismaticForConditionalGeneration(TypedModelBase, GenerationMixin):
+    visual_preparation = VisualPreparation.PROJECTED_PATCH_INSERTION
+    text_traits = PAGED_TEXT
     config_class = PrismaticConfig
     base_model_prefix = ""
     main_input_name = "input_ids"
@@ -234,6 +219,7 @@ class PrismaticForConditionalGeneration(TypedModelBase, GenerationMixin):
 
 
 class OpenVLAForActionPrediction(PrismaticForConditionalGeneration):
+    text_traits = PAGED_TEXT
     config_class = OpenVLAConfig
 
     def __init__(self, config):

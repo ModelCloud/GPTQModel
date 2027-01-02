@@ -223,18 +223,18 @@ def _tiny_qwen3_moe():
 def test_qwen3_moe_requires_fixed_shape_expert_decode():
     model = _tiny_qwen3_moe()
     model.set_experts_implementation("eager")
-    assert not model.supports_device_paged_decode
+    assert not model.text_traits.device_paged_decode
     for backend in ("grouped_mm", "batched_mm"):
         model.set_experts_implementation(backend)
-        assert model.supports_device_paged_decode
+        assert model.text_traits.device_paged_decode
     model.config.output_router_logits = True
-    assert not model.supports_device_paged_decode
+    assert not model.text_traits.device_paged_decode
     model.config.output_router_logits = False
     model.config.sliding_window = 64
-    assert not model.supports_device_paged_decode
+    assert not model.text_traits.device_paged_decode
     model.config.sliding_window = None
     model.model.layers[0].mlp.experts = torch.nn.ModuleList()
-    assert not model.supports_device_paged_decode
+    assert not model.text_traits.device_paged_decode
 
 
 @pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip, reason="CUDA only")

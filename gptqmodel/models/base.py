@@ -6107,11 +6107,12 @@ class BaseQModel(nn.Module):
         decode_graph: bool = False, prefill_graph: bool = False,
     ):
         """Schedule native decoding with model-specific cache and generation semantics."""
+        from gptqmodel_torch.audio_traits import audio_generation
         from gptqmodel_torch.conditional_dispatch import ConditionalDispatchAdapter
         from gptqmodel_torch.diffusion_dispatch import DiffusionDispatch, supports_diffusion_dispatch
         from gptqmodel_torch.dispatch import ContinuousDispatch
-        from gptqmodel_torch.musicgen_dispatch import MUSICGEN_MODEL_TYPES, MusicgenDispatch
-        from gptqmodel_torch.speech_dispatch import SPEECH_MODEL_TYPES
+        from gptqmodel_torch.musicgen_dispatch import MusicgenDispatch
+        from gptqmodel_torch.text_traits import text_traits
 
         from .dispatch import create_speech_dispatch, resolve_dispatch_model
 
@@ -6140,30 +6141,30 @@ class BaseQModel(nn.Module):
             raise ValueError("prefill_graph requires prefill_chunk_size")
         if type(decode_graph) is not bool:
             raise TypeError("decode_graph must be a bool")
-        if decode_graph and not getattr(model, "supports_device_paged_decode", False):
+        text = text_traits(model)
+        if decode_graph and not (text and text.device_paged_decode):
             raise ValueError("Model does not support device paged decode")
-        if prefill_chunk_size is not None and not getattr(model, "supports_paged_prompt_chunks", False):
+        if prefill_chunk_size is not None and not (text and text.paged_prompt_chunks):
             raise ValueError("This model does not support chunked paged prefill")
         diffusion = supports_diffusion_dispatch(model)
-        if policy and (diffusion or model.config.model_type in MUSICGEN_MODEL_TYPES | SPEECH_MODEL_TYPES):
+        audio = audio_generation(model)
+        if audio and diffusion:
+            raise ValueError("Conflicting audio and diffusion generation declarations")
+        if policy and (diffusion or audio):
             raise ValueError("kv requires a paged text dispatcher")
-        if model.config.model_type in MUSICGEN_MODEL_TYPES:
+        if audio and audio.is_music:
             return MusicgenDispatch(model, batching=batching,
                                    generation_kwargs=generation_kwargs, forward_context=model_global_state_lock().reader)
         if generation_kwargs and not diffusion:
             raise ValueError("generation_kwargs is supported by the native diffusion sampler")
-        if model.config.model_type in SPEECH_MODEL_TYPES:
+        if audio and audio.is_speech:
             return create_speech_dispatch(model, batching=batching, forward_context=model_global_state_lock().reader)
         if diffusion:
             return DiffusionDispatch(model, batching=batching,
                                      generation_kwargs=generation_kwargs, forward_context=model_global_state_lock().reader)
 
         adapter = resolve_dispatch_model(model, forward=self.forward)
-        encoder_decoder = (
-            getattr(model.config, "is_encoder_decoder", False)
-            and callable(getattr(model, "get_encoder", None))
-            and type(model).__name__.endswith(("ForConditionalGeneration", "ForCausalLM"))
-        )
+        encoder_decoder = text is not None and getattr(model.config, "is_encoder_decoder", False)
         if adapter is None and not encoder_decoder:
             raise ValueError(f"{type(model).__name__} has no supported generative decoding head")
         config = model.config.get_text_config(decoder=True)
@@ -6772,8 +6773,7 @@ class BaseQModel(nn.Module):
                 raise ValueError(
                     "KV-cache quantization supports decoder-only models only"
                 )
-            supports_dynamic_cache = getattr(self.model, "_supports_default_dynamic_cache", None)
-            if supports_dynamic_cache is None or not supports_dynamic_cache():
+            if not getattr(self.model, "supports_default_dynamic_cache", False):
                 raise ValueError(
                     f"{type(self.model).__name__} cannot use KV-cache "
                     "quantization: the model must support the standard dynamic cache."

@@ -6,6 +6,7 @@ from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.hunyuan_layers import hunyuan_position_qk
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     GenerationMixin,
@@ -102,6 +103,7 @@ class HunYuanDenseV1Model(DenseDecoderForward, HunYuanDenseV1ModelBase):
 
 
 class HunYuanDenseV1ForCausalLM(IndexedCausalLMForward, HunYuanDenseV1ModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()
 

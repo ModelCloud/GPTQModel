@@ -187,6 +187,7 @@ def test_independent_float64_visual_vocabulary_full_decoder_and_image_merge(layo
         expected = torch.cat((text[:, :1], visual_embeds, text[:, -2:]), dim=1)
     if model.config.llm_config.model_type == "gemma2":
         expected *= expected.new_tensor(32**0.5)
+    model.config.llm_config.model_type = "renamed_decoder"
     _, embeds, labels, mask = model.merge_multimodal(ids, pixel_values=pixels)
     torch.testing.assert_close(embeds, expected, atol=2e-6, rtol=1e-5)
     with torch.no_grad():

@@ -26,6 +26,8 @@ from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.llama_layers import LlamaRMSNorm, TwoProjectionMLP
 from gptqmodel_torch.router_loss import masked_load_balancing_loss as load_balancing_loss_func
+from gptqmodel_torch.text_traits import PAGED_TEXT
+from gptqmodel_torch.vision_layers import DropPath
 
 from ..model_entry import TypedModelBase
 from ..native.qwen3.modeling_qwen3 import Qwen3Model
@@ -326,25 +328,6 @@ class InternS1VisionMLP(TwoProjectionMLP):
 NORM2FN = {"layer_norm": nn.LayerNorm, "rms_norm": InternS1VisionRMSNorm}
 
 
-class InternS1DropPath(nn.Module):
-    def __init__(self, probability):
-        super().__init__()
-        self.probability = probability
-
-    def forward(self, hidden_states):
-        if not self.training or self.probability == 0:
-            return hidden_states
-        try:
-            from timm.layers import drop_path
-        except ImportError as exc:
-            raise ImportError(
-                "InternS1 vision stochastic depth requires timm; install with `pip install 'gptqmodel[media]'` "
-                "using a torchvision build compatible with your PyTorch installation."
-            ) from exc
-
-        return drop_path(hidden_states, self.probability, self.training)
-
-
 class InternS1VisionLayer(GradientCheckpointingLayer):
     """This corresponds to the Block class in the timm implementation."""
 
@@ -364,8 +347,8 @@ class InternS1VisionLayer(GradientCheckpointingLayer):
         self.dropout = nn.Dropout(config.hidden_dropout_prob)
 
         if drop_path_rate > 0.0:
-            self.drop_path1 = InternS1DropPath(drop_path_rate)
-            self.drop_path2 = InternS1DropPath(drop_path_rate)
+            self.drop_path1 = DropPath(drop_path_rate)
+            self.drop_path2 = DropPath(drop_path_rate)
         else:
             self.drop_path1 = nn.Identity()
             self.drop_path2 = nn.Identity()
@@ -525,9 +508,10 @@ class InternS1Model(InternS1ModelBase):
         self.vision_tower = InternS1VisionModel.build(config.vision_config)
 
         self.multi_modal_projector = InternS1MultiModalProjector(config)
-        self.language_model = (Qwen3Model if config.text_config.model_type == "qwen3" else InternS1MoeModel).build(config.text_config)
+        self.is_moe_model = config.text_config.routes_experts
+        decoder = InternS1MoeModel if self.is_moe_model else Qwen3Model
+        self.language_model = decoder.build(config.text_config)
 
-        self.is_moe_model = config.text_config.model_type == "qwen3_moe"
 
         self.post_init()
 
@@ -758,6 +742,7 @@ class InternS1CausalLMOutputWithPast(ModelOutput):
 
 
 class InternS1ForConditionalGeneration(InternS1ModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     config_class = InternS1Config
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
 

@@ -6,6 +6,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.text_traits import StateLayout, TextTraits
 from gptqmodel_torch.xlnet_state import xlnet_generation_inputs
 
 from ..configuration import ModelingConfig
@@ -143,6 +144,8 @@ class _Layer(GradientCheckpointingLayer):
 
 
 class XLNetLMHeadModel(NativeModelBase, GenerationMixin):
+    supports_default_dynamic_cache = False
+    text_traits = TextTraits(state=StateLayout.RECURRENT_MEMS, full_prefill=True)
     config_class = XLNetConfig
     base_model_prefix = "transformer"
     _tied_weights_keys = {"lm_loss.weight": "transformer.word_embedding.weight"}

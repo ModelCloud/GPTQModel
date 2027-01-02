@@ -8,6 +8,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.nn import rms_norm
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..native.auto import NativeModelBase
 from ..native.gemma.modeling_gemma import GemmaAttn, GemmaMLP, GemmaModel, GemmaRotaryEmbedding
@@ -185,6 +186,7 @@ class PI05ActionTimeEmbedding(nn.Module):
 
 
 class PI05ForConditionalGeneration(PI05ModelBase):
+    text_traits = PAGED_TEXT
     def __init__(self, config):
         super().__init__(config)
         self.model = PI05Model(config)

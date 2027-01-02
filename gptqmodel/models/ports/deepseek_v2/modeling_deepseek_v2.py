@@ -14,6 +14,8 @@ from functools import wraps
 import torch
 from torch import nn
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ..native.deepseek_v2.modeling_deepseek_v2 import (
     DeepseekV2Attn,
     DeepseekV2Experts,
@@ -199,6 +201,7 @@ class DeepseekV2Model(_NativeCheckpointLayout, NativeDeepseekV2Model):
 
 
 class DeepseekV2ForCausalLM(_NativeCheckpointLayout, NativeDeepseekV2ForCausalLM):
+    text_traits = PAGED_TEXT
     config_class = DeepseekV2Config
 
     def __init__(self, config):

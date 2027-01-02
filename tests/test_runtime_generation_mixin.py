@@ -581,3 +581,54 @@ def test_resume_with_elided_mask(paired_models, full_prompt, monkeypatch):
     )
     assert lengths == [ids.shape[1]]
     assert torch.equal(result, expected if full_prompt else expected[:, 2:])
+
+
+def test_decoder_prefix_follows_head_policy():
+    from gptqmodel.models.ports.donut.modeling import DonutForConditionalGeneration
+    from gptqmodel.models.ports.native.whisper.modeling_whisper import WhisperForConditionalGeneration
+
+    class DonutNameOnly(generation.GenerationMixin):
+        pass
+
+    ids = torch.tensor([[7, 8]])
+    start = torch.tensor([2])
+    for head in (DonutForConditionalGeneration, WhisperForConditionalGeneration, DonutNameOnly):
+        model = object.__new__(head)
+        kwargs = {"decoder_input_ids": ids, "decoder_attention_mask": torch.ones_like(ids)}
+        prefix, kwargs = model._prepare_decoder_input_ids_for_generation(1, "input_ids", kwargs, start, ids.device)
+        assert prefix.tolist() == ([[2, 7, 8]] if head is DonutNameOnly else [[7, 8]])
+        assert torch.equal(kwargs["decoder_attention_mask"], torch.ones_like(prefix))
+        initial, _ = model._prepare_decoder_input_ids_for_generation(1, "input_ids", {}, start, ids.device)
+        assert initial.tolist() == [[2]]
+
+
+def test_internal_kv_sharing_does_not_qualify_assistant_target():
+    from gptqmodel.models.ports.gemma4_assistant.modeling import Gemma4AssistantForCausalLM
+    from gptqmodel.models.ports.native.gemma3n.modeling_gemma3n import Gemma3nForCausalLM
+
+    target = object.__new__(Gemma3nForCausalLM)
+    assistant = object.__new__(Gemma4AssistantForCausalLM)
+    with pytest.raises(ValueError, match="provides shared_kv_states"):
+        target._get_candidate_generator(GenerationConfig(), None, None, None, [], {}, assistant)
+
+
+def test_default_cache_is_declared_by_generation_heads():
+    from gptqmodel.models.ports.native.minimax.modeling_minimax import MiniMaxForCausalLM
+    from gptqmodel.models.ports.native.minimax_m2.modeling_minimax_m2 import MiniMaxM2ForCausalLM
+    from gptqmodel.models.ports.native.minimax_m3_vl.modeling_minimax_m3_vl import MiniMaxM3VLForCausalLM
+    from gptqmodel.models.ports.reformer import ReformerModelWithLMHead
+    from gptqmodel.models.ports.rwkv import RwkvForCausalLM
+    from gptqmodel.models.ports.xlnet_decoder import XLNetLMHeadModel
+    from gptqmodel.models.ports.xlstm import xLSTMForCausalLM
+
+    class MiniMaxNameOnly(generation.GenerationMixin):
+        pass
+
+    class RenamedHead(MiniMaxForCausalLM):
+        pass
+
+    for head in (MiniMaxNameOnly, MiniMaxM2ForCausalLM, MiniMaxM3VLForCausalLM):
+        assert head.supports_default_dynamic_cache
+    for head in (RenamedHead, MiniMaxForCausalLM, ReformerModelWithLMHead, RwkvForCausalLM,
+                 XLNetLMHeadModel, xLSTMForCausalLM):
+        assert not head.supports_default_dynamic_cache

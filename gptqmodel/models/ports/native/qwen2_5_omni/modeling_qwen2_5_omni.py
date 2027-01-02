@@ -4,6 +4,8 @@
 
 import torch
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from .....utils.hub import cached_file
 from ...runtime import GenerationMixin
 from .._qwen_omni_generation import OmniGeneration
@@ -34,6 +36,7 @@ class Qwen2_5OmniForConditionalGeneration(OmniGeneration, Qwen2_5OmniModelBase, 
     # ``enable_talker`` builds the DiT/vocoder and calls ``self.token2wav.float()``
     # exactly as upstream Transformers does; keep it fp32 under every half dtype
     # (issue #6199).
+    text_traits = PAGED_TEXT
     strict_fp32_patterns = ["token2wav"]
 
     config_class = Qwen2_5OmniConfig

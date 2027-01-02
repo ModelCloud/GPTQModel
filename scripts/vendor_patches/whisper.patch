@@ -184,7 +184,33 @@
          # 1. prepare generation config
          generation_config, kwargs = self._prepare_generation_config(generation_config, **kwargs)
  
-@@ -1096,7 +1099,7 @@
+@@ -709,7 +712,7 @@
+         # `output_attentions` is deprecated - we force eager attention if this feature is
+         # indirectly requested, e.g. through return_token_timestamps
+         if return_token_timestamps:
+-            self.model.config._attn_implementation = "eager"
++            self.model.config.resolved_attn = "eager"
+ 
+         # 3. Retrieve logits processors
+         device = kwargs["encoder_outputs"][0].device if "encoder_outputs" in kwargs else input_features.device
+@@ -1029,13 +1032,15 @@
+                         generate_kwargs["encoder_outputs"], (0, 0, 0, 0, 0, batch_size - cur_bsz), value=0
+                     )
+ 
++            prefill_mask_length = None
+             if attention_mask is None and generate_kwargs.get("cache") is not None:
+                 # This will force slicing of decoder_input_ids = decoder_input_ids[:, cache_length:] as the first tokens
+                 # are already in the cache, but we do not have an `attention_mask` to give this info to `generate`
+-                generation_config._mask_length = decoder_input_ids.shape[-1]
++                prefill_mask_length = decoder_input_ids.shape[-1]
+ 
+             seek_outputs = super().generate(
+                 segment_input,
++                prefill_mask_length=prefill_mask_length,
+                 generation_config=generation_config,
+                 logits_processor=logits_processor,
+                 stopping_criteria=stopping_criteria,
+@@ -1096,7 +1101,7 @@
                      i,
                      logits_processor,
                      generation_config,
@@ -193,7 +219,7 @@
                      temperature,
                  )
  
-@@ -1430,7 +1433,7 @@
+@@ -1430,7 +1435,7 @@
              # BC for models missing the `no_timestamps_token_id` in the generation config when generating short-form
              # with no timestamps. We set the timestamp begin token larger than the vocab size, such that the
              # timestamp condition is never met in the decoding loop

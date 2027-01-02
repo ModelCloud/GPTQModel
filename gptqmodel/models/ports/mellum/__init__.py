@@ -4,6 +4,8 @@
 
 from torch import nn
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ..native.laguna.modeling_laguna import LagunaModel, LagunaModelBase, LagunaRotaryEmbedding
 from ..native.qwen3_moe.configuration_qwen3_moe import Qwen3MoeConfig
 from ..native.qwen3_moe.modeling_qwen3_moe import (
@@ -74,6 +76,7 @@ class MellumModel(MellumModelBase):
 
 
 class MellumForCausalLM(Qwen3MoeForCausalLM, MellumModelBase):
+    text_traits = PAGED_TEXT
     config_class = MellumConfig
 
     def __init__(self, config):

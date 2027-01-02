@@ -12,6 +12,7 @@ from gptqmodel_torch.attention import eager_grouped_attn as eager_attn_forward
 from gptqmodel_torch.attention import repeat_kv
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...rotary import RotaryEmbedding
 from ...runtime import (
@@ -182,6 +183,7 @@ class Starcoder2Model(Starcoder2ModelBase):
 
 
 class Starcoder2ForCausalLM(SlicedCausalLMForward, Starcoder2ModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()
 

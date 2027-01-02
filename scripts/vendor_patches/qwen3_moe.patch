@@ -21,7 +21,15 @@
      r"""
      decoder_sparse_step (`int`, *optional*, defaults to 1):
          The frequency of the MoE layer.
-@@ -55,23 +57,23 @@
+@@ -48,6 +50,7 @@
+     """
+ 
+     model_type = "qwen3_moe"
++    routes_experts = True
+ 
+     attribute_map = {
+         "num_experts": "num_local_experts",
+@@ -55,23 +58,23 @@
  
      # Default tensor parallel plan for base model `Qwen3Moe`
      base_model_tp_plan = {
@@ -54,7 +62,7 @@
          "layers": (["hidden_states", "attention_mask"], ["hidden_states"]),
          "norm": (["hidden_states"], ["hidden_states"]),
      }
-@@ -81,6 +83,7 @@
+@@ -81,6 +84,7 @@
      intermediate_size: int = 6144
      num_hidden_layers: int = 24
      num_attention_heads: int = 32

@@ -10,6 +10,8 @@ import torch
 from torch import nn
 from torch.nn import CrossEntropyLoss
 
+from gptqmodel_torch.diffusion_traits import DiffusionTraits, Sampling
+
 from ..runtime import BaseModelOutput, Cache, ModelOutput, can_return_tuple
 from .configuration_nemotron_labs_diffusion import NemotronLabsDiffusionConfig
 from .generation import DiffusionGenerationMixin
@@ -27,6 +29,8 @@ class NemotronLabsDiffusionOutputWithPast(ModelOutput):
 
 
 class NemotronLabsDiffusionModel(Ministral3ModelBase, DiffusionGenerationMixin):
+    diffusion_traits = DiffusionTraits(Sampling.BLOCK, incremental=False)
+
     _tied_weights_keys = {"diffusion_head.weight": "encoder.token_embedding.weight"}
 
     def __init__(self, config: NemotronLabsDiffusionConfig):

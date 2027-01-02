@@ -8,16 +8,15 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 from torch.nn import functional as F
-from ...runtime import initialization as init
-from ...runtime import use_experts_implementation
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.gemma4_media import Gemma4UnifiedMultimodalEmbedder
 from gptqmodel_torch.gemma4_media import (
     AudioTowerLayers as AudioTowerLayers,
 )
 from gptqmodel_torch.gemma4_media import (
     Gemma4AudioAttn,
+    Gemma4UnifiedMultimodalEmbedder,
+    Gemma4VisionAttn,
 )
 from gptqmodel_torch.gemma4_media import (
     Gemma4AudioFeedForward as Gemma4AudioFeedForward,
@@ -41,9 +40,6 @@ from gptqmodel_torch.gemma4_media import (
     Gemma4ClippableLinear as Gemma4ClippableLinear,
 )
 from gptqmodel_torch.gemma4_media import (
-    Gemma4VisionAttn,
-)
-from gptqmodel_torch.gemma4_media import (
     Gemma4VisionEncoder as Gemma4VisionEncoder,
 )
 from gptqmodel_torch.gemma4_media import (
@@ -65,6 +61,7 @@ from gptqmodel_torch.gemma4_media import (
     VisionTowerLayers as VisionTowerLayers,
 )
 from gptqmodel_torch.nn import scaled_embedding_ids
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     BaseModelOutputWithPooling,
@@ -72,7 +69,9 @@ from ...runtime import (
     can_return_tuple,
     capture_outputs,
     merge_with_config_defaults,
+    use_experts_implementation,
 )
+from ...runtime import initialization as init
 from ..gemma3.modeling_gemma3 import Gemma3TextScaledWordEmbedding, eager_attn_forward
 from ..gemma3n.modeling_gemma3n import Gemma3nRMSNorm
 
@@ -84,8 +83,8 @@ from ..gemma4_unified.modeling_gemma4_unified import (
     Gemma4UnifiedForCausalLM,
     Gemma4UnifiedForConditionalGeneration,
     Gemma4UnifiedModel,
-    Gemma4UnifiedModelOutputWithPast,
     Gemma4UnifiedModelBase,
+    Gemma4UnifiedModelOutputWithPast,
     Gemma4UnifiedTextAttn,
     Gemma4UnifiedTextDecoderLayer,
     Gemma4UnifiedTextModel,
@@ -268,6 +267,7 @@ class Gemma4TextModel(Gemma4UnifiedTextModel, Gemma4ModelBase):
 
 
 class Gemma4ForCausalLM(Gemma4UnifiedForCausalLM, Gemma4ModelBase):
+    text_traits = PAGED_TEXT
     config_class = Gemma4TextConfig
     text_class = Gemma4TextModel
     output_class = Gemma4CausalLMOutputWithPast
@@ -363,6 +363,7 @@ class Gemma4Model(Gemma4UnifiedModel, Gemma4ModelBase):
 
 
 class Gemma4ForConditionalGeneration(Gemma4UnifiedForConditionalGeneration, Gemma4ModelBase):
+    text_traits = PAGED_TEXT
     config_class = Gemma4Config
     model_class = Gemma4Model
 

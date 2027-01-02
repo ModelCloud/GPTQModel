@@ -108,6 +108,59 @@
      r"""
      vision_config (`dict` or `UnlimitedOcrVisionConfig`, *optional*):
          Configuration for the vision encoders. Defaults to `UnlimitedOcrVisionConfig()`.
+--- a/unlimited_ocr/generation_unlimited_ocr.py
++++ b/unlimited_ocr/generation_unlimited_ocr.py
+@@ -18,10 +18,14 @@
+ 
+ import torch
+ 
+-from ...runtime import GenerationConfig
+-from ...runtime import LOGITS_PROCESSOR_INPUTS_DOCSTRING, LogitsProcessorList, NoRepeatNGramLogitsProcessor
+-from ...runtime import GenerationMixin
+-from ...runtime import add_start_docstrings
++from ...runtime import (
++    LOGITS_PROCESSOR_INPUTS_DOCSTRING,
++    GenerationConfig,
++    GenerationMixin,
++    LogitsProcessorList,
++    NoRepeatNGramLogitsProcessor,
++    add_start_docstrings,
++)
+ 
+ 
+ class UnlimitedOcrSlidingWindowNoRepeatNgramLogitsProcessor(NoRepeatNGramLogitsProcessor):
+@@ -64,6 +68,7 @@
+         generation_config: GenerationConfig,
+         model_kwargs: dict,
+         is_first_iteration: bool = True,
++        mask_length: int | None = None,
+     ):
+         # A prefill can span several forward passes when chunked, which the cache layers cannot tell apart from
+         # decode steps, so declare its length before the first one.
+@@ -79,6 +84,7 @@
+             generation_config,
+             model_kwargs,
+             is_first_iteration=is_first_iteration,
++            mask_length=mask_length,
+         )
+ 
+     def _get_prefill_length(self, input_ids: torch.LongTensor, model_kwargs: dict) -> int:
+@@ -100,6 +106,7 @@
+         model_kwargs: dict[str, Any] | None = None,
+         negative_prompt_ids: torch.Tensor | None = None,
+         negative_prompt_attention_mask: torch.Tensor | None = None,
++        generation_state=None,
+     ) -> LogitsProcessorList:
+         # Save original config value as we'll have to override it temporarily in this method.
+         no_repeat_ngram_size = generation_config.no_repeat_ngram_size
+@@ -121,6 +128,7 @@
+         try:
+             # try/finally to make sure we revert temporary config modification
+             processors = super()._get_logits_processor(
++                generation_state=generation_state,
+                 generation_config=generation_config,
+                 input_ids_seq_length=input_ids_seq_length,
+                 encoder_input_ids=encoder_input_ids,
 --- a/unlimited_ocr/image_processing_unlimited_ocr.py
 +++ b/unlimited_ocr/image_processing_unlimited_ocr.py
 @@ -22,9 +22,13 @@

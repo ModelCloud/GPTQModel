@@ -41,7 +41,7 @@ class DeepSeekVLV2QModel(BaseQModel):
     require_load_processor = True
     support_batch_quantize = False
 
-    require_pkgs = ["timm>=1.0.22", "einops>=0.8.1"]
+    require_pkgs = ["einops>=0.8.1"]
 
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
     calibration_vision_module = "vision"

@@ -23,8 +23,8 @@ from gptqmodel.utils.loading import (
 from gptqmodel.utils.security import BYPASS_ENV, RemoteCodeSecurityError
 
 
-@pytest.mark.parametrize("dependency", ["einops", "timm"])
-def test_deepseek_vl_v2_optional_dependency_points_to_media_extra(monkeypatch, dependency):
+def test_deepseek_vl_v2_optional_dependency_points_to_media_extra(monkeypatch):
+    dependency = "einops"
     from gptqmodel.models import local
 
     loader = MODEL_MAP_CASEFOLD["deepseek_vl_v2"].loader

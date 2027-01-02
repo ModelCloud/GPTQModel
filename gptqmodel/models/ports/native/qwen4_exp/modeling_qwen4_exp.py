@@ -6,16 +6,18 @@ from dataclasses import dataclass
 
 from torch import nn
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ...qwen4.modeling_qwen4 import (
     Qwen4DecoderLayer,
     Qwen4ForConditionalGeneration,
     Qwen4GenerationOutput,
+    Qwen4IndexedAttn,
+    Qwen4Indexer,
     Qwen4Model,
     Qwen4MultimodalOutput,
     Qwen4TextModel,
 )
-from ...qwen4.modeling_qwen4 import Qwen4IndexedAttn
-from ...qwen4.modeling_qwen4 import Qwen4Indexer
 from .._qwen4_components import (
     Qwen4ExpModelBase,
     Qwen4ExpTextExperts,
@@ -67,6 +69,7 @@ class Qwen4ExpTextModel(Qwen4TextModel):
 
 
 class Qwen4ExpForCausalLM(Qwen3MoeForCausalLM, Qwen4ExpModelBase):
+    text_traits = PAGED_TEXT
     config_class = Qwen4ExpTextConfig
 
     def __init__(self, config):
@@ -102,6 +105,7 @@ class Qwen4ExpModel(Qwen4Model):
 
 
 class Qwen4ExpForConditionalGeneration(Qwen4ForConditionalGeneration):
+    text_traits = PAGED_TEXT
     @classmethod
     def _can_set_experts_implementation(cls):
         return True

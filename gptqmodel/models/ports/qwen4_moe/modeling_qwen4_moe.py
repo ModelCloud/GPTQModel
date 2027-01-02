@@ -3,6 +3,8 @@
 
 from dataclasses import replace
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ..qwen4.modeling_qwen4 import (
     Qwen4ForCausalLM,
     Qwen4ForConditionalGeneration,
@@ -50,6 +52,7 @@ class _LoadShardedPLE:
 
 
 class Qwen4MoeForCausalLM(_LoadShardedPLE, Qwen4ForCausalLM):
+    text_traits = PAGED_TEXT
     config_class = Qwen4MoeTextConfig
     model_class = Qwen4MoeTextModel
 
@@ -59,6 +62,7 @@ class Qwen4MoeForCausalLM(_LoadShardedPLE, Qwen4ForCausalLM):
 
 
 class Qwen4MoeForConditionalGeneration(_LoadShardedPLE, Qwen4ForConditionalGeneration):
+    text_traits = PAGED_TEXT
     config_class = Qwen4MoeConfig
     model_class = Qwen4MoeModel
 

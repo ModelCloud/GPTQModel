@@ -23,6 +23,8 @@ Four-partition checkpoints retain the native Transformers implementation.
 import torch
 from torch import nn
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ..inkling2_loop.conversion import CheckpointRename
 from ..native.codegen.modeling_codegen import (
     CodeGenAttn as NativeCodeGenAttn,
@@ -97,6 +99,7 @@ class CodeGen2Model(NativeCodeGenModel):
 
 
 class CodeGenForCausalLM(NativeCodeGenForCausalLM):
+    text_traits = PAGED_TEXT
     config_class = CodeGenConfig
     no_split_modules = ["CodeGenBlock", "CodeGen2Block"]
     # Original checkpoints persist this deterministic triangular buffer. Current

@@ -30,6 +30,7 @@ from torch.nn import CrossEntropyLoss
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
+from gptqmodel_torch.text_traits import TextTraits
 
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
@@ -758,11 +759,9 @@ def _handle_long_input(
 
 
 class LongLlamaForCausalLM(LongLlamaModelBase, GenerationMixin):
+    supports_default_dynamic_cache = False
+    text_traits = TextTraits(full_prefill=True)
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
-
-    @classmethod
-    def _supports_default_dynamic_cache(cls):
-        return False
 
     def __init__(self, config):
         super().__init__(config)

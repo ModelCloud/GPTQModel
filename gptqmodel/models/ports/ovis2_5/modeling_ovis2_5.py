@@ -8,6 +8,8 @@ from typing import Optional, Union
 import torch
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.text_traits import PAGED_TEXT
+from gptqmodel_torch.visual_prompt import VisualPreparation
 
 from ..model_entry import TypedModelBase
 from ..native.qwen3.modeling_qwen3 import Qwen3ForCausalLM
@@ -23,6 +25,8 @@ from .vision_ovis2_5 import (
 
 
 class Ovis2_5(TypedModelBase, GenerationMixin):
+    visual_preparation = VisualPreparation.IMAGE_VIDEO_GRID_MERGE
+    text_traits = PAGED_TEXT
     config_class = Ovis2_5_Config
     base_model_prefix = "ovis2_5"
     attn_features = SDPA

@@ -5,6 +5,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..aria_text import AriaTextConfig, AriaTextModel
 from ..configuration import ModelingConfig
@@ -166,6 +167,7 @@ class AriaModel(LlavaModelBase):
 
 
 class AriaForConditionalGeneration(LlavaForConditionalGeneration):
+    text_traits = PAGED_TEXT
     config_class = AriaConfig
     no_split_modules = AriaModel.no_split_modules
     supports_experts = True

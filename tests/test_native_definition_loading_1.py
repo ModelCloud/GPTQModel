@@ -138,7 +138,7 @@ CASES = {
     "zamba2": lambda: _fixture_config("zamba2"),
 }
 
-TIMM_REQUIRED = {"gemma3n"}
+TIMM_ORACLE_REQUIRED = {"gemma3n"}
 
 
 def _special_token_ids(config):
@@ -198,8 +198,8 @@ def _assert_vendored(model):
 
 @pytest.mark.parametrize("model_type", sorted(CASES))
 def test_definition_loader_builds_vendored_classes(model_type, tmp_path):
-    if model_type in TIMM_REQUIRED:
-        pytest.importorskip("timm")
+    if model_type in TIMM_ORACLE_REQUIRED:
+        pytest.importorskip("timm", reason="Only the Transformers reference checkpoint needs timm")
     loader = MODEL_MAP[model_type].loader
     assert isinstance(loader, LocalModelLoader)
     head = loader.model_class.rpartition(".")[2]

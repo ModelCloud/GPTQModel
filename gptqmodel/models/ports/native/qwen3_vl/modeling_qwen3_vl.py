@@ -7,11 +7,6 @@ from math import isqrt
 
 import torch
 from torch import nn
-from ...runtime import (
-    get_vision_attn_seqlens,
-    get_vision_interpolation_indices_and_weights,
-    get_vision_position_ids,
-)
 
 from gptqmodel_torch.qwen3_vl_ops import (
     Qwen3VLVisionMLP,
@@ -20,8 +15,16 @@ from gptqmodel_torch.qwen3_vl_ops import (
     interleaved_multimodal_rotary,
     timestamped_video_grids,
 )
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
-from ...runtime import BaseModelOutputWithPooling, capture_outputs, merge_with_config_defaults
+from ...runtime import (
+    BaseModelOutputWithPooling,
+    capture_outputs,
+    get_vision_attn_seqlens,
+    get_vision_interpolation_indices_and_weights,
+    get_vision_position_ids,
+    merge_with_config_defaults,
+)
 from .._qwen2_multimodal import CompositeModel, ConditionalGeneration, MultimodalTextModel
 from .._qwen2_vision import AxialRotaryEmbedding, VisionAttn, VisionBlock
 from ..decoder_rotary import default_rotary_frequencies
@@ -194,6 +197,7 @@ class Qwen3VLModel(CompositeModel, Qwen3VLModelBase):
 
 
 class Qwen3VLForConditionalGeneration(ConditionalGeneration, Qwen3VLModelBase):
+    text_traits = PAGED_TEXT
     config_class = Qwen3VLConfig
     composite_class = Qwen3VLModel
 

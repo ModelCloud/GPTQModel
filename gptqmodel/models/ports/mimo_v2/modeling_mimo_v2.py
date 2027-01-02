@@ -32,6 +32,7 @@ from gptqmodel_torch.mixtral import apply_experts
 from gptqmodel_torch.mla import mimo_v2_topk
 from gptqmodel_torch.nn import apply_midpoint_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half  # noqa: F401
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
 from ..native.decoder_rotary import BatchedRotaryForward
@@ -1057,6 +1058,7 @@ class MiMoV2Model(MiMoV2ModelBase):
 
 
 class MiMoV2ForCausalLM(MiMoV2ModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     base_model_prefix = "model"
     attn_features = MiMoV2ModelBase.attn_features | {FEATURE.ATTN_SDPA}
     config_class = MiMoV2Config

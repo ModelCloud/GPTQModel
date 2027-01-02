@@ -10,6 +10,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
@@ -250,6 +251,8 @@ class OuroModel(OuroModelBase):
 
 
 class OuroForCausalLM(OuroModelBase, GenerationMixin):
+    supports_default_dynamic_cache = False
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):
@@ -259,10 +262,6 @@ class OuroForCausalLM(OuroModelBase, GenerationMixin):
         self.early_exit_step = config.early_exit_step
         self.early_exit_threshold = config.early_exit_threshold
         self.post_init()
-
-    @classmethod
-    def _supports_default_dynamic_cache(cls):
-        return False
 
     @can_return_tuple
     def forward(

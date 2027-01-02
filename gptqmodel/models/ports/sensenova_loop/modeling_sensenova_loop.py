@@ -23,6 +23,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.sensenova_loop_ops import MHCRouter, mhc_residual_layer, sinkhorn
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...dispatch import is_dispatch_cache
 from ..native.qwen3_5.modeling_qwen3_5 import (
@@ -290,6 +291,7 @@ class SenseNovaLoopModel(Qwen3_5Model):
 
 
 class SenseNovaLoopForConditionalGeneration(Qwen3_5ForConditionalGeneration):
+    text_traits = PAGED_TEXT
     config_class = SenseNovaLoopConfig
     fp32_patterns = _KEEP_FP32
     strict_fp32_patterns = _KEEP_FP32

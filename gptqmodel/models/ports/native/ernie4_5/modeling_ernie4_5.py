@@ -8,6 +8,7 @@ from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.attention import eager_masked_grouped_attn as eager_attn_forward
 from gptqmodel_torch.ernie45_layers import ernie_rotary_qk
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...rotary import RotaryEmbedding
 from ...runtime import GenerationMixin, GradientCheckpointingLayer
@@ -106,6 +107,7 @@ class Ernie4_5Model(CausalMaskDecoderForward528, Ernie4_5ModelBase):
 
 
 class Ernie4_5ForCausalLM(SlicedCausalLMForward, Ernie4_5ModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()
 

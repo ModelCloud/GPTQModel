@@ -4,6 +4,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.text_traits import PAGED_TEXT
 from gptqmodel_torch.visual_tokens import validate_media_groups
 
 from ..native.auto import NativeModelBase
@@ -145,6 +146,7 @@ class LlavaOnevision15Model(NativeModelBase):
 
 
 class LlavaOnevision15ForConditionalGeneration(NativeModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     config_class = LlavaOnevision15Config
     attn_features = SDPA
     input_modalities = ("image", "video", "text")

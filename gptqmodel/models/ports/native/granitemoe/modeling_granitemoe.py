@@ -9,6 +9,7 @@ from torch.nn import functional as F
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.nn import topk_softmax
 from gptqmodel_torch.router_loss import load_balancing_loss_func
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     GradientCheckpointingLayer,
@@ -156,6 +157,7 @@ class GraniteMoeModel(GraniteModel, GraniteMoeModelBase):
 
 
 class GraniteMoeForCausalLM(GraniteForCausalLM, GraniteMoeModelBase):
+    text_traits = PAGED_TEXT
     supports_experts = True
     config_class = GraniteMoeConfig
     model_class = GraniteMoeModel

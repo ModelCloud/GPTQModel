@@ -8,6 +8,8 @@ VQA to it. No planner weights are in the released root safetensors.
 """
 
 from gptqmodel.capabilities import FEATURE
+from gptqmodel_torch.media_config import ConditionalInputTraits
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
 from ..native.qwen3_5.modeling_qwen3_5 import Qwen3_5ForConditionalGeneration
@@ -16,6 +18,8 @@ from .configuration_qwen_drive import QwenDriveConfig
 
 
 class QwenDriveForConditionalGeneration(TypedModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
+    conditional_input_traits = ConditionalInputTraits(decoder_path="vlm")
     config_class = QwenDriveConfig
     base_model_prefix = "vlm"
     # The wrapper adds only the ``vlm`` prefix: mirror the native capabilities.

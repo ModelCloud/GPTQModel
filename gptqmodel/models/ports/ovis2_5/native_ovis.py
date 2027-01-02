@@ -7,6 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..configuration import ModelingConfig
 from ..native.auto import NativeModelBase
@@ -250,6 +251,7 @@ class Ovis2_5Model(Ovis2_5ModelBase):
 
 
 class Ovis2_5ForConditionalGeneration(Ovis2_5ModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
 
     def __init__(self, config):

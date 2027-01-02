@@ -16,6 +16,7 @@ from gptqmodel_torch.inkling_ops import (
     inkling_image_features,
     inkling_image_layers,
 )
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     BaseModelOutputWithPooling,
@@ -412,6 +413,7 @@ class InklingModel(InklingModelBase):
 
 
 class InklingForCausalLM(InklingModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     config_class = InklingTextConfig
     model_class = InklingTextModel
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
@@ -469,6 +471,7 @@ class InklingForCausalLM(InklingModelBase, GenerationMixin):
 
 
 class InklingForConditionalGeneration(InklingForCausalLM):
+    text_traits = PAGED_TEXT
     config_class = InklingConfig
     input_modalities = ("image", "text", "audio")
     model_class = InklingModel

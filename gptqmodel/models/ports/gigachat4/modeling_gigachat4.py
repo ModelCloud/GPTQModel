@@ -22,6 +22,7 @@ from gptqmodel_torch.mla import deepseek_v3_topk, scaled_index_scores
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import apply_rotary_prefix, rms_norm
 from gptqmodel_torch.norm import offset_rms
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..gigachat_delta import GigaChatGatedDeltaNet
 from ..model_entry import TypedModelBase
@@ -971,6 +972,8 @@ class GigaChat4Model(GigaChat4ModelBase):
 
 
 class GigaChat4ForCausalLM(GigaChat4ModelBase, GenerationMixin):
+    supports_default_dynamic_cache = False
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head(fsdp=False)
 
@@ -982,10 +985,6 @@ class GigaChat4ForCausalLM(GigaChat4ModelBase, GenerationMixin):
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
         describe_text_model(self)
-
-    @classmethod
-    def _supports_default_dynamic_cache(cls):
-        return False
 
     def get_input_embeddings(self):
         return self.model.token_embedding

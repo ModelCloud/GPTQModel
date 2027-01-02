@@ -17,6 +17,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
@@ -294,6 +295,7 @@ class InstellaModel(InstellaModelBase):
 
 
 class InstellaForCausalLM(InstellaModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config: InstellaConfig):

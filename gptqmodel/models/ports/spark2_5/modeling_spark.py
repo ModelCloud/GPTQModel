@@ -28,6 +28,7 @@ from gptqmodel_torch.init_state import is_initialized
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
@@ -440,6 +441,7 @@ class Spark2_5Model(Spark2_5ModelBase):
 
 
 class Spark2_5ForCausalLM(Spark2_5ModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.embedding.weight"}  # noqa: RUF012
 
     def __init__(self, config):

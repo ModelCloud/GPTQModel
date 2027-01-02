@@ -11,6 +11,7 @@ from gptqmodel_torch.attention import qwen_eager_attn as eager_attn_forward
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...residual_paths import lpcd_gqa
 from ...runtime import (
@@ -144,6 +145,7 @@ class Qwen2Model(Qwen2ModelBase):
 
 
 class Qwen2ForCausalLM(Qwen2ModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()
 

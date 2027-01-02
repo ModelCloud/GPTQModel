@@ -13,7 +13,6 @@ from tests.test_standalone_beam import unpack_weights
 
 def _reference_config(layout):
     pytest.importorskip("einops")
-    pytest.importorskip("timm")
     from gptqmodel.models.ports.deepseek_vl_v2.configuration_deepseek_vl_v2 import DeepseekVLV2Config
 
     language = {

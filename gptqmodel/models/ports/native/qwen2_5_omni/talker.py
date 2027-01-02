@@ -6,9 +6,10 @@ from dataclasses import dataclass
 
 import torch
 from torch import nn
-from ...runtime import GenerationMixin
 
-from ...runtime import CausalLMOutputWithPast, can_return_tuple
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
+from ...runtime import CausalLMOutputWithPast, GenerationMixin, can_return_tuple
 from .._qwen2_multimodal import MultimodalTextModel
 from .base import Qwen2_5OmniModelBase, Qwen2_5OmniModelBaseForConditionalGeneration
 from .configuration_qwen2_5_omni import Qwen2_5OmniTalkerConfig
@@ -29,6 +30,7 @@ class Qwen2_5OmniTalkerModel(MultimodalTextModel, Qwen2_5OmniModelBase):
 
 
 class Qwen2_5OmniTalkerForConditionalGeneration(Qwen2_5OmniModelBaseForConditionalGeneration, GenerationMixin):
+    text_traits = PAGED_TEXT
     config_class = Qwen2_5OmniTalkerConfig
 
     def __init__(self, config):

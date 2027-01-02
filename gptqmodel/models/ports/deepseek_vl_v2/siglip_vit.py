@@ -10,23 +10,15 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-
-try:
-    from timm.layers import (
-        AttentionPoolLatent,
-        DropPath,
-        LayerType,
-        Mlp,
-        PatchDropout,
-        PatchEmbed,
-        resample_abs_pos_embed,
-    )
-    from timm.models._manipulate import checkpoint_seq, named_apply
-except ImportError as exc:
-    raise ImportError(
-        "DeepSeek-VL2 vision requires timm and torchvision; install with `pip install 'gptqmodel[media]'` "
-        "using a torchvision build compatible with your PyTorch installation."
-    ) from exc
+from gptqmodel_torch.vision_layers import (
+    AttnPoolLatent,
+    DropPath,
+    Mlp,
+    PatchDropout,
+    PatchEmbed,
+    checkpoint_seq,
+    resample_abs_pos_embed,
+)
 
 
 def _no_grad_trunc_normal_(tensor, mean, std, a, b):
@@ -107,11 +99,11 @@ def init_weights_vit_timm(module: nn.Module, name: str = "") -> None:
         trunc_normal_(module.weight, std=0.02)
         if module.bias is not None:
             nn.init.zeros_(module.bias)
-    elif isinstance(module, AttentionPoolLatent):
+    elif isinstance(module, AttnPoolLatent):
         module.init_weights()
 
 
-class LocalAttnPoolLatent(AttentionPoolLatent):
+class LocalAttnPoolLatent(AttnPoolLatent):
     init_weights = init_weights
 
 
@@ -264,8 +256,8 @@ class VisionTransformer(nn.Module):
         drop_path_rate: float = 0.0,
         weight_init: Literal["skip", "jax", "jax_nlhb", "moco", ""] = "",
         embed_layer: Callable = PatchEmbed,
-        norm_layer: Optional[LayerType] = None,
-        act_layer: Optional[LayerType] = None,
+        norm_layer: Optional[Callable] = None,
+        act_layer: Optional[Callable] = None,
         block_fn: Type[nn.Module] = Block,
         mlp_layer: Type[nn.Module] = Mlp,
         ignore_head: bool = False,
@@ -379,7 +371,7 @@ class VisionTransformer(nn.Module):
         if global_pool == "map":
             self.attn_pool = LocalAttnPoolLatent(
                 self.embed_dim,
-                num_heads=num_heads,
+                attn_heads=num_heads,
                 mlp_ratio=mlp_ratio,
                 norm_layer=norm_layer,
             )
@@ -398,7 +390,7 @@ class VisionTransformer(nn.Module):
         trunc_normal_(self.pos_embed, std=0.02)
         if self.cls_token is not None:
             nn.init.normal_(self.cls_token, std=1e-6)
-        named_apply(init_weights_vit_timm, self)
+        self.apply(init_weights_vit_timm)
 
     @torch.jit.ignore
     def no_weight_decay(self) -> Set:

@@ -8,6 +8,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.log_mel_encoder import spatial_audio_token_count
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
 from ..native.qwen3.modeling_qwen3 import Qwen3Model
@@ -32,6 +33,7 @@ class Qwen3ASRModel(nn.Module):
 
 
 class Qwen3ASRForConditionalGeneration(TypedModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     config_class = Qwen3ASRConfig
     base_model_prefix = "model"
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}

@@ -7,6 +7,7 @@ from torch import nn
 
 from gptqmodel_torch.nn import rotary_cos_sin
 from gptqmodel_torch.phimoe_ops import longrope_tables, sparsemixer
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...rope_parameters import dynamic_rope_update
 from ...runtime import OutputRecorder
@@ -93,6 +94,7 @@ class PhimoeModel(PhimoeModelBase, mixtral.MixtralModel):
 
 
 class PhimoeForCausalLM(PhimoeModelBase, mixtral.MixtralForCausalLM):
+    text_traits = PAGED_TEXT
     decoder_class = PhimoeModel
     forward = mixtral.MixtralForCausalLM.forward
 

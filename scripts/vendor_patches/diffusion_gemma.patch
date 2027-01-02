@@ -265,7 +265,18 @@
  
  
  logger = logging.get_logger(__name__)
-@@ -543,7 +544,6 @@
+@@ -142,9 +143,7 @@
+         self.eos_token_id: list[int] | int | None = kwargs.pop("eos_token_id", None)
+ 
+         # Metadata
+-        self._commit_hash: str | None = kwargs.pop("_commit_hash", None)
+-        self._from_model_config: bool | None = kwargs.pop("_from_model_config", None)
+-        self.transformers_version: str | None = kwargs.pop("transformers_version", None)
++        self._init_origin(kwargs)
+ 
+         # kwargs must be empty at this point. If it is not, then it received unexpected kwargs.
+         if len(kwargs) > 0:
+@@ -543,7 +542,6 @@
      Mixin class for DiffusionGemma generation. Contains all the model-level methods.
      """
  
@@ -273,7 +284,7 @@
      @torch.no_grad()
      def generate(
          self,
-@@ -820,13 +820,14 @@
+@@ -820,13 +818,14 @@
          # 2. Finalize and return
          if streamer is not None:
              streamer.end()
@@ -295,7 +306,7 @@
  
      @staticmethod
      def _compute_tokens_per_forward(
-@@ -983,7 +984,7 @@
+@@ -983,7 +982,7 @@
          # (The same applies to the self-conditioning logits)
          self_conditioning_logits = model_kwargs.pop("self_conditioning_logits", None)
  
@@ -304,7 +315,7 @@
              config=self.config,
              inputs_embeds=current_canvas.unsqueeze(-1),  # we only need a dummy tensor with the same shape[:2] here
              cache=cache,
-@@ -1035,7 +1036,7 @@
+@@ -1035,7 +1034,7 @@
          processed_logits = logits_processor(input_ids, raw_logits, cur_step=cur_step)
          probs = torch.softmax(processed_logits, dim=-1, dtype=torch.float32)
          # `torch.multinomial` only works on 2D tensors, so we flatten/unflatten
@@ -313,7 +324,7 @@
          batch_size, canvas_length = current_canvas.shape
          denoiser_canvas = torch.multinomial(probs.view(-1, vocab_size), num_samples=1)
          denoiser_canvas = denoiser_canvas.squeeze(-1).view(batch_size, canvas_length)
-@@ -1060,7 +1061,7 @@
+@@ -1060,7 +1059,7 @@
              finished_denoising |= diffusion_stopping_criteria(new_argmax_canvas, processed_logits)
  
          # 1.c.v Use the output logits as self-conditioning logits for the next step.
@@ -322,7 +333,7 @@
          self_conditioning_logits = processed_logits.to(embeddings_dtype)
  
          return (
-@@ -1223,7 +1224,7 @@
+@@ -1223,7 +1222,7 @@
          return EntropyBoundSampler(
              config=generation_config.sampler_config,
              canvas_length=self.config.canvas_length,
@@ -331,7 +342,7 @@
              max_denoising_steps=generation_config.max_denoising_steps,
          )
  
-@@ -1259,51 +1260,25 @@
+@@ -1259,51 +1258,25 @@
  
          return encoder_forward_after_prefill, decoder_forward, sampler, diffusion_stopping_criteria
  

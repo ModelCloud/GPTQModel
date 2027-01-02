@@ -4,6 +4,7 @@
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.llama.modeling_llama import (
@@ -74,6 +75,7 @@ class Jais2Model(LlamaModelBase):
 
 
 class Jais2ForCausalLM(LlamaModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     forward = LlamaForCausalLM.forward
     _tied_weights_keys = LlamaForCausalLM._tied_weights_keys
     parallel_defaults = ParallelPlan.lm_head()

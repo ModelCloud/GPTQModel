@@ -7,6 +7,8 @@ from math import sqrt
 import torch
 from torch import nn
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ...runtime import CausalLMOutputWithPast, can_return_tuple, slice_logits_to_keep
 from ...runtime import initialization as init
 from ..deepseek_v3 import modeling_deepseek_v3 as latent
@@ -87,6 +89,7 @@ class MiniCPM3Model(MiniCPM3ModelBase, granite.GraniteModel):
 
 
 class MiniCPM3ForCausalLM(MiniCPM3ModelBase, granite.GraniteForCausalLM):
+    text_traits = PAGED_TEXT
     model_class = MiniCPM3Model
 
     @can_return_tuple

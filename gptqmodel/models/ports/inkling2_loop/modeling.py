@@ -45,6 +45,7 @@ from gptqmodel_torch.inkling2_layers import (
     Inkling2LoopTopKRouter,
     run_inkling2_layers,
 )
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
 from ..native.auto.checkpoint import canonical_checkpoint_load_config
@@ -327,6 +328,7 @@ class Inkling2LoopCausalLMOutputWithPast(ModelOutput):
 
 class Inkling2LoopForCausalLM(Inkling2LoopModelBase, GenerationMixin):
     """Text-only head: ``embed`` and ``unembed`` are separate checkpoint tensors."""
+    text_traits = PAGED_TEXT
 
     config_class = Inkling2LoopTextConfig
     config: Inkling2LoopTextConfig
@@ -488,6 +490,7 @@ class Inkling2LoopModel(Inkling2LoopModelBase):
 
 class Inkling2LoopForConditionalGeneration(Inkling2LoopModelBase, GenerationMixin):
     """Image-text model with a language modeling head."""
+    text_traits = PAGED_TEXT
 
     config_class = Inkling2LoopConfig
     config: Inkling2LoopConfig

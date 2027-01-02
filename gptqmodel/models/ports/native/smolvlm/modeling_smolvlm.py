@@ -3,11 +3,11 @@
 
 import torch
 from torch import nn
-from ...runtime import GenerationMixin
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
 from gptqmodel_torch.vision_patches import merge_square_patches
 
-from ...runtime import MultimodalBaseModelOutputWithPast, MultimodalCausalLMOutputWithPast
+from ...runtime import GenerationMixin, MultimodalBaseModelOutputWithPast, MultimodalCausalLMOutputWithPast
 from ..clip.modeling_clip import CLIPMLP, CLIPAttn
 from ..deepseek_vl.modeling_deepseek_vl import ImageTokenDecoder
 from ..idefics2.modeling_idefics2 import (
@@ -118,6 +118,7 @@ class SmolVLMModel(Idefics2Model, SmolVLMModelBase):
 
 
 class SmolVLMForConditionalGeneration(Idefics2ForConditionalGeneration, SmolVLMModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     config_class = SmolVLMConfig
     decoder_type = SmolVLMModel
     output_type = SmolVLMCausalLMOutputWithPast

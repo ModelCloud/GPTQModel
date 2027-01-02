@@ -4,6 +4,7 @@ from dataclasses import replace
 from torch import nn
 
 from gptqmodel.capabilities import FEATURE
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..hy_v4_vl.checkpoint import checkpoint_mapping
 from ..hy_v4_vl.configuration import HYV4VLTextConfig
@@ -44,6 +45,7 @@ class HYV4Model(HYV4VLTextModel):
 
 
 class HYV4ForCausalLM(DeepseekV32ForCausalLM):
+    text_traits = PAGED_TEXT
     _can_set_experts_implementation = HYV4VLTextModel._can_set_experts_implementation
     config_class = HYV4Config
     strict_fp32_patterns = [*HYV4Model.strict_fp32_patterns, "lm_head"]

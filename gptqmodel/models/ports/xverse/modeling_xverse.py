@@ -12,6 +12,7 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
 from gptqmodel_torch.init_state import is_initialized
 from gptqmodel_torch.nn import inverse_rms
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
@@ -330,6 +331,7 @@ class XverseModel(XverseModelBase):
 
 
 class XverseForCausalLM(XverseModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):

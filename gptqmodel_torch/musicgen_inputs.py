@@ -5,6 +5,8 @@
 import torch
 from torch.nn import functional as F
 
+from .audio_traits import AudioGeneration
+
 
 def musicgen_positions(x, past):
     half = x.shape[-1] // 2
@@ -52,7 +54,7 @@ class MusicgenInputPreparation:
                 attention_mask = torch.cat([attention_mask, attention_mask])
         encoder = kwargs.get("encoder_hidden_states")
         encoder_mask = kwargs.get("encoder_attention_mask")
-        if self.codebook_config.model_type == "musicgen_melody_decoder" and cache is not None and cache.get_seq_length():
+        if self.audio_generation is AudioGeneration.MELODY_CODEBOOK and cache is not None and cache.get_seq_length():
             if attention_mask is not None and encoder is not None:
                 prefix = (encoder_mask if encoder_mask is not None else attention_mask.new_ones(encoder.shape[:2]))
                 attention_mask = attention_mask.reshape(encoder.shape[0], -1, attention_mask.shape[-1])[:, 0]

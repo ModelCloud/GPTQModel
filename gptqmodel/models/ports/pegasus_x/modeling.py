@@ -9,6 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import FEATURE, FLASH, SDPA
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
 from ..native.bart.modeling_bart import BartModel, BartScaledWordEmbedding, shift_tokens_right
@@ -177,6 +178,7 @@ class PegasusXModel(BartModel):
 
 
 class PegasusXForConditionalGeneration(TypedModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     config_class = PegasusXConfig
     base_model_prefix = "model"
     attn_features = SDPA

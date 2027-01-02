@@ -9,6 +9,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.nn import rms_norm
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...rope_parameters import ROPE_INIT_FUNCTIONS
 from ...runtime import (
@@ -85,7 +86,7 @@ class Lfm2ShortConv(nn.Module):
 
 
 class Lfm2Attn(nn.Module):
-    def __init__(self, c, index):
+    def __init__(self, c, index, *, gate_activation=torch.sigmoid):
         super().__init__()
         self.config = c
         self.layer_idx = index
@@ -100,18 +101,14 @@ class Lfm2Attn(nn.Module):
         self.sliding_window = (
             c.sliding_window if c.layer_types[index] == "sliding_attention" else None
         )
-        self.modern = c.model_type in ("lfm3", "laguna")
         bias = c.attention_bias
         self.q = nn.Linear(h, q, bias=bias)
         self.k = nn.Linear(h, kv, bias=bias)
         self.v = nn.Linear(h, kv, bias=bias)
-        output = nn.Linear(q, h, bias=bias)
-        q_norm = Lfm2RMSNorm(self.head_dim, eps=c.norm_eps)
-        k_norm = Lfm2RMSNorm(self.head_dim, eps=c.norm_eps)
-        if self.modern:
-            self.out, self.q_norm, self.k_norm = output, q_norm, k_norm
-        else:
-            self.out, self.q_norm, self.k_norm = output, q_norm, k_norm
+        self.out = nn.Linear(q, h, bias=bias)
+        self.q_norm = Lfm2RMSNorm(self.head_dim, eps=c.norm_eps)
+        self.k_norm = Lfm2RMSNorm(self.head_dim, eps=c.norm_eps)
+        self.gate_activation = gate_activation
         self.g_proj = None
         if c.attention_gate_mode is not None:
             self.element_gate = c.attention_gate_mode == "per-element"
@@ -123,9 +120,8 @@ class Lfm2Attn(nn.Module):
         def project(linear):
             return linear(x).view(*x.shape[:2], -1, self.head_dim).transpose(1, 2)
 
-        q_norm, k_norm = (self.q_norm, self.k_norm) if self.modern else (self.q_norm, self.k_norm)
-        q = q_norm(project(self.q))
-        k = k_norm(project(self.k))
+        q = self.q_norm(project(self.q))
+        k = self.k_norm(project(self.k))
         if position_embeddings is None:
             positions = kwargs.get("position_ids")
             if positions is None:
@@ -153,11 +149,9 @@ class Lfm2Attn(nn.Module):
             **kwargs,
         )
         if self.g_proj is not None:
-            gate = self.g_proj(x)
-            gate = F.softplus(gate) if self.config.model_type == "laguna" else gate.sigmoid()
+            gate = self.gate_activation(self.g_proj(x))
             y = y * (gate.view_as(y) if self.element_gate else gate.unsqueeze(-1))
-        output = self.out if self.modern else self.out
-        return output(y.reshape(*x.shape[:2], -1)), attn
+        return self.out(y.reshape(*x.shape[:2], -1)), attn
 
 
 class Lfm2DecoderLayer(GradientCheckpointingLayer):
@@ -325,6 +319,7 @@ class Lfm2Model(Lfm2ModelBase):
 
 
 class Lfm2ForCausalLM(Lfm2ModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     model_class = Lfm2Model
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 

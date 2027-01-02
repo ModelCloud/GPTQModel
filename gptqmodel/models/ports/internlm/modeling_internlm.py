@@ -12,6 +12,7 @@ from torch import nn
 
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.nn import inverse_rms
+from gptqmodel_torch.text_traits import TextTraits
 
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
@@ -295,6 +296,7 @@ class InternLMModel(InternLMModelBase):
 
 
 class InternLMForCausalLM(InternLMModelBase, GenerationMixin):
+    text_traits = TextTraits(full_prefill=True)
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):

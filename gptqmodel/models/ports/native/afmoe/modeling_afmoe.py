@@ -6,6 +6,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.mixtral import select_expert_scores
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     DynamicCache,
@@ -208,4 +209,5 @@ class AfmoeModel(AfmoeModelBase, mla.DeepseekV3Model):
 
 
 class AfmoeForCausalLM(AfmoeModelBase, mla.DeepseekV3ForCausalLM):
+    text_traits = PAGED_TEXT
     decoder_class = AfmoeModel

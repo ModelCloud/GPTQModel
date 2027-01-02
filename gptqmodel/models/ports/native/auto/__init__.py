@@ -18,6 +18,7 @@ from torch import nn
 from gptqmodel_torch.checkpoint_keys import TOKEN_EMBEDDING_ALIASES
 from gptqmodel_torch.checkpoint_metadata import read_model_config_metadata
 from gptqmodel_torch.checkpoint_paths import validate_checkpoint_auth, validate_checkpoint_load_options
+from gptqmodel_torch.text_traits import PAGED_TEXT
 from gptqmodel_torch.tokenization._framework import register_asset_loaders as _register_asset_loaders
 from gptqmodel_torch.tokenization._hf_assets import (
     register_owned_providers as _register_owned_providers,
@@ -454,6 +455,7 @@ class NativeModel(_NativeModel):
 
 
 class NativeForCausalLM(_NativeModel):
+    text_traits = PAGED_TEXT
     _table, _kind = _local.CAUSAL_LM, "causal LM"
 
 

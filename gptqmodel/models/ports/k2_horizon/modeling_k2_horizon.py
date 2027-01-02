@@ -28,6 +28,7 @@ from gptqmodel_torch.mixtral import apply_experts
 from gptqmodel_torch.nn import rms_norm
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
 from gptqmodel_torch.router_loss import masked_load_balancing_loss as load_balancing_loss_func
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
 from ..native.dense_mlp import ActivatedGatedMLP
@@ -692,6 +693,7 @@ class K2HorizonModel(K2HorizonModelBase):
 
 
 class K2HorizonForCausalLM(K2HorizonModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     # _tp_plan = {"lm_head": "colwise_rep"}
     # _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}

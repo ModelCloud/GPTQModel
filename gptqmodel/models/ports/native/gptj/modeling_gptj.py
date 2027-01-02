@@ -11,6 +11,7 @@ from gptqmodel_torch.gptj_ops import apply_rotary_pos_emb as apply_rotary_pos_em
 from gptqmodel_torch.gptj_ops import create_sinusoidal_positions as create_sinusoidal_positions
 from gptqmodel_torch.gptj_ops import eager_attn_forward
 from gptqmodel_torch.gptj_ops import rotate_every_two as rotate_every_two
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     BaseModelOutputWithPast,
@@ -204,6 +205,7 @@ class GPTJModel(GPTJModelBase):
 
 
 class GPTJForCausalLM(GPTJModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head(fsdp=False)
 

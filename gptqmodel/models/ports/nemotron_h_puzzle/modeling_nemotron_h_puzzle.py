@@ -18,6 +18,7 @@ from gptqmodel.capabilities import FEATURE, FLASH
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
 from gptqmodel_torch.attention import expanded_eager_attn as eager_attn_forward
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...dispatch import is_dispatch_cache
 from ..native.nemotron_h.modeling_nemotron_h import (
@@ -275,6 +276,8 @@ class NemotronHPuzzleModel(NemotronHPuzzleModelBase):
 
 
 class NemotronHPuzzleForCausalLM(NemotronHPuzzleModelBase, GenerationMixin):
+    supports_default_dynamic_cache = False
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.embeddings.weight"}
 
     def __init__(self, config):
@@ -282,10 +285,6 @@ class NemotronHPuzzleForCausalLM(NemotronHPuzzleModelBase, GenerationMixin):
         self.model = NemotronHPuzzleModel(config)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
-
-    @classmethod
-    def _supports_default_dynamic_cache(cls):
-        return False
 
     def _prepare_cache_for_generation(self, generation_config, *args, **kwargs):
         if generation_config.cache_implementation is not None:

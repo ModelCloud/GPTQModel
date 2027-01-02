@@ -29,6 +29,7 @@ from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F4
 from gptqmodel_torch.attention import expanded_eager_attn as eager_attn_forward
 from gptqmodel_torch.init_state import is_initialized
 from gptqmodel_torch.nn import rms_norm
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
@@ -47,7 +48,7 @@ from ..runtime import (
     merge_with_config_defaults,
 )
 from ..runtime import initialization as init
-from .configuration_bailing import BailingConfig, is_native_hybrid
+from .configuration_bailing import BailingConfig, LayerAttn, is_native_hybrid
 
 
 class RMSNorm(nn.Module):
@@ -335,15 +336,6 @@ class LinearAttn(DenseAttn):
         return self.out(out), None
 
 
-def is_linear_layer(config, layer_idx):
-    """Ling 2.5 hybrid: every `layer_group_size`-th main layer is MLA, the rest lightning attention."""
-    return (
-        config.model_type == "bailing_hybrid" and layer_idx < config.layers_hidden
-        and (layer_idx + 1) % config.layer_group_size != 0
-        and layer_idx < config.layers_hidden // config.layer_group_size * config.layer_group_size
-    )
-
-
 class BailingRecurrentLayer(LinearAttnLayer):
     """Lightning-attention state: a native linear-attention cache layer without conv state."""
 
@@ -380,8 +372,8 @@ class BailingCache(Cache):
 
     def __init__(self, config):
         layers = [
-            BailingRecurrentLayer() if is_linear_layer(config, idx) else DynamicLayer()
-            for idx in range(config.layers_hidden + config.nextn_predict_layers)
+            BailingRecurrentLayer() if kind is LayerAttn.RECURRENT else DynamicLayer()
+            for kind in config.layer_attn
         ]
         super().__init__(layers=layers)
         self.incomplete = False
@@ -398,9 +390,12 @@ class LingLayer(GradientCheckpointingLayer):
         super().__init__()
         self.layer_idx = layer_idx
         mtp = self.is_mtp
-        hybrid = config.model_type == "bailing_hybrid"
-        linear = is_linear_layer(config, layer_idx)
-        attn_cls = LinearAttn if linear else MLAttn if hybrid or config.q_lora_rank is not None else DenseAttn
+        self.attn_kind = config.layer_attn[layer_idx]
+        attn_cls = {
+            LayerAttn.DENSE: DenseAttn,
+            LayerAttn.RECURRENT: LinearAttn,
+            LayerAttn.LATENT: MLAttn,
+        }[self.attn_kind]
         self.self_attn = attn_cls(config, layer_idx)
         self.input_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -503,7 +498,7 @@ class BailingModel(BailingModelBase):
         ])
         self.norm = RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = RotaryEmbedding(config)
-        self.has_mla_rotary = any(isinstance(layer.self_attn, MLAttn) for layer in self.layers)
+        self.has_mla_rotary = LayerAttn.LATENT in config.layer_attn
         if self.has_mla_rotary:
             self.rotary_emb_mla = RotaryEmbedding(config, mla=True)
         self.post_init()
@@ -555,9 +550,9 @@ class BailingModel(BailingModelBase):
                 mtp_ids = torch.roll(mtp_ids, -1, -1).clone()
                 mtp_ids[:, -1] = 0
                 embeds = self.token_embedding(mtp_ids)
-            linear = isinstance(layer.self_attn, LinearAttn)
+            linear = layer.attn_kind is LayerAttn.RECURRENT
             hidden = layer(
-                hidden, position_embeddings=mla_positions if isinstance(layer.self_attn, MLAttn) else positions,
+                hidden, position_embeddings=mla_positions if layer.attn_kind is LayerAttn.LATENT else positions,
                 attention_mask=attention_mask if linear else causal_mask, cache=active_cache, input_embeds=embeds,
             )
             if idx == self.config.layers_hidden - 1:
@@ -573,6 +568,7 @@ class BailingModel(BailingModelBase):
 
 
 class BailingForCausalLM(BailingModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     @classmethod

@@ -5,9 +5,11 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from ...runtime import use_experts_implementation
 
-from ...runtime import MoeCausalLMOutputWithPast, MoeModelOutputWithPast, OutputRecorder
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
+from ...runtime import MoeCausalLMOutputWithPast, MoeModelOutputWithPast, OutputRecorder, use_experts_implementation
+from ...runtime import initialization as init
 from ..lfm2.modeling_lfm2 import (
     Lfm2Attn,
     Lfm2DecoderLayer,
@@ -17,7 +19,6 @@ from ..lfm2.modeling_lfm2 import (
     Lfm2ModelBase,
 )
 from .configuration_lfm2_moe import Lfm2MoeConfig
-from ...runtime import initialization as init
 
 
 @use_experts_implementation
@@ -112,6 +113,7 @@ class Lfm2MoeModel(Lfm2Model, Lfm2MoeModelBase):
 
 
 class Lfm2MoeForCausalLM(Lfm2ForCausalLM, Lfm2MoeModelBase):
+    text_traits = PAGED_TEXT
     config_class = Lfm2MoeConfig
     model_class = Lfm2MoeModel
 

@@ -41,6 +41,6 @@ class FastVlmConfig(LlavaConfig):
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
         if self.vision_config.model_type != "timm_wrapper":
-            raise ValueError("FastVLM requires a timm spatial vision tower")
+            raise ValueError("FastVLM requires a spatial vision tower with a timm_wrapper checkpoint config")
         if self.vision_feature_layer != -1 or self.vision_feature_select_strategy != "full":
             raise ValueError("FastVLM requires the full final vision feature map")

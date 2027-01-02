@@ -5,6 +5,8 @@ from math import isqrt
 
 from torch import nn
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ..internvl_chat.modeling_intern_vit import DropPath
 from ..native.internvl.modeling_internvl import (
     InternVLForConditionalGeneration,
@@ -135,6 +137,7 @@ class QianfanOCRModel(InternVLModel):
 
 
 class QianfanOCRForConditionalGeneration(InternVLForConditionalGeneration):
+    text_traits = PAGED_TEXT
     config_class = QianfanOCRConfig
     _owns_checkpoint_key_normalization = True
     decoder_type = QianfanOCRModel

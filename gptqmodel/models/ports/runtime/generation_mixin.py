@@ -396,6 +396,10 @@ class GenerationMixin(ContinuousMixin):
 
     # Should be overwritten by models that can generate non-text output
     output_modalities = ("text",)
+    supports_default_dynamic_cache = True
+    preserve_decoder_prefix = False
+    provides_shared_kv_states = False
+    consumes_shared_kv_states = False
 
     def configure_generation(
         self: "ModelBase",
@@ -935,18 +939,7 @@ class GenerationMixin(ContinuousMixin):
         # no user input -> use decoder_start_token_id as decoder_input_ids
         if decoder_input_ids is None:
             decoder_input_ids = decoder_start_token_id
-        # exception: Donut checkpoints have task-specific decoder starts and don't expect a BOS token. Note that the
-        # original checkpoints can't be detected through `self.__class__.__name__.lower()`, needing custom logic.
-        # See: https://github.com/huggingface/transformers/pull/31470
-        elif "donut" in self.__class__.__name__.lower() or (
-            self.config.model_type == "vision-encoder-decoder" and "donut" in self.config.encoder.model_type.lower()
-        ):
-            pass
-        elif self.config.model_type == "whisper":
-            pass
-        # user input but doesn't start with decoder_start_token_id -> prepend decoder_start_token_id (and adjust
-        # decoder_attention_mask if provided)
-        elif (decoder_input_ids[:, 0] != decoder_start_token_id[:, 0]).all().item():
+        elif not self.preserve_decoder_prefix and (decoder_input_ids[:, 0] != decoder_start_token_id[:, 0]).all().item():
             decoder_input_ids = torch.cat([decoder_start_token_id, decoder_input_ids], dim=-1)
             if "decoder_attention_mask" in model_kwargs:
                 decoder_attention_mask = model_kwargs["decoder_attention_mask"]
@@ -1171,18 +1164,9 @@ class GenerationMixin(ContinuousMixin):
                 logits_processor=logits_processor,
                 model_kwargs=model_kwargs,
             )
-        # SinglePositionMultiTokenCandidateGenerator requires a target model that can provide, and an assistant model that
-        # can work from a shared_kv_states dictionary. Currently, the only models that can provide this are Gemma 3n and
-        # Gemma 4, and the only model that can work from it is a Gemma 4 Assistant
-        elif assistant_model is not None and assistant_model.__class__.__name__.startswith(
-            ("Gemma4Assistant", "Gemma4UnifiedAssistant")
-        ):
-            if not self.__class__.__name__.startswith(("Gemma4", "Gemma3n")):
-                raise ValueError(
-                    f"Expected class name to start with Gemma4 or Gemma3n. Got {self.__class__.__name__}."
-                    " Gemma4Assistant models require a target model that provides a shared_kv_states dictionary."
-                    " Currently, only Gemma4 and Gemma3n provide a shared_kv_states dictionary."
-                )
+        elif getattr(assistant_model, "consumes_shared_kv_states", False):
+            if not self.provides_shared_kv_states:
+                raise ValueError("This assistant requires a target model that provides shared_kv_states.")
 
             candidate_generator = SinglePositionMultiTokenCandidateGenerator(
                 assistant_model=assistant_model,
@@ -2046,28 +2030,6 @@ class GenerationMixin(ContinuousMixin):
 
         return cache
 
-    @classmethod
-    def _supports_default_dynamic_cache(cls: type["ModelBase"]) -> bool:
-        """
-        Return `True` if current model can use a `DynamicCache` instance when initializing the `cache`.
-        """
-        # NOTE: remove xlnet/reformer when the models are deprecated, non-standard model architecture/cache name
-        unsupported_model_names = (
-            "reformer",
-            "minimax",
-            "xlnet",
-            "rwkv",
-            "xlstm",
-        )
-        # The "minimax" exclusion targets the original linear-attention MiniMax (custom cache); the later
-        # MiniMax M2 / M3 are standard attention models that use the regular Dynamic/Static caches.
-        name = cls.__name__.lower()
-        return (
-            "minimaxm2" in name
-            or "minimaxm3" in name
-            or all(unsupported_name not in name for unsupported_name in unsupported_model_names)
-        )
-
     def _prepare_cache_for_generation(
         self: "ModelBase",
         generation_config: GenerationConfig,
@@ -2102,7 +2064,7 @@ class GenerationMixin(ContinuousMixin):
             return
 
         # Quick escape route 3: model that supply it in `prepare_inputs_for_generation` (mamba, zamba, ...)
-        if not self._supports_default_dynamic_cache():
+        if not self.supports_default_dynamic_cache:
             if generation_config.cache_implementation is not None:
                 logger.warning_once(
                     "This model does not support `Cache` instances. `cache_implementation` (set to "
@@ -2138,7 +2100,7 @@ class GenerationMixin(ContinuousMixin):
                 model_kwargs=model_kwargs,
             )
         elif generation_config.cache_implementation == "quantized":
-            if self.config.is_encoder_decoder or not self._supports_default_dynamic_cache():
+            if self.config.is_encoder_decoder or not self.supports_default_dynamic_cache:
                 raise ValueError(
                     "This model does not support the quantized cache. If you want your model to support quantized "
                     "cache, please open an issue and tag @zucchini-nlp."

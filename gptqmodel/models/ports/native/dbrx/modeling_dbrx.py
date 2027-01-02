@@ -9,6 +9,7 @@ from torch.nn import functional as F
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import dbrx_activation
 from gptqmodel_torch.nn import dbrx_topk
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...dbrx_ops import apply_rotary_pos_emb, eager_attn_forward, load_balancing_loss_func, router_query_mask
 from ...runtime import (
@@ -207,6 +208,7 @@ class DbrxModel(DbrxModelBase):
 
 
 class DbrxForCausalLM(DbrxModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     def __init__(self, config):
         super().__init__(config)
         self.transformer = DbrxModel(config)

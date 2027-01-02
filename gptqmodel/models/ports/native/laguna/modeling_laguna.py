@@ -9,6 +9,7 @@ from torch.nn import functional as F
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.nn import laguna_route
 from gptqmodel_torch.router_loss import load_balancing_loss_func
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     GradientCheckpointingLayer,
@@ -16,6 +17,7 @@ from ...runtime import (
     MoeModelOutputWithPast,
     OutputRecorder,
 )
+from ...runtime import initialization as init
 from ..dense_mlp import ActivatedGatedMLP
 from ..lfm2.modeling_lfm2 import Lfm2Attn, Lfm2RMSNorm, Lfm2RotaryEmbedding
 from ..lfm2_moe.modeling_lfm2_moe import (
@@ -26,7 +28,6 @@ from ..lfm2_moe.modeling_lfm2_moe import (
     Lfm2MoeTopKRouter,
 )
 from .configuration_laguna import LagunaConfig
-from ...runtime import initialization as init
 
 
 class LagunaMLP(ActivatedGatedMLP):
@@ -68,7 +69,7 @@ class LagunaSparseMoeBlock(nn.Module):
 class LagunaDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, c, i):
         super().__init__()
-        self.self_attn = Lfm2Attn(c, i)
+        self.self_attn = Lfm2Attn(c, i, gate_activation=F.softplus)
         self.mlp = LagunaMLP(c, c.intermediate_size) if c.mlp_layer_types[i] == "dense" else LagunaSparseMoeBlock(c)
         self.input_layernorm = Lfm2RMSNorm(c.hidden_size, eps=c.rms_norm_eps)
         self.post_attn_layernorm = Lfm2RMSNorm(c.hidden_size, eps=c.rms_norm_eps)
@@ -110,6 +111,7 @@ class LagunaModel(Lfm2MoeModel, LagunaModelBase):
 
 
 class LagunaForCausalLM(Lfm2MoeForCausalLM, LagunaModelBase):
+    text_traits = PAGED_TEXT
     config_class = LagunaConfig
     model_class = LagunaModel
 

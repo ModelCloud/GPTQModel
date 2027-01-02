@@ -10,6 +10,7 @@ from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.gemma4_media import Gemma4UnifiedMultimodalEmbedder, Gemma4UnifiedVisionEmbedder
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     BaseModelOutputWithPast,
@@ -291,6 +292,8 @@ class Gemma4UnifiedCausalLMOutputWithPast(MultimodalCausalLMOutputWithPast):
 
 
 class Gemma4UnifiedForCausalLM(Gemma4UnifiedModelBase, GenerationMixin):
+    provides_shared_kv_states = True
+    text_traits = PAGED_TEXT
     config_class = Gemma4UnifiedTextConfig
     text_class = Gemma4UnifiedTextModel
     output_class = Gemma4UnifiedCausalLMOutputWithPast
@@ -509,7 +512,6 @@ def resolve_gemma4_attn_masks(
     if policy not in (None, False, "vision", "all"):
         raise ValueError(f"Unsupported Gemma 4 use_bidirectional_attention policy: {policy!r}")
 
-    is_regular_gemma4 = config.model_type == "gemma4" or text_config.model_type == "gemma4_text"
     declared = layer_types if layer_types is not None else text_config.layer_types
     patterns = tuple(dict.fromkeys(declared)) if declared else ("full_attention", "sliding_attention")
 
@@ -518,7 +520,7 @@ def resolve_gemma4_attn_masks(
         groups = _gemma4_vision_groups(mm_token_type_ids.to(device=inputs_embeds.device))
 
     masks = {}
-    if groups is not None and is_regular_gemma4:
+    if groups is not None and text_config.local_only_vision_bidirectionality:
         # Regular Gemma 4 permits future vision tokens only in local layers;
         # past tokens, including other tokens in that image, obey the window.
         size = groups.size(-1)
@@ -572,6 +574,8 @@ def _multimodal_masks(config, inputs_embeds, attention_mask, cache, position_ids
 
 
 class Gemma4UnifiedForConditionalGeneration(Gemma4UnifiedModelBase, GenerationMixin):
+    provides_shared_kv_states = True
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
     output_class = Gemma4UnifiedCausalLMOutputWithPast
     model_class = Gemma4UnifiedModel

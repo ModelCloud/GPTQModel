@@ -7,6 +7,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     DynamicCache,
@@ -181,6 +182,7 @@ class GraniteMoeHybridModel(GraniteMoeHybridModelBase):
 
 
 class GraniteMoeHybridForCausalLM(GraniteMoeHybridModelBase, granite.GraniteMoeForCausalLM):
+    text_traits = PAGED_TEXT
     model_class = GraniteMoeHybridModel
 
 

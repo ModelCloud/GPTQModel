@@ -11,6 +11,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     BaseModelOutputWithPooling,
@@ -337,6 +338,7 @@ class Kimi_K25Model(Kimi_K25ModelBase):
 
 
 class Kimi_K25ForConditionalGeneration(Kimi_K25ModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
 
     def __init__(self, config):

@@ -735,3 +735,45 @@ bitwise. Attention RMSE against FP64 was 0.000248 for the full mask and
 both. Independent greedy generation matched 230 of 1,028 tokens including
 the first token per prompt. These synthetic checks test execution behavior.
 They cannot establish quality or expected throughput on trained checkpoints.
+
+## Declaring a decoder for continuous inference
+
+A checkpoint name selects the loader. The loaded generation head declares
+its execution requirements. A concrete causal head with ordinary paged KV
+can set `text_traits = PAGED_TEXT`. Each derived head must declare its own
+contract so a classifier cannot inherit a generation path by accident.
+
+Use `TextTraits` for independent requirements. For example, a recurrent
+decoder can consume only the current query mask while retaining its own
+state per request.
+
+```python
+from gptqmodel_torch.text_traits import StateLayout, TextTraits
+
+text_traits = TextTraits(
+    state=StateLayout.TENSOR_LIST,
+    state_slots=5,
+    query_only_mask=True,
+    full_prefill=True,
+)
+```
+
+A head can expose a property that resolves these traits from its loaded
+layers. Qwen3 MoE checks the routing implementation of each active expert
+layer before permitting device decode. The scheduler binds the result at
+dispatch setup. Kernel and workspace checks still apply to each graph.
+
+Declare conditional inputs separately with `ConditionalInputTraits`.
+The text decoder path can differ from the path for media requests.
+Visual preparation specifies how images become decoder inputs. Audio
+and diffusion heads declare their own generation strategies.
+
+Within a model, declare each layer's behavior at construction. For example,
+Bailing's `layer_attn` sequence can mix dense, latent and recurrent layers.
+The same sequence determines the cache, rotary transforms and masks.
+Changing the checkpoint alias must leave these decisions unchanged.
+
+When adding a port, exercise the same behavior with two unrelated names,
+one incompatible declaration, and a mixed layout. Compare cached logits to
+full-context logits after reordering requests. For a new graph declaration,
+test rejection of unsupported geometry and replay against the direct path.

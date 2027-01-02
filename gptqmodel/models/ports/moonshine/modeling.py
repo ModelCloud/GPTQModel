@@ -10,6 +10,7 @@ from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_grouped_attn
 from gptqmodel_torch.nn import rotate_adjacent_pairs
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
 from ..rotary import INTERLEAVED, RotaryEmbedding
@@ -235,6 +236,7 @@ class MoonshineModel(nn.Module):
 
 
 class MoonshineForConditionalGeneration(TypedModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     config_class = MoonshineConfig
     base_model_prefix = "model"
     main_input_name = "input_values"

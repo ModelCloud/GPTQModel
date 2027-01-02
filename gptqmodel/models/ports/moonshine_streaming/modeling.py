@@ -9,6 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
 from ..moonshine.modeling import (
@@ -182,6 +183,7 @@ class MoonshineStreamingModel(nn.Module):
 
 
 class MoonshineStreamingForConditionalGeneration(MoonshineForConditionalGeneration):
+    text_traits = PAGED_TEXT
     config_class = MoonshineStreamingConfig
     backbone_class = MoonshineStreamingModel
     no_split_modules = [MoonshineStreamingEncoderLayer.__name__, MoonshineDecoderLayer.__name__]

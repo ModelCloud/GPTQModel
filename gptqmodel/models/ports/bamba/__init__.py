@@ -4,6 +4,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.ssd_config import BambaMixerConfig
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...dispatch import is_dispatch_cache
 from ..configuration_group import GroupedConfigMixin
@@ -122,6 +123,7 @@ class BambaModel(GraniteMoeHybridModelBase):
 
 
 class BambaForCausalLM(LlamaModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     forward = LlamaForCausalLM.forward
     _tied_weights_keys = LlamaForCausalLM._tied_weights_keys
     parallel_defaults = ParallelPlan.lm_head(fsdp=False)

@@ -27,6 +27,8 @@ from torch import nn
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
+from gptqmodel_torch.media_config import ConditionalInputTraits
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
 from ..native.lfm2.modeling_lfm2 import Lfm2Model
@@ -724,6 +726,15 @@ class Lfm3OmniGenerationMode(str, Enum):
     """
 )
 class Lfm3OmniForConditionalGeneration(Lfm3OmniModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
+    @property
+    def conditional_input_traits(self):
+        config = self.config
+        return ConditionalInputTraits(suppress_token_ids=(
+            config.audio_token_id, config.audio_out_token_id, config.image_token_id,
+            config.video_token_id, config.mixed_start_token_id, config.audio_start_token_id,
+        ))
+
     # Trainer counts text labels only; the joint loss also supervises speech frames.
     accepts_loss_kwargs = False
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}

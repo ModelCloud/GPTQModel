@@ -6,6 +6,7 @@ import math
 import torch
 from torch import nn
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
 from gptqmodel_torch.trocr_positions import TokenPositions as _TokenPositions
 
 from ..native.bart.modeling_bart import BartAttn, BartDecoderLayer, BartModelBase, BartScaledWordEmbedding
@@ -148,6 +149,7 @@ class _Decoder(BartModelBase):
 
 
 class DecoderForCausalLM(BartModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.decoder.token_embedding.weight"}
     no_split_modules = ["BartDecoderLayer", "XGLMDecoderLayer"]
     head_name = "lm_head"
@@ -188,39 +190,48 @@ class DecoderForCausalLM(BartModelBase, GenerationMixin):
 
 
 class BigBirdPegasusForCausalLM(DecoderForCausalLM):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = None
     config_class = BigBirdPegasusConfig
 
 
 class BlenderbotForCausalLM(DecoderForCausalLM):
+    text_traits = PAGED_TEXT
     config_class = BlenderbotConfig
 
 
 class BlenderbotSmallForCausalLM(DecoderForCausalLM):
+    text_traits = PAGED_TEXT
     config_class = BlenderbotSmallConfig
 
 
 class MarianForCausalLM(DecoderForCausalLM):
+    text_traits = PAGED_TEXT
     config_class = MarianConfig
 
 
 class MBartForCausalLM(DecoderForCausalLM):
+    text_traits = PAGED_TEXT
     config_class = MBartConfig
 
 
 class MvpForCausalLM(DecoderForCausalLM):
+    text_traits = PAGED_TEXT
     config_class = MvpConfig
 
 
 class PegasusForCausalLM(DecoderForCausalLM):
+    text_traits = PAGED_TEXT
     config_class = PegasusConfig
 
 
 class PLBartForCausalLM(DecoderForCausalLM):
+    text_traits = PAGED_TEXT
     config_class = PLBartConfig
 
 
 class TrOCRForCausalLM(DecoderForCausalLM):
+    text_traits = PAGED_TEXT
     config_class = TrOCRConfig
     head_name = "output_projection"
     _tied_weights_keys = {"output_projection.weight": "model.decoder.token_embedding.weight"}

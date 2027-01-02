@@ -11,6 +11,7 @@ from gptqmodel_torch.attention import repeat_kv
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...residual_paths import lpcd_gqa, lpcd_residual_paths, sequential_residual_paths
 from ...rotary import RotaryEmbedding
@@ -162,6 +163,7 @@ class MistralModel(MistralModelBase):
 
 
 class MistralForCausalLM(MistralModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     decoder_class = MistralModel
 
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}

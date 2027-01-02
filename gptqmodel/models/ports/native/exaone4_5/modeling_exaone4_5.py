@@ -4,9 +4,10 @@
 
 import torch
 from torch import nn
-from ...runtime import GenerationMixin
-from ...runtime import is_flash_attn_requested
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
+from ...runtime import GenerationMixin, is_flash_attn_requested
 from .._qwen2_multimodal import CompositeModel, ConditionalGeneration
 from .._qwen2_vision import AxialRotaryEmbedding, PackedVisionModel, VisionBlock, apply_rotary_pos_emb_vision
 from ..dense_mlp import ActivatedGatedMLP
@@ -151,6 +152,7 @@ class Exaone4_5_Model(CompositeModel, Exaone4_5_ModelBase):
 
 
 class Exaone4_5_ForConditionalGeneration(ConditionalGeneration, Exaone4_5_ModelBase):
+    text_traits = PAGED_TEXT
     config_class = Exaone4_5_Config
     composite_class = Exaone4_5_Model
     _prepare_position_ids_for_generation = GenerationMixin._prepare_position_ids_for_generation

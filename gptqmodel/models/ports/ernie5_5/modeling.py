@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import torch
 
 from gptqmodel_torch.ernie5_5.model import ErnieBackbone
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
 from ..runtime import CausalLMOutputWithPast, GenerationMixin, can_return_tuple
@@ -24,6 +25,8 @@ class ErnieCausalLMOutput(CausalLMOutputWithPast):
 
 
 class Ernie5_5ForCausalLM(ErnieBackbone, TypedModelBase, GenerationMixin):
+    supports_default_dynamic_cache = False
+    text_traits = PAGED_TEXT
     config_class = Ernie5_5Config
     no_split_modules = ["ErnieDecoderLayer", "ErnieDraftLayer"]
     stateful = True
@@ -66,10 +69,6 @@ class Ernie5_5ForCausalLM(ErnieBackbone, TypedModelBase, GenerationMixin):
 
     def get_output_embeddings(self):
         return self.lm_head
-
-    @classmethod
-    def _supports_default_dynamic_cache(cls):
-        return False
 
     @can_return_tuple
     @torch.no_grad()

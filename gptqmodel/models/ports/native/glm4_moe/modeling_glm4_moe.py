@@ -5,6 +5,8 @@
 import torch
 from torch import nn
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ...runtime import OutputRecorder
 from ..deepseek_v3 import modeling_deepseek_v3 as core
 from ..gpt_neox.modeling_gpt_neox import apply_rotary_pos_emb
@@ -113,6 +115,7 @@ class Glm4MoeModel(Glm4MoeModelBase, core.DeepseekV3Model):
 
 
 class Glm4MoeForCausalLM(Glm4MoeModelBase, core.DeepseekV3ForCausalLM):
+    text_traits = PAGED_TEXT
     decoder_class = Glm4MoeModel
 
 

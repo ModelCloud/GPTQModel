@@ -5,18 +5,19 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from ...runtime import initialization as init
-from ...runtime import use_experts_implementation
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     GradientCheckpointingLayer,
     MoeCausalLMOutputWithPast,
     MoeModelOutputWithPast,
     OutputRecorder,
+    use_experts_implementation,
 )
+from ...runtime import initialization as init
 from ..cohere2.modeling_cohere2 import (
     Cohere2Attn,
     Cohere2DecoderLayer,
@@ -176,6 +177,7 @@ class Cohere2MoeModel(Cohere2Model, Cohere2MoeModelBase):
 
 
 class Cohere2MoeForCausalLM(Cohere2ForCausalLM, Cohere2MoeModelBase):
+    text_traits = PAGED_TEXT
     config_class = Cohere2MoeConfig
     decoder_model_class = Cohere2MoeModel
     lm_output_class = MoeCausalLMOutputWithPast

@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """GLM mixture-of-experts decoder built on the shared grouped router and expert kernels."""
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ...runtime import OutputRecorder
 from ..deepseek_v3 import modeling_deepseek_v3 as core
 from .configuration_glm4_moe_lite import Glm4MoeLiteConfig
@@ -63,6 +65,7 @@ class Glm4MoeLiteModel(Glm4MoeLiteModelBase, core.DeepseekV3Model):
 
 
 class Glm4MoeLiteForCausalLM(Glm4MoeLiteModelBase, core.DeepseekV3ForCausalLM):
+    text_traits = PAGED_TEXT
     decoder_class = Glm4MoeLiteModel
 
 

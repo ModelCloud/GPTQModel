@@ -8,6 +8,7 @@ from torch import nn
 
 from gptqmodel.capabilities import FEATURE
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     BaseModelOutput,
@@ -286,6 +287,7 @@ class InternVLModel(ImageTokenDecoder, InternVLModelBase):
 
 
 class InternVLForConditionalGeneration(ImageTokenGeneration, InternVLModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     decoder_type = InternVLModel
     output_type = InternVLCausalLMOutputWithPast
 

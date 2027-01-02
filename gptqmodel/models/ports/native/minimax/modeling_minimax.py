@@ -8,6 +8,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     DynamicCache,
@@ -239,12 +240,10 @@ class MiniMaxModel(MiniMaxModelBase, MixtralModel):
 
 
 class MiniMaxForCausalLM(MiniMaxModelBase, MixtralForCausalLM):
+    supports_default_dynamic_cache = False
+    text_traits = PAGED_TEXT
     decoder_class = MiniMaxModel
     forward = MixtralForCausalLM.forward
-
-    @classmethod
-    def _supports_default_dynamic_cache(cls):
-        return False
 
 
 class MiniMaxForSequenceClassification(MiniMaxModelBase, MixtralForSequenceClassification):

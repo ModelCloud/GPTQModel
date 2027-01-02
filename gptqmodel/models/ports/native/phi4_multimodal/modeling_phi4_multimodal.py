@@ -8,6 +8,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ...runtime import BaseModelOutputWithPooling, GenerationMixin, capture_outputs, create_bidirectional_mask
 from ..clip.modeling_clip import eager_attn_forward as simple_eager_attn_forward
 from ..phi3.modeling_phi3 import (
@@ -306,6 +308,7 @@ class Phi4MultimodalModel(Phi3Model, Phi4MultimodalModelBase):
 
 
 class Phi4MultimodalForCausalLM(Phi3ForCausalLM, Phi4MultimodalModelBase):
+    text_traits = PAGED_TEXT
     config_class = Phi4MultimodalConfig
 
     def __init__(self, config):

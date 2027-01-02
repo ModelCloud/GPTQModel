@@ -6,6 +6,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...residual_paths import lpcd_gqa, lpcd_residual_paths, parallel_residual_paths, sequential_residual_paths
 from ...runtime import (
@@ -156,6 +157,7 @@ class StableLmModel(DenseDecoderForward, StableLmModelBase):
 
 
 class StableLmForCausalLM(IndexedCausalLMForward, StableLmModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()
 

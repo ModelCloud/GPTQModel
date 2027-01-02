@@ -20,6 +20,7 @@ from gptqmodel.models.dispatch import is_dispatch_cache
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.paged_stream import append_stream, read_stream
+from gptqmodel_torch.text_traits import TextTraits
 
 from ..model_entry import TypedModelBase
 from ..runtime import (
@@ -591,6 +592,8 @@ class HymbaModel(HymbaModelBase):
 
 
 class HymbaForCausalLM(HymbaModelBase, GenerationMixin):
+    supports_default_dynamic_cache = False
+    text_traits = TextTraits(full_prefill=True)
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):
@@ -610,10 +613,6 @@ class HymbaForCausalLM(HymbaModelBase, GenerationMixin):
 
     def set_output_embeddings(self, value):
         self.lm_head = value
-
-    @classmethod
-    def _supports_default_dynamic_cache(cls):
-        return False
 
     @can_return_tuple
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None,

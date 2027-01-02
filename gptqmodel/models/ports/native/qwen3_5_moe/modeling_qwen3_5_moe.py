@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from torch import nn
 
 from gptqmodel.utils.leapquant import LeapQuantGenerationMixin
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     BaseModelOutputWithPooling,
@@ -29,9 +30,9 @@ from .._qwen_delta import (
 from .._qwen_hybrid import (
     HybridAttn,
     HybridDecoderLayer,
+    HybridModelBase,
     HybridMoE,
     HybridMultimodalRotaryEmbedding,
-    HybridModelBase,
     HybridRotaryEmbedding,
     HybridTextModel,
     apply_rotary_pos_emb,
@@ -121,6 +122,7 @@ class Qwen3_5MoeTextModel(HybridTextModel, Qwen3_5MoeModelBase):
 
 
 class Qwen3_5MoeForCausalLM(LeapQuantGenerationMixin, Qwen3MoeForCausalLM, Qwen3_5MoeModelBase):
+    text_traits = PAGED_TEXT
     config_class = Qwen3_5MoeTextConfig
 
     def __init__(self, config):
@@ -190,6 +192,7 @@ class Qwen3_5MoeModel(Qwen3VLModel, Qwen3_5MoeModelBase):
 
 
 class Qwen3_5MoeForConditionalGeneration(LeapQuantGenerationMixin, Qwen3VLForConditionalGeneration, Qwen3_5MoeModelBase):
+    text_traits = PAGED_TEXT
     config_class = Qwen3_5MoeConfig
     no_split_modules = Qwen3_5MoeModelBase.no_split_modules
     composite_class = Qwen3_5MoeModel

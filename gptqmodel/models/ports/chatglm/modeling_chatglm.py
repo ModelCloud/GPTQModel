@@ -13,6 +13,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.text_traits import TextTraits
 
 from ..model_entry import TypedModelBase
 from ..runtime import (
@@ -182,6 +183,12 @@ class ChatGLMModel(ChatGLMModelBase):
 
 
 class ChatGLMForConditionalGeneration(ChatGLMModelBase, GenerationMixin):
+    @property
+    def text_traits(self):
+        return TextTraits(
+            prompt_length=self.config.pre_seq_len or 0, separate_prefix=bool(self.config.pre_seq_len)
+        )
+
     _tied_weights_keys = {"transformer.output_layer.weight": "transformer.embedding.token_embedding.weight"}
 
     def __init__(self, config, empty_init=False, device=None):

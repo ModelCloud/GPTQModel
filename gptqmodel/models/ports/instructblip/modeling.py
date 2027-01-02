@@ -7,6 +7,7 @@ from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.llama_layers import TwoProjectionMLP
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..blip2.modeling import (
     Blip2Base,
@@ -164,8 +165,10 @@ class InstructBlipModel(InstructBlipMixin, Blip2Base):
 
 
 class InstructBlipForConditionalGeneration(InstructBlipMixin, Blip2ForConditionalGeneration):
+    text_traits = PAGED_TEXT
     pass
 
 
 class InstructBlipVideoForConditionalGeneration(InstructBlipForConditionalGeneration):
+    text_traits = PAGED_TEXT
     config_class = InstructBlipVideoConfig

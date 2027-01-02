@@ -9,6 +9,7 @@ from torch.nn import functional as F
 from gptqmodel_torch.deltanet_config import LaraDeltaNetConfig
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 from gptqmodel_torch.nn import rms_norm
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..configuration import ModelingConfig
 from ..configuration_group import GroupedConfigMixin
@@ -257,6 +258,7 @@ class LaraMiniModel(Qwen3MoeModelBase):
 
 
 class LaraMiniForCausalLM(Qwen3MoeForCausalLM):
+    text_traits = PAGED_TEXT
     _can_set_experts_implementation = Qwen3MoeForCausalLM._can_set_experts_implementation
     config_class = LaraMiniConfig
     no_split_modules = LaraMiniModel.no_split_modules

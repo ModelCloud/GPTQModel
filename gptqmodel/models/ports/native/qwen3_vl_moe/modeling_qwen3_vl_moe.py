@@ -4,6 +4,8 @@
 
 from dataclasses import dataclass
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ...runtime import (
     MoeModelOutputWithPast,
     MultimodalMoeBaseModelOutputWithPast,
@@ -81,6 +83,7 @@ class Qwen3VLMoeModel(Qwen3VLModel, Qwen3VLMoeModelBase):
 
 
 class Qwen3VLMoeForConditionalGeneration(Qwen3VLForConditionalGeneration, Qwen3VLMoeModelBase):
+    text_traits = PAGED_TEXT
     config_class = Qwen3VLMoeConfig
     composite_class = Qwen3VLMoeModel
     output_class = Qwen3VLMoeCausalLMOutputWithPast

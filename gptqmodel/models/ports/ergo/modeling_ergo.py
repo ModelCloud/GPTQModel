@@ -10,6 +10,7 @@ from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.ergo_ops import ErgoFP32Linear, ErgoResidualGate, ErgoRMSNorm
 from gptqmodel_torch.nn import rms_norm_with_float32_gain
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ....quantization.dtype import decode_e8m0_scale
 from ..layer_rotary import LayerRotaryEmbedding
@@ -281,6 +282,7 @@ class ErgoOutputProjection(ErgoFP32Linear):
 
 
 class ErgoForCausalLM(ErgoModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def save(self, *args, save_original_format=False, **kwargs):

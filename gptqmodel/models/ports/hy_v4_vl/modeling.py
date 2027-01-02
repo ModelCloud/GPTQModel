@@ -9,6 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import FEATURE, SDPA
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
 from ..native.auto.checkpoint import canonical_checkpoint_load_config
@@ -558,6 +559,7 @@ def language_head_output(model, outputs, labels, logits_to_keep, kwargs):
 
 
 class HYV4VLForConditionalGeneration(TypedModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     strict_fp32_patterns = [*HYV4VLTextModel.strict_fp32_patterns, "lm_head"]
     config_class = HYV4VLConfig
     input_modalities = ("text", "image", "video")

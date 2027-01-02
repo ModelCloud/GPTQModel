@@ -19,6 +19,7 @@ from torch import nn
 
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.norm import l2_norm
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
 from ..native.glm4_moe.modeling_glm4_moe import apply_rotary_pos_emb  # partial-rotary aware
@@ -634,10 +635,9 @@ class SolarOpen2Model(SolarOpen2ModelBase):
 
 
 class SolarOpen2ForCausalLM(SolarOpen2ModelBase, GenerationMixin):
-    @classmethod
-    def _supports_default_dynamic_cache(cls):
-        # `generate` would build a plain `DynamicCache`; the model creates `SolarOpen2DynamicCache` on prefill.
-        return False
+    # `generate` would build a plain `DynamicCache`; the model creates `SolarOpen2DynamicCache` on prefill.
+    supports_default_dynamic_cache = False
+    text_traits = PAGED_TEXT
 
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head(fsdp=False)

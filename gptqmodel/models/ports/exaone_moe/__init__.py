@@ -4,6 +4,8 @@
 
 from torch import nn
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ..native.cohere2_moe.modeling_cohere2_moe import Cohere2MoeModel
 from ..native.deepseek_v3.modeling_deepseek_v3 import (
     DeepseekV3MLP,
@@ -83,6 +85,7 @@ class ExaoneMoeModel(DeepseekV3ModelBase):
 
 
 class ExaoneMoeForCausalLM(Qwen3MoeForCausalLM):
+    text_traits = PAGED_TEXT
     config_class = ExaoneMoeConfig
     no_split_modules = ExaoneMoeModel.no_split_modules
     _can_record_outputs = ExaoneMoeModel._can_record_outputs

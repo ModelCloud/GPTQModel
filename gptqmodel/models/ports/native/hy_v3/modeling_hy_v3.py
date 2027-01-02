@@ -6,6 +6,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ...runtime import OutputRecorder
 from ..deepseek_v3 import modeling_deepseek_v3 as mla
 from ..dots1.modeling_dots1 import Dots1Attn
@@ -92,4 +94,5 @@ class HYV3Model(HYV3ModelBase, mla.DeepseekV3Model):
 
 
 class HYV3ForCausalLM(HYV3ModelBase, mla.DeepseekV3ForCausalLM):
+    text_traits = PAGED_TEXT
     decoder_class = HYV3Model

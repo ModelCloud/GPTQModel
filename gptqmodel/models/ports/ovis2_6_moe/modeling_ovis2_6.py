@@ -6,6 +6,9 @@
 import torch
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.media_config import ConditionalInputTraits
+from gptqmodel_torch.text_traits import PAGED_TEXT
+from gptqmodel_torch.visual_prompt import VisualPreparation
 
 from ..model_entry import TypedModelBase
 from ..native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeForCausalLM
@@ -17,6 +20,9 @@ from .vision import INDICATOR_IDS, VISUAL_ATOM_ID, Siglip2NavitModel, VisualToke
 
 
 class Ovis2_6_MoeForCausalLM(TypedModelBase, GenerationMixin):
+    visual_preparation = VisualPreparation.GRID_MERGE
+    text_traits = PAGED_TEXT
+    conditional_input_traits = ConditionalInputTraits(text_decoder_path="llm")
     config_class = Ovis2_6_Moe_Config
     base_model_prefix = "ovis2_6_moe"
     decoder_class = Qwen3MoeForCausalLM
@@ -191,6 +197,7 @@ class Ovis2_6_MoeForCausalLM(TypedModelBase, GenerationMixin):
 
 
 class Ovis2_6_NextForCausalLM(Ovis2_6_MoeForCausalLM):
+    text_traits = PAGED_TEXT
     config_class = Ovis2_6_Next_Config
     base_model_prefix = "ovis2_6_next"
     decoder_class = Qwen3NextForCausalLM

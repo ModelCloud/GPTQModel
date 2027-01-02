@@ -7,6 +7,9 @@ import warnings
 import torch
 from torch import nn
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+from gptqmodel_torch.visual_prompt import VisualPreparation
+
 from ..model_entry import TypedModelBase
 from ..native.llama.modeling_llama import LlamaForCausalLM
 from ..native.phi3.modeling_phi3 import Phi3ForCausalLM
@@ -34,6 +37,8 @@ def decoder_model_class(architecture):
 
 
 class InternVLChatModel(TypedModelBase, GenerationMixin):
+    visual_preparation = VisualPreparation.IMAGE_CONTEXT_EMBEDDINGS
+    text_traits = PAGED_TEXT
     config_class = InternVLChatConfig
     main_input_name = "input_ids"
     base_model_prefix = ""

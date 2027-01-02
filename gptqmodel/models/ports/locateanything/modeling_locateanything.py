@@ -12,6 +12,7 @@ from torch import nn
 
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.init_state import is_initialized
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
 from ..runtime import CausalLMOutputWithPast, can_return_tuple
@@ -117,6 +118,7 @@ class LocateAnythingModelBase(TypedModelBase):
 
 
 class LocateAnythingForConditionalGeneration(LocateAnythingModelBase):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"language_model.lm_head.weight": "language_model.model.token_embedding.weight"}
 
     def __init__(self, config: LocateAnythingConfig):

@@ -16,6 +16,7 @@ from torch import nn
 
 from gptqmodel_torch.power_retention import exponential_retention
 from gptqmodel_torch.power_retention import power_retention as power_retention
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
@@ -275,6 +276,8 @@ class BrumbyModel(BrumbyModelBase):
 
 
 class BrumbyForCausalLM(BrumbyModelBase, GenerationMixin):
+    supports_default_dynamic_cache = False
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):
@@ -285,10 +288,6 @@ class BrumbyForCausalLM(BrumbyModelBase, GenerationMixin):
         # The publisher's kernel prefill_chunk_size predates HF's generation
         # option of the same name. Do not silently enable HF chunking from it.
         self.generation_config.prefill_chunk_size = None
-
-    @classmethod
-    def _supports_default_dynamic_cache(cls):
-        return False
 
     def _prepare_cache_for_generation(self, generation_config, model_kwargs, *args, **kwargs):
         if generation_config.cache_implementation not in (None, "dynamic"):

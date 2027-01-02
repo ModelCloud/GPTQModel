@@ -9,6 +9,7 @@ from gptqmodel.capabilities import EAGER
 from gptqmodel_torch.mpt_layers import MptAttn, build_mpt_alibi_tensor
 from gptqmodel_torch.mpt_layers import MptBlock as _MptBlock
 from gptqmodel_torch.mpt_layers import MptMLP as MptMLP
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     BaseModelOutputWithPastAndCrossAttentions,
@@ -144,6 +145,7 @@ class MptModel(MptModelBase):
 
 
 class MptForCausalLM(TransformerCausalLMForward, MptModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()
 

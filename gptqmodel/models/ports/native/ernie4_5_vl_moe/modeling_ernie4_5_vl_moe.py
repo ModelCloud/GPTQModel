@@ -4,7 +4,8 @@ import copy
 
 import torch
 from torch import nn
-from ...runtime import get_vision_attn_seqlens, get_vision_position_ids
+
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     BaseModelOutput,
@@ -14,6 +15,8 @@ from ...runtime import (
     MultimodalMoeCausalLMOutputWithPast,
     OutputRecorder,
     capture_outputs,
+    get_vision_attn_seqlens,
+    get_vision_position_ids,
     merge_with_config_defaults,
 )
 from .. import _qwen2_vision as vision
@@ -313,6 +316,7 @@ class Ernie4_5_VLMoeModel(CompositeModel, Ernie4_5_VLMoeModelBase):
 
 
 class Ernie4_5_VLMoeForConditionalGeneration(ConditionalGeneration, Ernie4_5_VLMoeModelBase):
+    text_traits = PAGED_TEXT
     config_class = Ernie4_5_VLMoeConfig
     composite_class = Ernie4_5_VLMoeModel
     output_class = MultimodalMoeCausalLMOutputWithPast

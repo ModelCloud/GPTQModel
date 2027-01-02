@@ -11,6 +11,7 @@ from torch.nn import functional as F
 from gptqmodel.capabilities import FLASH, SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import repeat_kv
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     BaseModelOutputWithPastAndCrossAttentions,
@@ -226,6 +227,7 @@ class GPT2Model(GPT2ModelBase):
 
 
 class GPT2LMHeadModel(GPT2ModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head(fsdp=False)
 

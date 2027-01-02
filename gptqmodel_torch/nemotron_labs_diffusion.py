@@ -8,6 +8,7 @@ import torch
 
 from .checkpoint import rename_checkpoint_prefixes
 from .diffusion_dispatch import DiffusionDispatch
+from .diffusion_traits import DiffusionTraits, Sampling
 from .dispatch import ContinuousBatcher, _BatchCache, _Page, _Request
 from .ministral3 import StandaloneMinistral3
 from .model_config import _positive_int
@@ -72,6 +73,8 @@ def _select_draft_tokens(logits, missing, scheduled, threshold, temperature):
 
 
 class StandaloneNemotronLabsDiffusion(StandaloneMinistral3):
+    diffusion_traits = DiffusionTraits(Sampling.BLOCK, incremental=True)
+
     family = "nemotron_labs_diffusion"
     auxiliary_files = ("linear_spec_lora/adapter_config.json", "linear_spec_lora/adapter_model.safetensors")
     diffusion_processor_inputs = frozenset()

@@ -11,6 +11,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import FEATURE, FLASH
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..native.phi4_multimodal import modeling_phi4_multimodal as native
 from ..runtime.parallel_plan import ParallelPlan
@@ -338,6 +339,7 @@ class FeatureEmbedding(native.Phi4MultimodalFeatureEmbedding):
 
 
 class Phi4MMForCausalLM(native.Phi4MultimodalForCausalLM):
+    text_traits = PAGED_TEXT
     config_class = Phi4MMConfig
     # Device-map splitting matches class names; the wrapped legacy layers replace the native ones.
     no_split_modules = ["Phi4MMDecoderLayer", "Phi4MMAudioLayer", "Phi4MultimodalVisionEncoderLayer"]

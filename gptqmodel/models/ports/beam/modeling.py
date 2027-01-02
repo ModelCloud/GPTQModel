@@ -17,6 +17,7 @@ from gptqmodel_torch.beam import (
     beam_route,
 )
 from gptqmodel_torch.nn import softcap_logits
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
 from ..native.lfm3.modeling_lfm3 import Lfm3RotaryEmbedding
@@ -300,6 +301,7 @@ class BeamForTokenClassification(BeamModelBase):
 
 
 class BeamForCausalLM(BeamModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):

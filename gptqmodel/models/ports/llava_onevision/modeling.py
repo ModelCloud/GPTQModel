@@ -5,6 +5,8 @@
 import torch
 from torch.nn import functional as F
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ..llava_next.geometry import tile_grid
 from ..llava_next.modeling import LlavaNextConfig, LlavaNextModel, checkpoint_key
 from ..llava_next.multimodal import LlavaImageVideoForConditionalGeneration, LlavaImageVideoModel
@@ -102,5 +104,6 @@ class LlavaOnevisionModel(LlavaImageVideoModel, LlavaNextModel):
 
 
 class LlavaOnevisionForConditionalGeneration(LlavaImageVideoForConditionalGeneration):
+    text_traits = PAGED_TEXT
     config_class = LlavaOnevisionConfig
     decoder_type = LlavaOnevisionModel

@@ -4,11 +4,11 @@
 
 import torch
 from torch import nn
-from ...runtime import use_experts_implementation
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.nn import softmax_expert_topk
 from gptqmodel_torch.router_loss import load_balancing_loss_func
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     MoeCausalLMOutputWithPast,
@@ -16,10 +16,11 @@ from ...runtime import (
     OutputRecorder,
     can_return_tuple,
     merge_with_config_defaults,
+    use_experts_implementation,
 )
+from ...runtime import initialization as init
 from ..mistral import modeling_mistral as mistral
 from .configuration_mixtral import MixtralConfig
-from ...runtime import initialization as init
 
 
 class MixtralTopKRouter(nn.Module):
@@ -121,6 +122,7 @@ class MixtralModel(MixtralModelBase, mistral.MistralModel):
 
 
 class MixtralForCausalLM(MixtralModelBase, mistral.MistralForCausalLM):
+    text_traits = PAGED_TEXT
     decoder_class = MixtralModel
 
     @can_return_tuple

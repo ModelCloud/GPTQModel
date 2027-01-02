@@ -4,6 +4,7 @@
 
 from torch import nn
 
+from gptqmodel_torch.text_traits import StateLayout, TextTraits
 from gptqmodel_torch.xlstm_blocks import FeedForward as FeedForward
 from gptqmodel_torch.xlstm_blocks import MatrixMemory as MatrixMemory
 from gptqmodel_torch.xlstm_blocks import Norm, soft_cap, xLSTMBlock
@@ -92,6 +93,8 @@ class xLSTMModel(NativeModelBase):
 
 
 class xLSTMForCausalLM(NativeModelBase, GenerationMixin):
+    supports_default_dynamic_cache = False
+    text_traits = TextTraits(state=StateLayout.LAYER_TUPLES, state_slots=3)
     config_class = xLSTMConfig
     base_model_prefix = "backbone"
     no_split_modules = ["xLSTMBlock"]

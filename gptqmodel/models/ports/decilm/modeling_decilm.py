@@ -25,6 +25,7 @@ from gptqmodel_torch.attention import eager_gqa_forward as eager_attn_forward
 from gptqmodel_torch.deci_sink import nas_attn_mask, rerotate
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import rotate_half as rotate_half
+from gptqmodel_torch.text_traits import TextTraits
 
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
@@ -386,6 +387,7 @@ class DeciLMModel(DeciLMModelBase):
 
 
 class DeciLMForCausalLM(DeciLMModelBase, GenerationMixin):
+    text_traits = TextTraits(full_prefill=True)
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):

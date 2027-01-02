@@ -8,6 +8,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import EAGER
 from gptqmodel_torch.attention import alibi_key_padding
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     BaseModelOutputWithPastAndCrossAttentions,
@@ -175,6 +176,7 @@ class BloomModel(BloomModelBase):
 
 
 class BloomForCausalLM(TransformerCausalLMForward, BloomModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()
 

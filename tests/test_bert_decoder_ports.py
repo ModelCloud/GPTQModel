@@ -58,6 +58,8 @@ def test_decoder_schema_and_cached_logits(name):
         values["embedding_size"] = 16
     config = model_type.config_class(**values)
     reference = AutoModelForCausalLM.from_config(AutoConfig.for_model(config.model_type, **values)).eval()
+    # All variants must preserve their own execution plan under the same checkpoint alias.
+    config.model_type = "decoder_alias"
     model = model_type(config).eval()
     model.load_state_dict(_canonical_state(reference.state_dict()), strict=True)
     tokens = torch.tensor([[3, 4, 5, 6], [7, 11, 3, 8]])

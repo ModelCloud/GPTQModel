@@ -6,6 +6,7 @@
 from torch import nn
 
 from gptqmodel.utils.leapquant import LeapQuantGenerationMixin
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     GenericForQuestionAnswering,
@@ -18,8 +19,8 @@ from .._qwen_delta import GatedDeltaNet, GatedRMSNorm, OffsetRMSNorm
 from .._qwen_hybrid import (
     HybridAttn,
     HybridDecoderLayer,
-    HybridMoE,
     HybridModelBase,
+    HybridMoE,
     HybridRotaryEmbedding,
     HybridTextModel,
 )
@@ -91,6 +92,7 @@ class Qwen3NextModel(HybridTextModel, Qwen3NextModelBase):
 
 
 class Qwen3NextForCausalLM(LeapQuantGenerationMixin, Qwen3MoeForCausalLM, Qwen3NextModelBase):
+    text_traits = PAGED_TEXT
     config_class = Qwen3NextConfig
 
     def __init__(self, config):

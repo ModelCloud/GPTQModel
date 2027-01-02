@@ -6,10 +6,12 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..configuration import ModelingConfig
 from ..model_entry import TypedModelBase
 from ..native.auto import NativeConfig
+from ..native.decoder_forward import layer_type_masks
 from ..native.deepseek_vl.modeling_deepseek_vl import ImageTokenDecoder, ImageTokenGeneration
 from ..native.gemma.modeling_gemma import GemmaModel
 from ..native.gemma2.modeling_gemma2 import Gemma2Model
@@ -21,7 +23,6 @@ from ..runtime import (
     MultimodalCausalLMOutputWithPast,
     SubConfigSpec,
     create_causal_mask,
-    create_sliding_window_causal_mask,
     slice_logits_to_keep,
 )
 
@@ -44,8 +45,7 @@ class PaliGemmaConfig(ModelingConfig):
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
-        if self.text_config.model_type == "gemma2":
-            self.final_logit_softcapping = self.text_config.final_logit_softcapping
+        self.final_logit_softcapping = getattr(self.text_config, "final_logit_softcapping", self.final_logit_softcapping)
 
 
 class PaliGemmaProjector(nn.Module):
@@ -133,19 +133,15 @@ class PaliGemmaModel(ImageTokenDecoder, PaliGemmaModelBase):
 
             settings = {"config": self.language_model.config, "inputs_embeds": inputs_embeds,
                             "attention_mask": attention_mask, "cache": cache, "or_mask_function": prefix_attn}
-            if self.language_model.config.model_type == "gemma2":
-                attention_mask = {
-                    "full_attention": create_causal_mask(**settings),
-                    "sliding_attention": create_sliding_window_causal_mask(**settings),
-                }
-            else:
-                attention_mask = create_causal_mask(**settings)
+            layer_types = getattr(self.language_model.config, "layer_types", None)
+            attention_mask = layer_type_masks(layer_types, **settings) if layer_types else create_causal_mask(**settings)
         text = self.language_model(inputs_embeds=inputs_embeds, attention_mask=attention_mask, position_ids=position_ids,
                                    cache=cache, use_cache=use_cache, **kwargs)
         return self.output_type(**text, image_outputs=image)
 
 
 class PaliGemmaForConditionalGeneration(ImageTokenGeneration, PaliGemmaModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     decoder_type = PaliGemmaModel
     output_type = MultimodalCausalLMOutputWithPast
 

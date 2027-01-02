@@ -13,10 +13,8 @@ from threading import Condition, Lock, Thread, current_thread
 
 import torch
 
+from .audio_traits import AudioGeneration, audio_generation
 from .kv_policy import dispatch_batch_size
-
-
-SPEECH_MODEL_TYPES = frozenset({"parakeet_rnnt", "parakeet_tdt"})
 
 
 @dataclass
@@ -101,8 +99,8 @@ class SpeechDispatch:
         self.result_factory = result_factory
         self.forward_context = forward_context
         self.model = model
-        self.kind = model.config.model_type
-        if self.kind not in SPEECH_MODEL_TYPES or model.training:
+        self.kind = audio_generation(model)
+        if self.kind is None or not self.kind.is_speech or model.training:
             raise ValueError("SpeechDispatch requires an evaluation-mode Parakeet RNNT or TDT head")
         self.device = next(model.encoder.parameters()).device
         self.stream = torch.cuda.current_stream(self.device) if self.device.type == "cuda" else None
@@ -199,7 +197,7 @@ class SpeechDispatch:
         logits = self.model.joint(decoder, frames)[:, 0, 0]
         vocab = self.model.config.vocab_size
         tokens = logits[:, :vocab].argmax(-1).tolist()
-        durations = logits[:, vocab:].argmax(-1).tolist() if self.kind == "parakeet_tdt" else None
+        durations = logits[:, vocab:].argmax(-1).tolist() if self.kind is AudioGeneration.DURATION_TRANSDUCER else None
         outputs = []
         for i, (req, token) in enumerate(zip(group, tokens)):
             blank = token == self.model.config.blank_token_id

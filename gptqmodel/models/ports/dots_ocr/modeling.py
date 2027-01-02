@@ -13,6 +13,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import FEATURE, FLASH, SDPA
 from gptqmodel_torch.attention import eager_attn
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..native.auto import NativeModelBase
 from ..native.qwen2.modeling_qwen2 import (
@@ -271,6 +272,7 @@ class DotsOCRTextModel(Qwen2Model):
 
 
 class DotsOCRForCausalLM(Qwen2ModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     config_class = DotsOCRConfig
     base_model_prefix = "model"
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}

@@ -8,6 +8,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
 from ..native.granite.modeling_granite import GraniteAttn, GraniteDecoderLayer, GraniteModel
@@ -72,6 +73,7 @@ class GraniteSpeechModel(nn.Module):
 
 
 class GraniteSpeechForConditionalGeneration(TypedModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     config_class = GraniteSpeechConfig
     model_class = GraniteSpeechModel
     base_model_prefix = "model"

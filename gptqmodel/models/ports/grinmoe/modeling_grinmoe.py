@@ -27,6 +27,7 @@ from gptqmodel_torch.mixtral import apply_experts
 from gptqmodel_torch.nn import rotate_half as rotate_half
 from gptqmodel_torch.phimoe_ops import sparsemixer as _sparsemixer
 from gptqmodel_torch.router_loss import masked_load_balancing_loss as load_balancing_loss_func
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
@@ -273,6 +274,7 @@ class GRINMoEModel(GRINMoEModelBase):
 
 
 class GRINMoEForCausalLM(GRINMoEModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):

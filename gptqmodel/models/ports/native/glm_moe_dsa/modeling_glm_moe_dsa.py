@@ -4,6 +4,7 @@
 
 from gptqmodel.capabilities import FEATURE, FLASH
 from gptqmodel_torch.mla import scaled_index_scores
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import OutputRecorder
 from ..deepseek_v3 import modeling_deepseek_v3 as core
@@ -105,6 +106,7 @@ class GlmMoeDsaModel(GlmMoeDsaModelBase, indexed.DeepseekV32Model):
 
 
 class GlmMoeDsaForCausalLM(GlmMoeDsaModelBase, core.DeepseekV3ForCausalLM):
+    text_traits = PAGED_TEXT
     decoder_class = GlmMoeDsaModel
 
 

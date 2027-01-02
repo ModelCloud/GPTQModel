@@ -1,5 +1,7 @@
 """GLM-4V mixture-of-experts vision-language model."""
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ...runtime import (
     MoeModelOutputWithPast,
     MultimodalMoeBaseModelOutputWithPast,
@@ -85,6 +87,7 @@ class Glm4vMoeModel(Glm4vModel, Glm4vMoeModelBase):
 
 
 class Glm4vMoeForConditionalGeneration(ConditionalGeneration, Glm4vMoeModelBase):
+    text_traits = PAGED_TEXT
     supports_experts = True
     config_class = Glm4vMoeConfig
     composite_class = Glm4vMoeModel

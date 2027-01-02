@@ -3,6 +3,8 @@
 """Persimmon decoder and classifiers with per-head Q/K normalization and partial RoPE."""
 from torch import nn
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ..native.gpt_neox.modeling_gpt_neox import GPTNeoXMLP, GPTNeoXRotaryEmbedding, apply_rotary_pos_emb
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.llama.modeling_llama import LlamaForCausalLM, LlamaModel, LlamaModelBase, eager_attn_forward
@@ -101,6 +103,7 @@ class PersimmonModel(LlamaModelBase):
 
 
 class PersimmonForCausalLM(LlamaModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     forward = LlamaForCausalLM.forward
     _tied_weights_keys = LlamaForCausalLM._tied_weights_keys
     parallel_defaults = ParallelPlan.lm_head()

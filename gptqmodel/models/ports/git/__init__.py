@@ -4,6 +4,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ..native.clip.configuration_clip import CLIPVisionConfig
 from ..native.clip.modeling_clip import CLIPVisionModel
 from ..native.roberta.configuration_roberta import RobertaConfig
@@ -135,6 +137,7 @@ class GitModel(RobertaModelBase):
 
 
 class GitForCausalLM(RobertaModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     config_class = GitConfig
     base_model_prefix = "git"
     _tied_weights_keys = {"output.weight": "git.embeddings.token_embedding.weight"}

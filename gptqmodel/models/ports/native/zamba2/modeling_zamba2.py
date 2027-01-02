@@ -8,6 +8,7 @@ from torch import nn
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.mamba2_ops import selective_scan
 from gptqmodel_torch.norm import gated_rms_norm, scan_gate_output
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...dbrx_ops import apply_rotary_pos_emb, eager_attn_forward
 from ...runtime import GradientCheckpointingLayer
@@ -221,6 +222,7 @@ class Zamba2Model(Zamba2ModelBase, zamba.ZambaModel):
 
 
 class Zamba2ForCausalLM(Zamba2ModelBase, zamba.ZambaForCausalLM):
+    text_traits = PAGED_TEXT
     decoder_class = Zamba2Model
 
 

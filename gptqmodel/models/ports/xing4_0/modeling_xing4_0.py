@@ -14,6 +14,7 @@ from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 from gptqmodel_torch.mixtral import apply_experts
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_split_rotary
 from gptqmodel_torch.nn import inverse_rms
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
 from ..native.deepseek_v3.modeling_deepseek_v3 import (
@@ -488,6 +489,7 @@ class Xing4_0Model(Xing4_0ModelBase):
 
 
 class Xing4_0ForCausalLM(Xing4_0ModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()
 

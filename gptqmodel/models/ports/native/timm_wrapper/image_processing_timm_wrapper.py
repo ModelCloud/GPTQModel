@@ -19,28 +19,31 @@ from typing import Any
 
 import torch
 
-from ...runtime import BaseImageProcessor, BatchFeature
-from ...runtime import to_pil_image
-from ...runtime import ImageInput, make_flat_list_of_images
-from ...runtime import logging
-from ...runtime import TensorType
-from ...runtime import is_timm_available, is_torch_available, requires
+from ...runtime import (
+    BaseImageProcessor,
+    BatchFeature,
+    ImageInput,
+    TensorType,
+    logging,
+    make_flat_list_of_images,
+    requires,
+    to_pil_image,
+)
 
 
-if is_timm_available():
-    import timm
+def _tensor(image):
+    from torchvision.transforms.functional import to_tensor
 
-if is_torch_available():
-    import torch
+    return image if isinstance(image, torch.Tensor) else to_tensor(image)
 
 
 logger = logging.get_logger(__name__)
 
 
-@requires(backends=("torch", "timm", "torchvision"))
+@requires(backends=("torch", "torchvision"))
 class TimmWrapperImageProcessor(BaseImageProcessor):
     """
-    Wrapper class for timm models to be used within transformers.
+    Image transforms for supported vision checkpoint layouts.
 
     Args:
         pretrained_cfg (`dict[str, Any]`):
@@ -60,18 +63,29 @@ class TimmWrapperImageProcessor(BaseImageProcessor):
     ):
         super().__init__(architecture=architecture)
 
-        self.data_config = timm.data.resolve_data_config(pretrained_cfg, model=None, verbose=False)
-        self.val_transforms = timm.data.create_transform(**self.data_config, is_training=False)
+        from torchvision import transforms as T
 
-        # useful for training
-        self.train_transforms = timm.data.create_transform(**self.data_config, is_training=True)
-
-        # If `ToTensor` is in the transforms, then the input should be numpy array or PIL image.
-        # Otherwise, the input can be a tensor. In later timm versions, `MaybeToTensor` is used
-        # which can handle both numpy arrays / PIL images and tensors.
-        self._not_supports_tensor_input = any(
-            transform.__class__.__name__ == "ToTensor" for transform in self.val_transforms.transforms
-        )
+        shape = tuple(pretrained_cfg.get("input_size", (3, 224, 224)))
+        size = shape[-2:]
+        crop = pretrained_cfg.get("crop_pct") or 0.875
+        mode = pretrained_cfg.get("crop_mode") or "center"
+        interpolation = pretrained_cfg.get("interpolation") or "bicubic"
+        sampling = T.InterpolationMode(interpolation)
+        mean = tuple(pretrained_cfg.get("mean") or (0.485, 0.456, 0.406))
+        std = tuple(pretrained_cfg.get("std") or (0.229, 0.224, 0.225))
+        self.data_config = {"input_size": shape, "interpolation": interpolation, "mean": mean, "std": std,
+                                "crop_pct": crop, "crop_mode": mode}
+        scale = tuple(int(x / crop) for x in size)
+        if mode == "center" and size[0] == size[1]:
+            scale = scale[0]
+        elif mode != "squash":
+            raise ValueError(f"Unsupported image crop mode {mode!r} for size {size}")
+        normalize = [_tensor, T.Normalize(mean, std)]
+        self.val_transforms = T.Compose([T.Resize(scale, sampling), T.CenterCrop(size), *normalize])
+        self.train_transforms = T.Compose([
+            T.RandomResizedCrop(size, interpolation=sampling), T.RandomHorizontalFlip(),
+            T.ColorJitter(0.4, 0.4, 0.4), *normalize,
+        ])
 
     def to_dict(self) -> dict[str, Any]:
         """
@@ -80,7 +94,6 @@ class TimmWrapperImageProcessor(BaseImageProcessor):
         output = super().to_dict()
         output.pop("train_transforms", None)
         output.pop("val_transforms", None)
-        output.pop("_not_supports_tensor_input", None)
         return output
 
     @classmethod
@@ -111,9 +124,6 @@ class TimmWrapperImageProcessor(BaseImageProcessor):
         """
         if return_tensors != "pt":
             raise ValueError(f"return_tensors for TimmWrapperImageProcessor must be 'pt', but got {return_tensors}")
-
-        if self._not_supports_tensor_input and isinstance(images, torch.Tensor):
-            images = images.cpu().numpy()
 
         # If the input is a torch tensor, then no conversion is needed
         # Otherwise, we need to pass in a list of PIL images

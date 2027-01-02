@@ -39,6 +39,7 @@ from gptqmodel_torch.deepseek_v4_ops import (
     eager_attn_forward,
 )
 from gptqmodel_torch.nn import rotary_cos_sin
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...rope_parameters import dynamic_rope_update
 from ...rotary import PatternRotaryEmbedding
@@ -282,6 +283,7 @@ class DeepseekV4Model(DeepseekV4ModelBase):
 
 
 class DeepseekV4ForCausalLM(DeepseekV4ModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):

@@ -8,6 +8,7 @@ from torch import nn
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.hunyuan_layers import hunyuan_route
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     DynamicCache,
@@ -164,6 +165,7 @@ class HunYuanMoEV1Model(HunYuanMoEV1ModelBase):
 
 
 class HunYuanMoEV1ForCausalLM(HunYuanMoEV1ModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()
 

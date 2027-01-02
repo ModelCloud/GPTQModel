@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """OLMo decoder alternating gated delta recurrence and post-normalized attention."""
 from torch import nn
-from ...runtime import GenerationMixin
 
 from gptqmodel_torch.olmo_hybrid import OlmoGatedDeltaNet
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
-from ...runtime import BaseModelOutputWithPast, GradientCheckpointingLayer
+from ...runtime import BaseModelOutputWithPast, GenerationMixin, GradientCheckpointingLayer
 from .._qwen_delta import GatedDeltaNet, GatedRMSNorm
 from ..granitemoehybrid.modeling_granitemoehybrid import GraniteMoeHybridModel
 from ..olmo2 import modeling_olmo2 as olmo
@@ -91,6 +91,7 @@ class OlmoHybridModel(OlmoHybridModelBase):
 
 
 class OlmoHybridForCausalLM(OlmoHybridModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     forward = olmo.Olmo2ForCausalLM.forward
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 

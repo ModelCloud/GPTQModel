@@ -129,6 +129,7 @@ def native_text_reference(model):
             name = "embed_tokens." + name.removeprefix("token_embedding.")
         name = (
             name
+            .replace(".post_attn_layernorm.", ".post_attention_layernorm.")
             .replace(".self_attn.q.", ".self_attn.q_proj.")
             .replace(".self_attn.k.", ".self_attn.k_proj.")
             .replace(".self_attn.v.", ".self_attn.v_proj.")
@@ -443,3 +444,12 @@ def test_per_expert_moe_checkpoint_reloads_with_no_missing_or_unexpected_keys(tm
     assert loaded.state_dict().keys() == state.keys()
     for key, value in state.items():
         torch.testing.assert_close(loaded.state_dict()[key], value, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("moe", [False, True])
+def test_expert_layout_survives_text_alias(moe):
+    config = tiny_config(moe=moe)
+    config.text_config.model_type = "alias"
+    model = InternS1ForConditionalGeneration(config)
+    assert model.is_moe_model is moe
+    assert model.model.is_moe_model is moe

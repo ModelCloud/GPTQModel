@@ -15,12 +15,21 @@
 # limitations under the License.
 """Ling 2.0 / 2.6 configuration, adapted from the sources pinned in README.md."""
 
+from enum import Enum
+
 from ..configuration import ModelingConfig
+
+
+class LayerAttn(str, Enum):
+    DENSE = "dense"
+    LATENT = "latent"
+    RECURRENT = "recurrent"
 
 
 def is_native_hybrid(values):
     return (
-        values.get("model_type") == "bailing_hybrid"
+        values.get("layer_attn") is None
+        and values.get("model_type") == "bailing_hybrid"
         and values.get("q_lora_rank") is None
         and not {"BailingMoeV2_5ForCausalLM", "BailingForCausalLM"}.intersection(values.get("architectures") or ())
     )
@@ -42,7 +51,7 @@ class BailingConfig(ModelingConfig):
         first_k_dense_replace=1, head_dim=None, output_router_logits=False,
         use_qk_norm=None, num_nextn_predict_layers=0, mtp_loss_scaling_factor=0.0,
         moe_router_enable_expert_bias=True, routed_scaling_factor=1.0,
-        layer_group_size=5, group_norm_size=4, linear_silu=False,
+        layer_group_size=5, group_norm_size=4, linear_silu=False, layer_attn=None,
         kv_lora_rank=512, q_lora_rank=None, qk_rope_head_dim=64, v_head_dim=128,
         qk_nope_head_dim=128, rope_interleave=True, partial_rotary_factor=None,
         model_type="bailing_moe", legacy_gqa=None, norm_head=False, norm_topk_prob=True, **kwargs,
@@ -82,8 +91,27 @@ class BailingConfig(ModelingConfig):
             or not 1 <= num_experts_per_tok <= topk_group * (num_experts // n_group)
         ):
             raise ValueError("Invalid group-limited expert routing configuration")
-        if model_type == "bailing_hybrid" and layer_group_size < 1:
-            raise ValueError("layer_group_size must be positive")
+        # Normalize legacy checkpoint grouping once. Explicit layouts can mix all
+        # three attention protocols independently of the checkpoint identifier.
+        count = num_hidden_layers + num_nextn_predict_layers
+        if layer_attn is None:
+            hybrid = model_type == "bailing_hybrid"
+            if hybrid and layer_group_size < 1:
+                raise ValueError("layer_group_size must be positive")
+            softmax = LayerAttn.LATENT if hybrid or q_lora_rank is not None else LayerAttn.DENSE
+            layer_attn = [softmax] * count
+            if hybrid:
+                # Partial groups and prediction layers retain softmax attention.
+                for i in range(num_hidden_layers // layer_group_size * layer_group_size):
+                    if (i + 1) % layer_group_size:
+                        layer_attn[i] = LayerAttn.RECURRENT
+        if len(layer_attn) != count:
+            raise ValueError("layer_attn must specify each decoder and prediction layer")
+        self.layer_attn = tuple(LayerAttn(kind) for kind in layer_attn)
+        if LayerAttn.RECURRENT in self.layer_attn[num_hidden_layers:]:
+            raise ValueError("prediction layers require softmax attention")
+        if all(kind is LayerAttn.RECURRENT for kind in self.layer_attn[:num_hidden_layers]):
+            raise ValueError("the KV cache requires a softmax decoder layer")
 
     @classmethod
     def from_dict(cls, config_dict, **kwargs):
@@ -103,4 +131,5 @@ class BailingConfig(ModelingConfig):
     def to_dict(self):
         result = super().to_dict()
         result["model_type"] = self.model_type
+        result["layer_attn"] = [kind.value for kind in self.layer_attn]
         return result

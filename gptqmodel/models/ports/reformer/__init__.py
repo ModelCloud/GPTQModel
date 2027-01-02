@@ -10,6 +10,7 @@ from torch import nn
 from gptqmodel_torch.reformer_config import REFORMER_CONFIG_GROUPS, AxialPositionConfig
 from gptqmodel_torch.reformer_layers import ReformerBackbone
 from gptqmodel_torch.reformer_layers import ReformerCache as ReformerCache
+from gptqmodel_torch.text_traits import StateLayout, TextTraits
 
 from ..configuration import ModelingConfig
 from ..configuration_group import GroupedConfigMixin
@@ -130,6 +131,9 @@ class ReformerLanguageModel(NativeModelBase):
 
 
 class ReformerModelWithLMHead(ReformerLanguageModel, GenerationMixin):
+    supports_default_dynamic_cache = False
+    text_traits = TextTraits(state=StateLayout.REQUEST_CACHE, full_prefill=True)
+
     def __init__(self, config):
         if not config.is_decoder:
             raise ValueError("Reformer decoder quantization requires is_decoder=True")

@@ -16,6 +16,7 @@ from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
 from gptqmodel_torch.nn import softmax_expert_topk
 from gptqmodel_torch.router_loss import load_balancing_loss_func as load_balancing_loss_func
+from gptqmodel_torch.text_traits import TextTraits
 
 from ....dispatch import is_dispatch_cache
 from ...residual_paths import lpcd_gqa
@@ -206,16 +207,16 @@ class Qwen3MoeModel(Qwen3MoeModelBase):
 
 
 class Qwen3MoeForCausalLM(RoutedCausalLMForward, Qwen3MoeModelBase, GenerationMixin):
-    supports_paged_prompt_chunks = True
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()
 
     @property
-    def supports_device_paged_decode(self):
-        return (self.config.sliding_window is None and not self.config.output_router_logits
+    def text_traits(self):
+        device_decode = (self.config.sliding_window is None and not self.config.output_router_logits
                 and self.config.experts_plan.capture_safe_decode
                 and all(getattr(layer.mlp.experts, "supports_device_routing", False)
                         for layer in self.model.layers if hasattr(layer.mlp, "experts")))
+        return TextTraits(paged_prompt_chunks=True, device_paged_decode=device_decode)
 
     def __init__(self, config):
         super().__init__(config)

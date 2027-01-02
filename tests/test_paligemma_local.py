@@ -54,6 +54,10 @@ def test_image_prefix_and_cached_generation(tmp_path, model):
     steps = {"max_new_tokens": 4, "min_new_tokens": 4, "do_sample": False}
     assert torch.equal(model.generate(**data, **steps), model.generate(**data, use_cache=False, **steps))
     cached = model.generate(**data, **steps)
+    before = model(**training, use_cache=False).logits
+    model.config.text_config.model_type = "renamed_decoder"
+    torch.testing.assert_close(model(**training, use_cache=False).logits, before, atol=0, rtol=0)
+    assert torch.equal(cached, model.generate(**data, **steps))
     image = model.get_image_features(data.pixel_values)
     encoded = {k: v for k, v in data.items() if k != "pixel_values"}
     encoded["mm_encoder_outputs"] = {"image": image}

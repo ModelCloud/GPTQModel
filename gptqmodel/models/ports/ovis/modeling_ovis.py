@@ -8,7 +8,10 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from gptqmodel.capabilities import EAGER, SDPA
+from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.text_traits import PAGED_TEXT
+from gptqmodel_torch.visual_prompt import VisualPreparation
+from gptqmodel_torch.visual_tokens import OVIS_IMAGE_ATOM_ID, OVIS_IMAGE_INDICATOR_IDS, OVIS_IMAGE_TOKEN_ID
 
 from ..model_entry import TypedModelBase
 from ..native.clip.modeling_clip import CLIPVisionModel
@@ -144,6 +147,8 @@ class VisualTokenizer(nn.Module):
 
 
 class Ovis(TypedModelBase, GenerationMixin):
+    visual_preparation = VisualPreparation.LEFT_PADDED_MERGE
+    text_traits = PAGED_TEXT
     config_class = OvisConfig
     base_model_prefix = "ovis"
     main_input_name = "input_ids"
@@ -152,10 +157,16 @@ class Ovis(TypedModelBase, GenerationMixin):
     _tied_weights_keys = {"llm.lm_head.weight": "llm.model.token_embedding.weight"}
 
     @property
-    def attn_features(self):
-        return EAGER if self.config.llm_config.model_type == "gemma2" else SDPA
+    def visual_media_tokens(self):
+        if self.config.ovis_version == "1.6":
+            return (OVIS_IMAGE_ATOM_ID, *OVIS_IMAGE_INDICATOR_IDS)
+        return (OVIS_IMAGE_TOKEN_ID,)
 
     def __init__(self, config, **kwargs):
+        decoder = {"llama": LlamaForCausalLM, "qwen2": Qwen2ForCausalLM, "gemma2": Gemma2ForCausalLM}[
+            config.llm_config.model_type
+        ]
+        self.attn_features = SDPA & decoder.attn_features
         super().__init__(config)
         text = config.llm_config
         if config.disable_tie_weight:
@@ -164,7 +175,7 @@ class Ovis(TypedModelBase, GenerationMixin):
         selected = config.resolved_attn
         text.resolved_attn = selected or "eager"
         config.visual_tokenizer_config.backbone_config.resolved_attn = selected or "eager"
-        self.llm = {"llama": LlamaForCausalLM, "qwen2": Qwen2ForCausalLM, "gemma2": Gemma2ForCausalLM}[text.model_type](text)
+        self.llm = decoder(text)
         self.visual_tokenizer = VisualTokenizer(config)
         self.vte = VisualEmbedding(config.visual_tokenizer_config.vocab, config.hidden_size)
         self.text_tokenizer = None
@@ -224,8 +235,9 @@ class Ovis(TypedModelBase, GenerationMixin):
 
     def _decoder_embeddings(self, embeds):
         # TF4 Gemma2 scaled *after* merging; TF5 moved that scale into token_embedding.
-        if self.config.llm_config.model_type == "gemma2":
-            embeds = embeds * embeds.new_tensor(self.config.hidden_size**0.5)
+        scale = getattr(self.get_wte(), "scalar_embed_scale", None)
+        if scale is not None:
+            embeds = embeds * embeds.new_tensor(scale)
         return embeds
 
     def merge_multimodal(self, text_input_ids, text_attention_masks=None, text_labels=None, pixel_values=None,

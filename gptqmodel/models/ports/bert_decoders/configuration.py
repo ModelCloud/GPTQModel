@@ -1,6 +1,53 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+from dataclasses import dataclass, replace
+from enum import Enum, auto
+
 from ..native.roberta.configuration_roberta import RobertaConfig
+
+
+class Positions(Enum):
+    PAD_RELATIVE = auto()
+    ABSOLUTE = auto()
+    ROTARY = auto()
+
+
+class Prediction(Enum):
+    NORMALIZED = auto()
+    TRANSFORM = auto()
+    PROJECTED = auto()
+    DIRECT = auto()
+    GENERATOR = auto()
+
+
+@dataclass(frozen=True)
+class PreNorm:
+    attn: str
+    feed_forward: str
+    final: str
+    normalize_embeddings: bool = False
+
+
+@dataclass(frozen=True)
+class DecoderTraits:
+    positions: Positions = Positions.PAD_RELATIVE
+    prediction: Prediction = Prediction.NORMALIZED
+    token_types: bool = True
+    character_inputs: bool = False
+    encoder_input_mapping: bool = False
+    language_adapters: bool = False
+    pooler: bool = False
+    configurable_qkv_bias: bool = False
+    pre_norm: PreNorm | None = None
+
+
+PAD_RELATIVE_DECODER = DecoderTraits()
+ABSOLUTE_DECODER = DecoderTraits(positions=Positions.ABSOLUTE, prediction=Prediction.TRANSFORM)
+
+
+def decoder_traits(config: RobertaConfig) -> DecoderTraits:
+    """The shared native RoBERTa config uses the base padding-relative layout."""
+    return getattr(type(config), "decoder_traits", PAD_RELATIVE_DECODER)
 
 
 class CamembertConfig(RobertaConfig):
@@ -19,6 +66,7 @@ class Data2VecTextConfig(RobertaConfig):
 
 
 class BertConfig(RobertaConfig):
+    decoder_traits = ABSOLUTE_DECODER
     model_type = "bert"
     rescale_embeddings: bool = False
     use_task_id: bool = False
@@ -29,6 +77,7 @@ class BertConfig(RobertaConfig):
 
 
 class BertGenerationConfig(BertConfig):
+    decoder_traits = replace(ABSOLUTE_DECODER, token_types=False, prediction=Prediction.DIRECT)
     model_type = "bert-generation"
     vocab_size: int = 50358
     hidden_size: int = 1024
@@ -46,6 +95,7 @@ class ErnieConfig(BertConfig):
 
 
 class ElectraConfig(BertConfig):
+    decoder_traits = replace(ABSOLUTE_DECODER, prediction=Prediction.GENERATOR)
     model_type = "electra"
     summary_type: str = "first"
     summary_use_proj: bool = True
@@ -60,6 +110,7 @@ class ElectraConfig(BertConfig):
 
 
 class BigBirdConfig(BertConfig):
+    decoder_traits = replace(ABSOLUTE_DECODER, pooler=True, configurable_qkv_bias=True)
     model_type = "big_bird"
     vocab_size: int = 50358
     hidden_act: str = "gelu_new"
@@ -75,6 +126,7 @@ class BigBirdConfig(BertConfig):
 
 
 class RoFormerConfig(BertConfig):
+    decoder_traits = replace(ABSOLUTE_DECODER, positions=Positions.ROTARY)
     model_type = "roformer"
     vocab_size: int = 50000
     max_position_embeddings: int = 1536
@@ -89,6 +141,7 @@ class RoFormerConfig(BertConfig):
 
 
 class MegatronBertConfig(BertConfig):
+    decoder_traits = replace(ABSOLUTE_DECODER, pre_norm=PreNorm("ln", "ln", "encoder.ln"))
     model_type = "megatron-bert"
     vocab_size: int = 29056
     hidden_size: int = 1024
@@ -98,10 +151,14 @@ class MegatronBertConfig(BertConfig):
 
 
 class RobertaPreLayerNormConfig(RobertaConfig):
+    decoder_traits = DecoderTraits(
+        pre_norm=PreNorm("LayerNorm", "intermediate.LayerNorm", "LayerNorm", normalize_embeddings=True)
+    )
     model_type = "roberta-prelayernorm"
 
 
 class XLMRobertaXLConfig(RobertaConfig):
+    decoder_traits = DecoderTraits(pre_norm=PreNorm("self_attn_layer_norm", "LayerNorm", "encoder.LayerNorm"))
     model_type = "xlm-roberta-xl"
     vocab_size: int = 250880
     hidden_size: int = 2560
@@ -114,6 +171,7 @@ class XLMRobertaXLConfig(RobertaConfig):
 
 
 class RemBertConfig(BertConfig):
+    decoder_traits = replace(ABSOLUTE_DECODER, encoder_input_mapping=True, prediction=Prediction.PROJECTED)
     model_type = "rembert"
     vocab_size: int = 250300
     hidden_size: int = 1152
@@ -131,6 +189,7 @@ class RemBertConfig(BertConfig):
 
 
 class RoCBertConfig(BertConfig):
+    decoder_traits = replace(ABSOLUTE_DECODER, character_inputs=True)
     model_type = "roc_bert"
     enable_pronunciation: bool = True
     enable_shape: bool = True
@@ -142,6 +201,7 @@ class RoCBertConfig(BertConfig):
 
 
 class XmodConfig(RobertaConfig):
+    decoder_traits = DecoderTraits(language_adapters=True)
     model_type = "xmod"
     vocab_size: int = 30522
     pre_norm: bool = False

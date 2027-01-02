@@ -6,6 +6,7 @@ from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.model_nodes import inherit_module_node
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..configuration import ModelingConfig
 from ..native.bart.modeling_bart import BartScaledWordEmbedding
@@ -109,6 +110,7 @@ class BioGptModel(OPTModelBase):
 
 
 class BioGptForCausalLM(OPTModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     config_class = BioGptConfig
     base_model_prefix = "biogpt"
     no_split_modules = BioGptModel.no_split_modules

@@ -4,6 +4,7 @@
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..configuration import ModelingConfig
 from ..inkling2_loop.conversion import CheckpointRename
@@ -177,6 +178,7 @@ class ModernBertPredictionHead(nn.Module):
 
 
 class ModernBertDecoderForCausalLM(Gemma3ModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     input_modalities = ("text",)
     config_class = ModernBertDecoderConfig
     no_split_modules = ModernBertDecoderModel.no_split_modules

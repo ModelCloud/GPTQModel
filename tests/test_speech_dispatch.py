@@ -107,3 +107,20 @@ def test_cancel_after_encoding_and_worker_recovers():
         assert actual.sequences.tolist() == [[6, 2, 2]]
     with pytest.raises(RuntimeError, match="closed"):
         dispatch.submit("a", input_features=features)
+
+
+@pytest.mark.parametrize("kind", ["RNNT", "TDT"])
+def test_frame_transition_selected_by_head(kind):
+    from gptqmodel_torch.audio_traits import AudioGeneration
+
+    model = _transducer(kind, False)
+    model.config.model_type = "unrelated"
+    expected = AudioGeneration.TRANSDUCER if kind == "RNNT" else AudioGeneration.DURATION_TRANSDUCER
+    assert SpeechDispatch(model).kind is expected
+
+
+def test_transducer_name_does_not_qualify_encoder():
+    encoder = _transducer("RNNT", False).encoder
+    encoder.config.model_type = "parakeet_rnnt"
+    with pytest.raises(ValueError, match="SpeechDispatch"):
+        SpeechDispatch(encoder)

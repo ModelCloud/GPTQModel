@@ -12,6 +12,7 @@ from functools import cache
 import torch
 from torch import nn
 
+from .audio_traits import AudioGeneration
 from .awq_quantize import _awq_affine_qparams, _awq_bound_affine_codes
 from .checkpoint import checkpoint_float_dtype
 from .gemma_ple_config import GemmaPleConfig
@@ -323,7 +324,7 @@ class _MusicgenPlan(CalibrationPlan):
             layer_inputs.append({"source": source})
         if not hidden:
             raise ValueError("At least one calibration sample is required")
-        if not model.melody and not any(row["source"] is not None for row in layer_inputs):
+        if model.audio_generation is AudioGeneration.CODEBOOK and not any(row["source"] is not None for row in layer_inputs):
             raise ValueError("MusicGen calibration requires at least one prepared encoder_hidden_states sample")
         return hidden, [None] * len(hidden), layer_inputs
 

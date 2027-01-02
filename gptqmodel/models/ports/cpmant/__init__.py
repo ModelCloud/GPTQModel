@@ -4,6 +4,7 @@
 from torch import nn
 
 from gptqmodel_torch.cpmant_layers import CpmAntAttn, CpmAntLayer, build_backbone, decode
+from gptqmodel_torch.text_traits import TextTraits
 
 from ..configuration import ModelingConfig
 from ..inkling2_loop.conversion import CheckpointRename
@@ -86,6 +87,12 @@ class CpmAntModel(NativeModelBase):
 
 
 class CpmAntForCausalLM(NativeModelBase, GenerationMixin):
+    @property
+    def text_traits(self):
+        return TextTraits(
+            full_prefill=True, prompt_length=self.config.prompt_length
+        )
+
     config_class = CpmAntConfig
     base_model_prefix = "cpmant"
     no_split_modules = CpmAntModel.no_split_modules

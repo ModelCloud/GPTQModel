@@ -6,6 +6,7 @@ from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.media_config import ConditionalInputTraits
 from gptqmodel_torch.mllama_layers import cross_qkv, gated_cross_residual, image_visibility
 from gptqmodel_torch.mllama_vision import (
     MllamaPrecomputedAspectRatioEmbedding,
@@ -23,6 +24,7 @@ from gptqmodel_torch.mllama_vision import (
 from gptqmodel_torch.mllama_vision import (
     MllamaVisionEncoderLayer as SharedVisionEncoderLayer,
 )
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     BaseModelOutput,
@@ -243,6 +245,7 @@ class MllamaTextModel(MllamaModelBase):
 
 
 class MllamaForCausalLM(LlamaForCausalLM):
+    text_traits = PAGED_TEXT
     config_class = MllamaTextConfig
     base_model_prefix = "language_model"
     input_modalities = ("image", "text")
@@ -377,6 +380,11 @@ class MllamaModel(MllamaModelBase):
 
 
 class MllamaForConditionalGeneration(MllamaModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
+    @property
+    def conditional_input_traits(self):
+        return ConditionalInputTraits(cross_attention_layers=tuple(self.config.text_config.cross_attention_layers))
+
     output_modalities = ("text",)
 
     def __init__(self, config):

@@ -8,7 +8,6 @@ import pytest
 
 pytest.importorskip("einops")
 pytest.importorskip("torchvision")
-pytest.importorskip("timm")
 import torch
 from torch import nn
 

@@ -11,6 +11,7 @@ import torch
 
 from .checkpoint_metadata import checkpoint_config
 from .diffusion_dispatch import DiffusionDispatch
+from .diffusion_traits import DiffusionTraits, Sampling
 from .dispatch import ContinuousBatcher
 from .dream_sampling import dream_refinement
 from .llama import _Attn, _Layer, _ScaledRotaryDecoder
@@ -40,6 +41,8 @@ class _DreamLayer(_Layer):
 
 class StandaloneDream(_ScaledRotaryDecoder):
     """Packed Dream diffusion, with no persistent KV across refinement steps."""
+    diffusion_traits = DiffusionTraits(Sampling.SEQUENCE, incremental=True)
+
 
     family = "dream"
     layer_class = _DreamLayer

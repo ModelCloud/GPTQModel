@@ -17,6 +17,7 @@ from gptqmodel_torch.qwen3_vl_ops import (
     Qwen3VLVisionPatchMerger,
     timestamped_video_grids,
 )
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...rope_parameters import ROPE_INIT_FUNCTIONS, dynamic_rope_update
 from ...rotary import PatternRotaryEmbedding
@@ -192,6 +193,7 @@ class CohereCompassTextModel(CohereModel, CohereCompassModelBase):
 
 
 class CohereCompassForCausalLM(CohereForCausalLM, CohereCompassModelBase):
+    text_traits = PAGED_TEXT
     config_class = CohereCompassTextConfig
     decoder_model_class = CohereCompassTextModel
 
@@ -527,6 +529,7 @@ class CohereCompassModel(CohereCompassModelBase):
 
 
 class CohereCompassForConditionalGeneration(CohereCompassModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
 
     def __init__(self, config):

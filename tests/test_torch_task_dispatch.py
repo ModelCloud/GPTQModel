@@ -22,6 +22,16 @@ class _VisualModel(nn.Module):
             is_encoder_decoder=False,
             llm_config=SimpleNamespace(pad_token_id=0),
         )
+        from gptqmodel_torch.visual_prompt import VisualPreparation
+
+        self.visual_preparation = {
+            "llava_qwen2": VisualPreparation.IMAGE_TOKEN_EXPANSION,
+            "ovis": VisualPreparation.LEFT_PADDED_MERGE,
+            "ovis2_5": VisualPreparation.IMAGE_VIDEO_GRID_MERGE,
+            "ovis2_6_moe": VisualPreparation.GRID_MERGE,
+            "ovis2_6_next": VisualPreparation.GRID_MERGE,
+        }[family]
+        self.visual_media_tokens = (-300, -301, -302, -303, -304, -305) if version == "1.6" else (-200,)
         self.prefills = 0
 
     @property
@@ -71,6 +81,10 @@ def _visual_case(family, version, tokens):
 class _Transducer(nn.Module):
     def __init__(self, kind):
         super().__init__()
+        from gptqmodel_torch.audio_traits import AudioGeneration
+
+        self.audio_generation = (AudioGeneration.TRANSDUCER if kind == "parakeet_rnnt"
+                                 else AudioGeneration.DURATION_TRANSDUCER)
         self.encoder = nn.Linear(1, 1)
         self.config = SimpleNamespace(model_type=kind, vocab_size=3, blank_token_id=0, pad_token_id=0)
         self.generation_config = SimpleNamespace(max_new_tokens=2, eos_token_id=None, decoder_start_token_id=0)

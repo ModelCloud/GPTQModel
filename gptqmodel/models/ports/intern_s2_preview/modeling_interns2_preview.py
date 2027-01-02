@@ -25,6 +25,7 @@ import torch.nn as nn
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
 from ..native.qwen3_5_moe.modeling_qwen3_5_moe import (
@@ -949,6 +950,7 @@ class InternS2PreviewModel(InternS2PreviewModelBase):
 
 
 class InternS2PreviewForConditionalGeneration(InternS2PreviewModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _checkpoint_conversion_mapping = {}
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
     # Reference: fix gemma3 grad acc #37208

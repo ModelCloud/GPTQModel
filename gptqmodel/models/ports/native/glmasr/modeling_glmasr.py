@@ -9,6 +9,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import FLASH, SDPA
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     BaseModelOutputWithPooling,
@@ -153,6 +154,7 @@ class GlmAsrModel(VoxtralModel, GlmAsrModelBase):
 
 
 class GlmAsrForConditionalGeneration(VoxtralForConditionalGeneration, GlmAsrModelBase):
+    text_traits = PAGED_TEXT
     config_class = GlmAsrConfig
     model_class = GlmAsrModel
     output_class = GlmAsrCausalLMOutputWithPast

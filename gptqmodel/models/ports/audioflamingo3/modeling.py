@@ -9,6 +9,7 @@ from torch import nn
 
 from gptqmodel.capabilities import FLASH
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..native.qwen2_audio.modeling_qwen2_audio import Qwen2AudioEncoder
 from ..native.voxtral.modeling_voxtral import VoxtralForConditionalGeneration, VoxtralModel
@@ -95,6 +96,7 @@ class AudioFlamingo3Output(CausalLMOutputWithPast):
 
 
 class AudioFlamingo3ForConditionalGeneration(VoxtralForConditionalGeneration):
+    text_traits = PAGED_TEXT
     config_class = AudioFlamingo3Config
     model_class = AudioFlamingo3Model
     output_class = AudioFlamingo3Output

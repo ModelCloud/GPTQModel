@@ -8,6 +8,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import FEATURE
 from gptqmodel_torch.nn import rms_norm_with_float32_gain, topk_softmax
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     DynamicCache,
@@ -251,6 +252,7 @@ class GptOssModel(GptOssModelBase, mixtral.MixtralModel):
 
 
 class GptOssForCausalLM(GptOssModelBase, mixtral.MixtralForCausalLM):
+    text_traits = PAGED_TEXT
     decoder_class = GptOssModel
     forward = mixtral.MixtralForCausalLM.forward
 

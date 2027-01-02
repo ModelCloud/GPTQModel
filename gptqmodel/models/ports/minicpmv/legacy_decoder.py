@@ -12,6 +12,8 @@ import math
 
 from torch import nn
 
+from gptqmodel_torch.text_traits import PAGED_TEXT
+
 from ..native.llama.modeling_llama import LlamaDecoderLayer, LlamaForCausalLM, LlamaModel
 from ..runtime import CausalLMOutputWithPast, can_return_tuple
 
@@ -40,6 +42,7 @@ class MiniCPMModel(LlamaModel):
 
 
 class MiniCPMForCausalLM(LlamaForCausalLM):
+    text_traits = PAGED_TEXT
     def __init__(self, config):
         super().__init__(config)
         self.model = MiniCPMModel(config)

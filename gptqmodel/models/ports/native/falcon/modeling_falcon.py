@@ -9,6 +9,7 @@ from torch.nn import functional as F
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import alibi_key_padding, eager_gqa
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     BaseModelOutputWithPastAndCrossAttentions,
@@ -234,6 +235,7 @@ class FalconModel(FalconModelBase):
 
 
 class FalconForCausalLM(TransformerCausalLMForward, FalconModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()
 

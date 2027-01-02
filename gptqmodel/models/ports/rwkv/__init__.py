@@ -11,6 +11,7 @@ from gptqmodel_torch.rwkv_blocks import ChannelMix as ChannelMix
 from gptqmodel_torch.rwkv_blocks import RwkvBlock
 from gptqmodel_torch.rwkv_blocks import TimeMix as TimeMix
 from gptqmodel_torch.rwkv_blocks import shifted as shifted
+from gptqmodel_torch.text_traits import StateLayout, TextTraits
 
 from ..configuration import ModelingConfig
 from ..native.auto import NativeModelBase
@@ -95,6 +96,8 @@ class RwkvModel(NativeModelBase):
 
 
 class RwkvForCausalLM(NativeModelBase, GenerationMixin):
+    supports_default_dynamic_cache = False
+    text_traits = TextTraits(state=StateLayout.TENSOR_LIST, state_slots=5)
     config_class = RwkvConfig
     base_model_prefix = "rwkv"
     no_split_modules = ["RwkvBlock"]

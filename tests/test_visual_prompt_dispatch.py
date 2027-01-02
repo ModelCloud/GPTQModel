@@ -8,7 +8,7 @@ import torch
 from PIL import Image
 
 from gptqmodel.models.ports.openvla.processing_prismatic import PrismaticImageProcessor
-from gptqmodel_torch import KVCacheConfig, RadixConfig
+from gptqmodel_torch import BatchConfig, KVCacheConfig, RadixConfig
 from gptqmodel_torch.conditional_dispatch import ConditionalDispatchAdapter
 from gptqmodel_torch.dispatch import ContinuousDispatch
 
@@ -19,6 +19,7 @@ def _engine(model):
     return ContinuousDispatch(
         model,
         conditional=adapter,
+        batching=BatchConfig(batch=3),
         kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()),
         model_masks=True,
         dtype=model.dtype,

@@ -17,6 +17,7 @@ from gptqmodel_torch.attention import tiled_eager_grouped_attn
 from gptqmodel_torch.llama_layers import GatedMLP, TwoProjectionMLP
 from gptqmodel_torch.model_nodes import describe_multimodal_model, inherit_module_node
 from gptqmodel_torch.nn import rms_norm
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
 from ..runtime import (
@@ -686,6 +687,7 @@ class PaddleOCRVLModelBase(TypedModelBase):
 
 
 class PaddleOCRVLForConditionalGeneration(PaddleOCRVLModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {}
 
     def __init__(self, config: PaddleOCRVLConfig):

@@ -21,6 +21,7 @@ from torch import nn
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.apertus_image import ApertusImageTokenizer, image_codes
 from gptqmodel_torch.llava import _ImageTokenDecoder
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
 from ..native.apertus.modeling_apertus import ApertusModel, ApertusModelBase
@@ -177,6 +178,7 @@ class Apertus1p5TextModel(ApertusModel):
 
 @auto_docstring
 class Apertus1p5TextForCausalLM(Apertus1p5TextModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()
     config: Apertus1p5TextConfig
@@ -514,6 +516,7 @@ class Apertus1p5Model(Apertus1p5ModelBase):
 
 @auto_docstring
 class Apertus1p5ForConditionalGeneration(Apertus1p5ModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     output_modalities = ("text",)
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head(pipeline=False, fsdp=False)

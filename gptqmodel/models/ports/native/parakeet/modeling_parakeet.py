@@ -11,6 +11,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.audio_traits import AudioGeneration
 
 from ...runtime import (
     BaseModelOutputWithPooling,
@@ -384,6 +385,7 @@ class ParakeetRNNTJointNetwork(nn.Module):
 
 
 class ParakeetForRNNT(ParakeetModelBase, ParakeetRNNTGenerationMixin):
+    audio_generation = AudioGeneration.TRANSDUCER
     config_class = ParakeetRNNTConfig
     encoder_class = ParakeetEncoder
 
@@ -462,6 +464,7 @@ class ParakeetForRNNT(ParakeetModelBase, ParakeetRNNTGenerationMixin):
 
 
 class ParakeetForTDT(ParakeetTDTGenerationMixin, ParakeetForRNNT):
+    audio_generation = AudioGeneration.DURATION_TRANSDUCER
     config_class = ParakeetTDTConfig
 
 

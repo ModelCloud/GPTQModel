@@ -5,6 +5,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     GenerationMixin,
@@ -134,5 +135,6 @@ class ImageTokenGeneration:
 
 
 class DeepseekVLForConditionalGeneration(ImageTokenGeneration, DeepseekVLModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     decoder_type = DeepseekVLModel
     output_type = DeepseekVLCausalLMOutputWithPast

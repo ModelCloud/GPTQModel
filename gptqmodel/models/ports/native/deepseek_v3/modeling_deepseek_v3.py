@@ -11,6 +11,7 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.expert_selection import typed_selection
 from gptqmodel_torch.mla import deepseek_v3_topk, expand_mla_key_value
 from gptqmodel_torch.mla_config import typed_projection
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...dbrx_ops import apply_rotary_pos_emb, eager_attn_forward
 from ...runtime import (
@@ -315,6 +316,7 @@ class DeepseekV3Model(DeepseekV3ModelBase, mistral.MistralModel):
 
 
 class DeepseekV3ForCausalLM(DeepseekV3ModelBase, mistral.MistralForCausalLM):
+    text_traits = PAGED_TEXT
     decoder_class = DeepseekV3Model
     logits_in_fp32 = False
 

@@ -6,6 +6,7 @@ from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
     GenerationMixin,
@@ -107,6 +108,7 @@ class LlavaModel(ImageTokenDecoder, LlavaModelBase):
 
 
 class LlavaForConditionalGeneration(ImageTokenGeneration, LlavaModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     decoder_type = LlavaModel
     output_type = LlavaCausalLMOutputWithPast
 

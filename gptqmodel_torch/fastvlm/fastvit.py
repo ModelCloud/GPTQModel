@@ -12,15 +12,7 @@ from torch.nn import functional as F
 from torch.nn.init import normal_
 
 from .. import norm as norm_ops
-
-
-try:
-    from timm.layers import DropPath, SqueezeExcite
-except ImportError as exc:
-    raise ImportError(
-        "LLaVA-Qwen2 MobileCLIP vision requires timm; install with `pip install 'gptqmodel[media]'` "
-        "or use the standalone wheel extra gptqmodel-torch[fastvlm] with a compatible torchvision build."
-    ) from exc
+from ..vision_layers import DropPath, SqueezeExcite
 
 
 class SEBlock(nn.Module):

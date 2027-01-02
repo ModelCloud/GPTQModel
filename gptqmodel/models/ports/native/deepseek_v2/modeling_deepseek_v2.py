@@ -6,6 +6,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.mla import deepseek_v2_topk, rotate_complex_pairs
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...rope_parameters import dynamic_rope_update
 from ...runtime import OutputRecorder
@@ -101,4 +102,5 @@ class DeepseekV2Model(DeepseekV2ModelBase, mla.DeepseekV3Model):
 
 
 class DeepseekV2ForCausalLM(DeepseekV2ModelBase, mla.DeepseekV3ForCausalLM):
+    text_traits = PAGED_TEXT
     decoder_class = DeepseekV2Model

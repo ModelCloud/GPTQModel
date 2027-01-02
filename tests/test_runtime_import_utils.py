@@ -24,7 +24,6 @@ AVAILABILITY_CHECKS = (
     "is_torch_xpu_available",
     "is_torch_flex_attn_available",
     "is_torchdynamo_exporting",
-    "is_timm_available",
     "is_mistral_common_available",
     "is_mlx_available",
     "is_num2words_available",

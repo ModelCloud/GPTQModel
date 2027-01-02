@@ -8,6 +8,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import FEATURE
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..configuration import ModelingConfig
 from ..native.auto import NativeModelBase
@@ -151,6 +152,7 @@ class MossTranscribeDiarizeModel(_MossModelBase):
 
 
 class MossTranscribeDiarizeForConditionalGeneration(_MossModelBase, GenerationMixin):
+    text_traits = PAGED_TEXT
     config_class = MossTranscribeDiarizeConfig
     base_model_prefix = "model"
     attn_features = _MossModelBase.attn_features | {FEATURE.ATTN_SDPA}
