@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import replace
 
 from gptqmodel import capabilities as caps
 
@@ -33,3 +34,29 @@ class DebertaV2QModel(BertDecoderQModel):
     calibration_device_modules = ("embeddings", "encoder.rel_embeddings", "encoder.LayerNorm")
     lm_head = None
     awq_folds = (AWQFoldDeclaration("attn.self.v", "attn.output.out"),)
+
+
+class DebertaV2TaskQModel(DebertaV2QModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.EAGER
+
+    module_tree = ["deberta", *DebertaV2QModel.module_tree]
+    calibration_device_modules = tuple("deberta." + name for name in DebertaV2QModel.calibration_device_modules)
+
+
+class DebertaV2MaskedQModel(DebertaV2TaskQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.EAGER
+
+    loader = replace(
+        DebertaV2QModel.loader,
+        model_class="gptqmodel.models.ports.deberta_v2.modeling.DebertaV2ForMaskedLM",
+    )
+
+
+def deberta_v2_definition(architectures):
+    if architectures == ["DebertaV2ForMaskedLM"]:
+        return DebertaV2MaskedQModel
+    if not architectures or architectures == ["DebertaV2Model"]:
+        return DebertaV2QModel
+    raise ValueError(f"Unsupported DeBERTa-v2 architecture {architectures}")

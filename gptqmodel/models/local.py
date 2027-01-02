@@ -440,6 +440,11 @@ def local_model_loader_for_config(payload):
 
         return sewd_definition(payload.get("architectures")).loader
 
+    if payload.get("model_type") == "deberta-v2":
+        from .definitions.deberta_v2 import deberta_v2_definition
+
+        return deberta_v2_definition(payload.get("architectures")).loader
+
     if payload.get("model_type") == "d_fine" and payload.get("architectures") == ["DFineModel"]:
         from .definitions.d_fine import DFineFeaturesQModel
 
