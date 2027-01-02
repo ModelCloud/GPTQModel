@@ -89,3 +89,32 @@ def test_xmod_masked_language_routing_and_loss(tied):
     torch.testing.assert_close(actual.logits, expected.logits)
     torch.testing.assert_close(actual.loss, expected.loss)
     torch.testing.assert_close(actual.hidden_states, expected.hidden_states)
+
+
+@pytest.mark.parametrize("labels", [1, 3])
+@torch.inference_mode()
+def test_xmod_sequence_scores_and_loss(labels):
+    from gptqmodel.models.definitions.xmod import XmodSequenceQModel
+    from gptqmodel.models.ports.xmod import XmodForSequenceClassification
+
+    reference = pytest.importorskip("transformers", minversion="5.26.0")
+    options = _TINY | {"architectures": ["XmodForSequenceClassification"], "num_labels": labels}
+    config = XmodConfig(**options)
+    assert local_model_loader_for_config(config.to_dict()) is XmodSequenceQModel.loader
+    assert select_model_definition("xmod", config) is XmodSequenceQModel
+    assert XmodSequenceQModel.module_tree == ["roberta", *XmodEncoderQModel.module_tree]
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(68)
+        oracle = reference.XmodForSequenceClassification(reference.XmodConfig(**options)).eval()
+        model = XmodForSequenceClassification(config).eval()
+    model.load_state_dict({checkpoint_key(k): t for k, t in oracle.state_dict().items()}, strict=True)
+    ids = torch.tensor([[0, 4, 2, 1], [0, 5, 4, 2], [0, 4, 2, 1]])
+    batch = {
+        "input_ids": ids, "attention_mask": ids.ne(1).long(), "lang_ids": torch.tensor([0, 1, 1]),
+        "labels": torch.tensor([0.2, 0.8, 0.3]) if labels == 1 else torch.tensor([2, 0, 1]),
+        "output_hidden_states": True,
+    }
+    actual, expected = model(**batch), oracle(**batch)
+    torch.testing.assert_close(actual.logits, expected.logits)
+    torch.testing.assert_close(actual.loss, expected.loss)
+    torch.testing.assert_close(actual.hidden_states, expected.hidden_states)

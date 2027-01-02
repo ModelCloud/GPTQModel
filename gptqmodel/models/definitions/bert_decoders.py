@@ -252,6 +252,10 @@ class XmodDecoderQModel(RobertaDecoderQModel):
 
     @classmethod
     def encoder_tasks(cls):
-        from .xmod import XmodEncoderQModel, XmodMaskedLMQModel
+        from .xmod import XmodEncoderQModel, XmodMaskedLMQModel, XmodSequenceQModel
 
-        return {"XmodModel": XmodEncoderQModel, "XmodForMaskedLM": XmodMaskedLMQModel}
+        return {
+            "XmodModel": XmodEncoderQModel,
+            "XmodForMaskedLM": XmodMaskedLMQModel,
+            "XmodForSequenceClassification": XmodSequenceQModel,
+        }
