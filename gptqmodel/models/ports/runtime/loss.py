@@ -8,6 +8,9 @@ modeling runtime no longer depends on ``transformers.loss.loss_utils``.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
+from typing import Any
+
 import torch
 import torch.nn as nn
 from torch.nn import BCEWithLogitsLoss, MSELoss
@@ -72,6 +75,29 @@ def ForCausalLMLoss(
     logits = logits.view(-1, vocab_size)
     shift_labels = shift_labels.view(-1).to(logits.device)
     return fixed_cross_entropy(logits, shift_labels, num_items_in_batch, ignore_index, **kwargs)
+
+
+_RESERVED_CAUSAL_KEYS = frozenset({"logits", "labels", "vocab_size"})
+_CAUSAL_OPTION_KEYS = frozenset({"shift_labels", "ignore_index", "num_items_in_batch"})
+
+
+def score_causal_loss(
+    loss_function: Callable[..., torch.Tensor], logits: torch.Tensor, labels: torch.Tensor | None,
+    vocab_size: int, *, loss_kwargs: Mapping[str, Any],
+) -> torch.Tensor | None:
+    """Forward extracted causal loss options and custom kwargs to ``loss_function``."""
+    if not callable(loss_function):
+        raise TypeError("loss_function must be callable")
+    if not isinstance(loss_kwargs, Mapping):
+        raise TypeError("loss_kwargs must be a mapping")
+    if labels is None:
+        return None
+    extracted, extra = {}, {}
+    for key, value in loss_kwargs.items():
+        if key in _RESERVED_CAUSAL_KEYS:
+            raise TypeError(f"loss_kwargs must not override {key!r}")
+        (extracted if key in _CAUSAL_OPTION_KEYS else extra)[key] = value
+    return loss_function(logits, labels, vocab_size, **extracted, **extra)
 
 
 def ForMaskedLMLoss(
@@ -483,5 +509,6 @@ __all__ = [
     "masked_log_softmax",
     "ranked_probability_score",
     "rnnt_loss",
+    "score_causal_loss",
     "tdt_loss",
 ]

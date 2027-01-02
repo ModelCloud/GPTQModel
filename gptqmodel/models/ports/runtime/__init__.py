@@ -307,7 +307,7 @@ from .layers import (
     GenericForTokenClassification,
     GradientCheckpointingLayer,
 )
-from .loss import LOSS_MAPPING
+from .loss import LOSS_MAPPING, score_causal_loss
 from .masking import (
     ALL_MASK_ATTN_FUNCTIONS,
     LAYER_PATTERN_TO_MASK_FUNCTION_MAPPING,
@@ -428,6 +428,7 @@ __all__ = [
     "AudioTokenizerBase",
     "ModelBase",
     "LOSS_MAPPING",
+    "score_causal_loss",
     "ConfigBase",
     "SubConfigSpec",
     "classproperty",
