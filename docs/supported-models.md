@@ -5639,6 +5639,11 @@ and prompts for calibration through the checkpoint processor.
 
 ### LUKE
 
+For `LukeForMaskedLM`, read `logits` for word predictions and `entity_logits`
+when you provide entity inputs. Use a checkpoint with an explicit
+`lm_head.decoder.weight`. The entity decoder shares the entity embedding
+when weight tying is enabled.
+
 Load a standalone `LukeModel` with its pooler. For entity-aware inference supply
 `entity_ids`, `entity_attention_mask` and `entity_position_ids` alongside word inputs.
 Position lists use -1 padding. Read `last_hidden_state` for words and
