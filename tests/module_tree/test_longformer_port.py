@@ -30,7 +30,7 @@ def checkpoint(path):
     )
     reference = oracle.LongformerModel(config).eval()
     reference.save_pretrained(path)
-    words = ["<s>", "<pad>", "</s>", "<unk>", "<mask>", "hello", "world"]
+    words = ["[CLS]", "[PAD]", "[SEP]", "[UNK]", "[MASK]", "hello", "world"]
     (path / "vocab.txt").write_text("\n".join(words) + "\n")
     (path / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "BertTokenizer"}))
     ids = torch.tensor([[0, 5, 6, 5, 6, 5, 6, 5, 6, 2], [0, 6, 5, 6, 5, 6, 2, 1, 1, 1]])
