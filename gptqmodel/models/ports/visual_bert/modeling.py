@@ -1,15 +1,19 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import dataclass
+
 import torch
 from torch import nn
 
+from ..bert_decoders.modeling import BertPredictionHead
 from ..native.roberta.modeling_roberta import (
     BaseModelOutputWithPoolingAndCrossAttentions,
     RobertaModel,
     RobertaModelBase,
     SequenceClassifierOutput,
 )
+from ..runtime import ModelOutput, can_return_tuple
 from .configuration import VisualBertConfig
 
 
@@ -116,3 +120,42 @@ class VisualBertForMultipleChoice(VisualBertForVisualReasoning):
             **kwargs,
         )
         return SequenceClassifierOutput(logits=output.logits.reshape(input_ids.shape[:2]))
+
+
+@dataclass
+class VisualBertForPreTrainingOutput(ModelOutput):
+    prediction_logits: torch.Tensor | None = None
+    seq_relationship_logits: torch.Tensor | None = None
+
+
+class VisualBertForPreTraining(RobertaModelBase):
+    config_class = VisualBertConfig
+    base_model_prefix = "visual_bert"
+    _tied_weights_keys = {
+        "cls.predictions.decoder.weight": "visual_bert.embeddings.token_embedding.weight",
+        "cls.predictions.decoder.bias": "cls.predictions.bias",
+    }
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.visual_bert = VisualBertModel(config)
+        self.cls = nn.Module()
+        self.cls.predictions = BertPredictionHead(config, with_transform=True)
+        self.cls.seq_relationship = nn.Linear(config.hidden_size, 2)
+        self.post_init()
+
+    def get_input_embeddings(self):
+        return self.visual_bert.get_input_embeddings()
+
+    def get_output_embeddings(self):
+        return self.cls.predictions.decoder
+
+    @can_return_tuple
+    def forward(self, input_ids, visual_embeds, attention_mask=None, visual_attention_mask=None,
+                token_type_ids=None, visual_token_type_ids=None, **kwargs):
+        states = self.visual_bert(input_ids, visual_embeds, attention_mask, visual_attention_mask,
+                                  token_type_ids, visual_token_type_ids, **kwargs)
+        return VisualBertForPreTrainingOutput(
+            prediction_logits=self.cls.predictions(states.last_hidden_state),
+            seq_relationship_logits=self.cls.seq_relationship(states.pooler_output),
+        )

@@ -328,6 +328,11 @@ def local_model_loader_for_config(payload):
 
         return LxmertFeaturesQModel.loader
 
+    if payload.get("model_type") == "visual_bert" and payload.get("architectures") == ["VisualBertForPreTraining"]:
+        from .definitions.visual_bert import VisualBertPreTrainingQModel
+
+        return VisualBertPreTrainingQModel.loader
+
     if payload.get("model_type") == "visual_bert" and payload.get("architectures") == ["VisualBertModel"]:
         from .definitions.visual_bert import VisualBertFeaturesQModel
 

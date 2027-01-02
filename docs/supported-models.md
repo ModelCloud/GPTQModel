@@ -232,7 +232,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Chinese CLIP](#chinese-clip) | `chinese_clip` |
 | [LayoutLM Base, masked language modeling, document QA, token and document classification](#layoutlm-base) | `layoutlm` |
 | [LXMERT encoder](#lxmert-encoder), [LXMERT VQA](#lxmert-vqa) | `lxmert` |
-| [VisualBERT encoder](#visualbert-encoder), [VisualBERT VQA](#visualbert-vqa), [VisualBERT NLVR2](#visualbert-nlvr2), [VisualBERT VCR](#visualbert-vcr) | `visual_bert` |
+| [VisualBERT encoder](#visualbert-encoder), [VisualBERT pretraining](#visualbert-pretraining), [VisualBERT VQA](#visualbert-vqa), [VisualBERT NLVR2](#visualbert-nlvr2), [VisualBERT VCR](#visualbert-vcr) | `visual_bert` |
 | [LayoutLMv3 Base](#layoutlmv3-base), [FUNSD token classification](#layoutlmv3-funsd), [document QA](#layoutlmv3-document-qa), [RVL-CDIP](#layoutlmv3-rvl-cdip) | `layoutlmv3` |
 | [BridgeTower retrieval, masked tokens and joint features](#bridgetower-retrieval) | `bridgetower` |
 | [ViLT encoder](#vilt-encoder), [ViLT VQA](#vilt-vqa), [ViLT NLVR2](#vilt-nlvr2), [ViLT retrieval](#vilt-retrieval) | `vilt` |
@@ -2624,6 +2624,17 @@ features alongside text IDs, using `attention_mask` for text and
 `last_hidden_state` in text-then-region order and `pooler_output`
 from the first token. GPTQ and plain AWQ pack six projections per
 encoder layer. The region projection, embeddings and pooler stay dense.
+
+### VisualBERT pretraining
+
+Load the [VQA-COCO pretraining safetensors revision](https://huggingface.co/uclanlp/visualbert-vqa-coco-pre/tree/b776b03402c72d93059fe6c5d9e59936f4b643b0)
+with `model = GPTQModel.load("uclanlp/visualbert-vqa-coco-pre", hub=HubConfig(revision="b776b03402c72d93059fe6c5d9e59936f4b643b0"))`.
+Pass token IDs and unaligned 2048-wide region features with their corresponding
+attention masks. For inference, `result = model(**batch)` returns
+`result.prediction_logits` for text positions followed by region positions and
+`result.seq_relationship_logits` with two scores per pair. The vocabulary decoder
+shares the input embedding weights. Both heads stay dense while GPTQ and plain
+AWQ pack 72 encoder projections.
 
 ### VisualBERT VQA
 
