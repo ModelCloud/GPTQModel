@@ -7,6 +7,7 @@ from torch import nn
 from gptqmodel.capabilities import FEATURE
 from gptqmodel_torch.attention import eager_attn
 
+from ..backbone import BackboneOutput
 from ..depth_anything.modeling import DinoV2Attn, DinoV2Layer, DinoV2ModelBase
 from ..runtime import BaseModelOutputWithPooling, can_return_tuple, capture_outputs
 from ..runtime import initialization as init
@@ -108,15 +109,43 @@ class DINOv3ViTModel(DinoV2ModelBase):
     @can_return_tuple
     @capture_outputs
     def forward(self, pixel_values, bool_masked_pos=None, output_hidden_states=None, **kwargs):
+        trace = self.config.output_hidden_states if output_hidden_states is None else output_hidden_states
+        state, states, _ = self._encode(pixel_values, bool_masked_pos, trace)
+        hidden = self.final_layernorm(state)
+        return BaseModelOutputWithPooling(last_hidden_state=hidden, pooler_output=hidden[:, 0], hidden_states=states)
+
+    def _encode(self, pixel_values, bool_masked_pos, trace, selected=()):
         if pixel_values.ndim != 4 or min(pixel_values.shape[-2:]) < self.config.patch_size:
             raise ValueError("DINOv3 ViT expects batched images containing at least one patch")
         state, positions = self.embedder(pixel_values, bool_masked_pos)
-        trace = self.config.output_hidden_states if output_hidden_states is None else output_hidden_states
         states = [state] if trace else None
-        for layer in self.encoder.layers:
+        maps = [state] if 0 in selected else []
+        for index, layer in enumerate(self.encoder.layers, 1):
             state = layer(state, position_embeddings=positions)
             if trace:
                 states.append(state)
-        hidden = self.final_layernorm(state)
-        return BaseModelOutputWithPooling(last_hidden_state=hidden, pooler_output=hidden[:, 0],
-                                          hidden_states=tuple(states) if trace else None)
+            if index in selected:
+                maps.append(state)
+        return state, tuple(states) if trace else None, maps
+
+
+class DINOv3ViTBackbone(DINOv3ViTModel):
+    @property
+    def channels(self):
+        return [self.config.hidden_size] * len(self.config.out_indices)
+
+    @can_return_tuple
+    @capture_outputs
+    def forward(self, pixel_values, bool_masked_pos=None, output_hidden_states=None, **kwargs):
+        trace = self.config.output_hidden_states if output_hidden_states is None else output_hidden_states
+        _, states, selected = self._encode(pixel_values, bool_masked_pos, trace, self.config.out_indices)
+        grid = tuple(size // self.config.patch_size for size in pixel_values.shape[-2:])
+        maps = []
+        for features in selected:
+            patches = features[:, 1 + self.config.num_register_tokens:]
+            if self.config.apply_layernorm:
+                patches = self.final_layernorm(patches)
+            if self.config.reshape_hidden_states:
+                patches = patches.transpose(1, 2).unflatten(-1, grid).contiguous()
+            maps.append(patches)
+        return BackboneOutput(feature_maps=tuple(maps), hidden_states=states)
