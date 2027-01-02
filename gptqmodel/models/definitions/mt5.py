@@ -8,6 +8,7 @@ from gptqmodel import capabilities as caps
 from ..local import DecoderCheckpointLoader
 from ..ports.t5.checkpoint import checkpoint_key
 from .t5 import MT5QModel, T5EncoderQModel, T5SequenceClassificationQModel
+from .t5_token import T5TokenQModel
 
 
 class MT5FeaturesQModel(MT5QModel):
@@ -43,3 +44,14 @@ class MT5SequenceClassificationQModel(T5SequenceClassificationQModel):
         model_class="gptqmodel.models.ports.t5.mt5.MT5ForSequenceClassification",
     )
     module_tree = MT5QModel.module_tree
+
+
+class MT5TokenQModel(T5TokenQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        T5TokenQModel.loader,
+        config_class=MT5QModel.loader.config_class,
+        model_class="gptqmodel.models.ports.t5.mt5.MT5ForTokenClassification",
+    )

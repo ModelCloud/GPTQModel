@@ -494,6 +494,11 @@ def local_model_loader_for_config(payload):
 
         return MT5SequenceClassificationQModel.loader
 
+    if payload.get("model_type") == "mt5" and payload.get("architectures") == ["MT5ForTokenClassification"]:
+        from .definitions.mt5 import MT5TokenQModel
+
+        return MT5TokenQModel.loader
+
     if payload.get("model_type") == "mt5" and payload.get("architectures") == ["MT5Model"]:
         from .definitions.mt5 import MT5FeaturesQModel
 
