@@ -1178,6 +1178,12 @@ first is `features.pooler_output`, computed by averaging the final spatial
 grid before normalization. The remaining 49 vectors represent a 7 × 7 grid
 in row-major order.
 
+For multiscale features, load a Tiny `DINOv3ConvNextBackbone` checkpoint.
+Select stages with `out_indices` or `out_features`. Index 0 (`stem`) returns
+the input pixels. Stages 1 through 4 return unnormalized grids with strides
+4, 8, 16 and 32. By default, `features.feature_maps` contains only stage 4.
+Pass `output_hidden_states=True` to retain all five grids.
+
 GPTQ and plain AWQ pack the two pointwise MLP projections in each of the
 18 blocks. Convolutions, layer scales and normalization stay dense.
 

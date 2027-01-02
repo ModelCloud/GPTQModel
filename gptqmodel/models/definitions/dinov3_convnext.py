@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import replace
+
 from gptqmodel import capabilities as caps
 
 from ..local import LocalModelLoader
@@ -22,3 +24,14 @@ class DINOv3ConvNextQModel(ConvNextQModel):
     checkpoint_key_for_lazy_load = staticmethod(checkpoint_key)
     modality = []
     lm_head = "layernorm"
+
+
+class DINOv3ConvNextBackboneQModel(DINOv3ConvNextQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
+    loader = replace(
+        DINOv3ConvNextQModel.loader,
+        model_class="gptqmodel.models.ports.dinov3_convnext.modeling.DINOv3ConvNextBackbone",
+    )
+    lm_head = None

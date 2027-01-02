@@ -30,6 +30,8 @@ class ConvNextBaseConfig(ModelingConfig):
             self.model_type == "convnext" and self.architectures in (["ConvNextModel"], ["ConvNextBackbone"])
         ) or (
             self.model_type == "convnextv2" and self.architectures in (["ConvNextV2Model"], ["ConvNextV2Backbone"])
+        ) or (
+            self.model_type == "dinov3_convnext" and self.architectures == ["DINOv3ConvNextBackbone"]
         )
         if self.architectures and self._architecture not in self.architectures and not standalone:
             raise ValueError(f"ConvNeXt requires a {self._architecture} checkpoint")
