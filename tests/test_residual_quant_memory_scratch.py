@@ -468,10 +468,14 @@ def test_mdbf_admm_iterations_release_previous_projection(device):
             matrix, fixed, current,
         )
 
-    # The 8 MiB projection and 2 MiB mask should not overlap their replacements.
-    first = peak(1)
+    # The last solve releases the 8 MiB cross product and 256 KiB factor.
+    # Earlier solves retain them for reuse. Neither peak should include
+    # a stale 8 MiB projection or its 2 MiB mask.
+    limit = 47 if device.type == "cuda" else 40
+    single = peak(1)
     repeated = peak(3)
-    assert repeated < first + 4, f"MDBF scratch grew from {first:.2f} to {repeated:.2f} MiB"
+    assert single < limit, f"MDBF final solve peaked at {single:.2f} MiB"
+    assert repeated < limit + 8.25, f"MDBF repeated solves peaked at {repeated:.2f} MiB"
 
 
 def test_mdbf_encode_bounded_peak_and_deterministic(device):
