@@ -4,6 +4,7 @@
 
 import struct
 import tracemalloc
+import weakref
 from types import SimpleNamespace
 
 import numpy as np
@@ -736,3 +737,30 @@ def test_gguf_sign_only_pack_bounds_magnitude_scratch():
     assert peak - baseline < 1024 * 1024
     np.testing.assert_array_equal(actual[:, :2], scales.view(np.uint8).reshape(-1, 2))
     np.testing.assert_array_equal(actual[:, 2:], signs)
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA or HIP"))],
+)
+def test_sign_only_releases_chunk_before_next_decode(monkeypatch, device):
+    packed = np.arange(90, dtype=np.uint8).reshape(5, 18)
+    packed[:, :2] = [0, 60]
+    expected = np.unpackbits(packed[:, 2:], axis=1, bitorder="little").astype(np.float32) * 2 - 1
+    decode = internal_gguf._dequantize_sign_only_torch
+    chunks = []
+
+    def record(*args, **kwargs):
+        assert not chunks or chunks[-1]() is None
+        result = decode(*args, **kwargs)
+        chunks.append(weakref.ref(result))
+        return result
+
+    monkeypatch.setattr(internal_gguf, "_dequantize_sign_only_torch", record)
+    actual = internal_gguf.dequantize(
+        packed,
+        internal_gguf.GGMLQuantizationType.Q1_0,
+        policy=KernelConfig(gguf_dequant_device=device, gguf_dequant_chunk_bytes=1024),
+    )
+    assert len(chunks) == 3
+    np.testing.assert_array_equal(actual, expected)

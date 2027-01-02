@@ -107,3 +107,27 @@ exports one learns that the export now has no effect.
 
 The existing `tests/kernels/test_gguf_torch_cpu.py` compares the Torch path
 against the NumPy reference; these tests change selection, not arithmetic.
+
+## Sign-only GGUF conversion to NumPy
+
+In `gptqmodel/utils/internal_gguf.py:457`, Python kept the previous FP32 result alive while evaluating the next decoder call. The loader now copies synchronously into the final output slice and drops the decoded tensor immediately. The chunk budget covers one decoded result. Decoder scratch and the final host array are additional.
+
+| Stage | Before | After |
+| --- | --- | --- |
+| GPU to CPU | Temporary CPU tensor followed by NumPy assignment | Blocking copy into NumPy storage |
+| Next decode on CPU or GPU | Two decoded chunks coexist | Previous chunk released |
+
+```mermaid
+flowchart TD
+    A["dequantize"] --> B{"Torch device configured and sign-only format?"}
+    B -->|No| C["NumPy decoder"]
+    B -->|Yes| D["_dequantize_sign_only_torch_to_numpy"]
+    D --> E{"Valid packed width?"}
+    E -->|No| F["Raise ValueError"]
+    E -->|Yes| G["Allocate final FP32 array"]
+    G --> H{"More rows?"}
+    H -->|Yes| I["_dequantize_sign_only_torch"]
+    I --> J["Synchronize CUDA if applicable, copy into slice and release chunk"]
+    J --> H
+    H -->|No| K["Return reshaped array"]
+```

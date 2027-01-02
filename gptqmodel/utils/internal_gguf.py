@@ -455,7 +455,10 @@ def _dequantize_sign_only_torch_to_numpy(
         )
         if device.type == "cuda":
             torch.cuda.synchronize(device=device)
-        flat_output[start:end] = chunk.cpu().numpy()
+        # Copy synchronously into the final NumPy allocation. Release this
+        # chunk before the next decode allocates its output.
+        torch.from_numpy(flat_output[start:end]).copy_(chunk)
+        del chunk
 
     return flat_output.reshape(*rows.shape[:-1], output_cols)
 
