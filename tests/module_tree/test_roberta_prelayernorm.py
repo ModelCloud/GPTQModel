@@ -22,6 +22,7 @@ from gptqmodel.models.definitions.bert_decoders import RobertaPreLayerNormDecode
 from gptqmodel.models.definitions.roberta_prelayernorm import (
     RobertaPreLayerNormEncoderQModel,
     RobertaPreLayerNormMaskedLMQModel,
+    RobertaPreLayerNormSequenceClassificationQModel,
     roberta_prelayernorm_definition,
 )
 from gptqmodel.models.local import local_model_loader_for_config
@@ -40,6 +41,7 @@ _PROJECTIONS = {"attention.self.q", "attention.self.k", "attention.self.v", "att
 _TASKS = {
     "RobertaPreLayerNormModel": RobertaPreLayerNormEncoderQModel,
     "RobertaPreLayerNormForMaskedLM": RobertaPreLayerNormMaskedLMQModel,
+    "RobertaPreLayerNormForSequenceClassification": RobertaPreLayerNormSequenceClassificationQModel,
 }
 
 
@@ -67,6 +69,10 @@ def checkpoint(tmp_path, request):
         vocab_size=32, hidden_size=32, num_hidden_layers=2, num_attention_heads=4,
         intermediate_size=64, max_position_embeddings=32, type_vocab_size=1, attn_implementation="eager",
     )
+    if request.param == "RobertaPreLayerNormForSequenceClassification":
+        config.id2label = {0: "negative", 1: "neutral", 2: "positive"}
+        config.label2id = {label: idx for idx, label in config.id2label.items()}
+        config.classifier_dropout = 0.2
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(53)
         reference = getattr(oracle, request.param)(config).eval()
@@ -102,6 +108,9 @@ def test_prelayernorm_encoder_reference(tmp_path, checkpoint, attn):
         labels[:, 1] = batch["input_ids"][:, 1]
         batch["input_ids"][:, 1] = 6
         outputs["labels"] = labels
+    elif architecture == "RobertaPreLayerNormForSequenceClassification":
+        assert wrapper.model.classifier.dropout.p == checkpoint.classifier.dropout.p
+        outputs["labels"] = torch.tensor([0, 2])
     actual = wrapper.model(**batch, **outputs)
     expected = checkpoint(**batch, **outputs)
     assert actual.keys() == expected.keys()
@@ -131,6 +140,9 @@ def test_prelayernorm_encoder_round_trip(tmp_path, checkpoint, recipe):
     if architecture == "RobertaPreLayerNormForMaskedLM":
         assert packed.model.get_output_embeddings().weight is packed.model.get_input_embeddings().weight
         assert packed.model.get_output_embeddings().bias is packed.model.lm_head.bias
+    elif architecture == "RobertaPreLayerNormForSequenceClassification":
+        assert packed.model.config.id2label == checkpoint.config.id2label
+        assert packed.model.config.label2id == checkpoint.config.label2id
     targets = {f"{prefix}encoder.layer.{i}.{leaf}" for i in range(2) for leaf in _PROJECTIONS}
     assert {key for key, layer in packed.model.named_modules() if hasattr(layer, "qweight")} == targets
     weights = packed.model.state_dict()
