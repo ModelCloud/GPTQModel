@@ -399,6 +399,11 @@ def local_model_loader_for_config(payload):
 
         return DFineFeaturesQModel.loader
 
+    if payload.get("model_type") == "t5" and payload.get("architectures") == ["T5ForQuestionAnswering"]:
+        from .definitions.t5_qa import T5QuestionAnsweringQModel
+
+        return T5QuestionAnsweringQModel.loader
+
     if payload.get("model_type") == "longt5" and "LongT5Model" in (payload.get("architectures") or ()):
         from .definitions.longt5 import LongT5FeaturesQModel
 
