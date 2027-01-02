@@ -290,3 +290,25 @@ Not included in this version:
 
 - [Quantization guide](quantization-guide.md)
 - [Support matrix](support-matrix.md)
+
+## Nearest-center scratch lifetime
+
+Both k-means and residual assignment call `_assign_centers`. Each chunk owns
+the subtraction result, so squaring it in place preserves both inputs.
+
+```mermaid
+flowchart LR
+    A["_assign_centers"] --> B["Subtract centers from vector chunk"]
+    B --> C["Square in place and sum over vector components"]
+    C --> D["Release differences"]
+    D --> E["_argmin_rows selects first minimum"]
+    E --> F["Store indices and release distances"]
+```
+
+| Stage | Previous lifetime | Current lifetime |
+| --- | --- | --- |
+| Reduction | Separate difference and square tiles | One tile |
+| Tie handling | Difference tile still live | Only reduced distances needed |
+| Next chunk | Previous distances still live | Previous distances released |
+
+The empty input shortcut, chunk boundaries and error handling are unchanged.

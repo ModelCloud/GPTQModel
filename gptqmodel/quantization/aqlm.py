@@ -181,8 +181,11 @@ def _assign_centers(
         stop = min(start + chunk_rows, rows)
         # Direct differences avoid the cancellation in ||x||^2 + ||c||^2 - 2xc.
         differences = vectors[start:stop, None, :] - centers[None, :, :]
-        distances = differences.square().sum(dim=-1)
+        # The subtraction owns its storage. Release it before building tie masks.
+        distances = differences.square_().sum(dim=-1)
+        del differences
         result[start:stop] = _argmin_rows(distances)
+        del distances
     return result
 
 
