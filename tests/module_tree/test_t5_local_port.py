@@ -15,16 +15,18 @@ from gptqmodel import (
     EagerAttn,
     GPTQConfig,
     GPTQModel,
+    HubConfig,
     ModelConfig,
     OffloadConfig,
     PlacementConfig,
 )
-from gptqmodel.models.definitions.t5 import MT5QModel, T5QModel, UMT5QModel
+from gptqmodel.models.definitions.t5 import MT5QModel, T5EncoderQModel, T5QModel, UMT5QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.t5.checkpoint import checkpoint_key
 from gptqmodel.models.ports.t5.configuration import MT5Config, T5Config, T5StackConfig, UMT5Config
 from gptqmodel.models.ports.t5.modeling import (
     MT5ForConditionalGeneration,
+    T5EncoderModel,
     T5ForConditionalGeneration,
     T5Layer,
     T5RelativeAttnBias,
@@ -157,12 +159,14 @@ def tiny_settings(gated):
     }
 
 
-def checkpoint(tmp_path, gated, model_type="t5", *, shared_only=False):
+def checkpoint(tmp_path, gated, model_type="t5", *, shared_only=False, encoder_only=False):
     pieces = ["<pad>", "</s>", "<unk>", "▁", *"abcdefghijklmnopqrstuvwxyz"]
     T5Tokenizer(vocab=[(piece, -float(index)) for index, piece in enumerate(pieces)], extra_ids=0).save(tmp_path)
     with torch.random.fork_rng():
         torch.manual_seed(37)
         _, config_class, model_class = _FAMILIES[model_type]
+        if encoder_only:
+            model_class = T5EncoderModel
         model = model_class(config_class(**tiny_settings(gated))).eval()
     state = model.state_dict()
     for source, runtime in (
@@ -172,7 +176,12 @@ def checkpoint(tmp_path, gated, model_type="t5", *, shared_only=False):
         ("decoder.block.0.layer.1.EncDecAttention.o.weight", "decoder.layers.0.cross_attn.out.weight"),
         ("decoder.block.0.layer.2.DenseReluDense.wo.weight", "decoder.layers.0.mlp.down.weight"),
     ):
+        if encoder_only and runtime.startswith("decoder."):
+            continue
         state[source] = state.pop(runtime)
+    if encoder_only:
+        model.save(tmp_path, state_dict=state)
+        return model
     if model_type == "t5":
         state["decoder.block.0.layer.1.EncDecAttention.relative_attention_bias.weight"] = torch.full((8, 3), 9.0)
     else:
@@ -346,3 +355,54 @@ def test_t5_attn_checkpoint_container(container):
     for rename in (checkpoint_key, checkpoint_key_for_lazy_load):
         assert rename(prefix + "relative_attention_bias.weight") == "encoder.layers.0.self_attn.relative_attn_bias.weight"
         assert rename(prefix + "q.weight") == "encoder.layers.0.self_attn.q.weight"
+
+
+@pytest.mark.parametrize("gated", [False, True])
+@torch.inference_mode()
+def test_t5_encoder_features(gated):
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    settings = tiny_settings(gated)
+    ref = oracle.T5EncoderModel(oracle.T5Config(**settings, attn_implementation="eager")).eval()
+    model = T5EncoderModel(T5Config(**settings, architectures=["T5EncoderModel"])).eval()
+    model.load_state_dict({checkpoint_key(k): v for k, v in ref.state_dict().items()}, strict=True)
+    row = example()
+    row.pop("labels")
+    expected = ref(**row, output_hidden_states=True)
+    actual = model(**row, output_hidden_states=True)
+    torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state)
+    torch.testing.assert_close(actual.hidden_states, expected.hidden_states)
+    embedded = model.get_input_embeddings()(row.pop("input_ids"))
+    torch.testing.assert_close(model(**row, inputs_embeds=embedded, return_dict=False), (actual.last_hidden_state,))
+
+
+@pytest.mark.parametrize("gated", [False, True])
+@pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
+def test_t5_encoder_packed_reload(tmp_path, gated, method):
+    original = checkpoint(tmp_path, gated, encoder_only=True)
+    tree = T5EncoderQModel._resolve_effective_module_tree(original, None)
+    plan = ModulePlan.from_tree(tree)
+    targets = {name for name, module in original.named_modules() if isinstance(module, torch.nn.Linear)}
+    assert len(targets) == 2 * (7 if gated else 6)
+    for layer in original.encoder.layers:
+        for name, module in layer.named_modules():
+            if name and list(module.parameters(recurse=False)):
+                assert plan.find(name).quantize == isinstance(module, torch.nn.Linear)
+    cpu = PlacementConfig(device="cpu")
+    opts = {"dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH, "hub": HubConfig(offline=True)}
+    quant = method(bits=4, group_size=16, placement=cpu, fallback=None)
+    wrapper = GPTQModel.load(tmp_path, quantization=quant, **opts)
+    row = example()
+    row.pop("labels")
+    wrapper.quantize(CalibrationConfig(dataset=[row], batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    wrapper.save(tmp_path / "packed")
+    packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **opts)
+    assert isinstance(packed.model, T5EncoderModel)
+    assert not packed.model.config.is_encoder_decoder
+    assert not hasattr(packed.model, "decoder")
+    assert {k for k, module in packed.model.named_modules() if hasattr(module, "qweight")} == targets
+    restored = packed.model.state_dict()
+    for key, tensor in original.state_dict().items():
+        if key.removesuffix(".weight") not in targets:
+            torch.testing.assert_close(restored[key], tensor.bfloat16(), atol=0, rtol=0)
+    with torch.inference_mode():
+        torch.testing.assert_close(packed(**row).last_hidden_state, wrapper(**row).last_hidden_state, atol=0, rtol=0)

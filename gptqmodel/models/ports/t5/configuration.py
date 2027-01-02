@@ -63,6 +63,9 @@ class T5Config(ModelingConfig):
         if self.scale_decoder_outputs is None:
             self.scale_decoder_outputs = self.tie_word_embeddings
         super().__post_init__(**kwargs)
+        if self.architectures == ["T5EncoderModel"]:
+            self.is_encoder_decoder = False
+            self.use_cache = False
         buckets = self.relative_attention_num_buckets
         if buckets < 4 or buckets % 2 or self.relative_attention_max_distance <= buckets // 2:
             raise ValueError("Invalid T5 relative attention bucket geometry")

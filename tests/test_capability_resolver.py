@@ -270,3 +270,16 @@ def test_florence2_feature_capabilities():
     definition = select_model_definition(config.model_type, config)
     assert definition.loader.model_class.endswith(".Florence2Model")
     assert caps.capabilities_for(definition, config.model_type).permits(ATTN.SDPA)
+
+
+def test_t5_encoder_capabilities():
+    from gptqmodel import capabilities as caps
+    from gptqmodel.models.auto import select_model_definition
+    from gptqmodel.models.ports.t5.configuration import T5Config
+
+    config = T5Config(architectures=["T5EncoderModel"])
+    definition = select_model_definition("t5", config)
+    assert definition.loader.model_class.endswith(".T5EncoderModel")
+    capabilities = caps.capabilities_for(definition, "t5")
+    assert capabilities.traits == {caps.TRAIT.TEXT}
+    assert capabilities.permits(ATTN.SDPA)
