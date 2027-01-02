@@ -616,3 +616,122 @@ The first prediction and all 256 subsequent greedy tokens matched for
 both requests. A second run in reverse order also matched all 514 IDs.
 The extra prefill buffers raised peak allocation on this workload.
 The sample does not establish equivalence or speedups on other inputs.
+
+## Tiny Qwen MoE profiles
+
+Run the [seeded CUDA benchmark](../scripts/bench_tiny_qwen_moe.py) from the
+repository root. It constructs native text models with synthetic weights.
+It packs the attention projections as symmetric INT4 with group size 128,
+encodes the untied embedding and output head independently in NF12, and
+keeps the four top-2 experts per layer in BF16. Both runs use grouped
+expert prefill and batched single-token routing.
+
+```bash
+PYTHONPATH=. python scripts/bench_tiny_qwen_moe.py qwen3 --batch 4 --prompt 32768 --steps 256
+PYTHONPATH=. python scripts/bench_tiny_qwen_moe.py qwen4 --batch 4 --prompt 32768 --steps 256
+```
+
+For the benchmark's placed, packed evaluation wrapper, enable the two
+projection phases before creating the scheduler.
+
+```python
+from gptqmodel import KVBitsConfig, OptimizationConfig, SealKVConfig
+from gptqmodel_torch import BatchConfig, KVCacheConfig
+
+wrapper.model.set_experts_implementation("grouped_mm")
+policy = OptimizationConfig(
+    fusion=True, trace_fusion=True, compile_prefill=True,
+    compile_decode=True, mode="reduce-overhead",
+)
+wrapper.optimize(policy)
+```
+
+### Qwen3 MoE
+
+The two-layer fixture has 64-wide heads, fixed rotary frequencies and
+intact expert banks. It uses one graph per active decode size, including
+routing and greedy sampling. Eager routing, defused experts, sliding
+windows and router output requests are ineligible for this graph.
+Recreate the dispatcher after changing the expert plan.
+
+```python
+dispatch = wrapper.continuous_dispatch(
+    batching=BatchConfig(batch=4),
+    prefill_chunk_size=1024, prefill_graph=True, decode_graph=True,
+    kv=KVCacheConfig(
+        backend="paged", tokens_per_page=4096, radix=None, attn="gather",
+        quantization=SealKVConfig(bits=KVBitsConfig(4, 4)),
+    ),
+)
+```
+
+### Qwen4 MoE text
+
+The three-layer fixture uses two recurrent layers and one indexed
+attention layer. Its QKV fusion preserves the extra query gate. A single
+CUDA graph advances the recurrent mixers, updates indexed KV, selects
+groups, runs SDPA and MoE routing, and feeds the greedy token back into
+the next replay. The first prefill warms the graph and restores the
+recurrent state before decoding. Reuse the same graph for another
+unpadded prompt batch with the same row count and capacity.
+
+Use the optimized wrapper above with equal-length CUDA token IDs shaped
+`[batch, length]`. The capacity includes the prompt and decode positions.
+
+```python
+import torch
+from gptqmodel.models.fusion import ContinuousProjections
+from gptqmodel.models.ports.qwen4.decode_graph import Qwen4DecodeGraph
+
+with torch.inference_mode():
+    runner = ContinuousProjections(policy)
+    runner.prefill_width = ids.size(0) * 128
+    graph = Qwen4DecodeGraph(
+        wrapper.model, runner, batch=ids.size(0),
+        capacity=ids.size(1) + 256,
+    )
+    first = graph.prefill(ids, chunk_size=128)
+    continuation = graph.decode(first, steps=256)  # [256, batch]
+```
+
+The default `compact_kv=True` gathers at most five active rows per KV
+head for SDPA. This speeds up long-context decode and can change BF16
+rounding and greedy token choices. Set `compact_kv=False` to preserve
+token positions with a fixed attention mask. Both modes keep BF16 KV storage. The Qwen4 graph uses
+fixed batches and does not use SealKV, padding, PLE or the multimodal
+wrapper. See the [indexer contract](../contracts/kernel/qwen4-index.md)
+for the supported geometry and tie policy.
+
+```bash
+PYTHONPATH=. python scripts/bench_tiny_qwen_moe.py qwen4 --no-compact-kv
+```
+
+### Measurements
+
+Paired runs on shared NVIDIA PG506-230 GPUs with four 32,768-token
+prompts and 256 timed decode steps. Rates are aggregate tokens/s.
+Memory is peak allocated MiB. Each run warmed up before timing and
+checked for additional captures. The eager baseline uses the same
+weights and cache settings with fusion and compilation disabled.
+
+| Model | Mode | Prefill tokens/s | Decode tokens/s | Prefill MiB | Decode MiB |
+|---|---|---:|---:|---:|---:|
+| Qwen3 MoE | Eager gather | 102,724 | 285.0 | 252.8 | 150.7 |
+| Qwen3 MoE | Whole decode graph | 115,917 | 2,003.3 | 258.3 | 80.5 |
+| Qwen4 MoE text | Eager | 27,404 | 279.2 | 391.8 | 116.7 |
+| Qwen4 MoE text | Position-preserving graph | 29,051 | 1,172.8 | 394.9 | 85.9 |
+| Qwen4 MoE text | Eager, compact run baseline | 28,241 | 281.9 | 391.8 | 116.7 |
+| Qwen4 MoE text | Compact graph (default) | 29,180 | 3,523.5 | 394.9 | 85.9 |
+
+Qwen3 matched direct execution of the same packed kernels on all
+1,028 generated tokens, including the first token per prompt. Against
+eager gather, 1,011 of 1,028 choices agreed on identical histories and
+762 of 1,028 matched during independent greedy generation. The Qwen4 position-preserving graph matched all 1,028 eager tokens.
+
+With identical histories the compact Qwen4 graph agreed on 1,014 of
+1,024 decode choices. Queries and selected keys and values matched
+bitwise. Attention RMSE against FP64 was 0.000248 for the full mask and
+0.000255 for compact SDPA. The maximum absolute error was 0.00224 for
+both. Independent greedy generation matched 230 of 1,028 tokens including
+the first token per prompt. These synthetic checks test execution behavior.
+They cannot establish quality or expected throughput on trained checkpoints.

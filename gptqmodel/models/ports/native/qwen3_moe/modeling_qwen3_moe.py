@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Qwen 3 decoder and task heads."""
 
+from contextlib import nullcontext
+
 import torch
 from torch import nn
 
@@ -15,6 +17,7 @@ from gptqmodel_torch.nn import rotate_half as rotate_half
 from gptqmodel_torch.nn import softmax_expert_topk
 from gptqmodel_torch.router_loss import load_balancing_loss_func as load_balancing_loss_func
 
+from ....dispatch import is_dispatch_cache
 from ...residual_paths import lpcd_gqa
 from ...runtime import (
     DynamicCache,
@@ -32,6 +35,7 @@ from ...runtime import (
     use_experts_implementation,
 )
 from ...runtime import initialization as init
+from ...runtime.moe import decode_experts
 from ...runtime.parallel_plan import ParallelPlan
 from ..auto import NativeModelBase
 from ..causal_lm_forward import RoutedCausalLMForward
@@ -62,6 +66,10 @@ class Qwen3MoeAttn(DenseGqaAttn):
         k = self.k_norm(self.k(hidden_states).reshape(shape)).transpose(1, 2)
         v = self.v(hidden_states).reshape(shape).transpose(1, 2)
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
+        if length == 1 and (decode := getattr(cache, "sealkv_decode", None)) is not None:
+            context = decode(self, q, k, v, attention_mask, kwargs)
+            if context is not None:
+                return self.out(context.reshape(batch, length, -1)), None
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
         attn = self.config.attention_plan.kernel or eager_attn_forward
@@ -84,6 +92,8 @@ class Qwen3MoeRMSNorm(LlamaRMSNorm):
 
 @use_experts_implementation
 class Qwen3MoeExperts(GatedExpertsForward, nn.Module):
+    supports_device_routing = True
+
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -185,15 +195,27 @@ class Qwen3MoeModel(Qwen3MoeModelBase):
         make_mask = create_sliding_window_causal_mask if self.config.sliding_window else create_causal_mask
         mask = make_mask(self.config, hidden, attention_mask, cache, position_ids)
         rotary = self.rotary_emb(hidden, position_ids)
-        for layer in self.layers:
-            hidden = layer(hidden, attention_mask=mask, position_ids=position_ids, cache=cache,
-                           use_cache=use_cache, position_embeddings=rotary, **kwargs)
+        # Grouped prefill avoids gathering expert banks per prompt token.
+        # Single-token dispatch uses the prebound fixed-shape decode kernel.
+        decode = hidden.size(1) == 1 and is_dispatch_cache(cache) and not self.training and not torch.is_grad_enabled()
+        with decode_experts(self.config) if decode else nullcontext():
+            for layer in self.layers:
+                hidden = layer(hidden, attention_mask=mask, position_ids=position_ids, cache=cache,
+                               use_cache=use_cache, position_embeddings=rotary, **kwargs)
         return MoeModelOutputWithPast(last_hidden_state=self.norm(hidden), cache=cache)
 
 
 class Qwen3MoeForCausalLM(RoutedCausalLMForward, Qwen3MoeModelBase, GenerationMixin):
+    supports_paged_prompt_chunks = True
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()
+
+    @property
+    def supports_device_paged_decode(self):
+        return (self.config.sliding_window is None and not self.config.output_router_logits
+                and self.config.experts_plan.capture_safe_decode
+                and all(getattr(layer.mlp.experts, "supports_device_routing", False)
+                        for layer in self.model.layers if hasattr(layer.mlp, "experts")))
 
     def __init__(self, config):
         super().__init__(config)

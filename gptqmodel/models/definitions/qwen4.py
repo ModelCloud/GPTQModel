@@ -23,6 +23,7 @@ from gptqmodel_torch.qwen4_metadata import (
 )
 
 from ..base import BaseQModel
+from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
 from .qwen4_exp import Qwen4ExpQModel
 
@@ -188,6 +189,7 @@ class Qwen4MoeTextQModel(Qwen4MoeQModel):
     SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
 
+    fusable = FusableConfig("qwen4_moe_text").merge(LlamaFusableConfig(), profiles=("qkv",))
     engram_modules = ("model.layers.*.ple.ple_embedding.ngram_embedding",)
     loader = _TEXT_LOADER
     require_load_processor = False

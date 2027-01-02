@@ -9,7 +9,7 @@ from functools import lru_cache
 
 import torch
 
-from .graph_workspace import BufferSpec, GraphTraits, GraphWorkspace
+from .graph_workspace import BufferSpec, GraphBindings, GraphTraits, GraphWorkspace
 from .kv_policy import KVBitsConfig
 from .paged_kv import SealedRows
 
@@ -76,6 +76,8 @@ class DecodePlan:
     def __init__(self, model, config, runner, device):
         self.model = model
         self.runner = runner
+        self.config = config
+        self.experts_plan = getattr(config, "experts_plan", None)
         self.device = device
         self.heads = config.num_attention_heads
         self.kv_heads = config.num_key_value_heads
@@ -100,7 +102,8 @@ class DecodePlan:
         )
 
     def run(self, requests, codec, forward):
-        if (self.model.training or self.model._execution_policy is not self.runner.policy
+        if (getattr(self.config, "experts_plan", None) is not self.experts_plan
+                or self.model.training or self.model._execution_policy is not self.runner.policy
                 or torch.nn.modules.module._global_forward_hooks or torch.nn.modules.module._global_forward_pre_hooks):
             raise RuntimeError("Model execution policy changed. Recreate the dispatcher.")
         batch = len(requests)
@@ -118,7 +121,7 @@ class DecodePlan:
                 finally:
                     self.runner.whole_decode = False
             # Captured weight pointers must never outlive their physical storage.
-            state.check_bindings()
+            state.bindings.check()
             tokens = state.workspace.replay(state.graph, "tokens")
             self.replays += 1
             return tokens
@@ -126,6 +129,8 @@ class DecodePlan:
 
 class DecodeState:
     """The page table is refreshed on admission, regrouping and page rollover."""
+
+    is_paged_dispatch_cache = True
 
     def __init__(self, plan, batch, codec):
         self.plan = weakref.proxy(plan)
@@ -200,15 +205,6 @@ class DecodeState:
         for row, req in enumerate(requests):
             req.cuda_tables["decode"] = (self.generation, row)
 
-    def check_bindings(self):
-        for slots, name, tensor, pointer in self.bindings:
-            if slots.get(name) is not tensor or tensor.data_ptr() != pointer:
-                raise RuntimeError("Decode weight storage changed. Recreate the dispatcher.")
-        for module, children in self.modules:
-            if (module.training or module._forward_hooks or module._forward_pre_hooks
-                    or module._modules != children):
-                raise RuntimeError("Decode module tree changed. Recreate the dispatcher.")
-
     def capture(self, forward):
         def step():
             self.visited = []
@@ -220,10 +216,7 @@ class DecodeState:
 
         self.mask = torch.zeros((self.batch, 1, 1, 1), device=self.plan.device, dtype=self.plan.traits.dtype)
         graph = self.workspace.capture(step)
-        self.modules = [(m, m._modules.copy()) for m in self.plan.model.modules()]
-        self.bindings = [(slots, name, tensor, tensor.data_ptr())
-                         for m, _ in self.modules for slots in (m._buffers, m._parameters)
-                         for name, tensor in slots.items() if tensor is not None]
+        self.bindings = GraphBindings(self.plan.model)
         self.graph = graph
 
     def sealkv_decode(self, module, query, key, value, mask, options):

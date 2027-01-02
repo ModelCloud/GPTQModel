@@ -134,8 +134,13 @@ def _sanitize_native_config(data):
 
 
 def _build(key):
-    config = _config(key)
-    native_config = NATIVE_CONFIG_MAPPING[config.model_type].from_dict(_sanitize_native_config(config.to_dict()))
+    if key == "qwen4_moe_text":
+        from gptqmodel.models.ports.qwen4_moe import Qwen4MoeTextConfig
+
+        native_config = Qwen4MoeTextConfig(**copy.deepcopy(QUALIFIED[key]["config"]))
+    else:
+        config = _config(key)
+        native_config = NATIVE_CONFIG_MAPPING[config.model_type].from_dict(_sanitize_native_config(config.to_dict()))
     definition = MODEL_MAP[key]
     with torch.device("meta"):
         model = definition.loader.build(native_config)

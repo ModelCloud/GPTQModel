@@ -53,17 +53,6 @@ class Qwen4Cache(DynamicCache):
         # The recurrent mixer publishes only the final state of each forward.
         return super().is_croppable and not any(isinstance(layer, LinearAttnLayer) for layer in self.layers)
 
-    def reorder_cache(self, beam_idx):
-        super().reorder_cache(beam_idx)
-        # The framework reorders the live streams. Rollback also reads the
-        # raw projected groups and valid-token counts recorded for each row.
-        for layer in self.layers:
-            if isinstance(layer, DynamicCompressedLayer):
-                for records in layer.compression_history.values():
-                    for index, (group_size, counts, groups) in enumerate(records):
-                        rows = beam_idx.to(counts.device)
-                        records[index] = (group_size, counts.index_select(0, rows), groups.index_select(0, rows))
-
     def _batch_indices(self):
         for layer in self.layers:
             if isinstance(layer, LinearAttnLayer):
@@ -135,9 +124,14 @@ class Qwen4IndexedAttn(nn.Module):
         query, key = apply_rotary_pos_emb(
             self.q_norm(query).transpose(1, 2), self.k_norm(key).transpose(1, 2), *position_embeddings,
         )
-        if cache is not None:
-            key, value = cache.update(key, value, self.layer_idx)
-        allowed = self.indexer(hidden_states, position_embeddings, compression_mask, cache, packed_bounds)
+        if getattr(cache, "device_indexed_decode", False):
+            key, value, allowed = cache.indexed[self.layer_idx].attend(
+                cache.position, self.indexer, hidden_states, position_embeddings, key, value,
+            )
+        else:
+            if cache is not None:
+                key, value = cache.update(key, value, self.layer_idx)
+            allowed = self.indexer(hidden_states, position_embeddings, compression_mask, cache, packed_bounds)
         backend = self.config.resolved_attn
         mask = allowed if backend == "sdpa" else torch.zeros_like(allowed, dtype=query.dtype).masked_fill(
             ~allowed, torch.finfo(query.dtype).min,
