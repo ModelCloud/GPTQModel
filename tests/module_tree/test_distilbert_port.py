@@ -19,6 +19,7 @@ from gptqmodel import (
 )
 from gptqmodel.models.definitions.distilbert import (
     DistilBertMaskedQModel,
+    DistilBertQAQModel,
     DistilBertQModel,
     DistilBertSequenceQModel,
     DistilBertTokenQModel,
@@ -29,6 +30,7 @@ from gptqmodel.models.ports.distilbert.checkpoint import checkpoint_key
 from gptqmodel.models.ports.distilbert.modeling import (
     DistilBertConfig,
     DistilBertForMaskedLM,
+    DistilBertForQuestionAnswering,
     DistilBertForSequenceClassification,
     DistilBertForTokenClassification,
     DistilBertModel,
@@ -91,6 +93,7 @@ def test_distilbert_features(tmp_path):
     (DistilBertForMaskedLM, DistilBertMaskedQModel, "distilbert.", "logits"),
     (DistilBertForSequenceClassification, DistilBertSequenceQModel, "distilbert.", "logits"),
     (DistilBertForTokenClassification, DistilBertTokenQModel, "distilbert.", "logits"),
+    (DistilBertForQuestionAnswering, DistilBertQAQModel, "distilbert.", "start_logits"),
 ])
 def test_distilbert_packed(tmp_path, method, architecture, definition, prefix, field):
     reference, batch = checkpoint(tmp_path, architecture.__name__)
@@ -115,7 +118,10 @@ def test_distilbert_packed(tmp_path, method, architecture, definition, prefix, f
     for key, value in reference.base_model.embeddings.state_dict().items():
         torch.testing.assert_close(packed.model.state_dict()[checkpoint_key(prefix + "embeddings." + key)], value.bfloat16())
     with torch.inference_mode():
-        torch.testing.assert_close(packed(**batch)[field], wrapped(**batch)[field], atol=0, rtol=0)
+        actual, expected = packed(**batch), wrapped(**batch)
+        torch.testing.assert_close(actual[field], expected[field], atol=0, rtol=0)
+        if architecture is DistilBertForQuestionAnswering:
+            torch.testing.assert_close(actual.end_logits, expected.end_logits, atol=0, rtol=0)
 
 
 @pytest.mark.parametrize("tied", [True, False])
@@ -163,3 +169,19 @@ def test_distilbert_token_classification(tmp_path):
     embeds = model.get_input_embeddings()(batch["input_ids"])
     result = model(inputs_embeds=embeds, attention_mask=batch["attention_mask"], labels=labels, return_dict=False)
     torch.testing.assert_close(result, (expected.loss, expected.logits))
+
+
+@torch.inference_mode()
+def test_distilbert_question_answering(tmp_path):
+    reference, batch = checkpoint(tmp_path, "DistilBertForQuestionAnswering", sinusoidal_pos_embds=True)
+    model = DistilBertQAQModel.loader.load(tmp_path, attn_implementation="eager").eval()
+    options = {
+        "start_positions": torch.tensor([[1], [8]]), "end_positions": torch.tensor([[2], [9]]),
+        "output_hidden_states": True, "output_attentions": True,
+    }
+    expected, actual = reference(**batch, **options), model(**batch, **options)
+    for key in ("start_logits", "end_logits", "loss", "hidden_states", "attentions"):
+        torch.testing.assert_close(actual[key], expected[key])
+    embeds = model.get_input_embeddings()(batch["input_ids"])
+    result = model(inputs_embeds=embeds, attention_mask=batch["attention_mask"], return_dict=False)
+    torch.testing.assert_close(result, (expected.start_logits, expected.end_logits))

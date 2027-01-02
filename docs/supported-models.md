@@ -45,7 +45,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Cohere 1 / 2 / 2 MoE / Compass (North Mini / Micro Vision) | `cohere`, `cohere2`, `cohere2_moe`, `cohere_compass`, `cohere_compass_text` |
 | CPM-Ant | `cpmant` |
 | [CTRL language modeling and sequence classification](#ctrl-sequence-classification) | `ctrl` |
-| [DistilBERT encoder, masked language modeling, sequence and token classification](#distilbert-encoder) | `distilbert` |
+| [DistilBERT encoder, masked language modeling, classification and question answering](#distilbert-encoder) | `distilbert` |
 | Data2Vec Text | `data2vec-text` |
 | DBRX | `dbrx` |
 | DeciLM | `deci` |
@@ -430,6 +430,12 @@ feed-forward projections in each layer. The embeddings, rotary position
 table, optional embedding projection and layer norms stay dense.
 
 ### DistilBERT encoder
+
+For extractive question answering, load a `DistilBertForQuestionAnswering`
+checkpoint such as [DistilBERT SQuAD](https://huggingface.co/distilbert/distilbert-base-cased-distilled-squad).
+Encode the question and context as a pair. Select an answer span within the
+context by combining `start_logits` and `end_logits`, with the end at or
+after the start. The two-score projection stays dense during quantization.
 
 For token classification, load a `DistilBertForTokenClassification` checkpoint
 such as [dslim/distilbert-NER](https://huggingface.co/dslim/distilbert-NER).
