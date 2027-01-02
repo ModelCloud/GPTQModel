@@ -388,6 +388,8 @@ class Gemma3nCausalLMOutputWithPast(MultimodalCausalLMOutputWithPast):
 
 
 class Gemma3nModel(MediaInputs, Gemma3nModelBase):
+    image_inputs = EncoderInputTraits("pixel_values")
+
     def __init__(self, config):
         super().__init__(config)
         self.vision_tower = NativeModel.build(config.vision_config)

@@ -44,7 +44,7 @@ from torch import nn
 
 from gptqmodel_torch.cache_traits import RUNTIME_CACHE, CacheOwner
 from gptqmodel_torch.encoder_traits import TEXT_ENCODER
-from gptqmodel_torch.execution_traits import CompileTraits, ForwardTraits
+from gptqmodel_torch.execution_traits import ForwardTraits, effective_compile_traits
 from gptqmodel_torch.placement_traits import RESIDENT
 
 from ....utils.hub import has_file
@@ -2166,8 +2166,7 @@ class GenerationMixin(ContinuousMixin):
             and cache is not None
             and cache.is_compileable
             and getattr(cache, "auto_compile", True)
-            and getattr(self, "compile_traits", CompileTraits()).decode
-            and getattr(self, "placement_traits", RESIDENT).allows_compile
+            and effective_compile_traits(self).decode
         )
 
         # If the user has manually specified compilation options, but compilation is not possible, let's warn

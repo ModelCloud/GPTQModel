@@ -9,6 +9,7 @@ from .audio_traits import AudioGeneration, audio_generation
 from .cache_traits import CacheTraits
 from .diffusion_traits import DiffusionTraits
 from .media_config import ConditionalInputTraits, conditional_input_traits
+from .placement_traits import RESIDENT
 from .text_traits import TextTraits, text_traits
 from .visual_prompt import VisualPreparation
 
@@ -36,6 +37,21 @@ class CompileTraits:
     prefill: bool = True
     decode: bool = True
     fullgraph: bool = True
+
+
+def effective_compile_traits(model) -> CompileTraits:
+    """Intersect component capabilities with the current placement and execution policy."""
+    if not getattr(model, "placement_traits", RESIDENT).allows_compile:
+        return CompileTraits(prefill=False, decode=False, fullgraph=False)
+    traits = getattr(model, "compile_traits", CompileTraits())
+    policy = getattr(model, "_execution_policy", None)
+    if policy is None:
+        return traits
+    return CompileTraits(
+        prefill=traits.prefill and policy.compile_prefill,
+        decode=traits.decode and policy.compile_decode,
+        fullgraph=traits.fullgraph and policy.fullgraph,
+    )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -96,5 +112,5 @@ def model_execution_traits(model) -> ModelExecutionTraits:
         visual=getattr(model, "visual_preparation", None),
         audio=audio_generation(model),
         diffusion=getattr(model, "diffusion_traits", None),
-        compilation=getattr(model, "compile_traits", CompileTraits()),
+        compilation=effective_compile_traits(model),
     )

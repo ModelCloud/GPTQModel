@@ -22,12 +22,13 @@ from torch import nn
 
 from gptqmodel.capabilities import ATTN, EAGER, FEATURE
 from gptqmodel.placement_policy import PlacementPolicy
-from gptqmodel_torch.execution_traits import CompileTraits, Objective
+from gptqmodel_torch.execution_traits import CompileTraits, Objective, effective_compile_traits
 from gptqmodel_torch.init_state import is_initialized, mark_initialized
 
 from ..rope_parameters import ROPE_INIT_FUNCTIONS
 from .attention import ALL_ATTN_FUNCTIONS, attn_backend_name, resolve_attn
 from .generation import CompileConfig, GenerationConfig
+from .generic import is_flash_attn_requested
 from .loss import LOSS_MAPPING
 from .output_capturing import _CAN_RECORD_REGISTRY
 from .owner_traits import EmbeddingSlot, InitializationTraits
@@ -517,17 +518,14 @@ class ModelBase(_ParallelPlanMixin, PlacementPolicy, nn.Module):
 
     def get_compiled_call(self, compile_config: CompileConfig | None) -> Callable:
         """Return a ``torch.compile``'d ``__call__`` for the given config."""
-        from gptqmodel_torch.placement_traits import RESIDENT
-
-        from .generic import is_flash_attn_requested
-
-        if not self.compile_traits.decode or not getattr(self, "placement_traits", RESIDENT).allows_compile:
+        traits = effective_compile_traits(self)
+        if not traits.decode:
             return self.__call__
         compile_config = compile_config or self._default_compile_config()
         # A port may use data-dependent control flow. Keep the caller's request
         # intact when sharing it with another model that can compile full graphs.
         if compile_config.fullgraph and (
-            not self.compile_traits.fullgraph or is_flash_attn_requested(getattr(self, "config", None))
+            not traits.fullgraph or is_flash_attn_requested(getattr(self, "config", None))
         ):
             compile_config = replace(compile_config, fullgraph=False)
         if not compile_config.enabled:
@@ -552,18 +550,15 @@ class ModelBase(_ParallelPlanMixin, PlacementPolicy, nn.Module):
         policy = getattr(self, "_execution_policy", None)
         if getattr(generation_config, "disable_compile", False):
             return self.__call__
-        from gptqmodel_torch.placement_traits import RESIDENT
-
-        if not getattr(self, "placement_traits", RESIDENT).allows_compile:
-            return self.__call__
-        if not policy or not policy.compile_prefill or not self.compile_traits.prefill:
+        traits = effective_compile_traits(self)
+        if not policy or not traits.prefill:
             return self.__call__
         cached = getattr(self, "_prefill_compile_cache", None)
-        key = (policy, self.compile_traits)
+        key = (policy, traits)
         if cached is None or cached[0] != key:
             config = CompileConfig(backend=policy.backend, mode=policy.mode,
-                                   dynamic=True if policy.compile_decode and self.compile_traits.decode else None,
-                                   fullgraph=policy.fullgraph and self.compile_traits.fullgraph)
+                                   dynamic=True if traits.decode else None,
+                                   fullgraph=traits.fullgraph)
             cached = (key, self._compile_generation(config))
             self._prefill_compile_cache = cached
         return cached[1]

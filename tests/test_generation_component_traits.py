@@ -73,12 +73,12 @@ def test_variadic_media_encoders_share_metadata_and_consume_only_active_inputs()
     model = Media()
     model.base_model = model
     encode = model._prepare_multimodal_encoder_kwargs_for_generation
-    assert encode(dict(pixels=3, frames=4, scale=5, mask=1)) == {
+    assert encode({"pixels": 3, "frames": 4, "scale": 5, "mask": 1}) == {
         "mm_encoder_outputs": {"image": 15, "video": 20}, "mask": 1,
     }
-    assert encode(dict(scale=2))["scale"] == 2
+    assert encode({"scale": 2})["scale"] == 2
     with pytest.raises(ValueError, match="raw pixels"):
-        encode(dict(pixels=1, mm_encoder_outputs={"image": 3}))
+        encode({"pixels": 1, "mm_encoder_outputs": {"image": 3}})
 
 
 def test_runtime_uses_owned_declarations():
