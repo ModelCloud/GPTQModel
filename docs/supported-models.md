@@ -1201,6 +1201,14 @@ dense. This port covers the ungated ViT Small architecture.
 
 ### DINOv2 Small
 
+Standalone `Dinov2Backbone` checkpoints return `model.model(pixel_values=pixels).feature_maps`.
+Select stages with `out_features` (for example, `["stem", "stage6", "stage12"]`)
+or ordered `out_indices`. The default selects the final stage. With
+`reshape_hidden_states=true`, each map contains only patches in channels-first
+order. Set it to false to retain the class token. `apply_layernorm` controls
+normalization of each selected stage. The same vision projections and plain
+AWQ policy apply as for the feature encoder.
+
 The native [DINOv2 Small checkpoint](https://huggingface.co/facebook/dinov2-small/tree/ed25f3a31f01632728cabb09d1542f84ab7b0056)
 returns a pooled class token and the full sequence of normalized image features.
 The released processor resizes the short edge to 256 pixels and crops a 224-pixel square.

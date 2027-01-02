@@ -6,6 +6,7 @@ from torch import nn
 
 from gptqmodel.capabilities import FEATURE
 
+from ..backbone import BackboneOutput
 from ..depth_anything.modeling import DinoV2Attn, DinoV2Embeddings, DinoV2Encoder, DinoV2ModelBase
 from ..runtime import BaseModelOutputWithPooling, ImageClassifierOutput, can_return_tuple, capture_outputs
 from ..runtime import initialization as init
@@ -95,3 +96,29 @@ class Dinov2WithRegistersForImageClassification(Dinov2ClassifierMixin, Dinov2Wit
     def __init__(self, config):
         super().__init__(config)
         self.patch_start = 1 + config.num_register_tokens
+
+
+class Dinov2BackboneMixin:
+    patch_start = 1
+
+    @can_return_tuple
+    @capture_outputs
+    def forward(self, pixel_values, output_hidden_states=None, **kwargs):
+        trace = self.config.output_hidden_states if output_hidden_states is None else output_hidden_states
+        stem = self.embedder(pixel_values)
+        features, states = self.encoder(stem, trace=trace)
+        if 0 in self.encoder.out_indices:
+            features.insert(0, stem)
+        if self.config.apply_layernorm:
+            features = [self.final_layernorm(feature) for feature in features]
+        if self.config.reshape_hidden_states:
+            grid = tuple(size // self.config.patch_size for size in pixel_values.shape[-2:])
+            features = [
+                feature[:, self.patch_start:].unflatten(1, grid).permute(0, 3, 1, 2).contiguous()
+                for feature in features
+            ]
+        return BackboneOutput(feature_maps=tuple(features), hidden_states=states)
+
+
+class Dinov2Backbone(Dinov2BackboneMixin, Dinov2Model):
+    pass
