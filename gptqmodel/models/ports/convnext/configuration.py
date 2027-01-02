@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from ..backbone import backbone_indices
 from ..configuration import ModelingConfig
 
 
@@ -24,7 +25,7 @@ class ConvNextBaseConfig(ModelingConfig):
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
         standalone = (
-            self.model_type == "convnext" and self.architectures == ["ConvNextModel"]
+            self.model_type == "convnext" and self.architectures in (["ConvNextModel"], ["ConvNextBackbone"])
         ) or (
             self.model_type == "convnextv2" and self.architectures == ["ConvNextV2Model"]
         )
@@ -40,11 +41,16 @@ class ConvNextConfig(ConvNextBaseConfig):
     model_type = "convnext"
     _architecture = "ConvNextForImageClassification"
     layer_scale_init_value: float = 1e-6
+    out_indices: list | None = None
+    out_features: list | None = None
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
         if self.layer_scale_init_value <= 0:
             raise ValueError("ConvNeXt requires positive residual scales")
+        names = ["stem", "stage1", "stage2", "stage3", "stage4"]
+        self.out_indices = list(backbone_indices(names, self.out_features, self.out_indices))
+        self.out_features = [names[i] for i in self.out_indices]
 
 
 class ConvNextV2Config(ConvNextBaseConfig):

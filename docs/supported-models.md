@@ -1687,6 +1687,13 @@ and applies the final layer normalization to give `output.pooler_output`
 with shape `[batch, 768]`. Pass `output_hidden_states=True` for the stem
 and four stage outputs.
 
+For multiscale features, load a Tiny `ConvNextBackbone` checkpoint that
+includes the normalization weights for each selected stage. Set
+`out_indices` to select the stem (0) and stages (1 through 4), or use
+`out_features` with names such as `["stage2", "stage4"]`. By default,
+`output.feature_maps` contains only the normalized final grid. The optional
+`output.hidden_states` contains all five grids before output normalization.
+
 Use processed image batches for calibration. GPTQ and plain AWQ pack
 both linear MLP projections in each of the 18 blocks. A group size of
 32 divides every stage width. Convolutions, normalization, residual
