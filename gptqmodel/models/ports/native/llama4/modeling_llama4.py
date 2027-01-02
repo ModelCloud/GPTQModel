@@ -12,6 +12,7 @@ from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import MEDIA_FORWARD, TOKEN_FORWARD
+from gptqmodel_torch.expert_storage import ExpertStorageTraits
 from gptqmodel_torch.llama4_layers import Llama4Router, Llama4TextMLP, apply_rotary_emb
 from gptqmodel_torch.llama4_vision import (
     Llama4MultiModalProjector,
@@ -68,6 +69,8 @@ from .configuration_llama4 import Llama4Config, Llama4TextConfig, Llama4VisionCo
 
 
 class Llama4TextExperts(nn.Module):
+    expert_storage = ExpertStorageTraits(transposed=True, expert_major_inputs=True)
+
     def __init__(self, config):
         super().__init__()
         self.num_experts = config.local_experts

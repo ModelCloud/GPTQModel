@@ -32,6 +32,7 @@ from ..runtime import (
 )
 from ..runtime import initialization as init
 from ..runtime.loss import ForCTCLoss
+from ..runtime.output_capturing import public_hidden_states
 from ..speech_to_text.modeling import Speech2TextMLP
 from .configuration import Wav2Vec2Config
 
@@ -355,6 +356,7 @@ class Wav2Vec2UtteranceModel(TypedModelBase):
         return None
 
     def encode_utterance(self, input_values, attention_mask, **kwargs):
+        request = kwargs.get("output_hidden_states", self.config.output_hidden_states)
         if self.layer_weights is not None:
             kwargs["output_hidden_states"] = True
         output = self.base_model(input_values, attention_mask=attention_mask, **kwargs)
@@ -362,6 +364,7 @@ class Wav2Vec2UtteranceModel(TypedModelBase):
         if self.layer_weights is not None:
             weights = self.layer_weights.softmax(0)
             state = (torch.stack(output.hidden_states) * weights[:, None, None, None]).sum(0)
+        output.hidden_states = public_hidden_states(self.base_model, output.hidden_states, request)
         return state, output
 
 
@@ -410,6 +413,6 @@ class Wav2Vec2ForAudioFrameClassification(Wav2Vec2UtteranceModel):
         return TokenClassifierOutput(
             loss=loss,
             logits=logits,
-            hidden_states=output.hidden_states if kwargs.get("output_hidden_states", self.config.output_hidden_states) else None,
+            hidden_states=output.hidden_states,
             attentions=output.attentions,
         )

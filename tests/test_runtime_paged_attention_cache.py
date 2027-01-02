@@ -233,3 +233,13 @@ def test_masking_accepts_package_paged_cache():
     embeds = torch.randn(1, 2, 8)
 
     assert masking.create_causal_mask(config, embeds, None, cache) is None
+
+
+def test_paged_allocation_uses_explicit_window_instead_of_global_default():
+    from gptqmodel.models.ports.runtime.cache import LayerCacheTraits
+
+    config = _config(sliding_window=64)
+    config.layer_cache_traits = (LayerCacheTraits(storage=SLIDING_ATTN, window=3),)
+    cache = _cache(config, _cb_config(tokens_per_page=2, num_blocks=2))
+    assert cache.read_cache_limit == 3
+    assert cache.cache_allocators[SLIDING_ATTN].get_seqlen_k(past_length=8, query_length=1) == 3

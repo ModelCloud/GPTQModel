@@ -10,6 +10,7 @@ from torch.nn import functional as F
 from gptqmodel.capabilities import SDPA_FLEX
 from gptqmodel_torch.attention import repeat_kv
 from gptqmodel_torch.execution_traits import TOKEN_FORWARD
+from gptqmodel_torch.expert_storage import ExpertStorageTraits
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import apply_rotary_prefix, rms_norm_with_float32_gain
 from gptqmodel_torch.text_traits import PAGED_TEXT
@@ -318,6 +319,8 @@ class Step3p5Router(nn.Linear):
 
 class Step3p5Experts(nn.Module):
     """Packed routed-expert projections with stable per-expert defusion."""
+    expert_storage = ExpertStorageTraits(preserve_routing_dtype=True)
+
 
     def __init__(self, config, layer_idx: int):
         super().__init__()

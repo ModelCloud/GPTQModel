@@ -21,6 +21,7 @@ from gptqmodel.quantization.config import ExpertsRoutingOverride, MoEConfig, RTN
 from gptqmodel_torch.defusing.modeling.moe_experts_interface import (
     _unfuse_experts_weights_inplace,
 )
+from gptqmodel_torch.expert_storage import ExpertStorageTraits
 
 
 pytestmark = [pytest.mark.cpu, pytest.mark.slow]
@@ -161,7 +162,7 @@ def test_defuse_preserves_every_expert_bias_spelling(projection, bias_name, leav
     module = _ExpertBank(projection, bias_name)
     original_bias = getattr(module, bias_name).detach().clone()
 
-    assert _unfuse_experts_weights_inplace(module, check_decorator=False)
+    assert _unfuse_experts_weights_inplace(module, storage=ExpertStorageTraits(transposed=module.is_transposed))
     assert not hasattr(module, bias_name), f"{bias_name} was not consumed by the defuser"
 
     for expert in range(module.num_experts):

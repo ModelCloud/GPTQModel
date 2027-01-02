@@ -16,6 +16,7 @@ from torch import nn
 
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.attention import eager_gqa_forward as eager_attn_forward
+from gptqmodel_torch.checkpoint_projection import ProjectionPolicy, dense_projection
 from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.init_state import is_initialized
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
@@ -23,9 +24,7 @@ from gptqmodel_torch.minicpm_layers import (
     MiniCPMMLP,
     MiniCPMMoE,
     MiniCPMRotaryEmbedding,
-    _column_parallel,
     _rotate,
-    _row_parallel,
 )
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -52,9 +51,13 @@ class MiniCPMRMSNorm(LlamaRMSNorm):
         super().__init__(size, eps)
 
 
+_UNSPLIT = ProjectionPolicy()
+
+
 class MiniCPMAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
+        self.partition = ProjectionPolicy(config.pretraining_tp)
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
@@ -64,18 +67,18 @@ class MiniCPMAttn(nn.Module):
         self.is_causal = True
         for name, heads in (("q", config.attn_heads), ("k", config.kv_heads),
                             ("v", config.kv_heads)):
-            setattr(self, name, nn.Linear(config.hidden_size, heads * config.head_dim, bias=config.attention_bias))
-        self.out = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
+            setattr(self, name, dense_projection(config.hidden_size, heads * config.head_dim, bias=config.attention_bias))
+        self.out = dense_projection(config.hidden_size, config.hidden_size, bias=config.attention_bias)
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
         c = self.config
         batch, length, _ = hidden_states.shape
         # The source pretraining_tp simulation only exists on its eager path.
-        tp = c.pretraining_tp if c.resolved_attn == "eager" else 1
+        partition = self.partition if c.resolved_attn == "eager" else _UNSPLIT
         projections = []
         for module, heads in ((self.q, c.attn_heads), (self.k, c.kv_heads),
                               (self.v, c.kv_heads)):
-            value = _column_parallel(module, hidden_states, tp) if tp > 1 else module(hidden_states)
+            value = partition.columns(module, hidden_states)
             projections.append(value.view(batch, length, heads, c.head_dim).transpose(1, 2))
         q, k, v = projections
         cos, sin = position_embeddings
@@ -88,7 +91,7 @@ class MiniCPMAttn(nn.Module):
             dropout=0.0 if not self.training else self.attention_dropout, scaling=self.scaling, **kwargs,
         )
         output = output.reshape(batch, length, c.hidden_size).contiguous()
-        output = _row_parallel(self.out, output, tp) if tp > 1 else self.out(output)
+        output = partition.rows(self.out, output)
         return output, weights
 
 
@@ -206,7 +209,12 @@ class MiniCPMForCausalLM(MiniCPMModelBase, GenerationMixin):
         super().__init__(config)
         self.model = MiniCPMModel(config)
         self.vocab = config.vocab
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
+        # Released split heads omit the input division even when running on one rank.
+        self.output_policy = ProjectionPolicy(
+            parts=config.pretraining_tp,
+            input_divisor=config.hidden_size / config.dim_model_base if config.pretraining_tp == 1 else 1.0,
+        )
+        self.lm_head = dense_projection(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     def get_input_embeddings(self):
@@ -234,11 +242,7 @@ class MiniCPMForCausalLM(MiniCPMModelBase, GenerationMixin):
                              cache=cache, inputs_embeds=inputs_embeds, use_cache=use_cache,
                              **kwargs)
         hidden_states = slice_logits_to_keep(outputs.last_hidden_state, logits_to_keep)
-        # The original pretraining_tp branch intentionally omits dim_model_base scaling.
-        if self.config.pretraining_tp > 1:
-            logits = _column_parallel(self.lm_head, hidden_states, self.config.pretraining_tp).float()
-        else:
-            logits = self.lm_head(hidden_states / (self.config.hidden_size / self.config.dim_model_base)).float()
+        logits = self.output_policy.columns(self.lm_head, hidden_states).float()
         loss = None
         if labels is not None:
             loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab, **kwargs)

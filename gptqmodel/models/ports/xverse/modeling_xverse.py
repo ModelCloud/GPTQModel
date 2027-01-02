@@ -10,6 +10,7 @@ from torch import nn
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
+from gptqmodel_torch.checkpoint_projection import ProjectionPolicy, dense_projection
 from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.init_state import is_initialized
 from gptqmodel_torch.nn import inverse_rms
@@ -100,22 +101,17 @@ def _rotate(x):
 class XverseMLP(nn.Module):
     def __init__(self, config, width=None):
         super().__init__()
-        self.tp = config.pretraining_tp
+        self.partition = ProjectionPolicy(config.pretraining_tp)
         width = width or config.intermediate_size
-        self.gate = nn.Linear(config.hidden_size, width, bias=False)
-        self.up = nn.Linear(config.hidden_size, width, bias=False)
-        self.down = nn.Linear(width, config.hidden_size, bias=False)
+        self.gate = dense_projection(config.hidden_size, width, bias=False)
+        self.up = dense_projection(config.hidden_size, width, bias=False)
+        self.down = dense_projection(width, config.hidden_size, bias=False)
         self.act_fn = ACT2FN[config.hidden_act]
 
     def forward(self, x):
-        if self.tp == 1:
-            return self.down(self.act_fn(self.gate(x)) * self.up(x))
-        gates = torch.cat([F.linear(x, w) for w in self.gate.weight.chunk(self.tp, 0)], -1)
-        ups = torch.cat([F.linear(x, w) for w in self.up.weight.chunk(self.tp, 0)], -1)
-        return sum(
-            F.linear(y, w)
-            for y, w in zip((self.act_fn(gates) * ups).chunk(self.tp, -1), self.down.weight.chunk(self.tp, 1))
-        )
+        gates = self.partition.columns(self.gate, x)
+        ups = self.partition.columns(self.up, x)
+        return self.partition.rows(self.down, self.act_fn(gates) * ups)
 
 
 class XverseMoEMLP(nn.Module):
@@ -161,6 +157,7 @@ class XverseAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
+        self.partition = ProjectionPolicy(config.pretraining_tp)
         self.layer_idx = layer_idx
         self.attn_heads = config.attn_heads
         self.kv_heads = config.kv_heads
@@ -168,26 +165,21 @@ class XverseAttn(nn.Module):
         self.kv_groups = self.attn_heads // self.kv_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
-        self.q = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
-        self.k = nn.Linear(
+        self.q = dense_projection(config.hidden_size, config.hidden_size, bias=config.attention_bias)
+        self.k = dense_projection(
             config.hidden_size, self.kv_heads * self.head_dim, bias=config.attention_bias
         )
-        self.v = nn.Linear(
+        self.v = dense_projection(
             config.hidden_size, self.kv_heads * self.head_dim, bias=config.attention_bias
         )
-        self.out = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
+        self.out = dense_projection(config.hidden_size, config.hidden_size, bias=config.attention_bias)
         self.rotary_emb = XverseRotaryEmbedding(config)
 
     def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None, **kwargs):
         b, t, _ = hidden_states.shape
 
         def project(layer, heads):
-            if self.config.pretraining_tp == 1:
-                out = layer(hidden_states)
-            else:
-                out = torch.cat(
-                    [F.linear(hidden_states, w) for w in layer.weight.chunk(self.config.pretraining_tp, 0)], -1
-                )
+            out = self.partition.columns(layer, hidden_states)
             return out.view(b, t, heads, self.head_dim).transpose(1, 2)
 
         q = project(self.q, self.attn_heads)
@@ -204,15 +196,7 @@ class XverseAttn(nn.Module):
             dropout=self.config.attention_dropout if self.training else 0.0, scaling=self.scaling, **kwargs,
         )
         out = out.reshape(b, t, -1)
-        if self.config.pretraining_tp == 1:
-            out = self.out(out)
-        else:
-            out = sum(
-                F.linear(y, w)
-                for y, w in zip(
-                    out.chunk(self.config.pretraining_tp, -1), self.out.weight.chunk(self.config.pretraining_tp, 1)
-                )
-            )
+        out = self.partition.rows(self.out, out)
         return out, probabilities
 
 
@@ -341,7 +325,8 @@ class XverseForCausalLM(XverseModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = XverseModel(config)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
+        self.output_policy = ProjectionPolicy(config.pretraining_tp)
+        self.lm_head = dense_projection(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     def get_input_embeddings(self):
@@ -441,12 +426,7 @@ class XverseForCausalLM(XverseModelBase, GenerationMixin):
         )
         selection = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
         hidden = output.last_hidden_state[:, selection]
-        if self.config.pretraining_tp == 1:
-            logits = self.lm_head(hidden).float()
-        else:
-            logits = torch.cat(
-                [F.linear(hidden, w) for w in self.lm_head.weight.chunk(self.config.pretraining_tp, 0)], -1
-            ).float()
+        logits = self.output_policy.columns(self.lm_head, hidden).float()
         loss = None
         if labels is not None:
             loss = F.cross_entropy(

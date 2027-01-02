@@ -18,11 +18,6 @@ from torch import nn
 
 from gptqmodel_torch.checkpoint_keys import expert_projection_bias_candidates
 from gptqmodel_torch.defusing import DEBUG_ON
-from gptqmodel_torch.defusing.model_registry import (
-    MODEL_CONFIG,
-    PATCH,
-    normalize_module_class_path,
-)
 from gptqmodel_torch.defusing.modeling.runtime_defusion import (
     _ExpertContainer,
     _install_compact_expert_repr,
@@ -34,6 +29,7 @@ from gptqmodel_torch.defusing.utils.common import (
     matches_module_name_filter,
 )
 from gptqmodel_torch.defusing.utils.device import clear_memory, model_accelerator_devices, to_meta
+from gptqmodel_torch.expert_storage import ExpertStorageTraits
 from gptqmodel_torch.init_state import mark_initialized
 
 
@@ -182,7 +178,7 @@ def routed_experts_forward(bank, hidden_states, top_k_index, top_k_weights, *, s
     return output.to(tokens.dtype).reshape_as(hidden_states)
 
 
-def _step5_experts_forward(self, hidden_states, top_k_index, top_k_weights):
+def _routed_fp32_forward(self, hidden_states, top_k_index, top_k_weights):
     return routed_experts_forward(self, hidden_states, top_k_index, top_k_weights, slot_first=False, dtype=torch.float32)
 
 
@@ -211,38 +207,6 @@ def batched_input_experts_forward(self: nn.Module, hidden_states: torch.Tensor) 
     return torch.stack(expert_outputs, dim=0).reshape(-1, hidden_dim)
 
 
-def _model_experts_defuse_specs(model: nn.Module) -> list[dict]:
-    """Return declarative experts-defusion specs for the current model type."""
-    config = getattr(model, "config", None)
-    model_type = getattr(config, "model_type", None)
-    if model_type is None:
-        return []
-
-    specs = MODEL_CONFIG.get(model_type, {}).get(PATCH.EXPERTS_DEFUSE, [])
-    if isinstance(specs, dict):
-        return [specs]
-    return list(specs)
-
-
-def _module_class_path(module: nn.Module) -> str:
-    """Return a stable import-style class path for matching model specs."""
-    return normalize_module_class_path(
-        f"{module.__class__.__module__}.{module.__class__.__name__}"
-    )
-
-
-def _matching_experts_defuse_spec(module: nn.Module, specs: list[dict]) -> dict | None:
-    """Find the first declarative experts-defusion spec that matches ``module``."""
-    module_path = _module_class_path(module)
-    module_name = module.__class__.__name__
-
-    for spec in specs:
-        target = normalize_module_class_path(spec.get("module_class"))
-        if target in {module_path, module_name}:
-            return spec
-    return None
-
-
 def _install_instance_forward(
     module: nn.Module,
     implementation: str,
@@ -257,8 +221,8 @@ def _install_instance_forward(
         module.forward = MethodType(forward, module)
         return
 
-    if implementation == "step5":
-        module.forward = MethodType(_step5_experts_forward, module)
+    if implementation == "routed_fp32":
+        module.forward = MethodType(_routed_fp32_forward, module)
         return
 
     if implementation == BATCHED_INPUT_IMPL:
@@ -339,19 +303,6 @@ def _set_registered_tensor_like(module: nn.Module, name: str, tensor: torch.Tens
         module.register_parameter(name, nn.Parameter(tensor, requires_grad=source.requires_grad))
     else:
         module.register_buffer(name, tensor)
-
-
-def _experts_supports_decorator(module: nn.Module) -> bool:
-    """Check if experts module supports @use_experts_implementation decorator.
-
-    Only experts classes decorated with @use_experts_implementation will use
-    our linear_loop forward. Others need full module replacement.
-    """
-    forward_method = getattr(module.__class__, "forward", None)
-    if forward_method is None:
-        return False
-    # @use_experts_implementation sets __wrapped__ on the decorated method
-    return hasattr(forward_method, "__wrapped__")
 
 
 def _infer_dimensions(param: torch.Tensor, config: dict, is_transposed: bool) -> tuple[int, int]:
@@ -488,7 +439,7 @@ def _unfuse_single_projection(
 
 def _unfuse_experts_weights_inplace(
         module: nn.Module,
-        check_decorator: bool = True,
+        storage: ExpertStorageTraits | None = None,
         projection_names: list[str] | None = None,
 ) -> bool:
     """Convert fused 3D expert weights to per-expert containers of nn.Linear layers.
@@ -498,14 +449,16 @@ def _unfuse_experts_weights_inplace(
 
     Args:
         module: The experts module to unfuse
-        check_decorator: If True, only unfuse if the module supports
-            @use_experts_implementation decorator. Default is True.
+        storage: Explicit layout for an imported bank.
         projection_names: Optional list of projection names to unfuse.
             If None, auto-detects from KNOWN_PROJECTION_PATTERNS.
 
     Returns:
         True if unfusing was successful, False if module doesn't match pattern
     """
+    storage = storage or getattr(module, "expert_storage", None)
+    if not isinstance(storage, ExpertStorageTraits):
+        return False
     # Detect available projections
     if projection_names:
         detected_projections = {
@@ -517,31 +470,12 @@ def _unfuse_experts_weights_inplace(
     if not detected_projections:
         return False
 
-    # Only unfuse if the module supports the decorator (unless check_decorator is False)
-    if check_decorator and not _experts_supports_decorator(module):
-        logger.debug(f"Skipping unfuse for {module.__class__.__name__}: does not support @use_experts_implementation")
-        return False
-
     # Get first projection to determine num_experts and layout
     first_proj_name = next(iter(detected_projections))
     first_param = _get_registered_tensor(module, first_proj_name)
     num_experts = first_param.shape[0]
 
-    # Detect if transposed
-    is_transposed = getattr(module, "is_transposed", None)
-    if is_transposed is None:
-        # Infer from shape: typically hidden_dim < intermediate_dim
-        if (
-            _CANONICAL_EXPERT_PROJECTION.get(first_proj_name, first_proj_name) in {"up", "down"}
-            and "gate_up_proj" not in detected_projections
-            and "fused_gate_up" not in detected_projections
-            and "gate" not in detected_projections
-        ):
-            is_transposed = False
-        else:
-            dim1, dim2 = first_param.shape[1], first_param.shape[2]
-            is_transposed = dim1 < dim2
-
+    is_transposed = storage.transposed
     dtype = first_param.dtype
     # The first projection may be a meta shell while a sibling projection is
     # already materialized (#7839). Fall back to a real ``torch.device`` so the
@@ -552,7 +486,7 @@ def _unfuse_experts_weights_inplace(
     # Phase 1: Split fused projections (e.g., gate_up_proj -> gate + up) into separate 3D tensors
     extra_projections = {}
     fused_to_remove = []
-    is_concatenated = bool(getattr(module, "is_concatenated", True))
+    is_concatenated = storage.concatenated
     for proj_name, config in detected_projections.items():
         split_into = config.get("split_into")
         if not split_into:
@@ -656,6 +590,29 @@ def _unfuse_experts_weights_inplace(
     return True
 
 
+def _resolve_bank_storage(module):
+    storage = getattr(module, "expert_storage", None)
+    if storage is not None:
+        if not isinstance(storage, ExpertStorageTraits):
+            raise TypeError("Expected ExpertStorageTraits on the expert bank")
+        return storage
+
+    # Imported dense banks use the published projection names. Require both
+    # registered tensors and the complete axis contract before transforming.
+    fused = module._parameters.get("gate_up_proj")
+    down = module._parameters.get("down_proj")
+    if fused is None or down is None or fused.ndim != 3 or down.ndim != 3:
+        return None
+    experts = getattr(module, "num_experts", None)
+    width = getattr(module, "hidden_dim", None)
+    inner = getattr(module, "intermediate_dim", None)
+    if not all(isinstance(dim, int) and dim > 0 for dim in (experts, width, inner)):
+        return None
+    if fused.shape != (experts, 2 * inner, width) or down.shape != (experts, width, inner):
+        return None
+    return ExpertStorageTraits(concatenated=getattr(module, "is_concatenated", True))
+
+
 def prepare_model_for_moe_quantization(
     model: nn.Module,
     implementation: str = LINEAR_LOOP_IMPL,
@@ -667,34 +624,21 @@ def prepare_model_for_moe_quantization(
     if implementation not in {LINEAR_LOOP_IMPL, BATCHED_INPUT_IMPL}:
         raise ValueError(f"Unsupported experts forward implementation: {implementation}")
     unfused_modules = []
-    experts_defuse_specs = _model_experts_defuse_specs(model)
     module_name_filter = compile_module_name_filter(filter_rules)
     for name, module in model.named_modules():
         if not is_within_max_layers(name, max_layers) or not matches_module_name_filter(name, module_name_filter):
             continue
-        spec = _matching_experts_defuse_spec(module, experts_defuse_specs)
-        if spec is not None and _unfuse_experts_weights_inplace(
-            module,
-            check_decorator=False,
-            projection_names=spec.get("projection_names"),
-        ):
-            _install_instance_forward(
-                module,
-                spec["forward_impl"],
-                preserve_routing_weights_dtype=spec.get("preserve_routing_weights_dtype", False),
-            )
-            unfused_modules.append(name)
-            if DEBUG_ON: logger.debug(f"[MoE Prep] Unfused '{name}' via declarative spec")
+        storage = _resolve_bank_storage(module)
+        if storage is None or not _unfuse_experts_weights_inplace(module, storage=storage):
             continue
+        strategy = implementation
+        if storage.expert_major_inputs:
+            strategy = BATCHED_INPUT_IMPL
+        elif storage.accumulate_fp32:
+            strategy = "routed_fp32"
+        _install_instance_forward(module, strategy, preserve_routing_weights_dtype=storage.preserve_routing_dtype)
+        unfused_modules.append(name)
 
-        if _unfuse_experts_weights_inplace(module):
-            unfused_modules.append(name)
-            _install_instance_forward(module, implementation)
-            if DEBUG_ON: logger.debug(f"[MoE Prep] Unfused '{name}'")
-
-    # Only set config if we actually unfused something
-    # Models that don't support the decorator (like Llama4) won't have anything unfused
-    # and should use full module replacement instead
     if unfused_modules:
         if DEBUG_ON: logger.info(f"[MoE Prep] Unfused {len(unfused_modules)} MOE experts modules")
         # Only flush devices this model occupies; a CPU/meta model touches no accelerator.

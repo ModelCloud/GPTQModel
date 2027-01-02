@@ -268,6 +268,15 @@ def resolve_hidden_states_indices(
     return {i % num_hidden_states for i in selected if -num_hidden_states <= i < num_hidden_states}
 
 
+def public_hidden_states(model, states, request):
+    """Select public outputs from a full capture needed internally by the head."""
+    indices = selected_hidden_states(request)
+    if indices is None:
+        return states if request else None
+    keep = resolve_hidden_states_indices(model, indices, len(states))
+    return tuple(state for index, state in enumerate(states) if index in keep)
+
+
 def select_hidden_states(selection: str | Callable[[ModelBase], int | list[int]]):
     """Capture only the hidden states selected by an argument (or a callable).
 
@@ -338,6 +347,7 @@ def capture_outputs(func=None, *, tie_last_hidden_states=True):
             # indices are the ones that would select them from all the hidden states, so they may be negative
             selected = selected_hidden_states(recordable_keys.get("output_hidden_states"))
             if selected is not None:
+                collected_outputs.setdefault("hidden_states", [])
                 collected_outputs["_hidden_states_layers"] = resolve_hidden_states_indices(self, selected)
             # Make sure hooks are installed if we need to collect outputs
             if len(collected_outputs) > 0:

@@ -11,6 +11,7 @@ from torch.nn import functional as F
 from gptqmodel.capabilities import EAGER
 from gptqmodel_torch.attention import repeat_kv
 from gptqmodel_torch.execution_traits import TOKEN_FORWARD
+from gptqmodel_torch.expert_storage import ExpertStorageTraits
 from gptqmodel_torch.iquest_q1_attention import (
     attn_context,
     attn_visibility,
@@ -441,6 +442,8 @@ class IQuestQ1Router(nn.Linear):
 
 class IQuestQ1Experts(nn.Module):
     """Packed routed-expert projections with generic expert defusion metadata."""
+    expert_storage = ExpertStorageTraits(preserve_routing_dtype=True)
+
 
     def __init__(self, config: IQuestQ1Config):
         super().__init__()

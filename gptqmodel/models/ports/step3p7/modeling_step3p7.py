@@ -17,6 +17,7 @@ from gptqmodel.capabilities import SDPA_FLEX
 from gptqmodel.utils.deterministic_order import deterministic_topk
 from gptqmodel_torch.attention import eager_gqa_forward
 from gptqmodel_torch.execution_traits import TOKEN_FORWARD, CompileTraits
+from gptqmodel_torch.expert_storage import ExpertStorageTraits
 from gptqmodel_torch.model_nodes import describe_multimodal_model, describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import apply_partial_rotary_pos_emb
 from gptqmodel_torch.norm import offset_rms
@@ -256,6 +257,8 @@ _STEP3P7_EXPERTS_FUNCTIONS = _Step3p7ExpertsInterface()
 @use_experts_implementation(experts_interface=_STEP3P7_EXPERTS_FUNCTIONS)
 class Step3p7Experts(nn.Module):
     """Packed routed experts, expanded into canonical per-expert linears by Defuser."""
+    expert_storage = ExpertStorageTraits()
+
 
     _unfused_experts = False
     is_transposed = False

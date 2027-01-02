@@ -37,11 +37,13 @@ from .configuration_smollm3 import SmolLM3Config
 
 class SmolLM3Attn(DenseGqaAttn):
 
-    @lpcd_gqa(
-        rotary_enabled=lambda module: module.config.no_rope_layers[module.layer_idx],
-        window=lambda module: module.config.sliding_window
-        if module.config.layer_types[module.layer_idx] == "sliding_attention" else None,
-    )
+    def __init__(self, config, layer_idx):
+        super().__init__(config, layer_idx)
+        self.rotary_enabled = bool(config.no_rope_layers[layer_idx])
+        self.mask_kind = config.layer_types[layer_idx]
+        self.window = config.sliding_window if self.mask_kind == "sliding_attention" else None
+
+    @lpcd_gqa(rotary_enabled=lambda module: module.rotary_enabled, window=lambda module: module.window)
     def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
         batch, length = hidden_states.shape[:2]
 
@@ -50,7 +52,7 @@ class SmolLM3Attn(DenseGqaAttn):
             return projected.reshape(batch, length, -1, self.head_dim).transpose(1, 2)
 
         query, key = project(self.q), project(self.k)
-        if self.config.no_rope_layers[self.layer_idx]:
+        if self.rotary_enabled:
             query, key = apply_rotary_pos_emb(query, key, *position_embeddings)
         value = project(self.v)
         if cache is not None:
@@ -64,9 +66,7 @@ class SmolLM3Attn(DenseGqaAttn):
             attention_mask,
             scaling=self.scaling,
             dropout=self.attention_dropout if self.training else 0.0,
-            sliding_window=self.config.sliding_window
-            if self.config.layer_types[self.layer_idx] == "sliding_attention"
-            else None,
+            sliding_window=self.window,
             **kwargs,
         )
         return self.out(context.reshape(batch, length, -1)), weights
@@ -95,6 +95,9 @@ class SmolLM3ModelBase(NativeModelBase):
 class SmolLM3Model(SmolLM3ModelBase):
     def __init__(self, config):
         super().__init__(config)
+        if len(config.no_rope_layers) != config.layers_hidden or len(config.layer_types) != config.layers_hidden:
+            raise ValueError("Expected one mask and rotary setting per layer")
+        self.mask_kinds = tuple(config.layer_types)
         self.padding_idx = config.pad_token_id
         self.vocab = config.vocab
         self.token_embedding = nn.Embedding(self.vocab, config.hidden_size, padding_idx=self.padding_idx)
@@ -128,12 +131,12 @@ class SmolLM3Model(SmolLM3ModelBase):
             masks = attention_mask
         else:
             masks = {"full_attention": create_causal_mask(self.config, hidden, attention_mask, cache, position_ids)}
-            if "sliding_attention" in self.config.layer_types:
+            if "sliding_attention" in self.mask_kinds:
                 masks["sliding_attention"] = create_sliding_window_causal_mask(
                     self.config, hidden, attention_mask, cache, position_ids
                 )
         rotary = self.rotary_emb(hidden, position_ids)
-        for layer, kind in zip(self.layers, self.config.layer_types):
+        for layer, kind in zip(self.layers, self.mask_kinds, strict=True):
             hidden = layer(
                 hidden,
                 attention_mask=masks[kind],

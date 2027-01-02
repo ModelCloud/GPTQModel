@@ -259,6 +259,11 @@ def test_audio_classification_release_inventory(model_class, definition, labels,
     with torch.device("meta"):
         model = model_class(config)
     shapes = {name: list(weight.shape) for name, weight in model.state_dict().items()}
+    if model_class is Wav2Vec2ForXVector:
+        from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
+
+        name = "speaker_objective.weight"
+        shapes[default_checkpoint_leaf(name)] = shapes.pop(name)
     assert len(shapes) == (229 if model_class is Wav2Vec2ForXVector else 216)
     assert hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest() == digest
     plan = ModulePlan.from_tree(definition.module_tree)

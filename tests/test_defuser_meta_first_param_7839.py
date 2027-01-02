@@ -15,6 +15,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.defusing.modeling import moe_experts_interface as moe
+from gptqmodel_torch.expert_storage import ExpertStorageTraits
 
 
 class _Experts(nn.Module):
@@ -35,7 +36,7 @@ def test_meta_first_parameter_defuses_materialized_projection():
 
     assert moe._unfuse_experts_weights_inplace(
         module,
-        check_decorator=False,
+        storage=ExpertStorageTraits(),
         projection_names=["gate_proj", "down_proj"],
     )
 
@@ -52,7 +53,7 @@ def test_meta_first_parameter_defuses_after_gate_up_split():
 
     assert moe._unfuse_experts_weights_inplace(
         module,
-        check_decorator=False,
+        storage=ExpertStorageTraits(),
         projection_names=["gate_up_proj", "down_proj"],
     )
 

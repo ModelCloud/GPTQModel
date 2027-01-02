@@ -33,6 +33,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from gptqmodel_torch.expert_storage import ExpertStorageTraits
 from gptqmodel_torch.inkling2_layers import Inkling2LoopSoftcap, Inkling2LoopSoftcappedSwiGLU
 
 from ....utils.refusion import RefusionContractError, assert_refusable
@@ -79,6 +80,8 @@ def _route(
 @use_experts_implementation
 class Inkling2LoopExperts(nn.Module):
     """Dense routed experts: ``fused_gate_up`` of shape ``(E, 2 * I, H)``."""
+    expert_storage = ExpertStorageTraits()
+
 
     def __init__(self, config):
         super().__init__()
