@@ -1,5 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+from dataclasses import replace
+
 from gptqmodel import capabilities as caps
 
 from ..base import BaseQModel
@@ -25,3 +27,14 @@ class PersimmonQModel(BaseQModel):
     def awq_fold_declarations(self, layer):
         # Squared ReLU has degree two, so linear scale transfer is invalid.
         return []
+
+
+class PersimmonClassificationQModel(PersimmonQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        PersimmonQModel.loader,
+        model_class="gptqmodel.models.ports.persimmon.PersimmonForSequenceClassification",
+    )
+    lm_head = "score"
