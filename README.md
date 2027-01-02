@@ -681,6 +681,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [Kyutai Speech-to-Text](docs/supported-models.md#kyutai-speech-to-text) | `kyutai_speech_to_text` |
 | NVIDIA Nemotron ASR Streaming | `nemotron_asr_streaming` |
 | Parakeet CTC, RNN-T, and TDT | `parakeet_ctc`, `parakeet_rnnt`, `parakeet_tdt` |
+| [MPNet encoder](docs/supported-models.md#mpnet-encoder) | `mpnet` |
 | MPT | `mpt` |
 | Muse Glimmer | `muse_glimmer` |
 | MusicGen and MusicGen Melody | `musicgen`, `musicgen_melody`, `musicgen_decoder`, `musicgen_melody_decoder` |
