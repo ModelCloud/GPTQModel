@@ -389,6 +389,15 @@ updating them. For GPTQ or AWQ calibration, supply examples with
 `inputs_embeds` containing the concatenated parent embedding and hidden state,
 `position_ids`, and `shared_kv_states`.
 
+### Reformer masked language modeling
+
+Load a bidirectional `ReformerForMaskedLM` checkpoint such as
+[Nick1899/reformer-biological-papers-finetuned1](https://huggingface.co/Nick1899/reformer-biological-papers-finetuned1).
+The model returns vocabulary logits at each input position. Set labels to
+`-100` at positions to exclude from the loss. The prediction head reads both
+residual streams and stays dense when GPTQ or AWQ packs the encoder.
+Older exports can store its decoder bias as `lm_head.bias`.
+
 ### Reformer sequence classification
 
 Load a `ReformerForSequenceClassification` checkpoint such as
