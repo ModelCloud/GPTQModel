@@ -20,6 +20,7 @@ from ..runtime import (
     merge_with_config_defaults,
 )
 from ..runtime.loss import aligned_cross_entropy
+from ..runtime.multiple_choice import flatten_choices, multiple_choice_output
 from .checkpoint import checkpoint_key
 
 
@@ -146,21 +147,40 @@ class DistilBertForMaskedLM(DistilBertTaskModel):
         )
 
 
-class DistilBertForSequenceClassification(DistilBertTaskModel):
-    def __init__(self, config):
+class DistilBertPooledClassifier(DistilBertTaskModel):
+    def __init__(self, config, outputs):
         super().__init__(config)
         self.pre_classifier = nn.Linear(config.hidden_size, config.hidden_size)
         self.dropout = nn.Dropout(config.seq_classif_dropout)
-        self.classifier = nn.Linear(config.hidden_size, config.labels)
+        self.classifier = nn.Linear(config.hidden_size, outputs)
         self.post_init()
+
+    def classify(self, encoded):
+        pooled = self.pre_classifier(encoded.last_hidden_state[:, 0]).relu()
+        return self.classifier(self.dropout(pooled))
+
+
+class DistilBertForMultipleChoice(DistilBertPooledClassifier):
+    def __init__(self, config):
+        super().__init__(config, 1)
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, inputs_embeds=None, labels=None, **kwargs):
+        choices, inputs = flatten_choices(input_ids, attention_mask, inputs_embeds=inputs_embeds)
+        encoded = self.distilbert(**inputs, **kwargs)
+        return multiple_choice_output(self.classify(encoded), choices, encoded, labels)
+
+
+class DistilBertForSequenceClassification(DistilBertPooledClassifier):
+    def __init__(self, config):
+        super().__init__(config, config.labels)
 
     @can_return_tuple
     def forward(self, input_ids=None, attention_mask=None, inputs_embeds=None, labels=None, **kwargs):
         encoded = self.distilbert(
             input_ids=input_ids, attention_mask=attention_mask, inputs_embeds=inputs_embeds, **kwargs,
         )
-        pooled = self.pre_classifier(encoded.last_hidden_state[:, 0]).relu()
-        logits = self.classifier(self.dropout(pooled))
+        logits = self.classify(encoded)
         loss = None if labels is None else self.loss_function(labels=labels, pooled_logits=logits, config=self.config)
         return SequenceClassifierOutput(
             logits=logits, loss=loss, hidden_states=encoded.hidden_states, attentions=encoded.attentions,

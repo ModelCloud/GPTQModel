@@ -83,7 +83,19 @@ class DistilBertQAQModel(DistilBertTaskQModel):
     )
 
 
+class DistilBertMultipleChoiceQModel(DistilBertTaskQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        DistilBertQModel.loader,
+        model_class="gptqmodel.models.ports.distilbert.modeling.DistilBertForMultipleChoice",
+    )
+
+
 def distilbert_definition(architectures):
+    if architectures == ["DistilBertForMultipleChoice"]:
+        return DistilBertMultipleChoiceQModel
     if architectures == ["DistilBertForQuestionAnswering"]:
         return DistilBertQAQModel
     if architectures == ["DistilBertForTokenClassification"]:
