@@ -159,6 +159,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Mixtral | `mixtral` |
 | MobileLLM | `mobilellm` |
 | [LUKE](#luke) | `luke` |
+| [SqueezeBERT](#squeezebert) | `squeezebert` |
 | [ModernBERT](#modernbert) | `modernbert` |
 | [ModernBERT Decoder](#modernbert-decoder) | `modernbert-decoder` |
 | Molmo2 4B / 8B | `molmo2` |
@@ -5766,6 +5767,24 @@ Position lists use -1 padding. Read `last_hidden_state` for words and
 `entity_last_hidden_state` for entities. Provide entity IDs and positions directly.
 Text calibration packs the six standard encoder projections per layer while
 entity embeddings and the three extra pair-specific queries stay dense.
+
+### SqueezeBERT
+
+Use `prepare_squeezebert` once on a local `SqueezeBertModel` checkpoint with
+one `model.safetensors` file. Supply a fresh destination. The importer splits
+each grouped pointwise kernel and its bias into four independent linear projections
+and converts the ungrouped attention output into one linear projection. The
+standard layout packs 21 matrices per layer. Other group counts are unsupported.
+
+Import `prepare_squeezebert` from `gptqmodel.models.ports.squeezebert.checkpoint`
+and call `prepare_squeezebert("squeezebert-encoder", "squeezebert-linear")`.
+Pass the returned path to `GPTQModel.load` with a group size of 64 for int4
+quantization of the 768-channel encoder.
+
+Reuse the prepared directory for dense inference and quantization. Supply
+Tokenicer-compatible tokenizer assets in the source directory. For standard
+BERT WordPiece releases, use the `BertTokenizer` class in the local copy of
+`tokenizer_config.json`. Provide the attention mask for padded batches.
 
 ### ModernBERT
 

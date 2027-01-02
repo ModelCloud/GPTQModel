@@ -128,6 +128,7 @@ _DECODERS = {
     "mellum": "mellum.Mellum",
     "mpnet": "mpnet.modeling.MPNet",
     "luke": "luke.modeling.Luke",
+    "squeezebert": "squeezebert.modeling.SqueezeBert",
     "modernbert": "modernbert.modeling.ModernBert",
     "modernbert-decoder": "modernbert_decoder.ModernBertDecoder",
     "moshi": "moshi.Moshi",

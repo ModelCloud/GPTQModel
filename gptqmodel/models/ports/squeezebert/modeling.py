@@ -1,0 +1,74 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+import torch
+from torch import nn
+
+from ..native.roberta.configuration_roberta import RobertaConfig
+from ..native.roberta.modeling_roberta import (
+    RobertaEmbeddings,
+    RobertaEncoder,
+    RobertaModel,
+    RobertaModelBase,
+    RobertaPooler,
+)
+
+
+class SqueezeBertConfig(RobertaConfig):
+    model_type = "squeezebert"
+    pad_token_id: int = 0
+    use_cache: bool = False
+    q_groups: int = 4
+    k_groups: int = 4
+    v_groups: int = 4
+    intermediate_groups: int = 4
+    output_groups: int = 4
+    post_attention_groups: int = 1
+    embedding_size: int = 768
+
+    def validate_layout(self):
+        groups = self.q_groups, self.k_groups, self.v_groups, self.intermediate_groups, self.output_groups
+        if groups != (4,) * 5 or self.post_attention_groups != 1:
+            raise ValueError("Expected four groups and one post-attention group")
+        if self.embedding_size != self.hidden_size or self.hidden_size % 4 or self.intermediate_size % 4:
+            raise ValueError("SqueezeBERT requires matching embedding and hidden widths and divisible channel counts")
+        if self.is_decoder or self.add_cross_attention:
+            raise ValueError("SqueezeBERT is an encoder")
+
+
+class GroupedLinear(nn.ModuleList):
+    """One packable matrix per independent group in a pointwise convolution."""
+
+    def __init__(self, inputs, outputs):
+        super().__init__(nn.Linear(inputs // 4, outputs // 4) for _ in range(4))
+
+    def forward(self, x):
+        return torch.cat([layer(part) for layer, part in zip(self, x.chunk(4, dim=-1), strict=True)], dim=-1)
+
+
+class SqueezeBertEmbeddings(RobertaEmbeddings):
+    def forward(self, input_ids=None, token_type_ids=None, position_ids=None, inputs_embeds=None, cache_length=0):
+        if position_ids is None:
+            source = input_ids if input_ids is not None else inputs_embeds
+            position_ids = torch.arange(source.size(1), device=source.device).unsqueeze(0)
+        return super().forward(input_ids, token_type_ids, position_ids, inputs_embeds)
+
+
+class SqueezeBertModel(RobertaModel):
+    config_class = SqueezeBertConfig
+    base_model_prefix = "transformer"
+
+    def __init__(self, config, add_pooling_layer=True):
+        config.validate_layout()
+        RobertaModelBase.__init__(self, config)
+        self.embeddings = SqueezeBertEmbeddings(config)
+        self.embeddings.position_embeddings.padding_idx = None
+        self.encoder = RobertaEncoder(config)
+        width = config.hidden_size
+        for layer in self.encoder.layer:
+            for name in ("q", "k", "v"):
+                setattr(layer.attention.self, name, GroupedLinear(width, width))
+            layer.intermediate.up = GroupedLinear(width, config.intermediate_size)
+            layer.output.down = GroupedLinear(config.intermediate_size, width)
+        self.pooler = RobertaPooler(config) if add_pooling_layer else None
+        self.post_init()

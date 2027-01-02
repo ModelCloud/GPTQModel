@@ -549,6 +549,10 @@ def local_model_loader_for_config(payload):
 
         return luke_definition(payload.get("architectures")).loader
 
+    if payload.get("model_type") == "squeezebert":
+        from .definitions.squeezebert import squeezebert_definition
+
+        return squeezebert_definition(payload.get("architectures")).loader
     if payload.get("model_type") == "modernbert":
         from .definitions.modernbert import modernbert_definition
 

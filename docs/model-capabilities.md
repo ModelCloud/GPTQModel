@@ -486,6 +486,7 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | spark2_5 | causal | Y | Y | - | - | - | - | - | - | - |
 | speech_to_text | audio | Y | Y | - | - | - | - | - | - | - |
 | speecht5 | audio | Y | - | - | - | - | - | - | - | - |
+| squeezebert | text | Y | Y | - | - | - | - | - | - | - |
 | stablelm | causal, dense, rope | Y | Y | Y | Y | Y | Y | - | - | - |
 | stablelm_epoch | causal, dense, rope | Y | Y | Y | Y | Y | Y | - | - | - |
 | starcoder2 | causal | Y | Y | Y | Y | Y | Y | - | - | - |
