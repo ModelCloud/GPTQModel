@@ -33,7 +33,20 @@ class MPNetMaskedQModel(MPNetQModel):
     lm_head = "lm_head.decoder"
 
 
+class MPNetSequenceQModel(MPNetQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+    loader = replace(
+        MPNetQModel.loader, model_class="gptqmodel.models.ports.mpnet.modeling.MPNetForSequenceClassification",
+    )
+    module_tree = ["mpnet", *MPNetQModel.module_tree]
+    calibration_device_modules = ("mpnet.embeddings", "mpnet.encoder.relative_attn_bias", "classifier")
+    lm_head = "classifier.out_proj"
+
+
 def mpnet_definition(architectures):
+    if architectures == ["MPNetForSequenceClassification"]:
+        return MPNetSequenceQModel
     if architectures == ["MPNetForMaskedLM"]:
         return MPNetMaskedQModel
     if not architectures or architectures == ["MPNetModel"]:
