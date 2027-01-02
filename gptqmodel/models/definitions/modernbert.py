@@ -45,7 +45,18 @@ class ModernBertMaskedQModel(ModernBertQModel):
     pre_lm_head_norm_module = "head.norm"
 
 
+class ModernBertSequenceQModel(ModernBertMaskedQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+    loader = replace(
+        ModernBertQModel.loader, model_class="gptqmodel.models.ports.modernbert.modeling.ModernBertForSequenceClassification",
+    )
+    lm_head = "classifier"
+
+
 def modernbert_definition(architectures):
+    if architectures == ["ModernBertForSequenceClassification"]:
+        return ModernBertSequenceQModel
     if architectures == ["ModernBertForMaskedLM"]:
         return ModernBertMaskedQModel
     if not architectures or architectures == ["ModernBertModel"]:

@@ -18,7 +18,7 @@ from ..modernbert_decoder import (
     ModernBertRotaryEmbedding,
     _norm,
 )
-from ..runtime import BaseModelOutput, MaskedLMOutput, can_return_tuple, capture_outputs
+from ..runtime import BaseModelOutput, MaskedLMOutput, SequenceClassifierOutput, can_return_tuple, capture_outputs
 from ..runtime.loss import aligned_cross_entropy
 from .checkpoint import checkpoint_key
 
@@ -26,6 +26,7 @@ from .checkpoint import checkpoint_key
 class ModernBertConfig(ModernBertDecoderConfig):
     model_type = "modernbert"
     use_cache: bool = False
+    classifier_pooling: str = "cls"
     sparse_prediction: bool = False
     sparse_pred_ignore_index: int = -100
 
@@ -154,4 +155,36 @@ class ModernBertForMaskedLM(ModernBertTaskModel):
         return MaskedLMOutput(
             logits=logits, loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
             hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
+
+
+class ModernBertForSequenceClassification(ModernBertTaskModel):
+    objective = Objective.SEQUENCE_CLASSIFICATION
+
+    def __init__(self, config):
+        super().__init__(config)
+        if config.classifier_pooling not in ("cls", "mean"):
+            raise ValueError("ModernBERT requires cls or mean pooling")
+        self.dropout = nn.Dropout(config.classifier_dropout)
+        self.classifier = nn.Linear(config.hidden_size, config.labels)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, position_ids=None, inputs_embeds=None, labels=None, **kwargs):
+        encoded = self.model(
+            input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
+            inputs_embeds=inputs_embeds, **kwargs,
+        )
+        states = encoded.last_hidden_state
+        if self.config.classifier_pooling == "cls":
+            pooled = states[:, 0]
+        elif attention_mask is None:
+            pooled = states.mean(dim=1)
+        else:
+            weights = attention_mask.unsqueeze(-1).to(states.dtype)
+            pooled = (states * weights).sum(dim=1) / weights.sum(dim=1).clamp_min(1)
+        logits = self.classifier(self.dropout(self.head(pooled)))
+        loss = None if labels is None else self.loss_function(labels=labels, pooled_logits=logits, config=self.config)
+        return SequenceClassifierOutput(
+            logits=logits, loss=loss, hidden_states=encoded.hidden_states, attentions=encoded.attentions,
         )
