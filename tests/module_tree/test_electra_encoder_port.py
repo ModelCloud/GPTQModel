@@ -35,6 +35,7 @@ def test_electra_encoder_plan():
     ("ElectraForMaskedLM", 16), ("ElectraForMaskedLM", 32),
     ("ElectraForSequenceClassification", 16), ("ElectraForSequenceClassification", 32),
     ("ElectraForTokenClassification", 16), ("ElectraForTokenClassification", 32),
+    ("ElectraForQuestionAnswering", 16), ("ElectraForQuestionAnswering", 32),
 ])
 def checkpoint(tmp_path, request):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
@@ -62,6 +63,14 @@ def checkpoint(tmp_path, request):
     return reference
 
 
+def _outputs(checkpoint):
+    if checkpoint.config.architectures == ["ElectraModel"]:
+        return ("last_hidden_state",)
+    if checkpoint.config.architectures == ["ElectraForQuestionAnswering"]:
+        return ("start_logits", "end_logits")
+    return ("logits",)
+
+
 @torch.inference_mode()
 def test_electra_encoder_reference(tmp_path, checkpoint):
     wrapper = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), **_options(torch.float32))
@@ -82,14 +91,18 @@ def test_electra_encoder_reference(tmp_path, checkpoint):
         dropout = checkpoint.config.classifier_dropout
         assert wrapper.model.dropout.p == (checkpoint.config.hidden_dropout_prob if dropout is None else dropout)
         flags["labels"] = torch.tensor([[-100, 1, 2, -100, 3, -100], [-100, 0, -100, 4, -100, -100]])
+    elif checkpoint.config.architectures == ["ElectraForQuestionAnswering"]:
+        flags["start_positions"] = torch.tensor([[4], [3]])
+        assert wrapper.model(**batch, **flags).loss is None
+        flags["end_positions"] = torch.tensor([[4], [99]])
     actual = wrapper.model(**batch, **flags)
     expected = checkpoint(**batch, **flags)
-    output = "logits" if "labels" in flags else "last_hidden_state"
-    if "labels" in flags:
+    outputs = _outputs(checkpoint)
+    if "labels" in flags or "start_positions" in flags:
         torch.testing.assert_close(actual.loss, expected.loss)
     else:
         assert actual.cache is None
-    for key in (output, "hidden_states", "attentions"):
+    for key in (*outputs, "hidden_states", "attentions"):
         torch.testing.assert_close(actual[key], expected[key])
     if checkpoint.config.architectures == ["ElectraForSequenceClassification"] and checkpoint.config.num_labels == 3:
         checkpoint.config.problem_type = wrapper.model.config.problem_type = "multi_label_classification"
@@ -99,7 +112,7 @@ def test_electra_encoder_reference(tmp_path, checkpoint):
     assert actual.attentions[0][1, :, :, -1].count_nonzero() == 0
     embeddings = wrapper.model.get_input_embeddings()(batch.pop("input_ids"))
     values = wrapper.model(**batch, inputs_embeds=embeddings, return_dict=False)
-    torch.testing.assert_close(values, (expected[output],))
+    torch.testing.assert_close(values, tuple(expected[key] for key in outputs))
 
 
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
@@ -127,5 +140,7 @@ def test_electra_encoder_reload(tmp_path, checkpoint, recipe):
         elif owner.rpartition(".")[0] not in targets:
             torch.testing.assert_close(weights[owner], value.bfloat16(), atol=0, rtol=0)
     with torch.inference_mode():
-        output = "logits" if prefix else "last_hidden_state"
-        torch.testing.assert_close(packed(**_pair(packed))[output], model(**batch)[output], atol=0, rtol=0)
+        actual = packed(**_pair(packed))
+        expected = model(**batch)
+        for key in _outputs(checkpoint):
+            torch.testing.assert_close(actual[key], expected[key], atol=0, rtol=0)
