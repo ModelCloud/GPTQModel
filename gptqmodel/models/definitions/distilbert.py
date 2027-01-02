@@ -34,7 +34,15 @@ class DistilBertQModel(BertDecoderQModel):
     lm_head = None
 
 
-class DistilBertMaskedQModel(DistilBertQModel):
+class DistilBertTaskQModel(DistilBertQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    module_tree = ["distilbert", *DistilBertQModel.module_tree]
+    calibration_device_modules = ("distilbert.embeddings",)
+
+
+class DistilBertMaskedQModel(DistilBertTaskQModel):
     TRAITS = frozenset({caps.TRAIT.TEXT})
     SUPPORTS = caps.SDPA
 
@@ -42,12 +50,10 @@ class DistilBertMaskedQModel(DistilBertQModel):
         DistilBertQModel.loader,
         model_class="gptqmodel.models.ports.distilbert.modeling.DistilBertForMaskedLM",
     )
-    module_tree = ["distilbert", *DistilBertQModel.module_tree]
-    calibration_device_modules = ("distilbert.embeddings",)
     lm_head = "vocab_projector"
 
 
-class DistilBertSequenceQModel(DistilBertQModel):
+class DistilBertSequenceQModel(DistilBertTaskQModel):
     TRAITS = frozenset({caps.TRAIT.TEXT})
     SUPPORTS = caps.SDPA
 
@@ -55,11 +61,21 @@ class DistilBertSequenceQModel(DistilBertQModel):
         DistilBertQModel.loader,
         model_class="gptqmodel.models.ports.distilbert.modeling.DistilBertForSequenceClassification",
     )
-    module_tree = ["distilbert", *DistilBertQModel.module_tree]
-    calibration_device_modules = ("distilbert.embeddings",)
+
+
+class DistilBertTokenQModel(DistilBertTaskQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        DistilBertQModel.loader,
+        model_class="gptqmodel.models.ports.distilbert.modeling.DistilBertForTokenClassification",
+    )
 
 
 def distilbert_definition(architectures):
+    if architectures == ["DistilBertForTokenClassification"]:
+        return DistilBertTokenQModel
     if architectures == ["DistilBertForSequenceClassification"]:
         return DistilBertSequenceQModel
     if architectures == ["DistilBertForMaskedLM"]:
