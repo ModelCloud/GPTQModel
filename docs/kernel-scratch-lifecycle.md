@@ -30953,14 +30953,17 @@ In `gptqmodel/nn_modules/qlinear/gguf.py:2406`, `_pad_pack_rows` preserves the s
 
 | Source | Before | After |
 | --- | --- | --- |
-| Eligible CPU or GPU weights with partial blocks | Widen and pad the entire matrix | Widen and pad complete row chunks |
-| Eligible aligned weights | Row chunks | Row chunks |
+| FP32 requiring transfer, padding or contiguous copy | Whole-matrix staging | Stage one row chunk at a time |
+| Aligned contiguous CPU FP32 | Direct NumPy input | Direct NumPy input |
+| Eligible FP16 and BF16 | Row chunks | Row chunks |
 | Other inputs | Whole-matrix preparation | Whole-matrix preparation |
 
 ```mermaid
 flowchart TD
-    A["_pack_weight_tensor"] --> B{"CPU or CUDA API, FP16 or BF16, matrix within padded width<br/>over 1,048,576 elements, no smoothing or MLX?"}
-    B -->|Yes| C["to_cpu on complete rows, at least one"]
+    A["_pack_weight_tensor"] --> B{"CPU or CUDA API, FP16, BF16 or FP32, matrix within padded width<br/>over 1,048,576 elements, no smoothing or MLX?"}
+    B -->|Yes| R{"Aligned contiguous CPU FP32?"}
+    R -->|Yes| F
+    R -->|No| C["to_cpu on complete rows, at least one"]
     C --> P["_pad_pack_rows"]
     P --> D["_gguf_quantize into packed row slice"]
     D -->|Release FP32 and repeat| C
