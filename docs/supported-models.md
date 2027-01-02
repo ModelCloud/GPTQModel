@@ -5656,6 +5656,9 @@ and prompts for calibration through the checkpoint processor.
 
 ### LUKE
 
+`LukeForSequenceClassification` uses the pooled word representation for
+classification or regression. You can supply entity mentions alongside the text.
+
 For `LukeForMaskedLM`, read `logits` for word predictions and `entity_logits`
 when you provide entity inputs. Use a checkpoint with an explicit
 `lm_head.decoder.weight`. The entity decoder shares the entity embedding
