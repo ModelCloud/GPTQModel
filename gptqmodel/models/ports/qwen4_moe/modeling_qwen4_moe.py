@@ -7,6 +7,7 @@ from gptqmodel_torch.execution_traits import MEDIA_FORWARD, TOKEN_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..qwen4.modeling_qwen4 import (
+    Qwen4Cache,
     Qwen4ForCausalLM,
     Qwen4ForConditionalGeneration,
     Qwen4Model,
@@ -49,6 +50,11 @@ class Qwen4MoeForCausalLM(_LoadShardedPLE, Qwen4ForCausalLM):
     retain_language_model_prefix = False
     config_class = Qwen4MoeTextConfig
     model_class = Qwen4MoeTextModel
+    residual_cache = Qwen4Cache
+
+    @property
+    def residual_streams(self):
+        return self.config.hc_count
 
     supports_experts = True
 

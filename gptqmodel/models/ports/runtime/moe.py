@@ -218,7 +218,11 @@ def batched_mm_experts_forward(
         proj_out = self._apply_post_expert_norm(proj_out, expert_ids)
 
     # Apply routing weights
-    if sentinel_mask is not None:
+    group = getattr(self, "routed_output_group", None)
+    if group is not None:
+        proj_out.masked_fill_(sentinel_mask.unsqueeze(-1), 0)
+        torch.distributed.all_reduce(proj_out, group=group)
+    elif sentinel_mask is not None:
         # Zero weights already drop these from the output; the mask keeps them out of the router gradient.
         sample_weights = sample_weights.masked_fill(sentinel_mask, 0.0)
 
@@ -568,6 +572,9 @@ def grouped_mm_experts_forward(
     # Restore original order
     proj_out = _unsort(proj_out, perm)  # (S, hidden_dim)
 
+    group = getattr(self, "routed_output_group", None)
+    if group is not None:
+        torch.distributed.all_reduce(proj_out, group=group)
     final_hidden_states = _weighted_sum(
         proj_out.view(num_tokens, num_top_k, hidden_dim), sample_weights.view(num_tokens, num_top_k)
     )

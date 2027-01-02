@@ -30,6 +30,10 @@ def resolve_inference_plan(model, topology: ParallelTopology) -> ResolvedParalle
     from .pipeline import stage_layers
     from .tensor import _plan
 
+    if getattr(model, "residual_streams", None) is not None:
+        from .residual import residual_plan
+
+        return residual_plan(model, topology)
     decoder = model.base_model
     local = stage_layers(len(decoder.layers), topology.pp_size, topology.pp_rank)
     projections = []

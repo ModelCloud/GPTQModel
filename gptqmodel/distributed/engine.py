@@ -32,8 +32,15 @@ class DistributedInference:
         self.plan = resolve_inference_plan(model, context.topology)
         self.context = context
         self.model = model
-        self.stage = PipelineStage(model, context, activation_dtype=activation_dtype)
-        apply_tensor(model, context)
+        if getattr(model, "residual_streams", None) is not None:
+            from .residual import ResidualStage
+
+            if kv is not None or optimization is not None:
+                raise ValueError("Multi-stream inference requires native caching and eager execution")
+            self.stage = ResidualStage(model, context, self.plan, activation_dtype)
+        else:
+            self.stage = PipelineStage(model, context, activation_dtype=activation_dtype)
+            apply_tensor(model, context)
         first = next(model.parameters(), None)
         if first is not None and not first.is_meta and first.device != context.device:
             model.to(context.device)
@@ -68,7 +75,15 @@ class DistributedInference:
         packed = bool(metadata.get("quantization_config")) or (root / "quantize_config.json").is_file()
         ctx = ParallelContext.create(distributed)
         try:
-            if packed and backend == BACKEND.GPTQ_TORCH:
+            if metadata.get("checkpoint_layout") == "mlx_affine_bf16_text":
+                from .qwen4_checkpoint import load_prepared_text
+
+                if metadata.get("model_type") != "qwen4_moe_text" or packed:
+                    raise ValueError("Expected prepared Qwen4 MoE text weights")
+                if backend not in (None, BACKEND.AUTO) or dtype not in (None, torch.bfloat16) or kv or optimization:
+                    raise ValueError("Prepared Qwen4 requires BF16, automatic backend, native cache and eager execution")
+                engine = load_prepared_text(path, metadata, ctx)
+            elif packed and backend == BACKEND.GPTQ_TORCH:
                 from .packed_loader import load_packed_checkpoint
 
                 engine = load_packed_checkpoint(path, ctx, dtype=dtype)
@@ -109,7 +124,7 @@ class DistributedInference:
         stage = self.stage
         itemsize = stage.activation_dtype.itemsize
         kv = sum(count * stage.decoder.layers[i].self_attn.head_dim
-                 for i, count in zip(self.plan.layer_range, self.plan.kv_heads, strict=True))
+                 for i, count in zip(self.plan.layer_range, self.plan.kv_heads, strict=True) if count)
         return {
             "rank": self.plan.topology.rank,
             "device": str(self.context.device),

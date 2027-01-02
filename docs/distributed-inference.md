@@ -142,3 +142,29 @@ torchrun --standalone --nproc-per-node=8 -m scripts.bench_parallel_serving \
     --model "$MODEL" --dp 2 --tp 2 --pp 2 --sealkv \
     --batch 8 --prompt 32768 --decode 256 --runs 2
 ```
+
+## Qwen4-35B-A3B text inference
+
+The native Qwen4 MoE text model declares multiple residual streams. Each pipeline stage retains the original layer indices and owns its recurrent and indexed-attention state. It transfers all residual streams at the boundary. Only the final stage combines them. Use unpadded token IDs and native dynamic caching. Distributed SealKV, graph capture and multimodal inputs are unsupported for this path.
+
+The tensor group partitions routed weights on the expert axis. This is whole-expert parallelism within the tensor group. Attention and shared experts are replicated. The number of routed experts must divide evenly across ranks. A rank with zero selected experts still participates in the collective.
+
+```mermaid
+flowchart TD
+    R[Router selects top-k slots] --> A[Previous channel split]
+    A --> B[Round partial down projections and mix locally]
+    B --> C[Sum partial mixtures across ranks]
+    R --> D[Whole expert ownership]
+    D --> E[Compute complete outputs for owned slots]
+    E --> F[Zero unowned slots and sum across ranks]
+    F --> G[Apply routing weights once in original slot order]
+```
+
+For `mlx-community/Qwen4-35B-A3B-4bit` at revision `8f55c0174eea7d6ee46ccaefdc1b59b219800209`, prepare the seven affine INT4 shards once. Use a new destination with at least 110 GiB free. The staging script expands weights into BF16 safetensors and preserves the source names for conversion at load time. These files are specific to this loader. Keep the original tokenizer. The n-gram tables are mapped on the host and selected rows are transferred at runtime.
+
+```bash
+python -m scripts.prepare_qwen4_moe /models/Qwen4-35B-A3B-4bit /models/qwen4-prepared
+torchrun --standalone --nproc-per-node=8 parallel.py /models/qwen4-prepared
+```
+
+Use the `parallel.py` example above. For a resident native text model, `DistributedInference(model, context)` partitions the model in place. Use the same per-replica batch geometry when comparing against one GPU. Batch partitioning alone can change expert selection. The logical KV estimate in the rank report covers indexed attention only and excludes recurrent state, compression metadata and host tables.
