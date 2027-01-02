@@ -45,6 +45,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Cohere 1 / 2 / 2 MoE / Compass (North Mini / Micro Vision) | `cohere`, `cohere2`, `cohere2_moe`, `cohere_compass`, `cohere_compass_text` |
 | CPM-Ant | `cpmant` |
 | [CTRL language modeling and sequence classification](#ctrl-sequence-classification) | `ctrl` |
+| [DistilBERT encoder](#distilbert-encoder) | `distilbert` |
 | Data2Vec Text | `data2vec-text` |
 | DBRX | `dbrx` |
 | DeciLM | `deci` |
@@ -411,6 +412,16 @@ bidirectional representation of each token.
 GPTQ and plain AWQ pack the query, key, value, attention output and both
 feed-forward projections in each layer. The embeddings, rotary position
 table, optional embedding projection and layer norms stay dense.
+
+### DistilBERT encoder
+
+Load a standalone `DistilBertModel` export with its WordPiece tokenizer.
+The [uncased base release](https://huggingface.co/distilbert/distilbert-base-uncased)
+includes a masked language head. Use the encoder-only export for feature extraction.
+Pass `input_ids` and `attention_mask` to get one `last_hidden_state` vector per
+token. Positions start at zero and the encoder has no token-type embeddings.
+GPTQ and AWQ pack six attention and feed-forward projections per block.
+Token and position embeddings and the layer norms stay dense.
 
 ### Reformer masked language modeling
 

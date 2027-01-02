@@ -25,6 +25,7 @@ def _entries(names):
 # These packages export names matching the public architecture and individual
 # submodel names. Checkpoint model_type strings do not always match package names.
 _FAMILIES = {
+    "distilbert": "distilbert.modeling.DistilBert",
     "beam": "beam.Beam",
     "blip": "blip.configuration.Blip",
     "florence2": "florence2.configuration.Florence2",

@@ -103,6 +103,7 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | dinov2_with_registers | vision | Y | Y | - | - | - | - | - | - | - |
 | dinov3_convnext | vision | Y | - | - | - | - | - | - | - | - |
 | dinov3_vit | vision | Y | Y | - | - | - | - | - | - | - |
+| distilbert | text | Y | Y | - | - | - | - | - | - | - |
 | doge | causal | Y | Y | - | - | - | Y | - | - | - |
 | donut | vision | Y | Y | - | - | - | - | - | - | - |
 | dory | causal | Y | Y | - | - | - | - | - | - | - |

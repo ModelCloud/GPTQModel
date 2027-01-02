@@ -276,6 +276,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.dinov3_vit.configuration.DINOv3ViTConfig": [
         "dinov3_vit"
     ],
+    "gptqmodel.models.ports.distilbert.modeling.DistilBertConfig": [
+        "distilbert"
+    ],
     "gptqmodel.models.ports.doge.DogeConfig": [
         "doge"
     ],

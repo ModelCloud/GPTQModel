@@ -1709,6 +1709,15 @@
       }
     }
   },
+  "distilbert": {
+    "default": {
+      "layers": {
+        "transformer.layer": [
+        {"layers": "0-5", "groups": [{"source": "attention.self.v", "targets": ["attention.output.out"], "boundary": null, "feature": "attention.output.out", "status": "ok"}]}
+        ]
+      }
+    }
+  },
   "doge": {
     "default": {
       "layers": {

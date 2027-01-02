@@ -1,0 +1,4 @@
+DistilBERT by Victor Sanh, Lysandre Debut, Julien Chaumond and Thomas Wolf.
+Architecture: https://arxiv.org/abs/1910.01108
+Checkpoint layout and encoder outputs verified against distilbert/distilbert-base-uncased
+with Transformers 5.26.0 as a black-box reference.

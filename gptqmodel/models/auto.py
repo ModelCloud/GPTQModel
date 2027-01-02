@@ -363,6 +363,7 @@ from .definitions.aria_text import AriaTextQModel  # noqa: E402
 from .definitions.bamba import BambaQModel  # noqa: E402
 from .definitions.beam import BeamQModel  # noqa: E402
 from .definitions.bert import bert_definition  # noqa: E402
+from .definitions.distilbert import DistilBertQModel, distilbert_definition  # noqa: E402
 from .definitions.bert_decoders import (  # noqa: E402
     BertDecoderQModel,
     BertGenerationQModel,
@@ -622,6 +623,7 @@ MODEL_MAP = {
     "ctrl": CTRLQModel,
     "cwm": CwmQModel,
     "data2vec-text": Data2VecTextDecoderQModel,
+    "distilbert": DistilBertQModel,
     "diffllama": DiffLlamaQModel,
     "doge": DogeQModel,
     "dots3_note_text": Dots3NoteTextQModel,
@@ -1459,6 +1461,8 @@ def select_model_definition(model_type: str, config) -> type:
         return LxmertPreTrainingQModel
     if model_type == "lxmert" and getattr(config, "architectures", None) == ["LxmertModel"]:
         return LxmertFeaturesQModel
+    if model_type == "distilbert":
+        return distilbert_definition(getattr(config, "architectures", None))
     if model_type == "bert":
         return bert_definition(getattr(config, "architectures", None))
     if model_type == "visual_bert" and getattr(config, "architectures", None) == ["VisualBertForPreTraining"]:
