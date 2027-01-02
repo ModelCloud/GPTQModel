@@ -49,6 +49,7 @@ def test_modernbert_bidirectional_windows(tmp_path):
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 @pytest.mark.parametrize("architecture", [
     "ModernBertModel", "ModernBertForMaskedLM", "ModernBertForSequenceClassification", "ModernBertForTokenClassification",
+    "ModernBertForQuestionAnswering",
 ])
 def test_modernbert_packed_encoder(tmp_path, method, architecture):
     _, batch = checkpoint(tmp_path, architecture)
@@ -116,3 +117,16 @@ def test_modernbert_token_predictions(tmp_path):
     torch.testing.assert_close(actual.logits, expected.logits)
     torch.testing.assert_close(actual.loss, expected.loss)
     torch.testing.assert_close(actual.hidden_states, expected.hidden_states)
+
+
+@torch.inference_mode()
+def test_modernbert_span_predictions(tmp_path):
+    architecture = "ModernBertForQuestionAnswering"
+    reference, batch = checkpoint(tmp_path, architecture)
+    model = modernbert_definition([architecture]).loader.load(tmp_path, attn_implementation="eager").eval()
+    batch.update(start_positions=torch.tensor([1, 2]), end_positions=torch.tensor([3, 5]))
+    expected = reference(**batch)
+    actual = model(**batch)
+    torch.testing.assert_close(actual.start_logits, expected.start_logits)
+    torch.testing.assert_close(actual.end_logits, expected.end_logits)
+    torch.testing.assert_close(actual.loss, expected.loss)

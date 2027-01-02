@@ -5553,6 +5553,10 @@ and prompts for calibration through the checkpoint processor.
 
 ### ModernBERT
 
+`ModernBertForQuestionAnswering` uses the prediction head and a two-output
+classifier. Pass a tokenized question and context pair to get `start_logits`
+and `end_logits` at each position.
+
 `ModernBertForTokenClassification` produces a vector of logits at every input
 position. Use the attention mask to exclude padding when reading predicted tags.
 

@@ -21,6 +21,7 @@ from ..modernbert_decoder import (
 from ..runtime import (
     BaseModelOutput,
     MaskedLMOutput,
+    QuestionAnsweringModelOutput,
     SequenceClassifierOutput,
     TokenClassifierOutput,
     can_return_tuple,
@@ -213,4 +214,22 @@ class ModernBertForSequenceClassification(ModernBertClassifier):
         loss = None if labels is None else self.loss_function(labels=labels, pooled_logits=logits, config=self.config)
         return SequenceClassifierOutput(
             logits=logits, loss=loss, hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
+
+
+class ModernBertForQuestionAnswering(ModernBertClassifier):
+    objective = Objective.QUESTION_ANSWERING
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, position_ids=None, inputs_embeds=None,
+                start_positions=None, end_positions=None, **kwargs):
+        encoded = self.model(
+            input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
+            inputs_embeds=inputs_embeds, **kwargs,
+        )
+        spans = self.classifier(self.dropout(self.head(encoded.last_hidden_state)))
+        start, end = (scores.contiguous() for scores in spans.unbind(-1))
+        return QuestionAnsweringModelOutput(
+            loss=self.loss_function(start, end, start_positions, end_positions, **kwargs),
+            start_logits=start, end_logits=end, hidden_states=encoded.hidden_states, attentions=encoded.attentions,
         )
