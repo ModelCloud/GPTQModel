@@ -44,6 +44,7 @@ class T5Config(ModelingConfig):
     relative_attention_num_buckets: int = 32
     relative_attention_max_distance: int = 128
     dropout_rate: float = 0.1
+    classifier_dropout: float = 0.0
     layer_norm_epsilon: float = 1e-6
     initializer_factor: float = 1.0
     feed_forward_proj: str = "relu"
@@ -63,7 +64,7 @@ class T5Config(ModelingConfig):
         if self.scale_decoder_outputs is None:
             self.scale_decoder_outputs = self.tie_word_embeddings
         super().__post_init__(**kwargs)
-        if self.architectures == ["T5EncoderModel"]:
+        if self.architectures in (["T5EncoderModel"], ["T5ForTokenClassification"]):
             self.is_encoder_decoder = False
             self.use_cache = False
         buckets = self.relative_attention_num_buckets

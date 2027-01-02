@@ -443,6 +443,11 @@ def local_model_loader_for_config(payload):
 
         return CLIPVisionFeaturesQModel.loader
 
+    if payload.get("model_type") == "t5" and payload.get("architectures") == ["T5ForTokenClassification"]:
+        from .definitions.t5_token import T5TokenQModel
+
+        return T5TokenQModel.loader
+
     if payload.get("model_type") == "udop":
         from .definitions.udop import udop_definition
 

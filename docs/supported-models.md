@@ -5805,6 +5805,12 @@ own batch dimension, and transcripts are optional.
 
 ### T5, FLAN-T5, and mT5
 
+For token labeling, load a fine-tuned `T5ForTokenClassification` checkpoint.
+Pass token IDs and an attention mask to `model(**inputs)`. The `logits` tensor
+has shape `[batch, tokens, labels]`. Select the highest score per token and
+exclude padding with the attention mask. The classifier stays dense during
+GPTQ and plain AWQ calibration of the encoder.
+
 Load a standalone `T5EncoderModel` checkpoint with `model = GPTQModel.load(path)`.
 Tokenize the source with `inputs = model.tokenizer(text, return_tensors="pt")`
 and read `model(**inputs).last_hidden_state` for one vector per token.
