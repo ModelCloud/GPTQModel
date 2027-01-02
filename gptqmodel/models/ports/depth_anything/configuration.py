@@ -37,12 +37,17 @@ class DepthAnythingDinoV2Config(ModelingConfig):
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
-        if self.use_swiglu_ffn or self.reshape_hidden_states or self.drop_path_rate:
+        if self.use_swiglu_ffn or self.drop_path_rate:
             raise ValueError("Depth Anything requires the DINOv2 GELU token backbone without stochastic depth")
         if self.attn_heads < 1 or self.hidden_size % self.attn_heads:
             raise ValueError("DINOv2 heads must divide its hidden width")
         if self.patch_size < 1 or self.image_size < self.patch_size or self.image_size % self.patch_size:
             raise ValueError("DINOv2 image size must be a positive multiple of the patch size")
+        self._validate_outputs()
+
+    def _validate_outputs(self):
+        if self.reshape_hidden_states:
+            raise ValueError("Depth Anything requires token outputs")
         stages = tuple(self.out_indices)
         if not stages or tuple(sorted(set(stages))) != stages or not 1 <= stages[0] <= stages[-1] <= self.layers_hidden:
             raise ValueError("DINOv2 out_indices must select increasing, unique backbone layers")
