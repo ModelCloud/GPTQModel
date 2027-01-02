@@ -5159,6 +5159,9 @@ shares the input embedding weights when `tie_word_embeddings` is enabled.
 `NystromformerForSequenceClassification` scores the first token using a dense classification head.
 It supports regression, single-label and multi-label classification.
 
+`NystromformerForTokenClassification` returns one score per label for every input token.
+Use `-100` to exclude padding or special tokens from the loss. The classifier stays dense.
+
 ### Nougat
 
 Load either released safetensors checkpoint with `GPTQModel.load`. Nougat
