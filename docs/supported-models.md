@@ -162,9 +162,8 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Moonshine Streaming Tiny, Small, and Medium | `moonshine_streaming` |
 | Speech2Text | `speech_to_text` |
 | [NVIDIA Canary 1B v2](#nvidia-canary-1b-v2) | `canary` |
-| [SeamlessM4T v1 text-to-text](#seamlessm4t-v1-text-to-text) | `seamless_m4t` |
-| [SeamlessM4T v1 speech-to-text](#seamlessm4t-v1-speech-to-text) | `seamless_m4t` |
-| [SeamlessM4T v2 speech-to-text](#seamlessm4t-v2-speech-to-text) | `seamless_m4t_v2` |
+| SeamlessM4T v1 [text-to-text](#seamlessm4t-v1-text-to-text) · [speech-to-text](#seamlessm4t-v1-speech-to-text) | `seamless_m4t` |
+| SeamlessM4T v2 [text-to-text](#seamlessm4t-v2-text-to-text) · [speech-to-text](#seamlessm4t-v2-speech-to-text) | `seamless_m4t_v2` |
 | [SpeechT5 ASR](#speecht5-asr) | `speecht5` |
 | [Wav2Vec2 encoder](#wav2vec2-encoder), Wav2Vec2 and HuBERT CTC, [Wav2Vec2 keyword spotting](#wav2vec2-keyword-spotting), [frame classification](#wav2vec2-frame-classification), [Wav2Vec2 XVector](#wav2vec2-xvector), [HuBERT frame features](#hubert-frame-features), [HuBERT audio classification](#hubert-audio-classification) | `wav2vec2`, `hubert` |
 | [LASR CTC](#lasr-ctc) | `lasr_ctc` |
@@ -5007,6 +5006,29 @@ Acoustic attention permits valid frames in the current chunk and configured
 preceding chunks. This matches the default SDPA path in Transformers 5.26.
 Its eager backend adds the Boolean mask to attention logits, so padded or
 multi-chunk input can produce different tokens there.
+
+### SeamlessM4T v2 text-to-text
+
+Load a standalone `SeamlessM4Tv2ForTextToText` checkpoint with its tokenizer
+and generation configuration. The original multimodal release defaults to
+speech input. For text translation, pass the Tokenicer output from
+`model.tokenizer("The library is near the station.", src_lang="eng", return_tensors="pt")`
+to `model.generate(**inputs, tgt_lang="fra")`. The saved target language table
+supplies the French decoder prefix.
+
+Calibrate with paired `input_ids` and `decoder_input_ids`. GPTQ and plain AWQ
+target ten projections per decoder block. The text encoder and shared token
+embedding stay dense. The Large text stacks have 24 layers each. CPU packing
+and offline reload were checked on the first two pretrained layers of each
+stack at the original widths.
+
+```mermaid
+flowchart LR
+    A[Tokenicer source tokens] --> B[Text encoder]
+    B --> C[Text decoder]
+    D[Target language prefix] --> C
+    C --> E[Translation tokens]
+```
 
 ### SpeechT5 ASR
 

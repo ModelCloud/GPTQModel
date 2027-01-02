@@ -1,11 +1,12 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""SeamlessM4T v2 acoustic encoder and text decoder geometry."""
+"""SeamlessM4T v2 speech and text translation geometry."""
 
 from typing import ClassVar
 
 from ..runtime.generation_config import GenerationConfig
 from ..seamless_m4t.configuration import SeamlessM4TConfig, SeamlessM4TEncoderConfig
+from ..seamless_m4t.text import SeamlessM4TTextConfig
 
 
 class SeamlessM4Tv2EncoderConfig(SeamlessM4TEncoderConfig):
@@ -53,3 +54,12 @@ class SeamlessM4Tv2GenerationConfig(GenerationConfig):
         for key in ("char_to_id", "id_to_text", "t2u_lang_code_to_id", "vocoder_lang_code_to_id"):
             kwargs.pop(key, None)
         super().__init__(**kwargs)
+
+
+class SeamlessM4Tv2TextConfig(SeamlessM4TTextConfig):
+    model_type = "seamless_m4t_v2"
+    vocab_size: int = 256102
+    encoder_layers: int = 24
+    decoder_layers: int = 24
+    encoder_ffn_dim: int = 8192
+    decoder_ffn_dim: int = 8192

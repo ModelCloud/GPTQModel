@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""SeamlessM4T v2 speech recognition and translation."""
+"""SeamlessM4T v2 speech and text translation."""
 
 from ..runtime import OutputRecorder, create_bidirectional_mask
 from ..seamless_m4t.modeling import (
@@ -10,12 +10,18 @@ from ..seamless_m4t.modeling import (
     SeamlessM4TSpeechEncoder,
     SeamlessM4TSubsampler,
 )
+from ..seamless_m4t.text import SeamlessM4TForTextToText
 from ..wav2vec2_bert.modeling import (
     Wav2Vec2BertAttn,
     Wav2Vec2BertEncoderLayer,
     Wav2Vec2BertRelativePositions,
 )
-from .configuration import SeamlessM4Tv2Config, SeamlessM4Tv2EncoderConfig, SeamlessM4Tv2GenerationConfig
+from .configuration import (
+    SeamlessM4Tv2Config,
+    SeamlessM4Tv2EncoderConfig,
+    SeamlessM4Tv2GenerationConfig,
+    SeamlessM4Tv2TextConfig,
+)
 
 
 class SeamlessM4Tv2Conformer(SeamlessM4TConformer):
@@ -52,11 +58,8 @@ class SeamlessM4Tv2Model(SeamlessM4TModel):
     speech_encoder_class = SeamlessM4Tv2SpeechEncoder
 
 
-class SeamlessM4Tv2ForSpeechToText(SeamlessM4TForSpeechToText):
-    config_class = SeamlessM4Tv2Config
+class SeamlessM4Tv2GenerationMixin:
     generation_config_class = SeamlessM4Tv2GenerationConfig
-    model_class = SeamlessM4Tv2Model
-    no_split_modules = ["Wav2Vec2BertEncoderLayer", "SeamlessM4TAdapterLayer", "Speech2TextLayer"]
 
     def configure_generation(self, generation_config, src, *, download_kwargs, trust_remote_code=False):
         config_class = self.generation_config_class
@@ -69,3 +72,13 @@ class SeamlessM4Tv2ForSpeechToText(SeamlessM4TForSpeechToText):
                 self.generation_config = config_class.load(
                     src, config_file_name="config.json", model_defaults=True, **download_kwargs,
                 )
+
+
+class SeamlessM4Tv2ForTextToText(SeamlessM4Tv2GenerationMixin, SeamlessM4TForTextToText):
+    config_class = SeamlessM4Tv2TextConfig
+
+
+class SeamlessM4Tv2ForSpeechToText(SeamlessM4Tv2GenerationMixin, SeamlessM4TForSpeechToText):
+    config_class = SeamlessM4Tv2Config
+    model_class = SeamlessM4Tv2Model
+    no_split_modules = ["Wav2Vec2BertEncoderLayer", "SeamlessM4TAdapterLayer", "Speech2TextLayer"]

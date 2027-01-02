@@ -21,12 +21,17 @@ from gptqmodel import (
     SaveConfig,
     ShardConfig,
 )
-from gptqmodel.models.definitions.seamless_m4t_v2 import SeamlessM4Tv2QModel
+from gptqmodel.models.definitions.seamless_m4t_v2 import SeamlessM4Tv2QModel, SeamlessM4Tv2TextQModel
 from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.models.ports.seamless_m4t.checkpoint import text_key
 from gptqmodel.models.ports.seamless_m4t.processing import SeamlessM4TFeatureExtractor
 from gptqmodel.models.ports.seamless_m4t_v2.checkpoint import checkpoint_key
-from gptqmodel.models.ports.seamless_m4t_v2.configuration import SeamlessM4Tv2Config, SeamlessM4Tv2GenerationConfig
-from gptqmodel.models.ports.seamless_m4t_v2.modeling import SeamlessM4Tv2ForSpeechToText
+from gptqmodel.models.ports.seamless_m4t_v2.configuration import (
+    SeamlessM4Tv2Config,
+    SeamlessM4Tv2GenerationConfig,
+    SeamlessM4Tv2TextConfig,
+)
+from gptqmodel.models.ports.seamless_m4t_v2.modeling import SeamlessM4Tv2ForSpeechToText, SeamlessM4Tv2ForTextToText
 from tests.module_tree.test_seamless_m4t_port import settings, waveforms
 from tests.test_tokenization_legacy_batch15 import _write_seamless_checkpoint
 
@@ -176,3 +181,70 @@ def test_sharded_checkpoint_packs_and_keeps_translation_languages(checkpoint, tm
     sidecar = json.loads((output / "generation_config.json").read_text())
     assert sidecar["text_decoder_lang_to_code_id"] == {"fra": 5}
     assert sidecar.keys().isdisjoint({"char_to_id", "id_to_text"})
+
+
+def test_text_release_inventory_and_plan():
+    with torch.device("meta"):
+        model = SeamlessM4Tv2ForTextToText(SeamlessM4Tv2TextConfig())
+    shapes = {key: list(value.shape) for key, value in model.state_dict().items()}
+    # 1,013 released text tensors plus the decoder and output embedding aliases.
+    assert len(shapes) == 1015
+    assert hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest() == (
+        "f6ff0c8e2cd747d6b3d267c6b1e2e0c68bf13799b4fd4c152a4f85432611c693"
+    )
+    plan = ModulePlan.from_tree(SeamlessM4Tv2TextQModel.module_tree)
+    for layer in model.get_decoder().layers:
+        owners = {key.rpartition(".")[0] for key in layer.state_dict()}
+        specs = [plan.find(owner) for owner in owners]
+        assert all(spec is not None and (spec.quantize or "!" in spec.flags) for spec in specs)
+        assert sum(spec.quantize for spec in specs) == 10
+        assert SeamlessM4Tv2TextQModel.awq_fold_declarations(None, layer) == []
+
+
+_TEXT = settings(encoder_layers=2, encoder_attention_heads=4, encoder_ffn_dim=64)
+
+
+@torch.inference_mode()
+def test_text_translation_matches_reference():
+    hf = pytest.importorskip("transformers", minversion="5.26.0")
+    reference = hf.SeamlessM4Tv2ForTextToText(hf.SeamlessM4Tv2Config(**_TEXT)).eval()
+    native = SeamlessM4Tv2ForTextToText(SeamlessM4Tv2TextConfig(**_TEXT)).eval()
+    native.load_state_dict({text_key(k): v for k, v in reference.state_dict().items()}, strict=True)
+    inputs = {"input_ids": torch.tensor([[7, 9, 11, 3], [7, 8, 3, 0]]),
+              "attention_mask": torch.tensor([[1, 1, 1, 1], [1, 1, 1, 0]])}
+    decoder = torch.tensor([[3, 5, 6], [3, 5, 9]])
+    expected = reference(**inputs, decoder_input_ids=decoder)
+    actual = native(**inputs, decoder_input_ids=decoder)
+    torch.testing.assert_close(actual.encoder_last_hidden_state, expected.encoder_last_hidden_state)
+    torch.testing.assert_close(actual.logits, expected.logits)
+    for model in (native, reference):
+        model.generation_config.text_decoder_lang_to_code_id = {"fra": 5}
+    options = {"tgt_lang": "fra", "max_new_tokens": 4, "num_beams": 2}
+    assert torch.equal(native.generate(**inputs, **options), reference.generate(**inputs, **options))
+
+
+@pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
+def test_text_packed_translation(tmp_path, method):
+    source = _write_seamless_checkpoint(tmp_path / "text", model_type="seamless_m4t_v2")
+    model = SeamlessM4Tv2ForTextToText(SeamlessM4Tv2TextConfig(**_TEXT)).eval()
+    model.generation_config.text_decoder_lang_to_code_id = {"fra": 5}
+    state = model.state_dict()
+    state["shared.weight"] = state.pop("model.encoder.token_embedding.weight")
+    state.pop("model.decoder.token_embedding.weight")
+    state.pop("lm_head.weight")
+    model.save(source, state_dict=state)
+    cpu = PlacementConfig(device="cpu")
+    quant = method(bits=4, group_size=16, placement=cpu, fallback=None)
+    options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH}
+    live = GPTQModel.load(source, quantization=quant, **options)
+    row = {"input_ids": torch.tensor([[7, 8, 3]]), "decoder_input_ids": torch.tensor([[3, 5, 9]])}
+    live.quantize(CalibrationConfig(dataset=[row], batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    live.save(tmp_path / "packed")
+    packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
+    assert type(packed) is SeamlessM4Tv2TextQModel
+    assert packed.model.get_input_embeddings().weight is packed.model.get_output_embeddings().weight
+    assert not any(hasattr(m, "qweight") for m in packed.model.get_encoder().modules())
+    assert sum(hasattr(m, "qweight") for m in packed.model.get_decoder().modules()) == 20
+    with torch.inference_mode():
+        torch.testing.assert_close(packed(**row).logits, live(**row).logits, atol=0, rtol=0)
+        assert packed.generate(input_ids=row["input_ids"], tgt_lang="fra", max_new_tokens=3)[0, 1] == 5
