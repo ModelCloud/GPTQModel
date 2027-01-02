@@ -317,6 +317,7 @@ def test_nvfp4_extreme_factorization_releases_unscaled_workspace():
     hessian = normalized * scale
     workspace_refs = []
     live_at_rescale = []
+    wide_planes = set()
 
     class TrackWorkspace(TorchDispatchMode):
         def __torch_dispatch__(self, func, types, args=(), kwargs=None):
@@ -330,6 +331,8 @@ def test_nvfp4_extreme_factorization_releases_unscaled_workspace():
             result = func(*args, **kwargs)
             if isinstance(result, torch.Tensor) and result.shape == hessian.shape:
                 workspace_refs.append(weakref.ref(result))
+                if result.dtype == torch.float64:
+                    wide_planes.add(result.data_ptr())
             return result
 
     with TrackWorkspace():
@@ -341,6 +344,13 @@ def test_nvfp4_extreme_factorization_releases_unscaled_workspace():
     assert factor == scale
     torch.testing.assert_close(actual.double(), expected, rtol=1e-6, atol=1e-7)
     assert live_at_rescale == [0]
+    assert len(wide_planes) == 1
+    assert torch.equal(hessian, normalized * scale)
+    wide = hessian.double()
+    wide_result, wide_scale = _solve_factor(wide, 0.01)
+    assert wide_scale == scale
+    assert torch.equal(wide, hessian.double())
+    assert torch.equal(wide_result, actual)
 
 
 @pytest.mark.parametrize("entry", ("damped", "solve"))

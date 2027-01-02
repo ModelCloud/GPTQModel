@@ -842,9 +842,13 @@ def _solve_factor(hessian: torch.Tensor, damp_percent: float) -> tuple[torch.Ten
         factor = math.ldexp(1.0, math.frexp(peak)[1] - 1)
         # Release every owner of the unscaled workspace before the wide cast.
         del diagonal, source
-        return _damped_inverse_factor(
-            (hessian.double() / factor).float(), damp_percent
-        ), factor
+        # Only a widening cast owns private storage. Keep FP64 inputs intact
+        # and release the wide plane before factorization starts.
+        if hessian.dtype == torch.float64:
+            scaled = (hessian / factor).float()
+        else:
+            scaled = hessian.double().div_(factor).float()
+        return _damped_inverse_factor(scaled, damp_percent), factor
     if not finite or mean_value <= 0.0:
         raise ValueError("NVFP4 Hessian must be finite and have a positive diagonal mean")
     return _invert_damped_hessian(source, mean, damp_percent), 1.0
