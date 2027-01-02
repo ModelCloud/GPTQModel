@@ -551,6 +551,11 @@ score per label and sequence. Set `pad_token_id` in the checkpoint config
 for batched inputs. The classifier selects the last non-padding token
 for either left or right padding. Use a trained `score.weight` for prediction.
 
+For per-token predictions, load a `PersimmonForTokenClassification` checkpoint
+with a trained score head. The logits have shape `[batch, sequence, labels]`.
+Exclude padding positions from predictions using `attention_mask` and set
+their labels to `-100` when computing loss.
+
 GPTQ and plain AWQ pack the fused QKV, attention output and two MLP
 projections per block. The score head, token embeddings and normalization
 layers stay dense. Causal language model checkpoints keep their original route.

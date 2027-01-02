@@ -38,3 +38,13 @@ class PersimmonClassificationQModel(PersimmonQModel):
         model_class="gptqmodel.models.ports.persimmon.PersimmonForSequenceClassification",
     )
     lm_head = "score"
+
+
+class PersimmonTokenClassificationQModel(PersimmonClassificationQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        PersimmonQModel.loader,
+        model_class="gptqmodel.models.ports.persimmon.PersimmonForTokenClassification",
+    )
