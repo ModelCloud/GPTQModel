@@ -616,3 +616,82 @@ The first prediction and all 256 subsequent greedy tokens matched for
 both requests. A second run in reverse order also matched all 514 IDs.
 The extra prefill buffers raised peak allocation on this workload.
 The sample does not establish equivalence or speedups on other inputs.
+
+## Tiny Qwen MoE profiles
+
+Run the [seeded CUDA benchmark](../scripts/bench_tiny_qwen_moe.py) from the
+repository root. It constructs native text models with synthetic weights.
+It packs the attention projections as symmetric INT4 with group size 128,
+encodes the untied embedding and output head independently in NF12, and
+keeps the four top-2 experts per layer in BF16. Both runs use grouped
+expert prefill and batched single-token routing.
+
+```bash
+PYTHONPATH=. python scripts/bench_tiny_qwen_moe.py qwen3 --batch 4 --prompt 32768 --steps 256
+PYTHONPATH=. python scripts/bench_tiny_qwen_moe.py qwen4 --batch 4 --prompt 32768 --steps 256
+```
+
+For the benchmark's placed, packed evaluation wrapper, enable the two
+projection phases before creating the scheduler.
+
+```python
+from gptqmodel import KVBitsConfig, OptimizationConfig, SealKVConfig
+from gptqmodel_torch import BatchConfig, KVCacheConfig
+
+wrapper.model.set_experts_implementation("grouped_mm")
+wrapper.optimize(OptimizationConfig(
+    fusion=True, trace_fusion=True, compile_prefill=True,
+    compile_decode=True, mode="reduce-overhead",
+))
+```
+
+### Qwen3 MoE
+
+The two-layer fixture has 64-wide heads, fixed rotary frequencies and
+intact expert banks. It uses one graph per active decode size, including
+routing and greedy sampling. Eager routing, defused experts, sliding
+windows and router output requests are ineligible for this graph.
+Recreate the dispatcher after changing the expert plan.
+
+```python
+dispatch = wrapper.continuous_dispatch(
+    batching=BatchConfig(batch=4),
+    prefill_chunk_size=1024, prefill_graph=True, decode_graph=True,
+    kv=KVCacheConfig(
+        backend="paged", tokens_per_page=4096, radix=None, attn="gather",
+        quantization=SealKVConfig(bits=KVBitsConfig(4, 4)),
+    ),
+)
+```
+
+### Qwen4 MoE text
+
+The three-layer fixture uses two recurrent layers and one indexed
+attention layer. Its QKV fusion preserves the extra query gate. Keep
+`Qwen4Cache` for recurrent state, index selection and compression tails.
+The benchmark uses `ContinuousProjections` with 128-token chunks and
+captures only the indexed layer's projections. The decoder does not
+support the Llama whole-forward graph or SealKV configuration.
+The multimodal wrapper and PLE paths were outside this measurement.
+
+### Measurements
+
+One paired run on a shared NVIDIA PG506-230 with four 32,768-token
+prompts and 256 timed decode steps. Rates are aggregate tokens/s.
+Memory is peak allocated MiB. Each run warmed up before timing and
+checked for additional captures. The eager baseline uses the same
+weights and cache settings with fusion and compilation disabled.
+
+| Model | Mode | Prefill tokens/s | Decode tokens/s | Prefill MiB | Decode MiB |
+|---|---|---:|---:|---:|---:|
+| Qwen3 MoE | Eager gather | 102,724 | 285.0 | 252.8 | 150.7 |
+| Qwen3 MoE | Whole decode graph | 115,917 | 2,003.3 | 258.3 | 80.5 |
+| Qwen4 MoE text | Eager | 28,469 | 291.4 | 391.8 | 116.7 |
+| Qwen4 MoE text | Projection graphs | 29,468 | 297.0 | 393.8 | 118.5 |
+
+Qwen3 matched direct execution of the same packed kernels on all
+1,028 generated tokens, including the first token per prompt. Against
+eager gather, 1,011 of 1,028 choices agreed on identical histories and
+762 of 1,028 matched during independent greedy generation. Qwen4 matched
+all 1,028 eager tokens. These synthetic checks test execution behavior.
+They cannot establish quality or expected throughput on trained checkpoints.
