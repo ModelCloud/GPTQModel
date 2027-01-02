@@ -1,10 +1,13 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from torch import nn
+
 from ..bert_decoders.configuration import ErnieConfig
-from ..bert_decoders.modeling import _Backbone
-from ..native.roberta.modeling_roberta import RobertaPooler
-from ..runtime import BaseModelOutputWithPoolingAndCrossAttentions, can_return_tuple
+from ..bert_decoders.modeling import BertPredictionHead, _Backbone
+from ..native.roberta.modeling_roberta import RobertaModelBase, RobertaPooler
+from ..runtime import BaseModelOutputWithPoolingAndCrossAttentions, MaskedLMOutput, can_return_tuple
+from ..runtime.loss import aligned_cross_entropy
 
 
 class ErnieModel(_Backbone):
@@ -30,4 +33,39 @@ class ErnieModel(_Backbone):
             last_hidden_state=hidden, pooler_output=self.pooler(hidden) if self.pooler is not None else None,
             hidden_states=encoded.hidden_states, attentions=encoded.attentions,
             cross_attentions=encoded.cross_attentions,
+        )
+
+
+class ErnieForMaskedLM(RobertaModelBase):
+    config_class = ErnieConfig
+    base_model_prefix = "ernie"
+    _tied_weights_keys = {
+        "cls.predictions.decoder.weight": "ernie.embeddings.token_embedding.weight",
+        "cls.predictions.decoder.bias": "cls.predictions.bias",
+    }
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.ernie = ErnieModel(config, add_pooling_layer=False)
+        self.cls = nn.Module()
+        self.cls.predictions = BertPredictionHead(config, with_transform=True)
+        self.post_init()
+
+    def get_input_embeddings(self):
+        return self.ernie.get_input_embeddings()
+
+    def get_output_embeddings(self):
+        return self.cls.predictions.decoder
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, task_type_ids=None,
+                position_ids=None, inputs_embeds=None, labels=None, **kwargs):
+        encoded = self.ernie(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            task_type_ids=task_type_ids, position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
+        )
+        logits = self.cls.predictions(encoded.last_hidden_state)
+        return MaskedLMOutput(
+            logits=logits, loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
+            hidden_states=encoded.hidden_states, attentions=encoded.attentions,
         )

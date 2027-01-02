@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import replace
+
 from gptqmodel import capabilities as caps
 
 from ..local import DecoderCheckpointLoader
@@ -26,7 +28,19 @@ class ErnieEncoderQModel(ErnieDecoderQModel):
     lm_head = "pooler.dense"
 
 
+class ErnieMaskedQModel(ErnieEncoderQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(ErnieEncoderQModel.loader, model_class="gptqmodel.models.ports.ernie.modeling.ErnieForMaskedLM")
+    calibration_device_modules = ("ernie.embeddings",)
+    module_tree = ErnieDecoderQModel.module_tree
+    lm_head = "cls.predictions.decoder"
+
+
 def ernie_definition(architectures):
+    if architectures == ["ErnieForMaskedLM"]:
+        return ErnieMaskedQModel
     if architectures == ["ErnieModel"]:
         return ErnieEncoderQModel
     return ErnieDecoderQModel
