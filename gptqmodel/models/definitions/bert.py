@@ -50,6 +50,13 @@ class BertQuestionAnsweringQModel(BertNSPQModel):
     lm_head = "qa_outputs"
 
 
+class BertMultipleChoiceQModel(BertSequenceClassificationQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(BertNSPQModel.loader, model_class="gptqmodel.models.ports.bert.modeling.BertForMultipleChoice")
+
+
 class BertPreTrainingQModel(BertNSPQModel):
     TRAITS = frozenset({caps.TRAIT.TEXT})
     SUPPORTS = caps.SDPA
@@ -76,6 +83,8 @@ class BertEncoderQModel(BertNSPQModel):
 
 
 def bert_definition(architectures):
+    if architectures == ["BertForMultipleChoice"]:
+        return BertMultipleChoiceQModel
     if architectures == ["BertForQuestionAnswering"]:
         return BertQuestionAnsweringQModel
     if architectures == ["BertForTokenClassification"]:

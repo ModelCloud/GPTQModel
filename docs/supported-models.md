@@ -665,6 +665,13 @@ The result of `model(**inputs)` gives `start_logits` and `end_logits` over the
 combined sequence. Supply both `start_positions` and `end_positions` for loss.
 GPTQ and AWQ leave the two-output span projection in floating point.
 
+For `BertForMultipleChoice`, tokenize each prompt paired with each candidate
+in example order. Pad the pairs together and reshape each tensor to
+`[batch, choices, tokens]` for inference and calibration. The encoder processes
+each pair independently. The dense classifier scores each pooled first token,
+and `model(**inputs).logits` has shape `[batch, choices]`. Pass one zero-based
+choice index per example as `labels` for loss.
+
 For `BertForMaskedLM`, encode text containing `[MASK]` with the model tokenizer.
 Read `model(**inputs).logits` at the masked positions for vocabulary scores.
 To compute loss, pass original token IDs as `labels` at those positions and
