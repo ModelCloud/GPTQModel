@@ -22,6 +22,7 @@ from gptqmodel.models.definitions.bert_decoders import RobertaPreLayerNormDecode
 from gptqmodel.models.definitions.roberta_prelayernorm import (
     RobertaPreLayerNormEncoderQModel,
     RobertaPreLayerNormMaskedLMQModel,
+    RobertaPreLayerNormQuestionAnsweringQModel,
     RobertaPreLayerNormSequenceClassificationQModel,
     RobertaPreLayerNormTokenClassificationQModel,
     roberta_prelayernorm_definition,
@@ -42,6 +43,7 @@ _PROJECTIONS = {"attention.self.q", "attention.self.k", "attention.self.v", "att
 _TASKS = {
     "RobertaPreLayerNormModel": RobertaPreLayerNormEncoderQModel,
     "RobertaPreLayerNormForMaskedLM": RobertaPreLayerNormMaskedLMQModel,
+    "RobertaPreLayerNormForQuestionAnswering": RobertaPreLayerNormQuestionAnsweringQModel,
     "RobertaPreLayerNormForSequenceClassification": RobertaPreLayerNormSequenceClassificationQModel,
     "RobertaPreLayerNormForTokenClassification": RobertaPreLayerNormTokenClassificationQModel,
 }
@@ -121,11 +123,21 @@ def test_prelayernorm_encoder_reference(tmp_path, checkpoint, attn):
         assert wrapper.model.dropout.p == checkpoint.dropout.p
         labels = batch["input_ids"] % 3
         outputs["labels"] = labels.masked_fill(batch["attention_mask"] == 0, -100)
+    elif architecture == "RobertaPreLayerNormForQuestionAnswering":
+        assert wrapper.model.base_model.pooler is None
+        outputs["start_positions"] = torch.tensor([[5], [99]])
+        outputs["end_positions"] = torch.tensor([[6], [99]])
+        assert wrapper.model(**batch, start_positions=outputs["start_positions"]).loss is None
     actual = wrapper.model(**batch, **outputs)
     expected = checkpoint(**batch, **outputs)
     assert actual.keys() == expected.keys()
     for key in expected:
         torch.testing.assert_close(actual[key], expected[key])
+    if architecture == "RobertaPreLayerNormForQuestionAnswering":
+        values = wrapper.model(
+            batch["input_ids"], batch["attention_mask"], torch.zeros_like(batch["input_ids"]), return_dict=False,
+        )
+        torch.testing.assert_close(values, (expected.start_logits, expected.end_logits))
     embeddings = wrapper.model.get_input_embeddings()(batch.pop("input_ids"))
     values = wrapper.model(**batch, inputs_embeds=embeddings, return_dict=False)
     torch.testing.assert_close(values, checkpoint(**batch, inputs_embeds=embeddings, return_dict=False))

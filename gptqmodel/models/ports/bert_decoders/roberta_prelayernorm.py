@@ -5,6 +5,7 @@ from torch import nn
 from ..native.roberta.modeling_roberta import RobertaClassificationHead, RobertaLMHead, RobertaModelBase, RobertaPooler
 from ..runtime import (
     BaseModelOutputWithPoolingAndCrossAttentions,
+    GenericForQuestionAnswering,
     MaskedLMOutput,
     SequenceClassifierOutput,
     TokenClassifierOutput,
@@ -123,4 +124,20 @@ class RobertaPreLayerNormForTokenClassification(RobertaPreLayerNormModelBase):
         return TokenClassifierOutput(
             loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
             logits=logits, hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
+
+
+class RobertaPreLayerNormForQuestionAnswering(GenericForQuestionAnswering, RobertaModelBase):
+    config_class = RobertaPreLayerNormConfig
+    base_model_prefix = "roberta_prelayernorm"
+
+    def _build_base_model(self, config):
+        return RobertaPreLayerNormModel(config, add_pooling_layer=False)
+
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, start_positions=None, end_positions=None, **kwargs):
+        return super().forward(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            position_ids=position_ids, inputs_embeds=inputs_embeds,
+            start_positions=start_positions, end_positions=end_positions, **kwargs,
         )
