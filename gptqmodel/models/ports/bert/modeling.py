@@ -9,7 +9,7 @@ from torch import nn
 from ..bert_decoders.configuration import BertConfig
 from ..bert_decoders.modeling import BertPredictionHead
 from ..native.roberta.modeling_roberta import RobertaModel, RobertaModelBase
-from ..runtime import MaskedLMOutput, ModelOutput, SequenceClassifierOutput, can_return_tuple
+from ..runtime import MaskedLMOutput, ModelOutput, SequenceClassifierOutput, TokenClassifierOutput, can_return_tuple
 from ..runtime.loss import aligned_cross_entropy
 
 
@@ -49,9 +49,9 @@ class BertModelBase(RobertaModelBase):
         return self.bert.get_input_embeddings()
 
 
-class BertForSequenceClassification(BertModelBase):
-    def __init__(self, config):
-        super().__init__(config)
+class BertClassificationBase(BertModelBase):
+    def __init__(self, config, *, add_pooling_layer):
+        super().__init__(config, add_pooling_layer=add_pooling_layer)
         dropout = config.hidden_dropout_prob if config.classifier_dropout is None else config.classifier_dropout
         self.dropout = nn.Dropout(dropout)
         self.classifier = nn.Linear(config.hidden_size, config.labels)
@@ -64,6 +64,26 @@ class BertForSequenceClassification(BertModelBase):
             input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
             position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
         )
+        return self._classify(encoded, labels)
+
+
+class BertForTokenClassification(BertClassificationBase):
+    def __init__(self, config):
+        super().__init__(config, add_pooling_layer=False)
+
+    def _classify(self, encoded, labels):
+        logits = self.classifier(self.dropout(encoded.last_hidden_state))
+        return TokenClassifierOutput(
+            loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
+            logits=logits, hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
+
+
+class BertForSequenceClassification(BertClassificationBase):
+    def __init__(self, config):
+        super().__init__(config, add_pooling_layer=True)
+
+    def _classify(self, encoded, labels):
         logits = self.classifier(self.dropout(encoded.pooler_output))
         loss = None if labels is None else self.loss_function(labels=labels, pooled_logits=logits, config=self.config)
         return SequenceClassifierOutput(
