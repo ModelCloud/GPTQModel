@@ -1,0 +1,4 @@
+X-MOD (Pfeiffer et al., https://arxiv.org/abs/2205.06266).
+This encoder reuses GPT-QModel's language adapters and RoBERTa pooling layer.
+The ZurichNLP/swissbert checkpoint and isolated Transformers outputs provided
+the weight layout and numerical references.
