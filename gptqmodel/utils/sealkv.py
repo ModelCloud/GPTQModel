@@ -462,10 +462,10 @@ class SealKVLayer(TurboQuantLayer):
             while i < len(middle):
                 records = middle[i:i + group_size]
                 packed = _packed_group_view(records, fields)
-                if packed is None and len(middle) == 1:
-                    # A singleton already owns every field. Add the group axis
-                    # as a view so replay writes straight into the final K/V.
-                    packed = {key: records[0][key].unsqueeze(0) for key in fields}
+                if packed is None and len(records) == 1:
+                    # The last block can follow an arena or a full group.
+                    # Only strided fields need a copy for native replay.
+                    packed = {key: records[0][key].contiguous().unsqueeze(0) for key in fields}
                 if packed is None:
                     packed = {key: torch.stack([block[key] for block in records]) for key in fields}
                     groups = (packed,)

@@ -3027,8 +3027,8 @@ def test_replay_without_driver_uses_returned_storage(dtype, monkeypatch):
 
 
 @pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
-@pytest.mark.parametrize("singleton", [False, True])
-def test_sealkv_replay_stages_one_fragmented_group(singleton):
+@pytest.mark.parametrize("layout", ["fragmented", "singleton", "arena_then_singleton", "group_then_singleton"])
+def test_sealkv_replay_stages_one_fragmented_group(layout):
     config = LlamaConfig(head_dim=128, num_attention_heads=8, num_key_value_heads=8, num_hidden_layers=1)
     layer = make_kv_quant_cache(config, SealKVConfig(bits=KVBitsConfig(4, 3))).layers[0]
     empty = torch.empty(1, 8, 0, 128, device="cuda", dtype=torch.float16)
@@ -3038,7 +3038,13 @@ def test_sealkv_replay_stages_one_fragmented_group(singleton):
     edge = {"k": empty, "v": empty}
     count = layer._cuda_block_group_limit()
     blocks = []
-    for _ in range(1 if singleton else 2 * count):
+    block_count = {
+        "fragmented": 2 * count,
+        "singleton": 1,
+        "arena_then_singleton": 2,
+        "group_then_singleton": count + 1,
+    }[layout]
+    for _ in range(block_count):
         record = {}
         for name, bits in (("k", 4), ("v", 3)):
             record[name + "_codes"] = torch.randint(256, (1, 8, 16, 16 * bits), device="cuda", dtype=torch.uint8)
@@ -3046,17 +3052,27 @@ def test_sealkv_replay_stages_one_fragmented_group(singleton):
             record[name + "_scale"] = torch.rand(1, 8, 16, 1, device="cuda", dtype=torch.bfloat16)
             record[name + "_step"] = torch.rand(1, 8, 1, 1, device="cuda", dtype=torch.bfloat16)
         blocks.append(record)
-    if singleton:
+    if layout != "fragmented":
         prefix = {name: empty.new_ones(1, 8, layer.sink_size, 128) for name in ("k", "v")}
         tail = {name: empty.new_zeros(1, 8, layer.window, 128) for name in ("k", "v")}
         chunks = [prefix, *blocks, tail]
+        if layout == "arena_then_singleton":
+            cached = [prefix, blocks[0], tail]
+            layer._arena = layer._stage_arena(cached)
+            layer._arena_used = 1
+            chunks[1] = cached[1]
+        elif layout == "group_then_singleton":
+            from gptqmodel.utils.sealkv import _packed_blocks
+
+            packed = {key: torch.stack([block[key] for block in blocks[:-1]]) for key in blocks[0]}
+            chunks[1:-2] = _packed_blocks(packed)
     else:
         chunks = [edge, *blocks, edge]
     expected = layer._materialize_direct(chunks)
     peak, actual = _peak_delta(lambda: layer._materialize(chunks))
     for got, want in zip(actual, expected):
         assert torch.equal(got, want)
-    if singleton:
+    if layout != "fragmented":
         assert peak * MIB == sum(t.nbytes for t in actual)
         return
     staging = count * sum(t.nbytes for t in blocks[0].values())
