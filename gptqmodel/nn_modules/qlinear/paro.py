@@ -91,7 +91,11 @@ PARO_DENSE_TILE_TIGHT_ROW_MIN = 1024
 PARO_DENSE_TILE_WIDE_MIN_COLUMNS = 8192
 PARO_TRITON_DENSE_TILE_MAX_COLUMNS = 8192
 PARO_TRITON_DENSE_TILE_TARGET_BYTES = 64 * 1024 * 1024
+PARO_TRITON_DENSE_TILE_PREFILL_BYTES = 32 * 1024 * 1024
 PARO_TRITON_DENSE_TILE_MAX_TILES = 8
+PARO_TRITON_DENSE_TILE_PREFILL_MAX_TILES = 16
+PARO_TRITON_DENSE_TILE_SMALL_ROW_MAX = 64
+PARO_TRITON_DENSE_TILE_PREFILL_ROW_MIN = 512
 PARO_DENSE_TILE_STREAM_CAST_BYTES = 32 * 1024 * 1024
 # Row-chunked wide epilogues keep the FP32 activation and output planes
 # bounded on long prefill batches without changing the tile-column policy.
@@ -287,10 +291,12 @@ def paro_triton_dense_tile_columns(
 ) -> int:
     """Output-channel tile width for the Triton dense fallback.
 
-    The Triton path only tiles small batches: above
-    ``PARO_DENSE_TILE_SMALL_ROW_MAX`` rows the full weight is decoded once and
-    the matmul owns the wide output, so splitting adds launches without
-    lowering the peak.  Small batches follow a 64 MiB tile budget.
+    The caller chooses the tile budget from
+    :func:`paro_triton_dense_tile_policy`: small decode batches keep the
+    historical 64 MiB budget, while prefill batches use a 32 MiB budget so the
+    tile stays cache-resident.  ``rows`` is retained for callers that want a
+    row-dependent budget; the tile itself is independent of the row count so
+    every prefill batch uses the same column split.
     """
 
     threshold_bytes = (
@@ -303,8 +309,7 @@ def paro_triton_dense_tile_columns(
     )
     if full_bytes <= threshold_bytes:
         return out_features
-    if rows is not None and rows > PARO_DENSE_TILE_SMALL_ROW_MAX:
-        return out_features
+    del rows
     return _budget_tile_columns(
         in_features,
         out_features,
@@ -325,6 +330,34 @@ def paro_triton_dense_tile_columns(
             else max_tiles
         ),
     )
+
+
+def paro_triton_dense_tile_policy(rows: int) -> Optional[Tuple[int, int, int]]:
+    """Return ``(target_bytes, max_columns, max_tiles)`` for a row count.
+
+    Small batches keep the historical 64 MiB tile so decode launch overhead
+    does not grow.  Mid-size batches return ``None`` and keep the full-weight
+    path, which measured faster on both Ada and Blackwell than a 64 MiB tile
+    and faster than a 32 MiB tile on Blackwell.  Prefill batches from 512 rows
+    use the 32 MiB tile, which reduced peak memory and measured faster on both
+    families.
+    """
+
+    if rows <= 0:
+        return None
+    if rows >= PARO_TRITON_DENSE_TILE_PREFILL_ROW_MIN:
+        return (
+            PARO_TRITON_DENSE_TILE_PREFILL_BYTES,
+            PARO_TRITON_DENSE_TILE_MAX_COLUMNS,
+            PARO_TRITON_DENSE_TILE_PREFILL_MAX_TILES,
+        )
+    if rows <= PARO_TRITON_DENSE_TILE_SMALL_ROW_MAX:
+        return (
+            PARO_TRITON_DENSE_TILE_TARGET_BYTES,
+            PARO_TRITON_DENSE_TILE_MAX_COLUMNS,
+            PARO_TRITON_DENSE_TILE_MAX_TILES,
+        )
+    return None
 
 
 def paro_dense_fallback_tile_columns(

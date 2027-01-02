@@ -40,6 +40,7 @@ from .paro import (
     paro_dense_tile_columns,
     paro_reconstructed_weight_bytes,
     paro_triton_dense_tile_columns,
+    paro_triton_dense_tile_policy,
 )
 
 
@@ -149,7 +150,6 @@ class ParoTritonLinear(ParoLinear):
     PARO_TRITON_AUTOTUNE_ITERS = 4
     PARO_TRITON_AUTOTUNE_MARGIN = 0.05
     PARO_TRITON_DECODE_MAX_ROWS = 8
-    PARO_TRITON_DENSE_TILE_MAX_ROWS = 64
     PARO_TRITON_DENSE_RELEASE_MIN_ROWS = 512
 
     @classmethod
@@ -230,17 +230,28 @@ class ParoTritonLinear(ParoLinear):
             return "decode"
         return "prefill"
 
+    def _direct_dequant_dtype(self, rotated: torch.Tensor) -> bool:
+        """Whether ``paro_dequantize`` can write ``rotated.dtype`` exactly.
+
+        Both the native kernel and the shared Triton fallback reproduce Paro's
+        scale-dependent rounding when the scale is FP32 or matches the output
+        dtype, and when an FP16 scale is promoted to BF16 (the product is
+        rounded in half first).  A BF16 scale promoted to FP16 would skip the
+        BF16 rounding of the intermediate product, so that pair keeps the
+        source-dtype decode and cast.
+        """
+
+        out_dtype = rotated.dtype
+        if out_dtype not in (torch.float16, torch.bfloat16):
+            return False
+        scale_dtype = self.scales.dtype
+        if scale_dtype == torch.float32 or scale_dtype == out_dtype:
+            return True
+        return scale_dtype == torch.float16 and out_dtype == torch.bfloat16
+
     def _forward_triton_dense(self, rotated: torch.Tensor) -> torch.Tensor:
         """Dense fallback used when fused Triton plans are unavailable or slower."""
-        # A wider stored scale (FP32) can write the activation dtype directly:
-        # the kernel casts its register accumulator once at the store.  This
-        # avoids materializing a full FP32 weight only to cast it again.  For
-        # other mismatches the decode stays in the scale dtype and the cast is
-        # streamed over bounded tiles so both full weights never coexist.
-        direct_dtype = self.scales.dtype == torch.float32 and rotated.dtype in (
-            torch.float16,
-            torch.bfloat16,
-        )
+        direct_dtype = self._direct_dequant_dtype(rotated)
         rows = rotated.numel() // self.in_features
         full_weight_bytes = paro_reconstructed_weight_bytes(self.in_features, self.out_features, rotated.dtype)
         if full_weight_bytes <= PARO_DENSE_TILE_THRESHOLD_BYTES:
@@ -263,18 +274,22 @@ class ParoTritonLinear(ParoLinear):
                 and self.scales.device == rotated.device
                 and self.qzeros.device == rotated.device
             )
+            tile_policy = paro_triton_dense_tile_policy(rows)
             tile_columns = (
                 paro_triton_dense_tile_columns(
                     self.in_features,
                     self.out_features,
                     rotated.dtype,
                     rows=rows,
+                    target_bytes=tile_policy[0],
+                    max_columns=tile_policy[1],
+                    max_tiles=tile_policy[2],
                 )
-                if (
+                if tile_policy is not None
+                and (
                     not self._needs_dense_autograd(rotated)
                     and self.bits == 4
                     and bias_shape_ok
-                    and 0 < rows <= self.PARO_TRITON_DENSE_TILE_MAX_ROWS
                 )
                 else self.out_features
             )
@@ -454,12 +469,15 @@ class ParoTritonLinear(ParoLinear):
     ) -> torch.Tensor:
         """Dense fallback that dequantizes and multiplies one tile at a time."""
         bias = self._prepare_triton_bias(rotated)
+        shape = rotated.shape[:-1] + (self.out_features,)
         out = torch.empty(
-            rotated.shape[:-1] + (self.out_features,),
+            shape,
             dtype=rotated.dtype,
             device=rotated.device,
         )
-        rows = rotated.numel() // self.in_features
+        flat_x = rotated.reshape(-1, rotated.shape[-1])
+        flat_out = out.reshape(-1, self.out_features)
+        rows = flat_x.shape[0]
         release_weight = (
             rows >= self.PARO_TRITON_DENSE_RELEASE_MIN_ROWS
             and self._can_release_weight_before_cast(rotated, bias)
@@ -473,19 +491,31 @@ class ParoTritonLinear(ParoLinear):
                 weight = weight.to(device=rotated.device, dtype=rotated.dtype)
             bias_tile = None if bias is None else bias[start:stop]
             if release_weight:
-                wide = self._wide_matmul(rotated, weight, bias_tile)
+                chunk_rows = self._wide_row_chunk_rows(rotated, weight)
+                if chunk_rows < rows:
+                    for row_start in range(0, rows, chunk_rows):
+                        row_stop = min(row_start + chunk_rows, rows)
+                        wide = self._wide_matmul(
+                            flat_x[row_start:row_stop], weight, bias_tile
+                        )
+                        flat_out[row_start:row_stop, start:stop].copy_(wide)
+                        del wide
+                else:
+                    wide = self._wide_matmul(rotated, weight, bias_tile)
+                    del weight
+                    flat_out[:, start:stop].copy_(wide)
+                    del wide
+                    weight = None
                 del weight
-                tile = wide.to(dtype=rotated.dtype)
-                del wide
-                tile_shape = rotated.shape[:-1] + (stop - start,)
-                if tile.shape != tile_shape:
-                    tile = tile.reshape(tile_shape)
             else:
                 tile = matmul_fp32_reduce(rotated, weight, bias_tile)
                 del weight
-            out[..., start:stop].copy_(tile)
-            del tile
-        return out
+                tile_shape = rotated.shape[:-1] + (stop - start,)
+                if tile.shape != tile_shape:
+                    tile = tile.reshape(tile_shape)
+                out[..., start:stop].copy_(tile)
+                del tile
+        return out if out.shape == shape else out.reshape(shape)
 
     def _forward_triton_decode(self, rotated: torch.Tensor) -> torch.Tensor:
         """Run the fused Triton kernel optimized for small-row decode workloads."""

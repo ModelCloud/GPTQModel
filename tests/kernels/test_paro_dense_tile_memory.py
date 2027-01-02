@@ -148,6 +148,7 @@ def test_paro_tile_column_policy():
         paro_dense_tile_columns,
         paro_reconstructed_weight_bytes,
         paro_triton_dense_tile_columns,
+        paro_triton_dense_tile_policy,
     )
 
     assert paro_reconstructed_weight_bytes(4096, 14336, torch.float32) == 4096 * 14336 * 4
@@ -216,9 +217,39 @@ def test_paro_tile_column_policy():
         )
         == 8192
     )
-    # The Triton path only tiles small batches.
+    # The Triton path keeps the 64 MiB decode budget through 64 rows, keeps the
+    # full weight through 511 rows, and uses 32 MiB prefill tiles from 512 rows.
+    assert paro_triton_dense_tile_policy(0) is None
+    assert paro_triton_dense_tile_policy(1) == (64 * MIB, 8192, 8)
+    assert paro_triton_dense_tile_policy(64) == (64 * MIB, 8192, 8)
+    assert paro_triton_dense_tile_policy(65) is None
+    assert paro_triton_dense_tile_policy(256) is None
+    assert paro_triton_dense_tile_policy(511) is None
+    assert paro_triton_dense_tile_policy(512) == (32 * MIB, 8192, 16)
+    assert paro_triton_dense_tile_policy(2048) == (32 * MIB, 8192, 16)
     assert paro_triton_dense_tile_columns(4096, 14336, torch.float16, rows=1) == 8192
-    assert paro_triton_dense_tile_columns(4096, 14336, torch.float16, rows=512) == 14336
+    assert paro_triton_dense_tile_columns(4096, 14336, torch.float16, rows=512) == 8192
+    assert (
+        paro_triton_dense_tile_columns(
+            4096, 14336, torch.float16, rows=512,
+            target_bytes=32 * MIB, max_tiles=16,
+        )
+        == 4096
+    )
+    assert (
+        paro_triton_dense_tile_columns(
+            8192, 28672, torch.float16, rows=2048,
+            target_bytes=32 * MIB, max_tiles=16,
+        )
+        == 2048
+    )
+    assert (
+        paro_triton_dense_tile_columns(
+            8192, 28672, torch.float16, rows=1,
+            target_bytes=64 * MIB, max_tiles=8,
+        )
+        == 4096
+    )
     # The activation-dtype batch fallback caps tiles at 4096 columns and
     # only tiles tiny or prefill batches.
     assert paro_dense_batch_tile_columns(4096, 14336, activation_dtype=torch.float16, rows=1) == 4096
@@ -303,6 +334,69 @@ def test_paro_dequantize_column_range_rejects_invalid():
     ):
         with pytest.raises(AssertionError):
             paro_dequantize(qweight, scales, qzeros, col_start=start, col_stop=stop)
+
+
+@requires_nvidia_cuda
+@pytest.mark.cuda
+@pytest.mark.parametrize("fallback", [False, True])
+@pytest.mark.parametrize("out_dtype", [torch.float16, torch.bfloat16, torch.float32])
+def test_paro_fp16_scale_direct_decode_rounds_like_source(
+    monkeypatch, fallback, out_dtype
+):
+    """Direct FP16-scale decode must round the product in FP16 first.
+
+    The chosen scale produces an FP32 product (23.3203125) whose FP16 rounding
+    (23.3125) changes the BF16 result from 23.375 to 23.25.  A direct decoder
+    that skipped the intermediate FP16 rounding would therefore fail this test
+    on both the native kernel and the shared Triton fallback.
+    """
+
+    from gptqmodel.quantization.paro.modules import dequant as paro_dequant
+
+    if fallback:
+        pytest.importorskip("triton")
+        monkeypatch.setattr(paro_dequant, "driver", None)
+    elif (
+        paro_dequant.driver is None
+        or torch.version.hip is not None
+        or torch.cuda.get_device_capability()[0] < 8
+    ):
+        pytest.skip("requires native SM80+ decoder")
+
+    in_features, out_features, group_size = 64, 16, 32
+    codes = torch.zeros((in_features, out_features), dtype=torch.int32)
+    zeros = torch.full((in_features // group_size, out_features), 15, dtype=torch.int32)
+    qweight = pack_awq_columns(codes, 4, order=AWQ_ORDER).cuda()
+    qzeros = pack_awq_columns(zeros, 4, order=AWQ_ORDER).cuda()
+    scales = torch.full(
+        (in_features // group_size, out_features),
+        -1.5546875,
+        dtype=torch.float16,
+        device="cuda",
+    )
+    product_fp16 = (
+        torch.tensor(-15.0, dtype=torch.float32)
+        * torch.tensor(-1.5546875, dtype=torch.float16).float()
+    ).to(torch.float16)
+    expected_value = product_fp16.to(out_dtype).item()
+    unrounded_value = (
+        torch.tensor(-15.0, dtype=torch.float32)
+        * torch.tensor(-1.5546875, dtype=torch.float16).float()
+    ).to(out_dtype).item()
+    if out_dtype != torch.float16:
+        assert expected_value != unrounded_value
+
+    source = paro_dequant.paro_dequantize(qweight, scales, qzeros)
+    assert source.dtype == torch.float16
+    direct = paro_dequant.paro_dequantize(
+        qweight, scales, qzeros, dtype=out_dtype
+    )
+    assert direct.dtype == out_dtype
+    assert torch.equal(direct, source.to(out_dtype))
+    assert torch.equal(
+        direct,
+        torch.full_like(direct, expected_value),
+    )
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
@@ -485,7 +579,10 @@ def test_paro_dense_mid_batch_keeps_full_weight(monkeypatch):
 @pytest.mark.cuda
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("scale_dtype", [torch.float32, torch.float16])
-def test_paro_triton_tiled_dense_matches_fp64_oracle(dtype, scale_dtype, monkeypatch):
+@pytest.mark.parametrize("rows", [1, 16, 64, 128, 256, 512, 2048])
+def test_paro_triton_tiled_dense_matches_fp64_oracle(
+    dtype, scale_dtype, rows, monkeypatch
+):
     pytest.importorskip("triton")
     from gptqmodel.nn_modules.qlinear import paro_triton as paro_triton_module
 
@@ -505,7 +602,7 @@ def test_paro_triton_tiled_dense_matches_fp64_oracle(dtype, scale_dtype, monkeyp
     )
     monkeypatch.setattr(paro_module, "PARO_DENSE_TILE_THRESHOLD_BYTES", 0)
     monkeypatch.setattr(paro_triton_module, "PARO_DENSE_TILE_THRESHOLD_BYTES", 0)
-    x = torch.randn(4, in_features, dtype=dtype, device="cuda")
+    x = torch.randn(rows, in_features, dtype=dtype, device="cuda")
     with torch.inference_mode():
         actual = module._forward_triton_dense(x)
     expected = _oracle_dense(
@@ -518,6 +615,81 @@ def test_paro_triton_tiled_dense_matches_fp64_oracle(dtype, scale_dtype, monkeyp
         group_size,
     )
     assert actual.dtype == dtype
+    _assert_dtype_parity(actual, expected)
+
+
+@requires_nvidia_cuda
+@pytest.mark.cuda
+def test_paro_triton_prefill_dense_dispatches_tiled(monkeypatch):
+    pytest.importorskip("triton")
+    from gptqmodel.nn_modules.qlinear import paro_triton as paro_triton_module
+
+    module = _module(
+        ParoTritonLinear,
+        128,
+        256,
+        device="cuda",
+        dtype=torch.float16,
+        scale_dtype=torch.float32,
+        group_size=128,
+        packed=True,
+        seed=17,
+    )
+    monkeypatch.setattr(paro_module, "PARO_DENSE_TILE_THRESHOLD_BYTES", 0)
+    monkeypatch.setattr(paro_triton_module, "PARO_DENSE_TILE_THRESHOLD_BYTES", 0)
+    calls = []
+    original = module._forward_triton_dense_tiled
+
+    def wrapped(rotated, tile_columns, direct_dtype):
+        calls.append((tuple(rotated.shape), tile_columns, direct_dtype))
+        return original(rotated, tile_columns, direct_dtype)
+
+    monkeypatch.setattr(module, "_forward_triton_dense_tiled", wrapped)
+    x = torch.randn(512, 128, dtype=torch.float16, device="cuda")
+    with torch.inference_mode():
+        module._forward_triton_dense(x)
+    assert calls == [((512, 128), 128, True)]
+
+
+@requires_nvidia_cuda
+@pytest.mark.cuda
+def test_paro_triton_tiled_prefill_row_chunks_match_fp64_oracle(monkeypatch):
+    pytest.importorskip("triton")
+    from gptqmodel.nn_modules.qlinear import paro_triton as paro_triton_module
+
+    in_features = 128
+    out_features = 256
+    group_size = 128
+    module = _module(
+        ParoTritonLinear,
+        in_features,
+        out_features,
+        device="cuda",
+        dtype=torch.float16,
+        scale_dtype=torch.float32,
+        group_size=group_size,
+        packed=True,
+        seed=24,
+    )
+    monkeypatch.setattr(paro_module, "PARO_DENSE_TILE_THRESHOLD_BYTES", 0)
+    monkeypatch.setattr(paro_triton_module, "PARO_DENSE_TILE_THRESHOLD_BYTES", 0)
+    # Force the wide row-chunk path inside the tiled epilogue on a small layer.
+    monkeypatch.setattr(paro_triton_module, "PARO_TRITON_WIDE_CHUNK_BYTES", 64 * 1024)
+    monkeypatch.setattr(paro_triton_module, "PARO_TRITON_WIDE_CHUNK_MIN_TOTAL_ROWS", 64)
+    monkeypatch.setattr(paro_triton_module, "PARO_TRITON_WIDE_CHUNK_MIN_OUTPUT_BYTES", 1)
+    x = torch.randn(512, in_features, dtype=torch.float16, device="cuda")
+    with torch.inference_mode():
+        actual = module._forward_triton_dense(x)
+    expected = _oracle_dense(
+        x,
+        module.qweight,
+        module.qzeros,
+        module.scales,
+        module.bias,
+        4,
+        group_size,
+    )
+    assert actual.dtype == torch.float16
     _assert_dtype_parity(actual, expected)
 
 
@@ -585,10 +757,21 @@ def test_paro_triton_streamed_cast_matches_full_decode_cast():
 
 @requires_nvidia_cuda
 @pytest.mark.cuda
-def test_paro_triton_mismatch_dense_matches_full_decode(monkeypatch):
+@pytest.mark.parametrize("fallback", [False, True])
+def test_paro_triton_mismatch_dense_matches_full_decode(monkeypatch, fallback):
     pytest.importorskip("triton")
     from gptqmodel.nn_modules.qlinear import paro_triton as paro_triton_module
+    from gptqmodel.quantization.paro.modules import dequant as paro_dequant_module
     from gptqmodel.quantization.paro.modules.dequant import paro_dequantize
+
+    if fallback:
+        monkeypatch.setattr(paro_dequant_module, "driver", None)
+    elif (
+        paro_dequant_module.driver is None
+        or torch.version.hip is not None
+        or torch.cuda.get_device_capability()[0] < 8
+    ):
+        pytest.skip("requires native SM80+ decoder")
 
     in_features = 128
     out_features = 256
@@ -658,7 +841,10 @@ def test_paro_dense_batch_tile_peak(rows, limit_mib):
 
 @requires_nvidia_cuda
 @pytest.mark.cuda
-@pytest.mark.parametrize("rows,limit_mib", [(1, 90), (2048, 250)])
+@pytest.mark.parametrize(
+    "rows,limit_mib",
+    [(1, 80), (64, 80), (256, 150), (512, 80), (2048, 150)],
+)
 def test_paro_triton_dense_tile_peak(rows, limit_mib):
     pytest.importorskip("triton")
     module = _module(
@@ -678,7 +864,10 @@ def test_paro_triton_dense_tile_peak(rows, limit_mib):
 
 @requires_nvidia_cuda
 @pytest.mark.cuda
-@pytest.mark.parametrize("rows,limit_mib", [(1, 170), (2048, 250)])
+@pytest.mark.parametrize(
+    "rows,limit_mib",
+    [(1, 100), (16, 100), (64, 100), (256, 140), (512, 80), (2048, 150)],
+)
 def test_paro_triton_mismatch_peak(rows, limit_mib):
     pytest.importorskip("triton")
     module = _module(
@@ -694,6 +883,29 @@ def test_paro_triton_mismatch_peak(rows, limit_mib):
     with torch.inference_mode():
         peak = _peak_delta(lambda: module._forward_triton_dense(x))
     assert peak < limit_mib * MIB, f"triton mismatch peak {peak / MIB:.1f} MiB exceeded {limit_mib} MiB"
+
+
+@requires_nvidia_cuda
+@pytest.mark.cuda
+@pytest.mark.parametrize(
+    "dtype,scale_dtype,limit_mib",
+    [(torch.float16, torch.float32, 100), (torch.bfloat16, torch.float16, 100)],
+)
+def test_paro_triton_wide_prefill_peak(dtype, scale_dtype, limit_mib):
+    pytest.importorskip("triton")
+    module = _module(
+        ParoTritonLinear,
+        8192,
+        28672,
+        device="cuda",
+        dtype=dtype,
+        scale_dtype=scale_dtype,
+        seed=34,
+    )
+    x = torch.randn(512, 8192, dtype=dtype, device="cuda")
+    with torch.inference_mode():
+        peak = _peak_delta(lambda: module._forward_triton_dense(x))
+    assert peak < limit_mib * MIB, f"triton wide prefill peak {peak / MIB:.1f} MiB exceeded {limit_mib} MiB"
 
 
 @requires_nvidia_cuda

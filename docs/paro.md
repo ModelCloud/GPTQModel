@@ -216,8 +216,9 @@ flowchart TD
 | Dense fallback above 64 MiB reconstructed weight | Full FP32 or activation-dtype reconstructed weight live during the whole matmul | Output-column tile at a time; each tile is released after its matmul and bias add; see [Paro dense fallback weight tiles](kernel-scratch-lifecycle.md#paro-dense-fallback-weight-tiles) |
 | Native AWQ bias epilogue | FP32 split-K result + a second FP32 result for the bias add | One FP32 result, bias added in place before the activation-dtype cast |
 | Dense fallback (`_dense_matmul_for_dtype`, inference) | FP32 reconstructed weight held through the bias add and cast | FP32 reconstructed weight released after the matmul; bias added in place into the FP32 result; training keeps the autograd `linear_wide_bias` path |
-| Triton dense plan with FP32 scales | Full FP32 weight, then a full FP16/BF16 copy | Kernel writes the activation dtype directly; one activation-width weight, or bounded tiles above 64 MiB |
-| Triton dense plan with another dtype mismatch | Full source-dtype weight, then a full target-dtype copy | 32 MiB source-dtype decode tiles stream into one target-dtype buffer |
+| Triton dense plan with FP32 scales | Full FP32 weight, then a full FP16/BF16 copy | Kernel writes the activation dtype directly; 64 MiB decode tiles and 32 MiB prefill tiles above 64 MiB |
+| Triton dense plan with FP16 scales and BF16 activation | Full source-dtype weight, then a full target-dtype copy | Direct BF16 decode into one tile; source and target tiles never coexist |
+| Triton dense plan with other dtype mismatch | Full source-dtype weight, then a full target-dtype copy | 32 MiB source-dtype decode tiles stream into one target-dtype buffer |
 | Wide row batches in the dense fallbacks | Full FP32 activation and product planes for every flattened row | Bounded row chunks written into one preallocated activation-dtype output; see [Paro and SINQ wide row-chunked reductions](kernel-scratch-lifecycle.md#paro-and-sinq-wide-row-chunked-reductions) |
 | Unfused rotation fallback (`apply_paro_rotation_vectorized`) | 8 MiB work tile plus a full-tile clone and expression planes per Givens stage: 44.2 MiB scratch for a 64 MiB output | Two reusable 4 MiB result/product planes, in-place scatter and explicit tile release: 24.2 MiB scratch for the same output; see [Paro rotation fallback tile plane reuse](kernel-scratch-lifecycle.md#paro-rotation-fallback-tile-plane-reuse) |
 | Differentiable fallback rotation (`apply_paro_rotation_autograd`) | Reference autograd graph retained one full work plane per Givens stage: 512.8 MiB peak for 2048x4096 FP32 krot 8 | Row-tiled fallback node keeps `krot + 1` bounded stage tiles, sweeps gradients in place and reduces one full-row scale product: 161.2 MiB peak for the same call; see [Paro rotation autograd fallback scratch](kernel-scratch-lifecycle.md#paro-rotation-autograd-fallback-scratch) |
@@ -241,16 +242,20 @@ and parity bounds are recorded in
 of reconstructed weight. Above it, inference tiles output columns while
 autograd, 2D bias, non-4-bit layers and cross-device operands stay on the
 existing paths. The measurements and old/new diagrams are in
-[Paro dense fallback weight tiles](kernel-scratch-lifecycle.md#paro-dense-fallback-weight-tiles).
+[Paro dense fallback weight tiles](kernel-scratch-lifecycle.md#paro-dense-fallback-weight-tiles)
+and [Paro Triton dense prefill tiles](kernel-scratch-lifecycle.md#paro-triton-dense-prefill-tiles).
 
 | Path | Small rows 1-64 | Rows 65-511 | Rows 512-1023 | Rows 1024+ |
 | --- | --- | --- | --- | --- |
 | `_dense_matmul_for_dtype` (FP32 compute weight > 64 MiB) | 64 MiB compute-dtype tile budget | full weight | 64 MiB activation-dtype budget, outputs wider than 8192 columns | 32 MiB activation-dtype budget |
 | `_forward_dense_batch` (activation-dtype weight > 64 MiB) | half-width tile capped at 4096 columns | full weight | half-width tile capped at 4096 columns, outputs wider than 8192 columns | same capped tile |
-| `_forward_triton_dense` (activation-dtype weight > 64 MiB) | 64 MiB activation-dtype tile budget | full weight | full weight | full weight |
+| `_forward_triton_dense` (activation-dtype weight > 64 MiB) | 64 MiB tile budget | full weight | 32 MiB tile budget, up to 16 tiles | same 32 MiB tile |
 
-The Triton dense plan streams dtype-mismatch casts in 32 MiB tiles and
-releases the reconstructed weight before the output cast for `rows >= 512`.
+The Triton dense plan decodes FP16 scales into BF16 activations directly into
+one target-dtype tile, streams the remaining BF16-to-FP16 mismatch in 32 MiB
+source tiles, and releases the reconstructed weight before the output cast for
+`rows >= 512`.  Its tiled epilogue row-chunks the FP32 product under the same
+64 MiB budget as the full-weight path.
 `paro_dequantize` accepts `col_start` and `col_stop` multiples of eight
 with `0 <= col_start <= col_stop <= out_features`; a full-range call is
 bitwise identical to the pre-change kernel.
@@ -259,21 +264,21 @@ Long row batches also bound the activation and product planes. Above 1024 rows
 on CUDA (2048 on CPU), `_dense_matmul_tiled` halves the row batch;
 `_dense_matmul_for_dtype` uses `paro_row_chunk_rows` with a 24 MiB GPU / 128
 MiB CPU budget, and `_forward_dense_batch` (tiled or not) uses an 8 MiB chunk
-budget. `_forward_triton_dense` chunks its FP32 product only for batches of at
-least 2048 rows whose full product exceeds 64 MiB, at most four chunks of
-64 MiB. See
+budget. `_forward_triton_dense` chunks its FP32 product in both full and
+tiled epilogues only for batches of at least 2048 rows whose full product
+exceeds 64 MiB, at most four chunks of 64 MiB. See
 [Paro and SINQ wide row-chunked reductions](kernel-scratch-lifecycle.md#paro-and-sinq-wide-row-chunked-reductions).
 
 | Contract field | Dense fallback and column-range decode |
 | --- | --- |
 | Operation | Dequantize packed INT4 AWQ weights (`qweight`, `qzeros`, `scales`) and compute `y = x W + bias`; optional output-column range decodes only the selected tile columns from the full packed operands |
-| Regimes | Decode rows 1-16 and prefill rows 512-2048+; shapes 2048x8192, 4096x14336, 8192x8192, 8192x28672; 4-bit weights, group sizes 32/64/128/-1 for Triton decode, 128/32 for the tests; FP16 and BF16 activations, FP16/BF16/FP32 scales and bias |
-| Dispatch domain | `ParoLinear._dense_matmul_for_dtype` and `_forward_dense_batch` inference when no differentiable operand requires grad, `bits == 4`, bias is `None` or 1D, and reconstructed weight exceeds 64 MiB; `ParoTritonLinear._forward_triton_dense` when the Triton plan selects dense and rows are at most 64 for tiling; long batches additionally row-chunk the activation and product planes; fallback to full-weight path below the threshold or when a guard fails; autograd uses `linear_wide_bias` |
+| Regimes | Decode rows 1-16, mid rows 65-511, and prefill rows 512-2048+; shapes 2048x8192, 4096x14336, 8192x8192, 8192x28672; 4-bit weights, group sizes 32/64/128/-1 for Triton decode, 128/32 for the tests; FP16 and BF16 activations, FP16/BF16/FP32 scales and bias |
+| Dispatch domain | `ParoLinear._dense_matmul_for_dtype` and `_forward_dense_batch` inference when no differentiable operand requires grad, `bits == 4`, bias is `None` or 1D, and reconstructed weight exceeds 64 MiB; `ParoTritonLinear._forward_triton_dense` when the Triton plan selects dense: rows 1-64 use a 64 MiB tile, rows 65-511 keep the full weight, rows 512+ use a 32 MiB tile with up to 16 tiles; direct target-dtype decode applies when the scale is FP32, matches the activation dtype, or is FP16 with a BF16 activation; the remaining BF16-to-FP16 mismatch streams source tiles; long batches additionally row-chunk the activation and product planes; fallback to full-weight path below the threshold or when a guard fails; autograd uses `linear_wide_bias` |
 | Layouts | `qweight`/`qzeros` are contiguous `int32` `[in_features, out_features/8]`; `scales` is `[in_features/group_size, out_features]`; output is contiguous `[..., out_features]` in the activation dtype; no auto padding or post-init repack |
-| Numerics | FP32 reconstruction and reduction for the compute-dtype dense fallback; activation-dtype reconstructed tiles with FP32 `torch.mm` output for the batch and Triton fallbacks; bias added in FP32 before one activation-dtype cast; column tiles preserve the reduction order and are bitwise identical to the full path when the row batch is unchanged; row-chunked wide reductions change the FP32 GEMM M dimension and stay within 1-2 FP16 ULP or 2-4 BF16 ULP of the unchunked path; FP64 oracle gate is 2e-3 relative/absolute |
+| Numerics | FP32 reconstruction and reduction for the compute-dtype dense fallback; activation-dtype reconstructed tiles with FP32 `torch.mm` output for the batch and Triton fallbacks; bias added in FP32 before one activation-dtype cast; FP16-to-BF16 direct decode rounds the product in FP16 before the BF16 store, matching decode-then-cast bitwise; column tiles preserve per-column K reduction but a changed cuBLAS N tile can differ by a few activation ULPs from the full path; row-chunked wide reductions change the FP32 GEMM M dimension and stay within 1-2 FP16 ULP or 2-4 BF16 ULP of the unchunked path; FP64 oracle gate is 2e-3 relative/absolute |
 | Determinism | Fixed ascending tile order, no atomics; repeated runs are bitwise identical and independent of tile launch scheduling |
 | Arch coverage | Run on SM 8.9 (RTX 4090) and SM 12.0 (RTX 5090), torch 2.15.0+cu132, Triton 3.9.0; ROCm and other architectures were not run |
-| Resources | Transient weight tiles bounded by 64 MiB compute / 64 MiB and 32 MiB activation budgets and 4096-column batch cap; 32 MiB streamed mismatch tiles; row chunks bounded by 24 MiB GPU / 128 MiB CPU compute, 8 MiB batch and 64 MiB Triton budgets; no persistent scratch or weight cache |
+| Resources | Transient weight tiles bounded by 64 MiB compute / 64 MiB and 32 MiB activation budgets and 4096-column batch cap; Triton dense uses 64 MiB decode tiles, 32 MiB prefill tiles (at most 16), and 32 MiB streamed mismatch tiles; row chunks bounded by 24 MiB GPU / 128 MiB CPU compute, 8 MiB batch and 64 MiB Triton budgets; no persistent scratch or weight cache |
 | Runtime contract | Shape and row-count decisions only, no host sync or data-dependent branch; existing graph-capture and stream behaviour unchanged; dense fallback is eager |
 | Selectability | `backend=BACKEND.PARO` or `BACKEND.PARO_TRITON` selects the module; full-weight fallback is selected below 64 MiB or when the tile predicate is false; no environment switch is added |
 
