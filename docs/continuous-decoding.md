@@ -387,16 +387,38 @@ and scales are unchanged. Use an evaluation model on one NVIDIA GPU with
 no hooks on the converted modules. Use the original checkpoint for saving,
 training or later device changes.
 
-Pass `prefill_chunk_size=128` to `model.continuous_dispatch` to process
-each prompt independently in chunks of at most 128 tokens. Chunks stop at
-each page boundary. This keeps the prompt matrix shape independent of other
-admitted requests and can cost prefill throughput. Decode still batches
-compatible requests. The default token-wise schedule is unchanged.
-Floating-point output equality across different decode shapes is not
-guaranteed.
+For throughput on supported Llama models, pass `prefill_chunk_size="auto"`
+to `model.continuous_dispatch`. The dispatcher chooses a fixed power of two
+at construction, capped at 2,048 tokens and the KV page size. On CUDA it
+budgets one quarter of free device memory across configured batch slots,
+estimating 128 KiB of temporary storage per token based on Llama 3.2 1B
+BF16 measurements. This heuristic cannot guarantee a fit for other models
+or changing memory pressure. CPU uses only the page and token caps.
 
-For example, with a 4,096-token page, an 8,192-token prompt is processed
-in 64 chunks and seals twice. Pass a paged KV policy with
+Pass a positive integer to pin the maximum chunk width. Leaving it unset
+keeps token-wise scheduling. Chunk size can change floating-point rounding
+and greedy output. Check quality on your workload before switching.
+
+Previously every projection used the configured batch times the input
+width as its row bound. Independent prompt chunks now use their actual
+width so the compiler can specialize to the singleton prompt shape.
+
+```mermaid
+flowchart TD
+    A["Configure dispatcher"] --> B{"Chunk setting"}
+    B -->|Auto| C["Choose width once from memory, slots and page size"]
+    B -->|Integer| D["Use explicit width"]
+    B -->|Unset| E["Token-wise schedule"]
+    C --> F["Limit by remaining prompt and page space"]
+    D --> F
+    F --> G["Run one prompt with the current width as row bound"]
+    G -->|More prompt| F
+    G -->|Complete| H["Batch compatible decode requests"]
+    E --> H
+```
+
+With 4,096-token pages and a selected width of 2,048, an 8,192-token
+prompt takes four chunks and seals twice. Pass a paged KV policy with
 `SealKVConfig(bits=KVBitsConfig(key=4, value=4))` and `attn="gather"`.
 For contiguous codec inputs on NVIDIA SM80 or newer with the CUDA driver
 bindings, the integrated dispatcher uses native trellis encoding and

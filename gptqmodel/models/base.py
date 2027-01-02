@@ -20,7 +20,7 @@ from collections import defaultdict
 from collections.abc import Mapping
 from contextlib import contextmanager, nullcontext
 from itertools import count
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Set, Tuple, Type, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Sequence, Set, Tuple, Type, Union
 
 import numpy as np
 import pcre
@@ -6103,7 +6103,7 @@ class BaseQModel(nn.Module):
 
     def continuous_dispatch(
         self, *, batching: BatchConfig | None = None, generation_kwargs=None, kv: KVCacheConfig | None = None,
-        group_adapters: bool = False, prefill_chunk_size: int | None = None,
+        group_adapters: bool = False, prefill_chunk_size: int | Literal["auto"] | None = None,
     ):
         """Schedule native decoding with model-specific cache and generation semantics."""
         from gptqmodel_torch.conditional_dispatch import ConditionalDispatchAdapter

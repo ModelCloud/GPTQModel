@@ -587,6 +587,16 @@ def _join_pages(parts, destination):
         torch.cat(parts, dim=1, out=destination)
 
 
+def _prefill_width(page_size, batch, free_bytes):
+    """Budget a quarter of free VRAM across slots, rounding down to stable shapes."""
+    # The 1B BF16 sweep used ~112 KiB of incremental workspace per prompt row.
+    # Allow 128 KiB per row and leave headroom for KV growth and graph pools.
+    limit = min(page_size, 2048)
+    if free_bytes is not None:
+        limit = min(limit, max(1, free_bytes // (4 * batch * 128 * 1024)))
+    return 1 << (limit.bit_length() - 1)
+
+
 class ContinuousDispatch:
     """Submit token IDs and call step() once per batched prefill/decode iteration.
 
@@ -658,9 +668,13 @@ class ContinuousDispatch:
         self.model_masks = model_masks
         self.forward_context = forward_context
         self.projection_context = projection_context
+        if isinstance(prefill_chunk_size, str) and prefill_chunk_size == "auto":
+            target = torch.device(device)
+            free = torch.cuda.mem_get_info(target)[0] if target.type == "cuda" else None
+            prefill_chunk_size = _prefill_width(page_size, batch, free)
         if prefill_chunk_size is not None:
             if type(prefill_chunk_size) is not int or prefill_chunk_size < 1:
-                raise ValueError("prefill_chunk_size must be a positive integer")
+                raise ValueError("prefill_chunk_size must be a positive integer or auto")
             if full_prefill or replay_prefix or requires_source or independent_prefix_replay or exact_text_prefill:
                 raise ValueError("Chunked prefill requires incremental text decoding")
         self.prefill_chunk_size = prefill_chunk_size
@@ -984,7 +998,9 @@ class ContinuousDispatch:
                 if self.projection_context is not None and first.context is None:
                     prefill = self.replay_prefix or any(r.position < r.prompt_length for r in requests)
                     width = first.position + length if self.replay_prefix else length
-                    projections = self.projection_context(prefill, self.batch * width)
+                    # Prompt chunks run one request at a time, even at full concurrency.
+                    max_rows = width if group[0] == "prompt" else self.batch * width
+                    projections = self.projection_context(prefill, max_rows)
                 with scope, projections:
                     tokens = self._forward_tokens(requests, length)
                 if mixed:
