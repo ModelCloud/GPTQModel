@@ -27,6 +27,14 @@ class BertNSPQModel(BertDecoderQModel):
     lm_head = "cls.seq_relationship"
 
 
+class BertSequenceClassificationQModel(BertNSPQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(BertNSPQModel.loader, model_class="gptqmodel.models.ports.bert.modeling.BertForSequenceClassification")
+    lm_head = "classifier"
+
+
 class BertPreTrainingQModel(BertNSPQModel):
     TRAITS = frozenset({caps.TRAIT.TEXT})
     SUPPORTS = caps.SDPA
@@ -53,6 +61,8 @@ class BertEncoderQModel(BertNSPQModel):
 
 
 def bert_definition(architectures):
+    if architectures == ["BertForSequenceClassification"]:
+        return BertSequenceClassificationQModel
     if architectures == ["BertForMaskedLM"]:
         return BertMaskedLMQModel
     if architectures == ["BertModel"]:

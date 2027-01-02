@@ -570,13 +570,20 @@ MusicGen uses cross-attention to the encoder states. MusicGen Melody consumes co
 
 These entry points load safetensors locally with `load`. WavTokenizer and PI0.5 have task-specific inference coverage. The OmniASR encoder-decoder quantization definition targets the language decoder. See the [release-by-release model inventory](transformers5-model-ports.md#models-introduced-in-transformers-523-through-5251).
 
-### BERT encoder, masked language modeling, next sentence prediction and pretraining
+### BERT encoder and task heads
 
 For standalone `BertModel` checkpoints with a pooler, use `model = GPTQModel.load(path)`
 and `inputs = model.tokenizer(text, padding=True, return_tensors="pt")`.
 The result of `model(**inputs)` includes token vectors in `last_hidden_state`
 and the projected first token after tanh in `pooler_output`. GPTQ and AWQ
 quantize the six encoder projections per layer and retain the pooler in floating point.
+
+With `BertForSequenceClassification`, pass one text or a sentence pair through
+the model tokenizer. Read `model(**inputs).logits` for one row per example.
+The classifier applies dropout and a linear projection to the pooled first token.
+GPTQ and AWQ keep both the pooler and classifier in floating point.
+For single-label classification, map each row’s highest-scoring index through
+`model.config.id2label`.
 
 For `BertForMaskedLM`, encode text containing `[MASK]` with the model tokenizer.
 Read `model(**inputs).logits` at the masked positions for vocabulary scores.
