@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import replace
+
 from gptqmodel import capabilities as caps
 
 from ..base import BaseQModel
@@ -37,3 +39,18 @@ class ConvBertQModel(BaseQModel):
     def awq_fold_declarations(self, layer):
         # Projected values cover only the attention half of the mixed output.
         return []
+
+
+class ConvBertMaskedQModel(ConvBertQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+    loader = replace(ConvBertQModel.loader, model_class="gptqmodel.models.ports.convbert.ConvBertForMaskedLM")
+    module_tree = ["convbert", *ConvBertQModel.module_tree]
+    calibration_device_modules = ("convbert.embeddings", "convbert.embeddings_project", "generator_predictions")
+    lm_head = "generator_lm_head"
+
+
+def convbert_definition(architectures):
+    if architectures == ["ConvBertForMaskedLM"]:
+        return ConvBertMaskedQModel
+    return ConvBertQModel

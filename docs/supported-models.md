@@ -46,7 +46,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | CPM-Ant | `cpmant` |
 | [CTRL language modeling and sequence classification](#ctrl-sequence-classification) | `ctrl` |
 | [ALBERT encoder, masked LM, classification, question answering and multiple choice](#albert-encoder) | `albert` |
-| [ConvBERT encoder](#convbert-encoder) | `convbert` |
+| [ConvBERT encoder and masked LM](#convbert-encoder) | `convbert` |
 | DeBERTa-v2 encoder and [masked language modeling](#deberta-v2-masked-language-modeling) (non-convolutional DeBERTa-v3 checkpoints, eager attention) | `deberta-v2` |
 | [DistilBERT encoder, masked language modeling, classification, question answering and multiple choice](#distilbert-encoder) | `distilbert` |
 | [Data2Vec Text](#data2vec-text) | `data2vec-text` |
@@ -548,6 +548,11 @@ tokenizing and pass the resulting segment IDs with the attention mask.
 GPTQ and AWQ pack the four attention and two feed-forward projections per block.
 The dynamic span kernels, convolution values and embedding projection stay dense.
 CPU validation used all 12 layers of `mrm8488/convbert-small-spanish`.
+
+`ConvBertForMaskedLM` returns token logits with shape `[batch, tokens, vocab]`.
+Use the checkpoint tokenizer to insert the mask. For [Korean ConvBERT](https://huggingface.co/mykor/conv-bert-base-ko),
+the mask is `<mask>`. The generator projection stays dense and the output
+weights follow the checkpoint’s embedding tie setting.
 
 ### DeBERTa-v2 masked language modeling
 

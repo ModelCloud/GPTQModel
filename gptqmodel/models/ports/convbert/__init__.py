@@ -8,7 +8,10 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import encoder_eager_attn
+from gptqmodel_torch.bert_layers import BertPredictionTransform
+from gptqmodel_torch.execution_traits import Objective
 
 from ..bert.checkpoint import checkpoint_key
 from ..bert_decoders.configuration import BertConfig
@@ -25,10 +28,13 @@ from ..native.roberta.modeling_roberta import (
 from ..runtime import (
     BaseModelOutput,
     GradientCheckpointingLayer,
+    MaskedLMOutput,
+    can_return_tuple,
     capture_outputs,
     create_bidirectional_mask,
     merge_with_config_defaults,
 )
+from ..runtime.loss import aligned_cross_entropy
 
 
 class ConvBertConfig(BertConfig):
@@ -163,3 +169,46 @@ class ConvBertModel(RobertaModelBase):
         mask = create_bidirectional_mask(self.config, x, attention_mask)
         encoded = self.encoder(x, attention_mask=mask, **kwargs)
         return BaseModelOutput(last_hidden_state=encoded.last_hidden_state)
+
+
+class ConvBertTaskModel(RobertaModelBase):
+    config_class = ConvBertConfig
+    base_model_prefix = "convbert"
+    no_split_modules = ConvBertModel.no_split_modules
+    _normalize_checkpoint_state_dict = staticmethod(ConvBertModel._normalize_checkpoint_state_dict)
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.convbert = ConvBertModel(config)
+
+    def get_input_embeddings(self):
+        return self.convbert.get_input_embeddings()
+
+
+class ConvBertForMaskedLM(ConvBertTaskModel):
+    objective = Objective.MASKED_LM
+    _tied_weights_keys = {"generator_lm_head.weight": "convbert.embeddings.token_embedding.weight"}
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.generator_predictions = BertPredictionTransform(
+            config.hidden_size, config.embedding_size, config.layer_norm_eps, ACT2FN["gelu"],
+        )
+        self.generator_lm_head = nn.Linear(config.embedding_size, config.vocab)
+        self.post_init()
+
+    def get_output_embeddings(self):
+        return self.generator_lm_head
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, labels=None, **kwargs):
+        encoded = self.convbert(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
+        )
+        logits = self.generator_lm_head(self.generator_predictions(encoded.last_hidden_state))
+        return MaskedLMOutput(
+            logits=logits, loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
+            hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )

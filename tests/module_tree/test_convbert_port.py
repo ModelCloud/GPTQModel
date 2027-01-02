@@ -5,9 +5,9 @@ import pytest
 import torch
 
 from gptqmodel.models.auto import select_model_definition
-from gptqmodel.models.definitions.convbert import ConvBertQModel, checkpoint_key
+from gptqmodel.models.definitions.convbert import ConvBertMaskedQModel, ConvBertQModel, checkpoint_key
 from gptqmodel.models.module_plan import ModulePlan
-from gptqmodel.models.ports.convbert import ConvBertConfig, ConvBertModel
+from gptqmodel.models.ports.convbert import ConvBertConfig, ConvBertForMaskedLM, ConvBertModel
 
 
 _TINY = {
@@ -49,3 +49,29 @@ def test_convbert_span_parity(attention, width):
 def test_convbert_rejects_unsupported_layouts(invalid):
     with pytest.raises(ValueError, match="ConvBERT"):
         ConvBertModel(ConvBertConfig(**(_TINY | invalid)))
+
+
+@pytest.mark.parametrize(("tied", "width"), [(True, 32), (False, 64)])
+@torch.inference_mode()
+def test_convbert_masked_prediction(tied, width):
+    reference = pytest.importorskip("transformers", minversion="5.26.0")
+    options = _TINY | {
+        "architectures": ["ConvBertForMaskedLM"], "tie_word_embeddings": tied, "embedding_size": width,
+        "hidden_act": "relu" if tied else "gelu",
+    }
+    config = ConvBertConfig(**options)
+    assert select_model_definition("convbert", config) is ConvBertMaskedQModel
+    assert ConvBertMaskedQModel.module_tree == ["convbert", *ConvBertQModel.module_tree]
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(61)
+        oracle = reference.ConvBertForMaskedLM(reference.ConvBertConfig(**options)).eval()
+        model = ConvBertForMaskedLM(config).eval()
+    model.load_state_dict({checkpoint_key(k): t for k, t in oracle.state_dict().items()}, strict=True)
+    assert (model.get_input_embeddings().weight is model.get_output_embeddings().weight) is tied
+    ids = torch.tensor([[2, 4, 1, 0, 0], [3, 7, 2, 4, 1]])
+    labels = torch.where(ids == 4, 6, -100)
+    batch = {"input_ids": ids, "attention_mask": ids.ne(0).long(), "labels": labels, "output_hidden_states": True}
+    actual, expected = model(**batch), oracle(**batch)
+    torch.testing.assert_close(actual.logits, expected.logits)
+    torch.testing.assert_close(actual.loss, expected.loss)
+    torch.testing.assert_close(actual.hidden_states, expected.hidden_states)
