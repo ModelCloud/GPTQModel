@@ -65,7 +65,19 @@ class NystromformerSequenceQModel(NystromformerTaskQModel):
     )
 
 
+class NystromformerTokenQModel(NystromformerTaskQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.EAGER
+
+    loader = replace(
+        NystromformerQModel.loader,
+        model_class="gptqmodel.models.ports.nystromformer.modeling.NystromformerForTokenClassification",
+    )
+
+
 def nystromformer_definition(architectures):
+    if architectures == ["NystromformerForTokenClassification"]:
+        return NystromformerTokenQModel
     if architectures == ["NystromformerForSequenceClassification"]:
         return NystromformerSequenceQModel
     if architectures == ["NystromformerForMaskedLM"]:

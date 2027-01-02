@@ -20,6 +20,7 @@ from gptqmodel.models.definitions.nystromformer import (
     NystromformerMaskedQModel,
     NystromformerQModel,
     NystromformerSequenceQModel,
+    NystromformerTokenQModel,
 )
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.nystromformer.checkpoint import checkpoint_key
@@ -27,6 +28,7 @@ from gptqmodel.models.ports.nystromformer.modeling import (
     NystromformerConfig,
     NystromformerForMaskedLM,
     NystromformerForSequenceClassification,
+    NystromformerForTokenClassification,
     NystromformerModel,
 )
 
@@ -77,6 +79,7 @@ def test_nystromformer_features(tmp_path, kernel):
     (NystromformerModel, NystromformerQModel),
     (NystromformerForMaskedLM, NystromformerMaskedQModel),
     (NystromformerForSequenceClassification, NystromformerSequenceQModel),
+    (NystromformerForTokenClassification, NystromformerTokenQModel),
 ])
 def test_nystromformer_packed(tmp_path, method, architecture, definition):
     _, batch = checkpoint(tmp_path, architecture=architecture)
@@ -137,3 +140,19 @@ def test_nystromformer_sequence_classification(tmp_path, count, labels):
     expected, actual = reference(**batch, **options), model(**batch, **options)
     for key in ("logits", "loss", "hidden_states", "attentions"):
         torch.testing.assert_close(actual[key], expected[key])
+
+
+@torch.inference_mode()
+def test_nystromformer_token_classification(tmp_path):
+    reference, batch = checkpoint(tmp_path, architecture=NystromformerForTokenClassification, num_labels=5)
+    native = NystromformerTokenQModel.loader.load(tmp_path, attn_implementation="eager").eval()
+    labels = (batch["input_ids"] % 5).masked_fill(batch["attention_mask"] == 0, -100)
+    batch["token_type_ids"] = batch["input_ids"] % 2
+    options = {"labels": labels, "output_hidden_states": True, "output_attentions": True}
+    expected, actual = reference(**batch, **options), native(**batch, **options)
+    assert actual.logits.shape == (*labels.shape, 5)
+    for key in ("logits", "loss", "hidden_states", "attentions"):
+        torch.testing.assert_close(actual[key], expected[key])
+    embeds = native.get_input_embeddings()(batch.pop("input_ids"))
+    result = native(inputs_embeds=embeds, **batch, return_dict=False)
+    torch.testing.assert_close(result[0], expected.logits)
