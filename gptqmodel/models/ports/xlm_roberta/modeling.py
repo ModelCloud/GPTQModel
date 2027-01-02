@@ -4,6 +4,7 @@
 from ..bert_decoders.configuration import XLMRobertaConfig
 from ..native.roberta.modeling_roberta import (
     RobertaForMaskedLM,
+    RobertaForQuestionAnswering,
     RobertaForSequenceClassification,
     RobertaForTokenClassification,
     RobertaModel,
@@ -23,4 +24,8 @@ class XLMRobertaForSequenceClassification(RobertaForSequenceClassification):
 
 
 class XLMRobertaForTokenClassification(RobertaForTokenClassification):
+    config_class = XLMRobertaConfig
+
+
+class XLMRobertaForQuestionAnswering(RobertaForQuestionAnswering):
     config_class = XLMRobertaConfig
