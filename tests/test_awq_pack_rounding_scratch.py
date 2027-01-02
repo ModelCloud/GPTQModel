@@ -904,21 +904,23 @@ def test_machete_awq_zero_unpack_uses_one_int32_plane(bits):
 
 
 @pytest.mark.parametrize("bits", [2, 4, 8])
-def test_unpack_reorder_pack_tiles_full_groups_before_tail(bits, monkeypatch):
+@pytest.mark.parametrize("groups,limit,peak", [(7, 2, 2), (9, 8, 5)])
+def test_unpack_reorder_pack_tiles_full_groups_before_tail(bits, groups, limit, peak, monkeypatch):
     from gptqmodel.quantization.awq.utils import packing_utils
 
     columns = 128
     lanes = 32 // bits
-    tile_bytes = 2 * columns * 4
+    # Nine groups fit in two passes of five and four before the partial tail.
+    tile_bytes = limit * columns * 4
     monkeypatch.setattr(packing_utils, "_AWQ_REPACK_TILE_BYTES", tile_bytes)
-    qweight = torch.randint(-(2**31), 2**31 - 1, (columns // lanes, 7 * lanes + 1), dtype=torch.int32).t()
+    qweight = torch.randint(-(2**31), 2**31 - 1, (columns // lanes, groups * lanes + 1), dtype=torch.int32).t()
     codes = _unpack_natural_oracle(qweight, bits, None)
     expected, _ = _pack_exllama_oracle(codes, codes[:1], bits)
     with _AllocationProbe([qweight]) as probe:
         actual, _ = unpack_reorder_pack(qweight, None, bits)
 
     assert torch.equal(actual, expected)
-    assert probe.peak_bytes <= actual.nbytes + tile_bytes + 256
+    assert probe.peak_bytes <= actual.nbytes + peak * columns * 4 + 256
 
 
 @pytest.mark.parametrize("bits", [2, 4, 8])

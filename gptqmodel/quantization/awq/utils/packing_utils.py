@@ -200,7 +200,11 @@ def _repack_divisible_weight(qweight: torch.Tensor, bits: int) -> torch.Tensor:
         in_view = qweight[: full_groups * pack_num].view(full_groups, pack_num, words)
         # Each lane expands to one INT32 per output column. Finish all
         # lanes of a tile before moving on to keep the output hot in cache.
-        tile_groups = max(1, _AWQ_REPACK_TILE_BYTES // (cols * 4))
+        # Keep the same number of passes but distribute full groups evenly.
+        # A short final pass would otherwise leave earlier scratch tiles larger.
+        max_groups = max(1, _AWQ_REPACK_TILE_BYTES // (cols * 4))
+        passes = (full_groups + max_groups - 1) // max_groups
+        tile_groups = (full_groups + passes - 1) // passes
         for start in range(0, full_groups, tile_groups):
             stop = min(start + tile_groups, full_groups)
             chunk = in_view[start:stop]
