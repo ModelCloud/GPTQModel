@@ -21,6 +21,7 @@ from ..runtime import (
     merge_with_config_defaults,
 )
 from ..runtime.loss import aligned_cross_entropy
+from ..runtime.multiple_choice import flatten_choices, multiple_choice_output
 from .checkpoint import checkpoint_key
 
 
@@ -236,3 +237,19 @@ class AlbertForQuestionAnswering(AlbertTaskModel):
             loss=self.loss_function(start, end, start_positions, end_positions, **kwargs),
             start_logits=start, end_logits=end, hidden_states=encoded.hidden_states, attentions=encoded.attentions,
         )
+
+
+class AlbertForMultipleChoice(AlbertTaskModel):
+    def __init__(self, config):
+        super().__init__(config, add_pooling_layer=True)
+        self.dropout = nn.Dropout(config.classifier_dropout_prob)
+        self.classifier = nn.Linear(config.hidden_size, 1)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, labels=None, **kwargs):
+        choices, inputs = flatten_choices(input_ids, attention_mask, token_type_ids, position_ids, inputs_embeds)
+        encoded = self.albert(**inputs, **kwargs)
+        scores = self.classifier(self.dropout(encoded.pooler_output))
+        return multiple_choice_output(scores, choices, encoded, labels)
