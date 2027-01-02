@@ -6,8 +6,13 @@ from torch import nn
 from ..bert_decoders.configuration import ErnieConfig
 from ..bert_decoders.modeling import BertPredictionHead, _Backbone
 from ..native.roberta.modeling_roberta import RobertaModelBase, RobertaPooler
-from ..runtime import BaseModelOutputWithPoolingAndCrossAttentions, MaskedLMOutput, can_return_tuple
-from ..runtime.loss import aligned_cross_entropy
+from ..runtime import (
+    BaseModelOutputWithPoolingAndCrossAttentions,
+    MaskedLMOutput,
+    SequenceClassifierOutput,
+    can_return_tuple,
+)
+from ..runtime.loss import ForSequenceClassificationLoss, aligned_cross_entropy
 
 
 class ErnieModel(_Backbone):
@@ -36,9 +41,19 @@ class ErnieModel(_Backbone):
         )
 
 
-class ErnieForMaskedLM(RobertaModelBase):
+class ErnieModelBase(RobertaModelBase):
     config_class = ErnieConfig
     base_model_prefix = "ernie"
+
+    def __init__(self, config, add_pooling_layer=False):
+        super().__init__(config)
+        self.ernie = ErnieModel(config, add_pooling_layer=add_pooling_layer)
+
+    def get_input_embeddings(self):
+        return self.ernie.get_input_embeddings()
+
+
+class ErnieForMaskedLM(ErnieModelBase):
     _tied_weights_keys = {
         "cls.predictions.decoder.weight": "ernie.embeddings.token_embedding.weight",
         "cls.predictions.decoder.bias": "cls.predictions.bias",
@@ -46,13 +61,9 @@ class ErnieForMaskedLM(RobertaModelBase):
 
     def __init__(self, config):
         super().__init__(config)
-        self.ernie = ErnieModel(config, add_pooling_layer=False)
         self.cls = nn.Module()
         self.cls.predictions = BertPredictionHead(config, with_transform=True)
         self.post_init()
-
-    def get_input_embeddings(self):
-        return self.ernie.get_input_embeddings()
 
     def get_output_embeddings(self):
         return self.cls.predictions.decoder
@@ -67,5 +78,29 @@ class ErnieForMaskedLM(RobertaModelBase):
         logits = self.cls.predictions(encoded.last_hidden_state)
         return MaskedLMOutput(
             logits=logits, loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
+            hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
+
+
+class ErnieForSequenceClassification(ErnieModelBase):
+    def __init__(self, config):
+        super().__init__(config, add_pooling_layer=True)
+        self.num_labels = config.num_labels
+        self.dropout = nn.Dropout(
+            config.hidden_dropout_prob if config.classifier_dropout is None else config.classifier_dropout
+        )
+        self.classifier = nn.Linear(config.hidden_size, self.num_labels)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, task_type_ids=None,
+                position_ids=None, inputs_embeds=None, labels=None, **kwargs):
+        encoded = self.ernie(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            task_type_ids=task_type_ids, position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
+        )
+        logits = self.classifier(self.dropout(encoded.pooler_output))
+        return SequenceClassifierOutput(
+            logits=logits, loss=ForSequenceClassificationLoss(labels, logits, self.config) if labels is not None else None,
             hidden_states=encoded.hidden_states, attentions=encoded.attentions,
         )

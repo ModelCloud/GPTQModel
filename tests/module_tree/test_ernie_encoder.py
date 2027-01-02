@@ -16,9 +16,19 @@ from gptqmodel import (
     PlacementConfig,
 )
 from gptqmodel.models.definitions.bert_decoders import ErnieDecoderQModel
-from gptqmodel.models.definitions.ernie import ErnieEncoderQModel, ErnieMaskedQModel, ernie_definition
+from gptqmodel.models.definitions.ernie import (
+    ErnieEncoderQModel,
+    ErnieMaskedQModel,
+    ErnieSequenceQModel,
+    ernie_definition,
+)
 from gptqmodel.models.ports.bert.checkpoint import checkpoint_key
-from gptqmodel.models.ports.ernie.modeling import ErnieConfig, ErnieForMaskedLM, ErnieModel
+from gptqmodel.models.ports.ernie.modeling import (
+    ErnieConfig,
+    ErnieForMaskedLM,
+    ErnieForSequenceClassification,
+    ErnieModel,
+)
 from gptqmodel.models.ports.native.auto import MODEL_MAPPING
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from tests.tiny_tokenizer import write_tiny_tokenizer
@@ -32,17 +42,22 @@ def test_ernie_encoder_selection():
         ErnieModel(ErnieConfig(is_decoder=True))
 
 
-@pytest.fixture(params=["ErnieModel", "ErnieForMaskedLM"])
+@pytest.fixture(params=[
+    (ErnieModel, ErnieEncoderQModel),
+    (ErnieForMaskedLM, ErnieMaskedQModel),
+    (ErnieForSequenceClassification, ErnieSequenceQModel),
+])
 def reference(tmp_path, request):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
     config = oracle.ErnieConfig(
         vocab_size=64, hidden_size=32, num_hidden_layers=2, num_attention_heads=4,
         intermediate_size=64, max_position_embeddings=32, use_task_id=True, attn_implementation="eager",
     )
-    model = getattr(oracle, request.param)(config).eval()
+    native, definition = request.param
+    model = getattr(oracle, native.__name__)(config).eval()
     model.save_pretrained(tmp_path)
     write_tiny_tokenizer(tmp_path)
-    return model
+    return model, native, definition
 
 
 def _batch():
@@ -56,11 +71,14 @@ def _batch():
 def test_ernie_tasks_and_bidirectional_attention(tmp_path, reference):
     wrapper = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH,
                              dtypes=DtypeConfig(compute=torch.float32), hub=HubConfig(offline=True), attn=EagerAttn())
-    masked = type(reference).__name__ == "ErnieForMaskedLM"
-    assert type(wrapper) is (ErnieMaskedQModel if masked else ErnieEncoderQModel)
+    reference, native, definition = reference
+    assert type(wrapper) is definition
+    assert type(wrapper.model) is native
     batch = _batch()
     options = {"output_attentions": True, "output_hidden_states": True}
-    if masked:
+    if definition is ErnieSequenceQModel:
+        batch["labels"] = torch.tensor([0, 1])
+    elif definition is ErnieMaskedQModel:
         batch["labels"] = torch.tensor([[-100, 9, -100, -100, -100, -100], [-100, -100, -100, 7, -100, -100]])
     expected = reference(**batch, **options)
     actual = wrapper.model(**batch, **options)
@@ -68,8 +86,7 @@ def test_ernie_tasks_and_bidirectional_attention(tmp_path, reference):
     assert actual.attentions[0][0, 0, 0, -1] > 0
     embeds = wrapper.model.get_input_embeddings()(batch.pop("input_ids"))
     output = wrapper.model(**batch, inputs_embeds=embeds, return_dict=False)
-    expected_tuple = (actual.loss, actual.logits) if masked else (actual.last_hidden_state, actual.pooler_output)
-    torch.testing.assert_close(output, expected_tuple)
+    torch.testing.assert_close(output, reference(**batch, inputs_embeds=embeds, return_dict=False))
 
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
@@ -82,13 +99,14 @@ def test_ernie_encoder_reload(tmp_path, reference, method):
     wrapper.quantize(CalibrationConfig(dataset=[batch], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     wrapper.save(tmp_path / "packed")
     packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
-    masked = type(reference).__name__ == "ErnieForMaskedLM"
-    assert type(packed.model) is (ErnieForMaskedLM if masked else ErnieModel)
-    if masked:
+    reference, native, definition = reference
+    assert type(packed) is definition
+    assert type(packed.model) is native
+    if definition is ErnieMaskedQModel:
         decoder = packed.model.get_output_embeddings()
         assert decoder.weight is packed.model.get_input_embeddings().weight
         assert decoder.bias is packed.model.cls.predictions.bias
-    prefix = "ernie." if masked else ""
+    prefix = "" if definition is ErnieEncoderQModel else "ernie."
     leaves = ("attention.self.q", "attention.self.k", "attention.self.v", "attention.output.out",
               "intermediate.up", "output.down")
     targets = {f"{prefix}encoder.layer.{i}.{leaf}" for i in range(2) for leaf in leaves}
@@ -100,3 +118,19 @@ def test_ernie_encoder_reload(tmp_path, reference, method):
             torch.testing.assert_close(state[name], value.bfloat16(), atol=0, rtol=0)
     with torch.inference_mode():
         torch.testing.assert_close(dict(packed(**batch)), dict(wrapper(**batch)), atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("labels", [torch.tensor([0.25, -0.4]), torch.tensor([[1., 0., 1.], [1., 1., 0.]])])
+def test_ernie_sequence_loss(labels):
+    config = ErnieConfig(
+        vocab_size=64, hidden_size=32, num_hidden_layers=1, num_attention_heads=4,
+        intermediate_size=64, num_labels=1 if labels.ndim == 1 else 3, classifier_dropout=0.0,
+    )
+    model = ErnieForSequenceClassification(config).eval()
+    assert model.dropout.p == 0
+    output = model(**_batch(), labels=labels)
+    if labels.ndim == 1:
+        expected = torch.nn.functional.mse_loss(output.logits.squeeze(-1), labels)
+    else:
+        expected = torch.nn.functional.binary_cross_entropy_with_logits(output.logits, labels)
+    torch.testing.assert_close(output.loss, expected)

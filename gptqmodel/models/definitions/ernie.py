@@ -38,7 +38,21 @@ class ErnieMaskedQModel(ErnieEncoderQModel):
     lm_head = "cls.predictions.decoder"
 
 
+class ErnieSequenceQModel(ErnieEncoderQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        ErnieEncoderQModel.loader, model_class="gptqmodel.models.ports.ernie.modeling.ErnieForSequenceClassification"
+    )
+    calibration_device_modules = ("ernie.embeddings",)
+    module_tree = ErnieDecoderQModel.module_tree
+    lm_head = "classifier"
+
+
 def ernie_definition(architectures):
+    if architectures == ["ErnieForSequenceClassification"]:
+        return ErnieSequenceQModel
     if architectures == ["ErnieForMaskedLM"]:
         return ErnieMaskedQModel
     if architectures == ["ErnieModel"]:
