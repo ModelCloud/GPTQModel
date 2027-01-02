@@ -22,6 +22,7 @@ from gptqmodel.models.definitions.bert_decoders import RoFormerDecoderQModel
 from gptqmodel.models.definitions.roformer import (
     RoFormerEncoderQModel,
     RoFormerMaskedLMQModel,
+    RoFormerMultipleChoiceQModel,
     RoFormerQuestionAnsweringQModel,
     RoFormerSequenceClassificationQModel,
     RoFormerTokenClassificationQModel,
@@ -178,8 +179,40 @@ def test_roformer_question_answering(tmp_path, attn):
     torch.testing.assert_close(values, (expected.start_logits, expected.end_logits))
 
 
+def _choices(wrapper):
+    tokens = wrapper.tokenizer(
+        ["hello", "hello", "world", "world"], text_pair=["today", "tomorrow", "hello world", "today"],
+        padding=True, return_tensors="pt",
+    )
+    return {key: value.reshape(2, 2, -1) for key, value in tokens.items()}
+
+
+@pytest.mark.parametrize("attn", [EagerAttn(), SDPAttn()])
+@pytest.mark.parametrize("settings", [{}, {"summary_type": "mean", "summary_use_proj": True, "summary_activation": "tanh"}])
+@torch.inference_mode()
+def test_roformer_multiple_choice(tmp_path, attn, settings):
+    reference = _checkpoint(tmp_path, "RoFormerForMultipleChoice", **settings)
+    options = _options(torch.float32)
+    options["attn"] = attn
+    wrapper = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), **options)
+    assert type(wrapper) is RoFormerMultipleChoiceQModel
+    assert local_model_loader_for_config(json.loads((tmp_path / "config.json").read_text())) is wrapper.loader
+    batch = _choices(wrapper)
+    outputs = {"output_hidden_states": True, "output_attentions": isinstance(attn, EagerAttn)}
+    labels = torch.tensor([0, 1])
+    actual = wrapper.model(**batch, labels=labels, **outputs)
+    expected = reference(**batch, labels=labels, **outputs)
+    for name in ("logits", "loss", "hidden_states", "attentions"):
+        torch.testing.assert_close(getattr(actual, name), getattr(expected, name))
+    embeddings = wrapper.model.get_input_embeddings()(batch.pop("input_ids"))
+    values = wrapper.model(**batch, inputs_embeds=embeddings, return_dict=False)
+    torch.testing.assert_close(values, (expected.logits,))
+    with pytest.raises(ValueError, match="attention_mask"):
+        wrapper.model(inputs_embeds=embeddings, attention_mask=batch["attention_mask"][:, 0])
+
+
 @pytest.mark.parametrize("architecture", [
-    "RoFormerForQuestionAnswering",
+    "RoFormerForMultipleChoice", "RoFormerForQuestionAnswering",
     "RoFormerModel", "RoFormerForMaskedLM", "RoFormerForSequenceClassification", "RoFormerForTokenClassification",
 ])
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
@@ -189,7 +222,8 @@ def test_roformer_encoder_round_trip(tmp_path, architecture, recipe):
     options = _options(torch.bfloat16)
     quant = recipe(bits=4, group_size=16, placement=cpu, fallback=None)
     model = GPTQModel.load(tmp_path, quantization=quant, **options)
-    batch = _pair(model)
+    make_batch = _choices if architecture == "RoFormerForMultipleChoice" else _pair
+    batch = make_batch(model)
     model.quantize(CalibrationConfig(dataset=[dict(batch)], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     model.save(tmp_path / "packed")
     packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
@@ -204,6 +238,8 @@ def test_roformer_encoder_round_trip(tmp_path, architecture, recipe):
         assert type(packed) is RoFormerTokenClassificationQModel
     elif architecture == "RoFormerForQuestionAnswering":
         assert type(packed) is RoFormerQuestionAnsweringQModel
+    elif architecture == "RoFormerForMultipleChoice":
+        assert type(packed) is RoFormerMultipleChoiceQModel
     targets = {f"{prefix}encoder.layer.{i}.{leaf}" for i in range(2) for leaf in _PROJECTIONS}
     assert {key for key, layer in packed.model.named_modules() if hasattr(layer, "qweight")} == targets
     weights = packed.model.state_dict()
@@ -212,4 +248,4 @@ def test_roformer_encoder_round_trip(tmp_path, architecture, recipe):
         if owner.rpartition(".")[0] not in targets:
             torch.testing.assert_close(weights[owner], value.bfloat16(), atol=0, rtol=0)
     with torch.inference_mode():
-        torch.testing.assert_close(packed(**_pair(packed)).to_tuple(), model(**batch).to_tuple(), atol=0, rtol=0)
+        torch.testing.assert_close(packed(**make_batch(packed)).to_tuple(), model(**batch).to_tuple(), atol=0, rtol=0)
