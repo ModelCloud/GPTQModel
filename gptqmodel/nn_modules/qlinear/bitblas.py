@@ -429,20 +429,25 @@ def unpack_gptq_qzeros(qzeros: torch.Tensor, bits: int, is_gptq_v2: bool = False
         requires_grad=False,
     )
 
-    # Mask with the full field width. A hardcoded 0xF is only correct at
-    # bits == 4: at 8 bits it drops the high nibble (127 unpacks as 15), and at
-    # 2 bits it keeps two bits of the neighbouring field (0,1,2,3 unpacks as
-    # 4,9,14,3). Both are silent - the result is still a small integer.
-    mask = (1 << bits) - 1
-    shifts = torch.arange(elems_per_int32, device=qzeros.device, dtype=torch.int32) * bits
-    # Unpack whole group rows in bounded chunks instead of one GPU op per
-    # output column, so the transient INT32 scratch stays near the budget.
-    chunk_rows = max(1, min(rows, BITBLAS_UNPACK_CHUNK_BYTES // max(1, out_cols * 4)))
-    for start in range(0, rows, chunk_rows):
-        stop = min(rows, start + chunk_rows)
-        chunk = (qzeros[start:stop].unsqueeze(-1) >> shifts).bitwise_and_(mask)
-        unpacked_zeros[start:stop].copy_(chunk.reshape(stop - start, out_cols))
-        del chunk
+    if bits == 8 and sys.byteorder == "little":
+        # Each zero is one byte. Keep both word strides and widen directly
+        # into the final INT16 table before applying the v1 offset.
+        unpacked_zeros.view(rows, words, 4).copy_(qzeros.unsqueeze(-1).view(torch.uint8))
+    else:
+        # Mask with the full field width. A hardcoded 0xF is only correct at
+        # bits == 4: at 8 bits it drops the high nibble (127 unpacks as 15), and at
+        # 2 bits it keeps two bits of the neighbouring field (0,1,2,3 unpacks as
+        # 4,9,14,3). Both are silent - the result is still a small integer.
+        mask = (1 << bits) - 1
+        shifts = torch.arange(elems_per_int32, device=qzeros.device, dtype=torch.int32) * bits
+        # Unpack whole group rows in bounded chunks instead of one GPU op per
+        # output column, so the transient INT32 scratch stays near the budget.
+        chunk_rows = max(1, min(rows, BITBLAS_UNPACK_CHUNK_BYTES // max(1, out_cols * 4)))
+        for start in range(0, rows, chunk_rows):
+            stop = min(rows, start + chunk_rows)
+            chunk = (qzeros[start:stop].unsqueeze(-1) >> shifts).bitwise_and_(mask)
+            unpacked_zeros[start:stop].copy_(chunk.reshape(stop - start, out_cols))
+            del chunk
 
     if not is_gptq_v2:
         unpacked_zeros.add_(1)

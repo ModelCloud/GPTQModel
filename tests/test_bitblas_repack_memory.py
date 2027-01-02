@@ -539,6 +539,22 @@ def test_bitblas_unpack_qzeros_8bit_endpoints(device):
     assert torch.equal(v1, values.to(torch.int16) + 1)
 
 
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("v2", [False, True])
+def test_bitblas_unpack_strided_byte_zeros(device, v2):
+    words = torch.arange(512 * 512, dtype=torch.int32, device=device).reshape(512, 512).t()
+    packed = words * 65537
+    assert not packed.is_contiguous()
+    if packed.is_cuda:
+        torch.cuda.reset_peak_memory_stats()
+        base = torch.cuda.memory_allocated()
+    result = unpack_gptq_qzeros(packed, 8, is_gptq_v2=v2)
+    if packed.is_cuda:
+        scratch = torch.cuda.max_memory_allocated() - base - result.nbytes
+        assert scratch <= 4096, scratch
+    assert torch.equal(result.cpu(), _oracle_unpack_zeros(packed.contiguous(), 8, v2))
+
+
 def _convert_qcfg():
     return QuantizeConfig(
         bits=4,
