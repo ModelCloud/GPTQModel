@@ -1668,6 +1668,11 @@ def select_model_definition(model_type: str, config) -> type:
         return data2vec_audio_definition(getattr(config, "architectures", None))
     if model_type == "data2vec-vision":
         return data2vec_vision_definition(getattr(config, "architectures", None))
+    if model_type in ("camembert", "data2vec-text", "xlm-roberta"):
+        return definition.for_architecture(
+            getattr(config, "architectures", None), getattr(config, "is_decoder", False),
+            getattr(config, "add_cross_attention", False),
+        )
     if model_type == "roberta":
         return roberta_definition(
             getattr(config, "architectures", None), getattr(config, "is_decoder", False),
