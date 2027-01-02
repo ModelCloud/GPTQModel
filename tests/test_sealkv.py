@@ -3027,7 +3027,10 @@ def test_replay_without_driver_uses_returned_storage(dtype, monkeypatch):
 
 
 @pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
-@pytest.mark.parametrize("layout", ["fragmented", "singleton", "arena_then_singleton", "group_then_singleton"])
+@pytest.mark.parametrize("layout", [
+    "fragmented", "singleton", "arena_then_singleton", "group_then_singleton",
+    "two_blocks", "three_blocks",
+])
 def test_sealkv_replay_stages_one_fragmented_group(layout):
     config = LlamaConfig(head_dim=128, num_attention_heads=8, num_key_value_heads=8, num_hidden_layers=1)
     layer = make_kv_quant_cache(config, SealKVConfig(bits=KVBitsConfig(4, 3))).layers[0]
@@ -3041,6 +3044,8 @@ def test_sealkv_replay_stages_one_fragmented_group(layout):
     block_count = {
         "fragmented": 2 * count,
         "singleton": 1,
+        "two_blocks": 2,
+        "three_blocks": 3,
         "arena_then_singleton": 2,
         "group_then_singleton": count + 1,
     }[layout]
