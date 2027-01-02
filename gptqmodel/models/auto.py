@@ -495,7 +495,7 @@ from .definitions.moonshine import MoonshineQModel  # noqa: E402
 from .definitions.moonshine_streaming import MoonshineStreamingQModel  # noqa: E402
 from .definitions.canary import CanaryQModel  # noqa: E402
 from .definitions.speech_to_text import Speech2TextQModel  # noqa: E402
-from .definitions.seamless_m4t import SeamlessM4TQModel  # noqa: E402
+from .definitions.seamless_m4t import SeamlessM4TQModel, SeamlessM4TTextQModel  # noqa: E402
 from .definitions.seamless_m4t_v2 import SeamlessM4Tv2QModel  # noqa: E402
 from .definitions.speecht5 import SpeechT5QModel  # noqa: E402
 from .definitions.data2vec_audio import Data2VecAudioCTCQModel, data2vec_audio_definition  # noqa: E402
@@ -1493,6 +1493,8 @@ def select_model_definition(model_type: str, config) -> type:
         return RTDetrV2FeaturesQModel
     if model_type == "longt5" and "LongT5Model" in (getattr(config, "architectures", None) or ()):
         return LongT5FeaturesQModel
+    if model_type == "seamless_m4t" and "SeamlessM4TForTextToText" in (getattr(config, "architectures", None) or ()):
+        return SeamlessM4TTextQModel
     if model_type == "owlvit" and "OwlViTModel" in (getattr(config, "architectures", None) or ()):
         return OwlViTDualQModel
     if model_type == "owlv2" and "Owlv2Model" in (getattr(config, "architectures", None) or ()):

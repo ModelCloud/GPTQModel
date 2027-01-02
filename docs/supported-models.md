@@ -162,6 +162,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Moonshine Streaming Tiny, Small, and Medium | `moonshine_streaming` |
 | Speech2Text | `speech_to_text` |
 | [NVIDIA Canary 1B v2](#nvidia-canary-1b-v2) | `canary` |
+| [SeamlessM4T v1 text-to-text](#seamlessm4t-v1-text-to-text) | `seamless_m4t` |
 | [SeamlessM4T v1 speech-to-text](#seamlessm4t-v1-speech-to-text) | `seamless_m4t` |
 | [SeamlessM4T v2 speech-to-text](#seamlessm4t-v2-speech-to-text) | `seamless_m4t_v2` |
 | [SpeechT5 ASR](#speecht5-asr) | `speecht5` |
@@ -4933,6 +4934,18 @@ GPTQ and plain AWQ pack the 80 attention and MLP projections in the text
 decoder. The FastConformer audio encoder, decoder embedding and tied language
 head use floating-point weights. Use one waveform and its prompted transcript
 or translation per calibration row.
+
+### SeamlessM4T v1 text-to-text
+
+Load a standalone `SeamlessM4TForTextToText` checkpoint with its tokenizer
+and generation configuration. Tokenicer handles the source text. The target
+language comes from the checkpoint’s `text_decoder_lang_to_code_id` table.
+For example, pass `model.tokenizer("Hello", src_lang="eng", return_tensors="pt")`
+as keyword arguments to `model.generate` with `tgt_lang="fra"`.
+
+Calibrate with paired `input_ids` and `decoder_input_ids`. GPTQ and plain AWQ
+pack ten projections per decoder block. The text encoder and shared token
+embeddings stay dense. The full multimodal release defaults to speech input.
 
 ### SeamlessM4T v1 speech-to-text
 

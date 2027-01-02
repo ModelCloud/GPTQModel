@@ -18,13 +18,15 @@ from gptqmodel import (
     OffloadConfig,
     PlacementConfig,
 )
-from gptqmodel.models.definitions.seamless_m4t import SeamlessM4TQModel
+from gptqmodel.models.definitions.seamless_m4t import SeamlessM4TQModel, SeamlessM4TTextQModel
+from gptqmodel.models.local import local_model_loader_for_config
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.runtime import GenerationConfig
-from gptqmodel.models.ports.seamless_m4t.checkpoint import checkpoint_key
+from gptqmodel.models.ports.seamless_m4t.checkpoint import checkpoint_key, text_key
 from gptqmodel.models.ports.seamless_m4t.configuration import SeamlessM4TConfig
 from gptqmodel.models.ports.seamless_m4t.modeling import SeamlessM4TForSpeechToText
 from gptqmodel.models.ports.seamless_m4t.processing import SeamlessM4TFeatureExtractor
+from gptqmodel.models.ports.seamless_m4t.text import SeamlessM4TForTextToText, SeamlessM4TTextConfig
 from tests.test_tokenization_legacy_batch15 import _write_seamless_checkpoint
 
 
@@ -114,6 +116,73 @@ def test_masked_adapter_decoder_and_cached_generation_match_reference():
     assert generated[:, 1].tolist() == [10, 10]
     assert torch.equal(generated, native.generate(**batch, **params, use_cache=False))
     assert torch.equal(generated, reference.generate(**batch, **params))
+
+
+def text_config():
+    return settings(encoder_layers=2, encoder_attention_heads=4, encoder_ffn_dim=64)
+
+
+@torch.inference_mode()
+def test_text_translation_cache_and_generation():
+    hf = pytest.importorskip("transformers")
+    reference = hf.SeamlessM4TForTextToText(hf.SeamlessM4TConfig(**text_config())).eval()
+    model = SeamlessM4TForTextToText(SeamlessM4TTextConfig(**text_config())).eval()
+    model.load_state_dict({text_key(k): v for k, v in reference.state_dict().items()}, strict=True)
+    tokens = torch.tensor([[4, 8, 3, 0], [4, 7, 12, 3]])
+    batch = {"input_ids": tokens, "attention_mask": tokens.ne(0).long()}
+    targets = torch.tensor([[3, 5, 14], [3, 5, 13]])
+    expected = reference(**batch, decoder_input_ids=targets, use_cache=False)
+    full = model(**batch, decoder_input_ids=targets, use_cache=False)
+    torch.testing.assert_close(full.encoder_last_hidden_state, expected.encoder_last_hidden_state)
+    torch.testing.assert_close(full.logits, expected.logits)
+    prefix = model(**batch, decoder_input_ids=targets[:, :-1], use_cache=True)
+    keys = prefix.cache.cross_attention_cache.layers[0].keys
+    step = model(**batch, decoder_input_ids=targets[:, -1:], use_cache=True, cache=prefix.cache)
+    assert step.cache.cross_attention_cache.layers[0].keys is keys
+    torch.testing.assert_close(step.logits, full.logits[:, -1:])
+    for subject in (model, reference):
+        subject.generation_config.text_decoder_lang_to_code_id = {"fra": 5}
+    options = {"tgt_lang": "fra", "max_new_tokens": 4}
+    generated = model.generate(**batch, **options)
+    assert generated[:, 1].tolist() == [5, 5]
+    torch.testing.assert_close(generated, reference.generate(**batch, **options))
+    torch.testing.assert_close(generated, model.generate(**batch, **options, use_cache=False))
+
+
+@pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
+def test_text_translation_reload(tmp_path, method):
+    path = _write_seamless_checkpoint(tmp_path / "dense")
+    dense = SeamlessM4TForTextToText(SeamlessM4TTextConfig(**text_config())).eval()
+    dense.generation_config.text_decoder_lang_to_code_id = {"fra": 5}
+    weights = dense.state_dict()
+    weights["shared.weight"] = weights.pop("model.encoder.token_embedding.weight")
+    del weights["model.decoder.token_embedding.weight"], weights["lm_head.weight"]
+    dense.save(path, state_dict=weights)
+    assert local_model_loader_for_config(json.loads((path / "config.json").read_text())) is SeamlessM4TTextQModel.loader
+    plan = ModulePlan.from_tree(SeamlessM4TTextQModel.module_tree)
+    owners = {key.rsplit(".", 1)[0] for key in dense.get_decoder().layers[0].state_dict()}
+    assert {name for name in owners if plan.find(name).quantize} == {
+        "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "cross_attn.q", "cross_attn.k",
+        "cross_attn.v", "cross_attn.out", "mlp.up", "mlp.down",
+    }
+    cpu = PlacementConfig(device="cpu")
+    quant = method(bits=4, group_size=16, placement=cpu, fallback=None, offload=OffloadConfig(enabled=method is GPTQConfig))
+    options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH}
+    wrapped = GPTQModel.load(path, quantization=quant, **options)
+    assert type(wrapped) is SeamlessM4TTextQModel
+    assert wrapped.awq_fold_declarations(wrapped.model.get_decoder().layers[0]) == []
+    tokens = torch.tensor([[5, 6, 7, 3]])
+    sample = {"input_ids": tokens, "decoder_input_ids": torch.tensor([[3, 5, 8, 9]])}
+    wrapped.quantize(CalibrationConfig(dataset=[sample], batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    wrapped.save(tmp_path / "packed")
+    packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
+    assert type(packed) is SeamlessM4TTextQModel
+    assert not any(hasattr(m, "qweight") for m in packed.model.get_encoder().modules())
+    assert sum(hasattr(m, "qweight") for m in packed.model.get_decoder().modules()) == 20
+    assert packed.model.get_input_embeddings().weight is packed.model.get_output_embeddings().weight
+    with torch.inference_mode():
+        torch.testing.assert_close(packed(**sample).logits, wrapped(**sample).logits, atol=0, rtol=0)
+        assert packed.generate(input_ids=tokens, tgt_lang="fra", max_new_tokens=2)[0, 1] == 5
 
 
 @pytest.fixture
