@@ -261,22 +261,80 @@ def test_image_query_suppression_and_display_scores(square):
     assert decode(outputs, threshold=0.9)[0]["boxes"].shape == (0, 4)
 
 
+def _verify_owl_calibration_interpolation(checkpoint_dir, dense_tower, tower_getter):
+    recipe = GPTQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None,
+                        offload=OffloadConfig(enabled=False))
+    load_kw = {"quantization": recipe, "backend": BACKEND.TORCH, "hub": HubConfig(offline=True),
+               "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
+
+    def dense_first_block(pixels, interpolate):
+        expected = []
+        handle = dense_tower.encoder.layers[0].register_forward_pre_hook(
+            lambda _m, args: expected.append(args[0].detach().clone()))
+        try:
+            with torch.inference_mode():
+                dense_tower(pixels.bfloat16(), interpolate_pos_encoding=interpolate)
+        finally:
+            handle.remove()
+        return expected[0]
+
+    def run_quantize(rows):
+        loaded = GPTQModel.load(checkpoint_dir, **load_kw)
+        captured = []
+        handle = tower_getter(loaded.model).encoder.layers[0].register_forward_pre_hook(
+            lambda _m, args: captured.append(args[0].detach().clone()))
+        try:
+            loaded.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+        finally:
+            handle.remove()
+        return loaded, captured
+
+    rect = torch.randn(2, 3, 72, 80, generator=torch.Generator().manual_seed(41))
+    native_px = torch.randn(2, 3, 64, 64, generator=torch.Generator().manual_seed(42))
+    expected_rect, expected_native = dense_first_block(rect, True), dense_first_block(native_px, False)
+    flags = torch.tensor([True, True])
+    row = {"pixel_values": rect, "interpolate_pos_encoding": flags}
+    loaded, captured = run_quantize([{"pixel_values": native_px}, row])
+    assert len(captured) >= 2 and captured[0].shape[0] == 2 and captured[1].shape[0] == 2
+    assert set(row) == {"pixel_values", "interpolate_pos_encoding"} and row["interpolate_pos_encoding"] is flags
+    torch.testing.assert_close(captured[0], expected_native)
+    torch.testing.assert_close(captured[1], expected_rect)
+    assert any(isinstance(layer, BaseQuantLinear) for layer in loaded.model.modules())
+
+    _, false_captured = run_quantize([{"pixel_values": native_px, "interpolate_pos_encoding": torch.tensor([False, False])}])
+    torch.testing.assert_close(false_captured[0], expected_native)
+
+    for bad_px, bad_flags, match in (
+        (rect, torch.tensor([False, False]), "configured size"),
+        (native_px, torch.tensor([True, False]), "interpolate_pos_encoding"),
+        (native_px, torch.tensor([False, True]), "interpolate_pos_encoding"),
+    ):
+        loaded = GPTQModel.load(checkpoint_dir, **load_kw)
+        captured = []
+        handle = tower_getter(loaded.model).encoder.layers[0].register_forward_pre_hook(
+            lambda _m, args: captured.append(args[0].detach().clone()))
+        try:
+            with pytest.raises(ValueError, match=match):
+                loaded.quantize(CalibrationConfig(
+                    dataset=[{"pixel_values": bad_px, "interpolate_pos_encoding": bad_flags}],
+                    batch_size=1, min_length=1), backend=BACKEND.TORCH)
+        finally:
+            handle.remove()
+        assert not captured
+
+
 @pytest.mark.parametrize("variant", ["owlvit", "owlv2"])
 def test_owlvit_detector_calibration_interpolates_larger_images(tmp_path, variant):
     from gptqmodel.models.ports.owlvit.processing import OwlViTImageProcessor
 
     cls = OwlViTForObjectDetection if variant == "owlvit" else Owlv2ForObjectDetection
-    native = cls(cls.config_class(**TINY))
+    native = cls(cls.config_class(**TINY)).eval()
     write_clip_tokenizer(tmp_path)
     native.save(tmp_path)
     OwlViTImageProcessor(size={"height": 64, "width": 64}).save(tmp_path)
-    recipe = GPTQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None,
-                        offload=OffloadConfig(enabled=False))
-    loaded = GPTQModel.load(tmp_path, quantization=recipe, backend=BACKEND.TORCH, hub=HubConfig(offline=True),
-                           attn=EagerAttn(), dtypes=DtypeConfig(compute=torch.bfloat16))
-    row = {"pixel_values": torch.randn(2, 3, 72, 80), "interpolate_pos_encoding": torch.tensor([True, True])}
-    loaded.quantize(CalibrationConfig(dataset=[row], batch_size=1, min_length=1), backend=BACKEND.TORCH)
-    assert any(isinstance(layer, BaseQuantLinear) for layer in loaded.model.modules())
+    _verify_owl_calibration_interpolation(
+        tmp_path, native.owlvit.vision_model.bfloat16(), lambda m: m.owlvit.vision_model,
+    )
 
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
@@ -334,20 +392,116 @@ def test_owl_standalone_vision(tmp_path, method, detector_cls):
             torch.testing.assert_close(before[key], after[key], atol=0, rtol=0)
 
 
-def test_owlvit_vision_interpolates_calibration_batch(tmp_path):
+@pytest.mark.parametrize("variant", ["owlvit", "owlv2"])
+def test_owlvit_vision_interpolates_calibration_batch(tmp_path, variant):
+    from gptqmodel.models.ports.owlv2.modeling import Owlv2VisionModel
     from gptqmodel.models.ports.owlvit.modeling import OwlViTVisionModel
     from gptqmodel.models.ports.owlvit.processing import OwlViTImageProcessor
 
-    native = OwlViTVisionModel(OwlViTVisionModel.config_class(**TINY["vision_config"]))
+    cls = OwlViTVisionModel if variant == "owlvit" else Owlv2VisionModel
+    native = cls(cls.config_class(**TINY["vision_config"])).eval()
     native.save(tmp_path)
     OwlViTImageProcessor(size={"height": 64, "width": 64}).save(tmp_path)
-    recipe = GPTQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None,
-                        offload=OffloadConfig(enabled=False))
-    loaded = GPTQModel.load(tmp_path, quantization=recipe, backend=BACKEND.TORCH, hub=HubConfig(offline=True),
-                           attn=EagerAttn(), dtypes=DtypeConfig(compute=torch.bfloat16))
-    row = {"pixel_values": torch.randn(2, 3, 72, 80), "interpolate_pos_encoding": torch.tensor([True, True])}
-    loaded.quantize(CalibrationConfig(dataset=[row], batch_size=1, min_length=1), backend=BACKEND.TORCH)
-    assert any(isinstance(layer, BaseQuantLinear) for layer in loaded.model.modules())
+    _verify_owl_calibration_interpolation(
+        tmp_path, native.vision_model.bfloat16(), lambda m: m.vision_model,
+    )
+
+
+@torch.inference_mode()
+def test_shared_vision_interpolation_across_paired_and_standalone_ports():
+    import numpy as np
+
+    import gptqmodel.models.definitions.blip as blip_def
+    import gptqmodel.models.definitions.siglip as sig_def
+    import gptqmodel.models.ports.blip.modeling as blip_mod
+    import gptqmodel.models.ports.native.siglip.modeling_siglip as sig_mod
+    from gptqmodel.models.definitions.altclip import AltCLIPQModel, AltCLIPVisionQModel
+    from gptqmodel.models.definitions.owlvit import OwlViTDualQModel
+    from gptqmodel.models.definitions.vit import resolve_vision_interpolation, with_vision_interpolation
+    from gptqmodel.models.definitions.xclip import XCLIPQModel, XCLIPVisionQModel
+    from gptqmodel.models.ports.altclip.configuration import AltCLIPConfig, AltCLIPVisionConfig
+    from gptqmodel.models.ports.altclip.modeling import AltCLIPModel, AltCLIPVisionModel
+    from gptqmodel.models.ports.blip.configuration import BlipConfig, BlipVisionConfig
+    from gptqmodel.models.ports.native.siglip.configuration_siglip import SiglipConfig, SiglipVisionConfig
+    from gptqmodel.models.ports.owlvit.modeling import OwlViTModel
+    from gptqmodel.models.ports.xclip.modeling import XCLIPConfig, XCLIPModel, XCLIPVisionConfig, XCLIPVisionModel
+
+    assert resolve_vision_interpolation({}) is None and resolve_vision_interpolation({"interpolate_pos_encoding": None}) is None
+    for val, expected in ((True, True), (np.bool_(False), False), (torch.tensor(True), True),
+                          (torch.tensor([[True, True]]), True), (torch.tensor([[False], [False]]), False),
+                          (np.array([[True, True]]), True), ([False, False], False)):
+        assert resolve_vision_interpolation({"interpolate_pos_encoding": val}) is expected
+    source = {"pixel_values": 1, "interpolate_pos_encoding": None}
+    assert with_vision_interpolation(source) == {"pixel_values": 1} and "interpolate_pos_encoding" in source
+    for bad in (torch.tensor([], dtype=torch.bool), torch.tensor([1, 1]), torch.ones((2, 2), dtype=torch.bool),
+                torch.tensor([[True, False], [False, True]]), torch.ones((1, 1, 2), dtype=torch.bool),
+                np.array([], dtype=bool), np.ones((2, 2), dtype=bool), [], [[True], [True]], [1], "true"):
+        with pytest.raises(ValueError, match="interpolate_pos_encoding"):
+            resolve_vision_interpolation({"interpolate_pos_encoding": bad})
+
+    v_tiny, t_tiny = dict(TINY["vision_config"], attn_implementation="eager"), dict(TINY["text_config"], attn_implementation="eager")
+    sig_cfg = SiglipConfig(attn_implementation="eager", vision_config=v_tiny, text_config=t_tiny)
+    alt_cfg = AltCLIPConfig(attn_implementation="eager", vision_config=v_tiny, projection_dim=32,
+                            text_config={"hidden_size": 32, "num_hidden_layers": 1, "num_attention_heads": 4,
+                                         "intermediate_size": 64, "vocab_size": 16, "project_dim": 32})
+    blip_v = {"hidden_size": 32, "intermediate_size": 64, "num_hidden_layers": 1, "num_attention_heads": 4,
+              "image_size": 64, "patch_size": 16}
+    blip_cfg = BlipConfig(attn_implementation="eager", vision_config=blip_v,
+                          text_config={"vocab_size": 32, "hidden_size": 32, "intermediate_size": 64,
+                                       "encoder_hidden_size": 32, "num_hidden_layers": 1, "num_attention_heads": 4})
+    x_v = dict(v_tiny, num_frames=2, mit_num_attention_heads=4, mit_num_hidden_layers=1, mit_intermediate_size=64)
+    x_cfg = XCLIPConfig(attn_implementation="eager", vision_config=x_v, text_config=t_tiny, projection_dim=32,
+                        prompt_layers=1, prompt_alpha=0.1, prompt_num_attention_heads=4, prompt_hidden_act="quick_gelu")
+    rect_img, native_img = torch.randn(2, 3, 72, 80), torch.randn(2, 3, 64, 64)
+    rect_vid, native_vid = torch.randn(2, 2, 3, 72, 80), torch.randn(2, 2, 3, 64, 64)
+    cases = (
+        (sig_def.SiglipQModel, sig_mod.SiglipModel(sig_cfg).eval(), lambda m: m.vision_model, rect_img, native_img, {}),
+        (sig_def.SiglipClassificationQModel, sig_mod.SiglipForImageClassification(sig_cfg).eval(), lambda m: m.vision_model, rect_img, native_img, {}),
+        (sig_def.SiglipVisionQModel, sig_mod.SiglipVisionModel(SiglipVisionConfig(**v_tiny)).eval(), lambda m: m, rect_img, native_img, {}),
+        (OwlViTDualQModel, OwlViTModel(OwlViTModel.config_class(**TINY)).eval(), lambda m: m.vision_model, rect_img, native_img, {}),
+        (AltCLIPQModel, AltCLIPModel(alt_cfg).eval(), lambda m: m.vision_model, rect_img, native_img, {}),
+        (AltCLIPVisionQModel, AltCLIPVisionModel(AltCLIPVisionConfig(**v_tiny)).eval(), lambda m: m.vision_model, rect_img, native_img, {}),
+        (blip_def.BlipQModel, blip_mod.BlipForConditionalGeneration(blip_cfg).eval(), lambda m: m.vision_model, rect_img, native_img,
+         {"input_ids": torch.tensor([[5, 7, 3], [5, 8, 3]])}),
+        (blip_def.BlipRetrievalQModel, blip_mod.BlipForImageTextRetrieval(blip_cfg).eval(), lambda m: m.vision_model, rect_img, native_img, {}),
+        (blip_def.BlipFeaturesQModel, blip_mod.BlipModel(blip_cfg).eval(), lambda m: m.vision_model, rect_img, native_img, {}),
+        (blip_def.BlipVQAQModel, blip_mod.BlipForQuestionAnswering(blip_cfg).eval(), lambda m: m.vision_model, rect_img, native_img, {}),
+        (blip_def.BlipVisionQModel, blip_mod.BlipVisionModel(BlipVisionConfig(**blip_v, attn_implementation="eager")).eval(), lambda m: m, rect_img, native_img, {}),
+        (XCLIPQModel, XCLIPModel(x_cfg).eval(), lambda m: m.vision_model, rect_vid, native_vid, {}),
+        (XCLIPVisionQModel, XCLIPVisionModel(XCLIPVisionConfig(**x_v)).eval(), lambda m: m, rect_vid, native_vid, {}),
+    )
+    for wrapper_cls, model, get_tower, pixels, native_pixels, extra in cases:
+        wrapper = object.__new__(wrapper_cls)
+        torch.nn.Module.__init__(wrapper)
+        wrapper.model = model
+        tower = get_tower(model)
+        captured, expected = [], []
+        h_ref = tower.encoder.layers[0].register_forward_pre_hook(lambda _m, a: expected.append(a[0].detach().clone()))
+        try:
+            tower(pixels.flatten(0, 1) if pixels.ndim == 5 and tower is not model else pixels, interpolate_pos_encoding=True)
+            tower(native_pixels.flatten(0, 1) if native_pixels.ndim == 5 and tower is not model else native_pixels)
+        finally:
+            h_ref.remove()
+        h_cap = tower.encoder.layers[0].register_forward_pre_hook(lambda _m, a: captured.append(a[0].detach().clone()))
+        try:
+            batch = {"pixel_values": pixels, "interpolate_pos_encoding": torch.tensor([True, True]), **extra}
+            wrapper.run_input_capture(batch, False, torch.device("cpu"))
+            wrapper.run_input_capture({"pixel_values": native_pixels, **extra}, False, torch.device("cpu"))
+            false_batch = {"pixel_values": native_pixels, "interpolate_pos_encoding": torch.tensor([False, False]), **extra}
+            wrapper.run_input_capture(false_batch, False, torch.device("cpu"))
+            torch.testing.assert_close(captured[0], expected[0])
+            for out in captured[1:3]:
+                torch.testing.assert_close(out, expected[1])
+            assert torch.equal(batch["interpolate_pos_encoding"], torch.tensor([True, True]))
+            captured.clear()
+            for mixed in (torch.tensor([True, False]), torch.tensor([False, True])):
+                with pytest.raises(ValueError, match="interpolate_pos_encoding"):
+                    wrapper.run_input_capture(
+                        {"pixel_values": native_pixels, "interpolate_pos_encoding": mixed, **extra},
+                        False, torch.device("cpu"))
+            assert not captured
+        finally:
+            h_cap.remove()
 
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])

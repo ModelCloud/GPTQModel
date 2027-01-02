@@ -7,7 +7,7 @@ from gptqmodel import capabilities as caps
 from ..local import LocalModelLoader
 from ..ports.clipseg.checkpoint import checkpoint_key as clip_key
 from .clip import CLIPTextQModel, text_checkpoint_key
-from .vit import ViTQModel
+from .vit import ViTQModel, capture_vision_tower, with_vision_interpolation
 from .vit_msn import ViTMSNQModel
 
 
@@ -43,7 +43,7 @@ class XCLIPQModel(ViTQModel):
         return self.model.text_model.embeddings.token_embedding
 
     def run_input_capture(self, example, use_cache, data_device):
-        return self.model.encode_frames(example["pixel_values"])
+        return capture_vision_tower(self.model.encode_frames, example)
 
 
 def vision_checkpoint_key(name):
@@ -66,9 +66,7 @@ class XCLIPVisionQModel(ViTMSNQModel):
     module_tree = XCLIPQModel.module_tree[1:]
 
     def run_input_capture(self, example, use_cache, data_device):
-        flags = example.get("interpolate_pos_encoding")
-        interpolate = bool(flags.all()) if flags is not None else False
-        return self.model(example["pixel_values"], interpolate_pos_encoding=interpolate)
+        return super().run_input_capture(with_vision_interpolation(example), use_cache, data_device)
 
 
 class XCLIPTextQModel(CLIPTextQModel):
