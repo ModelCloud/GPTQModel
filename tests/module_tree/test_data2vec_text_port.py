@@ -13,6 +13,7 @@ from gptqmodel.models.definitions.bert_decoders import Data2VecTextDecoderQModel
 from gptqmodel.models.definitions.data2vec_text import (
     Data2VecTextEncoderQModel,
     Data2VecTextMaskedLMQModel,
+    Data2VecTextQAQModel,
     Data2VecTextSequenceQModel,
     Data2VecTextTokenQModel,
 )
@@ -21,6 +22,7 @@ from gptqmodel.models.ports.bert.checkpoint import checkpoint_key
 from gptqmodel.models.ports.data2vec_text.modeling import (
     Data2VecTextConfig,
     Data2VecTextForMaskedLM,
+    Data2VecTextForQuestionAnswering,
     Data2VecTextForSequenceClassification,
     Data2VecTextForTokenClassification,
     Data2VecTextModel,
@@ -38,6 +40,7 @@ _CASES = [
     (Data2VecTextForMaskedLM, Data2VecTextMaskedLMQModel, 204),
     (Data2VecTextForSequenceClassification, Data2VecTextSequenceQModel, 201),
     (Data2VecTextForTokenClassification, Data2VecTextTokenQModel, 199),
+    (Data2VecTextForQuestionAnswering, Data2VecTextQAQModel, 199),
 ]
 
 
@@ -99,6 +102,10 @@ def test_data2vec_text_reference(tmp_path, checkpoint):
             [-100, 0, -100, -100, 1, 2, 0, -100],
             [-100, 3, -100, -100, 4, -100, -100, -100],
         ])
+    elif checkpoint.config.architectures == ["Data2VecTextForQuestionAnswering"]:
+        flags["start_positions"] = torch.tensor([[4], [4]])
+        assert model.model(**batch, **flags).loss is None
+        flags["end_positions"] = torch.tensor([[6], [99]])
     actual = model.model(**batch, **flags)
     expected = checkpoint(**batch, **flags)
     assert actual.keys() == expected.keys()
