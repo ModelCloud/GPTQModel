@@ -22,12 +22,12 @@ from gptqmodel.models.definitions.big_bird import BigBirdEncoderQModel
 from gptqmodel.models.ports.native.auto import NativeModel
 
 
-def checkpoint(path, architecture="BigBirdModel", *, tied=True, mode="block_sparse", bias=True, rescale=False):
+def checkpoint(path, architecture="BigBirdModel", *, num_labels=2, tied=True, mode="block_sparse", bias=True, rescale=False):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
     config = oracle.BigBirdConfig(
         vocab_size=64, hidden_size=32, intermediate_size=64, num_attention_heads=4,
         max_position_embeddings=64, num_hidden_layers=2, block_size=2, num_random_blocks=2,
-        tie_word_embeddings=tied, attention_type=mode, use_bias=bias, rescale_embeddings=rescale, attn_implementation="eager",
+        num_labels=num_labels, tie_word_embeddings=tied, attention_type=mode, use_bias=bias, rescale_embeddings=rescale, attn_implementation="eager",
     )
     reference = getattr(oracle, architecture)(config).eval()
     reference.save_pretrained(path)
@@ -87,7 +87,26 @@ def test_big_bird_masked_prediction(tmp_path, tied):
         torch.testing.assert_close(actual[key], expected[key])
 
 
-@pytest.mark.parametrize("architecture", ["BigBirdModel", "BigBirdForMaskedLM"])
+@pytest.mark.parametrize("num_labels, labels", [
+    (1, torch.tensor([0.2, 0.8])),
+    (3, torch.tensor([2, 0])),
+    (2, torch.tensor([[1., 1.], [0., 1.]])),
+])
+@torch.inference_mode()
+def test_big_bird_sequence_scores(tmp_path, num_labels, labels):
+    architecture = "BigBirdForSequenceClassification"
+    reference, batch = checkpoint(tmp_path, architecture, num_labels=num_labels)
+    definition = BigBirdDecoderQModel.for_architecture([architecture])
+    model = definition.loader.load(tmp_path, attn_implementation="eager").eval()
+    batch.update(labels=labels, output_hidden_states=True, output_attentions=True)
+    actual, expected = model(**batch), reference(**batch)
+    for key in ("loss", "logits", "hidden_states", "attentions"):
+        torch.testing.assert_close(actual[key], expected[key])
+
+
+@pytest.mark.parametrize("architecture", [
+    "BigBirdModel", "BigBirdForMaskedLM", "BigBirdForSequenceClassification",
+])
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_big_bird_packing(tmp_path, method, architecture):
     _, batch = checkpoint(tmp_path, architecture)
@@ -105,7 +124,7 @@ def test_big_bird_packing(tmp_path, method, architecture):
     targets = {name for name, mod in packed.model.named_modules() if hasattr(mod, "qweight")}
     assert len(targets) == 12
     assert all(name.startswith(prefix + "encoder.layer.") for name in targets)
-    if prefix:
+    if architecture == "BigBirdForMaskedLM":
         assert packed.model.get_input_embeddings().weight is packed.model.get_output_embeddings().weight
     with torch.inference_mode():
         torch.testing.assert_close(packed(**batch).to_tuple(), wrapped(**batch).to_tuple(), atol=0, rtol=0)
