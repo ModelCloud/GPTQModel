@@ -740,6 +740,13 @@ and context as a pair. Use `start_logits` and `end_logits` to select an
 ordered span within the context. Supply both `start_positions` and
 `end_positions` for the loss.
 
+For multiple choice, load an `ErnieForMultipleChoice` checkpoint such as
+[ERNIE 2.0 English](https://huggingface.co/daze-unlv/nghuyong-ernie-2.0-base-en/tree/48fa1854b8acc3ebdc31e10097125d9dcd2c00e0).
+Pair each prompt with each candidate, then group the padded token IDs,
+masks and segment IDs into `[batch, choices, tokens]` for calibration
+and inference. The model returns one score per choice. Pass one
+zero-based choice index per example as `labels` to compute the loss.
+
 For masked-token prediction, load an `ErnieForMaskedLM` checkpoint such as
 the [ERNIE 3.0 Chinese safetensors conversion](https://huggingface.co/nghuyong/ernie-3.0-base-zh/tree/be1c25ce81315ef12b16b47aee74ab902a63bb93).
 Read `logits` at the input mask positions. Optional `labels` align with

@@ -15,6 +15,7 @@ from ..runtime import (
     can_return_tuple,
 )
 from ..runtime.loss import ForSequenceClassificationLoss, aligned_cross_entropy
+from ..runtime.multiple_choice import flatten_choices, multiple_choice_output
 
 
 class ErnieModel(_Backbone):
@@ -144,3 +145,30 @@ class ErnieForQuestionAnswering(GenericForQuestionAnswering, RobertaModelBase):
             task_type_ids=task_type_ids, position_ids=position_ids, inputs_embeds=inputs_embeds,
             start_positions=start_positions, end_positions=end_positions, **kwargs,
         )
+
+
+class ErnieForMultipleChoice(ErnieModelBase):
+    def __init__(self, config):
+        super().__init__(config, add_pooling_layer=True)
+        self.dropout = nn.Dropout(
+            config.hidden_dropout_prob if config.classifier_dropout is None else config.classifier_dropout
+        )
+        self.classifier = nn.Linear(config.hidden_size, 1)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, task_type_ids=None,
+                position_ids=None, inputs_embeds=None, labels=None, **kwargs):
+        # ERNIE also accepts task IDs in flattened candidate order.
+        tokens = input_ids if input_ids is not None else inputs_embeds
+        if task_type_ids is not None and task_type_ids.ndim == 2 and tokens is not None and tokens.ndim >= 3:
+            if task_type_ids.shape != (tokens.shape[0] * tokens.shape[1], tokens.shape[2]):
+                raise ValueError("task_type_ids must supply one ID per candidate token")
+            task_type_ids = task_type_ids.reshape(tokens.shape[:3])
+        choices, inputs = flatten_choices(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            position_ids=position_ids, inputs_embeds=inputs_embeds, task_type_ids=task_type_ids,
+        )
+        encoded = self.ernie(**inputs, **kwargs)
+        scores = self.classifier(self.dropout(encoded.pooler_output))
+        return multiple_choice_output(scores, choices, encoded, labels)
