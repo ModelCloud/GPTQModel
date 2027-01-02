@@ -73,7 +73,19 @@ class DistilBertTokenQModel(DistilBertTaskQModel):
     )
 
 
+class DistilBertQAQModel(DistilBertTaskQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        DistilBertQModel.loader,
+        model_class="gptqmodel.models.ports.distilbert.modeling.DistilBertForQuestionAnswering",
+    )
+
+
 def distilbert_definition(architectures):
+    if architectures == ["DistilBertForQuestionAnswering"]:
+        return DistilBertQAQModel
     if architectures == ["DistilBertForTokenClassification"]:
         return DistilBertTokenQModel
     if architectures == ["DistilBertForSequenceClassification"]:

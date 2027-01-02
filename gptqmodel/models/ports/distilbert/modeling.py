@@ -11,6 +11,7 @@ from ..native.roberta.modeling_roberta import RobertaEncoder, RobertaModelBase
 from ..runtime import (
     BaseModelOutput,
     MaskedLMOutput,
+    QuestionAnsweringModelOutput,
     SequenceClassifierOutput,
     TokenClassifierOutput,
     can_return_tuple,
@@ -42,6 +43,7 @@ class DistilBertConfig(ModelingConfig):
     activation: str = "gelu"
     dropout: float = 0.1
     seq_classif_dropout: float = 0.2
+    qa_dropout: float = 0.1
     attention_dropout: float = 0.1
     max_position_embeddings: int = 512
     sinusoidal_pos_embds: bool = False
@@ -180,5 +182,29 @@ class DistilBertForTokenClassification(DistilBertTaskModel):
         logits = self.classifier(self.dropout(encoded.last_hidden_state))
         return TokenClassifierOutput(
             logits=logits, loss=None if labels is None else aligned_cross_entropy(logits, labels),
+            hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
+
+
+class DistilBertForQuestionAnswering(DistilBertTaskModel):
+    def __init__(self, config):
+        super().__init__(config)
+        if config.labels != 2:
+            raise ValueError("DistilBERT question answering requires two span scores per token")
+        self.dropout = nn.Dropout(config.qa_dropout)
+        self.qa_outputs = nn.Linear(config.hidden_size, 2)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, inputs_embeds=None, start_positions=None,
+                end_positions=None, **kwargs):
+        encoded = self.distilbert(
+            input_ids=input_ids, attention_mask=attention_mask, inputs_embeds=inputs_embeds, **kwargs,
+        )
+        scores = self.qa_outputs(self.dropout(encoded.last_hidden_state))
+        start_logits, end_logits = scores.unbind(-1)
+        loss = self.loss_function(start_logits, end_logits, start_positions, end_positions)
+        return QuestionAnsweringModelOutput(
+            loss=loss, start_logits=start_logits.contiguous(), end_logits=end_logits.contiguous(),
             hidden_states=encoded.hidden_states, attentions=encoded.attentions,
         )
