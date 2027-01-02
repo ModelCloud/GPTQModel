@@ -10,7 +10,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import FLASH
 from gptqmodel_torch.attention import doge_attn_bias
-from gptqmodel_torch.execution_traits import TOKEN_FORWARD
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, Objective
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..native.llama.configuration_llama import LlamaConfig
@@ -23,7 +23,7 @@ from ..native.qwen3_moe.modeling_qwen3_moe import (
     apply_rotary_pos_emb,
     eager_attn_forward,
 )
-from ..runtime import GradientCheckpointingLayer, OutputRecorder, capture_outputs
+from ..runtime import GenericForSequenceClassification, GradientCheckpointingLayer, OutputRecorder, capture_outputs
 
 
 class DogeConfig(LlamaConfig):
@@ -157,3 +157,13 @@ class DogeForCausalLM(Qwen3MoeForCausalLM):
         self.routed_experts = config.experts
         self.experts_per_token = config.experts_per_token
         self.post_init()
+
+
+class DogeForSequenceClassification(GenericForSequenceClassification, Qwen3MoeModelBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
+    config_class = DogeConfig
+    base_model_class = DogeModel
+    supports_experts = False
+    no_split_modules = DogeModel.no_split_modules
+    _can_record_outputs = DogeModel._can_record_outputs
+    attn_features = DogeModel.attn_features

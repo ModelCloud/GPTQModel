@@ -402,7 +402,7 @@ from .definitions.decoder_variants import (  # noqa: E402
     YoutuQModel,
 )
 from .definitions.differential import BitNetQModel, DiffLlamaQModel  # noqa: E402
-from .definitions.doge import DogeQModel  # noqa: E402
+from .definitions.doge import DogeClassificationQModel, DogeQModel  # noqa: E402
 from .definitions.emu3 import Emu3DecoderQModel  # noqa: E402
 from .definitions.exaone_moe import ExaoneMoeQModel  # noqa: E402
 from .definitions.flex_olmo import FlexOlmoQModel  # noqa: E402
@@ -1470,6 +1470,9 @@ DEFINITION_ROUTES = {
     }),
     "cvt": exact_head({
         "CvtModel": CvtFeaturesQModel,
+    }),
+    "doge": exact_head({
+        "DogeForSequenceClassification": DogeClassificationQModel,
     }),
     "d_fine": exact_head({
         "DFineModel": DFineFeaturesQModel,
