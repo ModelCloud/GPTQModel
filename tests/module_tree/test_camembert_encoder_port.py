@@ -8,32 +8,41 @@ import torch
 
 from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, PlacementConfig
 from gptqmodel.models.definitions.bert_decoders import CamembertDecoderQModel
-from gptqmodel.models.definitions.camembert import CamembertEncoderQModel
+from gptqmodel.models.definitions.camembert import CamembertEncoderQModel, CamembertMaskedLMQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.bert.checkpoint import checkpoint_key
-from gptqmodel.models.ports.camembert.modeling import CamembertConfig, CamembertModel
+from gptqmodel.models.ports.camembert.modeling import CamembertConfig, CamembertForMaskedLM, CamembertModel
 from gptqmodel_torch.tokenization.engines.sentencepiece_model_pb2 import CONTROL, NORMAL, UNKNOWN, ModelProto
 from tests.module_tree.test_roberta_encoder_port import _PROJECTIONS, _options
 
 
-def test_camembert_plan():
+_CASES = [
+    (CamembertModel, CamembertEncoderQModel, 199),
+    (CamembertForMaskedLM, CamembertMaskedLMQModel, 204),
+]
+
+
+@pytest.mark.parametrize("architecture, definition, tensors", _CASES)
+def test_camembert_plan(architecture, definition, tensors):
+    names = [architecture.__name__]
     select = CamembertDecoderQModel.for_architecture
-    assert select(["CamembertModel"]) is CamembertEncoderQModel
+    assert select(names) is definition
     assert select(["CamembertForCausalLM"]) is CamembertDecoderQModel
-    assert select(["CamembertModel"], is_decoder=True) is CamembertDecoderQModel
-    assert select(["CamembertModel"], add_cross_attention=True) is CamembertDecoderQModel
+    assert select(names, is_decoder=True) is CamembertDecoderQModel
+    assert select(names, add_cross_attention=True) is CamembertDecoderQModel
     assert select(None) is CamembertDecoderQModel
     with torch.device("meta"):
-        model = CamembertModel(CamembertConfig())
-    assert len(model.state_dict()) == 199
-    plan = ModulePlan.from_tree(CamembertEncoderQModel.module_tree)
-    for layer in model.encoder.layer:
+        model = architecture(CamembertConfig())
+    assert len(model.state_dict()) == tensors
+    plan = ModulePlan.from_tree(definition.module_tree)
+    backbone = getattr(model, "roberta", model)
+    for layer in backbone.encoder.layer:
         owners = {key.rpartition(".")[0] for key in layer.state_dict()}
         assert {name for name in owners if plan.find(name).quantize} == _PROJECTIONS
 
 
-@pytest.fixture
-def checkpoint(tmp_path):
+@pytest.fixture(params=[architecture.__name__ for architecture, _, _ in _CASES])
+def checkpoint(tmp_path, request):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
     config = oracle.CamembertConfig(
         vocab_size=32, hidden_size=32, num_hidden_layers=2, num_attention_heads=4,
@@ -42,7 +51,7 @@ def checkpoint(tmp_path):
     )
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(53)
-        reference = oracle.CamembertModel(config).eval()
+        reference = getattr(oracle, request.param)(config).eval()
     reference.save_pretrained(tmp_path)
     proto = ModelProto()
     proto.trainer_spec.unk_id = 0
@@ -63,10 +72,15 @@ def _batch(model):
 @torch.inference_mode()
 def test_camembert_reference(tmp_path, checkpoint):
     model = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), **_options(torch.float32))
-    assert isinstance(model, CamembertEncoderQModel)
+    assert type(model) is CamembertDecoderQModel.for_architecture(checkpoint.config.architectures)
     batch = _batch(model)
     assert batch["input_ids"].tolist() == [[5, 7, 8, 6], [5, 9, 6, 1]]
     options = {"output_hidden_states": True, "output_attentions": True}
+    if isinstance(model, CamembertMaskedLMQModel):
+        labels = torch.full_like(batch["input_ids"], -100)
+        labels[:, 1] = batch["input_ids"][:, 1]
+        batch["input_ids"][:, 1] = model.tokenizer.mask_token_id
+        options["labels"] = labels
     actual = model.model(**batch, **options)
     expected = checkpoint(**batch, **options)
     assert actual.keys() == expected.keys()
@@ -84,8 +98,14 @@ def test_camembert_round_trip(tmp_path, checkpoint, recipe):
     model.quantize(CalibrationConfig(dataset=[dict(batch)], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     model.save(tmp_path / "packed")
     packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
-    assert isinstance(packed, CamembertEncoderQModel)
-    targets = {f"encoder.layer.{i}.{leaf}" for i in range(2) for leaf in _PROJECTIONS}
+    assert type(packed) is CamembertDecoderQModel.for_architecture(checkpoint.config.architectures)
+    prefix = ""
+    if isinstance(packed, CamembertMaskedLMQModel):
+        prefix = "roberta."
+        head = packed.model.lm_head
+        assert head.decoder.weight is packed.model.roberta.get_input_embeddings().weight
+        assert head.decoder.bias is head.bias
+    targets = {f"{prefix}encoder.layer.{i}.{leaf}" for i in range(2) for leaf in _PROJECTIONS}
     assert {key for key, layer in packed.model.named_modules() if hasattr(layer, "qweight")} == targets
     weights = packed.model.state_dict()
     for key, value in checkpoint.state_dict().items():
