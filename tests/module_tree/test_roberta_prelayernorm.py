@@ -31,6 +31,7 @@ from gptqmodel.models.definitions.roberta_prelayernorm import (
 from gptqmodel.models.definitions.xlm_roberta_xl import (
     XLMRobertaXLEncoderQModel,
     XLMRobertaXLMaskedLMQModel,
+    XLMRobertaXLMultipleChoiceQModel,
     XLMRobertaXLQuestionAnsweringQModel,
     XLMRobertaXLSequenceClassificationQModel,
     XLMRobertaXLTokenClassificationQModel,
@@ -96,6 +97,7 @@ def test_prelayernorm_encoder_plan():
 _XL_TASKS = {
     "XLMRobertaXLModel": XLMRobertaXLEncoderQModel,
     "XLMRobertaXLForMaskedLM": XLMRobertaXLMaskedLMQModel,
+    "XLMRobertaXLForMultipleChoice": XLMRobertaXLMultipleChoiceQModel,
     "XLMRobertaXLForQuestionAnswering": XLMRobertaXLQuestionAnsweringQModel,
     "XLMRobertaXLForTokenClassification": XLMRobertaXLTokenClassificationQModel,
     "XLMRobertaXLForSequenceClassification": XLMRobertaXLSequenceClassificationQModel,
@@ -137,7 +139,7 @@ def _options(dtype):
 
 
 def _batch(wrapper):
-    if isinstance(wrapper, RobertaPreLayerNormMultipleChoiceQModel):
+    if isinstance(wrapper, (RobertaPreLayerNormMultipleChoiceQModel, XLMRobertaXLMultipleChoiceQModel)):
         pairs = wrapper.tokenizer(
             ["a"] * 3 + ["b"] * 3, text_pair=["a", "b", "ab", "ba", "a", "b"], padding=True, return_tensors="pt",
         )
@@ -173,7 +175,7 @@ def test_prelayernorm_encoder_reference(tmp_path, checkpoint, attn):
         outputs["start_positions"] = torch.tensor([[5], [99]])
         outputs["end_positions"] = torch.tensor([[6], [99]])
         assert wrapper.model(**batch, start_positions=outputs["start_positions"]).loss is None
-    elif architecture == "RobertaPreLayerNormForMultipleChoice":
+    elif architecture in {"RobertaPreLayerNormForMultipleChoice", "XLMRobertaXLForMultipleChoice"}:
         assert wrapper.model.base_model.pooler is not None
         outputs["labels"] = torch.tensor([0, 2])
         with pytest.raises(ValueError, match="attention_mask"):

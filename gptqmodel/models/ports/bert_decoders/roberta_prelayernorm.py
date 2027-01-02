@@ -172,7 +172,7 @@ class RobertaPreLayerNormForMultipleChoice(RobertaPreLayerNormModelBase):
             input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
             position_ids=position_ids, inputs_embeds=inputs_embeds,
         )
-        encoded = self.roberta_prelayernorm(**inputs, **kwargs)
+        encoded = self.base_model(**inputs, **kwargs)
         scores = self.classifier(self.dropout(encoded.pooler_output))
         return multiple_choice_output(scores, choices, encoded, labels)
 
@@ -211,3 +211,9 @@ class XLMRobertaXLForQuestionAnswering(RobertaPreLayerNormForQuestionAnswering):
         if config.labels != 2:
             raise ValueError("XLM-RoBERTa XL requires two span labels")
         return XLMRobertaXLModel(config, add_pooling_layer=False)
+
+
+class XLMRobertaXLForMultipleChoice(RobertaPreLayerNormForMultipleChoice):
+    config_class = XLMRobertaXLConfig
+    backbone_class = XLMRobertaXLModel
+    base_model_prefix = "roberta"
