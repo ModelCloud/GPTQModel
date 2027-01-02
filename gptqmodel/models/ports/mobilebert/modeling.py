@@ -25,6 +25,7 @@ from ..runtime import (
     merge_with_config_defaults,
 )
 from ..runtime.loss import ForSequenceClassificationLoss, aligned_cross_entropy
+from ..runtime.multiple_choice import flatten_choices, multiple_choice_output
 
 
 class MobileBertConfig(BertConfig):
@@ -334,3 +335,20 @@ class MobileBertForQuestionAnswering(GenericForQuestionAnswering, RobertaModelBa
             position_ids=position_ids, inputs_embeds=inputs_embeds,
             start_positions=start_positions, end_positions=end_positions, **kwargs,
         )
+
+
+class MobileBertForMultipleChoice(MobileBertTaskModel):
+    def __init__(self, config):
+        super().__init__(config, add_pooling_layer=True)
+        dropout = config.hidden_dropout_prob if config.classifier_dropout is None else config.classifier_dropout
+        self.dropout = nn.Dropout(dropout)
+        self.classifier = nn.Linear(config.hidden_size, 1)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, labels=None, **kwargs):
+        choices, inputs = flatten_choices(input_ids, attention_mask, token_type_ids, position_ids, inputs_embeds)
+        encoded = self.mobilebert(**inputs, **kwargs)
+        scores = self.classifier(self.dropout(encoded.pooler_output))
+        return multiple_choice_output(scores, choices, encoded, labels)

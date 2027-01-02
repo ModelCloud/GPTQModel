@@ -2219,6 +2219,10 @@ transformer stage are packed. The atrous pyramid and pixel classifier stay dense
 
 ### MobileBERT encoder
 
+For multiple choice, load `daze-unlv/google-mobilebert-uncased` as `MobileBertForMultipleChoice`.
+Supply a batch of candidate sequences for each example. The dense classifier
+returns one score per candidate.
+
 For extractive question answering, load a `MobileBertForQuestionAnswering` checkpoint
 such as `csarron/mobilebert-uncased-squad-v2`. The dense head scores the start and
 end of an answer span for each question and passage pair.

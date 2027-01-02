@@ -95,7 +95,18 @@ class MobileBertQuestionAnsweringQModel(MobileBertQModel):
     lm_head = "qa_outputs"
 
 
+class MobileBertMultipleChoiceQModel(MobileBertSequenceQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+    loader = replace(
+        MobileBertQModel.loader,
+        model_class="gptqmodel.models.ports.mobilebert.modeling.MobileBertForMultipleChoice",
+    )
+
+
 def mobilebert_definition(architectures):
+    if architectures == ["MobileBertForMultipleChoice"]:
+        return MobileBertMultipleChoiceQModel
     if architectures == ["MobileBertForQuestionAnswering"]:
         return MobileBertQuestionAnsweringQModel
     if architectures == ["MobileBertForTokenClassification"]:

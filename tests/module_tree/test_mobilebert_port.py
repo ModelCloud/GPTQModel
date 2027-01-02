@@ -17,6 +17,7 @@ from gptqmodel import (
 )
 from gptqmodel.models.definitions.mobilebert import (
     MobileBertMaskedQModel,
+    MobileBertMultipleChoiceQModel,
     MobileBertQModel,
     MobileBertQuestionAnsweringQModel,
     MobileBertSequenceQModel,
@@ -25,6 +26,7 @@ from gptqmodel.models.definitions.mobilebert import (
 )
 from gptqmodel.models.ports.mobilebert.modeling import (
     MobileBertForMaskedLM,
+    MobileBertForMultipleChoice,
     MobileBertForQuestionAnswering,
     MobileBertForSequenceClassification,
     MobileBertForTokenClassification,
@@ -44,6 +46,7 @@ def test_mobilebert_selection():
 @pytest.mark.parametrize("native,definition", [
     (MobileBertModel, MobileBertQModel),
     (MobileBertForMaskedLM, MobileBertMaskedQModel),
+    (MobileBertForMultipleChoice, MobileBertMultipleChoiceQModel),
     (MobileBertForQuestionAnswering, MobileBertQuestionAnsweringQModel),
     (MobileBertForSequenceClassification, MobileBertSequenceQModel),
     (MobileBertForTokenClassification, MobileBertTokenQModel),
@@ -61,6 +64,8 @@ def test_mobilebert_reload(tmp_path, method, native, definition):
     cpu = PlacementConfig(device="cpu")
     ids = torch.tensor([[2, 6, 5, 3, 7, 3], [2, 4, 3, 8, 3, 0]])
     batch = {"input_ids": ids, "attention_mask": ids.ne(0).long(), "token_type_ids": torch.tensor([[0, 0, 0, 1, 1, 1]] * 2)}
+    if native is MobileBertForMultipleChoice:
+        batch = {k: torch.stack((v, v.flip(0), v), dim=1) for k, v in batch.items()}
     options = {"backend": BACKEND.TORCH, "hub": HubConfig(offline=True), "attn": EagerAttn()}
     dense = GPTQModel.load(tmp_path, placement=cpu, dtypes=DtypeConfig(compute=torch.float32), **options)
     assert type(dense.model) is native
@@ -72,7 +77,7 @@ def test_mobilebert_reload(tmp_path, method, native, definition):
             assert dense.model.mobilebert.pooler is None
             flags["start_positions"] = torch.tensor([[2], [8]])
             flags["end_positions"] = torch.tensor([[4], [9]])
-        elif native is MobileBertForSequenceClassification:
+        elif native in (MobileBertForSequenceClassification, MobileBertForMultipleChoice):
             flags["labels"] = torch.tensor([0, 1])
         elif native is MobileBertForTokenClassification:
             assert dense.model.mobilebert.pooler is None
@@ -94,7 +99,7 @@ def test_mobilebert_reload(tmp_path, method, native, definition):
     elif native is MobileBertForQuestionAnswering:
         for name, value in reference.qa_outputs.state_dict().items():
             torch.testing.assert_close(packed.model.qa_outputs.state_dict()[name], value.bfloat16(), atol=0, rtol=0)
-    elif native in (MobileBertForSequenceClassification, MobileBertForTokenClassification):
+    elif native in (MobileBertForSequenceClassification, MobileBertForTokenClassification, MobileBertForMultipleChoice):
         for name, value in reference.classifier.state_dict().items():
             torch.testing.assert_close(packed.model.classifier.state_dict()[name], value.bfloat16(), atol=0, rtol=0)
     leaves = (
