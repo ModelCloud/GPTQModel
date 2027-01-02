@@ -566,3 +566,37 @@ def test_processor_fp32_diff_owns_copy_and_does_not_mutate_source(device):
     assert _bit_equal(replay, replay_bits), "replay weight was mutated by _w_wq_diff"
     assert _bit_equal(diff, expected)
     assert diff.untyped_storage().data_ptr() != source.untyped_storage().data_ptr()
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_initialize_codes_releases_assignment_before_next_fit(monkeypatch, device):
+    weight = torch.arange(512, device=device, dtype=torch.float32).reshape(16, 32)
+    scales = torch.ones(16, device=device)
+    options = {
+        "num_codebooks": 3,
+        "codebook_size": 8,
+        "in_group_size": 8,
+        "kmeans_iters": 1,
+        "kmeans_seed": 42,
+        "kmeans_sample_limit": 32,
+    }
+    expected = AQLM._initialize_codes(None, weight, scales, **options)
+    fit = aqlm_module._fit_kmeans
+    assign = aqlm_module._assign_centers
+    assignments = []
+
+    def record_assignment(vectors, centers):
+        result = assign(vectors, centers)
+        if vectors.shape[0] == 64:
+            assignments.append(weakref.ref(result))
+        return result
+
+    def check_fit(*args, **kwargs):
+        assert all(ref() is None for ref in assignments)
+        return fit(*args, **kwargs)
+
+    monkeypatch.setattr(aqlm_module, "_assign_centers", record_assignment)
+    monkeypatch.setattr(aqlm_module, "_fit_kmeans", check_fit)
+    actual = AQLM._initialize_codes(None, weight, scales, **options)
+    assert len(assignments) == 3
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
