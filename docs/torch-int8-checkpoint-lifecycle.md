@@ -201,7 +201,7 @@ This removes K × N temporary bytes for multiple oversized groups.
 
 ## Ordered groups with different aligned widths
 
-When packed words contain exactly K channels and stable sorting leaves them
+When packed words cover K channels and stable sorting leaves them
 in place, a tile can stream through any number of unequal panels. Each
 completed panel receives -128 in its padding columns. Empty groups advance
 the group index without consuming input or storage. Offsets count elements
@@ -217,5 +217,24 @@ flowchart LR
     C --> F
 ```
 
-Permuted inputs, incomplete packed words and uniform panels with padding
-retain the scatter path. Checkpoint release still requires exact recovery.
+## Ordered groups with padding
+
+A short last group can share the aligned width of all earlier groups.
+The same writer fills the final panels and returns a dense view without
+offset metadata. For example, 252 channels in groups of 32 need four
+padding columns at the end of the eighth panel.
+
+```mermaid
+flowchart LR
+    A["Decode logical channels only"] --> B["Before: stage all ordered codes"]
+    B --> C["Transpose and pad into dense panels"]
+    A --> D["After: write and pad final panels directly"]
+    D --> E["View as groups by outputs by width"]
+    E --> F["Verify checkpoint reconstruction"]
+    C --> F
+```
+
+Both layouts trim the last decoded tile to K channels before writing.
+The final checkpoint word can contain unused lanes with nonzero bytes.
+Exact reconstruction still gates release, so those bytes survive export.
+Permuted inputs and unexpected packed row counts retain the scatter path.
