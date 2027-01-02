@@ -3456,6 +3456,14 @@ returns 3,601 token states and a pooled class vector. GPTQ and plain AWQ pack
 
 ### OWLv2 Base Patch16 Ensemble
 
+For image–text similarity, load a standalone `Owlv2Model` checkpoint with
+`model_type="owlv2"`, `architectures=["Owlv2Model"]`, both towers, both
+projections, the learned logit scale and the OWLv2 processor and tokenizer
+files. Pass `input_ids`, `attention_mask` and `pixel_values` to obtain
+normalized embeddings and similarity logits. The image and query batches
+can differ in size. Calibrate GPTQ or AWQ with pixel batches. Only the
+vision encoder attention and MLP projections are packed. AWQ uses no folds.
+
 Load [google/owlv2-base-patch16-ensemble](https://huggingface.co/google/owlv2-base-patch16-ensemble/tree/cfd3195ba4ea9592eec887ded089f4c08eff231d)
 with `GPTQModel.load("google/owlv2-base-patch16-ensemble", placement=PlacementConfig(device="cpu"))`.
 Use the [OWL-ViT text query workflow](#owl-vit-base-patch32). Tokenicer handles
