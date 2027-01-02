@@ -365,7 +365,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [WavLM encoder](#wavlm-encoder), [WavLM CTC](#wavlm-ctc), [WavLM XVector](#wavlm-xvector), [WavLM sequence classification](#wavlm-sequence-classification), [WavLM frame classification](#wavlm-frame-classification) | `wavlm` |
 | Whisper audio-to-text, standalone decoder and audio classification | `whisper` |
 | T5 and FLAN-T5 | `t5` |
-| mT5 | `mt5` |
+| [mT5](#t5-flan-t5-and-mt5) | `mt5` |
 | UMT5 | `umt5` |
 | [Switch Transformers](#switch-transformers) | `switch_transformers` |
 | [Longformer](#longformer) | `longformer` |
@@ -6856,6 +6856,12 @@ Provide `start_positions` and `end_positions` together for span loss. GPTQ
 and plain AWQ pack the decoder projections and keep the span head dense.
 CPU parity used T5 Small with a seeded span head. Answer quality requires
 a trained head.
+
+For mT5 features, load an `MT5Model` export with its tokenizer. Provide
+source and decoder token IDs and read `encoder_last_hidden_state` and
+`last_hidden_state`. GPTQ and AWQ pack the decoder projections and retain
+the encoder and shared embedding in floating point. For generation, use
+`MT5ForConditionalGeneration`.
 
 For `google/mt5-small` and `google/mt5-base`, pass the safetensors revision to
 `GPTQModel.load`. The default branches carry legacy ZIP archives with tensor
