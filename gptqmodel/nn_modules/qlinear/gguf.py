@@ -2403,6 +2403,17 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
     def _weight_to_matrix(self, linear: nn.Module) -> torch.Tensor:
         return _weight_to_matrix(linear)
 
+    def _pad_pack_rows(self, weight: torch.Tensor) -> torch.Tensor:
+        if weight.shape[1] == self.padded_in_features:
+            return weight
+        if self.gguf_tensor_qtype in _GGUF_SIGN_ONLY_TYPE_INFO:
+            return _pad_sign_only_tail(
+                weight,
+                padded_in_features=self.padded_in_features,
+                block_size=self.gguf_block_size,
+            )
+        return torch.nn.functional.pad(weight, (0, self.padded_in_features - weight.shape[1]))
+
     def _pack_weight_tensor(
         self,
         linear: nn.Module,
@@ -2411,21 +2422,21 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
     ) -> torch.Tensor:
         source = self._weight_to_matrix(linear)
         # Stage FP32 only for the rows the NumPy packer is about to consume.
-        # Smoothing, padding and MLX retain their whole-matrix preparation.
+        # Smoothing and MLX retain their whole-matrix preparation.
         if (
             smooth is None
             and source.device.type in ("cpu", "cuda")
             and source.dtype in (torch.float16, torch.bfloat16)
             and source.ndim == 2
-            and source.shape[1] == self.padded_in_features
+            and source.shape[1] <= self.padded_in_features
             and source.numel() > _GGUF_PACK_CHUNK_ELEMENTS
             and not _mlx_quantization_available()
         ):
-            chunk_rows = max(1, _GGUF_PACK_CHUNK_ELEMENTS // source.shape[1])
+            chunk_rows = max(1, _GGUF_PACK_CHUNK_ELEMENTS // self.padded_in_features)
             packed = np.empty((source.shape[0], self._bytes_per_row()), dtype=np.uint8)
             for start in range(0, source.shape[0], chunk_rows):
                 rows = source[start:start + chunk_rows]
-                weight = to_cpu(rows, dtype=torch.float32).contiguous()
+                weight = self._pad_pack_rows(to_cpu(rows, dtype=torch.float32)).contiguous()
                 packed[start:start + chunk_rows] = _gguf_quantize(weight.numpy(), self.gguf_tensor_qtype)
                 del weight
             return torch.from_numpy(packed)
@@ -2437,17 +2448,7 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
             group_size=self.smooth_block_size(),
             maxq=2 ** int(self.bits) - 1,
         )
-        if weight.shape[1] != self.padded_in_features:
-            if self.gguf_tensor_qtype in _GGUF_SIGN_ONLY_TYPE_INFO:
-                weight = _pad_sign_only_tail(
-                    weight,
-                    padded_in_features=self.padded_in_features,
-                    block_size=self.gguf_block_size,
-                )
-            else:
-                weight = torch.nn.functional.pad(weight, (0, self.padded_in_features - weight.shape[1]))
-
-        weight = weight.contiguous()
+        weight = self._pad_pack_rows(weight).contiguous()
         if (
             _mlx_quantization_available()
             and self.gguf_tensor_qtype in MLX_GGUF_QTYPES
