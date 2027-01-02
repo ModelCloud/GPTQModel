@@ -903,6 +903,12 @@ in the input and read `model(**inputs).logits` at the masked token positions.
 Labels align with the input tokens. Use `-100` for unscored positions.
 The masked language model keeps its prediction head dense by default.
 
+For `Data2VecTextForSequenceClassification`, pass a second sentence with
+`text_pair` for paired tasks. Read `model(**inputs).logits` for one vector
+per example. The classifier uses the first token and stays dense by default.
+Use class indices for single-label tasks, floating target vectors for
+multilabel tasks, or scalar targets for regression.
+
 Tokenize with `inputs = model.tokenizer(texts, padding=True, return_tensors="pt")`
 and read `model(**inputs).last_hidden_state` for token features or
 `pooler_output` for pooled features. Use token IDs and masks for calibration.
