@@ -113,7 +113,7 @@ def _vision_equations(model, pixels):
         hidden = norm(x, p + "norm1", block.norm1.eps)
         batch, length, width = hidden.shape
         q, k, v = linear(hidden, p + "attn.qkv").reshape(
-            batch, length, 3, block.attn.num_heads, -1,
+            batch, length, 3, block.attn.attn_heads, -1,
         ).permute(2, 0, 3, 1, 4).unbind(0)
         probabilities = ((q @ k.transpose(-1, -2)) * (q.shape[-1] ** -0.5)).softmax(-1)
         attn = linear((probabilities @ v).transpose(1, 2).reshape(batch, length, width), p + "attn.proj")
