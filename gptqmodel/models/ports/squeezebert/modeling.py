@@ -4,6 +4,10 @@
 import torch
 from torch import nn
 
+from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.bert_layers import RemBertPredictionHead
+from gptqmodel_torch.execution_traits import Objective
+
 from ..native.roberta.configuration_roberta import RobertaConfig
 from ..native.roberta.modeling_roberta import (
     RobertaEmbeddings,
@@ -12,6 +16,8 @@ from ..native.roberta.modeling_roberta import (
     RobertaModelBase,
     RobertaPooler,
 )
+from ..runtime import MaskedLMOutput, can_return_tuple
+from ..runtime.loss import aligned_cross_entropy
 
 
 class SqueezeBertConfig(RobertaConfig):
@@ -72,3 +78,34 @@ class SqueezeBertModel(RobertaModel):
             layer.output.down = GroupedLinear(config.intermediate_size, width)
         self.pooler = RobertaPooler(config) if add_pooling_layer else None
         self.post_init()
+
+
+class SqueezeBertForMaskedLM(RobertaModelBase):
+    config_class = SqueezeBertConfig
+    base_model_prefix = "transformer"
+    objective = Objective.MASKED_LM
+    _tied_weights_keys = {"lm_head.decoder.weight": "transformer.embeddings.token_embedding.weight"}
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.transformer = SqueezeBertModel(config)
+        self.lm_head = RemBertPredictionHead(
+            config.hidden_size, config.hidden_size, config.layer_norm_eps, ACT2FN[config.hidden_act], config.vocab,
+        )
+        self.post_init()
+
+    def get_output_embeddings(self):
+        return self.lm_head.decoder
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, labels=None, **kwargs):
+        encoded = self.transformer(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
+        )
+        logits = self.lm_head(encoded.last_hidden_state)
+        return MaskedLMOutput(
+            logits=logits, loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
+            hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )

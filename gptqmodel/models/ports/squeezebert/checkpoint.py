@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+import json
 import shutil
 from pathlib import Path
 
@@ -45,23 +46,55 @@ def split_projections(state):
 
 def prepare_squeezebert(source, destination):
     """Import one unsharded SqueezeBERT safetensors checkpoint into a new directory."""
-    from .modeling import SqueezeBertConfig, SqueezeBertModel
+    from .modeling import SqueezeBertConfig, SqueezeBertForMaskedLM, SqueezeBertModel
 
     source, destination = Path(source), Path(destination)
     config = SqueezeBertConfig.load(str(source), local_files_only=True)
-    if config.architectures != ["SqueezeBertModel"]:
-        raise ValueError("Expected a standalone SqueezeBertModel")
+    models = {cls.__name__: cls for cls in (SqueezeBertModel, SqueezeBertForMaskedLM)}
+    weights = safetensors_load_file(source / "model.safetensors")
+    # The original pretraining release carries both MLM and sentence-pair
+    # parameters but does not declare an architecture.
+    pretraining = not config.architectures and "cls.predictions.decoder.weight" in weights and {
+        "cls.seq_relationship.weight", "cls.seq_relationship.bias",
+    } <= weights.keys()
+    if pretraining:
+        config.architectures = ["SqueezeBertForMaskedLM"]
+        del weights["cls.seq_relationship.weight"], weights["cls.seq_relationship.bias"]
+    if not config.architectures or len(config.architectures) != 1 or config.architectures[0] not in models:
+        raise ValueError(f"Unsupported SqueezeBERT architecture: {config.architectures}")
     with torch.device("meta"):
-        model = SqueezeBertModel(config)
+        model = models[config.architectures[0]](config)
+    if "cls.predictions.bias" in weights and "cls.predictions.decoder.bias" in weights:
+        if not torch.equal(weights.pop("cls.predictions.bias"), weights["cls.predictions.decoder.bias"]):
+            raise ValueError("Conflicting SqueezeBERT decoder biases")
     converted = {}
-    for key, tensor in split_projections(safetensors_load_file(source / "model.safetensors")):
+    for key, tensor in split_projections(weights):
+        if key.startswith("cls.predictions."):
+            key = "lm_head." + key.removeprefix("cls.predictions.").removeprefix("transform.")
+            if key == "lm_head.bias":
+                key = "lm_head.decoder.bias"
         if key in converted:
             raise ValueError(f"Duplicate target tensor: {key}")
         converted[key] = tensor
-    model.load_state_dict(converted, strict=True, assign=True)
+    validation = converted.copy()
+    if isinstance(model, SqueezeBertForMaskedLM) and config.tie_word_embeddings:
+        output = "lm_head.decoder.weight"
+        tokens = "transformer.embeddings.token_embedding.weight"
+        if output in converted and tokens in converted and not torch.equal(converted[output], converted[tokens]):
+            raise ValueError("Conflicting tied SqueezeBERT vocabulary weights")
+        if output in converted:
+            validation[tokens] = converted[tokens] = converted.pop(output)
+        elif tokens in converted:
+            validation[output] = converted[tokens]
+    model.load_state_dict(validation, strict=True, assign=True)
     destination.mkdir(parents=True)
     safetensors_save_file(converted, destination / "model.safetensors")
     for name in ("config.json", "tokenizer_config.json", "tokenizer.json", "vocab.txt", "special_tokens_map.json"):
         if (source / name).is_file():
             shutil.copyfile(source / name, destination / name)
+    if pretraining:
+        path = destination / "config.json"
+        payload = json.loads(path.read_text())
+        payload["architectures"] = config.architectures
+        path.write_text(json.dumps(payload, indent=2) + "\n")
     return destination
