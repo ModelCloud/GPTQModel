@@ -91,6 +91,7 @@ from ..utils.torch import torch_empty_cache  # noqa: E402
 from ._const import normalize_device  # noqa: E402
 from ..utils.looper_helpers import normalize_device_like, select_forward_devices  # noqa: E402
 from .base import BaseQModel  # noqa: E402
+from .definition_routes import any_head, by_decoder, by_head, exact_head, when  # noqa: E402
 from .loader import _explicit_requested_devices, _quantization_placement, native_floatx_source_format  # noqa: E402
 from .definitions.afmoe import AfMoeQModel  # noqa: E402
 from .definitions.agnes import AgnesQModel  # noqa: E402
@@ -470,7 +471,7 @@ from .definitions.siglip import SiglipClassificationQModel, SiglipQModel, Siglip
 from .definitions.siglip2 import Siglip2ClassificationQModel, Siglip2QModel, Siglip2TextQModel, Siglip2VisionQModel  # noqa: E402
 from .definitions.vit import ViTMaskedQModel, ViTQModel  # noqa: E402
 from .definitions.vit_hybrid import ViTHybridFeaturesQModel, ViTHybridQModel  # noqa: E402
-from .definitions.ijepa import IJepaQModel  # noqa: E402
+from .definitions.ijepa import IJepaQModel, ijepa_definition  # noqa: E402
 from .definitions.vit_msn import ViTFeaturesQModel, ViTMSNQModel, vit_msn_definition  # noqa: E402
 from .definitions.vjepa2 import VJEPA2QModel  # noqa: E402
 from .definitions.pvt import PvtQModel, pvt_definition  # noqa: E402
@@ -519,7 +520,7 @@ from .definitions.fun_asr_nano import FunAsrNanoQModel  # noqa: E402
 from .definitions.granite_speech5 import GraniteSpeech5CTCQModel  # noqa: E402
 from .definitions.lasr import LasrCTCQModel  # noqa: E402
 from .definitions.wav2vec2_bert import Wav2Vec2BertCTCQModel, wav2vec2_bert_definition  # noqa: E402
-from .definitions.wav2vec2_conformer import Wav2Vec2ConformerCTCQModel  # noqa: E402
+from .definitions.wav2vec2_conformer import Wav2Vec2ConformerCTCQModel, wav2vec2_conformer_definition  # noqa: E402
 from .definitions.moss_transcribe_diarize import MossTranscribeDiarizeQModel  # noqa: E402
 from .definitions.musicgen import (  # noqa: E402
     MusicgenCompositeQModel,
@@ -1397,342 +1398,286 @@ def _has_legacy_quant_sidecar(
     )
 
 
+def _select_clip_text_model(architectures):
+    if architectures == ["CLIPTextModelWithProjection"]:
+        return CLIPTextProjectionQModel
+    if architectures not in (None, [], ["CLIPTextModel"]):
+        raise ValueError("Standalone CLIP text checkpoints require CLIPTextModel or CLIPTextModelWithProjection")
+    return None
+
+
+def _select_clip_vision_model(architectures):
+    if architectures == ["CLIPVisionModel"]:
+        return CLIPVisionFeaturesQModel
+    if architectures != ["CLIPVisionModelWithProjection"]:
+        raise ValueError("Standalone CLIP vision checkpoints require CLIPVisionModel or CLIPVisionModelWithProjection")
+    return None
+
+
+def _select_led(architectures):
+    if architectures == ["LEDForQuestionAnswering"]:
+        return LEDQuestionAnsweringQModel
+    if architectures and "LEDForConditionalGeneration" not in architectures:
+        raise ValueError(f"Unsupported LED architecture: {architectures}")
+    return LEDQModel
+
+
+# Only checkpoint variants need rules. Unqualified families retain MODEL_MAP's
+# live default, including caller-supplied definitions and unsupported families.
+DEFINITION_ROUTES = {
+    "albert": by_head(albert_definition),
+    "audio-spectrogram-transformer": exact_head({
+        "ASTModel": ASTFeaturesQModel,
+    }),
+    "beit": by_head(beit_definition),
+    "bert": by_head(bert_definition),
+    "biogpt": by_head(biogpt_definition),
+    "blip": any_head({
+        "BlipModel": BlipFeaturesQModel,
+        "BlipForQuestionAnswering": BlipVQAQModel,
+        "BlipForImageTextRetrieval": BlipRetrievalQModel,
+    }),
+    "bridgetower": by_head(bridgetower_definition),
+    "camembert": by_decoder(),
+    "clap_audio_model": exact_head({
+        "ClapAudioModelWithProjection": ClapAudioProjectionQModel,
+    }),
+    "clap_text_model": exact_head({
+        "ClapTextModelWithProjection": ClapTextProjectionQModel,
+    }),
+    "clip": exact_head({
+        "CLIPForImageClassification": CLIPImageClassificationQModel,
+    }),
+    "clip_text_model": by_head(_select_clip_text_model),
+    "clip_vision_model": by_head(_select_clip_vision_model),
+    "clipseg": any_head({
+        "CLIPSegModel": CLIPSegFeaturesQModel,
+    }),
+    "conditional_detr": exact_head({
+        "ConditionalDetrModel": ConditionalDetrFeaturesQModel,
+    }),
+    "convnext": exact_head({
+        "ConvNextBackbone": ConvNextBackboneQModel,
+        "ConvNextModel": ConvNextFeaturesQModel,
+    }),
+    "convnextv2": exact_head({
+        "ConvNextV2Backbone": ConvNextV2BackboneQModel,
+        "ConvNextV2Model": ConvNextV2FeaturesQModel,
+    }),
+    "ctrl": exact_head({
+        "CTRLForSequenceClassification": CTRLClassificationQModel,
+    }),
+    "cvt": exact_head({
+        "CvtModel": CvtFeaturesQModel,
+    }),
+    "d_fine": exact_head({
+        "DFineModel": DFineFeaturesQModel,
+    }),
+    "data2vec-audio": by_head(data2vec_audio_definition),
+    "data2vec-text": by_decoder(),
+    "data2vec-vision": by_head(data2vec_vision_definition),
+    "deformable_detr": exact_head({
+        "DeformableDetrModel": DeformableDetrFeaturesQModel,
+    }),
+    "deimv2": exact_head({
+        "Deimv2Model": Deimv2FeaturesQModel,
+    }),
+    "deit": exact_head({
+        "DeiTModel": DeiTFeaturesQModel,
+        "DeiTForImageClassification": DeiTSingleHeadQModel,
+        "DeiTForMaskedImageModeling": DeiTMaskedQModel,
+    }),
+    "detr": by_head(detr_definition),
+    "dinov2": lambda key, config, heads, default: dinov2_definition(key, heads),
+    "dinov2_with_registers": lambda key, config, heads, default: dinov2_definition(key, heads),
+    "dinov3_convnext": exact_head({
+        "DINOv3ConvNextBackbone": DINOv3ConvNextBackboneQModel,
+    }),
+    "dinov3_vit": exact_head({
+        "DINOv3ViTBackbone": DINOv3ViTBackboneQModel,
+    }),
+    "distilbert": by_head(distilbert_definition),
+    "dpt": by_head(dpt_definition),
+    "electra": by_head(electra_definition),
+    "ernie": by_head(ernie_definition),
+    "florence2": exact_head({
+        "Florence2Model": Florence2FeaturesQModel,
+    }),
+    "focalnet": exact_head({
+        "FocalNetBackbone": FocalNetBackboneQModel,
+        "FocalNetForMaskedImageModeling": FocalNetMaskedQModel,
+        "FocalNetModel": FocalNetFeaturesQModel,
+    }),
+    "glpn": by_head(glpn_definition),
+    "grounding-dino": exact_head({
+        "GroundingDinoModel": GroundingDinoFeaturesQModel,
+    }),
+    "hiera": by_head(hiera_definition),
+    "hrm_text": when(lambda config: getattr(config, "prefix_lm", True) is False, HrmTextCausalQModel),
+    "hubert": by_head(hubert_definition),
+    "ijepa": by_head(ijepa_definition),
+    "instructblip": exact_head({
+        "InstructBlipModel": InstructBlipFeaturesQModel,
+    }),
+    "kimi_linear": when(lambda config: not is_kimi_k3_config(config), KimiLinearNativeQModel),
+    "layoutlm": exact_head({
+        "LayoutLMForMaskedLM": LayoutLMMaskedQModel,
+        "LayoutLMForQuestionAnswering": LayoutLMQuestionAnsweringQModel,
+        "LayoutLMForTokenClassification": LayoutLMTokenQModel,
+        "LayoutLMForSequenceClassification": LayoutLMSequenceQModel,
+    }),
+    "layoutlmv3": any_head({
+        "LayoutLMv3ForQuestionAnswering": LayoutLMv3QAModel,
+        "LayoutLMv3ForSequenceClassification": LayoutLMv3SequenceQModel,
+        "LayoutLMv3ForTokenClassification": LayoutLMv3TokenQModel,
+    }),
+    "led": by_head(_select_led),
+    "levit": by_head(levit_definition),
+    "longt5": any_head({
+        "LongT5Model": LongT5FeaturesQModel,
+    }),
+    "lxmert": exact_head({
+        "LxmertForPreTraining": LxmertPreTrainingQModel,
+        "LxmertModel": LxmertFeaturesQModel,
+    }),
+    "marian": by_head(marian_definition),
+    "mask2former": exact_head({
+        "Mask2FormerModel": Mask2FormerFeaturesQModel,
+    }),
+    "maskformer": exact_head({
+        "MaskFormerModel": MaskFormerFeaturesQModel,
+    }),
+    "mbart": lambda key, config, heads, default: mbart_definition(heads, config.is_encoder_decoder),
+    "megatron-bert": by_head(megatron_bert_definition),
+    "mobilevit": by_head(mobilevit_definition),
+    "modernbert-decoder": by_head(modernbert_decoder_definition),
+    "openai-gpt": exact_head({
+        "OpenAIGPTForSequenceClassification": OpenAIGPTClassificationQModel,
+    }),
+    "owlv2": any_head({
+        "Owlv2Model": Owlv2DualQModel,
+    }),
+    "owlvit": any_head({
+        "OwlViTModel": OwlViTDualQModel,
+    }),
+    "persimmon": any_head({
+        "PersimmonForSequenceClassification": PersimmonClassificationQModel,
+        "PersimmonForTokenClassification": PersimmonTokenClassificationQModel,
+    }),
+    "pp_doclayout_v2": exact_head({
+        "PPDocLayoutV2Model": PPDocLayoutV2FeaturesQModel,
+    }),
+    "pp_doclayout_v3": exact_head({
+        "PPDocLayoutV3Model": PPDocLayoutV3FeaturesQModel,
+    }),
+    "pp_doclayout_v4": exact_head({
+        "PPDocLayoutV4Model": PPDocLayoutV4FeaturesQModel,
+    }),
+    "pvt": by_head(pvt_definition),
+    "pvt_v2": by_head(pvt_v2_definition),
+    "qwen4": when(is_qwen4_text_only_config, Qwen4TextQModel),
+    "qwen4_dense": when(is_qwen4_text_only_config, Qwen4TextQModel),
+    "qwen4_exp": when(is_qwen4_text_only_config, Qwen4ExpTextQModel),
+    "qwen4_moe": when(is_qwen4_text_only_config, Qwen4MoeTextQModel),
+    "qwen4dense": when(is_qwen4_text_only_config, Qwen4TextQModel),
+    "qwen4moe": when(is_qwen4_text_only_config, Qwen4MoeTextQModel),
+    "reformer": exact_head({
+        "ReformerForMaskedLM": ReformerMaskedQModel,
+        "ReformerForSequenceClassification": ReformerSequenceClassificationQModel,
+        "ReformerForQuestionAnswering": ReformerQuestionAnsweringQModel,
+    }),
+    "rf_detr": by_head(rf_detr_definition),
+    "roberta": by_decoder(roberta_definition),
+    "roberta-prelayernorm": by_decoder(roberta_prelayernorm_definition),
+    "roformer": by_head(roformer_definition),
+    "rt_detr_v2": any_head({
+        "RTDetrV2Model": RTDetrV2FeaturesQModel,
+    }),
+    "seamless_m4t": any_head({
+        "SeamlessM4TForTextToText": SeamlessM4TTextQModel,
+    }),
+    "seamless_m4t_v2": exact_head({
+        "SeamlessM4Tv2ForTextToText": SeamlessM4Tv2TextQModel,
+    }),
+    "segformer": by_head(segformer_definition),
+    "seggpt": exact_head({
+        "SegGptModel": SegGptFeaturesQModel,
+    }),
+    "sew": by_head(sew_definition),
+    "sew-d": by_head(sewd_definition),
+    "siglip": exact_head({
+        "SiglipForImageClassification": SiglipClassificationQModel,
+    }),
+    "siglip2": exact_head({
+        "Siglip2ForImageClassification": Siglip2ClassificationQModel,
+    }),
+    "swiftformer": exact_head({
+        "SwiftFormerModel": SwiftFormerFeaturesQModel,
+    }),
+    "swin": by_head(swin_definition),
+    "swin2sr": exact_head({
+        "Swin2SRModel": Swin2SRFeaturesQModel,
+    }),
+    "swinv2": by_head(swinv2_definition),
+    "switch_transformers": exact_head({
+        "SwitchTransformersModel": SwitchTransformersFeaturesQModel,
+    }),
+    "t5": exact_head({
+        "T5ForSequenceClassification": T5SequenceClassificationQModel,
+        "T5EncoderModel": T5EncoderQModel,
+        "T5ForTokenClassification": T5TokenQModel,
+        "T5ForQuestionAnswering": T5QuestionAnsweringQModel,
+    }),
+    "timesformer": exact_head({
+        "TimesformerModel": TimesformerFeaturesQModel,
+    }),
+    "udop": by_head(udop_definition),
+    "unispeech": by_head(unispeech_definition),
+    "unispeech-sat": by_head(unispeech_sat_definition),
+    "videomae": by_head(videomae_definition),
+    "vilt": any_head({
+        "ViltModel": ViltFeaturesQModel,
+        "ViltForImagesAndTextClassification": ViltPairQModel,
+        "ViltForImageAndTextRetrieval": ViltRetrievalQModel,
+    }),
+    "visual_bert": exact_head({
+        "VisualBertForPreTraining": VisualBertPreTrainingQModel,
+        "VisualBertModel": VisualBertFeaturesQModel,
+        "VisualBertForMultipleChoice": VisualBertMultipleChoiceQModel,
+        "VisualBertForVisualReasoning": VisualBertReasoningQModel,
+    }),
+    "vit": exact_head({
+        "ViTForMaskedImageModeling": ViTMaskedQModel,
+        "ViTModel": ViTFeaturesQModel,
+    }),
+    "vit-hybrid": exact_head({
+        "ViTHybridModel": ViTHybridFeaturesQModel,
+    }),
+    "vit_mae": exact_head({
+        "ViTMAEModel": ViTMAEFeaturesQModel,
+    }),
+    "vit_msn": by_head(vit_msn_definition),
+    "vivit": by_head(vivit_definition),
+    "wav2vec2": by_head(wav2vec2_definition),
+    "wav2vec2-bert": by_head(wav2vec2_bert_definition),
+    "wav2vec2-conformer": by_head(wav2vec2_conformer_definition),
+    "wavlm": by_head(wavlm_definition),
+    "whisper": by_head(whisper_definition),
+    "xlm-roberta": by_decoder(),
+    "yolos": exact_head({
+        "YolosModel": YolosFeaturesQModel,
+    }),
+}
+
+
 def select_model_definition(model_type: str, config) -> type:
-    """Return the definition the loader uses for an already-resolved ``config``.
-
-    Mirrors `check_and_get_model_definition` without reading a checkpoint, so
-    tests (for example the meta-device MoE coverage sweep) resolve exactly the
-    definition a real load would pick.
-    """
-
-    model_type = (model_type or "").lower()
-
-    # Unsupported model types use BaseQModel and fail closed unless the caller
-    # supplies an explicit model definition/module tree.
-    definition = MODEL_MAP_CASEFOLD.get(model_type, BaseQModel)
-    if model_type == "florence2" and getattr(config, "architectures", None) == ["Florence2Model"]:
-        return Florence2FeaturesQModel
-    if model_type == "reformer" and getattr(config, "architectures", None) == ["ReformerForMaskedLM"]:
-        return ReformerMaskedQModel
-    if model_type == "reformer" and getattr(config, "architectures", None) == ["ReformerForSequenceClassification"]:
-        return ReformerSequenceClassificationQModel
-    if model_type == "reformer" and getattr(config, "architectures", None) == ["ReformerForQuestionAnswering"]:
-        return ReformerQuestionAnsweringQModel
-    if model_type == "t5" and getattr(config, "architectures", None) == ["T5ForSequenceClassification"]:
-        return T5SequenceClassificationQModel
-    if model_type == "t5" and getattr(config, "architectures", None) == ["T5EncoderModel"]:
-        return T5EncoderQModel
-    if model_type == "electra":
-        return electra_definition(getattr(config, "architectures", None))
-    if model_type == "biogpt":
-        return biogpt_definition(getattr(config, "architectures", None))
-    if model_type == "hrm_text" and getattr(config, "prefix_lm", True) is False:
-        return HrmTextCausalQModel
-
-    if model_type == "pp_doclayout_v2" and getattr(config, "architectures", None) == ["PPDocLayoutV2Model"]:
-        return PPDocLayoutV2FeaturesQModel
-    if model_type == "pp_doclayout_v3" and getattr(config, "architectures", None) == ["PPDocLayoutV3Model"]:
-        return PPDocLayoutV3FeaturesQModel
-    if model_type == "deformable_detr" and getattr(config, "architectures", None) == ["DeformableDetrModel"]:
-        return DeformableDetrFeaturesQModel
-    if model_type == "clap_audio_model" and getattr(config, "architectures", None) == ["ClapAudioModelWithProjection"]:
-        return ClapAudioProjectionQModel
-    if model_type == "clap_text_model" and getattr(config, "architectures", None) == ["ClapTextModelWithProjection"]:
-        return ClapTextProjectionQModel
-    if model_type == "clip" and getattr(config, "architectures", None) == ["CLIPForImageClassification"]:
-        return CLIPImageClassificationQModel
-    if model_type == "clip_text_model":
-        architectures = getattr(config, "architectures", None)
-        if architectures == ["CLIPTextModelWithProjection"]:
-            return CLIPTextProjectionQModel
-        if architectures not in (None, [], ["CLIPTextModel"]):
-            raise ValueError("Standalone CLIP text checkpoints require CLIPTextModel or CLIPTextModelWithProjection")
-    if model_type == "clip_vision_model":
-        architectures = getattr(config, "architectures", None)
-        if architectures == ["CLIPVisionModel"]:
-            return CLIPVisionFeaturesQModel
-        if architectures != ["CLIPVisionModelWithProjection"]:
-            raise ValueError("Standalone CLIP vision checkpoints require CLIPVisionModel or CLIPVisionModelWithProjection")
-    if model_type == "layoutlm" and getattr(config, "architectures", None) == ["LayoutLMForMaskedLM"]:
-        return LayoutLMMaskedQModel
-    if model_type == "layoutlm" and getattr(config, "architectures", None) == ["LayoutLMForQuestionAnswering"]:
-        return LayoutLMQuestionAnsweringQModel
-    if model_type == "layoutlm" and getattr(config, "architectures", None) == ["LayoutLMForTokenClassification"]:
-        return LayoutLMTokenQModel
-    if model_type == "layoutlm" and getattr(config, "architectures", None) == ["LayoutLMForSequenceClassification"]:
-        return LayoutLMSequenceQModel
-    if model_type == "lxmert" and getattr(config, "architectures", None) == ["LxmertForPreTraining"]:
-        return LxmertPreTrainingQModel
-    if model_type == "lxmert" and getattr(config, "architectures", None) == ["LxmertModel"]:
-        return LxmertFeaturesQModel
-    if model_type == "albert":
-        return albert_definition(getattr(config, "architectures", None))
-    if model_type == "distilbert":
-        return distilbert_definition(getattr(config, "architectures", None))
-    if model_type == "bert":
-        return bert_definition(getattr(config, "architectures", None))
-    if model_type == "visual_bert" and getattr(config, "architectures", None) == ["VisualBertForPreTraining"]:
-        return VisualBertPreTrainingQModel
-    if model_type == "visual_bert" and getattr(config, "architectures", None) == ["VisualBertModel"]:
-        return VisualBertFeaturesQModel
-    if model_type == "bridgetower":
-        return bridgetower_definition(getattr(config, "architectures", None))
-    if model_type == "visual_bert" and getattr(config, "architectures", None) == ["VisualBertForMultipleChoice"]:
-        return VisualBertMultipleChoiceQModel
-    if model_type == "visual_bert" and getattr(config, "architectures", None) == ["VisualBertForVisualReasoning"]:
-        return VisualBertReasoningQModel
-    if model_type == "instructblip" and getattr(config, "architectures", None) == ["InstructBlipModel"]:
-        return InstructBlipFeaturesQModel
-    if model_type == "hiera":
-        return hiera_definition(getattr(config, "architectures", None))
-    if model_type == "swin2sr" and getattr(config, "architectures", None) == ["Swin2SRModel"]:
-        return Swin2SRFeaturesQModel
-    if model_type == "switch_transformers" and getattr(config, "architectures", None) == ["SwitchTransformersModel"]:
-        return SwitchTransformersFeaturesQModel
-    if model_type == "seamless_m4t_v2" and getattr(config, "architectures", None) == ["SeamlessM4Tv2ForTextToText"]:
-        return SeamlessM4Tv2TextQModel
-    if model_type == "swinv2":
-        return swinv2_definition(getattr(config, "architectures", None))
-    if model_type == "maskformer" and getattr(config, "architectures", None) == ["MaskFormerModel"]:
-        return MaskFormerFeaturesQModel
-    if model_type == "swin":
-        return swin_definition(getattr(config, "architectures", None))
-
-    if model_type in ("dinov2", "dinov2_with_registers"):
-        return dinov2_definition(model_type, getattr(config, "architectures", None))
-
-    if model_type == "megatron-bert":
-        return megatron_bert_definition(getattr(config, "architectures", None))
-    if model_type == "ernie":
-        return ernie_definition(getattr(config, "architectures", None))
-    if model_type == "vivit":
-        return vivit_definition(getattr(config, "architectures", None))
-    if model_type == "videomae":
-        return videomae_definition(getattr(config, "architectures", None))
-
-    if model_type == "layoutlmv3":
-        architectures = getattr(config, "architectures", None) or ()
-        if "LayoutLMv3ForQuestionAnswering" in architectures:
-            return LayoutLMv3QAModel
-        if "LayoutLMv3ForSequenceClassification" in architectures:
-            return LayoutLMv3SequenceQModel
-        if "LayoutLMv3ForTokenClassification" in architectures:
-            return LayoutLMv3TokenQModel
-    if model_type == "vilt":
-        architectures = getattr(config, "architectures", None) or ()
-        if "ViltModel" in architectures:
-            return ViltFeaturesQModel
-        if "ViltForImagesAndTextClassification" in architectures:
-            return ViltPairQModel
-        if "ViltForImageAndTextRetrieval" in architectures:
-            return ViltRetrievalQModel
-    if model_type == "clipseg" and "CLIPSegModel" in (getattr(config, "architectures", None) or ()):
-        return CLIPSegFeaturesQModel
-    if model_type == "rt_detr_v2" and "RTDetrV2Model" in (getattr(config, "architectures", None) or ()):
-        return RTDetrV2FeaturesQModel
-    if model_type == "openai-gpt" and getattr(config, "architectures", None) == ["OpenAIGPTForSequenceClassification"]:
-        return OpenAIGPTClassificationQModel
-
-    if model_type == "longt5" and "LongT5Model" in (getattr(config, "architectures", None) or ()):
-        return LongT5FeaturesQModel
-    if model_type == "seamless_m4t" and "SeamlessM4TForTextToText" in (getattr(config, "architectures", None) or ()):
-        return SeamlessM4TTextQModel
-    if model_type == "owlvit" and "OwlViTModel" in (getattr(config, "architectures", None) or ()):
-        return OwlViTDualQModel
-    if model_type == "owlv2" and "Owlv2Model" in (getattr(config, "architectures", None) or ()):
-        return Owlv2DualQModel
-    if model_type == "grounding-dino" and getattr(config, "architectures", None) == ["GroundingDinoModel"]:
-        return GroundingDinoFeaturesQModel
-    if model_type == "blip" and "BlipModel" in (getattr(config, "architectures", None) or ()):
-        return BlipFeaturesQModel
-    if model_type == "blip" and "BlipForQuestionAnswering" in (getattr(config, "architectures", None) or ()):
-        return BlipVQAQModel
-    if model_type == "blip" and "BlipForImageTextRetrieval" in (getattr(config, "architectures", None) or ()):
-        return BlipRetrievalQModel
-    if model_type == "roberta-prelayernorm":
-        return roberta_prelayernorm_definition(
-            getattr(config, "architectures", None), getattr(config, "is_decoder", False),
-            getattr(config, "add_cross_attention", False),
-        )
-    if model_type == "roformer":
-        return roformer_definition(getattr(config, "architectures", None))
-    if model_type == "hubert":
-        return hubert_definition(getattr(config, "architectures", None))
-    if model_type == "wav2vec2-conformer":
-        from .definitions.wav2vec2_conformer import wav2vec2_conformer_definition
-
-        return wav2vec2_conformer_definition(getattr(config, "architectures", None))
-    if model_type == "wav2vec2":
-        return wav2vec2_definition(getattr(config, "architectures", None))
-
-    if model_type == "wav2vec2-bert":
-        return wav2vec2_bert_definition(getattr(config, "architectures", None))
-
-    if model_type == "sew":
-        return sew_definition(getattr(config, "architectures", None))
-    if model_type == "sew-d":
-        return sewd_definition(getattr(config, "architectures", None))
-
-    if model_type == "persimmon" and "PersimmonForSequenceClassification" in (getattr(config, "architectures", None) or ()):
-        return PersimmonClassificationQModel
-    if model_type == "persimmon" and "PersimmonForTokenClassification" in (getattr(config, "architectures", None) or ()):
-        return PersimmonTokenClassificationQModel
-    if model_type == "pvt":
-        return pvt_definition(getattr(config, "architectures", None))
-    if model_type == "pvt_v2":
-        return pvt_v2_definition(getattr(config, "architectures", None))
-
-    if model_type == "mask2former" and getattr(config, "architectures", None) == ["Mask2FormerModel"]:
-        return Mask2FormerFeaturesQModel
-    if model_type == "glpn":
-        return glpn_definition(getattr(config, "architectures", None))
-    if model_type == "seggpt" and getattr(config, "architectures", None) == ["SegGptModel"]:
-        return SegGptFeaturesQModel
-    if model_type == "segformer":
-        return segformer_definition(getattr(config, "architectures", None))
-
-    if model_type == "pp_doclayout_v4" and getattr(config, "architectures", None) == ["PPDocLayoutV4Model"]:
-        return PPDocLayoutV4FeaturesQModel
-
-    if model_type == "rf_detr":
-        return rf_detr_definition(getattr(config, "architectures", None))
-
-    if model_type == "d_fine" and getattr(config, "architectures", None) == ["DFineModel"]:
-        return DFineFeaturesQModel
-    if model_type == "deimv2" and getattr(config, "architectures", None) == ["Deimv2Model"]:
-        return Deimv2FeaturesQModel
-    if model_type == "conditional_detr" and getattr(config, "architectures", None) == ["ConditionalDetrModel"]:
-        return ConditionalDetrFeaturesQModel
-
-    if model_type == "detr":
-        return detr_definition(getattr(config, "architectures", None))
-
-    if model_type == "audio-spectrogram-transformer" and getattr(config, "architectures", None) == ["ASTModel"]:
-        return ASTFeaturesQModel
-    if model_type == "cvt" and getattr(config, "architectures", None) == ["CvtModel"]:
-        return CvtFeaturesQModel
-
-    if model_type == "focalnet" and getattr(config, "architectures", None) == ["FocalNetBackbone"]:
-        return FocalNetBackboneQModel
-    if model_type == "focalnet" and getattr(config, "architectures", None) == ["FocalNetForMaskedImageModeling"]:
-        return FocalNetMaskedQModel
-    if model_type == "focalnet" and getattr(config, "architectures", None) == ["FocalNetModel"]:
-        return FocalNetFeaturesQModel
-    if model_type == "dinov3_vit" and getattr(config, "architectures", None) == ["DINOv3ViTBackbone"]:
-        return DINOv3ViTBackboneQModel
-    if model_type == "dinov3_convnext" and getattr(config, "architectures", None) == ["DINOv3ConvNextBackbone"]:
-        return DINOv3ConvNextBackboneQModel
-    if model_type == "convnext" and getattr(config, "architectures", None) == ["ConvNextBackbone"]:
-        return ConvNextBackboneQModel
-    if model_type == "convnext" and getattr(config, "architectures", None) == ["ConvNextModel"]:
-        return ConvNextFeaturesQModel
-    if model_type == "convnextv2" and getattr(config, "architectures", None) == ["ConvNextV2Backbone"]:
-        return ConvNextV2BackboneQModel
-    if model_type == "convnextv2" and getattr(config, "architectures", None) == ["ConvNextV2Model"]:
-        return ConvNextV2FeaturesQModel
-    if model_type == "levit":
-        return levit_definition(getattr(config, "architectures", None))
-    if model_type == "swiftformer" and getattr(config, "architectures", None) == ["SwiftFormerModel"]:
-        return SwiftFormerFeaturesQModel
-    if model_type == "mobilevit":
-        return mobilevit_definition(getattr(config, "architectures", None))
-
-    if model_type == "unispeech":
-        return unispeech_definition(getattr(config, "architectures", None))
-    if model_type == "unispeech-sat":
-        return unispeech_sat_definition(getattr(config, "architectures", None))
-    if model_type == "dpt":
-        return dpt_definition(getattr(config, "architectures", None))
-    if model_type == "siglip" and getattr(config, "architectures", None) == ["SiglipForImageClassification"]:
-        return SiglipClassificationQModel
-    if model_type == "timesformer" and getattr(config, "architectures", None) == ["TimesformerModel"]:
-        return TimesformerFeaturesQModel
-    if model_type == "ijepa":
-        from .definitions.ijepa import ijepa_definition
-
-        return ijepa_definition(getattr(config, "architectures", None))
-    if model_type == "yolos" and getattr(config, "architectures", None) == ["YolosModel"]:
-        return YolosFeaturesQModel
-    if model_type == "vit_mae" and getattr(config, "architectures", None) == ["ViTMAEModel"]:
-        return ViTMAEFeaturesQModel
-    if model_type == "vit" and getattr(config, "architectures", None) == ["ViTForMaskedImageModeling"]:
-        return ViTMaskedQModel
-    if model_type == "t5" and getattr(config, "architectures", None) == ["T5ForTokenClassification"]:
-        return T5TokenQModel
-    if model_type == "modernbert-decoder":
-        return modernbert_decoder_definition(getattr(config, "architectures", None))
-    if model_type == "udop":
-        return udop_definition(getattr(config, "architectures", None))
-    if model_type == "vit_msn":
-        return vit_msn_definition(getattr(config, "architectures", None))
-    if model_type == "vit" and getattr(config, "architectures", None) == ["ViTModel"]:
-        return ViTFeaturesQModel
-    if model_type == "vit-hybrid" and getattr(config, "architectures", None) == ["ViTHybridModel"]:
-        return ViTHybridFeaturesQModel
-    if model_type == "deit" and getattr(config, "architectures", None) == ["DeiTModel"]:
-        return DeiTFeaturesQModel
-    if model_type == "deit" and getattr(config, "architectures", None) == ["DeiTForImageClassification"]:
-        return DeiTSingleHeadQModel
-    if model_type == "deit" and getattr(config, "architectures", None) == ["DeiTForMaskedImageModeling"]:
-        return DeiTMaskedQModel
-    if model_type == "siglip2" and getattr(config, "architectures", None) == ["Siglip2ForImageClassification"]:
-        return Siglip2ClassificationQModel
-    if model_type == "data2vec-audio":
-        return data2vec_audio_definition(getattr(config, "architectures", None))
-    if model_type == "data2vec-vision":
-        return data2vec_vision_definition(getattr(config, "architectures", None))
-    if model_type in ("camembert", "data2vec-text", "xlm-roberta"):
-        return definition.for_architecture(
-            getattr(config, "architectures", None), getattr(config, "is_decoder", False),
-            getattr(config, "add_cross_attention", False),
-        )
-    if model_type == "roberta":
-        return roberta_definition(
-            getattr(config, "architectures", None), getattr(config, "is_decoder", False),
-            getattr(config, "add_cross_attention", False),
-        )
-    if model_type == "beit":
-        return beit_definition(getattr(config, "architectures", None))
-
-    if model_type == "led":
-        architectures = getattr(config, "architectures", None)
-        if architectures == ["LEDForQuestionAnswering"]:
-            return LEDQuestionAnsweringQModel
-        if architectures and "LEDForConditionalGeneration" not in architectures:
-            raise ValueError(f"Unsupported LED architecture: {architectures}")
-        return LEDQModel
-
-    if model_type == "t5" and getattr(config, "architectures", None) == ["T5ForQuestionAnswering"]:
-        return T5QuestionAnsweringQModel
-
-    if model_type == "ctrl" and getattr(config, "architectures", None) == ["CTRLForSequenceClassification"]:
-        return CTRLClassificationQModel
-    if model_type == "mbart":
-        return mbart_definition(getattr(config, "architectures", None), config.is_encoder_decoder)
-
-    if model_type == "marian":
-        return marian_definition(getattr(config, "architectures", None))
-
-    if model_type == "wavlm":
-        return wavlm_definition(getattr(config, "architectures", None))
-    if model_type == "whisper":
-        return whisper_definition(getattr(config, "architectures", None))
-
-    # `kimi_linear` covers two incompatible layouts: the legacy AttnRes/K3
-    # checkpoint, which the ordinary looper cannot quantize, and native Transformers
-    # `KimiLinearForCausalLM` (no AttnRes), which quantizes with the ordinary
-    # looper. Dispatch on config fields rather than on the registry key.
-    if model_type == "kimi_linear" and not is_kimi_k3_config(config):
-        return KimiLinearNativeQModel
-
-    if model_type == "qwen4_exp" and is_qwen4_text_only_config(config):
-        return Qwen4ExpTextQModel
-    if model_type in {"qwen4", "qwen4_dense", "qwen4dense"} and is_qwen4_text_only_config(config):
-        return Qwen4TextQModel
-    if model_type in {"qwen4_moe", "qwen4moe"} and is_qwen4_text_only_config(config):
-        return Qwen4MoeTextQModel
-
-    return definition
+    """Resolve checkpoint metadata once, before component construction."""
+    key = (model_type or "").lower()
+    default = MODEL_MAP_CASEFOLD.get(key, BaseQModel)
+    route = DEFINITION_ROUTES.get(key)
+    if route is None:
+        return default
+    return route(key, config, getattr(config, "architectures", None), default)
 
 
 def check_and_get_model_definition(model_dir, trust_remote_code=False, *, _config=None, **config_load_kwargs):
