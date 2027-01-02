@@ -9,7 +9,7 @@ from gptqmodel_torch.activations import ACT2FN
 from ..absolute_decoder import AbsoluteDecoder
 from ..native.gpt2.configuration_gpt2 import GPT2Config
 from ..native.gpt2.modeling_gpt2 import GPT2MLP, GPT2Attn, GPT2LMHeadModel, GPT2ModelBase
-from ..runtime import GenerationMixin, GradientCheckpointingLayer
+from ..runtime import GenerationMixin, GenericForSequenceClassification, GradientCheckpointingLayer
 
 
 class OpenAIGPTConfig(GPT2Config):
@@ -77,3 +77,12 @@ class OpenAIGPTLMHeadModel(GPT2ModelBase, GenerationMixin):
         self.transformer = OpenAIGPTModel(config)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
+
+
+class OpenAIGPTForSequenceClassification(GenericForSequenceClassification, GPT2ModelBase):
+    config_class = OpenAIGPTConfig
+    base_model_class = OpenAIGPTModel
+    base_model_prefix = "transformer"
+    no_split_modules = OpenAIGPTModel.no_split_modules
+    _can_record_outputs = OpenAIGPTModel._can_record_outputs
+    attn_features = OpenAIGPTModel.attn_features

@@ -522,7 +522,7 @@ from .definitions.musicgen import (  # noqa: E402
 )
 from .definitions.nanochat import NanoChatQModel  # noqa: E402
 from .definitions.native_media_decoders import GotOcr2QModel, Phi4MultimodalQModel  # noqa: E402
-from .definitions.openai_gpt import OpenAIGPTQModel  # noqa: E402
+from .definitions.openai_gpt import OpenAIGPTClassificationQModel, OpenAIGPTQModel  # noqa: E402
 from .definitions.persimmon import PersimmonQModel  # noqa: E402
 from .definitions.prophetnet import ProphetNetQModel  # noqa: E402
 from .definitions.recurrent_gemma import RecurrentGemmaQModel  # noqa: E402
@@ -1497,6 +1497,9 @@ def select_model_definition(model_type: str, config) -> type:
         return CLIPSegFeaturesQModel
     if model_type == "rt_detr_v2" and "RTDetrV2Model" in (getattr(config, "architectures", None) or ()):
         return RTDetrV2FeaturesQModel
+    if model_type == "openai-gpt" and getattr(config, "architectures", None) == ["OpenAIGPTForSequenceClassification"]:
+        return OpenAIGPTClassificationQModel
+
     if model_type == "longt5" and "LongT5Model" in (getattr(config, "architectures", None) or ()):
         return LongT5FeaturesQModel
     if model_type == "seamless_m4t" and "SeamlessM4TForTextToText" in (getattr(config, "architectures", None) or ()):

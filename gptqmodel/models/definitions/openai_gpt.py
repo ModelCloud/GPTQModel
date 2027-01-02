@@ -1,5 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+from dataclasses import replace
+
 from gptqmodel import capabilities as caps
 
 from ..base import BaseQModel
@@ -24,3 +26,15 @@ class OpenAIGPTQModel(BaseQModel):
     def awq_fold_declarations(self, layer):
         # This post-norm layout has no fold through the GELU activation.
         return []
+
+
+class OpenAIGPTClassificationQModel(OpenAIGPTQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.EAGER
+
+    loader = replace(
+        OpenAIGPTQModel.loader,
+        model_class="gptqmodel.models.ports.openai_gpt.OpenAIGPTForSequenceClassification",
+    )
+    lm_head = "score"
+    calibration_inputs = "tensor_kwargs"

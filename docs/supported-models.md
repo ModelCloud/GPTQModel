@@ -182,7 +182,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | OLMo / OLMo 2 / 3 / Hybrid / OLMoE / FlexOlmo | `olmo`, `olmo2`, `olmo3`, `olmo_hybrid`, `olmoe`, `flex_olmo` |
 | OmniASR encoder-decoder | `omniasr` |
 | [OmniASR CTC](#omniasr-ctc) | `omniasr_ctc` |
-| OpenAI GPT / GPT-2 / GPT-SW3 | `gpt2`, `openai-gpt`, `gpt-sw3` |
+| OpenAI GPT (including [sequence classification](#openai-gpt-sequence-classification)) / GPT-2 / GPT-SW3 | `gpt2`, `openai-gpt`, `gpt-sw3` |
 | OpenVLA | `openvla` |
 | OPT | `opt` |
 | Ouro | `ouro` |
@@ -409,6 +409,19 @@ The same model type can describe several tasks. Check the checkpoint's `config.j
 | BitNet | For an online AutoBitLinear checkpoint, use the dense source weights. GPT-QModel fits the quantizer to the ternary weights consumed during inference. |
 
 Masked-language encoders, classifiers, standalone image/audio encoders and speculative assistant heads are outside this decoder inventory. For checkpoints with a separately registered text backbone, use that backbone's model type when quantizing its standalone release.
+
+### OpenAI GPT sequence classification
+
+Load an `OpenAIGPTForSequenceClassification` checkpoint with `GPTQModel.load`.
+Supply `input_ids` and `attention_mask` for inference or calibration. Read
+`model.model(**inputs).logits` for scores at the last non-padding token.
+Set `pad_token_id` to the ID used in your input rows when batching. Without
+a padding ID, use one sequence at a time.
+
+GPTQ and plain AWQ pack the fused QKV, attention output and two MLP
+projections per block. The score matrix stays dense. CPU verification
+used [OpenAI GPT](https://huggingface.co/openai-community/openai-gpt/tree/1e0d4f3028acbffb47fe933cea64619c5ec1a002)
+with a seeded three-class head. Classification quality requires a trained head.
 
 ### MusicGen composite checkpoints
 
