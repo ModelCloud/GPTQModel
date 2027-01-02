@@ -545,7 +545,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | CodeGen | `codegen` |
 | Cohere 1 / 2 / 2 MoE / Compass (North Mini / Micro Vision) | `cohere`, `cohere2`, `cohere2_moe`, `cohere_compass`, `cohere_compass_text` |
 | CPM-Ant | `cpmant` |
-| CTRL | `ctrl` |
+| [CTRL language modeling and sequence classification](docs/supported-models.md#ctrl-sequence-classification) | `ctrl` |
 | Data2Vec Text | `data2vec-text` |
 | DBRX | `dbrx` |
 | DeciLM | `deci` |

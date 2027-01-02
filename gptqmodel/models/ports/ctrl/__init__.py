@@ -8,7 +8,7 @@ from ..absolute_decoder import AbsoluteDecoder
 from ..configuration import ModelingConfig
 from ..native.gpt2.modeling_gpt2 import GPT2LMHeadModel, GPT2ModelBase
 from ..native.llama.modeling_llama import eager_attn_forward
-from ..runtime import GenerationMixin, GradientCheckpointingLayer
+from ..runtime import GenerationMixin, GenericForSequenceClassification, GradientCheckpointingLayer
 
 
 class CTRLConfig(ModelingConfig):
@@ -104,3 +104,17 @@ class CTRLLMHeadModel(GPT2ModelBase, GenerationMixin):
         self.transformer = CTRLModel(config)
         self.lm_head = nn.Linear(config.n_embd, config.vocab)
         self.post_init()
+
+
+class CTRLForSequenceClassification(GenericForSequenceClassification, GPT2ModelBase):
+    config_class = CTRLConfig
+    base_model_class = CTRLModel
+    base_model_prefix = "transformer"
+    no_split_modules = CTRLModel.no_split_modules
+    _can_record_outputs = CTRLModel._can_record_outputs
+
+    def get_input_embeddings(self):
+        return self.transformer.get_input_embeddings()
+
+    def set_input_embeddings(self, value):
+        self.transformer.w = value

@@ -497,6 +497,11 @@ def local_model_loader_for_config(payload):
         from .definitions.mobilevit import mobilevit_definition
 
         return mobilevit_definition(payload.get("architectures")).loader
+    if payload.get("model_type") == "ctrl" and payload.get("architectures") == ["CTRLForSequenceClassification"]:
+        from .definitions.ctrl import CTRLClassificationQModel
+
+        return CTRLClassificationQModel.loader
+
     if payload.get("model_type") == "mbart":
         from .definitions.mbart import mbart_definition
 
