@@ -6,6 +6,7 @@ from torch import nn
 
 from gptqmodel_torch.feature_norm import global_response_norm
 
+from ..backbone import BackboneOutput
 from ..donut.modeling import DonutVisionMLP
 from ..model_entry import TypedModelBase
 from ..runtime import BaseModelOutputWithPooling, ImageClassifierOutput, can_return_tuple
@@ -110,6 +111,9 @@ class ConvNextBase(TypedModelBase):
         super().__init__(config)
         self.embeddings = PatchStem(config)
         self.encoder = ConvNextEncoder(config, self.block_class)
+        self._build_output(config)
+
+    def _build_output(self, config):
         self.layernorm = nn.LayerNorm(config.hidden_sizes[-1], eps=config.layer_norm_eps)
 
     def _init_weights(self, module):
@@ -167,3 +171,23 @@ class ConvNextForImageClassification(ConvNextBase):
 class ConvNextV2ForImageClassification(ConvNextForImageClassification):
     config_class = ConvNextV2Config
     block_class = ConvNextV2Block
+
+
+class ConvNextBackbone(ConvNextBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.post_init()
+
+    def _build_output(self, config):
+        widths = [config.hidden_sizes[0], *config.hidden_sizes]
+        self.channels = [widths[i] for i in config.out_indices]
+        self.hidden_states_norms = nn.ModuleDict({
+            name: ChannelNorm(width, eps=1e-6)
+            for name, width in zip(config.out_features, self.channels)
+        })
+
+    @can_return_tuple
+    def forward(self, pixel_values, output_hidden_states=False, **kwargs):
+        _, states = self.encoder(self.embeddings(pixel_values), output_hidden_states=True)
+        maps = tuple(norm(states[i]) for norm, i in zip(self.hidden_states_norms.values(), self.config.out_indices))
+        return BackboneOutput(feature_maps=maps, hidden_states=states if output_hidden_states else None)

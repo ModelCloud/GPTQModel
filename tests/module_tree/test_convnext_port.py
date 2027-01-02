@@ -13,7 +13,6 @@ from gptqmodel import (
     AWQConfig,
     CalibrationConfig,
     DtypeConfig,
-    EagerAttn,
     GPTQConfig,
     GPTQModel,
     HubConfig,
@@ -24,6 +23,7 @@ from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.convnext.checkpoint import checkpoint_key
 from gptqmodel.models.ports.convnext.configuration import ConvNextConfig, ConvNextV2Config
 from gptqmodel.models.ports.convnext.modeling import (
+    ConvNextBackbone,
     ConvNextForImageClassification,
     ConvNextModel,
     ConvNextV2ForImageClassification,
@@ -40,10 +40,11 @@ _VARIANTS = pytest.mark.parametrize(
     [
         (ConvNextConfig, ConvNextForImageClassification),
         (ConvNextConfig, ConvNextModel),
+        (ConvNextConfig, ConvNextBackbone),
         (ConvNextV2Config, ConvNextV2ForImageClassification),
         (ConvNextV2Config, ConvNextV2Model),
     ],
-    ids=["convnext", "features", "convnextv2", "features-v2"],
+    ids=["convnext", "features", "backbone", "convnextv2", "features-v2"],
 )
 _TINY = {"image_size": 64, "hidden_sizes": [32, 32, 64, 64], "num_labels": 5}
 _TARGETS = {"mlp.up", "mlp.down"}
@@ -54,7 +55,10 @@ def test_convnext_released_layout_and_plan(config_cls, model_cls):
     variant = ConvNextV2QModel if config_cls is ConvNextV2Config else ConvNextQModel
     with torch.device("meta"):
         model = model_cls(config_cls.load(_PORTS / config_cls.model_type))
-    if model_cls in (ConvNextModel, ConvNextV2Model):
+    if model_cls is ConvNextBackbone:
+        assert len(model.state_dict()) == 180
+        assert model.channels == [768]
+    elif model_cls in (ConvNextModel, ConvNextV2Model):
         # The two Tiny checkpoint inventories without the classifier tensors.
         count, digest = {
             ConvNextModel: (180, "298ab9578a75b032070eac077350941b8e0353906eee89ed3d976c1ec26b5741"),
@@ -108,6 +112,8 @@ def test_convnext_crops_resized_short_edge(family):
 def test_convnext_reference_including_partial_patches(config_cls, model_cls):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
     opts = dict(**_TINY, attn_implementation="eager")
+    if model_cls is ConvNextBackbone:
+        opts["out_indices"] = [0, 2, -1]
     reference = getattr(oracle, model_cls.__name__)(getattr(oracle, config_cls.__name__)(**opts)).eval()
     if config_cls is ConvNextV2Config:
         for name, parameter in reference.named_parameters():
@@ -120,7 +126,10 @@ def test_convnext_reference_including_partial_patches(config_cls, model_cls):
         actual = native(pixels, output_hidden_states=True)
         expected = reference(pixels, output_hidden_states=True)
         torch.testing.assert_close(actual.hidden_states, expected.hidden_states, rtol=1e-5, atol=1e-6)
-        if model_cls in (ConvNextModel, ConvNextV2Model):
+        if model_cls is ConvNextBackbone:
+            torch.testing.assert_close(actual.feature_maps, expected.feature_maps)
+            torch.testing.assert_close(native(pixels, return_dict=False), (actual.feature_maps,))
+        elif model_cls in (ConvNextModel, ConvNextV2Model):
             torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state)
             torch.testing.assert_close(actual.pooler_output, expected.pooler_output)
             torch.testing.assert_close(native(pixels, return_dict=False), (actual.last_hidden_state, actual.pooler_output))
@@ -143,7 +152,7 @@ def test_convnext_packed_reload(tmp_path, method, config_cls, model_cls):
         state[config_cls.model_type + ".encoder." + source] = state.pop("encoder." + target)
     model.save(src, state_dict=state)
     ConvNextImageProcessor.load(_PORTS / config_cls.model_type, size=72, crop_size=64).save(src)
-    options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
+    options = {"backend": BACKEND.TORCH, "dtypes": DtypeConfig(compute=torch.bfloat16)}
     quant = method(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None)
     wrapper = GPTQModel.load(tmp_path, hub=HubConfig(subfolder="assets", offline=True), quantization=quant, **options)
     image = torch.arange(3 * 56 * 70).reshape(3, 56, 70).byte()
@@ -221,3 +230,12 @@ def test_convnext_resize_preserves_edges_at_high_resolution(tmp_path, side):
         assert pixels.shape == (1, 3, side, side)
         assert (pixels[..., 0] == (255 if side >= 384 else 0)).all()
         assert (pixels[..., -1] == 0).all()
+
+
+def test_convnext_backbone_selection():
+    assert ConvNextConfig(out_features=["stem", "stage3"]).out_indices == [0, 3]
+    for indices in ([], [2, 1], [1, -4], [5]):
+        with pytest.raises(ValueError):
+            ConvNextConfig(out_indices=indices)
+    with pytest.raises(ValueError, match="disagree"):
+        ConvNextConfig(out_indices=[2], out_features=["stage1"])

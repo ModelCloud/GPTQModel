@@ -65,3 +65,14 @@ class ConvNextV2FeaturesQModel(ConvNextFeaturesQModel):
         ConvNextV2QModel.loader,
         model_class="gptqmodel.models.ports.convnext.modeling.ConvNextV2Model",
     )
+
+
+class ConvNextBackboneQModel(ConvNextFeaturesQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = frozenset()
+
+    loader = replace(
+        ConvNextQModel.loader,
+        model_class="gptqmodel.models.ports.convnext.modeling.ConvNextBackbone",
+    )
+    lm_head = "hidden_states_norms"

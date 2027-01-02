@@ -234,3 +234,15 @@ def test_siglip_classifier_capabilities(family, prefix):
     assert capabilities.traits == {caps.TRAIT.VISION}
     assert capabilities.permits(ATTN.SDPA)
     assert capabilities.supports.isdisjoint(caps.TRANSFORMS)
+
+
+def test_convnext_backbone_capabilities():
+    from gptqmodel import capabilities as caps
+    from gptqmodel.models.auto import select_model_definition
+    from gptqmodel.models.ports.convnext.configuration import ConvNextConfig
+
+    definition = select_model_definition("convnext", ConvNextConfig(architectures=["ConvNextBackbone"]))
+    assert definition.loader.model_class.endswith(".ConvNextBackbone")
+    capabilities = caps.capabilities_for(definition, "convnext")
+    assert capabilities.traits == {caps.TRAIT.VISION}
+    assert not capabilities.supports
