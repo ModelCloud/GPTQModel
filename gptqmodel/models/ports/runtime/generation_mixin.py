@@ -137,6 +137,7 @@ from .generation_stopping import (
     MaxTimeCriteria,
     StopStringCriteria,
 )
+from .generic import is_flash_attn_requested
 from .import_utils import is_torch_greater_or_equal
 from .kwargs import TransformersKwargs
 from .logging import get_logger
