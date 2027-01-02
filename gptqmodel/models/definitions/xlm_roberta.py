@@ -5,7 +5,12 @@ from dataclasses import replace
 
 from gptqmodel import capabilities as caps
 
-from .roberta import RobertaEncoderQModel, RobertaMaskedLMQModel, RobertaSequenceClassificationQModel
+from .roberta import (
+    RobertaEncoderQModel,
+    RobertaMaskedLMQModel,
+    RobertaSequenceClassificationQModel,
+    RobertaTokenClassificationQModel,
+)
 
 
 class XLMRobertaEncoderQModel(RobertaEncoderQModel):
@@ -39,7 +44,18 @@ class XLMRobertaSequenceClassificationQModel(RobertaSequenceClassificationQModel
     )
 
 
+class XLMRobertaTokenClassificationQModel(RobertaTokenClassificationQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        XLMRobertaEncoderQModel.loader,
+        model_class="gptqmodel.models.ports.xlm_roberta.modeling.XLMRobertaForTokenClassification",
+    )
+
+
 XLM_ROBERTA_TASKS = {
+    "XLMRobertaForTokenClassification": XLMRobertaTokenClassificationQModel,
     "XLMRobertaForSequenceClassification": XLMRobertaSequenceClassificationQModel,
     "XLMRobertaModel": XLMRobertaEncoderQModel,
     "XLMRobertaForMaskedLM": XLMRobertaMaskedLMQModel,
