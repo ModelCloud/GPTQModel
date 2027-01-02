@@ -94,8 +94,11 @@ class GenericForSequenceClassification(_TaskHead):
         super().__init__(config)
         self.num_labels = config.num_labels
         self._register_base_model(config)
-        self.score = nn.Linear(config.get_text_config().hidden_size, self.num_labels, bias=False)
+        self._init_sequence_head(config)
         self.post_init()
+
+    def _init_sequence_head(self, config):
+        self.score = nn.Linear(config.get_text_config().hidden_size, self.num_labels, bias=False)
 
     @can_return_tuple
     def forward(

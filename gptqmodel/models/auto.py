@@ -491,7 +491,7 @@ from .definitions.jais2 import Jais2QModel  # noqa: E402
 from .definitions.jetmoe import JetMoeQModel  # noqa: E402
 from .definitions.mamba_ssm import Mamba2QModel, MambaQModel  # noqa: E402
 from .definitions.mellum import MellumQModel  # noqa: E402
-from .definitions.modernbert_decoder import ModernBertDecoderQModel  # noqa: E402
+from .definitions.modernbert_decoder import ModernBertDecoderQModel, modernbert_decoder_definition  # noqa: E402
 from .definitions.moshi import MoshiQModel  # noqa: E402
 from .definitions.moonshine import MoonshineQModel  # noqa: E402
 from .definitions.moonshine_streaming import MoonshineStreamingQModel  # noqa: E402
@@ -1612,6 +1612,8 @@ def select_model_definition(model_type: str, config) -> type:
         return ViTMaskedQModel
     if model_type == "t5" and getattr(config, "architectures", None) == ["T5ForTokenClassification"]:
         return T5TokenQModel
+    if model_type == "modernbert-decoder":
+        return modernbert_decoder_definition(getattr(config, "architectures", None))
     if model_type == "udop":
         return udop_definition(getattr(config, "architectures", None))
     if model_type == "vit_msn":

@@ -1,5 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+from dataclasses import replace
+
 from gptqmodel import capabilities as caps
 
 from ..base import BaseQModel
@@ -39,3 +41,22 @@ class ModernBertDecoderQModel(BaseQModel):
     def awq_fold_declarations(self, layer):
         # The fused gated MLP prevents a linear fold into its output projection.
         return []
+
+
+class ModernBertDecoderSequenceQModel(ModernBertDecoderQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        ModernBertDecoderQModel.loader,
+        model_class="gptqmodel.models.ports.modernbert_decoder.ModernBertDecoderForSequenceClassification",
+    )
+    calibration_inputs = "tensor_kwargs"
+    lm_head = "classifier"
+    pre_lm_head_norm_module = "head.norm"
+
+
+def modernbert_decoder_definition(architectures):
+    if architectures == ["ModernBertDecoderForSequenceClassification"]:
+        return ModernBertDecoderSequenceQModel
+    return ModernBertDecoderQModel
