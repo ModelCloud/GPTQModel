@@ -203,10 +203,14 @@ class ModernBertPooledClassifier(ModernBertClassifier):
         if config.classifier_pooling not in ("cls", "mean"):
             raise ValueError("ModernBERT requires cls or mean pooling")
 
+    @staticmethod
+    def _cls_state(states, attention_mask):
+        return states[:, 0]
+
     def _score(self, encoded, attention_mask):
         states = encoded.last_hidden_state
         if self.config.classifier_pooling == "cls":
-            pooled = states[:, 0]
+            pooled = self._cls_state(states, attention_mask)
         elif attention_mask is None:
             pooled = states.mean(dim=1)
         else:
@@ -246,6 +250,14 @@ class ModernBertForQuestionAnswering(ModernBertClassifier):
 
 class ModernBertForMultipleChoice(ModernBertPooledClassifier):
     output_size = 1
+
+    @staticmethod
+    def _cls_state(states, attention_mask):
+        # Choices can be left padded. Sequence classification always uses position zero.
+        if attention_mask is None:
+            return states[:, 0]
+        first = attention_mask.long().argmax(dim=1)
+        return states[torch.arange(states.size(0), device=states.device), first]
 
     @can_return_tuple
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, inputs_embeds=None, labels=None, **kwargs):

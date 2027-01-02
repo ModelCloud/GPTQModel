@@ -103,6 +103,8 @@ def test_modernbert_sequence_pooling(tmp_path, pooling):
     actual = model(**batch, labels=labels)
     torch.testing.assert_close(actual.logits, expected.logits)
     torch.testing.assert_close(actual.loss, expected.loss)
+    left = {key: value.roll(2, dims=1) for key, value in batch.items()}
+    torch.testing.assert_close(model(**left).logits, reference(**left).logits)
     unpadded = model(input_ids=batch["input_ids"][:1, :5])
     torch.testing.assert_close(actual.logits[:1], unpadded.logits)
 

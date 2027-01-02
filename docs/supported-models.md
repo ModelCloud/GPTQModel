@@ -5579,7 +5579,7 @@ and prompts for calibration through the checkpoint processor.
 
 For `ModernBertForMultipleChoice`, group tokenized alternatives into
 `[batch, choices, tokens]` tensors for both inference and calibration.
-Each choice receives one logit.
+Each choice receives one logit. CLS pooling takes its first unmasked position.
 
 `ModernBertForQuestionAnswering` uses the prediction head and a two-output
 classifier. Pass a tokenized question and context pair to get `start_logits`
