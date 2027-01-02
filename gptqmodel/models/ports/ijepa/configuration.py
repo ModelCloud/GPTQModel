@@ -9,5 +9,5 @@ class IJepaConfig(ViTConfig):
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
-        if self.architectures and self.architectures != ["IJepaModel"]:
-            raise ValueError("I-JEPA supports the feature encoder only")
+        if self.architectures and self.architectures not in (["IJepaModel"], ["IJepaForImageClassification"]):
+            raise ValueError("I-JEPA supports the feature encoder and image classifier")
