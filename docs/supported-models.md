@@ -322,7 +322,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Qwen2-Audio | `qwen2_audio` |
 | RecursiveSI Flint | `flint` |
 | RefinedWeb | `refinedWeb`, `refinedWebModel` |
-| Reformer | `reformer` |
+| [Reformer](#reformer-sequence-classification) | `reformer` |
 | [Ricursive Ripple](https://huggingface.co/ricursiveAI/Ripple-65B-Preview) ([cached generation](ricursive-cached-generation.md)) | `ricursive` |
 | RoBERTa / PreLayerNorm | `roberta`, `roberta-prelayernorm` |
 | RoFormer | `roformer` |
@@ -389,6 +389,17 @@ updating them. For GPTQ or AWQ calibration, supply examples with
 `inputs_embeds` containing the concatenated parent embedding and hidden state,
 `position_ids`, and `shared_kv_states`.
 
+### Reformer sequence classification
+
+Load a `ReformerForSequenceClassification` checkpoint such as
+[nadellaroshni/reformer_model](https://huggingface.co/nadellaroshni/reformer_model).
+The classifier reads both residual streams at the first token. Preserve the
+checkpoint's `is_decoder` setting. With causal masking the first token cannot
+see later tokens. Bidirectional checkpoints can use context from later tokens.
+GPTQ and AWQ pack the local and LSH attention projections and feed-forward
+layers. The embeddings, normalization layers and classifier stay dense.
+For reproducible long-input LSH routing, set `hash_seed` in the checkpoint.
+
 ### Choosing a decoder checkpoint
 
 Of the 200 model types in the Transformers 5.25.1 causal-LM registry, GPT-QModel recognizes 196 directly. MusicGen and MusicGen Melody use the two standalone decoder types listed below. The two Gemma 4 speculative assistants require a parent model's embeddings and KV cache during inference.
@@ -397,7 +408,7 @@ The same model type can describe several tasks. Check the checkpoint's `config.j
 
 | Checkpoint family | Quantization scope |
 | --- | --- |
-| BERT-family decoders, RoFormer and Reformer | The trained checkpoint must declare `is_decoder: true`. BigBird also requires `attention_type: "original_full"`. X-MOD needs a language ID or its configured default language. |
+| BERT-family decoders, RoFormer and `ReformerModelWithLMHead` | The trained checkpoint must declare `is_decoder: true`. BigBird also requires `attention_type: "original_full"`. X-MOD needs a language ID or its configured default language. |
 | XLM and XLNet | XLM requires `causal: true`. XLNet requires `attn_type: "uni"`. |
 | BART, BigBird-Pegasus, BlenderBot, BlenderBot Small, Marian, mBART, MVP, Pegasus, PLBART, ProphetNet, and TrOCR | Load a standalone causal decoder checkpoint such as `BartForCausalLM`. The quantization plan targets the autoregressive decoder. Encoder cross-attention retains its checkpoint precision for callers that provide encoder states. |
 | Whisper | Use `WhisperForAudioClassification` for language identification. Load the full audio-to-text checkpoint for waveform calibration and generation, or load a standalone `WhisperForCausalLM` checkpoint for text calibration and caller-provided encoder states. |

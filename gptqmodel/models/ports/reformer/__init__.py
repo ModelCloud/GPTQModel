@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Reformer decoder with reversible residual streams and bucketed causal attention."""
+"""Reformer with reversible residual streams and bucketed attention."""
 
 from dataclasses import dataclass
 
@@ -31,6 +31,7 @@ class ReformerConfig(GroupedConfigMixin, ModelingConfig):
     axial_pos_shape: list | tuple = (64, 64)
     axial_pos_embds_dim: list | tuple = (64, 192)
     axial_norm_std: float = 1.0
+    classifier_dropout: float | None = None
     hidden_act: str = "relu"
     hidden_dropout_prob: float = 0.05
     layer_norm_eps: float = 1e-12
@@ -77,6 +78,10 @@ class ReformerModel(ReformerBackbone, NativeModelBase):
 
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, inputs_embeds=None, cache=None,
                 use_cache=None, num_hashes=None, **kwargs):
+        if not self.config.is_decoder:
+            if cache is not None:
+                raise ValueError("Bidirectional Reformer cannot reuse cached states")
+            use_cache = False
         x, cache = self.encode(
             self.config, input_ids, attention_mask, position_ids, inputs_embeds, cache, use_cache, num_hashes,
         )
@@ -103,6 +108,8 @@ class ReformerModelWithLMHead(NativeModelBase, GenerationMixin):
 
     def __init__(self, config):
         super().__init__(config)
+        if not config.is_decoder:
+            raise ValueError("Reformer decoder quantization requires is_decoder=True")
         self.reformer = ReformerModel(config)
         self.lm_head = ReformerHead(config)
         self.post_init()

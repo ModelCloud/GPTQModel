@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Reversible Reformer layers shared by the integrated and packed decoders."""
+"""Reversible Reformer layers shared by encoder tasks and causal decoders."""
 
 import math
 
@@ -127,9 +127,10 @@ class ChunkAttn(nn.Module):
     def attend(self, q, k, v, positions, keys, mask):
         scores = q @ k.transpose(-2, -1)
         precision = "float16" if q.dtype == torch.float16 else "float32"
-        scores = scores.masked_fill(
-            (keys.unsqueeze(-2) > positions.unsqueeze(-1)) | ~mask.unsqueeze(-2), MASK_VALUES["mask_value_" + precision],
-        )
+        blocked = ~mask.unsqueeze(-2)
+        if self.config.is_decoder:
+            blocked = blocked | (keys.unsqueeze(-2) > positions.unsqueeze(-1))
+        scores = scores.masked_fill(blocked, MASK_VALUES["mask_value_" + precision])
         if self.kind == "lsh":
             scores = scores.masked_fill(
                 positions.unsqueeze(-1) == keys.unsqueeze(-2), SELF_MASK_VALUES["self_mask_value_" + precision],
@@ -286,8 +287,6 @@ class ReformerLayer(nn.Module):
 
 class ReformerBackbone:
     def _init_reformer(self, config, linear=nn.Linear):
-        if not config.is_decoder:
-            raise ValueError("Reformer decoder quantization requires is_decoder=True")
         self.embeddings = ReformerEmbeddings(config)
         self.encoder = nn.Module()
         self.encoder.layers = nn.ModuleList(ReformerLayer(config, kind, linear) for kind in config.attn_layers)
