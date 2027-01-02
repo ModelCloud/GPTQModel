@@ -155,6 +155,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Mistral / Mistral 3 / Mistral Large 4 / Ministral / Ministral 3 | `mistral`, `mistral3`, `mistral_large4`, `ministral3`, `ministral` |
 | Mixtral | `mixtral` |
 | MobileLLM | `mobilellm` |
+| [ModernBERT](#modernbert) | `modernbert` |
 | [ModernBERT Decoder](#modernbert-decoder) | `modernbert-decoder` |
 | Molmo2 4B / 8B | `molmo2` |
 | Molmo3 vision-language decoder | `molmo3` |
@@ -5474,6 +5475,14 @@ selected CLIP patch features before projecting them into the text decoder.
 GPTQ and AWQ quantize the seven linears per decoder block. The vision tower,
 projector, and language head stay in floating point by default. Use images
 and prompts for calibration through the checkpoint processor.
+
+### ModernBERT
+
+Load a `ModernBertModel` encoder checkpoint with `GPTQModel.load` and pass
+`input_ids` and a two-dimensional `attention_mask` to obtain `last_hidden_state`.
+The encoder alternates global attention with bidirectional local windows.
+GPTQ and plain AWQ pack the fused QKV, attention output, fused gate and
+value, and MLP output projections. Embeddings and norms stay dense.
 
 ### ModernBERT Decoder
 

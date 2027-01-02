@@ -3846,6 +3846,15 @@
       }
     }
   },
+  "modernbert": {
+    "default": {
+      "layers": {
+        "layers": [
+        {"layers": "0-21", "groups": []}
+        ]
+      }
+    }
+  },
   "modernbert-decoder": {
     "default": {
       "layers": {

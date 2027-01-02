@@ -321,6 +321,7 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | mobilebert | text | Y | Y | - | - | - | - | - | - | - |
 | mobilellm | causal | Y | Y | - | - | - | - | - | - | - |
 | mobilevit | vision | Y | Y | - | - | - | - | - | - | - |
+| modernbert | text | Y | Y | - | - | - | - | - | - | - |
 | modernbert-decoder | causal | Y | Y | Y | Y | Y | Y | - | - | - |
 | molmo2 | video, vision | Y | Y | - | - | - | - | - | - | - |
 | molmo3 | vision | Y | Y | - | - | - | - | - | - | - |

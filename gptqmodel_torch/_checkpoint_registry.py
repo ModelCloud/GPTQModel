@@ -677,6 +677,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.mobilevit.configuration.MobileViTConfig": [
         "mobilevit"
     ],
+    "gptqmodel.models.ports.modernbert.modeling.ModernBertConfig": [
+        "modernbert"
+    ],
     "gptqmodel.models.ports.modernbert_decoder.ModernBertDecoderConfig": [
         "modernbert-decoder"
     ],

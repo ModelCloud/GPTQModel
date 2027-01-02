@@ -107,10 +107,12 @@ class ModernBertDecoderAttn(LlamaAttn):
 
 
 class ModernBertDecoderLayer(GradientCheckpointingLayer):
+    attn_class = ModernBertDecoderAttn
+
     def __init__(self, config, index):
         super().__init__()
         self.attn_norm = _norm(config) if index else nn.Identity()
-        self.self_attn = ModernBertDecoderAttn(config, index)
+        self.self_attn = self.attn_class(config, index)
         self.mlp_norm = _norm(config)
         self.mlp = ModernBertDecoderMLP(config)
         self.attn_drop = nn.Dropout(config.attention_dropout)

@@ -1,0 +1,69 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+import json
+
+import pytest
+import torch
+
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
+from gptqmodel.models.definitions.modernbert import ModernBertQModel
+
+
+def checkpoint(path):
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    config = oracle.ModernBertConfig(
+        vocab_size=32, hidden_size=32, intermediate_size=64, num_attention_heads=4, num_hidden_layers=3,
+        local_attention=4, pad_token_id=0, bos_token_id=2, eos_token_id=3, cls_token_id=2, sep_token_id=3,
+        attn_implementation="eager",
+    )
+    reference = oracle.ModernBertModel(config).eval()
+    reference.save_pretrained(path)
+    (path / "vocab.txt").write_text("[PAD]\n[UNK]\n[CLS]\n[SEP]\n[MASK]\nhello\nworld\n")
+    (path / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "BertTokenizer"}))
+    ids = torch.tensor([[2, 5, 3, 6, 3, 0, 0], [2, 5, 3, 5, 6, 5, 3]])
+    return reference, {"input_ids": ids, "attention_mask": ids.ne(0).long()}
+
+
+@torch.inference_mode()
+def test_modernbert_bidirectional_windows(tmp_path):
+    reference, batch = checkpoint(tmp_path)
+    model = ModernBertQModel.loader.load(tmp_path, attn_implementation="eager").eval()
+    expected = reference(**batch, output_hidden_states=True, output_attentions=True)
+    actual = model(**batch, output_hidden_states=True, output_attentions=True)
+    torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state)
+    torch.testing.assert_close(actual.hidden_states, expected.hidden_states)
+    torch.testing.assert_close(actual.attentions, expected.attentions)
+
+
+@pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
+def test_modernbert_packed_encoder(tmp_path, method):
+    _, batch = checkpoint(tmp_path)
+    cpu = PlacementConfig(device="cpu")
+    options = {
+        "backend": BACKEND.TORCH, "hub": HubConfig(offline=True), "dtypes": DtypeConfig(compute=torch.bfloat16),
+        "attn": EagerAttn(),
+    }
+    quant = method(bits=4, group_size=16, placement=cpu, fallback=None)
+    wrapped = GPTQModel.load(tmp_path, quantization=quant, **options)
+    assert isinstance(wrapped, ModernBertQModel)
+    wrapped.quantize(CalibrationConfig(dataset=[batch], batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    wrapped.save(tmp_path / "packed")
+    packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
+    targets = {name for name, mod in packed.model.named_modules() if hasattr(mod, "qweight")}
+    assert targets == {
+        f"layers.{i}.{projection}" for i in range(3)
+        for projection in ("self_attn.fused_qkv", "self_attn.out", "mlp.fused_gate_up", "mlp.down")
+    }
+    with torch.inference_mode():
+        torch.testing.assert_close(packed(**batch).to_tuple(), wrapped(**batch).to_tuple(), atol=0, rtol=0)
