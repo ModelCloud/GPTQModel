@@ -674,13 +674,16 @@ class AQLM:
             for codebook_index in range(num_codebooks):
                 selected = codebooks[codebook_index].index_select(0, codes_chunk[:, :, codebook_index].reshape(-1))
                 unscaled.add_(selected.reshape(rows, num_groups, in_group_size))
+                del selected
             decoded = (unscaled * scales_chunk[:, None, None]).reshape(rows, in_features)
             error = decoded - weight32[start:stop]
+            del decoded
             if hessian32 is None:
                 error_hessian = error
             else:
                 error_hessian = error @ hessian32
             grad = error_hessian * factor
+            del error, error_hessian
             grad_3d = grad.reshape(rows, num_groups, in_group_size)
 
             contribution = grad_3d * scales_chunk[:, None, None]
@@ -689,8 +692,12 @@ class AQLM:
                 indices = codes_chunk[:, :, codebook_index].reshape(-1)
                 sums, _ = _segment_sum_by_index(flat_contribution, indices, codebook_size)
                 grad_codebooks[codebook_index].add_(sums)
+                del sums, indices
+            del flat_contribution, contribution
 
             grad_scales[start:stop] = (grad_3d * unscaled).sum(dim=(1, 2))
+            # Release both views and their owners before decoding the next chunk.
+            del grad_3d, grad, unscaled
         return grad_codebooks, grad_scales
 
     def _adam_optimize(

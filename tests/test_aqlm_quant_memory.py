@@ -615,3 +615,27 @@ def test_assign_centers_reuses_difference_scratch(device):
     assert torch.equal(actual, expected)
     # One difference tile plus distances and small output buffers.
     assert probe.peak < 64 * 256 * 8 * 4 * 1.5
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("with_hessian", [False, True])
+def test_gradient_chunks_release_dense_scratch(device, with_hessian):
+    rows, cols = 512, 1024
+    task = AQLM(_layer(rows, cols, device), _config())
+    weight = torch.zeros(rows, cols, device=device)
+    hessian = torch.eye(cols, device=device) if with_hessian else None
+    books = torch.ones(2, 16, 8, device=device)
+    scales = torch.ones(rows, device=device)
+    codes = torch.zeros(rows, cols // 8, 2, device=device, dtype=torch.long)
+    inputs = (weight, hessian, books, scales, codes)
+    probe = _LiveBytesProbe(ignore=inputs)
+    with probe:
+        grad_books, grad_scales = task._gradients(*inputs)
+    peak = probe.peak / MIB
+    # Each component has error 2 and gradient 4 / rows. Only entry zero contributes.
+    expected = torch.zeros_like(books)
+    expected[:, 0] = 4 * (cols // 8)
+    assert torch.equal(grad_books, expected)
+    assert torch.equal(grad_scales, torch.full_like(scales, 8 * cols / rows))
+    # Each 256-row FP32 tile is 1 MiB. Include grouping and sorting workspace.
+    assert peak < 7, f"{device} gradient peak {peak:.2f} MiB"
