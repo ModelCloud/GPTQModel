@@ -5183,6 +5183,9 @@ Use `-100` to exclude padding or special tokens from the loss. The classifier st
 `NystromformerForQuestionAnswering` scores answer spans in tokenized question and context pairs.
 The dense span head returns `start_logits` and `end_logits` after GPTQ or AWQ encoder quantization.
 
+`NystromformerForMultipleChoice` accepts token IDs and masks shaped `[batch, choices, tokens]`
+during calibration and inference. Its dense scoring head returns one logit per choice.
+
 ### Nougat
 
 Load either released safetensors checkpoint with `GPTQModel.load`. Nougat

@@ -29,6 +29,7 @@ from ..runtime import (
     merge_with_config_defaults,
 )
 from ..runtime.loss import aligned_cross_entropy
+from ..runtime.multiple_choice import flatten_choices, multiple_choice_output
 from .checkpoint import checkpoint_key
 
 
@@ -273,3 +274,19 @@ class NystromformerForQuestionAnswering(GenericForQuestionAnswering, RobertaMode
             position_ids=position_ids, inputs_embeds=inputs_embeds, start_positions=start_positions,
             end_positions=end_positions, **kwargs,
         )
+
+
+class NystromformerForMultipleChoice(NystromformerTaskModel):
+    def __init__(self, config):
+        super().__init__(config)
+        self.pre_classifier = nn.Linear(config.hidden_size, config.hidden_size)
+        self.classifier = nn.Linear(config.hidden_size, 1)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, labels=None, **kwargs):
+        choices, inputs = flatten_choices(input_ids, attention_mask, token_type_ids, position_ids, inputs_embeds)
+        encoded = self.nystromformer(**inputs, **kwargs)
+        pooled = self.pre_classifier(encoded.last_hidden_state[:, 0]).relu()
+        return multiple_choice_output(self.classifier(pooled), choices, encoded, labels)
