@@ -954,6 +954,10 @@ and context as a pair. Use `start_logits` and `end_logits` to select an
 ordered span within the context. Supply both `start_positions` and
 `end_positions` for the loss.
 
+For next-sentence prediction, load an `ErnieForNextSentencePrediction` checkpoint.
+The dense relationship head scores sentence pairs from the pooled first token.
+GPTQ and AWQ pack only the encoder projections.
+
 For multiple choice, load an `ErnieForMultipleChoice` checkpoint such as
 [ERNIE 2.0 English](https://huggingface.co/daze-unlv/nghuyong-ernie-2.0-base-en/tree/48fa1854b8acc3ebdc31e10097125d9dcd2c00e0).
 Pair each prompt with each candidate, then group the padded token IDs,
