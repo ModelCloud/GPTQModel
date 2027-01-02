@@ -30,18 +30,19 @@ def test_electra_encoder_plan():
         ElectraModel(ElectraConfig(is_decoder=True))
 
 
-@pytest.fixture(params=[16, 32])
+@pytest.fixture(params=[("ElectraModel", 16), ("ElectraModel", 32), ("ElectraForMaskedLM", 16), ("ElectraForMaskedLM", 32)])
 def checkpoint(tmp_path, request):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    architecture, width = request.param
     config = oracle.ElectraConfig(
-        vocab_size=32, hidden_size=32, embedding_size=request.param, intermediate_size=64,
+        vocab_size=32, hidden_size=32, embedding_size=width, intermediate_size=64,
         num_hidden_layers=2, num_attention_heads=4, max_position_embeddings=32, attn_implementation="eager",
     )
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(47)
-        reference = oracle.ElectraModel(config).eval()
+        reference = getattr(oracle, architecture)(config).eval()
         with torch.no_grad():
-            for layer in reference.encoder.layer:
+            for layer in reference.base_model.encoder.layer:
                 layer.attention.self.value.bias.uniform_(-0.1, 0.1)
     reference.save_pretrained(tmp_path)
     words = ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]", "hello", "world", "today", "tomorrow"]
@@ -53,19 +54,30 @@ def checkpoint(tmp_path, request):
 @torch.inference_mode()
 def test_electra_encoder_reference(tmp_path, checkpoint):
     wrapper = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), **_options(torch.float32))
-    assert type(wrapper) is ElectraFeaturesQModel
+    assert type(wrapper) is electra_definition(checkpoint.config.architectures)
+    masked = checkpoint.config.architectures == ["ElectraForMaskedLM"]
     batch = _pair(wrapper)
     flags = {"output_attentions": True, "output_hidden_states": True}
+    if masked:
+        assert wrapper.model.get_input_embeddings().weight is wrapper.model.get_output_embeddings().weight
+        labels = torch.full_like(batch["input_ids"], -100)
+        labels[:, 1] = batch["input_ids"][:, 1]
+        batch["input_ids"][:, 1] = 4
+        flags["labels"] = labels
     actual = wrapper.model(**batch, **flags)
     expected = checkpoint(**batch, **flags)
-    for key in ("last_hidden_state", "hidden_states", "attentions"):
+    output = "logits" if masked else "last_hidden_state"
+    if masked:
+        torch.testing.assert_close(actual.loss, expected.loss)
+    else:
+        assert actual.cache is None
+    for key in (output, "hidden_states", "attentions"):
         torch.testing.assert_close(actual[key], expected[key])
-    assert actual.cache is None
     assert actual.attentions[0][0, :, 0, -1].min() > 0
     assert actual.attentions[0][1, :, :, -1].count_nonzero() == 0
     embeddings = wrapper.model.get_input_embeddings()(batch.pop("input_ids"))
     values = wrapper.model(**batch, inputs_embeds=embeddings, return_dict=False)
-    torch.testing.assert_close(values, (expected.last_hidden_state,))
+    torch.testing.assert_close(values, (expected[output],))
 
 
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
@@ -78,7 +90,11 @@ def test_electra_encoder_reload(tmp_path, checkpoint, recipe):
     model.quantize(CalibrationConfig(dataset=[dict(batch)], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     model.save(tmp_path / "packed")
     packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
-    targets = {f"encoder.layer.{i}.{leaf}" for i in range(2) for leaf in _PROJECTIONS}
+    masked = checkpoint.config.architectures == ["ElectraForMaskedLM"]
+    prefix = "electra." if masked else ""
+    if masked:
+        assert packed.model.get_input_embeddings().weight is packed.model.get_output_embeddings().weight
+    targets = {f"{prefix}encoder.layer.{i}.{leaf}" for i in range(2) for leaf in _PROJECTIONS}
     assert {k for k, layer in packed.model.named_modules() if hasattr(layer, "qweight")} == targets
     weights = packed.model.state_dict()
     for key, value in checkpoint.state_dict().items():
@@ -89,4 +105,5 @@ def test_electra_encoder_reload(tmp_path, checkpoint, recipe):
         elif owner.rpartition(".")[0] not in targets:
             torch.testing.assert_close(weights[owner], value.bfloat16(), atol=0, rtol=0)
     with torch.inference_mode():
-        torch.testing.assert_close(packed(**_pair(packed)).last_hidden_state, model(**batch).last_hidden_state, atol=0, rtol=0)
+        output = "logits" if masked else "last_hidden_state"
+        torch.testing.assert_close(packed(**_pair(packed))[output], model(**batch)[output], atol=0, rtol=0)

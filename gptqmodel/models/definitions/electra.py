@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import replace
+
 from gptqmodel import capabilities as caps
 
 from ..local import DecoderCheckpointLoader
@@ -8,19 +10,31 @@ from ..ports.bert.checkpoint import checkpoint_key
 from .bert_decoders import ElectraDecoderQModel
 
 
-class ElectraFeaturesQModel(ElectraDecoderQModel):
+class ElectraMaskedLMQModel(ElectraDecoderQModel):
     TRAITS = frozenset({caps.TRAIT.TEXT})
     SUPPORTS = caps.SDPA
 
     loader = DecoderCheckpointLoader(
         config_class=ElectraDecoderQModel.loader.config_class,
-        model_class="gptqmodel.models.ports.electra.modeling.ElectraModel",
+        model_class="gptqmodel.models.ports.electra.modeling.ElectraForMaskedLM",
         checkpoint_key_for_load=checkpoint_key,
     )
     checkpoint_key_for_load = staticmethod(checkpoint_key)
     checkpoint_key_for_lazy_load = checkpoint_key_for_load
     calibration_inputs = "tensor_kwargs"
     CAPTURE_DERIVE_POSITION_IDS = False
+
+    def calibration_device_module_paths(self):
+        if self.model.electra.has_embeddings_project:
+            return ("electra.embeddings", "electra.embeddings_project")
+        return ("electra.embeddings",)
+
+
+class ElectraFeaturesQModel(ElectraMaskedLMQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(ElectraMaskedLMQModel.loader, model_class="gptqmodel.models.ports.electra.modeling.ElectraModel")
     module_tree = ElectraDecoderQModel.module_tree[1:]
     lm_head = None
 
@@ -33,4 +47,6 @@ class ElectraFeaturesQModel(ElectraDecoderQModel):
 def electra_definition(architectures):
     if architectures == ["ElectraModel"]:
         return ElectraFeaturesQModel
+    if architectures == ["ElectraForMaskedLM"]:
+        return ElectraMaskedLMQModel
     return ElectraDecoderQModel

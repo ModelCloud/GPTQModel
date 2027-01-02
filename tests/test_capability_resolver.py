@@ -289,13 +289,14 @@ def test_t5_sequence_classification_capabilities():
     assert caps.capabilities_for(definition, "t5").permits(ATTN.SDPA)
 
 
-def test_electra_encoder_capabilities():
+@pytest.mark.parametrize("architecture", ["ElectraModel", "ElectraForMaskedLM"])
+def test_electra_encoder_capabilities(architecture):
     from gptqmodel import capabilities as caps
     from gptqmodel.models.auto import select_model_definition
     from gptqmodel.models.ports.bert_decoders.configuration import ElectraConfig
 
-    definition = select_model_definition("electra", ElectraConfig(architectures=["ElectraModel"]))
-    assert definition.loader.model_class.endswith(".ElectraModel")
+    definition = select_model_definition("electra", ElectraConfig(architectures=[architecture]))
+    assert definition.loader.model_class.endswith("." + architecture)
     capabilities = caps.capabilities_for(definition, "electra")
     assert capabilities.traits == {caps.TRAIT.TEXT}
     assert capabilities.permits(ATTN.SDPA)
