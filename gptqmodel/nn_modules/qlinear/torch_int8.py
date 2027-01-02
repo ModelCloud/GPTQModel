@@ -1314,17 +1314,6 @@ class TorchInt8Linear(GPTQQuantLinear):
             raise RuntimeError("TorchInt8Linear missing GPTQ checkpoint buffers for native INT8 conversion.")
         self._ensure_unpack_buffers()
 
-        # See `_dequantize_gptq_source_weight`: the shared decode drops the
-        # packed lanes that pad the output axis past `out_features`.
-        zeros = unpack_qzero_lanes(
-            self.qzeros,
-            self.wf_unsqueeze_zero,
-            pack_factor=self.pack_factor,
-            maxq=self.maxq,
-            dtype=self.dequant_dtype,
-            out_features=self.out_features,
-        )
-
         num_groups = int(self.scales.shape[0])
         groups = _normalize_g_idx(self.g_idx, num_groups)
         group_lengths, _ = _group_layout(groups, num_groups)
@@ -1414,6 +1403,18 @@ class TorchInt8Linear(GPTQQuantLinear):
         # The final panels now own the codes. Release the row-major scratch
         # before expanding zero points and scales to FP32.
         del ordered_codes, inverse_perm, groups
+
+        # Defer zero-point decoding until the weight tiles are gone.
+        # See `_dequantize_gptq_source_weight`: the shared decode drops the
+        # packed lanes that pad the output axis past `out_features`.
+        zeros = unpack_qzero_lanes(
+            self.qzeros,
+            self.wf_unsqueeze_zero,
+            pack_factor=self.pack_factor,
+            maxq=self.maxq,
+            dtype=self.dequant_dtype,
+            out_features=self.out_features,
+        )
         group_scale = self.scales.float().contiguous()
         # ``scale * (code - zero) == scale * (code - 128) + scale * (128 - zero)``
         offset = (128.0 - zeros.float()) * group_scale

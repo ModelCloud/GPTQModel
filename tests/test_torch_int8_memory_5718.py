@@ -246,6 +246,7 @@ def test_repack_releases_row_major_codes_before_affine_expansion():
     code_storages = set()
     live_during_affine = []
     int16_tiles = []
+    live_during_zero_decode = []
 
     class TrackRepack(TorchDispatchMode):
         def __torch_dispatch__(self, func, types, args=(), kwargs=None):
@@ -256,6 +257,8 @@ def test_repack_releases_row_major_codes_before_affine_expansion():
                         int16_tiles.append(result.shape)
                     if result.dtype == torch.int8:
                         code_storages.add(StorageWeakRef(result.untyped_storage()))
+                if result.dtype == torch.int16 and result.numel() == module.scales.numel():
+                    live_during_zero_decode.append(sum(not ref.expired() for ref in code_storages))
                 if result.dtype == torch.float32 and result.shape == module.scales.shape:
                     live_during_affine.append(sum(not ref.expired() for ref in code_storages))
             return result
@@ -265,5 +268,6 @@ def test_repack_releases_row_major_codes_before_affine_expansion():
 
     # This layer fits one shift tile. Only the smaller zero points need INT16.
     assert not int16_tiles
+    assert live_during_zero_decode and set(live_during_zero_decode) == {1}
     assert live_during_affine and max(live_during_affine) == 1
     assert torch.equal(module.state_dict()["qweight"], checkpoint["qweight"])
