@@ -335,6 +335,7 @@ from .definitions.step5 import Step5TextQModel, Step5VLQModel  # noqa: E402
 from .definitions.step_robotics import StepRoboticsQModel  # noqa: E402
 from .definitions.led import LEDQModel, LEDQuestionAnsweringQModel  # noqa: E402
 from .definitions.pegasus_x import PegasusXQModel  # noqa: E402
+from .definitions.longformer import LongformerQModel, longformer_definition  # noqa: E402
 from .definitions.longt5 import LongT5FeaturesQModel, LongT5QModel  # noqa: E402
 from .definitions.t5_qa import T5QuestionAnsweringQModel  # noqa: E402
 from .definitions.m2m100 import M2M100QModel  # noqa: E402
@@ -848,6 +849,7 @@ MODEL_MAP = {
     "udop": UdopQModel,
     "mt5": MT5QModel,
     "umt5": UMT5QModel,
+    "longformer": LongformerQModel,
     "longt5": LongT5QModel,
     "led": LEDQModel,
     "m2m_100": M2M100QModel,
@@ -1554,6 +1556,7 @@ DEFINITION_ROUTES = {
     }),
     "led": by_head(_select_led),
     "levit": by_head(levit_definition),
+    "longformer": by_head(longformer_definition),
     "longt5": any_head({
         "LongT5Model": LongT5FeaturesQModel,
     }),

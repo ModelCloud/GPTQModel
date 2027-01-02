@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **548 registered model types**: **76 qualified** and **472 not
+accounts for all **549 registered model types**: **76 qualified** and **473 not
 qualified for the standard dense executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. The standard matrix
@@ -426,6 +426,7 @@ layout alone does not authorize it.
 | `llava_onevision1_5` | `LlavaOnevision15QModel` | Definition does not opt this model type into projection fusion. |
 | `llava_qwen2` | `LlavaQwen2QModel` | Package-owned flat LLaVA-Qwen2 multimodal decoder with MobileCLIP/CLIP vision tower; fusion executor has not been qualified. |
 | `locateanything` | `LocateAnythingQModel` | Package-owned LocateAnything block-diffusion/MoonViT/localization wrapper; fusion executor has not been qualified. |
+| `longformer` | `LongformerQModel` | Local and global projections follow separate sparse attention paths. |
 | `longllama` | `LlamaQModel` | Package-owned LongLLaMA memory/cache port; fusion executor has not been qualified. |
 | `longt5` | `LongT5QModel` | LongT5 uses the split T5 decoder attention projections with learned relative bias and encoder memory. |
 | `lw_detr` | `LwDetrQModel` | LW-DETR alternates local and global windows and has no fusion qualification. |

@@ -162,6 +162,7 @@
     "udop": "UdopQModel",
     "mt5": "MT5QModel",
     "umt5": "UMT5QModel",
+    "longformer": "LongformerQModel",
     "longt5": "LongT5QModel",
     "led": "LEDQModel",
     "table-transformer": "TableTransformerQModel",
@@ -3336,6 +3337,16 @@
         ["pre_mlp_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
+      ]
+    },
+    "LongformerQModel/gptq": {
+      "layers": ["encoder.layer"],
+      "blocks": [
+        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.q_global:!", "self_attn.k_global:!", "self_attn.v_global:!"],
+        ["self_attn.out"],
+        ["attn_norm:!"],
+        ["intermediate.up"],
+        ["output.down", "output.LayerNorm:!"]
       ]
     },
     "LongT5QModel/gptq": {

@@ -281,6 +281,7 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | llava_qwen2 | causal, vision | Y | Y | Y | Y | Y | Y | - | - | - |
 | locateanything | vision | Y | Y | - | - | - | - | - | - | - |
 | longcat_flash | causal, moe | Y | Y | Y | Y | Y | Y | - | - | - |
+| longformer | text | Y | - | - | - | - | - | - | - | - |
 | longllama | causal, dense, rope | Y | - | - | - | - | - | - | - | - |
 | longt5 | encoder_decoder | Y | Y | - | - | - | - | - | - | - |
 | lw_detr | vision | Y | Y | - | - | - | - | - | - | - |

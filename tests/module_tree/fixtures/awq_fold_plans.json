@@ -3497,6 +3497,15 @@
       }
     }
   },
+  "longformer": {
+    "default": {
+      "layers": {
+        "encoder.layer": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "longt5": {
     "default": {
       "layers": {

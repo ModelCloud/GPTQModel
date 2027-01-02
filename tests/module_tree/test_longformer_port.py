@@ -1,0 +1,85 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+import json
+
+import pytest
+import torch
+
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
+from gptqmodel.models.definitions.longformer import LongformerQModel, longformer_definition
+from gptqmodel.models.ports.longformer.checkpoint import checkpoint_key
+from gptqmodel.models.ports.native.auto import NativeModel
+
+
+def checkpoint(path):
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    config = oracle.LongformerConfig(
+        vocab_size=32, hidden_size=32, intermediate_size=64, num_attention_heads=4,
+        max_position_embeddings=64, num_hidden_layers=2, attention_window=[4, 8], attn_implementation="eager",
+    )
+    reference = oracle.LongformerModel(config).eval()
+    reference.save_pretrained(path)
+    words = ["<s>", "<pad>", "</s>", "<unk>", "<mask>", "hello", "world"]
+    (path / "vocab.txt").write_text("\n".join(words) + "\n")
+    (path / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "BertTokenizer"}))
+    ids = torch.tensor([[0, 5, 6, 5, 6, 5, 6, 5, 6, 2], [0, 6, 5, 6, 5, 6, 2, 1, 1, 1]])
+    global_mask = torch.zeros_like(ids)
+    global_mask[:, 0] = 1
+    global_mask[0, 8] = 1
+    return reference, {
+        "input_ids": ids, "attention_mask": ids.ne(1).long(), "global_attention_mask": global_mask,
+    }
+
+
+def test_longformer_selection():
+    assert longformer_definition(["LongformerModel"]) is LongformerQModel
+    with pytest.raises(ValueError, match="Unsupported"):
+        longformer_definition(["Unknown"])
+
+
+@pytest.mark.parametrize("use_global", [True, False])
+@torch.inference_mode()
+def test_longformer_sparse_features(tmp_path, use_global):
+    reference, batch = checkpoint(tmp_path)
+    model = NativeModel.load(tmp_path, attn_implementation="eager").eval()
+    assert model.state_dict().keys() == {checkpoint_key(k) for k in reference.state_dict()}
+    if not use_global:
+        batch.pop("global_attention_mask")
+    options = {"output_hidden_states": True, "output_attentions": True}
+    actual, expected = model(**batch, **options), reference(**batch, **options)
+    for key in ("last_hidden_state", "pooler_output", "hidden_states", "attentions", "global_attentions"):
+        torch.testing.assert_close(getattr(actual, key), getattr(expected, key))
+
+
+@pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
+def test_longformer_packing(tmp_path, method):
+    reference, batch = checkpoint(tmp_path)
+    cpu = PlacementConfig(device="cpu")
+    options = {
+        "backend": BACKEND.TORCH, "hub": HubConfig(offline=True), "dtypes": DtypeConfig(compute=torch.bfloat16),
+        "attn": EagerAttn(),
+    }
+    quant = method(bits=4, group_size=16, placement=cpu, fallback=None)
+    wrapped = GPTQModel.load(tmp_path, quantization=quant, **options)
+    wrapped.quantize(CalibrationConfig(dataset=[batch], batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    wrapped.save(tmp_path / "packed")
+    packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
+    targets = {name for name, mod in packed.model.named_modules() if hasattr(mod, "qweight")}
+    assert len(targets) == 12
+    assert all(name.startswith("encoder.layer.") and "_global" not in name for name in targets)
+    for name, value in reference.state_dict().items():
+        if "_global" in name:
+            torch.testing.assert_close(packed.model.state_dict()[checkpoint_key(name)], value.bfloat16())
+    with torch.inference_mode():
+        torch.testing.assert_close(packed(**batch).to_tuple(), wrapped(**batch).to_tuple(), atol=0, rtol=0)
