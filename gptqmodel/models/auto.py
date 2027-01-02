@@ -382,7 +382,7 @@ from .definitions.bert_decoders import (  # noqa: E402
 from .definitions.biogpt import BioGptQModel, BioGptSequenceClassificationQModel  # noqa: E402
 from .definitions.blt import BltQModel  # noqa: E402
 from .definitions.cpmant import CpmAntQModel  # noqa: E402
-from .definitions.ctrl import CTRLQModel  # noqa: E402
+from .definitions.ctrl import CTRLClassificationQModel, CTRLQModel  # noqa: E402
 from .definitions.cwm import CwmQModel  # noqa: E402
 from .definitions.decoder_variants import (  # noqa: E402
     AXK1QModel,
@@ -1655,6 +1655,8 @@ def select_model_definition(model_type: str, config) -> type:
     if model_type == "t5" and getattr(config, "architectures", None) == ["T5ForQuestionAnswering"]:
         return T5QuestionAnsweringQModel
 
+    if model_type == "ctrl" and getattr(config, "architectures", None) == ["CTRLForSequenceClassification"]:
+        return CTRLClassificationQModel
     if model_type == "mbart":
         return mbart_definition(getattr(config, "architectures", None), config.is_encoder_decoder)
 

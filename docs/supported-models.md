@@ -44,7 +44,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | CodeGen | `codegen` |
 | Cohere 1 / 2 / 2 MoE / Compass (North Mini / Micro Vision) | `cohere`, `cohere2`, `cohere2_moe`, `cohere_compass`, `cohere_compass_text` |
 | CPM-Ant | `cpmant` |
-| CTRL | `ctrl` |
+| [CTRL language modeling and sequence classification](#ctrl-sequence-classification) | `ctrl` |
 | Data2Vec Text | `data2vec-text` |
 | DBRX | `dbrx` |
 | DeciLM | `deci` |
@@ -420,6 +420,20 @@ The same model type can describe several tasks. Check the checkpoint's `config.j
 | BitNet | For an online AutoBitLinear checkpoint, use the dense source weights. GPT-QModel fits the quantizer to the ternary weights consumed during inference. |
 
 Masked-language encoders, classifiers, standalone image/audio encoders and speculative assistant heads are outside this decoder inventory. For checkpoints with a separately registered text backbone, use that backbone's model type when quantizing its standalone release.
+
+### CTRL sequence classification
+
+Load a fine-tuned checkpoint declaring `CTRLForSequenceClassification` with
+`model = GPTQModel.load(path)`. The base CTRL release supplies the decoder
+weights. Classification also requires a trained, bias-free score projection.
+Use `inputs = model.tokenizer(text, return_tensors="pt")` and read
+`model(**inputs).logits` for one score per label.
+
+With token IDs, the classifier selects the last non-padding token. Batches
+larger than one require a configured pad token. Pass tokenized examples
+with their attention masks for calibration. GPTQ and plain AWQ pack the
+four attention projections and both feed-forward linears in each block.
+The token table, normalization layers and score projection stay dense.
 
 ### OpenAI GPT sequence classification
 
