@@ -693,6 +693,11 @@ score per choice and pass one zero-based choice index per question for loss.
 
 ### RemBERT
 
+For `RemBertForMultipleChoice`, pair each prompt with each candidate.
+Group the token tensors as `[batch, choices, sequence]` for calibration
+and inference. The pooled classifier returns one logit per choice.
+Use a checkpoint with a trained multiple-choice head.
+
 For [RemBERT extractive question answering](https://huggingface.co/Sindhu/rembert-squad2/discussions/1),
 encode the question and passage as a pair. `RemBertForQuestionAnswering`
 returns `start_logits` and `end_logits` for token positions. The span head

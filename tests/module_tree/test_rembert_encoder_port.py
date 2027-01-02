@@ -34,7 +34,7 @@ def test_rembert_encoder_plan():
 
 @pytest.fixture(params=[
     "RemBertModel", "RemBertForMaskedLM", "RemBertForSequenceClassification",
-    "RemBertForTokenClassification", "RemBertForQuestionAnswering",
+    "RemBertForTokenClassification", "RemBertForQuestionAnswering", "RemBertForMultipleChoice",
 ])
 def checkpoint(tmp_path, request):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
@@ -58,10 +58,17 @@ def checkpoint(tmp_path, request):
     return reference
 
 
+def _batch(wrapper, checkpoint):
+    batch = _pair(wrapper)
+    if checkpoint.config.architectures == ["RemBertForMultipleChoice"]:
+        return {key: torch.stack((value, value.flip(0))) for key, value in batch.items()}
+    return batch
+
+
 @pytest.mark.parametrize("checkpoint, bare_config", [
     ("RemBertModel", True), ("RemBertModel", False), ("RemBertForMaskedLM", False),
     ("RemBertForSequenceClassification", False), ("RemBertForTokenClassification", False),
-    ("RemBertForQuestionAnswering", False),
+    ("RemBertForQuestionAnswering", False), ("RemBertForMultipleChoice", False),
 ], indirect=["checkpoint"])
 @torch.inference_mode()
 def test_rembert_encoder_reference(tmp_path, checkpoint, bare_config):
@@ -73,7 +80,7 @@ def test_rembert_encoder_reference(tmp_path, checkpoint, bare_config):
         path.write_text(json.dumps(payload))
     wrapper = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), **_options(torch.float32))
     assert type(wrapper) is rembert_definition(checkpoint.config.architectures)
-    batch = _pair(wrapper)
+    batch = _batch(wrapper, checkpoint)
     flags = {"output_attentions": True, "output_hidden_states": True}
     if masked:
         labels = torch.full_like(batch["input_ids"], -100)
@@ -92,6 +99,10 @@ def test_rembert_encoder_reference(tmp_path, checkpoint, bare_config):
         flags["start_positions"] = torch.tensor([[1], [2]])
         assert wrapper.model(**batch, **flags).loss is None
         flags["end_positions"] = torch.tensor([[2], [99]])
+    elif checkpoint.config.architectures == ["RemBertForMultipleChoice"]:
+        with pytest.raises(ValueError, match="choices"):
+            wrapper.model(**_pair(wrapper))
+        flags["labels"] = torch.tensor([0, 1])
     actual = wrapper.model(**batch, **flags)
     expected = checkpoint(**batch, **flags)
     torch.testing.assert_close(actual.to_tuple(), expected.to_tuple())
@@ -112,7 +123,7 @@ def test_rembert_encoder_reload(tmp_path, checkpoint, recipe):
     options = _options(torch.bfloat16)
     quant = recipe(bits=4, group_size=16, placement=cpu, fallback=None)
     model = GPTQModel.load(tmp_path, quantization=quant, **options)
-    batch = _pair(model)
+    batch = _batch(model, checkpoint)
     model.quantize(CalibrationConfig(dataset=[dict(batch)], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     model.save(tmp_path / "packed")
     packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
@@ -130,4 +141,4 @@ def test_rembert_encoder_reload(tmp_path, checkpoint, recipe):
         elif owner.rpartition(".")[0] not in targets:
             torch.testing.assert_close(weights[owner], value.bfloat16(), atol=0, rtol=0)
     with torch.inference_mode():
-        torch.testing.assert_close(packed(**_pair(packed)).to_tuple(), model(**batch).to_tuple(), atol=0, rtol=0)
+        torch.testing.assert_close(packed(**_batch(packed, checkpoint)).to_tuple(), model(**batch).to_tuple(), atol=0, rtol=0)
