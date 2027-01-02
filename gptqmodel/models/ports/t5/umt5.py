@@ -4,6 +4,7 @@
 
 from .configuration import UMT5Config
 from .modeling import T5EncoderModel, T5Model
+from .qa import T5ForQuestionAnswering
 from .sequence_classification import T5ForSequenceClassification
 from .token_classification import T5ForTokenClassification
 
@@ -21,4 +22,8 @@ class UMT5ForSequenceClassification(T5ForSequenceClassification):
 
 
 class UMT5ForTokenClassification(T5ForTokenClassification):
+    config_class = UMT5Config
+
+
+class UMT5ForQuestionAnswering(T5ForQuestionAnswering):
     config_class = UMT5Config
