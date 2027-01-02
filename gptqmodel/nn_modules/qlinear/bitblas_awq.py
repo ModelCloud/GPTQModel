@@ -97,32 +97,10 @@ def _awq_affine_codes_tiled(
         return codes
 
     tile_rows = max(1, BITBLAS_AWQ_CODE_TILE_BYTES // max(1, 4 * cols))
+    staging = None
     if not compress and target_device != weight.device:
-        # Stream tiles through a bounded source-device staging buffer so the
-        # host copy stays one byte per code and does not happen per tile.
-        staging_rows = max(
-            tile_rows,
-            (BITBLAS_REPACK_CHUNK_BYTES // max(1, cols) // tile_rows) * tile_rows,
-        )
-        staging_rows = min(rows, staging_rows)
-        staging = torch.empty(
-            (staging_rows, cols), dtype=torch.int8, device=weight.device
-        )
-        for batch_start in range(0, rows, staging_rows):
-            batch_stop = min(rows, batch_start + staging_rows)
-            for start in range(batch_start, batch_stop, tile_rows):
-                stop = min(rows, start + tile_rows)
-                chunk = awq_affine_codes(
-                    weight[start:stop],
-                    scales[start:stop],
-                    zeros[start:stop],
-                    group_size,
-                    max_code,
-                )
-                staging[start - batch_start : stop - batch_start].copy_(chunk)
-                del chunk
-            codes[batch_start:batch_stop].copy_(staging[: batch_stop - batch_start])
-        return codes
+        staging = torch.empty((min(rows, tile_rows), cols), dtype=torch.int8, device=weight.device)
+    stream_to_host = weight.is_cuda and target_device.type == "cpu"
 
     for start in range(0, rows, tile_rows):
         stop = min(rows, start + tile_rows)
@@ -135,7 +113,14 @@ def _awq_affine_codes_tiled(
         )
         if compress:
             chunk = _pack_bitblas_codes(chunk, bits)
-        codes[start:stop].copy_(chunk)
+        if staging is not None:
+            # The same stream reads each INT8 tile before reusing its storage.
+            # The final blocking copy makes all rows ready for the CPU transform.
+            tile = staging[: stop - start]
+            tile.copy_(chunk)
+            codes[start:stop].copy_(tile, non_blocking=stream_to_host and stop < rows)
+        else:
+            codes[start:stop].copy_(chunk)
         del chunk
     return codes
 
