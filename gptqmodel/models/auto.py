@@ -331,7 +331,7 @@ from .definitions.step5 import Step5TextQModel, Step5VLQModel  # noqa: E402
 from .definitions.step_robotics import StepRoboticsQModel  # noqa: E402
 from .definitions.led import LEDQModel  # noqa: E402
 from .definitions.pegasus_x import PegasusXQModel  # noqa: E402
-from .definitions.longt5 import LongT5QModel  # noqa: E402
+from .definitions.longt5 import LongT5FeaturesQModel, LongT5QModel  # noqa: E402
 from .definitions.m2m100 import M2M100QModel  # noqa: E402
 from .definitions.switch_transformers import SwitchTransformersQModel  # noqa: E402
 from .definitions.t5 import MT5QModel, T5QModel, UMT5QModel  # noqa: E402
@@ -1487,6 +1487,8 @@ def select_model_definition(model_type: str, config) -> type:
         return CLIPSegFeaturesQModel
     if model_type == "rt_detr_v2" and "RTDetrV2Model" in (getattr(config, "architectures", None) or ()):
         return RTDetrV2FeaturesQModel
+    if model_type == "longt5" and "LongT5Model" in (getattr(config, "architectures", None) or ()):
+        return LongT5FeaturesQModel
     if model_type == "owlvit" and "OwlViTModel" in (getattr(config, "architectures", None) or ()):
         return OwlViTDualQModel
     if model_type == "owlv2" and "Owlv2Model" in (getattr(config, "architectures", None) or ()):

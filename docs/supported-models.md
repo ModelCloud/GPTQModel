@@ -5879,6 +5879,13 @@ on subsequent loads.
 
 ### LongT5
 
+For encoder and decoder features, load a standalone `LongT5Model` checkpoint
+with `GPTQModel.load`. Pass `input_ids`, `attention_mask` and
+`decoder_input_ids` to the model. Read `encoder_last_hidden_state` for the
+source and `last_hidden_state` for the target. This variant omits the
+language modeling head. Use the conditional generation checkpoint to
+generate text.
+
 LongT5 uses the checkpoint's `encoder_attention_type` to select local or
 transient-global attention. Both use the native T5 decoder and the same paired
 source and target calibration as T5. GPTQ and plain AWQ pack the decoder's
