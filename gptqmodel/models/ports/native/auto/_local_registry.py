@@ -411,6 +411,7 @@ MODEL = vendored.MODEL | _entries({
     "fast_vlm": "fastvlm.modeling.FastVlmModel",
     "deepseek_vl_hybrid": "deepseek_vl_hybrid.modeling.DeepseekVLHybridModel",
     "ernie": "ernie.modeling.ErnieModel",
+    "megatron-bert": "megatron_bert.modeling.MegatronBertModel",
     "led": "led.modeling.LEDModel",
     "pegasus_x": "pegasus_x.modeling.PegasusXModel",
     "canary": "canary.modeling.CanaryModel",

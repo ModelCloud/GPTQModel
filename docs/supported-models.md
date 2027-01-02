@@ -19,7 +19,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | BART / PLBART | `bart`, `plbart` |
 | mBART and mBART-50 translation, sequence classification, question answering and standalone decoder | `mbart` |
 | Beam | `beam` |
-| [BERT](#bert-next-sentence-prediction-and-pretraining) / BERT Generation / Megatron-BERT / RemBERT / RoCBert | `bert`, `bert-generation`, `megatron-bert`, `rembert`, `roc_bert` |
+| [BERT](#bert-next-sentence-prediction-and-pretraining) / BERT Generation / [Megatron-BERT](#megatron-bert-encoder) / RemBERT / RoCBert | `bert`, `bert-generation`, `megatron-bert`, `rembert`, `roc_bert` |
 | BigBird / BigBird-Pegasus | `big_bird`, `bigbird_pegasus` |
 | [BioGPT](#biogpt) | `biogpt` |
 | BitNet | `bitnet` |
@@ -645,6 +645,17 @@ MusicGen uses cross-attention to the encoder states. MusicGen Melody consumes co
 | Decision scores | `gptqmodel.models.ports.jev.JevForDecision` |
 
 These entry points load safetensors locally with `load`. WavTokenizer and PI0.5 have task-specific inference coverage. The OmniASR encoder-decoder quantization definition targets the language decoder. See the [release-by-release model inventory](transformers5-model-ports.md#models-introduced-in-transformers-523-through-5251).
+
+### Megatron-BERT encoder
+
+Load a standalone `MegatronBertModel` checkpoint such as
+[KBLab's Swedish WordPiece model](https://huggingface.co/KBLab/megatron.bert-base.wordpiece-32k-pretok.25k-steps/tree/999a74498c2fcb0abd6da53488547829a59cc240).
+Use `model.tokenizer(text, text_pair=other, return_tensors="pt")` for
+paired text. Read final normalized token vectors from `last_hidden_state`
+and the projected first token from `pooler_output`. GPTQ and AWQ pack
+six attention and feed-forward projections per layer. The embeddings,
+normalization layers and pooler stay dense. For autoregressive generation
+use `MegatronBertForCausalLM` with `is_decoder` enabled.
 
 ### BERT encoder and task heads
 
