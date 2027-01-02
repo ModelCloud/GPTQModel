@@ -31,6 +31,7 @@ _FAMILIES = {
     "deberta-v2": "deberta_v2.modeling.DebertaV2",
     "distilbert": "distilbert.modeling.DistilBert",
     "beam": "beam.Beam",
+    "nystromformer": "nystromformer.modeling.Nystromformer",
     "blip": "blip.configuration.Blip",
     "fnet": "fnet.modeling.FNet",
     "longformer": "longformer.modeling.Longformer",

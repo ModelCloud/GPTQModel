@@ -4062,6 +4062,15 @@
       }
     }
   },
+  "nystromformer": {
+    "default": {
+      "layers": {
+        "encoder.layer": [
+        {"layers": "0-11", "groups": [{"source": "attn.self.v", "targets": ["attn.output.out"], "boundary": null, "feature": "attn.output.out", "status": "ok"}]}
+        ]
+      }
+    }
+  },
   "nemotron": {
     "default": {
       "layers": {

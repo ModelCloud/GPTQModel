@@ -6426,6 +6426,10 @@
       "definition": "NanoChatQModel",
       "reason": "Definition does not opt this model type into projection fusion."
     },
+    "nystromformer": {
+      "definition": "NystromformerQModel",
+      "reason": "The value branch includes a per-head convolution."
+    },
     "nemotron": {
       "definition": "NemotronQModel",
       "reason": "Definition does not opt this model type into projection fusion."

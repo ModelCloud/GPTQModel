@@ -265,6 +265,7 @@ from .definitions.mpt import MptQModel  # noqa: E402
 from .definitions.muse_glimmer import MuseGlimmerQModel  # noqa: E402
 from .definitions.nanbeige import NanbeigeQModel  # noqa: E402
 from .definitions.nemotron_labs_diffusion import NemotronLabsDiffusionQModel  # noqa: E402
+from .definitions.nystromformer import NystromformerQModel  # noqa: E402
 from .definitions.nemotron_h import NemotronHQModel  # noqa: E402
 from .definitions.nemotron_h_puzzle import NemotronHPuzzleQModel  # noqa: E402
 from .definitions.nemotron_omni import NemotronOmniQModel  # noqa: E402
@@ -831,6 +832,7 @@ MODEL_MAP = {
     "musicgen_melody_decoder": MusicgenMelodyQModel,
     "mvp": MvpQModel,
     "nanochat": NanoChatQModel,
+    "nystromformer": NystromformerQModel,
     "nemotron": NemotronQModel,
     "openai-gpt": OpenAIGPTQModel,
     "pegasus": PegasusQModel,

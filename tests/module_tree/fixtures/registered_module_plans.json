@@ -130,6 +130,7 @@
     "rembert": "RemBertDecoderQModel",
     "recurrent_gemma": "RecurrentGemmaQModel",
     "prophetnet": "ProphetNetQModel",
+    "nystromformer": "NystromformerQModel",
     "nemotron": "NemotronQModel",
     "kyutai_speech_to_text": "KyutaiSpeechToTextQModel",
     "moshi": "MoshiQModel",
@@ -3012,6 +3013,15 @@
         ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
+      ]
+    },
+    "NystromformerQModel/gptq": {
+      "layers": ["encoder.layer"],
+      "blocks": [
+        ["attn.self.q", "attn.self.k", "attn.self.v", "attn.self.conv:!"],
+        ["attn.output.out", "attn.output.LayerNorm:!"],
+        ["intermediate.up"],
+        ["output.down", "output.LayerNorm:!"]
       ]
     },
     "NemotronQModel/gptq": {
