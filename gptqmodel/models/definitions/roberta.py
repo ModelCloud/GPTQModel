@@ -42,11 +42,26 @@ class RobertaMaskedLMQModel(RobertaEncoderQModel):
     lm_head = "lm_head.decoder"
 
 
+class RobertaSequenceClassificationQModel(RobertaEncoderQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        RobertaEncoderQModel.loader,
+        model_class="gptqmodel.models.ports.native.roberta.modeling_roberta.RobertaForSequenceClassification",
+    )
+    calibration_device_modules = ("roberta.embeddings",)
+    module_tree = RobertaDecoderQModel.module_tree
+    lm_head = "classifier.out_proj"
+
+
 def roberta_definition(architectures, is_decoder=False, add_cross_attention=False):
     if is_decoder or add_cross_attention:
         return RobertaDecoderQModel
     if architectures == ["RobertaForMaskedLM"]:
         return RobertaMaskedLMQModel
+    if architectures == ["RobertaForSequenceClassification"]:
+        return RobertaSequenceClassificationQModel
     if architectures == ["RobertaModel"]:
         return RobertaEncoderQModel
     return RobertaDecoderQModel
