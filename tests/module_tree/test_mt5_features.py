@@ -16,9 +16,9 @@ from gptqmodel import (
     GPTQModel,
     PlacementConfig,
 )
-from gptqmodel.models.definitions.mt5 import MT5FeaturesQModel
+from gptqmodel.models.definitions.mt5 import MT5EncoderQModel, MT5FeaturesQModel
 from gptqmodel.models.local import local_model_loader_for_config
-from gptqmodel.models.ports.t5.mt5 import MT5Model
+from gptqmodel.models.ports.t5.mt5 import MT5EncoderModel, MT5Model
 from tests.module_tree.test_t5_local_port import checkpoint, example, tiny_settings
 
 
@@ -72,3 +72,34 @@ def test_mt5_feature_cache(tmp_path):
                  encoder_outputs=(first.encoder_last_hidden_state,), cache=first.cache, use_cache=True)
     assert step.cache.cross_attention_cache.layers[0].keys is keys
     torch.testing.assert_close(step.last_hidden_state, expected.last_hidden_state[:, -1:])
+
+
+@pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
+def test_mt5_encoder_features_reload(tmp_path, method):
+    original = checkpoint(tmp_path, True, "mt5", encoder_class=MT5EncoderModel)
+    config = json.loads((tmp_path / "config.json").read_text())
+    assert local_model_loader_for_config(config) is MT5EncoderQModel.loader
+    cpu = PlacementConfig(device="cpu")
+    options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
+    quant = method(bits=4, group_size=16, placement=cpu, fallback=None)
+    wrapped = GPTQModel.load(tmp_path, quantization=quant, **options)
+    assert type(wrapped) is MT5EncoderQModel
+    assert wrapped.awq_fold_declarations(wrapped.model.encoder.layers[0]) == []
+    batch = example()
+    batch.pop("labels")
+    wrapped.quantize(CalibrationConfig(dataset=[batch], batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    wrapped.save(tmp_path / "packed")
+    packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
+    assert type(packed.model) is MT5EncoderModel
+    assert not packed.model.config.is_encoder_decoder
+    assert not packed.model.config.use_cache
+    assert not hasattr(packed.model, "decoder")
+    projections = ("self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.gate", "mlp.up", "mlp.down")
+    expected = {f"encoder.layers.{i}.{leaf}" for i in range(2) for leaf in projections}
+    assert {k for k, m in packed.model.named_modules() if hasattr(m, "qweight")} == expected
+    state = packed.model.state_dict()
+    for name, value in original.state_dict().items():
+        if name.removesuffix(".weight") not in expected:
+            torch.testing.assert_close(state[name], value.to(state[name]), atol=0, rtol=0)
+    with torch.inference_mode():
+        torch.testing.assert_close(packed(**batch).last_hidden_state, wrapped(**batch).last_hidden_state, atol=0, rtol=0)
