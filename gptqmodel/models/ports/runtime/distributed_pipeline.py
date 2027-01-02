@@ -188,9 +188,8 @@ def apply_pipeline_parallelism(model, pp_mesh):
         base_model.norm = PipelineIdentityLayer()
         model.lm_head = PipelineIdentityLayer()
 
-    # let _finalize_model_loading know that we want to tie the lm_head only in the last rank
-    if tied and not stage.pp_is_last_stage:
-        model.all_tied_weights_keys = {}
+    if (aliases := getattr(model, "parameter_aliases", None)) is not None:
+        aliases.restrict_to_stage(model)
 
     if not getattr(model, "_pp_forward_wrapped", False):
         original_forward = model.forward

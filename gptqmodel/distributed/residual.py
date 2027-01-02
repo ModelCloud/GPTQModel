@@ -10,24 +10,28 @@ from .pipeline import stage_layers
 from .plan import ProjectionSlice, ResolvedParallelPlan
 
 
-def residual_plan(model, topology):
+def residual_plan(model, topology, layout):
     decoder = model.base_model
     local = stage_layers(len(decoder.layers), topology.pp_size, topology.pp_rank)
     heads, slices = [], []
+    paths = {module: name for name, module in model.named_modules()}
     size = topology.tp_size
     for index in local:
         block = decoder.layers[index]
-        heads.append(model.config.num_key_value_heads if hasattr(block, "self_attn") else 0)
-        bank = block.mlp.experts
+        partition = block.layer_partition
+        heads.append(partition.kv_heads)
+        if partition.expert_bank is None:
+            continue
+        bank = block.get_submodule(partition.expert_bank)
         if bank.num_experts % size:
             raise ValueError("Whole experts must divide evenly over tensor ranks")
         if size > 1:
             width = bank.num_experts // size
             start = width * topology.tp_rank
             for field in ("gate_up_proj", "down"):
-                slices.append(ProjectionSlice(f"model.layers.{index}.mlp.experts.{field}", 0, start, start + width))
+                slices.append(ProjectionSlice(f"{paths[bank]}.{field}", 0, start, start + width))
     return ResolvedParallelPlan(topology, local, topology.pp_rank == 0,
-                                topology.pp_rank == topology.pp_size - 1, tuple(heads), tuple(slices))
+                                topology.pp_rank == topology.pp_size - 1, tuple(heads), tuple(slices), layout)
 
 
 def _local_routes(start):
@@ -48,20 +52,24 @@ class ResidualStage:
         self.layer_range = plan.layer_range
         self.first, self.last = plan.owns_embedding, plan.owns_head
         self.activation_dtype = activation_dtype or model.dtype
-        self.streams = model.residual_streams
+        self.streams = plan.residual.streams
+        self.layout = plan.residual
         self.hidden_size = self.streams * model.config.hidden_size
         if self.activation_dtype != model.dtype:
             raise ValueError("Residual stream transport must preserve the model dtype")
         if plan.projections:
             model.set_experts_implementation("grouped_mm")
-        if not self.first:
-            self.decoder.token_embedding = None
+        remove = [] if self.first else [self.layout.input_embedding]
         if not self.last:
-            self.decoder.hyper_connection_mixer = None
-            model.lm_head = None
+            remove.extend(self.layout.output_modules)
+        for path in remove:
+            parent, _, field = path.rpartition(".")
+            setattr(model.get_submodule(parent), field, None)
         for i in range(len(self.decoder.layers)):
             if i not in self.layer_range:
                 self.decoder.layers[i] = nn.Identity()
+        if context.topology.pp_size > 1:
+            model.parameter_aliases.restrict_to_stage(model)
         for part in plan.projections:
             path, field = part.path.rsplit(".", 1)
             bank = model.get_submodule(path)
@@ -85,21 +93,15 @@ class ResidualStage:
         ctx = self.context
         batch, length = input_ids.shape
         if cache is None:
-            cache = self.model.residual_cache(config=self.model.config)
-        seen = cache.get_seq_length(self.layer_range.start)
+            cache = self.layout.cache_factory(config=self.model.config)
         if self.first:
-            hidden = self.decoder.token_embedding(input_ids).repeat(1, 1, self.streams)
+            embedding = self.model.get_submodule(self.layout.input_embedding)
+            hidden = embedding(input_ids).repeat(1, 1, self.streams)
         else:
             hidden = torch.empty((batch, length, self.hidden_size), device=ctx.device, dtype=self.activation_dtype)
             dist.recv(hidden, src=ctx.prev_rank, group=ctx.pp_group)
-        positions = torch.arange(seen, seen + length, device=ctx.device).expand(3, batch, length)
-        phases = self.decoder.rotary_emb(hidden, positions)
-        valid = torch.ones((batch, seen + length), device=ctx.device, dtype=torch.bool)
-        for index in self.layer_range:
-            hidden = self.decoder.layers[index](
-                hidden, position_embeddings=phases, compression_mask=valid, cache=cache, ple_input_ids=input_ids,
-            )
+        hidden = self.layout.run_layers(self.decoder, self.layer_range, hidden, input_ids, cache)
         if not self.last:
             dist.send(hidden.contiguous(), dst=ctx.next_rank, group=ctx.pp_group)
             return None, cache
-        return self.model.lm_head(self.decoder.hyper_connection_mixer(hidden)[:, -1:]), cache
+        return self.layout.project_logits(self.model, hidden), cache

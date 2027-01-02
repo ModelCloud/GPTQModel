@@ -16,11 +16,12 @@
 """Qwen3 model configuration"""
 
 from huggingface_hub.dataclasses import strict
-from ...runtime import auto_docstring
 
 from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
+from gptqmodel_torch.stage_traits import CheckpointTraits
 
 from ...rope_parameters import RopeParameters
+from ...runtime import auto_docstring
 
 
 @auto_docstring(checkpoint="Qwen/Qwen3-8B")
@@ -41,6 +42,7 @@ class Qwen3Config(TokenClassificationConfig):
     ```
     """
 
+    checkpoint_traits = CheckpointTraits(dense_slices=True, packed_slices=True)
     model_type = "qwen3"
     routes_experts = False
 

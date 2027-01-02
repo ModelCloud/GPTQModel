@@ -18,7 +18,7 @@ from gptqmodel import CalibrationConfig, OffloadConfig
 from gptqmodel.models.definitions.internvl_chat import InternVLChatQModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.internvl_chat.configuration_internvl_chat import InternVLChatConfig
-from gptqmodel.models.ports.internvl_chat.modeling_internvl_chat import InternVLChatModel, decoder_model_class
+from gptqmodel.models.ports.internvl_chat.modeling_internvl_chat import InternVLChatModel, decoder_bindings
 from gptqmodel.models.ports.runtime import DynamicCache, StaticCache
 
 
@@ -27,8 +27,9 @@ ARCHITECTURES = ["LlamaForCausalLM", "Qwen2ForCausalLM", "Qwen3ForCausalLM", "Qw
 FIXTURES = Path(__file__).parent / "fixtures/ports/internvl_chat"
 TOKENIZER_ASSETS = json.loads((FIXTURES / "tokenizer_assets.json").read_text())
 SOURCE_FAST_REFERENCE = json.loads((FIXTURES / "tokenizer_source_reference.json").read_text())
-# sha256 of sorted "<key> <dim>x<dim>..." lines of the pinned 1B (Qwen3-0.6B decoder) checkpoint index, 657 tensors.
-CHECKPOINT_INVENTORY_SHA256 = "e0ae05438acbd31a6c06a7917515d89445be650d7251199d77f32589a3ed87e7"
+# OpenGVLab/InternVL3_5-1B-Instruct@5648fa26ff23acaba53588936d9f1dfaf305f522 model.safetensors header.
+# SHA256 of 657 sorted "<key> <dim>x<dim>..." lines joined by LF without a trailing newline.
+CHECKPOINT_INVENTORY_SHA256 = "e167115f15f19d5e5569d222ce1847cbac627bdf6b44cf9f7e09627343817394"
 
 
 @lru_cache(maxsize=None)
@@ -493,7 +494,7 @@ def test_real_decoder_multimodal_oracle_cache_generation_and_reload(architecture
         oracle = model.language_model(inputs_embeds=expected_embeds, use_cache=False).logits
         result = model(pixel_values=pixels, input_ids=ids, use_cache=True, output_hidden_states=True)
         torch.testing.assert_close(result.logits, oracle, atol=1e-6, rtol=1e-5)
-        assert type(model.language_model) is decoder_model_class(architecture)
+        assert type(model.language_model) is decoder_bindings()[architecture].factory
         assert result.hidden_states is not None
         continued = model(input_ids=torch.tensor([[9]]), cache=result.cache,
                           attention_mask=torch.ones(1, 7), use_cache=True).logits
@@ -623,9 +624,9 @@ def test_pinned_1b_checkpoint_parameter_names_and_shapes_on_meta():
                 .replace(".attn.qkv_proj.", ".attn.qkv.")
                 .replace(".attn.o_proj.", ".attn.proj.")
                 .replace(".input_layernorm.", ".norm1.")
-                .replace(".post_attn_layernorm.", ".norm2.")
-                .replace(".mlp.up.", ".mlp.fc1.")
-                .replace(".mlp.down.", ".mlp.fc2.")
+                .replace(".post_attention_layernorm.", ".norm2.")
+                .replace(".mlp.up_proj.", ".mlp.fc1.")
+                .replace(".mlp.down_proj.", ".mlp.fc2.")
             )
         return key
 

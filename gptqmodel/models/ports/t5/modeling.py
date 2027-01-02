@@ -394,8 +394,14 @@ class T5Model(T5EncoderDecoder):
         )
 
 
+_SEQ2SEQ_FORWARD = ForwardTraits(
+    attention_mask=True, logits_to_keep=True, inputs_embeds=True,
+    decoder_inputs=frozenset({"attention_mask", "inputs_embeds"}),
+)
+
+
 class T5ForConditionalGeneration(T5EncoderDecoder, GenerationMixin):
-    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True, inputs_embeds=True)
+    forward_traits = _SEQ2SEQ_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "encoder.token_embedding.weight"}
 
@@ -429,7 +435,7 @@ class T5ForConditionalGeneration(T5EncoderDecoder, GenerationMixin):
 
 
 class MT5ForConditionalGeneration(T5ForConditionalGeneration):
-    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True, inputs_embeds=True)
+    forward_traits = _SEQ2SEQ_FORWARD
     text_traits = PAGED_TEXT
     config_class = MT5Config
 
@@ -438,6 +444,6 @@ class MT5ForConditionalGeneration(T5ForConditionalGeneration):
 
 
 class UMT5ForConditionalGeneration(T5ForConditionalGeneration):
-    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True, inputs_embeds=True)
+    forward_traits = _SEQ2SEQ_FORWARD
     text_traits = PAGED_TEXT
     config_class = UMT5Config

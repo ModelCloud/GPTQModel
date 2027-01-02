@@ -7,6 +7,8 @@ from types import SimpleNamespace
 
 import torch
 
+from gptqmodel_torch.stage_traits import CheckpointTraits
+
 from ..nn_modules.qlinear import qzeros_symmetric_word, qzeros_word_for_dtype
 from ..nn_modules.qlinear.torch import TorchLinear
 from ..quantization.config import FORMAT
@@ -100,8 +102,9 @@ def load_packed_checkpoint(path, context, *, dtype=None):
     config = NativeConfig.load(path if path.is_dir() else path.parent, local_files_only=True)
     fmt, group = _policy(config)
     dtype = dtype or config.dtype
-    if config.model_type not in {"llama", "qwen3"} or dtype not in (torch.float16, torch.bfloat16):
-        raise ValueError("Direct GPTQ loading supports FP16/BF16 Llama and Qwen3 only")
+    storage = CheckpointTraits.resolve(config)
+    if not storage.packed_slices or dtype not in (torch.float16, torch.bfloat16):
+        raise ValueError("Direct GPTQ loading requires packed projection slices and FP16/BF16")
     checkpoint = CheckpointSession(path)
     with torch.device("meta"):
         model = NativeForCausalLM.build(config, dtype=dtype).eval()

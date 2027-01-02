@@ -13,10 +13,8 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import replace
-from itertools import cycle
 from typing import Callable
 
-import pcre
 import torch
 from torch import nn
 
@@ -31,7 +29,7 @@ from .generation import CompileConfig, GenerationConfig
 from .generic import is_flash_attn_requested
 from .loss import LOSS_MAPPING
 from .output_capturing import _CAN_RECORD_REGISTRY
-from .owner_traits import EmbeddingSlot, InitializationTraits
+from .owner_traits import EmbeddingSlot, InitializationTraits, ParameterAliasPlan
 from .parallel_plan import ParallelPlan
 
 
@@ -133,6 +131,8 @@ class ModelBase(_ParallelPlanMixin, PlacementPolicy, nn.Module):
     supports_gradient_checkpointing = False
     _can_record_outputs = {}
     _tied_weights_keys = None
+    # Structural aliases are independent of the checkpoint's word-embedding policy.
+    shared_parameters = None
     _keys_to_ignore_on_load_missing = None
     _keys_to_ignore_on_load_unexpected = None
     _keys_to_ignore_on_save = None
@@ -760,7 +760,22 @@ class ModelBase(_ParallelPlanMixin, PlacementPolicy, nn.Module):
             _initialize(module.inv_freq, torch.Tensor.copy_, buffer_value)
             _initialize(module.original_inv_freq, torch.Tensor.copy_, buffer_value)
 
+    @property
+    def all_tied_weights_keys(self):
+        return self.parameter_aliases.pairs
+
+    @all_tied_weights_keys.setter
+    def all_tied_weights_keys(self, pairs):
+        plan = getattr(self, "parameter_aliases", None)
+        if plan is None:
+            self.parameter_aliases = ParameterAliasPlan(dict(pairs))
+        else:
+            plan.pairs = dict(pairs)
+
     def get_expanded_tied_weights_keys(self, all_submodels: bool = False) -> dict:
+        plan = getattr(self, "parameter_aliases", None)
+        if plan is not None and plan.local_only:
+            return plan.pairs.copy()
         if all_submodels:
             expanded = {}
             for prefix, submodule in self.named_modules(remove_duplicate=False):
@@ -771,38 +786,15 @@ class ModelBase(_ParallelPlanMixin, PlacementPolicy, nn.Module):
                     expanded.update(keys)
             return expanded
 
-        tied_mapping = self._tied_weights_keys
-        if not getattr(self.config, "tie_word_embeddings", False) or tied_mapping is None:
-            return {}
-        common_case = all(
-            name.endswith(("weight", "bias")) and name.replace(".", "").replace("_", "").isalnum()
-            for name in tied_mapping.keys() | tied_mapping.values()
-        )
-        if common_case:
-            return tied_mapping.copy()
-
-        expanded = {}
-        names = {name for name, _ in self.named_parameters(remove_duplicate=False)} | {
-            name for name, _ in self.named_buffers(remove_duplicate=False)
-        }
-        for target, source in tied_mapping.items():
-            source_pattern = pcre.escape(source) if source.replace(".", "").replace("_", "").isalnum() else source
-            target_pattern = pcre.escape(target) if target.replace(".", "").replace("_", "").isalnum() else target
-            sources = sorted(filter(pcre.compile(source_pattern).match, names))
-            targets = sorted(filter(pcre.compile(target_pattern).match, names))
-            if not sources or not targets or len(targets) % len(sources) != 0:
-                raise ValueError(f"Invalid tie_weights_keys mapping {source}:{target}")
-            for target_name, source_name in zip(targets, cycle(sources)):
-                expanded[target_name] = expanded.get(source_name, source_name)
-        return expanded
+        declared = dict(self.shared_parameters or {})
+        if getattr(self.config, "tie_word_embeddings", False):
+            declared.update(self._tied_weights_keys or {})
+        return ParameterAliasPlan.expand(self, declared)
 
     def tie_weights(self, missing_keys: set[str] | None = None, recompute_mapping: bool = True) -> None:
-        tied_keys = (
-            self.get_expanded_tied_weights_keys(all_submodels=True)
-            if recompute_mapping
-            else self.all_tied_weights_keys
-        )
-        tied_keys = list(tied_keys.items())
+        if recompute_mapping:
+            self.all_tied_weights_keys = self.get_expanded_tied_weights_keys(all_submodels=True)
+        tied_keys = list(self.parameter_aliases.pairs.items())
         for index, (target_name, source_name) in enumerate(tied_keys):
             remove_from_missing = True
             if missing_keys is not None:

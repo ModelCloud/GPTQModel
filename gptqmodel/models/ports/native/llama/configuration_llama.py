@@ -21,13 +21,13 @@
 """LLaMA model configuration"""
 
 from huggingface_hub.dataclasses import strict
-from ...runtime import auto_docstring
-from ...runtime import interval
 
 from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 from gptqmodel.models.ports.native.decoder_geometry import InferredHeadDim
+from gptqmodel_torch.stage_traits import CheckpointTraits
 
 from ...rope_parameters import RopeParameters
+from ...runtime import auto_docstring, interval
 
 
 @auto_docstring(checkpoint="meta-llama/Llama-2-7b-hf")
@@ -47,6 +47,7 @@ class LlamaConfig(InferredHeadDim, TokenClassificationConfig):
     >>> configuration = model.config
     ```"""
 
+    checkpoint_traits = CheckpointTraits(dense_slices=True, packed_slices=True)
     model_type = "llama"
     # Default tensor parallel plan for base model `LlamaModel`
     base_model_tp_plan = {

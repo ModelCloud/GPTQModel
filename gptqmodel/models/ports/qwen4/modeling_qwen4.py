@@ -11,6 +11,7 @@ from gptqmodel_torch.cache_traits import MODEL_DYNAMIC_CACHE
 from gptqmodel_torch.execution_traits import MEDIA_FORWARD, TOKEN_FORWARD, CompileTraits
 from gptqmodel_torch.qwen4_ops import Qwen4Indexer
 from gptqmodel_torch.qwen4_ple import recover_embedding_ids
+from gptqmodel_torch.stage_traits import LayerPartition
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..native._qwen4_components import (
@@ -163,6 +164,10 @@ class Qwen4DecoderLayer(GradientCheckpointingLayer):
             self.mlp = Qwen4ExpTextSparseMoeBlock(config)
         else:
             self.mlp = Qwen4ExpTextMLP(config, intermediate_size=config.intermediate_size)
+        self.layer_partition = LayerPartition(
+            kv_heads=config.num_key_value_heads if self.layer_type == "indexed_attention" else 0,
+            expert_bank="mlp.experts" if config.experts > 0 else None,
+        )
         ple_layers = config.ple.layer_ids
         self.ple = (
             Qwen4ExpTextPLELayer(config, layer_idx, ple_layers.index(layer_idx + 1))

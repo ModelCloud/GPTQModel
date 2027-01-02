@@ -123,3 +123,23 @@ def test_prepare_affine_group_and_conv(tmp_path):
     stored = checkpoint.ref("model.layers.0.linear_attn.conv1d.weight").load()
     restored = _depthwise_filter(stored)
     torch.testing.assert_close(restored, conv.transpose(1, 2), check_stride=True)
+
+
+def test_mixed_partition_uses_declared_bank_and_cache_ownership():
+    from gptqmodel_torch.stage_traits import LayerPartition
+
+    net = model()
+    dense, renamed, indexed = net.base_model.layers
+    dense.mlp = torch.nn.Identity()
+    dense.layer_partition = LayerPartition(kv_heads=0)
+    renamed.routes = renamed.mlp.experts
+    del renamed.mlp
+    renamed.layer_partition = LayerPartition(kv_heads=0, expert_bank="routes")
+    indexed.attention = indexed.self_attn
+    del indexed.self_attn
+    topo = ParallelTopology.from_config(DistributedConfig("tensor", 2), world_size=2, rank=0)
+    plan = resolve_inference_plan(net, topo)
+    assert plan.residual.streams == 2
+    assert plan.kv_heads == (0, 0, 2)
+    assert len(plan.projections) == 4
+    assert plan.projections[0].path == "model.layers.1.routes.gate_up_proj"

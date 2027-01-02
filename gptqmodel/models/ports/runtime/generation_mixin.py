@@ -330,6 +330,18 @@ class DeferredStopCheck(StopCheck):
         return steps_to_undo
 
 
+@functools.lru_cache(maxsize=256)
+def _generation_extension_inputs(prepare, forward):
+    """Inspect extension signatures once, without retaining a bound model or its weights."""
+    params = inspect.signature(prepare).parameters.values()
+    kinds = (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+    names = {p.name for p in params if p.kind in kinds}
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params):
+        names.update(p.name for p in inspect.signature(forward).parameters.values() if p.kind in kinds)
+    names.discard("self")
+    return frozenset(names)
+
+
 class GenerationMixin(ContinuousMixin):
     """
     A class containing all functions for auto-regressive text generation, to be used as a mixin in model classes.
@@ -621,15 +633,10 @@ class GenerationMixin(ContinuousMixin):
         This function extracts the model-specific `inputs` for generation.
         """
         # 1. retrieve all kwargs that are non-None or non-model input related.
-        # some encoder-decoder models have different names for model and encoder
-        if (
-            self.config.is_encoder_decoder
-            and hasattr(self, "encoder")
-            and self.encoder.main_input_name != self.main_input_name
-        ):
-            input_name = self.encoder.main_input_name
-        else:
-            input_name = self.main_input_name
+        input_name = self.forward_traits.primary_input
+        if input_name is None and self.config.is_encoder_decoder:
+            input_name = getattr(self.get_encoder(), "encoder_inputs", TEXT_ENCODER).primary
+        input_name = input_name or self.main_input_name
 
         # 2. check whether model_input_name is passed as kwarg
         # if yes and `inputs` is None use kwarg inputs
@@ -815,7 +822,7 @@ class GenerationMixin(ContinuousMixin):
         encoder_kwargs["output_hidden_states"] = generation_config.output_hidden_states
 
         # 3. make sure that encoder returns `ModelOutput`
-        model_input_name = model_input_name if model_input_name is not None else self.main_input_name
+        model_input_name = model_input_name or inputs.primary
         encoder_kwargs["return_dict"] = True
         encoder_kwargs[model_input_name] = inputs_tensor
         model_kwargs["encoder_outputs"]: ModelOutput = encoder(**encoder_kwargs)
@@ -1686,33 +1693,18 @@ class GenerationMixin(ContinuousMixin):
                 model_kwargs.pop(key, None)
 
         unused_model_args = []
-        parameters = inspect.signature(self.prepare_inputs_for_generation).parameters
-        model_args = set(parameters)
-        # `kwargs`/`model_kwargs` is often used to handle optional forward pass inputs like `attention_mask`. If
-        # `prepare_inputs_for_generation` doesn't accept them, then a stricter check can be made ;)
-        if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
-            # Keep extension-specific argument validation, including wrapped forwards.
-            model_args |= set(inspect.signature(self.forward).parameters)
-            model_args.update(self.forward_traits.accepted_inputs)
-            if "draft_layers" in model_kwargs:
-                self._validate_draft_layers(model_kwargs["draft_layers"])
-                model_args.add("draft_layers")
+        model_args = set(self.forward_traits.accepted_inputs)
+        model_args.update(_generation_extension_inputs(
+            type(self).prepare_inputs_for_generation, type(self).forward,
+        ))
+        if "draft_layers" in model_kwargs:
+            self._validate_draft_layers(model_kwargs["draft_layers"])
+            model_args.add("draft_layers")
 
-        # Encoder-Decoder models may also need Encoder arguments from `model_kwargs`
         if self.config.is_encoder_decoder:
-            base_model = getattr(self, self.base_model_prefix, None)
-
             encoder = self.get_encoder()
             model_args.update(getattr(encoder, "encoder_inputs", TEXT_ENCODER).accepted_inputs)
-
-            # allow decoder kwargs
-            decoder = getattr(self, "decoder", None)
-            if decoder is None and base_model is not None:
-                decoder = getattr(base_model, "decoder", None)
-
-            if decoder is not None:
-                decoder_model_args = set(inspect.signature(decoder.forward).parameters)
-                model_args |= {f"decoder_{x}" for x in decoder_model_args}
+            model_args.add("encoder_outputs")
 
         if self._supports_mm_encoder_outputs():
             for _, inputs in self._media_encoder_inputs():

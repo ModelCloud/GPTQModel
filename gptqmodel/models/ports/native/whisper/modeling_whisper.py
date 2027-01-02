@@ -294,7 +294,10 @@ class _WhisperLM(WhisperModelBase):
 
 
 class WhisperForConditionalGeneration(_WhisperLM, WhisperGenerationMixin):
-    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True)
+    forward_traits = ForwardTraits(
+        attention_mask=True, logits_to_keep=True, primary_input="input_features",
+        decoder_inputs=frozenset({"attention_mask", "inputs_embeds", "position_ids"}),
+    )
     preserve_decoder_prefix = True
     text_traits = PAGED_TEXT
     def __init__(self, config):

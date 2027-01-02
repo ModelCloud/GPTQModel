@@ -345,14 +345,6 @@ def _get_dtype_plan(model, dtype: torch.dtype) -> dict:
     return dict.fromkeys(checkpoint_fp32_patterns(model, dtype), torch.float32)
 
 
-def _get_tied_weight_keys(model) -> list[str]:
-    keys: list[str] = []
-    for name, submodule in model.named_modules():
-        tied = getattr(submodule, "_tied_weights_keys", None) or {}
-        keys.extend(f"{name}.{k}" if name else k for k in tied)
-    return keys
-
-
 def _end_ptr(tensor: torch.Tensor) -> int:
     if tensor.nelement():
         return tensor.view(-1)[-1].data_ptr() + tensor.element_size()
@@ -421,12 +413,12 @@ def remove_tied_weights_from_state_dict(state_dict: dict, model):
             ptrs[id_tensor_storage(tensor)].append(name)
 
     shared_ptrs = {ptr: names for ptr, names in ptrs.items() if len(names) > 1}
-    all_potential_tied_weights_keys = set(_get_tied_weight_keys(model))
+    all_potential_tied_weights_keys = set(getattr(model, "all_tied_weights_keys", {}))
     to_delete_names = set()
     for names in shared_ptrs.values():
         found = 0
         for name in sorted(names):
-            if any(pcre.search(pattern, name) for pattern in all_potential_tied_weights_keys):
+            if name in all_potential_tied_weights_keys:
                 found += 1
                 if found < len(names):
                     to_delete_names.add(name)
