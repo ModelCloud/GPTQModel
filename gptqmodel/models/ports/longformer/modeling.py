@@ -24,6 +24,7 @@ from ..runtime import (
     BaseModelOutputWithPooling,
     MaskedLMOutput,
     OutputRecorder,
+    QuestionAnsweringModelOutput,
     SequenceClassifierOutput,
     TokenClassifierOutput,
     can_return_tuple,
@@ -39,6 +40,7 @@ class LongformerConfig(RobertaConfig):
     attention_window: int | tuple[int, ...] = 512
     max_position_embeddings: int = 4098
     type_vocab_size: int = 1
+    sep_token_id: int = 2
     layer_norm_eps: float = 1e-5
     use_cache: bool = False
 
@@ -244,5 +246,43 @@ class LongformerForTokenClassification(LongformerTaskModel):
         return LongformerTokenOutput(
             loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
             logits=logits, hidden_states=output.hidden_states, attentions=output.attentions,
+            global_attentions=output.global_attentions,
+        )
+
+
+def pair_separators(input_ids, separator):
+    separators = input_ids.eq(separator)
+    if not torch.all(separators.sum(-1) == 3):
+        raise ValueError("Longformer requires three separators per pair or an explicit global_attention_mask")
+    return separators
+
+
+@dataclass
+class LongformerQuestionAnsweringOutput(QuestionAnsweringModelOutput):
+    global_attentions: tuple[torch.Tensor, ...] | None = None
+
+
+class LongformerForQuestionAnswering(LongformerTaskModel):
+    objective = Objective.QUESTION_ANSWERING
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.qa_outputs = nn.Linear(config.hidden_size, config.labels)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, global_attention_mask=None, token_type_ids=None,
+                position_ids=None, inputs_embeds=None, start_positions=None, end_positions=None, **kwargs):
+        if global_attention_mask is None and input_ids is not None:
+            separators = pair_separators(input_ids, self.config.sep_token_id)
+            global_attention_mask = separators.cumsum(-1).eq(0)
+        output = self.longformer(
+            input_ids=input_ids, attention_mask=attention_mask, global_attention_mask=global_attention_mask,
+            token_type_ids=token_type_ids, position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
+        )
+        start, end = (scores.contiguous() for scores in self.qa_outputs(output.last_hidden_state).unbind(-1))
+        return LongformerQuestionAnsweringOutput(
+            loss=self.loss_function(start, end, start_positions, end_positions, **kwargs),
+            start_logits=start, end_logits=end, hidden_states=output.hidden_states, attentions=output.attentions,
             global_attentions=output.global_attentions,
         )
