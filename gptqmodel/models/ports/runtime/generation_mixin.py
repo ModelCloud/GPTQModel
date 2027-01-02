@@ -33,7 +33,7 @@ import os
 import warnings
 from collections import deque
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from itertools import accumulate
 from typing import TYPE_CHECKING, Any, Optional, cast
@@ -53,10 +53,8 @@ from .cache import (
     Cache,
     DynamicCache,
     EncoderDecoderCache,
-    LinearAttnCacheLayerMixin,
     QuantizedCache,
     StaticCache,
-    StaticCompressedLayer,
 )
 from .configuration import get_head_shapes
 from .distributed_parallel import get_kv_heads_per_rank
@@ -154,14 +152,6 @@ if TYPE_CHECKING:
 
 
 logger = get_logger(__name__)
-
-# Variable names used to hold the cache at generation time
-DEPRECATED_CACHE_NAMES = [
-    "state",  # rwkv
-    "mems",  # xlnet
-    "past_buckets_states",  # reformer
-]
-ALL_CACHE_NAMES = ["cache"] + DEPRECATED_CACHE_NAMES
 
 GENERATION_MODES_MAPPING = {
     GenerationMode.SAMPLE: "_sample",
@@ -269,11 +259,6 @@ class DeferredStopCheck(StopCheck):
         # We only need to care about rollbacking the cache if we are going to return the Cache, i.e. if the user requested additional
         # outputs or if the user passed an explicit Cache object
         self.cache = cache if cache_is_returned else None
-        if self.cache is not None:
-            # If not already set, we only need to crop at most 1 token
-            self.cache.activate_past_recording(
-                recurrent_states_to_keep=max(1, self.cache.get_recurrent_states_to_keep())
-            )
         pinned = input_ids.device.type == "cuda"
         self.slots = deque(
             (
@@ -306,21 +291,7 @@ class DeferredStopCheck(StopCheck):
             return False
         if not (device.type == "mps" or (device.type == "cuda" and is_compiled)):
             return False
-        # Since this is called after prefill, if we still do not have any cache, it means we'll never have one
-        if cache is None:
-            return True
-        # if we don't return the cache, we don't need to bother about activating past recording since it will be dropped anyway
-        elif not cache_is_returned:
-            return True
-        # Otherwise we can only if the cache is croppable, and if it does NOT contain any Linear or Indexer layers (including hybrid
-        # layers) because otherwise it will fail on cudagraphs, and cudagraphs is our default compile config
-        # TODO Cyril: fix this or add a proper flag on the caches to check is_compileable/is_cudagraph_compatible
-        else:
-            decoder_cache = cache.self_attention_cache if isinstance(cache, EncoderDecoderCache) else cache
-            return cache.is_croppable and not any(
-                isinstance(layer, (LinearAttnCacheLayerMixin, StaticCompressedLayer))
-                for layer in decoder_cache.layers
-            )
+        return cache is None or not cache_is_returned or getattr(cache, "supports_deferred_rollback", False)
 
     def __call__(self, unfinished_sequences: torch.Tensor, tokens: torch.Tensor, length: int) -> bool:
         should_stop, tokens_cpu, copy_done = self.slots[0]
@@ -356,16 +327,6 @@ class DeferredStopCheck(StopCheck):
             self.streamer.put(tokens_cpu.clone())
         if self.cache is not None:
             self.cache.crop(-steps_to_undo)
-            # We also need to deactivate past_recording, since we are giving the cache back to the user and it may lead to unneeded
-            # memory spike on the next prefill
-            cache_layers = (
-                self.cache.self_attention_cache.layers
-                if isinstance(self.cache, EncoderDecoderCache)
-                else self.cache.layers
-            )
-            for layer in cache_layers:
-                if hasattr(layer, "record_past"):
-                    layer.record_past = False
         return steps_to_undo
 
 
@@ -1068,8 +1029,9 @@ class GenerationMixin(ContinuousMixin):
         Note that this function never slices inputs, this is performed in `prepare_inputs_for_generation`.
         """
         # Add the cache as input if present in outputs
-        if "cache" in outputs:
-            model_kwargs["cache"] = outputs["cache"]
+        transport = self.cache_traits.transport
+        if transport.output_key in outputs:
+            model_kwargs[transport.input_key] = outputs[transport.output_key]
 
         # update token_type_ids with last value
         if (token_type_ids := model_kwargs.get("token_type_ids")) is not None:
@@ -2641,6 +2603,7 @@ class GenerationMixin(ContinuousMixin):
             input_ids = inputs_tensor if model_input_name == "input_ids" else model_kwargs.pop("input_ids")
 
         # Expand inputs depending on the generation mode
+        self.cache_traits.transport.expand(model_kwargs, max(generation_config.num_beams, generation_config.num_return_sequences))
         input_ids, model_kwargs = self._expand_inputs_for_generation(
             input_ids=input_ids,
             expand_size=max(generation_config.num_beams, generation_config.num_return_sequences),
@@ -2935,7 +2898,7 @@ class GenerationMixin(ContinuousMixin):
         # Note that it is very important to do this only after the prefill, as we may otherwise call `activate_past_recording` on the
         # Cache, which will cause a huge unneeded memory spike if the prefill is huge and the model would otherwise drop most of the
         # states, such as if it uses sliding window or linear attention
-        cache = outputs.get("cache")
+        cache = outputs.get(self.cache_traits.transport.output_key)
         # The cache outlives `generate` if the user asked to return it, or if it is one they passed in.
         cache_is_returned = generation_config.return_dict_in_generate or getattr(cache, "_is_user_defined", False)
         if DeferredStopCheck.is_supported(
@@ -2946,10 +2909,12 @@ class GenerationMixin(ContinuousMixin):
             is_compiled=is_compiled,
         ):
             stop_check = DeferredStopCheck(input_ids, stopping_criteria.max_length, cache, cache_is_returned, streamer)
+            recording = cache.deferred_recording() if cache_is_returned and cache is not None else nullcontext()
         else:
             stop_check = StopCheck(streamer)
+            recording = nullcontext()
 
-        with self._optimize_model_for_decode():
+        with recording, self._optimize_model_for_decode():
             while self._has_unfinished_sequences(this_peer_finished, synced_gpus, device=input_ids.device):
                 if prefill_consumed:
                     next_sequence_length = 1 if model_kwargs["use_cache"] else None
@@ -3015,7 +2980,7 @@ class GenerationMixin(ContinuousMixin):
                 # Otherwise a reference to outputs is kept which keeps the logits alive in the next iteration
                 del outputs
 
-        steps_to_undo = stop_check.finish()
+            steps_to_undo = stop_check.finish()
         # We may need to remove the last output if we deferred the stop checks
         if steps_to_undo:
             input_ids, scores, raw_logits, decoder_attentions, cross_attentions, decoder_hidden_states = (
@@ -3034,10 +2999,7 @@ class GenerationMixin(ContinuousMixin):
             streamer.end()
 
         if return_dict_in_generate:
-            cache = None
-            if any(cache_key in model_kwargs for cache_key in ALL_CACHE_NAMES):
-                cache_key = next(cache_key for cache_key in ALL_CACHE_NAMES if cache_key in model_kwargs)
-                cache = model_kwargs[cache_key]
+            cache = model_kwargs.get(self.cache_traits.transport.input_key)
             if self.config.is_encoder_decoder:
                 return GenerateEncoderDecoderOutput(
                     sequences=input_ids,
@@ -3564,13 +3526,10 @@ class GenerationMixin(ContinuousMixin):
             # beam search as a whole (as opposed to individual beams, i.e. `stopping_criteria`)
 
             # pluck the cache from the beam indices that will be used in the next iteration
-            if any(cache_key in model_kwargs for cache_key in ALL_CACHE_NAMES):
-                cache_key = next(cache_key for cache_key in ALL_CACHE_NAMES if cache_key in model_kwargs)
+            transport = self.cache_traits.transport
+            if model_kwargs.get(transport.input_key) is not None:
                 beam_idx = self._flatten_beam_dim(running_beam_indices[..., cur_len - decoder_prompt_len])
-                cache = model_kwargs[cache_key]
-                if getattr(cache, "supports_beam_reorder", False) is not True:
-                    raise ValueError("Beam search requires a cache declaring beam reordering")
-                cache.reorder_cache(beam_idx)
+                transport.reorder(model_kwargs, beam_idx)
 
             cur_len = cur_len + 1
             is_early_stop_heuristic_unsatisfied = self._check_early_stop_heuristic(
@@ -3610,10 +3569,7 @@ class GenerationMixin(ContinuousMixin):
             if not output_scores:
                 beam_scores = None
 
-            cache = None
-            if any(cache_key in model_kwargs for cache_key in ALL_CACHE_NAMES):
-                cache_key = next(cache_key for cache_key in ALL_CACHE_NAMES if cache_key in model_kwargs)
-                cache = model_kwargs[cache_key]
+            cache = model_kwargs.get(self.cache_traits.transport.input_key)
 
             if self.config.is_encoder_decoder:
                 return GenerateBeamEncoderDecoderOutput(
@@ -3995,10 +3951,7 @@ class GenerationMixin(ContinuousMixin):
                 candidate_generator.num_assistant_tokens
             )
         if return_dict_in_generate:
-            cache = None
-            if any(cache_key in model_kwargs for cache_key in ALL_CACHE_NAMES):
-                cache_key = next(cache_key for cache_key in ALL_CACHE_NAMES if cache_key in model_kwargs)
-                cache = model_kwargs[cache_key]
+            cache = model_kwargs.get(self.cache_traits.transport.input_key)
             if self.config.is_encoder_decoder:
                 return GenerateEncoderDecoderOutput(
                     sequences=input_ids,

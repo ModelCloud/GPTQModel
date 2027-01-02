@@ -6,6 +6,31 @@ from dataclasses import dataclass
 from enum import Enum, auto
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StateTransport:
+    """Generation I/O names and optional batch axis of a sequence of state tensors."""
+
+    input_key: str = "cache"
+    output_key: str = "cache"
+    batch_axis: int | None = None
+
+    def expand(self, kwargs, repeats):
+        state = kwargs.get(self.input_key)
+        if repeats > 1 and state is not None and self.batch_axis is not None:
+            kwargs[self.input_key] = type(state)(t.repeat_interleave(repeats, dim=self.batch_axis) for t in state)
+
+    def reorder(self, kwargs, indices):
+        state = kwargs.get(self.input_key)
+        if state is None:
+            return
+        if self.batch_axis is not None:
+            kwargs[self.input_key] = type(state)(t.index_select(self.batch_axis, indices.to(t.device)) for t in state)
+        elif getattr(state, "supports_beam_reorder", False) is True:
+            state.reorder_cache(indices)
+        else:
+            raise ValueError("Beam search requires a cache declaring beam reordering")
+
+
 class CacheOwner(Enum):
     RUNTIME = auto()
     MODEL = auto()
@@ -14,6 +39,7 @@ class CacheOwner(Enum):
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CacheTraits:
     owner: CacheOwner
+    transport: StateTransport = StateTransport()
     dynamic: bool = True
     static: bool = False
     offload: bool = False
