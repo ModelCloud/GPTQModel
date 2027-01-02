@@ -692,6 +692,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | MVP | `mvp` |
 | Nanbeige 4.2 | `nanbeige` |
 | NanoChat | `nanochat` |
+| [Nyströmformer](docs/supported-models.md#nystromformer) | `nystromformer` |
 | Nemotron / NAS / H / H Puzzle / Omni / Parse / Labs Diffusion | `nemotron-nas`, `nemotron_h`, `nemotron_parse`, `nemotron_h_puzzle`, `nemotronh_nano_omni_reasoning_v3`, `nemotron_labs_diffusion`, `nemotron` |
 | OLMo / OLMo 2 / 3 / Hybrid / OLMoE / FlexOlmo | `olmo`, `olmo2`, `olmo3`, `olmo_hybrid`, `olmoe`, `flex_olmo` |
 | OmniASR encoder-decoder | `omniasr` |

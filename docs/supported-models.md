@@ -186,6 +186,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | MVP | `mvp` |
 | Nanbeige 4.2 | `nanbeige` |
 | NanoChat | `nanochat` |
+| [Nyströmformer](#nystromformer) | `nystromformer` |
 | Nemotron / NAS / H / H Puzzle / Omni / Parse / Labs Diffusion | `nemotron-nas`, `nemotron_h`, `nemotron_parse`, `nemotron_h_puzzle`, `nemotronh_nano_omni_reasoning_v3`, `nemotron_labs_diffusion`, `nemotron` |
 | OLMo / OLMo 2 / 3 / Hybrid / OLMoE / FlexOlmo | `olmo`, `olmo2`, `olmo3`, `olmo_hybrid`, `olmoe`, `flex_olmo` |
 | OmniASR encoder-decoder | `omniasr` |
@@ -5109,6 +5110,12 @@ flowchart LR
     E --> D
     D --> H[Language modeling head]
 ```
+
+### Nystromformer
+
+Load `NystromformerModel` checkpoints with eager attention. The supported full-attention configuration
+uses equal `num_landmarks` and `segment_means_seq_len`, as in `uw-madison/nystromformer-512`.
+GPTQ and AWQ pack six projections per block. The depthwise value convolution remains dense.
 
 ### Nougat
 

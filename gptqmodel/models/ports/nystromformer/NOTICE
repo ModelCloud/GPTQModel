@@ -1,0 +1,4 @@
+Nyströmformer by Yunyang Xiong and collaborators.
+https://arxiv.org/abs/2102.03902
+Independent implementation of the full attention configuration checked against
+uw-madison/nystromformer-512 with Transformers 5.26 as an isolated reference.

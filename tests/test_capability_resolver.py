@@ -231,6 +231,12 @@ def test_deberta_v2_text_capabilities():
     assert "deberta-v2" in GPTQModel.list_models(traits=[caps.TRAIT.TEXT], supports=caps.EAGER)
 
 
+def test_nystromformer_text_capabilities():
+    from gptqmodel import capabilities as caps
+
+    assert "nystromformer" in GPTQModel.list_models(traits=[caps.TRAIT.TEXT], supports=caps.EAGER)
+
+
 def test_distilbert_text_capabilities():
     from gptqmodel import capabilities as caps
 

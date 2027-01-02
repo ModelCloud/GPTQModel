@@ -934,6 +934,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.nemotron_parse.modeling.NemotronParseConfig": [
         "nemotron_parse"
     ],
+    "gptqmodel.models.ports.nystromformer.modeling.NystromformerConfig": [
+        "nystromformer"
+    ],
     "gptqmodel.models.ports.omniasr.OmniASRCTCConfig": [
         "omniasr_ctc"
     ],

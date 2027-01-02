@@ -354,6 +354,7 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | nemotron_labs_diffusion | diffusion | Y | Y | - | - | - | - | - | - | - |
 | nemotron_parse | vision | Y | Y | - | - | - | - | - | - | - |
 | nemotronh_nano_omni_reasoning_v3 | vision | Y | Y | Y | Y | Y | - | - | - | - |
+| nystromformer | text | Y | - | - | - | - | - | - | - | - |
 | olmo | causal, dense, rope | Y | Y | Y | Y | Y | Y | - | - | - |
 | olmo2 | causal | Y | Y | Y | Y | Y | Y | - | - | - |
 | olmo3 | causal | Y | Y | Y | Y | Y | Y | - | - | - |

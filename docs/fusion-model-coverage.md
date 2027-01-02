@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **550 registered model types**: **76 qualified** and **474 not
+accounts for all **551 registered model types**: **76 qualified** and **475 not
 qualified for the standard dense executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. The standard matrix
@@ -490,6 +490,7 @@ layout alone does not authorize it.
 | `nemotron_labs_diffusion` | `NemotronLabsDiffusionQModel` | Package-owned Nemotron Labs Diffusion tri-mode decoder with read-only diffusion drafting and causal verification; fusion executor has not been qualified. |
 | `nemotron_parse` | `NemotronParseQModel` | Cross-attention keys and values use the document encoder while queries use decoder states. |
 | `nemotronh_nano_omni_reasoning_v3` | `NemotronOmniQModel` | Native Transformers 5 Nemotron-H/RADIO/Parakeet with package-owned legacy Omni binding and temporal media merge; fusion executor has not been qualified. |
+| `nystromformer` | `NystromformerQModel` | The value branch includes a per-head convolution. |
 | `olmoe` | `OlmoeQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
 | `omniasr` | `OmniASRQModel` | Definition does not opt this model type into projection fusion. |
 | `omniasr_ctc` | `OmniASRCTCQModel` | Projection fusion has not been qualified for OmniASR's bidirectional acoustic encoder. |
