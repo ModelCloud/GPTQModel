@@ -4,11 +4,31 @@
 
 import ctypes
 import functools
+from dataclasses import dataclass
 from pathlib import Path
 
 import torch
 
 from ._packed_cuda import driver
+
+
+@dataclass(frozen=True, slots=True)
+class StripeTraits:
+    """Each warp reduces one output row after the shared K reduction."""
+
+    warps_per_block: int
+    min_input_width: int
+
+    @property
+    def max_rows(self):
+        return self.warps_per_block
+
+    @property
+    def threads(self):
+        return 32 * self.warps_per_block
+
+
+STRIPE_TRAITS = StripeTraits(warps_per_block=8, min_input_width=512)
 
 
 _MAX_TILE_BYTES = 128 << 20
@@ -24,7 +44,7 @@ def _kernel(device, dtype, scale_dtype, route, rows=1):
     symbol = "int4" if route in ("small", "mma") else route
     return compile_cuda(_SOURCE, f"cutlass_project_{symbol}".encode(), [
         f"-arch=sm_{major}{minor}", f"-DBF16={int(dtype == torch.bfloat16)}", f"-DSMALL={int(route == 'small')}",
-        f"-DSTRIPE_ROWS={rows}", f"-DSCALE_BF16={int(scale_dtype == torch.bfloat16)}",
+        f"-DSTRIPE_WARPS={STRIPE_TRAITS.warps_per_block}", f"-DSTRIPE_ROWS={rows}", f"-DSCALE_BF16={int(scale_dtype == torch.bfloat16)}",
     ])
 
 
@@ -162,6 +182,8 @@ class StripeLaunch:
         from gptqmodel_torch._nvrtc import _check
 
         m = x.numel() // self.k
+        if not 1 <= m <= STRIPE_TRAITS.max_rows:
+            raise ValueError("Row count exceeds native projection launch geometry")
         fn = self.functions.get(m)
         if fn is None:
             _, fn = _kernel(self.device, self.dtype, self.operands[2].dtype, "stripes", m)
@@ -169,7 +191,7 @@ class StripeLaunch:
         out = buffers[0] if buffers else x.new_empty((*x.shape[:-1], self.n))
         params = (*self.args, x.data_ptr(), out.data_ptr(), self.k, self.n, m)
         stream = torch.cuda.current_stream(self.device).cuda_stream
-        _check(driver.cuLaunchKernel(fn, (self.n + 31) // 32, 1, 1, 256, 1, 1, 0, stream, (params, _TYPES), 0))
+        _check(driver.cuLaunchKernel(fn, (self.n + 31) // 32, 1, 1, STRIPE_TRAITS.threads, 1, 1, 0, stream, (params, _TYPES), 0))
         if self.down is None:
             return out
         width = self.down.k
@@ -213,9 +235,9 @@ def _cuda(x, operands):
             except (_Unavailable, torch.cuda.OutOfMemoryError):
                 # Recompute every column, including any already written tiles.
                 pass
-        if k >= 512 and m <= 8:
-            route, rows = "stripes", 1 if m == 1 else 8
-            grid, threads = ((n + 31) // 32, 1, 1), 256
+        if k >= STRIPE_TRAITS.min_input_width and m <= STRIPE_TRAITS.max_rows:
+            route, rows = "stripes", 1 if m == 1 else STRIPE_TRAITS.max_rows
+            grid, threads = ((n + 31) // 32, 1, 1), STRIPE_TRAITS.threads
         else:
             route, rows = ("small" if small else "mma"), 1
             grid = ((max(widths) + 31) // 32, m if small else (m + 15) // 16, len(widths))

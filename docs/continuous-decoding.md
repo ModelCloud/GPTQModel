@@ -579,7 +579,15 @@ flowchart TD
 The device path requires an immutable, hook-free evaluation model with
 fixed rotary frequencies, capture-safe projections and BF16 on SM80 or
 newer. It uses 64-wide heads, 4,096-token K4V4 pages and disabled radix
-reuse. It processes one or two requests. Larger groups, adapter selections
+reuse. With `BatchConfig(batch=8)`, the dispatcher captures one graph for
+each active count from 1 through 8 on first use. Returning to a count
+reuses its graph. Each additional captured size retains its own buffers.
+The eligible range is available as `dispatch.decode_plan.batch_sizes`
+when a plan exists. Its upper bound is the smallest of the configured
+batch, the attention grid limit and the projection kernel's row capacity
+(currently eight warps per block, one per row).
+
+Larger groups, adapter selections
 and prompt processing retain the ordinary dispatcher. Recreate the
 dispatcher after changing weights, hooks or execution policy.
 

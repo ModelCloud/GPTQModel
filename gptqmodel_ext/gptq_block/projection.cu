@@ -130,7 +130,7 @@ __device__ __forceinline__ scalar decode_lane(unsigned word, unsigned zero, int 
     return narrow((code - zp) * wide<SCALE_BF16>(scale));
 }
 
-// Eight warps cooperate on 32 columns, each consuming a different K stripe.
+// Block warps cooperate on 32 columns, each consuming a different K stripe.
 // Reuse each decoded value across up to eight tokens before the shared reduction.
 extern "C" __global__ void cutlass_project_stripes(
     LEAF(0), LEAF(1), LEAF(2), const scalar* x, scalar* out, int k, int n, int m) {
@@ -138,10 +138,12 @@ extern "C" __global__ void cutlass_project_stripes(
     int absolute = blockIdx.x * 32 + lane;
     INPUTS;
     constexpr int rows = STRIPE_ROWS;
-    __shared__ float partial[rows][8][32];
+    constexpr int warps = STRIPE_WARPS;
+    static_assert(rows > 0 && rows <= warps, "One reduction warp required per output row");
+    __shared__ float partial[rows][warps][32];
     float acc[rows] = {};
     if (absolute < n) {
-        for (int base = warp * 8; base < k; base += 64) {
+        for (int base = warp * 8; base < k; base += warps * 8) {
             unsigned word = SELECT(w)[base / 8 * SELECT(ws) + c];
             #pragma unroll
             for (int j = 0; j < 8; ++j) {
@@ -165,7 +167,7 @@ extern "C" __global__ void cutlass_project_stripes(
     if (warp < rows && row < m && absolute < n) {
         float sum = 0;
         #pragma unroll
-        for (int i = 0; i < 8; ++i) sum += partial[warp][i][lane];
+        for (int i = 0; i < warps; ++i) sum += partial[warp][i][lane];
         out[row * n + absolute] = narrow(SELECT(b) ? sum + wide(SELECT(b)[c]) : sum);
     }
 }
