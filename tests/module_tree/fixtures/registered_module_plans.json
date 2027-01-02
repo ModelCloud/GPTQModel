@@ -14,6 +14,7 @@
     "swinv2": "Swinv2QModel",
     "fnet": "FNetQModel",
     "focalnet": "FocalNetQModel",
+    "convbert": "ConvBertQModel",
     "convnext": "ConvNextQModel",
     "upernet": "UperNetQModel",
     "superglue": "SuperGlueQModel",
@@ -1682,6 +1683,15 @@
         ["norm2:!"],
         ["mlp.up"],
         ["mlp.down"]
+      ]
+    },
+    "ConvBertQModel/gptq": {
+      "layers": ["encoder.layer"],
+      "blocks": [
+        ["attention.self.q", "attention.self.k", "attention.self.v", "attention.self.key_conv_attn_layer:!", "attention.self.conv_kernel_layer:!", "attention.self.conv_out_layer:!"],
+        ["attention.output.out", "attention.output.LayerNorm:!"],
+        ["intermediate.up"],
+        ["output.down", "output.LayerNorm:!"]
       ]
     },
     "ConvNextQModel/gptq": {

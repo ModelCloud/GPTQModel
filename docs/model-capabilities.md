@@ -70,6 +70,7 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | cohere_compass | vision | Y | Y | Y | Y | Y | Y | - | - | - |
 | cohere_compass_text | causal | Y | Y | Y | Y | Y | Y | - | - | - |
 | conditional_detr | vision | Y | Y | - | - | - | - | - | - | - |
+| convbert | text | Y | Y | - | - | - | - | - | - | - |
 | convnext | vision | - | - | - | - | - | - | - | - | - |
 | convnextv2 | vision | - | - | - | - | - | - | - | - | - |
 | cpmant | causal | Y | - | - | - | - | - | - | - | - |

@@ -169,6 +169,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.conditional_detr.configuration.ConditionalDetrConfig": [
         "conditional_detr"
     ],
+    "gptqmodel.models.ports.convbert.ConvBertConfig": [
+        "convbert"
+    ],
     "gptqmodel.models.ports.convnext.configuration.ConvNextConfig": [
         "convnext"
     ],

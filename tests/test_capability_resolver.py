@@ -213,6 +213,12 @@ def test_mobilebert_text_capabilities():
     assert "mobilebert" in GPTQModel.list_models(traits=[caps.TRAIT.TEXT], supports=caps.SDPA)
 
 
+def test_convbert_text_capabilities():
+    from gptqmodel import capabilities as caps
+
+    assert "convbert" in GPTQModel.list_models(traits=[caps.TRAIT.TEXT], supports=caps.SDPA)
+
+
 def test_albert_text_capabilities():
     from gptqmodel import capabilities as caps
 

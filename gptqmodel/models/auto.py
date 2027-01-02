@@ -424,6 +424,7 @@ from .definitions.focalnet import FocalNetBackboneQModel, FocalNetFeaturesQModel
 from .definitions.superglue import SuperGlueQModel  # noqa: E402
 from .definitions.lightglue import LightGlueQModel  # noqa: E402
 from .definitions.swiftformer import SwiftFormerFeaturesQModel, SwiftFormerQModel  # noqa: E402
+from .definitions.convbert import ConvBertQModel  # noqa: E402
 from .definitions.convnext import ConvNextBackboneQModel, ConvNextV2BackboneQModel  # noqa: E402
 from .definitions.convnext import ConvNextFeaturesQModel, ConvNextQModel, ConvNextV2FeaturesQModel, ConvNextV2QModel  # noqa: E402
 from .definitions.hiera import HieraQModel, hiera_definition  # noqa: E402
@@ -659,6 +660,7 @@ MODEL_MAP = {
     "swinv2": Swinv2QModel,
     "fnet": FNetQModel,
     "focalnet": FocalNetQModel,
+    "convbert": ConvBertQModel,
     "convnext": ConvNextQModel,
     "superglue": SuperGlueQModel,
     "lightglue": LightGlueQModel,

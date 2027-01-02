@@ -46,6 +46,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | CPM-Ant | `cpmant` |
 | [CTRL language modeling and sequence classification](#ctrl-sequence-classification) | `ctrl` |
 | [ALBERT encoder, masked LM, classification, question answering and multiple choice](#albert-encoder) | `albert` |
+| [ConvBERT encoder](#convbert-encoder) | `convbert` |
 | [DistilBERT encoder, masked language modeling, classification, question answering and multiple choice](#distilbert-encoder) | `distilbert` |
 | [Data2Vec Text](#data2vec-text) | `data2vec-text` |
 | DBRX | `dbrx` |
@@ -534,6 +535,13 @@ GPTQ and AWQ calibrate on the inputs to each invocation of a shared group,
 then pack each physical projection once. The embedding projection and pooler
 stay dense. For paired sentences, request `return_token_type_ids=True` when
 tokenizing and pass the resulting segment IDs with the attention mask.
+
+### ConvBERT encoder
+
+`ConvBertModel` supports bidirectional encoders with ungrouped feed-forward layers.
+GPTQ and AWQ pack the four attention and two feed-forward projections per block.
+The dynamic span kernels, convolution values and embedding projection stay dense.
+CPU validation used all 12 layers of `mrm8488/convbert-small-spanish`.
 
 ### DistilBERT encoder
 

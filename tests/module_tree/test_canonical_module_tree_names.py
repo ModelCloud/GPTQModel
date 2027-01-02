@@ -53,6 +53,7 @@ BERT_ROBERTA_ATTN_MODEL_TYPES = frozenset({
     "chinese_clip_text_model",
     "clap_text_model",
     "data2vec-text",
+    "convbert",
     "distilbert",
     "electra",
     "ernie",

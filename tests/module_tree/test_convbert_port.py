@@ -1,0 +1,51 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+import pytest
+import torch
+
+from gptqmodel.models.auto import select_model_definition
+from gptqmodel.models.definitions.convbert import ConvBertQModel, checkpoint_key
+from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.models.ports.convbert import ConvBertConfig, ConvBertModel
+
+
+_TINY = {
+    "vocab_size": 72, "hidden_size": 64, "intermediate_size": 128, "num_attention_heads": 4,
+    "num_hidden_layers": 2, "conv_kernel_size": 5, "architectures": ["ConvBertModel"],
+}
+
+
+def test_convbert_plan_preserves_dynamic_branch():
+    config = ConvBertConfig(**_TINY, embedding_size=32)
+    assert select_model_definition("convbert", config) is ConvBertQModel
+    model = ConvBertModel(config)
+    plan = ModulePlan.from_tree(ConvBertQModel.module_tree)
+    for layer in model.encoder.layer:
+        linears = {name for name, module in layer.named_modules() if isinstance(module, torch.nn.Linear)}
+        assert {name for name in linears if plan.find(name).quantize} == {
+            "attention.self.q", "attention.self.k", "attention.self.v",
+            "attention.output.out", "intermediate.up", "output.down",
+        }
+
+
+@pytest.mark.parametrize(("attention", "width"), [("eager", 32), ("sdpa", 64)])
+@torch.inference_mode()
+def test_convbert_span_parity(attention, width):
+    reference = pytest.importorskip("transformers", minversion="5.26.0")
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(60)
+        oracle = reference.ConvBertModel(reference.ConvBertConfig(**_TINY, embedding_size=width)).eval()
+        model = ConvBertModel(ConvBertConfig(**_TINY, embedding_size=width, attn_implementation=attention)).eval()
+    model.load_state_dict({checkpoint_key(k): t for k, t in oracle.state_dict().items()}, strict=True)
+    ids = torch.tensor([[2, 3, 1, 0, 0], [0, 4, 1, 3, 5]])
+    batch = {"input_ids": ids, "attention_mask": ids.ne(0).long(), "output_hidden_states": True}
+    actual, expected = model(**batch), oracle(**batch)
+    torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state)
+    torch.testing.assert_close(actual.hidden_states, expected.hidden_states)
+
+
+@pytest.mark.parametrize("invalid", [{"num_groups": 2}, {"conv_kernel_size": 2}, {"is_decoder": True}])
+def test_convbert_rejects_unsupported_layouts(invalid):
+    with pytest.raises(ValueError, match="ConvBERT"):
+        ConvBertModel(ConvBertConfig(**(_TINY | invalid)))

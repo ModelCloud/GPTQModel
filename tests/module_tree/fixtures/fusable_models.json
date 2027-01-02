@@ -157,6 +157,10 @@
       "definition": "FocalNetQModel",
       "reason": "FocalNet has no attention projections."
     },
+    "convbert": {
+      "definition": "ConvBertQModel",
+      "reason": "Attention and convolution share queries and retain separate projections."
+    },
     "convnext": {
       "definition": "ConvNextQModel",
       "reason": "ConvNeXt has no attention projections."
