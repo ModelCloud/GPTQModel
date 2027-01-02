@@ -64,7 +64,10 @@ class T5Config(ModelingConfig):
         if self.scale_decoder_outputs is None:
             self.scale_decoder_outputs = self.tie_word_embeddings
         super().__post_init__(**kwargs)
-        if self.architectures in (["T5EncoderModel"], ["MT5EncoderModel"], ["UMT5EncoderModel"], ["T5ForTokenClassification"]):
+        if self.architectures in (
+            ["T5EncoderModel"], ["MT5EncoderModel"], ["UMT5EncoderModel"],
+            ["T5ForTokenClassification"], ["MT5ForTokenClassification"], ["UMT5ForTokenClassification"],
+        ):
             self.is_encoder_decoder = False
             self.use_cache = False
         buckets = self.relative_attention_num_buckets
