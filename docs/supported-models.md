@@ -562,6 +562,12 @@ weights follow the checkpoint’s embedding tie setting.
 token. For [Turkish hotel sentiment](https://huggingface.co/Apoksk1/dbmdz-convbert-base-turkish-cased-HotelSentiment),
 take the highest logit in each row. Regression checkpoints emit one score per example.
 
+### DeBERTa-v2 token classification
+
+Load a non-convolutional `DebertaV2ForTokenClassification` checkpoint with eager attention.
+GPTQ and AWQ pack the encoder projections and retain the dense token classifier.
+The output includes one score per label for every input token. Use `-100` to exclude tokens from the loss.
+
 ### DeBERTa-v2 masked language modeling
 
 Use a standalone `DebertaV2ForMaskedLM` checkpoint with eager attention and no convolutional block.

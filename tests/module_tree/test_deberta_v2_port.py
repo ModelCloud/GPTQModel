@@ -16,7 +16,12 @@ from gptqmodel import (
     HubConfig,
     PlacementConfig,
 )
-from gptqmodel.models.definitions.deberta_v2 import DebertaV2MaskedQModel, DebertaV2QModel, DebertaV2SequenceQModel
+from gptqmodel.models.definitions.deberta_v2 import (
+    DebertaV2MaskedQModel,
+    DebertaV2QModel,
+    DebertaV2SequenceQModel,
+    DebertaV2TokenQModel,
+)
 from gptqmodel.models.local import local_model_loader_for_config
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.deberta_v2.checkpoint import checkpoint_key
@@ -24,6 +29,7 @@ from gptqmodel.models.ports.deberta_v2.modeling import (
     DebertaV2Config,
     DebertaV2ForMaskedLM,
     DebertaV2ForSequenceClassification,
+    DebertaV2ForTokenClassification,
     DebertaV2Model,
 )
 
@@ -75,6 +81,7 @@ def test_deberta_v2_features(tmp_path, shared, relative):
     (DebertaV2ForMaskedLM, DebertaV2MaskedQModel, {"legacy": True}),
     (DebertaV2ForMaskedLM, DebertaV2MaskedQModel, {"legacy": False}),
     (DebertaV2ForSequenceClassification, DebertaV2SequenceQModel, {"num_labels": 3}),
+    (DebertaV2ForTokenClassification, DebertaV2TokenQModel, {"num_labels": 4}),
 ])
 def test_deberta_v2_packed(tmp_path, method, architecture, definition, settings):
     _, batch = checkpoint(tmp_path, architecture=architecture, **settings)
@@ -136,3 +143,18 @@ def test_deberta_v2_sequence_classification(tmp_path, count, problem, labels):
     expected, actual = reference(**batch, labels=labels), native(**batch, labels=labels)
     torch.testing.assert_close(actual.logits, expected.logits)
     torch.testing.assert_close(actual.loss, expected.loss)
+
+
+@torch.inference_mode()
+def test_deberta_v2_token_classification(tmp_path):
+    reference, batch = checkpoint(tmp_path, architecture=DebertaV2ForTokenClassification, num_labels=4)
+    native = DebertaV2TokenQModel.loader.load(tmp_path, attn_implementation="eager").eval()
+    labels = (batch["input_ids"] % 4).masked_fill(batch["attention_mask"] == 0, -100)
+    options = {"labels": labels, "output_hidden_states": True, "output_attentions": True}
+    expected, actual = reference(**batch, **options), native(**batch, **options)
+    assert actual.logits.shape == (*labels.shape, 4)
+    for key in ("logits", "loss", "hidden_states", "attentions"):
+        torch.testing.assert_close(actual[key], expected[key])
+    embeds = native.get_input_embeddings()(batch["input_ids"])
+    result = native(inputs_embeds=embeds, attention_mask=batch["attention_mask"], return_dict=False)
+    torch.testing.assert_close(result[0], expected.logits)

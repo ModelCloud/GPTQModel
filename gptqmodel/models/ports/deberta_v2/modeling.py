@@ -20,6 +20,7 @@ from ..runtime import (
     GradientCheckpointingLayer,
     MaskedLMOutput,
     SequenceClassifierOutput,
+    TokenClassifierOutput,
     can_return_tuple,
     capture_outputs,
     merge_with_config_defaults,
@@ -321,5 +322,28 @@ class DebertaV2ForSequenceClassification(DebertaV2TaskModel):
             logits = logits.flatten()
         return SequenceClassifierOutput(
             logits=logits, loss=None if labels is None else self.classification_loss(logits, labels),
+            hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
+
+
+class DebertaV2ForTokenClassification(DebertaV2TaskModel):
+    objective = Objective.TOKEN_CLASSIFICATION
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.dropout = nn.Dropout(config.hidden_dropout_prob)
+        self.classifier = nn.Linear(config.hidden_size, config.labels)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, labels=None, **kwargs):
+        encoded = self.deberta(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
+        )
+        logits = self.classifier(self.dropout(encoded.last_hidden_state))
+        return TokenClassifierOutput(
+            logits=logits, loss=None if labels is None else aligned_cross_entropy(logits, labels),
             hidden_states=encoded.hidden_states, attentions=encoded.attentions,
         )
