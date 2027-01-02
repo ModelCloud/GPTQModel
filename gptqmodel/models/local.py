@@ -309,6 +309,11 @@ def local_model_loader_for_config(payload):
 
         return swin_definition(payload.get("architectures")).loader
 
+    if payload.get("model_type") == "megatron-bert":
+        from .definitions.megatron_bert import megatron_bert_definition
+
+        return megatron_bert_definition(payload.get("architectures")).loader
+
     if payload.get("model_type") == "ernie":
         from .definitions.ernie import ernie_definition
 

@@ -554,6 +554,7 @@ from .definitions.deimv2 import Deimv2FeaturesQModel, Deimv2QModel  # noqa: E402
 from .definitions.fsmt import FSMTQModel
 from .definitions.marian import marian_definition
 from .definitions.mbart import mbart_definition
+from .definitions.megatron_bert import megatron_bert_definition
 from .definitions.seq_decoders import (  # noqa: E402
     BartQModel,
     BigBirdPegasusQModel,
@@ -1495,6 +1496,8 @@ def select_model_definition(model_type: str, config) -> type:
     if model_type in ("dinov2", "dinov2_with_registers"):
         return dinov2_definition(model_type, getattr(config, "architectures", None))
 
+    if model_type == "megatron-bert":
+        return megatron_bert_definition(getattr(config, "architectures", None))
     if model_type == "ernie":
         return ernie_definition(getattr(config, "architectures", None))
     if model_type == "vivit":
