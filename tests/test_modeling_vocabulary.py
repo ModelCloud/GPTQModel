@@ -357,6 +357,7 @@ def test_model_attn_symbols():
             bert_container = path.relative_to(directory).as_posix() in {
                 "bert.py", "ports/bert_decoders/adapters.py", "ports/bert_decoders/prenorm.py",
                 "ports/mobilebert/modeling.py",
+                "ports/convbert/__init__.py",
                 "ports/native/roberta/modeling_roberta.py",
             }
             for node in _long_attn_symbols(

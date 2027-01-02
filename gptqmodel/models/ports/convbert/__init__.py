@@ -77,8 +77,8 @@ class ConvBertSelfAttn(nn.Module):
         query = self.q(hidden_states)
         key = self.k(hidden_states)
         value = self.v(hidden_states)
-        attention = self.config.attention_plan.kernel or encoder_eager_attn
-        context, weights = attention(
+        attn = self.config.attention_plan.kernel or encoder_eager_attn
+        context, weights = attn(
             self, *(tensor.reshape(shape).transpose(1, 2) for tensor in (query, key, value)),
             attention_mask, scaling=self.scaling,
             dropout=self.config.attention_probs_dropout_prob if self.training else 0.0, **kwargs,
