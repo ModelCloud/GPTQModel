@@ -526,6 +526,7 @@ from .definitions.openai_gpt import OpenAIGPTClassificationQModel, OpenAIGPTQMod
 from .definitions.persimmon import PersimmonClassificationQModel, PersimmonQModel  # noqa: E402
 from .definitions.prophetnet import ProphetNetQModel  # noqa: E402
 from .definitions.recurrent_gemma import RecurrentGemmaQModel  # noqa: E402
+from .definitions.reformer_masked import ReformerMaskedQModel  # noqa: E402
 from .definitions.reformer import ReformerQModel, ReformerSequenceClassificationQModel  # noqa: E402
 from .definitions.rwkv import RwkvQModel  # noqa: E402
 from .definitions.deformable_detr import DeformableDetrFeaturesQModel, DeformableDetrQModel  # noqa: E402
@@ -1399,6 +1400,8 @@ def select_model_definition(model_type: str, config) -> type:
     definition = MODEL_MAP_CASEFOLD.get(model_type, BaseQModel)
     if model_type == "florence2" and getattr(config, "architectures", None) == ["Florence2Model"]:
         return Florence2FeaturesQModel
+    if model_type == "reformer" and getattr(config, "architectures", None) == ["ReformerForMaskedLM"]:
+        return ReformerMaskedQModel
     if model_type == "reformer" and getattr(config, "architectures", None) == ["ReformerForSequenceClassification"]:
         return ReformerSequenceClassificationQModel
     if model_type == "t5" and getattr(config, "architectures", None) == ["T5ForSequenceClassification"]:

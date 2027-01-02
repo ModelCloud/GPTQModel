@@ -97,7 +97,7 @@ class ReformerHead(nn.Module):
         return self.decoder(x)
 
 
-class ReformerModelWithLMHead(NativeModelBase, GenerationMixin):
+class ReformerLanguageModel(NativeModelBase):
     config_class = ReformerConfig
     base_model_prefix = "reformer"
     no_split_modules = ["ReformerLayer"]
@@ -108,8 +108,6 @@ class ReformerModelWithLMHead(NativeModelBase, GenerationMixin):
 
     def __init__(self, config):
         super().__init__(config)
-        if not config.is_decoder:
-            raise ValueError("Reformer decoder quantization requires is_decoder=True")
         self.reformer = ReformerModel(config)
         self.lm_head = ReformerHead(config)
         self.post_init()
@@ -129,6 +127,13 @@ class ReformerModelWithLMHead(NativeModelBase, GenerationMixin):
 
     def get_output_embeddings(self):
         return self.lm_head.decoder
+
+
+class ReformerModelWithLMHead(ReformerLanguageModel, GenerationMixin):
+    def __init__(self, config):
+        if not config.is_decoder:
+            raise ValueError("Reformer decoder quantization requires is_decoder=True")
+        super().__init__(config)
 
     def forward(self, input_ids=None, attention_mask=None, inputs_embeds=None, cache=None, past_buckets_states=None, labels=None,
                 logits_to_keep=0, use_cache=None, **kwargs):
