@@ -1477,6 +1477,12 @@ def _require_int32_words_for_3bit(tensor: torch.Tensor) -> None:
         )
 
 
+def _three_bit_words(packed: torch.Tensor) -> torch.Tensor:
+    # Every extraction masks away sign extension. Read signed INT32 directly
+    # and preserve the existing numeric conversion for other storage types.
+    return packed if packed.dtype == torch.int32 else packed.to(torch.int64)
+
+
 def _unpack_cols_3bit(packed: torch.Tensor) -> torch.Tensor:
     _require_int32_words_for_3bit(packed)
 
@@ -1485,7 +1491,7 @@ def _unpack_cols_3bit(packed: torch.Tensor) -> torch.Tensor:
         raise ValueError(f"3-bit GPTQ qzeros expects columns divisible by 3, got shape {tuple(packed.shape)}")
 
     blocks = cols // 3
-    words = packed.to(torch.int64).reshape(rows, blocks, 3)
+    words = _three_bit_words(packed).reshape(rows, blocks, 3)
     word0 = words[:, :, 0]
     word1 = words[:, :, 1]
     word2 = words[:, :, 2]
@@ -1525,25 +1531,29 @@ def _pack_cols_3bit(values: torch.Tensor, *, pack_dtype: torch.dtype) -> torch.T
         raise ValueError(f"3-bit GPTQ qzeros expects columns divisible by 32, got shape {tuple(values.shape)}")
 
     blocks = cols // 32
-    values_i64 = (values.to(torch.int64) & 0x7).reshape(rows, blocks, 32)
-    mask32 = (1 << 32) - 1
+    # INT32 shifts discard the high bits of split lanes 10 and 21.
+    # Their remaining bits are read from the original fields below.
+    dtype = torch.int32 if values.dtype == pack_dtype == torch.int32 else torch.int64
+    fields = (values.to(dtype) & 0x7).reshape(rows, blocks, 32)
 
-    word0 = torch.zeros((rows, blocks), dtype=torch.int64, device=values.device)
+    word0 = torch.zeros((rows, blocks), dtype=dtype, device=values.device)
     for idx in range(10):
-        word0 |= values_i64[:, :, idx] << (3 * idx)
-    word0 |= values_i64[:, :, 10] << 30
+        word0 |= fields[:, :, idx] << (3 * idx)
+    word0 |= fields[:, :, 10] << 30
 
-    word1 = (values_i64[:, :, 10] >> 2) & 0x1
+    word1 = (fields[:, :, 10] >> 2) & 0x1
     for idx in range(10):
-        word1 |= values_i64[:, :, 11 + idx] << (1 + 3 * idx)
-    word1 |= values_i64[:, :, 21] << 31
+        word1 |= fields[:, :, 11 + idx] << (1 + 3 * idx)
+    word1 |= fields[:, :, 21] << 31
 
-    word2 = (values_i64[:, :, 21] >> 1) & 0x3
+    word2 = (fields[:, :, 21] >> 1) & 0x3
     for idx in range(10):
-        word2 |= values_i64[:, :, 22 + idx] << (2 + 3 * idx)
+        word2 |= fields[:, :, 22 + idx] << (2 + 3 * idx)
 
     packed = torch.stack((word0, word1, word2), dim=2).reshape(rows, blocks * 3)
-    return (packed & mask32).to(pack_dtype)
+    if dtype == torch.int32:
+        return packed
+    return (packed & 0xFFFFFFFF).to(pack_dtype)
 
 
 def _unpack_rows_3bit(packed: torch.Tensor) -> torch.Tensor:
@@ -1554,7 +1564,7 @@ def _unpack_rows_3bit(packed: torch.Tensor) -> torch.Tensor:
         raise ValueError(f"3-bit GPTQ qweight expects rows divisible by 3, got shape {tuple(packed.shape)}")
 
     blocks = rows // 3
-    words = packed.to(torch.int64).reshape(blocks, 3, cols)
+    words = _three_bit_words(packed).reshape(blocks, 3, cols)
     word0 = words[:, 0, :]
     word1 = words[:, 1, :]
     word2 = words[:, 2, :]
