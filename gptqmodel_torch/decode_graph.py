@@ -36,13 +36,13 @@ def _kernels(device):
 
     with torch.cuda.device(device):
         major, minor = torch.cuda.get_device_capability(device)
-        module, attention = compile_cuda(_SOURCE, b"cutlass_batch_attention", [
+        module, attn = compile_cuda(_SOURCE, b"cutlass_batch_attention", [
             f"-arch=sm_{major}{minor}", "-DBATCHED=1", f"-DWIDTH={_TRAITS.width}", "-DPACKED=1", "-DBF16=1",
             f"-DPAGE_SIZE={_TRAITS.page_size}", f"-DSPLIT_COUNT={_TRAITS.splits}",
         ])
         append = _check(driver.cuModuleGetFunction(module, b"cutlass_append_tail"))
         combine = _check(driver.cuModuleGetFunction(module, b"cutlass_combine_stripes"))
-    return module, attention, append, combine
+    return module, attn, append, combine
 
 
 class DecodePlan:
@@ -83,7 +83,7 @@ class DecodePlan:
         self.capacity = (self.max_tokens + page - 1) // page
         self.buckets = {}
         self.replays = 0
-        self.module, self.attention, self.append, self.combine = _kernels(device)
+        self.module, self.attn, self.append, self.combine = _kernels(device)
 
     def accepts(self, requests):
         return len(requests) <= self.traits.max_batch and all(
@@ -244,7 +244,7 @@ class DecodeState:
         pages = self.pages[layer]
         launch(p.append, (p.kv_heads, self.batch, 1), t.width,
                (k, v, pages, self.positions), (p.capacity,), (ctypes.c_int,))
-        launch(p.attention, (p.heads, t.splits, self.batch), 256,
+        launch(p.attn, (p.heads, t.splits, self.batch), 256,
                (q, pages, self.positions, self.signs, self.book, self.partial),
                (p.capacity, float(module.scaling), p.heads // p.kv_heads),
                (ctypes.c_int, ctypes.c_float, ctypes.c_int))

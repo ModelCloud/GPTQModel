@@ -590,9 +590,21 @@ is invalidated when a page seals. Graphs and workspace live in the
 dispatcher and are never serialized. The graph uses packed-domain
 attention, so rounding can differ from reconstructing the full KV history.
 
-With two 32,768-token repository-text prompts and 256 timed decode steps
-on a shared NVIDIA PG506-230, a decode-only graph benchmark before adding seal capture measured 33.51 aggregate
-tokens/s with projection graphs and 66.38 with whole-decoder replay.
-Peak allocated memory during decode was 1,806 and 1,660 MiB respectively.
-The first prediction and all 256 subsequent greedy tokens matched for both
-requests. This sample does not establish equivalence on other inputs.
+### Both graph flags enabled
+
+The following paired run used two 32,768-token repository-text prompts,
+2,048-token chunks and 256 timed decode steps per request on a shared
+NVIDIA PG506-230. Both configurations used the same compiled profile.
+The baseline ran first. A 4,096-token warmup covered initial compilation,
+capture and sealing before measuring each configuration.
+
+| Both flags | Prefill tokens/s | Decode tokens/s | Peak prefill MiB | Peak decode MiB |
+|---|---:|---:|---:|---:|
+| Off | 12,371 | 33.15 | 2,137 | 1,806 |
+| On | 13,876 | 72.57 | 2,246 | 1,758 |
+
+Rates combine both requests. Peak allocated memory includes the model.
+The first prediction and all 256 subsequent greedy tokens matched for
+both requests. A second run in reverse order also matched all 514 IDs.
+The extra prefill buffers raised peak allocation on this workload.
+The sample does not establish equivalence or speedups on other inputs.
