@@ -16,9 +16,10 @@ from gptqmodel import (
     PlacementConfig,
 )
 from gptqmodel.models.ports.t5.checkpoint import checkpoint_key
-from gptqmodel.models.ports.t5.configuration import T5Config
-from gptqmodel.models.ports.t5.mt5 import MT5Config, MT5ForQuestionAnswering
+from gptqmodel.models.ports.t5.configuration import MT5Config, T5Config, UMT5Config
+from gptqmodel.models.ports.t5.mt5 import MT5ForQuestionAnswering
 from gptqmodel.models.ports.t5.qa import T5ForQuestionAnswering
+from gptqmodel.models.ports.t5.umt5 import UMT5ForQuestionAnswering
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from tests.module_tree.test_t5_local_port import example, tiny_settings
 from tests.tiny_tokenizer import write_tiny_tokenizer
@@ -28,6 +29,7 @@ _SPAN_MODELS = pytest.mark.parametrize(("model_cls", "config_cls", "gated"), [
     (MT5ForQuestionAnswering, MT5Config, True),
     (T5ForQuestionAnswering, T5Config, False),
     (T5ForQuestionAnswering, T5Config, True),
+    (UMT5ForQuestionAnswering, UMT5Config, True),
 ])
 
 

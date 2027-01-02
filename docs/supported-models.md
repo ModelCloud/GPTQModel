@@ -7057,6 +7057,12 @@ prefix replay counts all positions supplied in that call.
 
 ### UMT5
 
+For `UMT5ForQuestionAnswering`, tokenize question and context together and
+pass `input_ids` and `attention_mask` for calibration and inference. By default
+the model shifts the source IDs for the decoder so that `start_logits` and
+`end_logits` align with source positions. Restrict candidate spans to context
+tokens. Only the decoder projections are packed.
+
 For `UMT5ForTokenClassification`, use `input_ids` and `attention_mask`
 for calibration and inference. GPTQ and AWQ pack seven projections per
 encoder layer and keep the classifier in floating point. Read per-token
