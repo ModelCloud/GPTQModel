@@ -711,6 +711,11 @@ and use the same input format for calibration. The native encoder returns
 per layer and retain embeddings and the pooler in floating point.
 Decoder and cross-attention configurations keep the causal loader.
 
+For `XLMRobertaForSequenceClassification`, use `model(**inputs).logits` to
+obtain one score vector per example. For single-label tasks, look up the
+highest-scoring index in `model.config.id2label`. GPTQ and AWQ leave both
+linear layers of the first-token classifier in floating point.
+
 For `XLMRobertaForMaskedLM`, tokenize text containing `<mask>` and read
 `model(**inputs).logits` at each masked position for vocabulary scores.
 Pass the original token IDs as `labels` at those positions and `-100`
