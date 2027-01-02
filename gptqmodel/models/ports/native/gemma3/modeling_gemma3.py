@@ -6,8 +6,8 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
-from gptqmodel_torch.attention import repeat_kv
 from gptqmodel_torch.attention import softcapped_eager_attn as eager_attn_forward
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import TOKEN_FORWARD, CompileTraits, ForwardTraits, Objective
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
@@ -245,6 +245,8 @@ def create_masks_for_vision_model(config, inputs_embeds, attention_mask, cache, 
 
 
 class Gemma3Model(Gemma3ModelBase):
+    image_inputs = EncoderInputTraits("pixel_values")
+
     accepts_loss_kwargs = False
     attn_features = Gemma3ModelBase.attn_features - FLASH
 
@@ -300,6 +302,8 @@ class Gemma3Model(Gemma3ModelBase):
 
 
 class Gemma3ForConditionalGeneration(Gemma3ModelBase, GenerationMixin):
+    image_inputs = EncoderInputTraits("pixel_values")
+
     forward_traits = ForwardTraits(attention_mask=True, position_ids=True, logits_to_keep=True, mm_encoder_outputs=True)
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}

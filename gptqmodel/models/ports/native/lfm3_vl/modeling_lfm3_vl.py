@@ -9,6 +9,7 @@ from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -207,6 +208,9 @@ class Lfm3VlCausalLMOutputWithPast(MultimodalCausalLMOutputWithPast):
 
 
 class Lfm3VlModel(Lfm3VlModelBase):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_grid_thw",))
+    video_inputs = EncoderInputTraits("pixel_values_videos", ("video_grid_thw",))
+
     output_class = Lfm3VlModelOutputWithPast
 
     def __init__(self, config):
@@ -299,6 +303,9 @@ class Lfm3VlModel(Lfm3VlModelBase):
 
 
 class Lfm3VlForConditionalGeneration(Lfm3VlModelBase, GenerationMixin):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_grid_thw",))
+    video_inputs = EncoderInputTraits("pixel_values_videos", ("video_grid_thw",))
+
     forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     model_class = Lfm3VlModel

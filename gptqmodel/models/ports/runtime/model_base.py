@@ -22,14 +22,16 @@ from torch import nn
 
 from gptqmodel.capabilities import ATTN, EAGER, FEATURE
 from gptqmodel.placement_policy import PlacementPolicy
-from gptqmodel_torch.execution_traits import CompileTraits, Objective
+from gptqmodel_torch.execution_traits import CompileTraits, Objective, effective_compile_traits
 from gptqmodel_torch.init_state import is_initialized, mark_initialized
 
 from ..rope_parameters import ROPE_INIT_FUNCTIONS
 from .attention import ALL_ATTN_FUNCTIONS, attn_backend_name, resolve_attn
 from .generation import CompileConfig, GenerationConfig
+from .generic import is_flash_attn_requested
 from .loss import LOSS_MAPPING
 from .output_capturing import _CAN_RECORD_REGISTRY
+from .owner_traits import EmbeddingSlot, InitializationTraits
 from .parallel_plan import ParallelPlan
 
 
@@ -112,6 +114,8 @@ class ModelBase(_ParallelPlanMixin, PlacementPolicy, nn.Module):
     base_model_prefix = "model"
     main_input_name = "input_ids"
     input_modalities = "text"
+    input_embedding_path: str | None = None
+    initialization_traits: InitializationTraits | None = None
     _input_embed_layer = "token_embedding"
     _INPUT_EMBEDDING_LEGACY_NAMES = ("embeddings",)
     generation_config_class = GenerationConfig
@@ -514,12 +518,15 @@ class ModelBase(_ParallelPlanMixin, PlacementPolicy, nn.Module):
 
     def get_compiled_call(self, compile_config: CompileConfig | None) -> Callable:
         """Return a ``torch.compile``'d ``__call__`` for the given config."""
-        if not self.compile_traits.decode:
+        traits = effective_compile_traits(self)
+        if not traits.decode:
             return self.__call__
         compile_config = compile_config or self._default_compile_config()
         # A port may use data-dependent control flow. Keep the caller's request
         # intact when sharing it with another model that can compile full graphs.
-        if compile_config.fullgraph and not self.compile_traits.fullgraph:
+        if compile_config.fullgraph and (
+            not traits.fullgraph or is_flash_attn_requested(getattr(self, "config", None))
+        ):
             compile_config = replace(compile_config, fullgraph=False)
         if not compile_config.enabled:
             return self.__call__
@@ -543,14 +550,16 @@ class ModelBase(_ParallelPlanMixin, PlacementPolicy, nn.Module):
         policy = getattr(self, "_execution_policy", None)
         if getattr(generation_config, "disable_compile", False):
             return self.__call__
-        if not policy or not policy.compile_prefill or not self.compile_traits.prefill:
+        traits = effective_compile_traits(self)
+        if not policy or not traits.prefill:
             return self.__call__
         cached = getattr(self, "_prefill_compile_cache", None)
-        if cached is None or cached[0] != policy:
+        key = (policy, traits)
+        if cached is None or cached[0] != key:
             config = CompileConfig(backend=policy.backend, mode=policy.mode,
-                                   dynamic=True if policy.compile_decode and self.compile_traits.decode else None,
-                                   fullgraph=policy.fullgraph and self.compile_traits.fullgraph)
-            cached = (policy, self._compile_generation(config))
+                                   dynamic=True if traits.decode else None,
+                                   fullgraph=traits.fullgraph)
+            cached = (key, self._compile_generation(config))
             self._prefill_compile_cache = cached
         return cached[1]
 
@@ -678,16 +687,11 @@ class ModelBase(_ParallelPlanMixin, PlacementPolicy, nn.Module):
 
     def _init_weights(self, module: nn.Module) -> None:
         """Generic initializer for the standard module types."""
-        # Mirror the framework's precedence exactly: a present-but-zero
-        # ``initializer_range`` falls back to 0.02 rather than staying zero.
-        if hasattr(self.config, "initializer_range"):
-            std = self.config.initializer_range or 0.02
-        elif hasattr(self.config, "init_std"):
-            std = self.config.init_std
-        elif hasattr(self.config, "initializer_factor"):
-            std = self.config.initializer_factor
-        else:
-            std = getattr(self.config.get_text_config(), "initializer_range", 0.02)
+        traits = getattr(self, "initialization_traits", None)
+        if traits is None:
+            traits = InitializationTraits.from_config(self.config)
+            self.initialization_traits = traits
+        std = traits.std
 
         if isinstance(module, (nn.Linear, nn.Conv1d, nn.Conv2d, nn.Conv3d, nn.ConvTranspose1d, nn.ConvTranspose2d)):
             if module.weight is not None:
@@ -900,56 +904,32 @@ class ModelBase(_ParallelPlanMixin, PlacementPolicy, nn.Module):
                     return owner, name
         return None
 
-    def get_input_embeddings(self) -> nn.Module:
+    def _input_embedding_slot(self) -> EmbeddingSlot:
+        """Resolve one owner per operation, including after replacing a decoder."""
+        if self.input_embedding_path is not None:
+            path, _, name = self.input_embedding_path.rpartition(".")
+            owner = self.get_submodule(path)
+            if not name or not hasattr(owner, name):
+                raise ValueError(f"Unknown input embedding path {self.input_embedding_path!r}")
+            return EmbeddingSlot(owner, name)
+
         name = self._input_embed_layer
-        if (embedding := getattr(self, name, None)) is not None:
-            return embedding
-        if (embeddings := getattr(self, "embeddings", None)) is not None and hasattr(embeddings, name):
-            return getattr(embeddings, name)
-        if (model := getattr(self, "model", None)) is not None and hasattr(model, name):
-            return getattr(model, name)
-        if (
-            (language_model := getattr(self, "language_model", None)) is not None
-            and language_model is not self
-            and hasattr(language_model, "get_input_embeddings")
-        ):
-            return language_model.get_input_embeddings()
-        if (
-            (base_model := getattr(self, "base_model", None)) is not None
-            and base_model is not self
-            and hasattr(base_model, "get_input_embeddings")
-        ):
-            return base_model.get_input_embeddings()
+        for owner in (self, getattr(self, "embeddings", None), getattr(self, "model", None)):
+            if getattr(owner, name, None) is not None:
+                return EmbeddingSlot(owner, name)
+        for attribute in ("language_model", "base_model"):
+            decoder = getattr(self, attribute, None)
+            if decoder is not self and hasattr(decoder, "get_input_embeddings"):
+                return EmbeddingSlot(decoder)
         if (slot := self._legacy_input_embedding_slot()) is not None:
-            owner, name = slot
-            return getattr(owner, name)
+            return EmbeddingSlot(*slot)
         raise NotImplementedError(f"{type(self).__name__} does not expose input embeddings")
 
+    def get_input_embeddings(self) -> nn.Module:
+        return self._input_embedding_slot().read()
+
     def set_input_embeddings(self, value: nn.Module) -> None:
-        name = self._input_embed_layer
-        if hasattr(self, name):
-            setattr(self, name, value)
-        elif (embeddings := getattr(self, "embeddings", None)) is not None and hasattr(embeddings, name):
-            setattr(embeddings, name, value)
-        elif (model := getattr(self, "model", None)) is not None and hasattr(model, name):
-            setattr(model, name, value)
-        elif (
-            (language_model := getattr(self, "language_model", None)) is not None
-            and language_model is not self
-            and hasattr(language_model, "set_input_embeddings")
-        ):
-            language_model.set_input_embeddings(value)
-        elif (
-            (base_model := getattr(self, "base_model", None)) is not None
-            and base_model is not self
-            and hasattr(base_model, "set_input_embeddings")
-        ):
-            base_model.set_input_embeddings(value)
-        elif (slot := self._legacy_input_embedding_slot()) is not None:
-            owner, name = slot
-            setattr(owner, name, value)
-        else:
-            raise NotImplementedError(f"{type(self).__name__} does not expose input embeddings")
+        self._input_embedding_slot().write(value)
 
     def get_output_embeddings(self):
         if not hasattr(self, "lm_head"):

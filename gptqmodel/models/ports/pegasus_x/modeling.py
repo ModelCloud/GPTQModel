@@ -9,6 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import FEATURE, FLASH, SDPA
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -77,6 +78,8 @@ def _token_table(config):
 
 
 class PegasusXEncoder(TypedModelBase):
+    encoder_inputs = EncoderInputTraits("input_ids", ("attention_mask", "inputs_embeds"))
+
     config_class = PegasusXConfig
     attn_features = SDPA
     _can_record_outputs = {

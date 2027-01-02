@@ -11,6 +11,7 @@ from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import softcapped_eager_attn
 from gptqmodel_torch.baichuan_layers import RMSNorm
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -267,6 +268,8 @@ class T5Stack(T5ModelBase):
 
 
 class T5Encoder(T5Stack):
+    encoder_inputs = EncoderInputTraits("input_ids", ("attention_mask", "inputs_embeds"))
+
     def __init__(self, config):
         super().__init__(config)
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size)

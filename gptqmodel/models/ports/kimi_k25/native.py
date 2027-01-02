@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 import torch
 from torch import nn
 
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -41,6 +42,8 @@ def __getattr__(name):
 
 
 class Kimi_K25Model(NativeKimiModel):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_grid_thw",))
+
     def __init__(self, config):
         Kimi_K25ModelBase.__init__(self, config)
         self.vision_tower = Kimi_K25VisionModel.build(config.vision_config)

@@ -9,6 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import FEATURE, FLASH, SDPA
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import ForwardTraits, Objective
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -128,6 +129,8 @@ class LEDStack(BartDecoder):
 
 
 class LEDEncoder(LEDStack):
+    encoder_inputs = EncoderInputTraits("input_ids", ("attention_mask", "global_attention_mask", "inputs_embeds"))
+
     _can_record_outputs = {
         "hidden_states": LEDLayer,
         "attentions": OutputRecorder(LEDAttn, index=1),

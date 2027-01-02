@@ -9,6 +9,7 @@ passes a Tensor to torch.cat. Encode and prune once, before LM generation.
 
 import torch
 
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 from gptqmodel_torch.vision_patches import compute_retention_mask
@@ -21,6 +22,9 @@ from .configuration import NemotronOmniConfig
 
 
 class NemotronH_Omni_Reasoning_V3(NativeOmni):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_grid_hw",))
+    video_inputs = EncoderInputTraits("pixel_values_videos")
+
     forward_traits = ForwardTraits(attention_mask=True, position_ids=True, inputs_embeds=True)
     text_traits = PAGED_TEXT
     config_class = NemotronOmniConfig

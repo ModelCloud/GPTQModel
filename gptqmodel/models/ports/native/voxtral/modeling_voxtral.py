@@ -8,6 +8,7 @@ from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -26,6 +27,8 @@ from .configuration_voxtral import VoxtralConfig, VoxtralEncoderConfig
 
 
 class VoxtralEncoder(WhisperEncoder):
+    encoder_inputs = EncoderInputTraits("input_features", ("attention_mask",))
+
     config_class = VoxtralEncoderConfig
 
     def __init__(self, config):

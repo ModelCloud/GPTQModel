@@ -12,6 +12,7 @@ from gptqmodel.capabilities import EAGER
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_attn as eager_attn_forward
 from gptqmodel_torch.bert_layers import BertPredictionTransform
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import TOKEN_FORWARD, ForwardTraits, Objective
 from gptqmodel_torch.llama_layers import TwoProjectionMLP
 from gptqmodel_torch.text_traits import PAGED_TEXT
@@ -362,6 +363,8 @@ class BlipForConditionalGeneration(TypedModelBase, GenerationMixin):
 
 
 class BlipTextEncoder(TypedModelBase):
+    encoder_inputs = EncoderInputTraits("input_ids", ("attention_mask", "images", "image_mask", "position_ids", "inputs_embeds"))
+
     config_class = BlipTextConfig
     attn_features = EAGER
 
@@ -499,6 +502,8 @@ class BlipForQuestionAnswering(BlipForConditionalGeneration):
 
 class BlipModel(TypedModelBase):
     """Score independent batches of images and text in a shared feature space."""
+
+    image_inputs = EncoderInputTraits("pixel_values", ("interpolate_pos_encoding",))
 
     config_class = BlipConfig
     attn_features = EAGER

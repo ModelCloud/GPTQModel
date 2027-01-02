@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -81,6 +82,8 @@ class Kosmos25TextModel(Kosmos2TextModel):
 
 
 class Kosmos25ForConditionalGeneration(Kosmos2ForConditionalGeneration):
+    image_inputs = EncoderInputTraits("flattened_patches", ("image_attention_mask",))
+
     forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = Kosmos25Config

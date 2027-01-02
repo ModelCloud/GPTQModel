@@ -6,6 +6,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 from gptqmodel_torch.visual_tokens import validate_media_groups
@@ -45,6 +46,9 @@ class HyperCLOVAXVisionV2ModelBase(TypedModelBase):
 
 
 class HyperCLOVAXVisionV2Model(HyperCLOVAXVisionV2ModelBase):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_grid_thw",))
+    video_inputs = EncoderInputTraits("pixel_values_videos", ("video_grid_thw",))
+
     def __init__(self, config):
         super().__init__(config)
         self.vision_tower = Qwen2_5_VisionTransformerModel(config.vision_config)
@@ -106,6 +110,9 @@ class HyperCLOVAXVisionV2Model(HyperCLOVAXVisionV2ModelBase):
 
 
 class HyperCLOVAXVisionV2ForConditionalGeneration(ImageTokenGeneration, HyperCLOVAXVisionV2ModelBase, GenerationMixin):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_grid_thw",))
+    video_inputs = EncoderInputTraits("pixel_values_videos", ("video_grid_thw",))
+
     forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     decoder_type = HyperCLOVAXVisionV2Model

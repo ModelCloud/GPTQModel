@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """PP-Chart2Table uses the native GOT-OCR2 vision and Qwen2 text stacks."""
 
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -11,6 +12,8 @@ from .configuration import PPChart2TableConfig
 
 
 class PPChart2TableModel(GotOcr2Model):
+    image_inputs = EncoderInputTraits("pixel_values")
+
     config_class = PPChart2TableConfig
 
     @can_return_tuple

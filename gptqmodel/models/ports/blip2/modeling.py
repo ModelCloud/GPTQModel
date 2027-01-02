@@ -8,6 +8,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import FEATURE, SDPA
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -105,6 +106,8 @@ class Blip2CaptionOutput(ModelOutput):
 
 
 class Blip2Base(TypedModelBase):
+    image_inputs = EncoderInputTraits("pixel_values", ("interpolate_pos_encoding", "query_options"))
+
     seq2seq_class = T5ForConditionalGeneration
     config_class = Blip2Config
     vision_class = Blip2VisionModel

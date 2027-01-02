@@ -10,6 +10,7 @@ from torch import nn
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import encoder_eager_attn
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.llama_layers import TwoProjectionMLP
 from gptqmodel_torch.text_traits import PAGED_TEXT
@@ -158,6 +159,8 @@ class Florence2Body(nn.Module):
 
 
 class Florence2Model(TypedModelBase):
+    image_inputs = EncoderInputTraits("pixel_values")
+
     config_class = Florence2Config
     input_modalities = ("image", "text")
     supports_gradient_checkpointing = True

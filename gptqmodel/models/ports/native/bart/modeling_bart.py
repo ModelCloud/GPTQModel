@@ -12,6 +12,7 @@ from torch.nn import functional as F
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import encoder_eager_attn as _eager_attn
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import ForwardTraits, Objective
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -229,6 +230,8 @@ class _BartStack(BartModelBase):
 
 
 class BartEncoder(_BartStack):
+    encoder_inputs = EncoderInputTraits("input_ids", ("attention_mask", "inputs_embeds"))
+
     _can_record_outputs = {"hidden_states": BartEncoderLayer, "attentions": BartAttn}
 
     def __init__(self, config):

@@ -7,6 +7,7 @@ from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -40,6 +41,9 @@ class NemotronH_Omni_Reasoning_V3MultiModalProjector(nn.Module):
 
 
 class NemotronH_Omni_Reasoning_V3(NativeModelBase, GenerationMixin):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_grid_hw",))
+    video_inputs = EncoderInputTraits("pixel_values_videos")
+
     forward_traits = ForwardTraits(attention_mask=True, position_ids=True, mm_encoder_outputs=True, inputs_embeds=True)
     text_traits = PAGED_TEXT
     config_class = NemotronH_Omni_Reasoning_V3_Config

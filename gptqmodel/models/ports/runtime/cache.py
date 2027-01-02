@@ -11,6 +11,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections import UserDict, defaultdict
 from collections.abc import Iterable
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 import torch
@@ -37,6 +38,19 @@ def cache_multimodal_rope_delta(cache):
 def is_exact_cache_class(value, package_cls) -> bool:
     """Only exact native types have known rollback behavior."""
     return (value if isinstance(value, type) else type(value)) is package_cls
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RollbackTraits:
+    """Single-step rollback requirements for deferred stopping."""
+
+    record_history: bool
+    capture_safe: bool
+
+
+_DIRECT_CROP = RollbackTraits(record_history=False, capture_safe=True)
+_RECORD_CROP = RollbackTraits(record_history=True, capture_safe=True)
+_EAGER_RECORD_CROP = RollbackTraits(record_history=True, capture_safe=False)
 
 
 class CacheLayerMixin(ABC):
@@ -125,6 +139,8 @@ class DynamicLayer(CacheLayerMixin):
     A cache layer that grows dynamically as more tokens are generated. This is the default for generative models.
     It stores the key and value states as tensors of shape `[batch_size, kv_heads, seq_len, head_dim]`.
     """
+
+    rollback = _DIRECT_CROP
 
     is_sliding = False
     is_croppable = True
@@ -217,6 +233,8 @@ class DynamicSlidingWindowLayer(DynamicLayer):
     A cache layer that grows dynamically as more tokens are generated, up until the sliding window size.
     It stores the key and value states as tensors of shape `[batch_size, kv_heads, min(seq_len, sliding_window), head_dim]`.
     """
+
+    rollback = _RECORD_CROP
 
     is_sliding = True
 
@@ -384,6 +402,8 @@ class DynamicCompressedLayer(DynamicLayer):
     Note that an incomplete pool as in the first case will not be selected at the end.
     """
 
+    rollback = _RECORD_CROP
+
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.compressed_states = {}
@@ -533,6 +553,8 @@ class StaticLayer(CacheLayerMixin):
         max_cache_len (`int`):
             Maximum number of tokens that can be stored, used for tensor preallocation.
     """
+
+    rollback = _DIRECT_CROP
 
     is_compileable = True
     is_croppable = True
@@ -811,6 +833,8 @@ class StaticCompressedLayer(StaticLayer):
 
     Note that incomplete pools and unoccupied entries will not be selected at the end.
     """
+
+    rollback = _EAGER_RECORD_CROP
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -1338,6 +1362,8 @@ class Fp8QuantizedLayer(BaseQuantizedLayer):
 class LinearAttnCacheLayerMixin(ABC):
     """Base, abstract class for a linear attention single layer's cache."""
 
+    rollback = _EAGER_RECORD_CROP
+
     is_croppable = True
     # Linear attention layers track their own conv/recurrent states; they don't use the key/value early-init path.
     supports_early_init = False
@@ -1772,6 +1798,8 @@ class DummyLayer:
     to None, as we otherwise have to perform a `is not None` check everywhere.
     """
 
+    rollback = _DIRECT_CROP
+
     supports_early_init = False  # added so that DummyLayer are properly skipped during `early_initialization`
     # DunnyLayer does not hold any data, so it's both compileable and croppable
     is_compileable = True
@@ -2048,6 +2076,8 @@ class Cache:
     """
     supports_beam_reorder = True
 
+
+    auto_compile = True
 
     def __init__(
         self,
@@ -2416,14 +2446,36 @@ class Cache:
         if delta is not None:
             self.multimodal_rope_delta = delta.index_select(0, indices.to(delta.device))
 
+    @property
+    def supports_deferred_rollback(self):
+        return self.is_croppable and all(
+            (traits := getattr(layer, "rollback", None)) is not None and traits.capture_safe
+            for layer in self.layers
+        )
+
+    @contextmanager
+    def deferred_recording(self):
+        """Only release recording owned by this generation and preserve prior histories."""
+        started = []
+        try:
+            for layer in self.layers:
+                if layer.rollback.record_history and not layer.record_past:
+                    started.append(layer)
+                    layer.activate_past_recording(recurrent_states_to_keep=1)
+            yield
+        finally:
+            for layer in started:
+                layer.record_past = False
+
     def activate_past_recording(self, **kwargs):
         """
         Calling this function will activate past state recording, meaning that cache with fixed size such as a linear cache will
         wait for a call to `crop` before restricting the size of its cached states, in order to be able to retrieve previous full states.
         """
-        for layer_idx in range(len(self.layers)):
-            if hasattr(self.layers[layer_idx], "activate_past_recording"):
-                self.layers[layer_idx].activate_past_recording(**kwargs)
+        for layer in self.layers:
+            traits = getattr(layer, "rollback", None)
+            if traits is not None and traits.record_history:
+                layer.activate_past_recording(**kwargs)
 
     def is_recording_past(self, layer_idx: int) -> bool:
         """Returns a boolean indicating if the layer at index `layer_idx` is recording past states. If the layer cannot
@@ -2628,6 +2680,8 @@ class DynamicCache(Cache):
     >>> outputs.cache # access cache filled with key/values from generation
     ```
     """
+
+    auto_compile = False
 
     def __init__(
         self,
@@ -2859,6 +2913,10 @@ class EncoderDecoderCache(Cache):
     ```
     """
 
+    @property
+    def auto_compile(self):
+        return self.self_attention_cache.auto_compile
+
     def __init__(self, *caches) -> None:
         # For dp and ddp support, if only one argument is passed, it should be an iterable of DynamicCache ddp data
         if len(caches) == 1:
@@ -2976,6 +3034,13 @@ class EncoderDecoderCache(Cache):
     @property
     def is_croppable(self) -> bool:
         return self.self_attention_cache.is_croppable
+
+    @property
+    def supports_deferred_rollback(self):
+        return self.self_attention_cache.supports_deferred_rollback
+
+    def deferred_recording(self):
+        return self.self_attention_cache.deferred_recording()
 
     def activate_past_recording(self, **kwargs):
         self.self_attention_cache.activate_past_recording(**kwargs)

@@ -8,6 +8,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.nn import rms_norm, rms_norm_with_float32_gain
 from gptqmodel_torch.text_traits import PAGED_TEXT
@@ -365,6 +366,8 @@ class MuseGlimmerCausalLMOutputWithPast(Lfm3VlCausalLMOutputWithPast):
 
 
 class MuseGlimmerModel(Lfm3VlModel, MuseGlimmerModelBase):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_grid_thw",))
+
     config_class = MuseGlimmerConfig
     output_class = MuseGlimmerModelOutputWithPast
 

@@ -10,6 +10,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import ForwardTraits, Objective
 
 from ..native.parakeet.generation_parakeet import ParakeetRNNTDecoderCache, ParakeetRNNTGenerateOutput
@@ -193,6 +194,8 @@ class NemotronRNNTOutput(ParakeetRNNTOutput):
 
 
 class NemotronAsrStreamingEncoder(ParakeetModelBase):
+    encoder_inputs = EncoderInputTraits("input_features", ("attention_mask", "num_lookahead_tokens", "output_attention_mask"))
+
     config_class = NemotronAsrStreamingEncoderConfig
     _can_record_outputs = {"hidden_states": NemotronConformerLayer, "attentions": ParakeetEncoderAttn}
 

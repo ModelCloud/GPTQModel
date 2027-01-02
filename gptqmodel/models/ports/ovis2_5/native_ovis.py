@@ -7,6 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -205,6 +206,9 @@ def merge_media(config, input_ids, embeds, embedding, media, visual_table):
 
 
 class Ovis2_5Model(Ovis2_5ModelBase):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_grid_thw",))
+    video_inputs = EncoderInputTraits("pixel_values_videos", ("video_grid_thw",))
+
     def __init__(self, config):
         super().__init__(config)
         self.vision_tower = Ovis2_5VisionModel(config.vision_config)
@@ -252,6 +256,9 @@ class Ovis2_5Model(Ovis2_5ModelBase):
 
 
 class Ovis2_5ForConditionalGeneration(Ovis2_5ModelBase, GenerationMixin):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_grid_thw",))
+    video_inputs = EncoderInputTraits("pixel_values_videos", ("video_grid_thw",))
+
     forward_traits = ForwardTraits(attention_mask=True, position_ids=True, logits_to_keep=True, mm_encoder_outputs=True)
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}

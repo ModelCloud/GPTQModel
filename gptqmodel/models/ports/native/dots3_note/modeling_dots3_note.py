@@ -8,6 +8,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import FEATURE, FLASH
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import MEDIA_FORWARD, TOKEN_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -532,6 +533,9 @@ class Dots3NoteVisionModel(Dots3NoteVisionModelBase):
 
 
 class Dots3NoteModel(Dots3NoteModelBase):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_grid_thw",))
+    video_inputs = EncoderInputTraits("pixel_values_videos", ("video_grid_thw",))
+
     input_modalities = ("image", "video", "audio", "text")
 
     def __init__(self, config):

@@ -53,8 +53,11 @@ def test_move_after_split_placement_retargets_every_hook(checkpoint):
         torch.device("cuda:1")
     }
 
+    assert not model.model.placement_traits.single_device
     model.to("cuda:2")
     target = torch.device("cuda:2")
+    assert model.model.placement_traits.execution_devices == frozenset({str(target)})
+    assert model.model.placement_traits.single_device
 
     for name, parameter in model.model.named_parameters():
         assert parameter.device == target, name

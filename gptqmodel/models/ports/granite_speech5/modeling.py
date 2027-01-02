@@ -10,6 +10,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.attention import eager_grouped_attn
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import ForwardTraits, Objective
 
 from ..ctc import greedy_ctc_output
@@ -153,6 +154,8 @@ class GraniteSpeech5EncoderOutput(BaseModelOutput):
 
 
 class GraniteSpeech5Encoder(TypedModelBase):
+    encoder_inputs = EncoderInputTraits("input_features", ("attention_mask", "output_attention_mask"))
+
     config_class = GraniteSpeech5EncoderConfig
     main_input_name = "input_features"
     base_model_prefix = "encoder"

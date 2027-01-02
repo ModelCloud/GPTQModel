@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -186,6 +187,8 @@ class Ovis2VisualEmbeddingTable(nn.Embedding):
 
 
 class Ovis2Model(ImageTokenDecoder, Ovis2ModelBase):
+    image_inputs = EncoderInputTraits("pixel_values")
+
     output_type = Ovis2ModelOutputWithPast
 
     def __init__(self, config):
@@ -255,6 +258,8 @@ class Ovis2Model(ImageTokenDecoder, Ovis2ModelBase):
 
 
 class Ovis2ForConditionalGeneration(ImageTokenGeneration, Ovis2ModelBase, GenerationMixin):
+    image_inputs = EncoderInputTraits("pixel_values")
+
     forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     decoder_type = Ovis2Model

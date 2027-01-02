@@ -9,6 +9,7 @@ from torch import nn
 
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import ForwardTraits, Objective
 
 from ..ctc import Wav2Vec2CTCOutput as Wav2Vec2CTCOutput
@@ -58,6 +59,8 @@ class Wav2Vec2FeatureLayer(nn.Module):
 
 
 class Wav2Vec2FeatureEncoder(nn.Module):
+    encoder_inputs = EncoderInputTraits("input_values")
+
     def __init__(self, config):
         super().__init__()
         stages = list(zip((1, *config.conv_dim[:-1]), config.conv_dim, config.conv_kernel, config.conv_stride, strict=True))

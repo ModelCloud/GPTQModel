@@ -4,6 +4,7 @@
 
 from dataclasses import dataclass
 
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import Objective
 from gptqmodel_torch.siglip2 import Siglip2VisionEmbeddings
 
@@ -96,6 +97,8 @@ class Siglip2VisionModel(SiglipVisionModel, Siglip2ModelBase):
 
 
 class Siglip2Model(SiglipModel, Siglip2ModelBase):
+    image_inputs = EncoderInputTraits("pixel_values", ("pixel_attention_mask", "spatial_shapes"))
+
     config_class = Siglip2Config
     text_model_type = Siglip2TextModel
     vision_model_type = Siglip2VisionModel

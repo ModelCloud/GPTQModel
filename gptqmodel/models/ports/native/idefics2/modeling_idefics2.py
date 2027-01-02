@@ -6,6 +6,7 @@ from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 from gptqmodel_torch.vision_patches import patch_position_ids
@@ -214,6 +215,8 @@ class Idefics2Connector(nn.Module):
 
 
 class Idefics2Model(Idefics2ModelBase):
+    image_inputs = EncoderInputTraits("pixel_values", ("pixel_attention_mask",))
+
     vision_type = Idefics2VisionTransformer
     connector_type = Idefics2Connector
     output_type = Idefics2BaseModelOutputWithPast
@@ -328,6 +331,8 @@ class Idefics2Model(Idefics2ModelBase):
 
 
 class Idefics2ForConditionalGeneration(ImageTokenGeneration, Idefics2ModelBase, GenerationMixin):
+    image_inputs = EncoderInputTraits("pixel_values", ("pixel_attention_mask",))
+
     forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.text_model.token_embedding.weight"}

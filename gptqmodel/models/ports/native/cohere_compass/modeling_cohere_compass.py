@@ -9,6 +9,7 @@ from math import isqrt
 import torch
 from torch import nn
 
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import MEDIA_FORWARD, TOKEN_FORWARD, Objective
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
@@ -368,6 +369,9 @@ class CohereCompassVisionModel(CohereCompassModelBase):
 
 
 class CohereCompassModel(CohereCompassModelBase):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_grid_thw",))
+    video_inputs = EncoderInputTraits("pixel_values_videos", ("video_grid_thw",))
+
     def __init__(self, config):
         super().__init__(config)
         self.visual = CohereCompassVisionModel(config.vision_config)
@@ -533,6 +537,9 @@ class CohereCompassModel(CohereCompassModelBase):
 
 
 class CohereCompassForConditionalGeneration(CohereCompassModelBase, GenerationMixin):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_grid_thw",))
+    video_inputs = EncoderInputTraits("pixel_values_videos", ("video_grid_thw",))
+
     forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}

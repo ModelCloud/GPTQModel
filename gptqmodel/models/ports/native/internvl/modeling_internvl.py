@@ -8,6 +8,7 @@ from torch import nn
 
 from gptqmodel.capabilities import FEATURE
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -220,6 +221,8 @@ class InternVLMultiModalProjector(nn.Module):
 
 
 class InternVLModel(ImageTokenDecoder, InternVLModelBase):
+    image_inputs = EncoderInputTraits("pixel_values", ("vision_feature_layer", "vision_feature_select_strategy"))
+
     output_type = InternVLModelOutputWithPast
     vision_class = InternVLVisionModel
 
@@ -288,6 +291,8 @@ class InternVLModel(ImageTokenDecoder, InternVLModelBase):
 
 
 class InternVLForConditionalGeneration(ImageTokenGeneration, InternVLModelBase, GenerationMixin):
+    image_inputs = EncoderInputTraits("pixel_values", ("vision_feature_layer", "vision_feature_select_strategy"))
+
     forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     decoder_type = InternVLModel

@@ -5,6 +5,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import MEDIA_FORWARD, CompileTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -90,6 +91,8 @@ class ImageTokenDecoder:
 
 
 class DeepseekVLModel(ImageTokenDecoder, DeepseekVLModelBase):
+    image_inputs = EncoderInputTraits("pixel_values")
+
     output_type = DeepseekVLBaseModelOutputWithPast
 
     def __init__(self, config):

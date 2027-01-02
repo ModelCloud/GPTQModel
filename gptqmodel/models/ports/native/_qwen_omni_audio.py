@@ -4,20 +4,21 @@
 
 import torch
 from torch import nn
-from ..runtime import is_flash_attn_requested
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.log_mel_encoder import chunk_log_mel_frames, log_mel_frames, spatial_audio_attn_lengths
 
 from ..runtime import (
     BaseModelOutputWithPooling,
     GradientCheckpointingLayer,
     capture_outputs,
+    is_flash_attn_requested,
     merge_with_config_defaults,
 )
+from ..runtime import initialization as init
 from .qwen2.modeling_qwen2 import Qwen2ModelBase, eager_attn_forward
 from .whisper.modeling_whisper import sinusoids
-from ..runtime import initialization as init
 
 
 class SinusoidsPositionEmbedding(nn.Module):
@@ -92,6 +93,8 @@ class OmniAudioLayer(GradientCheckpointingLayer):
 
 
 class OmniAudioEncoder(Qwen2ModelBase):
+    encoder_inputs = EncoderInputTraits("input_features", ("feature_lens", "aftercnn_lens"))
+
     main_input_name = "input_features"
     _can_record_outputs = {"hidden_states": OmniAudioLayer, "attentions": OmniAudioAttn}
 

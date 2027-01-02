@@ -159,7 +159,10 @@ def maybe_distribute_model(
     model._mesh_manager = mesh_manager
     model._device_mesh = mesh_manager.get_mesh(("pp", "fsdp", "tp"))
     model._is_distributed_loading_by_transformers = True
+    from gptqmodel_torch.placement_traits import update_placement
+
     model._tp_size = distributed_config.tp_size
+    update_placement(model, tensor_parallel_size=distributed_config.tp_size)
     model._fsdp_size = distributed_config.fsdp_size
 
     tp_plan, ep_plan, fsdp_plan = resolve_parallel_plans(model, distributed_config)

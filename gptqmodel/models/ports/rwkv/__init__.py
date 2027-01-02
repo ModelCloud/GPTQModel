@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
-from gptqmodel_torch.cache_traits import MODEL_CACHE
+from gptqmodel_torch.cache_traits import CacheOwner, CacheTraits, StateTransport
 from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.rwkv_blocks import ChannelMix as ChannelMix
 from gptqmodel_torch.rwkv_blocks import RwkvBlock
@@ -99,7 +99,10 @@ class RwkvModel(NativeModelBase):
 
 class RwkvForCausalLM(NativeModelBase, GenerationMixin):
     forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True)
-    cache_traits = MODEL_CACHE
+    cache_traits = CacheTraits(
+        owner=CacheOwner.MODEL, dynamic=False,
+        transport=StateTransport(input_key="state", output_key="state", batch_axis=0),
+    )
     text_traits = TextTraits(state=StateLayout.TENSOR_LIST, state_slots=5)
     config_class = RwkvConfig
     base_model_prefix = "rwkv"
@@ -117,12 +120,6 @@ class RwkvForCausalLM(NativeModelBase, GenerationMixin):
 
     def get_input_embeddings(self):
         return self.rwkv.embeddings
-
-    def _update_model_kwargs_for_generation(self, outputs, model_kwargs, **kwargs):
-        model_kwargs = super()._update_model_kwargs_for_generation(outputs, model_kwargs, **kwargs)
-        if outputs.state is not None:
-            model_kwargs["state"] = outputs.state
-        return model_kwargs
 
     def prepare_inputs_for_generation(self, input_ids, state=None, **kwargs):
         model_inputs = super().prepare_inputs_for_generation(input_ids, **kwargs)

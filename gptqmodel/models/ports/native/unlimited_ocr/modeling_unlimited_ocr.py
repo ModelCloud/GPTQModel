@@ -9,6 +9,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import TextTraits
 
@@ -386,6 +387,8 @@ class UnlimitedOcrModelBase(DeepseekOcr2ModelBase):
 
 
 class UnlimitedOcrModel(DeepseekOcr2Model, UnlimitedOcrModelBase):
+    image_inputs = EncoderInputTraits("pixel_values", ("pixel_values_local", "num_local_patches", "patches_grid"))
+
     config_class = UnlimitedOcrConfig
     output_type = UnlimitedOcrModelOutputWithPast
     image_type = UnlimitedOcrModelOutputWithPooling
@@ -461,6 +464,8 @@ class UnlimitedOcrModel(DeepseekOcr2Model, UnlimitedOcrModelBase):
 class UnlimitedOcrForConditionalGeneration(
     UnlimitedOcrGenerationMixin, DeepseekOcr2ForConditionalGeneration, UnlimitedOcrModelBase
 ):
+    image_inputs = EncoderInputTraits("pixel_values", ("pixel_values_local", "num_local_patches", "patches_grid"))
+
     forward_traits = MEDIA_FORWARD
     text_traits = TextTraits(full_prefill=True)
     config_class = UnlimitedOcrConfig

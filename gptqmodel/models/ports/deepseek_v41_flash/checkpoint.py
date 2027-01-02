@@ -344,7 +344,10 @@ def load_checkpoint(checkpoint, *, selection, dtype, device, placement, backend,
                 projection_class = projection_classes.get(parent)
                 if projection_class is not None and not (module.weight.is_meta or module.scale.is_meta):
                     model.set_submodule(parent, projection_class(module))
+    from gptqmodel_torch.placement_traits import update_placement
+
     model.hf_device_map = published
+    update_placement(model, execution_devices=frozenset(map(str, published.values())))
     model.source_weight_map = weight_map
     model.source_key_map = {_runtime_key(source): source for source in weight_map}
     model.source_shards = files

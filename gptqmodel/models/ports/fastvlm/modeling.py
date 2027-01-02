@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Compose the FastViT spatial features with the existing LLaVA decoder."""
 
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -11,6 +12,8 @@ from .configuration import FastVlmConfig
 
 
 class FastVlmModel(LlavaModel):
+    image_inputs = EncoderInputTraits("pixel_values", ("vision_feature_layer", "vision_feature_select_strategy", "image_sizes"))
+
     config_class = FastVlmConfig
 
     @can_return_tuple

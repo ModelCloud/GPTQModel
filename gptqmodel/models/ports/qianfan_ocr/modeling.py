@@ -5,6 +5,7 @@ from math import isqrt
 
 from torch import nn
 
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -97,6 +98,8 @@ class QianfanOCRVisionModel(InternVLVisionModel):
 
 
 class QianfanOCRModel(InternVLModel):
+    image_inputs = EncoderInputTraits("pixel_values", ("vision_feature_layer", "vision_feature_select_strategy"))
+
     config_class = QianfanOCRConfig
     _owns_checkpoint_key_normalization = True
     vision_class = QianfanOCRVisionModel

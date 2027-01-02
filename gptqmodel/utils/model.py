@@ -2496,7 +2496,9 @@ def simple_dispatch_model(model, placement, *, offload_dir: Optional[str] = None
     entries = placement_entries(model, placement)
 
     def publish():
-        return {name: str(target.storage) for name, target in entries.items()}
+        from gptqmodel_torch.placement_traits import publish_targets
+
+        return publish_targets(model, entries)
 
     if entries and all(not target.offloaded for target in entries.values()):
         devices = {target.execution for target in entries.values()}

@@ -11,6 +11,7 @@ from torch.nn import functional as F
 from gptqmodel.capabilities import FEATURE, SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import softcapped_eager_attn
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import Objective
 from gptqmodel_torch.nn import apply_rotary_pos_emb
 
@@ -126,6 +127,8 @@ class LasrEncoderOutput(BaseModelOutput):
 
 
 class LasrEncoder(TypedModelBase):
+    encoder_inputs = EncoderInputTraits("input_features", ("attention_mask", "output_attention_mask"))
+
     config_class = LasrEncoderConfig
     main_input_name = "input_features"
     input_modalities = ("audio",)

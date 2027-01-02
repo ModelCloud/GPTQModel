@@ -30,6 +30,7 @@ from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA
 from gptqmodel_torch.cache_traits import MODEL_DYNAMIC_CACHE
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.llava import _ImageTokenDecoder
 from gptqmodel_torch.text_traits import PAGED_TEXT
@@ -701,6 +702,9 @@ class AgnesTextModel(AgnesModelBase):
 
 @auto_docstring
 class AgnesModel(AgnesModelBase):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_grid_thw",))
+    video_inputs = EncoderInputTraits("pixel_values_videos", ("video_grid_thw",))
+
     config: AgnesConfig
     config_class = AgnesConfig
     base_model_prefix = "model"
@@ -1040,6 +1044,9 @@ class AgnesForCausalLM(AgnesModelBase, GenerationMixin):
 
 
 class AgnesForConditionalGeneration(AgnesModelBase, GenerationMixin):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_grid_thw",))
+    video_inputs = EncoderInputTraits("pixel_values_videos", ("video_grid_thw",))
+
     forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}

@@ -6,6 +6,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -66,6 +67,8 @@ class PaliGemmaModelBase(TypedModelBase):
 
 
 class PaliGemmaModel(ImageTokenDecoder, PaliGemmaModelBase):
+    image_inputs = EncoderInputTraits("pixel_values")
+
     output_type = MultimodalBaseModelOutputWithPast
 
     def __init__(self, config):
@@ -142,6 +145,8 @@ class PaliGemmaModel(ImageTokenDecoder, PaliGemmaModelBase):
 
 
 class PaliGemmaForConditionalGeneration(ImageTokenGeneration, PaliGemmaModelBase, GenerationMixin):
+    image_inputs = EncoderInputTraits("pixel_values")
+
     forward_traits = ForwardTraits(attention_mask=True, position_ids=True, logits_to_keep=True, mm_encoder_outputs=True)
     text_traits = PAGED_TEXT
     decoder_type = PaliGemmaModel

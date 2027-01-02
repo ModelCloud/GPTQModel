@@ -13,6 +13,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import FEATURE, FLASH, SDPA
 from gptqmodel_torch.attention import eager_attn
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -273,6 +274,8 @@ class DotsOCRTextModel(Qwen2Model):
 
 
 class DotsOCRForCausalLM(Qwen2ModelBase, GenerationMixin):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_grid_thw",))
+
     forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = DotsOCRConfig

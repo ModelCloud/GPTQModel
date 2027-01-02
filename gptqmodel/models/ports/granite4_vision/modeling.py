@@ -10,6 +10,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.nn import apply_rotary_pos_emb
 from gptqmodel_torch.text_traits import PAGED_TEXT
@@ -242,6 +243,8 @@ class Granite4VisionTextModel(GraniteModel):
 
 
 class Granite4VisionModel(TypedModelBase):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_sizes",))
+
     config_class = Granite4VisionConfig
     attn_features = SDPA
 
@@ -373,6 +376,8 @@ class Granite4VisionModel(TypedModelBase):
 
 
 class Granite4VisionForConditionalGeneration(TypedModelBase, GenerationMixin):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_sizes",))
+
     forward_traits = ForwardTraits(attention_mask=True, position_ids=True, logits_to_keep=True, mm_encoder_outputs=True)
     text_traits = PAGED_TEXT
     config_class = Granite4VisionConfig

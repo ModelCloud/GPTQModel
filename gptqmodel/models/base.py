@@ -5693,6 +5693,9 @@ class BaseQModel(nn.Module):
             )
             if actual is not None:
                 retarget_hooks(self.model, actual)
+                from gptqmodel_torch.placement_traits import update_placement
+
+                update_placement(self.model, execution_devices=frozenset({str(actual)}), offloaded=False)
             return self
         else:
             raise NotImplementedError(

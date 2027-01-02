@@ -5,6 +5,7 @@
 import torch
 from torch import nn
 
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -27,6 +28,8 @@ class LlavaNextConfig(LlavaConfig):
 
 
 class LlavaNextModel(LlavaModel):
+    image_inputs = EncoderInputTraits("pixel_values", ("vision_feature_layer", "vision_feature_select_strategy", "image_sizes"))
+
     config_class = LlavaNextConfig
 
     def __init__(self, config):

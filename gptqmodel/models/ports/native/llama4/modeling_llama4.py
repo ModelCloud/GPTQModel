@@ -10,6 +10,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import MEDIA_FORWARD, TOKEN_FORWARD
 from gptqmodel_torch.llama4_layers import Llama4Router, Llama4TextMLP, apply_rotary_emb
 from gptqmodel_torch.llama4_vision import (
@@ -365,6 +366,8 @@ class Llama4VisionModel(Llama4ModelBase):
 
 
 class Llama4ForConditionalGeneration(Llama4ModelBase, GenerationMixin):
+    image_inputs = EncoderInputTraits("pixel_values")
+
     forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     base_model_prefix = "model"

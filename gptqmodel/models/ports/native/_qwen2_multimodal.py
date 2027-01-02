@@ -5,6 +5,7 @@
 import torch
 from torch import nn
 
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.nn import select_multimodal_rotary
 from gptqmodel_torch.qwen3_vl_ops import add_deepstack_residual, merge_deepstack
@@ -150,6 +151,9 @@ class MultimodalTextModel(Qwen2ModelBase):
 
 
 class CompositeModel(Qwen2ModelBase):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_grid_thw",))
+    video_inputs = EncoderInputTraits("pixel_values_videos", ("video_grid_thw",))
+
     output_class = MultimodalBaseModelOutputWithPast
     input_modalities = ("image", "video", "text")
     _can_record_outputs = None
@@ -343,6 +347,9 @@ class CompositeModel(Qwen2ModelBase):
 
 
 class ConditionalGeneration(Qwen2ModelBase, GenerationMixin):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_grid_thw",))
+    video_inputs = EncoderInputTraits("pixel_values_videos", ("video_grid_thw",))
+
     forward_traits = MEDIA_FORWARD
     output_class = MultimodalCausalLMOutputWithPast
     input_modalities = ("image", "video", "text")

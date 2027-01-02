@@ -1175,7 +1175,10 @@ def load(
         )
 
     if hf_quantizer is not None:
+        from gptqmodel_torch.placement_traits import update_placement
+
         model.hf_quantizer = hf_quantizer
+        update_placement(model, quantizer_compilable=getattr(hf_quantizer, "is_compileable", False))
         if getattr(hf_quantizer, "supported", False):
             hf_quantizer.postprocess_model(model)
         else:

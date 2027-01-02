@@ -10,6 +10,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.nn import apply_rotary_pos_emb
 
 from ..native.parakeet.modeling_parakeet import ParakeetEncoderConvolutionModule, ParakeetEncoderSubsamplingConv2D
@@ -85,6 +86,8 @@ class EncoderLayer(nn.Module):
 
 
 class CohereAsrV2Encoder(nn.Module):
+    encoder_inputs = EncoderInputTraits("input_features", ("attention_mask",))
+
     def __init__(self, encoder_config):
         super().__init__()
         cfg = SimpleNamespace(**encoder_config)

@@ -5,6 +5,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -99,6 +100,8 @@ class _AriaProjector(nn.Module):
 
 
 class AriaModel(LlavaModelBase):
+    image_inputs = EncoderInputTraits("pixel_values", ("pixel_mask", "vision_feature_layer"))
+
     config_class = AriaConfig
     get_placeholder_mask = LlavaModel.get_placeholder_mask
     no_split_modules = ["AriaTextDecoderLayer", "SmolVLMEncoderLayer"]
@@ -168,6 +171,8 @@ class AriaModel(LlavaModelBase):
 
 
 class AriaForConditionalGeneration(LlavaForConditionalGeneration):
+    image_inputs = EncoderInputTraits("pixel_values", ("pixel_mask", "vision_feature_layer"))
+
     forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     config_class = AriaConfig

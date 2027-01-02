@@ -356,5 +356,8 @@ def load_checkpoint(checkpoint, *, selection, dtype, device, placement, backend,
 
     for path in specs:
         model.get_submodule(path).post_init()
+    from gptqmodel_torch.placement_traits import update_placement
+
     model.hf_device_map = published
+    update_placement(model, execution_devices=frozenset(map(str, published.values())))
     return model.eval(), str(index_path.parent), selection

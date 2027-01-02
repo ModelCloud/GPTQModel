@@ -8,6 +8,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -99,6 +100,8 @@ class JanusImageProjector(nn.Module):
 
 
 class JanusModel(ImageTokenDecoder, DeepseekVLModelBase):
+    image_inputs = EncoderInputTraits("pixel_values")
+
     config_class = JanusConfig
     output_type = MultimodalBaseModelOutputWithPast
     _normalize_checkpoint_state_dict = staticmethod(normalized_state)
@@ -118,6 +121,8 @@ class JanusModel(ImageTokenDecoder, DeepseekVLModelBase):
 
 
 class JanusForConditionalGeneration(ImageTokenGeneration, DeepseekVLModelBase, GenerationMixin):
+    image_inputs = EncoderInputTraits("pixel_values")
+
     forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     config_class = JanusConfig

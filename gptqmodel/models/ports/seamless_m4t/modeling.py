@@ -6,6 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import ForwardTraits
 
 from ..m2m100.modeling import M2M100Decoder
@@ -126,6 +127,8 @@ class SeamlessM4TFeatureProjection(nn.Module):
 
 
 class SeamlessM4TSpeechEncoder(TypedModelBase):
+    encoder_inputs = EncoderInputTraits("input_features", ("attention_mask",))
+
     config_class = SeamlessM4TEncoderConfig
     encoder_class = SeamlessM4TConformer
     main_input_name = "input_features"

@@ -11,6 +11,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -252,6 +253,9 @@ class Kimi_K25CausalLMOutputWithPast(MultimodalMoeCausalLMOutputWithPast):
 
 
 class Kimi_K25Model(Kimi_K25ModelBase):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_grid_thw",))
+    video_inputs = EncoderInputTraits("pixel_values_videos", ("video_grid_thw",))
+
     def __init__(self, config):
         super().__init__(config)
         self.vision_tower = Kimi_K25VisionModel(config.vision_config)
@@ -341,6 +345,9 @@ class Kimi_K25Model(Kimi_K25ModelBase):
 
 
 class Kimi_K25ForConditionalGeneration(Kimi_K25ModelBase, GenerationMixin):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_grid_thw",))
+    video_inputs = EncoderInputTraits("pixel_values_videos", ("video_grid_thw",))
+
     forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}

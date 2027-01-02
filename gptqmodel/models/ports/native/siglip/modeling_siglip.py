@@ -8,6 +8,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import Objective
 
 from ...runtime import (
@@ -234,6 +235,8 @@ class SiglipVisionModel(SiglipModelBase):
 
 
 class SiglipModel(SiglipModelBase):
+    image_inputs = EncoderInputTraits("pixel_values", ("interpolate_pos_encoding",))
+
     def get_input_embeddings(self):
         return self.text_model.embeddings.token_embedding
 

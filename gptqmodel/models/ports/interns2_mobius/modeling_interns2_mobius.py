@@ -17,6 +17,7 @@ from gptqmodel.utils.leapquant import (
     validate_leapquant_inputs,
 )
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import MEDIA_FORWARD, TOKEN_FORWARD
 from gptqmodel_torch.model_nodes import (
     describe_multimodal_model,
@@ -510,6 +511,9 @@ class InternS2MobiusCausalLMOutputWithPast(MultimodalMoeCausalLMOutputWithPast):
 
 
 class InternS2MobiusModel(InternS2MobiusModelBase):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_grid_thw",))
+    video_inputs = EncoderInputTraits("pixel_values_videos", ("video_grid_thw",))
+
     config_class = InternS2MobiusConfig
     output_class = InternS2MobiusBaseModelOutputWithPast
     input_modalities = ("image", "video", "text")
@@ -954,6 +958,9 @@ class InternS2MobiusForCausalLM(LeapQuantGenerationMixin, RoutedCausalLMForward,
 
 
 class InternS2MobiusForConditionalGeneration(LeapQuantGenerationMixin, InternS2MobiusModelBase):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_grid_thw",))
+    video_inputs = EncoderInputTraits("pixel_values_videos", ("video_grid_thw",))
+
     forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     config_class = InternS2MobiusConfig

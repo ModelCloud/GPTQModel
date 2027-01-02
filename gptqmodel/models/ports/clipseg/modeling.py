@@ -8,6 +8,7 @@ from torch import nn
 from torch.nn.modules.utils import _pair
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 
 from ..model_entry import TypedModelBase
 from ..native.clip.modeling_clip import CLIPMLP, CLIPAttn, CLIPModel, CLIPTextModel, CLIPVisionModel
@@ -170,6 +171,8 @@ class CLIPSegTextModel(CLIPTextModel):
 
 
 class CLIPSegModel(CLIPModel):
+    image_inputs = EncoderInputTraits("pixel_values", ("interpolate_pos_encoding",))
+
     config_class = CLIPSegConfig
 
     def get_input_embeddings(self):

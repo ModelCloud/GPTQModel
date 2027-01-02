@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import torch
 from torch import nn
 
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -41,6 +42,8 @@ class UdopLayoutBias(nn.Module):
 
 
 class UdopEncoder(T5Encoder):
+    encoder_inputs = EncoderInputTraits("input_ids", ("attention_mask", "bbox", "inputs_embeds", "pixel_values", "visual_bbox", "image_embeddings"))
+
     config_class = UdopStackConfig
 
     def __init__(self, config):

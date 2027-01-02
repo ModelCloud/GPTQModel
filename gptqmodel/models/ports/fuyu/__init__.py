@@ -3,6 +3,7 @@
 import torch
 from torch import nn
 
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -35,6 +36,8 @@ class FuyuConfig(ModelingConfig):
 
 
 class FuyuModel(LlamaModelBase):
+    image_inputs = EncoderInputTraits("pixel_values")
+
     config_class = FuyuConfig
     no_split_modules = PersimmonModel.no_split_modules
     _can_record_outputs = PersimmonModel._can_record_outputs

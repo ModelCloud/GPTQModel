@@ -10,6 +10,7 @@ from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import MEDIA_FORWARD, TOKEN_FORWARD, CompileTraits
 from gptqmodel_torch.gemma3n_layers import (
     Gemma3nRMSNorm,
@@ -22,7 +23,6 @@ from gptqmodel_torch.gemma3n_layers import (
 from gptqmodel_torch.gemma3n_media import (
     AudioTower,
     Gemma3nAudioAttn,
-    Gemma3nAudioConformerAttn,
     Gemma3nAudioRelativePositionEmbedding,
     Gemma3nMultimodalEmbedder,
     MediaInputs,
@@ -388,6 +388,8 @@ class Gemma3nCausalLMOutputWithPast(MultimodalCausalLMOutputWithPast):
 
 
 class Gemma3nModel(MediaInputs, Gemma3nModelBase):
+    image_inputs = EncoderInputTraits("pixel_values")
+
     def __init__(self, config):
         super().__init__(config)
         self.vision_tower = NativeModel.build(config.vision_config)
@@ -443,6 +445,8 @@ class Gemma3nModel(MediaInputs, Gemma3nModelBase):
 
 
 class Gemma3nForConditionalGeneration(Gemma3nModelBase, GenerationMixin):
+    image_inputs = EncoderInputTraits("pixel_values")
+
     forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     accepts_loss_kwargs = False
