@@ -24,6 +24,7 @@ from gptqmodel.models.ports.dinov2.processing import Dinov2ImageProcessor
 from gptqmodel.models.ports.focalnet.checkpoint import checkpoint_key
 from gptqmodel.models.ports.focalnet.configuration import FocalNetConfig
 from gptqmodel.models.ports.focalnet.modeling import (
+    FocalNetBackbone,
     FocalNetForImageClassification,
     FocalNetForMaskedImageModeling,
     FocalNetModel,
@@ -113,11 +114,11 @@ def test_focalnet_feature_dispatch(tmp_path):
         assert output.last_hidden_state.shape == (2, 6, 256)
         torch.testing.assert_close(classifier.classifier(output.pooler_output), classifier(pixels).logits)
     with pytest.raises(ValueError, match="FocalNetModel"):
-        FocalNetConfig(architectures=["FocalNetBackbone"])
+        FocalNetConfig(architectures=["FocalNetForSemanticSegmentation"])
 
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-@pytest.mark.parametrize("model_cls", [FocalNetForImageClassification, FocalNetForMaskedImageModeling, FocalNetModel])
+@pytest.mark.parametrize("model_cls", [FocalNetBackbone, FocalNetForImageClassification, FocalNetForMaskedImageModeling, FocalNetModel])
 def test_focalnet_packed_reload(tmp_path, method, model_cls):
     src = tmp_path / "assets"
     with torch.random.fork_rng():
@@ -172,3 +173,18 @@ def test_focalnet_masked_reconstruction():
     torch.testing.assert_close(dict(actual), dict(expected))
     with pytest.raises(ValueError, match="boolean"):
         model(pixels, bool_masked_pos=mask[:, :-1])
+
+
+@torch.inference_mode()
+def test_focalnet_backbone_stage_selection():
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    options = dict(_TINY, out_features=["stem", "stage2", "stage4"])
+    ref = oracle.FocalNetBackbone(oracle.FocalNetConfig(**options)).eval()
+    model = FocalNetBackbone(FocalNetConfig(**options)).eval()
+    model.load_state_dict({checkpoint_key(k): v for k, v in ref.state_dict().items()})
+    pixels = torch.randn(2, 3, 64, 64)
+    expected = ref(pixels, output_hidden_states=True)
+    actual = model(pixels, output_hidden_states=True)
+    torch.testing.assert_close(actual.feature_maps, expected.feature_maps)
+    torch.testing.assert_close(actual.hidden_states, expected.hidden_states)
+    assert model(pixels).hidden_states is None

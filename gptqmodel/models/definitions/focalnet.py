@@ -51,3 +51,9 @@ class FocalNetMaskedQModel(FocalNetFeaturesQModel):
     SUPPORTS = frozenset()
     loader = replace(FocalNetQModel.loader, model_class="gptqmodel.models.ports.focalnet.modeling.FocalNetForMaskedImageModeling")
     lm_head = "decoder"
+
+
+class FocalNetBackboneQModel(FocalNetFeaturesQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = frozenset()
+    loader = replace(FocalNetQModel.loader, model_class="gptqmodel.models.ports.focalnet.modeling.FocalNetBackbone")

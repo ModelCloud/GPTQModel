@@ -1654,6 +1654,12 @@ For a 224 × 224 crop, `output = model(**model.processor(images=image))` returns
 in `output.pooler_output`. Pass `output_hidden_states=True` to also get the patch
 and stage features as tokens and channel-first grids.
 
+For a `FocalNetBackbone` checkpoint, select grids with `out_features` (names
+from `stem` through `stage4`) or `out_indices` (0 through 4). By default,
+`feature_maps` contains the final grid. Pass `output_hidden_states=True`
+for token sequences from all five levels. GPTQ and AWQ use the same 36
+encoder projections as the classifier.
+
 For masked reconstruction, load a Tiny checkpoint with
 `FocalNetForMaskedImageModeling`, a learned mask token and a pixel decoder.
 Pass `bool_masked_pos` with one boolean per patch in row-major order (3,136
