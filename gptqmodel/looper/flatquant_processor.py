@@ -105,7 +105,7 @@ def _move_value(value: Any, device: torch.device) -> Any:
 
 def _clone_to(value: Any, device: torch.device) -> Any:
     if torch.is_tensor(value):
-        return value.detach().clone().to(device=device)
+        return value.detach().to(device=device, copy=True)
     if isinstance(value, dict):
         return {key: _clone_to(item, device) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
@@ -380,14 +380,16 @@ class FlatQuantProcessor(GPTQProcessor):
         try:
             with torch.no_grad():
                 for index, batch in enumerate(clean_inputs):
-                    values = [_move_value(tensor, device) for tensor in batch]
+                    # A decoder may update its arguments in place during the peak scan.
+                    values = _clone_to(batch, device)
                     current_keep[0] = (
                         CapturedAttnMasks.keep_for_batch(attention_masks, index)
                         if attention_masks is not None
                         else None
                     )
                     kwargs = batch_kwargs[index] if index < len(batch_kwargs) else {}
-                    pristine(*values, **kwargs)
+                    pristine(*values, **_clone_to(kwargs, device))
+                    del values
         finally:
             for handle in handles:
                 handle.remove()
