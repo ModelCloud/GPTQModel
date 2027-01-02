@@ -105,6 +105,9 @@ class DonutWindowAttn(WindowAttn):
         self.relative_position_bias = nn.Parameter(torch.zeros((2 * self.window_size - 1)**2, heads))
         self.register_buffer("relative_position_index", self.position_index())
 
+    def rebuild_non_persistent_buffers(self):
+        return {"relative_position_index": self.position_index(device="cpu")}
+
     def forward(self, windows, region_mask=None):
         query = self._project(self.q, windows)
         key = self._project(self.k, windows)

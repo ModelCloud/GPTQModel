@@ -3,6 +3,7 @@
 """Quantize Grounding DINO's phrase-masked BERT attention and feed-forward projections."""
 
 from collections.abc import Mapping
+from dataclasses import replace
 
 import torch
 
@@ -10,7 +11,7 @@ from gptqmodel import capabilities as caps
 
 from ..base import AWQFoldDeclaration, BaseQModel
 from ..local import LocalModelLoader
-from ..ports.grounding_dino.checkpoint import checkpoint_key
+from ..ports.grounding_dino.checkpoint import checkpoint_key, feature_checkpoint_key
 from ._vlm_calibration import finalize_conversation_batches, pop_conversation_calibration_options
 
 
@@ -55,3 +56,16 @@ class GroundingDinoQModel(BaseQModel):
 
         args = phrase_inputs(example["input_ids"], example.get("token_type_ids"), self.model.config.max_text_len)
         return self.model.model.text_backbone(*args)
+
+
+class GroundingDinoFeaturesQModel(GroundingDinoQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
+    loader = replace(
+        GroundingDinoQModel.loader,
+        model_class="gptqmodel.models.ports.grounding_dino.modeling.GroundingDinoModel",
+        checkpoint_key_for_load=feature_checkpoint_key,
+    )
+    checkpoint_key_for_load = staticmethod(feature_checkpoint_key)
+    checkpoint_key_for_lazy_load = checkpoint_key_for_load

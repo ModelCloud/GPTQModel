@@ -28,11 +28,15 @@ from gptqmodel import (
     OffloadConfig,
     PlacementConfig,
 )
-from gptqmodel.models.definitions.grounding_dino import GroundingDinoQModel
+from gptqmodel.models.definitions.grounding_dino import GroundingDinoFeaturesQModel, GroundingDinoQModel
 from gptqmodel.models.module_plan import ModulePlan
-from gptqmodel.models.ports.grounding_dino.checkpoint import checkpoint_key
+from gptqmodel.models.ports.grounding_dino.checkpoint import checkpoint_key, feature_checkpoint_key
 from gptqmodel.models.ports.grounding_dino.configuration import GroundingDinoConfig
-from gptqmodel.models.ports.grounding_dino.modeling import GroundingDinoForObjectDetection, phrase_inputs
+from gptqmodel.models.ports.grounding_dino.modeling import (
+    GroundingDinoForObjectDetection,
+    GroundingDinoModel,
+    phrase_inputs,
+)
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
 
@@ -90,8 +94,10 @@ def test_phrase_mask_truncates_after_finding_closing_delimiters():
 
 
 @pytest.fixture
-def checkpoint(tmp_path):
+def checkpoint(tmp_path, request):
+    model_class = getattr(request, "param", GroundingDinoForObjectDetection)
     config = GroundingDinoConfig(
+        architectures=[model_class.__name__],
         d_model=64, encoder_layers=1, decoder_layers=2, encoder_attention_heads=4, decoder_attention_heads=4,
         encoder_ffn_dim=128, decoder_ffn_dim=128, num_queries=12, max_text_len=32,
         backbone_config={"patch_size": 2, "embed_dim": 8, "depths": [2, 1, 1, 1],
@@ -101,11 +107,14 @@ def checkpoint(tmp_path):
     )
     with torch.random.fork_rng():
         torch.manual_seed(8)
-        dense = GroundingDinoForObjectDetection(config).eval()
+        dense = model_class(config).eval()
     source = tmp_path / "model"
     config.save(source)
+    weights = {RELEASED_KEYS.get(name, name): tensor for name, tensor in dense.state_dict().items()}
+    if model_class is GroundingDinoModel:
+        weights = {key.removeprefix("model."): value for key, value in weights.items()}
     save_file(
-        {RELEASED_KEYS.get(name, name): tensor for name, tensor in dense.state_dict().items()},
+        weights,
         source / "model.safetensors", metadata={"format": "pt"},
     )
     tokens = {f"word{i}": i for i in range(1032)}
@@ -160,6 +169,7 @@ def test_offline_detector_with_padded_images_and_prompts(checkpoint, compute):
         model.processor(images=images, text="tree.", do_resize=False)
 
 
+@pytest.mark.parametrize("checkpoint", [GroundingDinoForObjectDetection, GroundingDinoModel], indirect=True)
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_packed_detector_preserves_dense_owners_and_processor(checkpoint, tmp_path, method):
     source, dense = checkpoint
@@ -188,6 +198,18 @@ def test_packed_detector_preserves_dense_owners_and_processor(checkpoint, tmp_pa
             torch.testing.assert_close(weights[name], original.to(weights[name].dtype), rtol=0, atol=0)
     with torch.inference_mode():
         output = packed(**inputs)
+    if isinstance(dense, GroundingDinoModel):
+        assert isinstance(packed, GroundingDinoFeaturesQModel)
+        assert output.intermediate_hidden_states.shape == (1, 2, 12, 64)
+        assert output.encoder_last_hidden_state_text.shape == (1, inputs.input_ids.size(1), 64)
+        assert output.encoder_last_hidden_state_vision.isfinite().all()
+        assert output.encoder_logits[..., :inputs.input_ids.size(1)].isfinite().all()
+        torch.testing.assert_close(output.last_hidden_state, output.intermediate_hidden_states[:, -1])
+        for boxes in output.intermediate_reference_points.unbind(1):
+            torch.testing.assert_close(boxes, output.init_reference_points)
+        with torch.inference_mode():
+            torch.testing.assert_close(output, model(**inputs), atol=0, rtol=0)
+        return
     assert output.logits[..., :inputs.input_ids.size(1)].isfinite().all()
     assert output.pred_boxes.isfinite().all()
 
@@ -219,3 +241,17 @@ def test_grounding_dino_backend_matches_reference():
         )
     with pytest.raises(ValueError):
         GroundingDinoForObjectDetection(GroundingDinoConfig(**options, attn_implementation="sdpa"))
+
+
+def test_grounding_dino_feature_plan():
+    config = GroundingDinoConfig.from_dict(json.loads((RELEASE / "config.json").read_text()))
+    with torch.device("meta"):
+        model = GroundingDinoModel(config)
+    state = model.state_dict()
+    assert len(state) == 974
+    assert all(feature_checkpoint_key(key) == key for key in state)
+    assert feature_checkpoint_key("backbone.conv_encoder.model.swin.layernorm.weight") in state
+    plan = ModulePlan.from_tree(GroundingDinoFeaturesQModel.module_tree)
+    for layer in model.model.text_backbone.encoder.layer:
+        owners = {key.rsplit(".", 1)[0] for key in layer.state_dict()}
+        assert {name for name in owners if plan.find(name).quantize} == TEXT_PROJECTIONS

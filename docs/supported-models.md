@@ -4211,6 +4211,13 @@ decodes text.
 
 ### Grounding DINO
 
+For multimodal features, load a standalone `GroundingDinoModel` checkpoint.
+Use the same processor inputs as the detector below. The result exposes
+`encoder_last_hidden_state_vision`, `encoder_last_hidden_state_text` and
+`last_hidden_state` for the decoder queries. The decoder keeps its initial
+proposal coordinates at every layer. Use the detector checkpoint for
+refined boxes. Both routes quantize the BERT projections only.
+
 GPT-QModel loads [Grounding DINO Tiny](https://huggingface.co/IDEA-Research/grounding-dino-tiny/tree/a2bb814dd30d776dcf7e30523b00659f4f141c71)
 for zero-shot object detection. Its processor takes an image and candidate phrases and
 uses Tokenicer for text encoding and label decoding. The model returns token logits
