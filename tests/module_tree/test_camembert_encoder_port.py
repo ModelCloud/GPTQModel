@@ -11,6 +11,7 @@ from gptqmodel.models.definitions.bert_decoders import CamembertDecoderQModel
 from gptqmodel.models.definitions.camembert import (
     CamembertEncoderQModel,
     CamembertMaskedLMQModel,
+    CamembertMultipleChoiceQModel,
     CamembertQuestionAnsweringQModel,
     CamembertSequenceClassificationQModel,
     CamembertTokenClassificationQModel,
@@ -20,6 +21,7 @@ from gptqmodel.models.ports.bert.checkpoint import checkpoint_key
 from gptqmodel.models.ports.camembert.modeling import (
     CamembertConfig,
     CamembertForMaskedLM,
+    CamembertForMultipleChoice,
     CamembertForQuestionAnswering,
     CamembertForSequenceClassification,
     CamembertForTokenClassification,
@@ -37,6 +39,7 @@ _LABELS = {
 _CASES = [
     (CamembertModel, CamembertEncoderQModel, 199),
     (CamembertForMaskedLM, CamembertMaskedLMQModel, 204),
+    (CamembertForMultipleChoice, CamembertMultipleChoiceQModel, 201),
     (CamembertForQuestionAnswering, CamembertQuestionAnsweringQModel, 199),
     (CamembertForSequenceClassification, CamembertSequenceClassificationQModel, 201),
     (CamembertForTokenClassification, CamembertTokenClassificationQModel, 199),
@@ -90,6 +93,13 @@ def checkpoint(tmp_path, request):
 
 
 def _batch(model):
+    if isinstance(model, CamembertMultipleChoiceQModel):
+        pairs = model.tokenizer(
+            ["bonjour"] * 3 + ["été"] * 3,
+            text_pair=["monde", "été", "bonjour monde", "été monde", "bonjour", "monde"],
+            padding=True, return_tensors="pt",
+        )
+        return {key: value.reshape(2, 3, -1) for key, value in pairs.items()}
     if isinstance(model, CamembertQuestionAnsweringQModel):
         return model.tokenizer(
             ["bonjour", "été"], text_pair=["bonjour monde", "monde"], padding=True, return_tensors="pt",
@@ -103,7 +113,11 @@ def test_camembert_reference(tmp_path, checkpoint):
     assert type(model) is CamembertDecoderQModel.for_architecture(checkpoint.config.architectures)
     batch = _batch(model)
     options = {"output_hidden_states": True, "output_attentions": True}
-    if isinstance(model, CamembertQuestionAnsweringQModel):
+    if isinstance(model, CamembertMultipleChoiceQModel):
+        assert batch["input_ids"].shape == (2, 3, 7)
+        assert batch["input_ids"][1, 0].tolist() == [5, 9, 6, 6, 9, 8, 6]
+        options["labels"] = torch.tensor([2, 1])
+    elif isinstance(model, CamembertQuestionAnsweringQModel):
         assert batch["input_ids"].tolist() == [[5, 7, 6, 6, 7, 8, 6], [5, 9, 6, 6, 8, 6, 1]]
         options["start_positions"] = torch.tensor([4, 4])
         options["end_positions"] = torch.tensor([5, 4])

@@ -873,6 +873,14 @@ Use the same paired format for calibration. The dense span head returns
 `start_logits` and `end_logits` for each token. For loss, pass `start_positions`
 and `end_positions` as indices into the combined sequence.
 
+For `CamembertForMultipleChoice`, encode each question with each candidate.
+For one question, use
+`pairs = model.tokenizer([question] * len(choices), text_pair=choices, padding=True, return_tensors="pt")`
+and `inputs = {key: value.unsqueeze(0) for key, value in pairs.items()}`.
+Use `[batch, choices, tokens]` tensors for both calibration and inference.
+The dense pooler and classifier produce one score per choice in
+`model(**inputs).logits`. Pass one zero-based choice index per question for loss.
+
 ### BioGPT
 
 Use `GPTQModel.load(path)` with a fine-tuned `BioGptForSequenceClassification`

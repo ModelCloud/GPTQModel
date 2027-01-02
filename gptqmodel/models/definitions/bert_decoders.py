@@ -74,6 +74,7 @@ class CamembertDecoderQModel(RobertaDecoderQModel):
         from .camembert import (
             CamembertEncoderQModel,
             CamembertMaskedLMQModel,
+            CamembertMultipleChoiceQModel,
             CamembertQuestionAnsweringQModel,
             CamembertSequenceClassificationQModel,
             CamembertTokenClassificationQModel,
@@ -85,6 +86,7 @@ class CamembertDecoderQModel(RobertaDecoderQModel):
             "CamembertForSequenceClassification": CamembertSequenceClassificationQModel,
             "CamembertForTokenClassification": CamembertTokenClassificationQModel,
             "CamembertForQuestionAnswering": CamembertQuestionAnsweringQModel,
+            "CamembertForMultipleChoice": CamembertMultipleChoiceQModel,
         }
 
     loader = _loader("CamembertConfig", "CamembertForCausalLM")

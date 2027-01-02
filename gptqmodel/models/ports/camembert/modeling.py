@@ -4,6 +4,7 @@
 from ..bert_decoders.configuration import CamembertConfig
 from ..native.roberta.modeling_roberta import (
     RobertaForMaskedLM,
+    RobertaForMultipleChoice,
     RobertaForQuestionAnswering,
     RobertaForSequenceClassification,
     RobertaForTokenClassification,
@@ -28,4 +29,8 @@ class CamembertForTokenClassification(RobertaForTokenClassification):
 
 
 class CamembertForQuestionAnswering(RobertaForQuestionAnswering):
+    config_class = CamembertConfig
+
+
+class CamembertForMultipleChoice(RobertaForMultipleChoice):
     config_class = CamembertConfig
