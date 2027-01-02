@@ -590,6 +590,8 @@ class LayerNormChannel(nn.Module):
     LayerNorm only for Channel Dimension.
     Input: tensor in shape [B, C, H, W]
     """
+    initialize_unit_gain = True
+
     def __init__(self, num_features, eps=1e-05) -> None:
         super().__init__()
         self.weight = nn.Parameter(torch.ones(num_features))

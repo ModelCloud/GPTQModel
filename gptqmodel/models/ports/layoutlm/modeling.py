@@ -5,6 +5,8 @@
 import torch
 from torch import nn
 
+from gptqmodel_torch.execution_traits import Objective
+
 from ..native.roberta.modeling_roberta import RobertaLMHead, RobertaModel, RobertaModelBase
 from ..runtime import (
     BaseModelOutputWithPoolingAndCrossAttentions,
@@ -65,6 +67,7 @@ class LayoutLMModel(RobertaModelBase):
 
 
 class LayoutLMForQuestionAnswering(LayoutLMModel):
+    objective = Objective.QUESTION_ANSWERING
     def __init__(self, config):
         super().__init__(config)
         self.qa_outputs = nn.Linear(config.hidden_size, 2)
@@ -88,6 +91,7 @@ class LayoutLMClassifier(LayoutLMModel):
 
 
 class LayoutLMForTokenClassification(LayoutLMClassifier):
+    objective = Objective.TOKEN_CLASSIFICATION
     def forward(self, input_ids, bbox=None, attention_mask=None, token_type_ids=None, position_ids=None, **kwargs):
         encoded = super().forward(input_ids, bbox, attention_mask, token_type_ids, position_ids, **kwargs)
         return TokenClassifierOutput(
@@ -97,6 +101,7 @@ class LayoutLMForTokenClassification(LayoutLMClassifier):
 
 
 class LayoutLMForSequenceClassification(LayoutLMClassifier):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     def forward(self, input_ids, bbox=None, attention_mask=None, token_type_ids=None, position_ids=None, **kwargs):
         encoded = super().forward(input_ids, bbox, attention_mask, token_type_ids, position_ids, **kwargs)
         return SequenceClassifierOutput(
@@ -106,6 +111,7 @@ class LayoutLMForSequenceClassification(LayoutLMClassifier):
 
 
 class LayoutLMForMaskedLM(LayoutLMModel):
+    objective = Objective.MASKED_LM
     def __init__(self, config):
         super().__init__(config)
         if config.hidden_act != "gelu":

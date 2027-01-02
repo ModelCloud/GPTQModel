@@ -6,6 +6,7 @@ from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.attention import repeat_kv
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, CompileTraits, Objective
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 from gptqmodel_torch.nn import rotate_adjacent_pairs as rotate_half
 from gptqmodel_torch.text_traits import PAGED_TEXT
@@ -91,7 +92,7 @@ class HeliumModelBase(NativeModelBase):
     supports_gradient_checkpointing = True
     no_split_modules = ["HeliumDecoderLayer"]
     attn_features = SDPA_FLEX | FLASH
-    supports_fullgraph = True
+    compile_traits = CompileTraits(fullgraph=True)
     _can_record_outputs = {"hidden_states": HeliumDecoderLayer, "attentions": HeliumAttn}
 
 
@@ -109,6 +110,7 @@ class HeliumModel(CausalMaskDecoderForward, HeliumModelBase):
 
 
 class HeliumForCausalLM(SlicedCausalLMForward, HeliumModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()
@@ -122,6 +124,7 @@ class HeliumForCausalLM(SlicedCausalLMForward, HeliumModelBase, GenerationMixin)
 
 
 class HeliumForSequenceClassification(GenericForSequenceClassification, HeliumModelBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     def __init__(self, config):
         HeliumModelBase.__init__(self, config)
         self.num_labels = config.labels
@@ -131,6 +134,7 @@ class HeliumForSequenceClassification(GenericForSequenceClassification, HeliumMo
 
 
 class HeliumForTokenClassification(GenericForTokenClassification, HeliumModelBase):
+    objective = Objective.TOKEN_CLASSIFICATION
     def __init__(self, config):
         HeliumModelBase.__init__(self, config)
         self.num_labels = config.labels

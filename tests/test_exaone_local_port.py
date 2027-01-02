@@ -565,7 +565,7 @@ def test_failure_after_cache_writes_rolls_back_and_retries(
         if failure_site == "loss":
             from gptqmodel.models.ports.runtime.loss import LOSS_MAPPING
 
-            patch.setitem(LOSS_MAPPING, model.loss_type or "ForCausalLM", fail_after_write)
+            patch.setitem(LOSS_MAPPING, model.objective, fail_after_write)
         elif failure_site == "encoding":
             from gptqmodel.models.ports.runtime import CausalLMOutputWithPast
             patch.setattr(CausalLMOutputWithPast, "to_tuple", fail_after_write)

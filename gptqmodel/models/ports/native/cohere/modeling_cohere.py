@@ -8,6 +8,7 @@ from torch import nn
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.attention import eager_grouped_attn as eager_attn_forward
 from gptqmodel_torch.attention import repeat_kv as repeat_kv
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, CompileTraits
 from gptqmodel_torch.nn import rotate_adjacent_pairs as rotate_half
 from gptqmodel_torch.norm import center_last, normalize_rms
 from gptqmodel_torch.text_traits import PAGED_TEXT
@@ -33,6 +34,8 @@ from .configuration_cohere import CohereConfig
 
 
 class CohereLayerNorm(nn.Module):
+    initialize_unit_gain = True
+
     def __init__(self, hidden_size=None, eps=1e-5, bias=False):
         super().__init__()
         self.variance_epsilon = eps
@@ -139,7 +142,7 @@ class CohereModelBase(NativeModelBase):
     no_split_modules = ["CohereDecoderLayer"]
     supports_gradient_checkpointing = True
     attn_features = SDPA_FLEX | FLASH
-    supports_fullgraph = True
+    compile_traits = CompileTraits(fullgraph=True)
     _can_record_outputs = {"hidden_states": CohereDecoderLayer, "attentions": CohereAttn}
 
 
@@ -198,6 +201,7 @@ class CohereModel(CohereModelBase):
 
 
 class CohereForCausalLM(CohereModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     decoder_model_class = CohereModel
     lm_output_class = CausalLMOutputWithPast

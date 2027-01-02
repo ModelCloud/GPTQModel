@@ -20,6 +20,7 @@ from .nn import rms_norm, softcap_logits
 
 class Inkling2LoopUnweightedRMSNorm(nn.Module):
     """RMS normalization without a learned gain."""
+    initialize_unit_gain = True
 
     def __init__(self, eps: float = 1e-6):
         super().__init__()
@@ -31,6 +32,7 @@ class Inkling2LoopUnweightedRMSNorm(nn.Module):
 
 class Inkling2LoopRMSNorm(nn.Module):
     """RMS normalization with a learned per-channel gain."""
+    initialize_unit_gain = True
 
     def __init__(self, hidden_size: int, eps: float = 1e-6):
         super().__init__()

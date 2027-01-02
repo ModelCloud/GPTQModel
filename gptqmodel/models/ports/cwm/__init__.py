@@ -3,6 +3,7 @@ from dataclasses import field
 
 from torch import nn
 
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..native.llama.configuration_llama import LlamaConfig
@@ -85,6 +86,7 @@ class CwmModel(LlamaModelBase):
 
 
 class CwmForCausalLM(LlamaModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     forward = LlamaForCausalLM.forward
     _tied_weights_keys = LlamaForCausalLM._tied_weights_keys

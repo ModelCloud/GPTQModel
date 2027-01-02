@@ -13,6 +13,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.text_traits import TextTraits
 
 from ..model_entry import TypedModelBase
@@ -183,6 +184,7 @@ class ChatGLMModel(ChatGLMModelBase):
 
 
 class ChatGLMForConditionalGeneration(ChatGLMModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     @property
     def text_traits(self):
         return TextTraits(

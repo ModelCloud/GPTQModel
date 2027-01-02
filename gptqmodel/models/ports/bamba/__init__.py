@@ -3,6 +3,7 @@
 import torch
 from torch import nn
 
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.ssd_config import BambaMixerConfig
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -123,6 +124,7 @@ class BambaModel(GraniteMoeHybridModelBase):
 
 
 class BambaForCausalLM(LlamaModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     forward = LlamaForCausalLM.forward
     _tied_weights_keys = LlamaForCausalLM._tied_weights_keys

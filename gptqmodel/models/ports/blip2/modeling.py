@@ -8,6 +8,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import FEATURE, SDPA
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..blip.modeling import BlipMultimodalLayer, BlipVisionModel
@@ -199,6 +200,7 @@ class Blip2Base(TypedModelBase):
 
 
 class Blip2ForConditionalGeneration(Blip2Base, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     def _position_ids(self, position_ids, mask):
         if position_ids is None:

@@ -5,6 +5,7 @@
 import torch
 from torch import nn
 
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.nn import rotate_half
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -205,6 +206,7 @@ class SpeechEncoder(CohereAsrV2Encoder):
 
 
 class CohereAsrV2ForConditionalGeneration(TypedModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True, inputs_embeds=True)
     text_traits = PAGED_TEXT
     config_class = CohereAsrV2Config
     main_input_name = "input_features"

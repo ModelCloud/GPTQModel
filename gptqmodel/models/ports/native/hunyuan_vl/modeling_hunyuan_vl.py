@@ -10,6 +10,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
@@ -276,6 +277,7 @@ class HunYuanVLModel(CompositeModel, HunYuanVLModelBase):
 
 
 class HunYuanVLForConditionalGeneration(ConditionalGeneration, HunYuanVLModelBase):
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     config_class = HunYuanVLConfig
     composite_class = HunYuanVLModel

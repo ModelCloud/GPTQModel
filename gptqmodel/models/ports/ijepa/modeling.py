@@ -6,6 +6,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.execution_traits import Objective
+
 from ..runtime import ImageClassifierOutput, can_return_tuple
 from ..runtime import initialization as init
 from ..vit.checkpoint import normalize_checkpoint_state
@@ -44,6 +46,7 @@ class IJepaModel(ViTMSNModel):
 
 
 class IJepaForImageClassification(IJepaModel):
+    objective = Objective.IMAGE_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config)
         self.classifier = nn.Linear(config.hidden_size, config.num_labels)

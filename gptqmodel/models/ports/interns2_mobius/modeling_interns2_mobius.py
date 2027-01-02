@@ -17,6 +17,7 @@ from gptqmodel.utils.leapquant import (
     validate_leapquant_inputs,
 )
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD, TOKEN_FORWARD
 from gptqmodel_torch.model_nodes import (
     describe_multimodal_model,
     describe_text_model,
@@ -929,6 +930,7 @@ class InternS2MobiusModel(InternS2MobiusModelBase):
 
 
 class InternS2MobiusForCausalLM(LeapQuantGenerationMixin, RoutedCausalLMForward, InternS2MobiusModelBase):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = InternS2MobiusTextConfig
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
@@ -952,6 +954,7 @@ class InternS2MobiusForCausalLM(LeapQuantGenerationMixin, RoutedCausalLMForward,
 
 
 class InternS2MobiusForConditionalGeneration(LeapQuantGenerationMixin, InternS2MobiusModelBase):
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     config_class = InternS2MobiusConfig
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}

@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING, Any, Optional
 import torch
 import torch.nn.functional as F
 
+from gptqmodel_torch.execution_traits import ForwardTraits
+
 from ..runtime import DynamicCache
 from .configuration_nemotron_labs_diffusion import NemotronLabsDiffusionConfig
 from .modeling_ministral import Ministral3Model
@@ -41,6 +43,7 @@ def _crop_dynamic_cache(cache, max_length):
 
 
 class DiffusionGenerationMixin:
+    forward_traits = ForwardTraits()
     config: NemotronLabsDiffusionConfig
     encoder: Ministral3Model
     diffusion_head: torch.nn.Module

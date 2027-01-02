@@ -5,6 +5,7 @@
 from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, CompileTraits, Objective
 from gptqmodel_torch.hunyuan_layers import hunyuan_position_qk
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -85,7 +86,7 @@ class HunYuanDenseV1ModelBase(NativeModelBase):
     supports_gradient_checkpointing = True
     no_split_modules = ["HunYuanDenseV1DecoderLayer"]
     attn_features = SDPA_FLEX | FLASH
-    supports_fullgraph = True
+    compile_traits = CompileTraits(fullgraph=True)
     _can_record_outputs = {"hidden_states": HunYuanDenseV1DecoderLayer, "attentions": HunYuanDenseV1Attn}
 
 
@@ -103,6 +104,7 @@ class HunYuanDenseV1Model(DenseDecoderForward, HunYuanDenseV1ModelBase):
 
 
 class HunYuanDenseV1ForCausalLM(IndexedCausalLMForward, HunYuanDenseV1ModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()
@@ -116,6 +118,7 @@ class HunYuanDenseV1ForCausalLM(IndexedCausalLMForward, HunYuanDenseV1ModelBase,
 
 
 class HunYuanDenseV1ForSequenceClassification(GenericForSequenceClassification, HunYuanDenseV1ModelBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     def __init__(self, config):
         HunYuanDenseV1ModelBase.__init__(self, config)
         self.num_labels = config.labels

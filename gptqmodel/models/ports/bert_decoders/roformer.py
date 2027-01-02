@@ -3,6 +3,7 @@
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import Objective
 
 from ..native.gpt2.modeling_gpt2 import GPT2SequenceSummary
 from ..native.roberta.modeling_roberta import RobertaModelBase
@@ -42,6 +43,7 @@ class RoFormerModelBase(RobertaModelBase):
 
 
 class RoFormerForMaskedLM(RoFormerModelBase):
+    objective = Objective.MASKED_LM
     _tied_weights_keys = {
         "cls.predictions.decoder.weight": "roformer.embeddings.token_embedding.weight",
         "cls.predictions.decoder.bias": "cls.predictions.bias",
@@ -83,6 +85,7 @@ class RoFormerClassificationHead(nn.Module):
 
 
 class RoFormerForSequenceClassification(RoFormerModelBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config)
         self.num_labels = config.labels
@@ -103,6 +106,7 @@ class RoFormerForSequenceClassification(RoFormerModelBase):
 
 
 class RoFormerForTokenClassification(RoFormerModelBase):
+    objective = Objective.TOKEN_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config)
         self.num_labels = config.labels
@@ -124,6 +128,7 @@ class RoFormerForTokenClassification(RoFormerModelBase):
 
 
 class RoFormerForQuestionAnswering(GenericForQuestionAnswering, RobertaModelBase):
+    objective = Objective.QUESTION_ANSWERING
     config_class = RoFormerConfig
     base_model_prefix = "roformer"
     base_model_class = RoFormerModel

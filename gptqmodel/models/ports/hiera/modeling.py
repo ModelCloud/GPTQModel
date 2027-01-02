@@ -7,6 +7,8 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from gptqmodel_torch.execution_traits import Objective
+
 from ..backbone import BackboneOutput
 from ..model_entry import TypedModelBase
 from ..runtime import ImageClassifierOutput, ModelOutput, can_return_tuple
@@ -210,6 +212,7 @@ class HieraModel(HieraFeatureBase):
 
 
 class HieraForImageClassification(HieraFeatureBase):
+    objective = Objective.IMAGE_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config)
         self.classifier = nn.Linear(config.hidden_size, config.num_labels)

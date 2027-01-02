@@ -9,6 +9,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import TextTraits
 
 from ...runtime import (
@@ -96,9 +97,7 @@ class UnlimitedOcrVisionEmbeddings(nn.Module):
 
 
 class UnlimitedOcrVisionEncoder(NativeModelBase):
-    @classmethod
-    def _can_set_experts_implementation(cls):
-        return True
+    supports_experts = True
 
     config_class = UnlimitedOcrVisionEncoderConfig
     attn_features = SDPA
@@ -128,9 +127,7 @@ class UnlimitedOcrVisionEncoder(NativeModelBase):
 
 
 class UnlimitedOcrVisionModel(NativeModelBase):
-    @classmethod
-    def _can_set_experts_implementation(cls):
-        return True
+    supports_experts = True
 
     config_class = UnlimitedOcrVisionConfig
     attn_features = SDPA
@@ -464,6 +461,7 @@ class UnlimitedOcrModel(DeepseekOcr2Model, UnlimitedOcrModelBase):
 class UnlimitedOcrForConditionalGeneration(
     UnlimitedOcrGenerationMixin, DeepseekOcr2ForConditionalGeneration, UnlimitedOcrModelBase
 ):
+    forward_traits = MEDIA_FORWARD
     text_traits = TextTraits(full_prefill=True)
     config_class = UnlimitedOcrConfig
     decoder_type = UnlimitedOcrModel

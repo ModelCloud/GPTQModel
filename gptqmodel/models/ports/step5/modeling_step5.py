@@ -9,6 +9,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.cache_traits import MODEL_CACHE
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.llava import _ImageTokenDecoder
 from gptqmodel_torch.model_nodes import (
     describe_multimodal_model,
@@ -182,6 +184,8 @@ class Step5CacheLayer(CacheLayerMixin):
 
 class Step5Cache(Cache):
     """Caller-owned cache for Step-5 text and multimodal decoding."""
+    supports_beam_reorder = True
+
 
     def __init__(self, config):
         if isinstance(config, Step5Config):
@@ -247,6 +251,8 @@ class Step5Cache(Cache):
 
 
 class Step5RMSNorm(nn.Module):
+    initialize_unit_gain = True
+
     def __init__(self, dim: int, eps: float = 1e-5, zero_centered: bool = True):
         super().__init__()
         self.eps = eps
@@ -261,6 +267,8 @@ class Step5RMSNorm(nn.Module):
 
 
 class Step5LayerNorm(nn.Module):
+    initialize_unit_gain = True
+
     def __init__(self, dim: int, eps: float = 1e-5):
         super().__init__()
         self.eps = eps
@@ -1093,7 +1101,8 @@ def _select_logits_positions(tensor: torch.Tensor, logits_to_keep):
 
 
 class Step5ForCausalLM(NativeModelBase, GenerationMixin):
-    supports_default_dynamic_cache = False
+    forward_traits = TOKEN_FORWARD
+    cache_traits = MODEL_CACHE
     text_traits = PAGED_TEXT
     config_class = Step5TextConfig
     base_model_prefix = "model"
@@ -1447,7 +1456,8 @@ def _init_vision_module(module: nn.Module, config: Step5VisionConfig) -> None:
 
 
 class Step5ForConditionalGeneration(NativeModelBase, GenerationMixin):
-    supports_default_dynamic_cache = False
+    forward_traits = TOKEN_FORWARD
+    cache_traits = MODEL_CACHE
     text_traits = PAGED_TEXT
     config_class = Step5Config
     base_model_prefix = "model"

@@ -4,6 +4,7 @@
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..native.gemma2.modeling_gemma2 import Gemma2ForCausalLM
@@ -94,6 +95,7 @@ class NanoChatModel(LlamaModelBase):
 
 
 class NanoChatForCausalLM(LlamaForCausalLM):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = NanoChatConfig
     no_split_modules = NanoChatModel.no_split_modules

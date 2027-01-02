@@ -284,7 +284,7 @@ def test_public_cache_failure_retry_is_transactional(
         if stage == "loss":
             from gptqmodel.models.ports.runtime.loss import LOSS_MAPPING
 
-            patch.setitem(LOSS_MAPPING, hf_model.loss_type or "ForCausalLM", fail)
+            patch.setitem(LOSS_MAPPING, hf_model.objective, fail)
         else:
             module = hf_model.lm_head if stage == "head" else hf_model.model.layers[int(stage[-1])]
             handle = module.register_forward_hook(fail)
@@ -412,7 +412,7 @@ def test_empty_cache_failure_restores_initialization_and_retry(monkeypatch, devi
         if stage == "loss":
             from gptqmodel.models.ports.runtime.loss import LOSS_MAPPING
 
-            patch.setitem(LOSS_MAPPING, hf_model.loss_type or "ForCausalLM", fail)
+            patch.setitem(LOSS_MAPPING, hf_model.objective, fail)
         else:
             target = hf_model.lm_head if stage == "head" else hf_model.model.layers[0]
             handle = target.register_forward_hook(fail)
@@ -604,8 +604,8 @@ def test_cache_class_is_rejected_as_a_forward_argument(family):
 
 def test_static_cache_compilation_is_not_advertised():
     hf_model = model()
-    assert hf_model.supports_fullgraph is False
-    assert hf_model.model.supports_fullgraph is False
+    assert hf_model.compile_traits.fullgraph is False
+    assert hf_model.model.compile_traits.fullgraph is False
 
 
 @pytest.mark.parametrize("kind", ["partial", "unequal", "extra"])

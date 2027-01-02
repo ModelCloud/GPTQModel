@@ -801,3 +801,37 @@ decoding. A delegated decoder supplies its own execution requirements.
 The dispatcher applies query mask slicing before separating requests by
 cache ownership. A query-only validity mask and a scheduler-built additive
 mask use different layouts and cannot be requested together.
+
+### Declaring generation and layer behavior
+
+Generation heads declare `forward_traits`. Use `TOKEN_FORWARD` for the
+standard attention mask, positions, input embeddings and last-token logits
+contract. Use `MEDIA_FORWARD` when the head also accepts precomputed media
+outputs. For other combinations declare `ForwardTraits` explicitly. These
+properties survive a variadic wrapper. The runtime still checks user keyword
+arguments against the callable for extension-specific inputs.
+
+A head declares its labeled loss using `objective`. A renamed classification
+head inherits the same objective. A head that changes the meaning of its
+logits must choose its own objective. `CompileTraits` controls prefill,
+decode and full-graph eligibility independently of request preferences.
+Declare `supports_experts` on the component that accepts expert backend
+selection. Registering an expert implementation does not opt in its siblings.
+
+A generation head's `cache_traits` declares ownership and support for static
+allocation, offloading and quantization. A model-owned cache rejects an
+explicit runtime storage policy. A cache used for beam search must declare
+`supports_beam_reorder` and implement reordering.
+
+For mixed decoders, provide one `LayerCacheTraits` per hidden layer through
+`layer_cache_traits`. Specify the storage, window, recurrent state count
+and optional earlier KV producer independently of routing. Shared storage
+requires a compatible producer. The consuming layer still reads the producer's
+KV. A sharing declaration avoids allocating a second cache for that layer.
+Checkpoint layer metadata is translated when no explicit plan exists.
+
+The standalone shared attention implementation accepts `projection_traits`
+as a mapping or a sequence of mappings, one per layer. Each layout specifies
+`qkv_bias`, `output_bias` and `per_head_qk_norm`. The model-wide
+`tile_projection_rows` flag controls row tiling separately. Existing
+checkpoint defaults are resolved in `gptqmodel_torch/projection_traits.py`.

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from torch import nn
 
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD, TOKEN_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...qwen4.modeling_qwen4 import (
@@ -63,12 +64,10 @@ class Qwen4ExpTextModel(Qwen4TextModel):
     layer_class = Qwen4ExpTextDecoderLayer
     no_split_modules = ["Qwen4ExpTextDecoderLayer"]
 
-    @classmethod
-    def _can_set_experts_implementation(cls):
-        return True
-
+    supports_experts = True
 
 class Qwen4ExpForCausalLM(Qwen3MoeForCausalLM, Qwen4ExpModelBase):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = Qwen4ExpTextConfig
 
@@ -94,9 +93,7 @@ class Qwen4ExpCausalLMOutputWithPast(Qwen4GenerationOutput):
 
 
 class Qwen4ExpModel(Qwen4Model):
-    @classmethod
-    def _can_set_experts_implementation(cls):
-        return True
+    supports_experts = True
 
     multimodal_output_class = Qwen4ExpBaseModelOutputWithPast
     config_class = Qwen4ExpConfig
@@ -105,10 +102,9 @@ class Qwen4ExpModel(Qwen4Model):
 
 
 class Qwen4ExpForConditionalGeneration(Qwen4ForConditionalGeneration):
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
-    @classmethod
-    def _can_set_experts_implementation(cls):
-        return True
+    supports_experts = True
 
     config_class = Qwen4ExpConfig
     model_class = Qwen4ExpModel

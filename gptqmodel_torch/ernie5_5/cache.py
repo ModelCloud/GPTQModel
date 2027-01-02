@@ -73,6 +73,8 @@ class _CacheLayer:
 
 class ErnieCache:
     """Per-row cache for HCA compression and MLA history."""
+    supports_beam_reorder = True
+
 
     def __init__(self, config_or_layers=0, *, schedule=None, window=None):
         if isinstance(config_or_layers, int):
@@ -294,6 +296,8 @@ class _DraftRow:
 
 class ErnieDraftCache:
     """Separate draft cache holding verified projected context and pending proposals."""
+    supports_beam_reorder = True
+
 
     def __init__(self, config=None):
         self.batch_size = None

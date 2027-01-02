@@ -6,6 +6,8 @@ import math
 import torch
 from torch import nn
 
+from gptqmodel_torch.execution_traits import Objective
+
 from ..native.roberta.modeling_roberta import (
     RobertaClassificationHead,
     RobertaEmbeddings,
@@ -113,6 +115,7 @@ class LayoutLMv3Model(RobertaModelBase):
 
 
 class LayoutLMv3ForTokenClassification(LayoutLMv3Model):
+    objective = Objective.TOKEN_CLASSIFICATION
     def __init__(self, config):
         if config.num_labels > 10:
             raise ValueError("LayoutLMv3 requires a linear token head with at most ten labels")
@@ -130,6 +133,7 @@ class LayoutLMv3ForTokenClassification(LayoutLMv3Model):
 
 
 class LayoutLMv3ForQuestionAnswering(LayoutLMv3Model):
+    objective = Objective.QUESTION_ANSWERING
     def __init__(self, config):
         if config.num_labels != 2:
             raise ValueError("LayoutLMv3 QA requires start and end labels")
@@ -148,6 +152,7 @@ class LayoutLMv3ForQuestionAnswering(LayoutLMv3Model):
 
 
 class LayoutLMv3ForSequenceClassification(LayoutLMv3Model):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config)
         self.classifier = RobertaClassificationHead(config)

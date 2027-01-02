@@ -11,6 +11,7 @@ from torch.nn import functional as F
 from gptqmodel.capabilities import EAGER
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import softcapped_eager_attn
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..internvl_chat.modeling_intern_vit import DropPath
@@ -273,6 +274,7 @@ class DonutVisionEncoder(TypedModelBase):
 
 
 class DonutForConditionalGeneration(VisionEncoderDecoderBase):
+    forward_traits = ForwardTraits(logits_to_keep=True, inputs_embeds=True)
     preserve_decoder_prefix = True
     text_traits = PAGED_TEXT
     config_class = DonutConfig

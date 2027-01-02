@@ -11,6 +11,7 @@ from torch.nn import functional as F
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import apply_rotary_pos_emb
 
@@ -37,6 +38,7 @@ from .configuration_sdar import SDARConfig
 
 class SDARRMSNorm(nn.Module):
     """RMS normalization with a learned per-channel gain."""
+    initialize_unit_gain = True
 
     def __init__(self, hidden_size: int, eps: float = 1e-6):
         super().__init__()
@@ -493,6 +495,7 @@ def _block_visibility(length: int, block_size: int, device) -> torch.Tensor:
 
 
 class SDARForCausalLM(SDARModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config: SDARConfig):

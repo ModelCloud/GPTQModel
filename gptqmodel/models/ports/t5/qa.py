@@ -3,12 +3,15 @@
 
 from torch import nn
 
+from gptqmodel_torch.execution_traits import Objective
+
 from ..runtime import Seq2SeqQuestionAnsweringModelOutput, can_return_tuple, merge_with_config_defaults
 from ..runtime.loss import ForQuestionAnsweringLoss
 from .modeling import T5EncoderDecoder
 
 
 class T5ForQuestionAnswering(T5EncoderDecoder):
+    objective = Objective.QUESTION_ANSWERING
     def __init__(self, config):
         super().__init__(config)
         self.qa_outputs = nn.Linear(config.hidden_size, 2)

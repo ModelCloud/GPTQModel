@@ -6,6 +6,7 @@
 from torch import nn
 
 from gptqmodel.utils.leapquant import LeapQuantGenerationMixin
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, Objective
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
@@ -92,6 +93,7 @@ class Qwen3NextModel(HybridTextModel, Qwen3NextModelBase):
 
 
 class Qwen3NextForCausalLM(LeapQuantGenerationMixin, Qwen3MoeForCausalLM, Qwen3NextModelBase):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = Qwen3NextConfig
 
@@ -107,6 +109,7 @@ class Qwen3NextForCausalLM(LeapQuantGenerationMixin, Qwen3MoeForCausalLM, Qwen3N
 
 
 class Qwen3NextForSequenceClassification(GenericForSequenceClassification, Qwen3NextModelBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     config_class = Qwen3NextConfig
 
     def __init__(self, config):
@@ -118,6 +121,7 @@ class Qwen3NextForSequenceClassification(GenericForSequenceClassification, Qwen3
 
 
 class Qwen3NextForTokenClassification(GenericForTokenClassification, Qwen3NextModelBase):
+    objective = Objective.TOKEN_CLASSIFICATION
     config_class = Qwen3NextConfig
 
     def __init__(self, config):
@@ -130,6 +134,7 @@ class Qwen3NextForTokenClassification(GenericForTokenClassification, Qwen3NextMo
 
 
 class Qwen3NextForQuestionAnswering(GenericForQuestionAnswering, Qwen3NextModelBase):
+    objective = Objective.QUESTION_ANSWERING
     config_class = Qwen3NextConfig
 
     def __init__(self, config):

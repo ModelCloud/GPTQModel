@@ -6,6 +6,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.execution_traits import Objective
 
 from ..model_entry import TypedModelBase
 from ..native.clip.modeling_clip import CLIPAttn, CLIPEncoder, CLIPEncoderLayer
@@ -88,6 +89,7 @@ class ASTModel(TypedModelBase):
 
 
 class ASTForAudioClassification(ASTModel):
+    objective = Objective.AUDIO_CLASSIFICATION
     _keys_to_ignore_on_load_unexpected = []
 
     def _init_head(self, config):

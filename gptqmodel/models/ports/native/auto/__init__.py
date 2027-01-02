@@ -18,6 +18,7 @@ from torch import nn
 from gptqmodel_torch.checkpoint_keys import TOKEN_EMBEDDING_ALIASES
 from gptqmodel_torch.checkpoint_metadata import read_model_config_metadata
 from gptqmodel_torch.checkpoint_paths import validate_checkpoint_auth, validate_checkpoint_load_options
+from gptqmodel_torch.execution_traits import Objective
 from gptqmodel_torch.text_traits import PAGED_TEXT
 from gptqmodel_torch.tokenization._framework import register_asset_loaders as _register_asset_loaders
 from gptqmodel_torch.tokenization._hf_assets import (
@@ -472,6 +473,7 @@ class NativeForAudioTokenization(_NativeModel):
 
 
 class NativeForSemanticSegmentation(_NativeModel):
+    objective = Objective.SEMANTIC_SEGMENTATION
     _table, _kind = _local.SEMANTIC_SEGMENTATION, "semantic segmentation model"
 
 
@@ -498,6 +500,7 @@ class NativeForTextRecognition(_NativeModel):
 
 
 class NativeForCTC(_NativeModel):
+    objective = Objective.CTC
     _table, _kind = _local.CTC, "CTC model"
 
 
@@ -506,6 +509,7 @@ class NativeForSpeechSeq2Seq(_NativeModel):
 
 
 class NativeForTokenClassification(_NativeModel):
+    objective = Objective.TOKEN_CLASSIFICATION
     _table, _kind = _local.TOKEN_CLASSIFICATION, "token classification model"
 
 

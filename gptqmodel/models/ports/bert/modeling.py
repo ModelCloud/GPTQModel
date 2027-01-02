@@ -6,6 +6,8 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from gptqmodel_torch.execution_traits import Objective
+
 from ..bert_decoders.configuration import BertConfig
 from ..bert_decoders.modeling import BertPredictionHead
 from ..native.roberta.modeling_roberta import RobertaModel, RobertaModelBase
@@ -76,6 +78,7 @@ class BertForMultipleChoice(BertModelBase):
 
 
 class BertForQuestionAnswering(BertModelBase):
+    objective = Objective.QUESTION_ANSWERING
     def __init__(self, config):
         super().__init__(config, add_pooling_layer=False)
         self.qa_outputs = nn.Linear(config.hidden_size, config.labels)
@@ -115,6 +118,7 @@ class BertClassificationBase(BertModelBase):
 
 
 class BertForTokenClassification(BertClassificationBase):
+    objective = Objective.TOKEN_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config, add_pooling_layer=False)
 
@@ -127,6 +131,7 @@ class BertForTokenClassification(BertClassificationBase):
 
 
 class BertForSequenceClassification(BertClassificationBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config, add_pooling_layer=True)
 
@@ -184,6 +189,7 @@ class BertPredictionModelBase(BertModelBase):
 
 
 class BertForMaskedLM(BertPredictionModelBase):
+    objective = Objective.MASKED_LM
     def __init__(self, config):
         super().__init__(config, add_pooling_layer=False)
         self.post_init()

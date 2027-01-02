@@ -3,12 +3,15 @@
 
 from torch import nn
 
+from gptqmodel_torch.execution_traits import Objective
+
 from ..native.auto import NativeModelBase
 from ..runtime import GenericForQuestionAnswering
 from . import ReformerConfig, ReformerModel
 
 
 class ReformerForQuestionAnswering(GenericForQuestionAnswering, NativeModelBase):
+    objective = Objective.QUESTION_ANSWERING
     config_class = ReformerConfig
     base_model_prefix = "reformer"
     no_split_modules = ReformerModel.no_split_modules

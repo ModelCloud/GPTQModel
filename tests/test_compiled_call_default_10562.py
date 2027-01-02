@@ -127,12 +127,14 @@ def test_fullgraph_capability_is_local_to_each_model(monkeypatch):
     monkeypatch.setattr(torch, "compile", compile_model)
     request = CompileConfig(fullgraph=True)
     model = _model()
-    model.supports_fullgraph = False
+    from gptqmodel_torch.execution_traits import CompileTraits
+
+    model.compile_traits = CompileTraits(fullgraph=False)
     compiled = model.get_compiled_call(request)
     assert model.get_compiled_call(CompileConfig(fullgraph=False)) is compiled
     assert request.fullgraph
     other = _model()
-    other.supports_fullgraph = True
+    other.compile_traits = CompileTraits(fullgraph=True)
     other.get_compiled_call(request)
     assert calls == [False, True]
 

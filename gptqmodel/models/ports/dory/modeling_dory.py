@@ -9,7 +9,9 @@ from torch import nn
 
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.cache_traits import MODEL_CACHE
 from gptqmodel_torch.dory import DoryL2Norm, dory_ffn_input, dory_gate, dory_interpolate
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..layer_rotary import LayerRotaryEmbedding
@@ -191,7 +193,8 @@ class DoryLMHead(nn.Linear):
 
 
 class DoryForCausalLM(DoryModelBase, GenerationMixin):
-    supports_default_dynamic_cache = False
+    forward_traits = TOKEN_FORWARD
+    cache_traits = MODEL_CACHE
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     forward = LlamaForCausalLM.forward

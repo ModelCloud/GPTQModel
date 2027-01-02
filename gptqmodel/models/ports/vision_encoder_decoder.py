@@ -3,6 +3,7 @@
 """Shared checkpoint and decoder behavior for vision-encoder-decoder OCR models."""
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.execution_traits import ForwardTraits
 
 from .configuration import ModelingConfig
 from .model_entry import TypedModelBase
@@ -47,6 +48,7 @@ class VisionEncoderDecoderConfig(ModelingConfig):
 
 
 class VisionEncoderDecoderBase(TypedModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(inputs_embeds=True)
     main_input_name = "pixel_values"
     input_modalities = ("image", "text")
     supports_gradient_checkpointing = True

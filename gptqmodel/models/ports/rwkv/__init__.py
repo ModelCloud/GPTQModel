@@ -7,6 +7,8 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from gptqmodel_torch.cache_traits import MODEL_CACHE
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.rwkv_blocks import ChannelMix as ChannelMix
 from gptqmodel_torch.rwkv_blocks import RwkvBlock
 from gptqmodel_torch.rwkv_blocks import TimeMix as TimeMix
@@ -96,7 +98,8 @@ class RwkvModel(NativeModelBase):
 
 
 class RwkvForCausalLM(NativeModelBase, GenerationMixin):
-    supports_default_dynamic_cache = False
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True)
+    cache_traits = MODEL_CACHE
     text_traits = TextTraits(state=StateLayout.TENSOR_LIST, state_slots=5)
     config_class = RwkvConfig
     base_model_prefix = "rwkv"

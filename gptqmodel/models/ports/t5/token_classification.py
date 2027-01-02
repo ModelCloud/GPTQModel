@@ -3,12 +3,15 @@
 
 from torch import nn
 
+from gptqmodel_torch.execution_traits import Objective
+
 from ..runtime import TokenClassifierOutput, can_return_tuple
 from ..runtime.loss import aligned_cross_entropy
 from .modeling import T5EncoderBase
 
 
 class T5ForTokenClassification(T5EncoderBase):
+    objective = Objective.TOKEN_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config)
         self.dropout = nn.Dropout(config.classifier_dropout)

@@ -8,6 +8,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.expert_selection import typed_selection
 from gptqmodel_torch.mla import deepseek_v3_topk, expand_mla_key_value
 from gptqmodel_torch.mla_config import typed_projection
@@ -316,6 +317,7 @@ class DeepseekV3Model(DeepseekV3ModelBase, mistral.MistralModel):
 
 
 class DeepseekV3ForCausalLM(DeepseekV3ModelBase, mistral.MistralForCausalLM):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     decoder_class = DeepseekV3Model
     logits_in_fp32 = False

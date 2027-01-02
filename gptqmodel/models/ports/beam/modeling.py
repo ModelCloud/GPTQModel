@@ -16,6 +16,7 @@ from gptqmodel_torch.beam import (
     beam_residual,
     beam_route,
 )
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, Objective
 from gptqmodel_torch.nn import softcap_logits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -194,6 +195,8 @@ class BeamLayer(GradientCheckpointingLayer):
 
 
 class BeamModelBase(TypedModelBase):
+    supports_experts = True
+
     config_class = BeamConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -283,6 +286,7 @@ class BeamModel(BeamModelBase):
 
 
 class BeamForTokenClassification(BeamModelBase):
+    objective = Objective.TOKEN_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config)
         self.model = BeamModel(config)
@@ -301,6 +305,7 @@ class BeamForTokenClassification(BeamModelBase):
 
 
 class BeamForCausalLM(BeamModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 

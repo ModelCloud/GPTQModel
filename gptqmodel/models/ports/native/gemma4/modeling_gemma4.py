@@ -10,6 +10,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD, TOKEN_FORWARD
 from gptqmodel_torch.gemma4_media import (
     AudioTowerLayers as AudioTowerLayers,
 )
@@ -195,9 +196,7 @@ class Gemma4TextDecoderLayer(Gemma4UnifiedTextDecoderLayer):
 
 
 class Gemma4ModelBase(Gemma4UnifiedModelBase):
-    @classmethod
-    def _can_set_experts_implementation(cls):
-        return True
+    supports_experts = True
 
     config_class = Gemma4Config
     no_split_modules = ["Gemma4TextDecoderLayer", "Gemma4VisionEncoderLayer", "Gemma4AudioLayer"]
@@ -226,6 +225,7 @@ class Gemma4ModelBase(Gemma4UnifiedModelBase):
 
 
 class Gemma4TextModel(Gemma4UnifiedTextModel, Gemma4ModelBase):
+    supports_experts = True
     config_class = Gemma4TextConfig
     layer_class = Gemma4TextDecoderLayer
     output_class = Gemma4TextModelOutputWithPast
@@ -267,6 +267,8 @@ class Gemma4TextModel(Gemma4UnifiedTextModel, Gemma4ModelBase):
 
 
 class Gemma4ForCausalLM(Gemma4UnifiedForCausalLM, Gemma4ModelBase):
+    supports_experts = True
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = Gemma4TextConfig
     text_class = Gemma4TextModel
@@ -278,6 +280,7 @@ class Gemma4AudioModelOutput(Gemma4UnifiedAudioModelOutput):
 
 
 class Gemma4AudioModel(AudioTowerLayers, Gemma4ModelBase):
+    supports_experts = True
     config_class = Gemma4AudioConfig
     base_model_prefix = "model.audio_tower"
     main_input_name = "input_features"
@@ -296,6 +299,7 @@ class Gemma4AudioModel(AudioTowerLayers, Gemma4ModelBase):
 
 
 class Gemma4VisionModel(VisionTowerLayers, Gemma4ModelBase):
+    supports_experts = True
     config_class = Gemma4VisionConfig
     main_input_name = "pixel_values"
     base_model_prefix = "model.vision_tower"
@@ -319,6 +323,7 @@ class Gemma4VisionModel(VisionTowerLayers, Gemma4ModelBase):
 
 
 class Gemma4Model(Gemma4UnifiedModel, Gemma4ModelBase):
+    supports_experts = True
     config_class = Gemma4Config
     output_class = Gemma4ModelOutputWithPast
 
@@ -363,6 +368,8 @@ class Gemma4Model(Gemma4UnifiedModel, Gemma4ModelBase):
 
 
 class Gemma4ForConditionalGeneration(Gemma4UnifiedForConditionalGeneration, Gemma4ModelBase):
+    supports_experts = True
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     config_class = Gemma4Config
     model_class = Gemma4Model

@@ -9,6 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.execution_traits import Objective
 
 from ..d_fine.encoder import DFineFeedForward, DFineSelfAttn
 from ..model_entry import TypedModelBase
@@ -174,6 +175,7 @@ class SegformerModel(SegformerBase):
 
 
 class SegformerForSemanticSegmentation(SegformerBase):
+    objective = Objective.SEMANTIC_SEGMENTATION
     def __init__(self, config):
         super().__init__(config)
         self.decode_head = SegformerHead(config)
@@ -186,6 +188,7 @@ class SegformerForSemanticSegmentation(SegformerBase):
 
 
 class SegformerForImageClassification(SegformerBase):
+    objective = Objective.IMAGE_CLASSIFICATION
     input_modalities = ("image",)
 
     def __init__(self, config):

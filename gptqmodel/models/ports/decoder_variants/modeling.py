@@ -8,6 +8,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import FEATURE
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.init_state import is_initialized
 from gptqmodel_torch.llama_layers import TwoProjectionMLP
 from gptqmodel_torch.text_traits import PAGED_TEXT
@@ -241,6 +242,7 @@ class MinistralModel(_Decoder):
 
 
 class _Head(LlamaModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     forward = LlamaForCausalLM.forward
     _tied_weights_keys = LlamaForCausalLM._tied_weights_keys
 
@@ -253,12 +255,14 @@ class _Head(LlamaModelBase, GenerationMixin):
 
 
 class ArceeForCausalLM(_Head):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = ArceeConfig
     decoder = ArceeModel
 
 
 class HyperCLOVAXForCausalLM(_Head):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = HyperCLOVAXConfig
     decoder = HyperCLOVAXModel
@@ -304,12 +308,14 @@ class HyperCLOVAXForCausalLM(_Head):
 
 
 class NemotronForCausalLM(_Head):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = NemotronConfig
     decoder = NemotronModel
 
 
 class MinistralForCausalLM(_Head):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = MinistralConfig
     decoder = MinistralModel
@@ -347,6 +353,7 @@ class VaultGemmaModel(Gemma2ModelBase):
 
 
 class VaultGemmaForCausalLM(_Head):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     attn_features = _Head.attn_features - {FEATURE.ATTN_SDPA}
     config_class = VaultGemmaConfig
@@ -398,6 +405,7 @@ class AXK1Model(DeepseekV3Model):
 
 
 class AXK1ForCausalLM(_Head):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     logits_in_fp32 = DeepseekV3ForCausalLM.logits_in_fp32
     config_class = AXK1Config
@@ -405,7 +413,6 @@ class AXK1ForCausalLM(_Head):
     forward = DeepseekV3ForCausalLM.forward
     # The routed experts are decorated in the native DeepSeek V3 module.
     supports_experts = True
-
 
 class YoutuModel(DeepseekV3Model):
     config_class = YoutuConfig
@@ -423,6 +430,7 @@ class YoutuModel(DeepseekV3Model):
 
 
 class YoutuForCausalLM(_Head):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = YoutuConfig
     decoder = YoutuModel
@@ -433,6 +441,7 @@ class Kolibri1Model(Kolibri1_1Model):
 
 
 class Kolibri1ForCausalLM(_Head):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = Kolibri1Config
     decoder = Kolibri1Model

@@ -9,6 +9,7 @@ import torch.nn.functional as F
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, CompileTraits
 from gptqmodel_torch.mixtral import apply_experts, biased_sigmoid_route
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -118,7 +119,7 @@ class KlearModelBase(TypedModelBase):
     placement_skip_keys = ["cache"]
     strict_fp32_patterns = ["expert_bias"]
     attn_features = SDPA
-    supports_fullgraph = False
+    compile_traits = CompileTraits(fullgraph=False)
     _can_record_outputs = {
         "router_logits": OutputRecorder(KlearSparseMoeBlock, index=1),
         "hidden_states": KlearDecoderLayer,
@@ -179,6 +180,7 @@ class KlearModel(KlearModelBase):
 
 
 class KlearMoeForCausalLM(KlearModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 

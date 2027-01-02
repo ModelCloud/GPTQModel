@@ -11,6 +11,7 @@ from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_masked_grouped_attn
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...dispatch import is_dispatch_cache
@@ -36,6 +37,8 @@ class MiniMaxText01Cache(MiniMaxCache):
     length is read from the first initialized KV layer instead of layer zero. A cache without any
     softmax-attention layer tracks no positions (none are consumed).
     """
+    supports_beam_reorder = True
+
 
     def get_seq_length(self, layer_idx=0):
         for layer in self.layers:
@@ -242,6 +245,7 @@ class MiniMaxText01Model(MiniMaxModel):
 
 
 class MiniMaxText01ForCausalLM(MiniMaxForCausalLM):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = MiniMaxText01Config
 

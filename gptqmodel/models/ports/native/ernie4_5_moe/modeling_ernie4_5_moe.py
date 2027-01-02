@@ -8,6 +8,7 @@ from torch import nn
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.ernie45_layers import Ernie4_5_MoeStatics, Ernie4_5_MoeTopKRouter
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, CompileTraits
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.router_loss import load_balancing_loss_func as load_balancing_loss_func
 from gptqmodel_torch.text_traits import PAGED_TEXT
@@ -111,12 +112,14 @@ class Ernie4_5_MoeDecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer
 
 
 class Ernie4_5_MoeModelBase(NativeModelBase):
+    supports_experts = True
+
     config_class = Ernie4_5_MoeConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
     no_split_modules = ["Ernie4_5_MoeDecoderLayer"]
     attn_features = SDPA_FLEX | FLASH
-    supports_fullgraph = True
+    compile_traits = CompileTraits(fullgraph=True)
     strict_fp32_patterns = ["router.weight", "e_score_correction_bias"]
     _keys_to_ignore_on_load_unexpected = ["mtp"]
     _keys_shared_with_mtp = [r"^model\.norm\.weight$"]
@@ -167,6 +170,7 @@ class Ernie4_5_MoeModel(Ernie4_5_MoeModelBase):
 
 
 class Ernie4_5_MoeForCausalLM(RoutedCausalLMForward, Ernie4_5_MoeModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()

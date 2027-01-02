@@ -9,6 +9,7 @@ from torch.nn import functional as F
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import alibi_key_padding, eager_gqa
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, Objective
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
@@ -235,6 +236,7 @@ class FalconModel(FalconModelBase):
 
 
 class FalconForCausalLM(TransformerCausalLMForward, FalconModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()
@@ -248,6 +250,7 @@ class FalconForCausalLM(TransformerCausalLMForward, FalconModelBase, GenerationM
 
 
 class FalconForSequenceClassification(GenericForSequenceClassification, FalconModelBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     base_model_prefix = "transformer"
 
     def __init__(self, config):
@@ -259,6 +262,7 @@ class FalconForSequenceClassification(GenericForSequenceClassification, FalconMo
 
 
 class FalconForTokenClassification(GenericForTokenClassification, FalconModelBase):
+    objective = Objective.TOKEN_CLASSIFICATION
     base_model_prefix = "transformer"
 
     def __init__(self, config):
@@ -275,6 +279,7 @@ class FalconForTokenClassification(GenericForTokenClassification, FalconModelBas
 
 
 class FalconForQuestionAnswering(GenericForQuestionAnswering, FalconModelBase):
+    objective = Objective.QUESTION_ANSWERING
     base_model_prefix = "transformer"
 
     def __init__(self, config):

@@ -7,6 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import FEATURE
+from gptqmodel_torch.execution_traits import Objective
 
 from ..runtime import OutputRecorder
 from ..runtime import initialization as init
@@ -130,6 +131,7 @@ class WavLMModel(Wav2Vec2Model):
 
 
 class WavLMForCTC(Wav2Vec2ForCTC):
+    objective = Objective.CTC
     config_class = WavLMConfig
     base_model_prefix = "wavlm"
     acoustic_model_class = WavLMModel
@@ -146,6 +148,7 @@ class WavLMForXVector(XVectorModel):
 
 
 class WavLMForSequenceClassification(Wav2Vec2ForSequenceClassification):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     config_class = WavLMConfig
     base_model_prefix = "wavlm"
     acoustic_model_class = WavLMModel

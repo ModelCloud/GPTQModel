@@ -23,6 +23,7 @@ from torch import nn
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
 from gptqmodel_torch.attention import sliced_mask_eager_attn as eager_attn_forward
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, CompileTraits, Objective
 from gptqmodel_torch.k2_horizon import calc_router_weights
 from gptqmodel_torch.mixtral import apply_experts
 from gptqmodel_torch.nn import rms_norm
@@ -443,6 +444,8 @@ class K2HorizonSparseMoeBlock(nn.Module):
 
 # @use_kernel_forward_from_hub("RMSNorm")
 class K2HorizonRMSNorm(nn.Module):
+    initialize_unit_gain = True
+
     def __init__(self, hidden_size: int, n_groups: int, eps=1e-6):
         """
         K2HorizonRMSNorm is equivalent to T5LayerNorm
@@ -593,7 +596,7 @@ class K2HorizonModelBase(TypedModelBase):
     no_split_modules = ["K2HorizonDecoderLayer"]
     placement_skip_keys = ["cache"]
     attn_features = SDPA_FLEX | FLASH
-    supports_fullgraph = False  # MoE models don't work with torch.compile (`torch.where(condition)` not supported)
+    compile_traits = CompileTraits(fullgraph=False)  # MoE models don't work with torch.compile (`torch.where(condition)` not supported)
     _can_record_outputs = {
         "router_logits": OutputRecorder(K2HorizonSparseMoeBlock, index=1),
         "hidden_states": K2HorizonDecoderLayer,
@@ -693,6 +696,7 @@ class K2HorizonModel(K2HorizonModelBase):
 
 
 class K2HorizonForCausalLM(K2HorizonModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     # _tp_plan = {"lm_head": "colwise_rep"}
@@ -795,14 +799,17 @@ class K2HorizonForCausalLM(K2HorizonModelBase, GenerationMixin):
 
 
 class K2HorizonForSequenceClassification(GenericForSequenceClassification, K2HorizonModelBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     base_model_class = K2HorizonModel
 
 
 class K2HorizonForTokenClassification(GenericForTokenClassification, K2HorizonModelBase):
+    objective = Objective.TOKEN_CLASSIFICATION
     base_model_class = K2HorizonModel
 
 
 class K2HorizonForQuestionAnswering(GenericForQuestionAnswering, K2HorizonModelBase):
+    objective = Objective.QUESTION_ANSWERING
     base_model_prefix = "transformer"  # For BC, where `transformer` was used instead of `model`
     base_model_class = K2HorizonModel
 

@@ -151,10 +151,7 @@ class HybridModelBase(Qwen3MoeModelBase):
             init.ones_(module.dt_bias)
             init.copy_(module.A_log, module.sample_log_decay(module.A_log))
 
-    @classmethod
-    def _can_set_experts_implementation(cls):
-        return True
-
+    supports_experts = True
 
 class HybridTextModel(HybridModelBase):
     layer_class = HybridDecoderLayer

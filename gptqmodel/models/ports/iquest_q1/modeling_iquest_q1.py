@@ -10,6 +10,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import EAGER
 from gptqmodel_torch.attention import repeat_kv
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.iquest_q1_attention import (
     attn_context,
     attn_visibility,
@@ -54,6 +55,8 @@ def _put_diag(diagnostics, key: str, value: torch.Tensor) -> None:
 
 class IQuestQ1Cache(DynamicCache):
     """Dynamic cache retaining all entries plus per-key positions."""
+    supports_beam_reorder = True
+
 
     def __init__(self, *, offloading=False):
         super().__init__(offloading=offloading)
@@ -131,6 +134,7 @@ class IQuestQ1Cache(DynamicCache):
 
 class IQuestQ1RMSNorm(nn.Module):
     """RMSNorm with an FP32-promoted gain and one final rounding."""
+    initialize_unit_gain = True
 
     def __init__(self, dim: int, eps: float = 1e-6):
         super().__init__()
@@ -976,6 +980,7 @@ class IQuestQ1LMHead(nn.Linear):
 
 
 class IQuestQ1ForCausalLM(NativeModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = IQuestQ1Config
     base_model_prefix = "model"

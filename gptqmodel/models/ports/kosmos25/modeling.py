@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..kosmos2.modeling import (
@@ -80,6 +81,7 @@ class Kosmos25TextModel(Kosmos2TextModel):
 
 
 class Kosmos25ForConditionalGeneration(Kosmos2ForConditionalGeneration):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = Kosmos25Config
     no_split_modules = ["Kosmos25VisionLayer", "Kosmos25TextLayer"]

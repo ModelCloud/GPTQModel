@@ -18,6 +18,8 @@ from torch.nn import functional as F
 from gptqmodel.capabilities import SDPA
 from gptqmodel.models.dispatch import is_dispatch_cache
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.cache_traits import MODEL_CACHE
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.paged_stream import append_stream, read_stream
 from gptqmodel_torch.text_traits import TextTraits
@@ -94,6 +96,8 @@ class HybridMambaAttnDynamicCache(Cache):
     tensors directly within each forward. The logical length (KV length on the
     producers) includes memory tokens; `user_token_mask` marks user positions.
     """
+    supports_beam_reorder = True
+
 
     is_compileable = False
 
@@ -592,7 +596,8 @@ class HymbaModel(HymbaModelBase):
 
 
 class HymbaForCausalLM(HymbaModelBase, GenerationMixin):
-    supports_default_dynamic_cache = False
+    forward_traits = TOKEN_FORWARD
+    cache_traits = MODEL_CACHE
     text_traits = TextTraits(full_prefill=True)
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 

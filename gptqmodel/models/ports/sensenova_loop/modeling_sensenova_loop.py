@@ -22,6 +22,7 @@ import copy
 import torch
 from torch import nn
 
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.sensenova_loop_ops import MHCRouter, mhc_residual_layer, sinkhorn
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -291,6 +292,7 @@ class SenseNovaLoopModel(Qwen3_5Model):
 
 
 class SenseNovaLoopForConditionalGeneration(Qwen3_5ForConditionalGeneration):
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     config_class = SenseNovaLoopConfig
     fp32_patterns = _KEEP_FP32

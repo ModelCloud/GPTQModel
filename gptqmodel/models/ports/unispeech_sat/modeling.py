@@ -3,6 +3,7 @@
 """UniSpeech-SAT transcription, diarization and speaker embeddings."""
 
 from gptqmodel.capabilities import FEATURE
+from gptqmodel_torch.execution_traits import Objective
 
 from ..wav2vec2.modeling import (
     Wav2Vec2ForAudioFrameClassification,
@@ -19,6 +20,7 @@ class UniSpeechSatModel(Wav2Vec2Model):
 
 
 class UniSpeechSatForCTC(Wav2Vec2ForCTC):
+    objective = Objective.CTC
     config_class = UniSpeechSatConfig
     base_model_prefix = "unispeech_sat"
     acoustic_model_class = UniSpeechSatModel
@@ -39,6 +41,7 @@ class UniSpeechSatForAudioFrameClassification(Wav2Vec2ForAudioFrameClassificatio
 
 
 class UniSpeechSatForSequenceClassification(Wav2Vec2ForSequenceClassification):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     config_class = UniSpeechSatConfig
     base_model_prefix = "unispeech_sat"
     acoustic_model_class = UniSpeechSatModel

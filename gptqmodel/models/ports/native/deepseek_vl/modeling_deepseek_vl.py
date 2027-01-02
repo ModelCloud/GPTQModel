@@ -5,6 +5,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD, CompileTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
@@ -45,7 +46,7 @@ class DeepseekVLModelBase(NativeModelBase):
     input_modalities = ("image", "text")
     supports_gradient_checkpointing = True
     attn_features = SDPA | FLASH
-    supports_fullgraph = True
+    compile_traits = CompileTraits(fullgraph=True)
 
 
 class ImageTokenDecoder:
@@ -135,6 +136,7 @@ class ImageTokenGeneration:
 
 
 class DeepseekVLForConditionalGeneration(ImageTokenGeneration, DeepseekVLModelBase, GenerationMixin):
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     decoder_type = DeepseekVLModel
     output_type = DeepseekVLCausalLMOutputWithPast

@@ -11,6 +11,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.nn import inverse_rms
 from gptqmodel_torch.text_traits import TextTraits
 
@@ -30,6 +31,8 @@ from .configuration_internlm import InternLMConfig
 
 
 class InternLMRMSNorm(nn.Module):
+    initialize_unit_gain = True
+
     def __init__(self, hidden_size, eps=1e-6):
         super().__init__()
         self.weight = nn.Parameter(torch.ones(hidden_size))
@@ -77,6 +80,8 @@ def _rotate(x, cos, sin):
 
 class InternLMCache(DynamicCache):
     """Raw keys plus their positions; both follow beam/crop/reset operations."""
+    supports_beam_reorder = True
+
 
     def __init__(self, config):
         super().__init__(config=config)
@@ -296,6 +301,7 @@ class InternLMModel(InternLMModelBase):
 
 
 class InternLMForCausalLM(InternLMModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = TextTraits(full_prefill=True)
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 

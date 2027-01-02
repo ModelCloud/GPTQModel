@@ -33,6 +33,7 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
 from gptqmodel_torch.attention import sliced_mask_eager_attn as eager_attn_forward
 from gptqmodel_torch.diffusion_traits import DiffusionTraits, Sampling
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.llada_sampling import LLaDA2Generation, prepare_attn_mask
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
@@ -438,6 +439,7 @@ class LLaDA2MoeModel(LLaDA2MoeModelBase):
 
 
 class LLaDA2MoeModelLM(LLaDA2MoeModelBase, LLaDA2Generation, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, position_ids=True, inputs_embeds=True)
     diffusion_traits = DiffusionTraits(Sampling.EDIT, incremental=False)
 
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}

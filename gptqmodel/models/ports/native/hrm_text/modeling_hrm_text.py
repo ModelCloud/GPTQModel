@@ -5,6 +5,7 @@
 import torch
 from torch import nn
 
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.nn import rms_norm
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -28,6 +29,8 @@ from .configuration_hrm_text import HrmTextConfig
 
 
 class HrmTextRMSNorm(nn.Module):
+    initialize_unit_gain = True
+
     def __init__(self, eps=1e-6):
         super().__init__()
         self.variance_epsilon = eps
@@ -204,6 +207,7 @@ class HrmTextModel(HrmTextModelBase):
 
 
 class HrmTextForCausalLM(HrmTextModelBase, decoder.MistralForCausalLM):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     decoder_class = HrmTextModel
 

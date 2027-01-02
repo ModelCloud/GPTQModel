@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 import torch
 
+from gptqmodel_torch.cache_traits import MODEL_CACHE
 from gptqmodel_torch.deepseek_v41.backbone import (
     V41Backbone,
 )
@@ -19,6 +20,7 @@ from gptqmodel_torch.deepseek_v41.backbone import (
 from gptqmodel_torch.deepseek_v41.backbone import (
     _draft_config as _draft_config,
 )
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import TextTraits
 
 from ..model_entry import TypedModelBase
@@ -36,7 +38,8 @@ class V41CausalLMOutput(CausalLMOutputWithPast):
 
 class DeepSeekV41FlashForCausalLM(V41Backbone, TypedModelBase, GenerationMixin):
     # Hugging Face generation lets forward create and return the architecture's cache.
-    supports_default_dynamic_cache = False
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True, inputs_embeds=True)
+    cache_traits = MODEL_CACHE
     text_traits = TextTraits(full_prefill=True)
     config_class = DeepSeekV41FlashConfig
     no_split_modules = ["V41DecoderLayer", "V41DraftLayer", "V41VisionTower", "V41Aligner"]

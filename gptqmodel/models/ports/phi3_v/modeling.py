@@ -5,6 +5,7 @@
 import torch
 from torch import nn
 
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..native.clip.configuration_clip import CLIPVisionConfig
@@ -85,6 +86,7 @@ class ImageEmbedding(nn.Module):
 
 
 class Phi3VForCausalLM(Phi3ForCausalLM):
+    forward_traits = ForwardTraits(attention_mask=True, position_ids=True, logits_to_keep=True)
     text_traits = PAGED_TEXT
     config_class = Phi3VConfig
     input_modalities = ("text", "image")

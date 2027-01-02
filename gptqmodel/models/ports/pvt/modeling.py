@@ -7,6 +7,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.execution_traits import Objective
 
 from ..d_fine.encoder import DFineFeedForward, DFineSelfAttn
 from ..model_entry import TypedModelBase
@@ -139,6 +140,7 @@ class PvtModel(PvtBase):
 
 
 class PvtForImageClassification(PvtBase):
+    objective = Objective.IMAGE_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config)
         self.classifier = nn.Linear(config.hidden_sizes[-1], config.num_labels)

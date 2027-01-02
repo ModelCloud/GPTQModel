@@ -5,6 +5,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import FEATURE
+from gptqmodel_torch.execution_traits import Objective
 
 from ..depth_anything.modeling import DinoV2Attn, DinoV2Layer, DinoV2ModelBase
 from ..native.clip.modeling_clip import CLIPEncoder
@@ -140,6 +141,7 @@ class BeitModel(BeitModelBase):
 
 
 class BeitForImageClassification(BeitModelBase):
+    objective = Objective.IMAGE_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config)
         self.add_module(self.base_model_prefix, BeitBackbone(config))

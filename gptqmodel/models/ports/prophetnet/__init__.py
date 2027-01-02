@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.prophetnet_config import RelativePositionConfig
 from gptqmodel_torch.prophetnet_layers import ProphetNetDecoder, ProphetNetLayer, decode_streams
 from gptqmodel_torch.text_traits import PAGED_TEXT
@@ -73,6 +74,7 @@ class ProphetNetDecoderLayer(ProphetNetLayer, GradientCheckpointingLayer):
 
 
 class ProphetNetForCausalLM(NativeModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, inputs_embeds=True)
     text_traits = PAGED_TEXT
     config_class = ProphetNetConfig
     base_model_prefix = "prophetnet"

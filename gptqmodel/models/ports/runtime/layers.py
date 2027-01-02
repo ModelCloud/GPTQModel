@@ -13,6 +13,8 @@ from typing import Unpack
 import torch
 from torch import nn
 
+from gptqmodel_torch.execution_traits import Objective
+
 from .decorators import can_return_tuple
 from .kwargs import TransformersKwargs
 from .outputs import QuestionAnsweringModelOutput, SequenceClassifierOutputWithPast, TokenClassifierOutput
@@ -89,6 +91,7 @@ class _TaskHead:
 
 class GenericForSequenceClassification(_TaskHead):
     """Sequence-classification head over a decoder base model."""
+    objective = Objective.SEQUENCE_CLASSIFICATION
 
     def __init__(self, config):
         super().__init__(config)
@@ -153,6 +156,7 @@ class GenericForSequenceClassification(_TaskHead):
 
 class GenericForTokenClassification(_TaskHead):
     """Token-classification head over a decoder base model."""
+    objective = Objective.TOKEN_CLASSIFICATION
 
     def __init__(self, config):
         super().__init__(config)
@@ -210,6 +214,7 @@ class GenericForTokenClassification(_TaskHead):
 
 class GenericForQuestionAnswering(_TaskHead):
     """Extractive question-answering head over a decoder base model."""
+    objective = Objective.QUESTION_ANSWERING
 
     def __init__(self, config):
         super().__init__(config)

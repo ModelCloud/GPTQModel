@@ -163,6 +163,8 @@ def recurrent_delta(q, k, v, log_decay, rate, state):
 
 
 class OffsetRMSNorm(nn.Module):
+    initialize_unit_gain = True
+
     def __init__(self, hidden_size, eps=1e-6):
         super().__init__()
         self.weight = nn.Parameter(torch.zeros(hidden_size))
@@ -176,6 +178,8 @@ class OffsetRMSNorm(nn.Module):
 
 
 class GatedRMSNorm(nn.Module):
+    initialize_unit_gain = True
+
     def __init__(self, hidden_size, eps=1e-6, **kwargs):
         super().__init__()
         self.weight = nn.Parameter(torch.ones(hidden_size))

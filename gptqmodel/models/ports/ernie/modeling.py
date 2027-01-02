@@ -3,6 +3,8 @@
 
 from torch import nn
 
+from gptqmodel_torch.execution_traits import Objective
+
 from ..bert_decoders.configuration import ErnieConfig
 from ..bert_decoders.modeling import BertPredictionHead, _Backbone
 from ..native.roberta.modeling_roberta import RobertaModelBase, RobertaPooler
@@ -57,6 +59,7 @@ class ErnieModelBase(RobertaModelBase):
 
 
 class ErnieForMaskedLM(ErnieModelBase):
+    objective = Objective.MASKED_LM
     _tied_weights_keys = {
         "cls.predictions.decoder.weight": "ernie.embeddings.token_embedding.weight",
         "cls.predictions.decoder.bias": "cls.predictions.bias",
@@ -106,6 +109,7 @@ class _ErnieClassifier(ErnieModelBase):
 
 
 class ErnieForSequenceClassification(_ErnieClassifier):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config, add_pooling_layer=True)
 
@@ -118,6 +122,7 @@ class ErnieForSequenceClassification(_ErnieClassifier):
 
 
 class ErnieForTokenClassification(_ErnieClassifier):
+    objective = Objective.TOKEN_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config, add_pooling_layer=False)
 
@@ -130,6 +135,7 @@ class ErnieForTokenClassification(_ErnieClassifier):
 
 
 class ErnieForQuestionAnswering(GenericForQuestionAnswering, RobertaModelBase):
+    objective = Objective.QUESTION_ANSWERING
     config_class = ErnieConfig
     base_model_prefix = "ernie"
 

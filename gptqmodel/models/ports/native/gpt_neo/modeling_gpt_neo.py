@@ -7,6 +7,7 @@ from torch import nn
 
 from gptqmodel.capabilities import EAGER, FLASH
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, CompileTraits, Objective
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
@@ -145,7 +146,7 @@ class GPTNeoModelBase(NativeModelBase):
     supports_gradient_checkpointing = True
     no_split_modules = ["GPTNeoBlock"]
     attn_features = EAGER | FLASH
-    supports_fullgraph = True
+    compile_traits = CompileTraits(fullgraph=True)
 
 
 class GPTNeoModel(GPTNeoModelBase):
@@ -214,6 +215,7 @@ class GPTNeoModel(GPTNeoModelBase):
 
 
 class GPTNeoForCausalLM(GPTNeoModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head(fsdp=False)
@@ -263,6 +265,7 @@ class GPTNeoForCausalLM(GPTNeoModelBase, GenerationMixin):
 
 
 class GPTNeoForSequenceClassification(GenericForSequenceClassification, GPTNeoModelBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     base_model_prefix = "transformer"
 
     def __init__(self, config):
@@ -274,6 +277,7 @@ class GPTNeoForSequenceClassification(GenericForSequenceClassification, GPTNeoMo
 
 
 class GPTNeoForQuestionAnswering(GenericForQuestionAnswering, GPTNeoModelBase):
+    objective = Objective.QUESTION_ANSWERING
     base_model_prefix = "transformer"
 
     def __init__(self, config):
@@ -291,6 +295,7 @@ class GPTNeoForQuestionAnswering(GenericForQuestionAnswering, GPTNeoModelBase):
 
 
 class GPTNeoForTokenClassification(GenericForTokenClassification, GPTNeoModelBase):
+    objective = Objective.TOKEN_CLASSIFICATION
     base_model_prefix = "transformer"
 
     def __init__(self, config):

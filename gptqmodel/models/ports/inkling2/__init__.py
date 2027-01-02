@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Inkling 2 Small uses a single traversal of the block-attention-residual decoder."""
 
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.inkling2_loop_config import SinglePassConfig
 from gptqmodel_torch.inkling_sliding import Inkling2SlidingAttnConfig
 from gptqmodel_torch.text_traits import PAGED_TEXT
@@ -60,10 +61,12 @@ class Inkling2Model(Inkling2LoopModel):
 
 
 class Inkling2ForConditionalGeneration(Inkling2LoopForConditionalGeneration):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = Inkling2Config
 
 
 class Inkling2ForCausalLM(Inkling2LoopForCausalLM):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = Inkling2TextConfig

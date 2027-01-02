@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.trocr_positions import TokenPositions
 
 from ..model_entry import TypedModelBase
@@ -206,6 +207,7 @@ class SpeechT5Decoder(SpeechT5Stack):
 
 
 class SpeechT5ForSpeechToText(SpeechT5ModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True, inputs_embeds=True)
     config_class = SpeechT5Config
     base_model_prefix = "model"
     main_input_name = "input_values"

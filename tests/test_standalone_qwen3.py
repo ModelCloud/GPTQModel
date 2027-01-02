@@ -16,6 +16,7 @@ def test_standalone_marin_matches_released_shape_inventory(model_type):
     from gptqmodel_torch.calibration import calibration_plan
     from gptqmodel_torch.checkpoint import _source_shapes
     from gptqmodel_torch.checkpoint_inspection import resolve_config
+    from gptqmodel_torch.checkpoint_keys import native_checkpoint_key_mapping
     from gptqmodel_torch.llama import StandaloneMarin, StandaloneQwen3, decoder_class
     from tests.port_assets import read_port_json
     from tests.test_qwen3_local_port import FIXTURES, asset
@@ -32,7 +33,8 @@ def test_standalone_marin_matches_released_shape_inventory(model_type):
     assert calibration_plan(model_type) is calibration_plan("qwen3")
     shapes, projections = _source_shapes(model)
     released = read_port_json(FIXTURES / "marin-headers.json")
-    assert shapes == {name: tuple(item["shape"]) for name, item in released.items()}
+    renames = native_checkpoint_key_mapping(shapes, released)
+    assert shapes == {renames.get(name, name): tuple(item["shape"]) for name, item in released.items()}
     assert (len(shapes), len(projections)) == (707, 448)
     assert model.layer_windows == (None,) * 64
     assert model.rope["type"] == "llama3"

@@ -11,6 +11,8 @@ from torch import nn
 
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.cache_traits import MODEL_DYNAMIC_CACHE
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.iquestloopcoder_ops import (
     attn_context,
     is_additive_attn_mask,
@@ -43,6 +45,8 @@ from .configuration import IQuestLoopCoderConfig
 
 
 class _RMSNorm(nn.Module):
+    initialize_unit_gain = True
+
     def __init__(self, hidden_size, eps):
         super().__init__()
         self.weight = nn.Parameter(torch.ones(hidden_size))
@@ -474,6 +478,8 @@ class IQuestLoopCoderModel(IQuestLoopCoderModelBase):
 
 
 class IQuestLoopCoderForCausalLM(IQuestLoopCoderModelBase, GenerationMixin):
+    cache_traits = MODEL_DYNAMIC_CACHE
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {}
 

@@ -7,6 +7,7 @@ import warnings
 import torch
 from torch import nn
 
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 from gptqmodel_torch.visual_prompt import VisualPreparation
 
@@ -37,6 +38,7 @@ def decoder_model_class(architecture):
 
 
 class InternVLChatModel(TypedModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, position_ids=True, inputs_embeds=True)
     visual_preparation = VisualPreparation.IMAGE_CONTEXT_EMBEDDINGS
     text_traits = PAGED_TEXT
     config_class = InternVLChatConfig

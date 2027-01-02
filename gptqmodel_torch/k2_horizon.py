@@ -26,6 +26,8 @@ from .nn import apply_rotary, fixed_row_projection, rms_norm, rotary_cos_sin
 
 
 class _GroupedRMSNorm(nn.Module):
+    initialize_unit_gain = True
+
     def __init__(self, width, eps, *, groups=1):
         super().__init__()
         self.weight = nn.Parameter(torch.ones(width))

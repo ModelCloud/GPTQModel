@@ -18,6 +18,8 @@ import torch.nn.functional as F
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.cache_traits import MODEL_CACHE
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, CompileTraits
 from gptqmodel_torch.norm import l2_norm
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -486,7 +488,7 @@ class SolarOpen2ModelBase(TypedModelBase):
     no_split_modules = ["SolarOpen2DecoderLayer"]
     placement_skip_keys = ["cache"]
     attn_features = SDPA
-    supports_fullgraph = False
+    compile_traits = CompileTraits(fullgraph=False)
     _can_record_outputs = {
         "hidden_states": SolarOpen2DecoderLayer,
         "attentions": SolarOpen2Attn,
@@ -636,7 +638,8 @@ class SolarOpen2Model(SolarOpen2ModelBase):
 
 class SolarOpen2ForCausalLM(SolarOpen2ModelBase, GenerationMixin):
     # `generate` would build a plain `DynamicCache`; the model creates `SolarOpen2DynamicCache` on prefill.
-    supports_default_dynamic_cache = False
+    forward_traits = TOKEN_FORWARD
+    cache_traits = MODEL_CACHE
     text_traits = PAGED_TEXT
 
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}

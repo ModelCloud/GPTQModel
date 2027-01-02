@@ -7,6 +7,7 @@ from functools import partial
 from torch import nn
 
 from gptqmodel.capabilities import FEATURE
+from gptqmodel_torch.execution_traits import Objective
 
 from ..depth_anything.modeling import DinoV2Embeddings, DinoV2ModelBase
 from ..runtime import BaseModelOutput, can_return_tuple, capture_outputs
@@ -49,5 +50,6 @@ class ViTMSNModel(DinoV2ModelBase):
 
 
 class ViTMSNForImageClassification(ViTForImageClassification):
+    objective = Objective.IMAGE_CLASSIFICATION
     config_class = ViTMSNConfig
     _normalize_checkpoint_state_dict = staticmethod(partial(normalize_vit_state, key_fn=classifier_key))

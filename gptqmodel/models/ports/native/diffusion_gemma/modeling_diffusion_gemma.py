@@ -10,6 +10,7 @@ from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.diffusion_traits import DiffusionTraits, Sampling
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.gemma4_media import Gemma4UnifiedMultimodalEmbedder
 
 from ...runtime import (
@@ -450,6 +451,7 @@ class DiffusionGemmaModel(DiffusionGemmaModelBase):
 
 
 class DiffusionGemmaForBlockDiffusion(DiffusionGemmaModelBase, DiffusionGemmaGenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, position_ids=True, mm_encoder_outputs=True)
     diffusion_traits = DiffusionTraits(Sampling.CANVAS, incremental=False)
 
     generation_config_class = DiffusionGemmaGenerationConfig

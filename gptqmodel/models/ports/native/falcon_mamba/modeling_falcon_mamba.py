@@ -10,6 +10,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.init_state import is_initialized
 from gptqmodel_torch.nn import rms_norm
 from gptqmodel_torch.norm import pre_norm_residual, scan_precision
@@ -54,6 +55,8 @@ class FalconMambaRMSNorm(LlamaRMSNorm):
 
 
 class FalconMambaWeightlessRMSNorm(nn.Module):
+    initialize_unit_gain = True
+
     def __init__(self, hidden_size, eps=1e-6):
         super().__init__()
         self.register_buffer("weight", torch.ones(hidden_size), persistent=False)
@@ -242,6 +245,7 @@ class FalconMambaModel(FalconMambaModelBase):
 
 
 class FalconMambaForCausalLM(FalconMambaModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True)
     text_traits = TextTraits(query_only_mask=True)
     _tied_weights_keys = {"lm_head.weight": "backbone.embeddings.weight"}
 

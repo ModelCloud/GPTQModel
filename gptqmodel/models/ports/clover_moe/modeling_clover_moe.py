@@ -11,6 +11,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import apply_rotary_prefix
 from gptqmodel_torch.norm import offset_rms, scaled_rms
@@ -39,6 +40,7 @@ _MASK_LITERAL = "<|mask|>"
 
 class CloverRMSNorm(nn.Module):
     """RMS normalization with an offset gain except on the linear output norm."""
+    initialize_unit_gain = True
 
     def __init__(self, width: int, eps: float, *, offset: bool):
         super().__init__()
@@ -774,9 +776,7 @@ class CloverMoeModelBase(TypedModelBase):
     attn_features = SDPA
     no_split_modules = ["CloverDecoderLayer"]
 
-    @classmethod
-    def _can_set_experts_implementation(cls) -> bool:
-        return False
+    supports_experts = False
 
     def _init_weights(self, module: nn.Module) -> None:
         std = self.config.initializer_range or 0.02
@@ -1247,6 +1247,7 @@ class CloverMoeModel(CloverMoeModelBase):
 
 
 class CloverMoeModelLM(CloverMoeModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     config_class = CloverMoeConfig
     base_model_prefix = "model"
     generation_config_class = CloverGenerationConfig

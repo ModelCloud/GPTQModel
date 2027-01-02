@@ -29,6 +29,8 @@ import torch.nn.functional as F
 from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA
+from gptqmodel_torch.cache_traits import MODEL_DYNAMIC_CACHE
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.llava import _ImageTokenDecoder
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -84,6 +86,8 @@ class AgnesDynamicCache(Cache):
     batch-aligned with the layer states. A cache belongs to one request and
     must not be shared between threads.
     """
+    supports_beam_reorder = True
+
 
     def __init__(self, config: AgnesTextConfig):
         super().__init__(layers=[
@@ -437,6 +441,7 @@ class AgnesDecoderLayer(GradientCheckpointingLayer):
 
 
 class AgnesModelBase(TypedModelBase):
+    cache_traits = MODEL_DYNAMIC_CACHE
     config: AgnesConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -982,6 +987,7 @@ class AgnesModel(AgnesModelBase):
 @auto_docstring
 class AgnesForCausalLM(AgnesModelBase, GenerationMixin):
     """Text-only head over `AgnesTextModel`."""
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
 
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
@@ -1034,6 +1040,7 @@ class AgnesForCausalLM(AgnesModelBase, GenerationMixin):
 
 
 class AgnesForConditionalGeneration(AgnesModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
     accepts_loss_kwargs = False

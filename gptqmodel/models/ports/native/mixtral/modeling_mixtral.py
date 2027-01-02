@@ -6,6 +6,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, Objective
 from gptqmodel_torch.nn import softmax_expert_topk
 from gptqmodel_torch.router_loss import load_balancing_loss_func
 from gptqmodel_torch.text_traits import PAGED_TEXT
@@ -122,6 +123,7 @@ class MixtralModel(MixtralModelBase, mistral.MistralModel):
 
 
 class MixtralForCausalLM(MixtralModelBase, mistral.MistralForCausalLM):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     decoder_class = MixtralModel
 
@@ -148,12 +150,15 @@ class MixtralForCausalLM(MixtralModelBase, mistral.MistralForCausalLM):
 
 
 class MixtralForTokenClassification(MixtralModelBase, mistral.MistralForTokenClassification):
+    objective = Objective.TOKEN_CLASSIFICATION
     decoder_class = MixtralModel
 
 
 class MixtralForSequenceClassification(MixtralModelBase, mistral.MistralForSequenceClassification):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     decoder_class = MixtralModel
 
 
 class MixtralForQuestionAnswering(MixtralModelBase, mistral.MistralForQuestionAnswering):
+    objective = Objective.QUESTION_ANSWERING
     decoder_class = MixtralModel

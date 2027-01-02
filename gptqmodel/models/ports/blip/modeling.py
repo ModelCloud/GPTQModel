@@ -12,6 +12,7 @@ from gptqmodel.capabilities import EAGER
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_attn as eager_attn_forward
 from gptqmodel_torch.bert_layers import BertPredictionTransform
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, ForwardTraits, Objective
 from gptqmodel_torch.llama_layers import TwoProjectionMLP
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -177,6 +178,7 @@ class BlipTextLayer(BlipMultimodalLayer):
 
 
 class BlipTextDecoder(TypedModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     config_class = BlipTextConfig
     attn_features = EAGER
     _tied_weights_keys = {"lm_head.weight": "embeddings.token_embedding.weight"}
@@ -270,6 +272,7 @@ class BlipCaptionOutput(ModelOutput):
 
 
 class BlipForConditionalGeneration(TypedModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True, inputs_embeds=True)
     text_traits = PAGED_TEXT
     config_class = BlipConfig
     main_input_name = "pixel_values"
@@ -451,6 +454,8 @@ class BlipForImageTextRetrieval(TypedModelBase):
 
 
 class BlipForQuestionAnswering(BlipForConditionalGeneration):
+    forward_traits = ForwardTraits(attention_mask=True, inputs_embeds=True)
+    objective = Objective.QUESTION_ANSWERING
     _keys_to_ignore_on_load_unexpected = [
         *BlipForConditionalGeneration._keys_to_ignore_on_load_unexpected,
         *BlipForImageTextRetrieval._keys_to_ignore_on_load_unexpected,

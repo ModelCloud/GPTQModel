@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import CausalLMOutputWithPast, GenerationMixin, can_return_tuple
@@ -30,6 +31,7 @@ class Qwen2_5OmniTalkerModel(MultimodalTextModel, Qwen2_5OmniModelBase):
 
 
 class Qwen2_5OmniTalkerForConditionalGeneration(Qwen2_5OmniModelBaseForConditionalGeneration, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, position_ids=True, inputs_embeds=True)
     text_traits = PAGED_TEXT
     config_class = Qwen2_5OmniTalkerConfig
 

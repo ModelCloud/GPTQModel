@@ -9,6 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import FEATURE, FLASH, SDPA
+from gptqmodel_torch.execution_traits import ForwardTraits, Objective
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
@@ -227,6 +228,7 @@ class LEDModel(LEDModelBase):
 
 
 class LEDForConditionalGeneration(BartVocabularyMixin, LEDModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True, inputs_embeds=True)
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.shared.weight"}
 
@@ -273,6 +275,7 @@ class LEDQuestionAnsweringOutput(Seq2SeqQuestionAnsweringModelOutput):
 
 
 class LEDForQuestionAnswering(LEDModelBase):
+    objective = Objective.QUESTION_ANSWERING
     def __init__(self, config):
         super().__init__(config)
         self.model = LEDModel(config)

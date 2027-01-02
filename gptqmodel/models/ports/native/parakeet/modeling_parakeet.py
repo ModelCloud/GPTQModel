@@ -12,6 +12,7 @@ from torch.nn import functional as F
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.audio_traits import AudioGeneration
+from gptqmodel_torch.execution_traits import ForwardTraits, Objective
 
 from ...runtime import (
     BaseModelOutputWithPooling,
@@ -293,6 +294,8 @@ class ParakeetEncoderCTCHead(nn.Conv1d):
 
 
 class ParakeetForCTC(ParakeetModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, inputs_embeds=True)
+    objective = Objective.CTC
     config_class = ParakeetCTCConfig
 
     def __init__(self, config):
@@ -385,6 +388,8 @@ class ParakeetRNNTJointNetwork(nn.Module):
 
 
 class ParakeetForRNNT(ParakeetModelBase, ParakeetRNNTGenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True)
+    objective = Objective.TRANSDUCER
     audio_generation = AudioGeneration.TRANSDUCER
     config_class = ParakeetRNNTConfig
     encoder_class = ParakeetEncoder
@@ -464,6 +469,8 @@ class ParakeetForRNNT(ParakeetModelBase, ParakeetRNNTGenerationMixin):
 
 
 class ParakeetForTDT(ParakeetTDTGenerationMixin, ParakeetForRNNT):
+    forward_traits = ForwardTraits(attention_mask=True)
+    objective = Objective.DURATION_TRANSDUCER
     audio_generation = AudioGeneration.DURATION_TRANSDUCER
     config_class = ParakeetTDTConfig
 

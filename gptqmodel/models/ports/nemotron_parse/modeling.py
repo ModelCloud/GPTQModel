@@ -9,6 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
@@ -169,6 +170,7 @@ class DocumentDecoder(nn.Module):
 
 
 class NemotronParseForConditionalGeneration(TypedModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(inputs_embeds=True)
     text_traits = PAGED_TEXT
     config_class = NemotronParseConfig
     main_input_name = "pixel_values"

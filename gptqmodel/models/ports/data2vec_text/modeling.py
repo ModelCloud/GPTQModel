@@ -3,6 +3,8 @@
 
 from torch import nn
 
+from gptqmodel_torch.execution_traits import Objective
+
 from ..bert_decoders.configuration import Data2VecTextConfig
 from ..native.roberta.modeling_roberta import RobertaClassificationHead, RobertaLMHead, RobertaModel, RobertaModelBase
 from ..runtime import (
@@ -34,6 +36,7 @@ class Data2VecTextModelBase(RobertaModelBase):
 
 
 class Data2VecTextForMaskedLM(Data2VecTextModelBase):
+    objective = Objective.MASKED_LM
     _tied_weights_keys = {
         "lm_head.decoder.weight": "data2vec_text.embeddings.token_embedding.weight",
         "lm_head.decoder.bias": "lm_head.bias",
@@ -62,6 +65,7 @@ class Data2VecTextForMaskedLM(Data2VecTextModelBase):
 
 
 class Data2VecTextForSequenceClassification(Data2VecTextModelBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config)
         self.num_labels = config.labels
@@ -83,6 +87,7 @@ class Data2VecTextForSequenceClassification(Data2VecTextModelBase):
 
 
 class Data2VecTextForTokenClassification(Data2VecTextModelBase):
+    objective = Objective.TOKEN_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config)
         self.num_labels = config.labels
@@ -107,6 +112,7 @@ class Data2VecTextForTokenClassification(Data2VecTextModelBase):
 
 
 class Data2VecTextForQuestionAnswering(GenericForQuestionAnswering, RobertaModelBase):
+    objective = Objective.QUESTION_ANSWERING
     config_class = Data2VecTextConfig
     base_model_prefix = "data2vec_text"
 

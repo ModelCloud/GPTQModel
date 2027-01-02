@@ -8,6 +8,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.execution_traits import Objective
+
 from ..backbone import BackboneOutput, backbone_indices
 from ..convnext.modeling import ChannelNorm
 from ..donut.modeling import DonutVisionMLP
@@ -144,6 +146,7 @@ class FocalNetModel(FocalNetBase):
 
 
 class FocalNetForImageClassification(FocalNetBase):
+    objective = Objective.IMAGE_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config)
         self.classifier = nn.Linear(self.layernorm.normalized_shape[0], config.num_labels)

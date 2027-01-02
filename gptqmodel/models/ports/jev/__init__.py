@@ -9,6 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.execution_traits import Objective
 
 from ....utils.hub import cached_file
 from ..configuration import ModelingConfig
@@ -129,6 +130,7 @@ def legacy_config(path, payload, selection):
 
 
 class JevForDecision(DecisionMixin, NativeModelBase):
+    objective = Objective.DECISION
     config_class = JevConfig
     base_model_prefix = "model"
     attn_features = SDPA

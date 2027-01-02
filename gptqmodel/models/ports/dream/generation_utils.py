@@ -22,6 +22,7 @@ from typing import Any, Dict, Optional, Tuple, Union
 import torch
 
 from gptqmodel_torch.dream_sampling import dream_refinement
+from gptqmodel_torch.execution_traits import ForwardTraits
 
 from ..runtime import GenerationConfig, ModelOutput, logging
 
@@ -72,6 +73,7 @@ class DreamGenerationConfig(GenerationConfig):
 
 
 class DreamGenerationMixin:
+    forward_traits = ForwardTraits()
     def generate(self, inputs=None, **kwargs):
         """Expose the diffusion sampler through GPT-QModel's generation consumer."""
         if inputs is None:

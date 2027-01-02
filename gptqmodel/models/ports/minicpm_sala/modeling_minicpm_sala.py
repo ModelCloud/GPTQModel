@@ -13,6 +13,8 @@ from torch.nn import functional as F
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
+from gptqmodel_torch.cache_traits import MODEL_CACHE
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.lightning import lightning_blocks, lightning_head_rates
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import apply_rotary_pos_emb, rms_norm_with_float32_gain
@@ -39,6 +41,8 @@ from .configuration_minicpm_sala import MiniCPMSALAConfig
 
 
 class MiniCPMSALARMSNorm(nn.Module):
+    initialize_unit_gain = True
+
     def __init__(self, size, eps=1e-6):
         super().__init__()
         self.weight = nn.Parameter(torch.ones(size))
@@ -640,7 +644,8 @@ class MiniCPMSALAModel(MiniCPMSALAModelBase):
 
 
 class MiniCPMSALAForCausalLM(MiniCPMSALAModelBase, GenerationMixin):
-    supports_default_dynamic_cache = False
+    forward_traits = TOKEN_FORWARD
+    cache_traits = MODEL_CACHE
     text_traits = PAGED_TEXT
     config_class = MiniCPMSALAConfig
     base_model_prefix = "model"

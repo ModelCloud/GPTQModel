@@ -4,6 +4,7 @@
 
 from torch import nn
 
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from .. import _qwen2_vision as vision
@@ -39,9 +40,7 @@ class GlmOcrVisionPatchMerger(Glm5NextVisionPatchMerger):
 
 
 class GlmOcrVisionModel(Glm5NextVisionModel):
-    @classmethod
-    def _can_set_experts_implementation(cls):
-        return False
+    supports_experts = False
 
     config_class = GlmOcrVisionConfig
     block_class = GlmOcrVisionBlock
@@ -59,6 +58,7 @@ class GlmOcrModel(Glm4vModel, GlmOcrModelBase):
 
 
 class GlmOcrForConditionalGeneration(ConditionalGeneration, GlmOcrModelBase):
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     config_class = GlmOcrConfig
     composite_class = GlmOcrModel

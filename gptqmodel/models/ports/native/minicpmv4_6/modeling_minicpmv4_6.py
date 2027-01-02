@@ -9,6 +9,7 @@ from torch.nn.modules.utils import _pair
 
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
@@ -293,6 +294,7 @@ class MiniCPMV4_6Model(MiniCPMV4_6ModelBase):
 
 
 class MiniCPMV4_6ForConditionalGeneration(ImageTokenGeneration, MiniCPMV4_6ModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, position_ids=True, logits_to_keep=True, mm_encoder_outputs=True)
     text_traits = PAGED_TEXT
     decoder_type = MiniCPMV4_6Model
 

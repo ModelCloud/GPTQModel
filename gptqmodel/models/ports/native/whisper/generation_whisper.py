@@ -23,6 +23,8 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from gptqmodel_torch.execution_traits import ForwardTraits
+
 from ...runtime import (
     BaseModelOutput,
     EncoderDecoderCache,
@@ -240,6 +242,7 @@ def _pad_to_max_length(
 
 
 class WhisperGenerationMixin(GenerationMixin):
+    forward_traits = ForwardTraits(inputs_embeds=True)
     def _extract_token_timestamps(
         self, generate_outputs, alignment_heads, time_precision=0.02, num_frames=None, num_input_ids=None
     ):

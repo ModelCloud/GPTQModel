@@ -4,6 +4,7 @@
 import torch
 from torch import nn
 
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 from gptqmodel_torch.vision_patches import merge_square_patches
 
@@ -118,6 +119,7 @@ class SmolVLMModel(Idefics2Model, SmolVLMModelBase):
 
 
 class SmolVLMForConditionalGeneration(Idefics2ForConditionalGeneration, SmolVLMModelBase, GenerationMixin):
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     config_class = SmolVLMConfig
     decoder_type = SmolVLMModel

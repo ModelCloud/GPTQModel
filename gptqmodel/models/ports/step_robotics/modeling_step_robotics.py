@@ -10,6 +10,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.llava import _ImageTokenDecoder
 from gptqmodel_torch.model_nodes import describe_multimodal_model, inherit_module_node
 from gptqmodel_torch.nn import rotate_adjacent_pairs
@@ -305,6 +306,7 @@ class _StepRoboticsCheckpointLoad:
 class Step3VL10BForCausalLM(
     _StepRoboticsCheckpointLoad, NativeModelBase, GenerationMixin
 ):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = StepRoboticsConfig
     _tied_weights_keys = {}

@@ -7,6 +7,7 @@ from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, CompileTraits
 from gptqmodel_torch.gptj_ops import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.gptj_ops import create_sinusoidal_positions as create_sinusoidal_positions
 from gptqmodel_torch.gptj_ops import eager_attn_forward
@@ -124,7 +125,7 @@ class CodeGenModelBase(NativeModelBase):
 
     no_split_modules = ["CodeGenBlock"]
     attn_features = SDPA_FLEX | FLASH
-    supports_fullgraph = True
+    compile_traits = CompileTraits(fullgraph=True)
     _can_record_outputs = {"hidden_states": CodeGenBlock, "attentions": CodeGenAttn}
 
 
@@ -151,6 +152,7 @@ class CodeGenModel(CodeGenModelBase):
 
 
 class CodeGenForCausalLM(CodeGenModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head(fsdp=False)

@@ -4,6 +4,7 @@
 
 from torch import nn
 
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..native.cohere2_moe.modeling_cohere2_moe import Cohere2MoeModel
@@ -85,6 +86,7 @@ class ExaoneMoeModel(DeepseekV3ModelBase):
 
 
 class ExaoneMoeForCausalLM(Qwen3MoeForCausalLM):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = ExaoneMoeConfig
     no_split_modules = ExaoneMoeModel.no_split_modules

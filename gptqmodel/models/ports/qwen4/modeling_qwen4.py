@@ -7,6 +7,8 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from gptqmodel_torch.cache_traits import MODEL_DYNAMIC_CACHE
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD, TOKEN_FORWARD, CompileTraits
 from gptqmodel_torch.qwen4_ops import Qwen4Indexer
 from gptqmodel_torch.qwen4_ple import recover_embedding_ids
 from gptqmodel_torch.text_traits import PAGED_TEXT
@@ -210,12 +212,9 @@ class Qwen4TextModel(Qwen4ExpModelBase):
     config_class = Qwen4TextConfig
     layer_class = Qwen4DecoderLayer
     no_split_modules = ["Qwen4DecoderLayer"]
-    supports_fullgraph = False
+    compile_traits = CompileTraits(fullgraph=False)
 
-    @classmethod
-    def _can_set_experts_implementation(cls):
-        # Dense Qwen4 has no experts interface; Qwen4-MoE subclasses opt back in.
-        return False
+    supports_experts = False
 
     _can_record_outputs = {
         "attentions": Qwen4IndexedAttn,
@@ -280,10 +279,7 @@ class Qwen4TextModel(Qwen4ExpModelBase):
 class Qwen4VisionModel(Qwen4ExpVisionModel):
     config_class = Qwen4VisionConfig
 
-    @classmethod
-    def _can_set_experts_implementation(cls):
-        return False
-
+    supports_experts = False
 
 @dataclass
 class Qwen4MultimodalOutput(MoeModelOutputWithPast):
@@ -347,8 +343,9 @@ class Qwen4GenerationOutput(MoeCausalLMOutputWithPast):
 
 
 class Qwen4Head(Qwen4ExpModelBase):
+    cache_traits = MODEL_DYNAMIC_CACHE
     generation_output_class = Qwen4GenerationOutput
-    supports_fullgraph = False
+    compile_traits = CompileTraits(fullgraph=False)
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     no_split_modules = ["Qwen4DecoderLayer", "Qwen4ExpVisionBlock"]
     accepts_loss_kwargs = True
@@ -404,16 +401,15 @@ class Qwen4Head(Qwen4ExpModelBase):
 
 
 class Qwen4ForCausalLM(Qwen4Head, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = Qwen4TextConfig
     model_class = Qwen4TextModel
 
-    @classmethod
-    def _can_set_experts_implementation(cls):
-        return False
-
+    supports_experts = False
 
 class Qwen4ForConditionalGeneration(Qwen4Head, Qwen3_5ForConditionalGeneration):
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     config_class = Qwen4Config
     model_class = Qwen4Model

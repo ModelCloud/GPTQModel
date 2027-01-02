@@ -4,6 +4,8 @@
 
 from torch import nn
 
+from gptqmodel_torch.execution_traits import Objective
+
 from ..runtime import can_return_tuple
 from ..segformer.modeling import SegformerOutput
 from ..upernet.modeling import AuxiliaryHead, PyramidHead
@@ -11,6 +13,7 @@ from .modeling import BeitModelBase, BeitTokenEncoder
 
 
 class BeitForSemanticSegmentation(BeitModelBase):
+    objective = Objective.SEMANTIC_SEGMENTATION
     def __init__(self, config):
         super().__init__(config)
         self.beit = BeitTokenEncoder(config)

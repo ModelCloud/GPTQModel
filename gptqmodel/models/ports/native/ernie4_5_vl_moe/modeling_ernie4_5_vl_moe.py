@@ -5,6 +5,7 @@ import copy
 import torch
 from torch import nn
 
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
@@ -53,9 +54,7 @@ class Ernie4_5_VLMoeMoeExperts(core.Ernie4_5_MoeExperts):
 
 
 class Ernie4_5_VLMoeModelBase(core.Ernie4_5_MoeModelBase):
-    @classmethod
-    def _can_set_experts_implementation(cls):
-        return True
+    supports_experts = True
 
     config_class = Ernie4_5_VLMoeConfig
 
@@ -316,6 +315,7 @@ class Ernie4_5_VLMoeModel(CompositeModel, Ernie4_5_VLMoeModelBase):
 
 
 class Ernie4_5_VLMoeForConditionalGeneration(ConditionalGeneration, Ernie4_5_VLMoeModelBase):
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     config_class = Ernie4_5_VLMoeConfig
     composite_class = Ernie4_5_VLMoeModel

@@ -7,6 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, Objective
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...dbrx_ops import eager_attn_forward
@@ -265,9 +266,11 @@ class ZambaModel(ZambaModelBase):
 
 
 class ZambaForCausalLM(ZambaModelBase, mistral.MistralForCausalLM):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     decoder_class = ZambaModel
 
 
 class ZambaForSequenceClassification(ZambaModelBase, mistral.MistralForSequenceClassification):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     decoder_class = ZambaModel

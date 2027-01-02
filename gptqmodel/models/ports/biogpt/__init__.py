@@ -5,6 +5,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, Objective
 from gptqmodel_torch.model_nodes import inherit_module_node
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -110,6 +111,7 @@ class BioGptModel(OPTModelBase):
 
 
 class BioGptForCausalLM(OPTModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = BioGptConfig
     base_model_prefix = "biogpt"
@@ -149,11 +151,13 @@ class BioGptClassificationBase(OPTModelBase):
 
 
 class BioGptForSequenceClassification(GenericForSequenceClassification, BioGptClassificationBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     base_model_prefix = "biogpt"
     base_model_class = BioGptModel
 
 
 class BioGptForTokenClassification(GenericForTokenClassification, BioGptClassificationBase):
+    objective = Objective.TOKEN_CLASSIFICATION
     base_model_prefix = "biogpt"
     base_model_class = BioGptModel
 

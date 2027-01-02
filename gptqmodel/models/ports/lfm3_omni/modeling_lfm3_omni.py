@@ -26,6 +26,7 @@ from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, CompileTraits
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 from gptqmodel_torch.media_config import ConditionalInputTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
@@ -282,7 +283,7 @@ class Lfm3OmniModelBase(TypedModelBase):
     placement_skip_keys = ["cache"]
     attn_features = SDPA_FLEX | FLASH
 
-    supports_fullgraph = True
+    compile_traits = CompileTraits(fullgraph=True)
     input_modalities = ("image", "video", "audio", "text")
 
     @torch.no_grad()
@@ -726,6 +727,7 @@ class Lfm3OmniGenerationMode(str, Enum):
     """
 )
 class Lfm3OmniForConditionalGeneration(Lfm3OmniModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     @property
     def conditional_input_traits(self):

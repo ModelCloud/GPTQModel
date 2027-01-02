@@ -9,6 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import FEATURE, SDPA
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
@@ -288,6 +289,8 @@ class _DecoderLayer(nn.Module):
 
 
 class HYV4VLTextModel(DeepseekV32ModelBase):
+    supports_experts = True
+
     rotary_embedding_class = _RotaryEmbedding
     strict_fp32_patterns = [
         "e_score_correction_bias",
@@ -395,6 +398,8 @@ class _PatchMerger(nn.Module):
 
 
 class HYV4VLVisionModel(TypedModelBase):
+    supports_experts = True
+
     config_class = HYV4VLVisionConfig
     attn_features = SDPA
 
@@ -422,6 +427,8 @@ class HYV4VLVisionModel(TypedModelBase):
 
 
 class HYV4VLModel(TypedModelBase):
+    supports_experts = True
+
     config_class = HYV4VLConfig
     input_modalities = ("text", "image", "video")
 
@@ -559,6 +566,9 @@ def language_head_output(model, outputs, labels, logits_to_keep, kwargs):
 
 
 class HYV4VLForConditionalGeneration(TypedModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, position_ids=True, logits_to_keep=True)
+    supports_experts = True
+
     text_traits = PAGED_TEXT
     strict_fp32_patterns = [*HYV4VLTextModel.strict_fp32_patterns, "lm_head"]
     config_class = HYV4VLConfig

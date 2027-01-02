@@ -1,11 +1,14 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from gptqmodel_torch.execution_traits import Objective
+
 from ..runtime import MaskedLMOutput, can_return_tuple
 from . import ReformerLanguageModel
 
 
 class ReformerForMaskedLM(ReformerLanguageModel):
+    objective = Objective.MASKED_LM
     def __init__(self, config):
         if config.is_decoder:
             raise ValueError("Reformer masked language modeling requires is_decoder=False")

@@ -7,6 +7,8 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from gptqmodel_torch.cache_traits import MODEL_CACHE
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.reformer_config import REFORMER_CONFIG_GROUPS, AxialPositionConfig
 from gptqmodel_torch.reformer_layers import ReformerBackbone
 from gptqmodel_torch.reformer_layers import ReformerCache as ReformerCache
@@ -131,7 +133,8 @@ class ReformerLanguageModel(NativeModelBase):
 
 
 class ReformerModelWithLMHead(ReformerLanguageModel, GenerationMixin):
-    supports_default_dynamic_cache = False
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True, inputs_embeds=True)
+    cache_traits = MODEL_CACHE
     text_traits = TextTraits(state=StateLayout.REQUEST_CACHE, full_prefill=True)
 
     def __init__(self, config):

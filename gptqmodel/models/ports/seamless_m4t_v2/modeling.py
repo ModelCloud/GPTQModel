@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """SeamlessM4T v2 speech and text translation."""
 
+from gptqmodel_torch.execution_traits import ForwardTraits
+
 from ..runtime import OutputRecorder, create_bidirectional_mask
 from ..seamless_m4t.modeling import (
     SeamlessM4TConformer,
@@ -75,10 +77,12 @@ class SeamlessM4Tv2GenerationMixin:
 
 
 class SeamlessM4Tv2ForTextToText(SeamlessM4Tv2GenerationMixin, SeamlessM4TForTextToText):
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True, inputs_embeds=True)
     config_class = SeamlessM4Tv2TextConfig
 
 
 class SeamlessM4Tv2ForSpeechToText(SeamlessM4Tv2GenerationMixin, SeamlessM4TForSpeechToText):
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True, inputs_embeds=True)
     config_class = SeamlessM4Tv2Config
     model_class = SeamlessM4Tv2Model
     no_split_modules = ["Wav2Vec2BertEncoderLayer", "SeamlessM4TAdapterLayer", "Speech2TextLayer"]

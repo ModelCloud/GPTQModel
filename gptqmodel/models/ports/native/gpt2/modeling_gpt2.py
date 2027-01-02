@@ -11,6 +11,7 @@ from torch.nn import functional as F
 from gptqmodel.capabilities import FLASH, SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import repeat_kv
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, CompileTraits, ForwardTraits, Objective
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
@@ -148,7 +149,7 @@ class GPT2ModelBase(NativeModelBase):
     supports_gradient_checkpointing = True
     no_split_modules = ["GPT2Block"]
     attn_features = SDPA | FLASH
-    supports_fullgraph = True
+    compile_traits = CompileTraits(fullgraph=True)
 
     _can_record_outputs = {
         "hidden_states": GPT2Block,
@@ -227,6 +228,7 @@ class GPT2Model(GPT2ModelBase):
 
 
 class GPT2LMHeadModel(GPT2ModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head(fsdp=False)
@@ -277,6 +279,7 @@ class GPT2LMHeadModel(GPT2ModelBase, GenerationMixin):
 
 
 class GPT2ForSequenceClassification(GenericForSequenceClassification, GPT2ModelBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     base_model_prefix = "transformer"
 
     def __init__(self, config):
@@ -288,6 +291,7 @@ class GPT2ForSequenceClassification(GenericForSequenceClassification, GPT2ModelB
 
 
 class GPT2ForQuestionAnswering(GenericForQuestionAnswering, GPT2ModelBase):
+    objective = Objective.QUESTION_ANSWERING
     base_model_prefix = "transformer"
 
     def __init__(self, config):
@@ -305,6 +309,7 @@ class GPT2ForQuestionAnswering(GenericForQuestionAnswering, GPT2ModelBase):
 
 
 class GPT2ForTokenClassification(GenericForTokenClassification, GPT2ModelBase):
+    objective = Objective.TOKEN_CLASSIFICATION
     base_model_prefix = "transformer"
 
     def __init__(self, config):
@@ -356,6 +361,7 @@ class GPT2SequenceSummary(nn.Module):
 
 
 class GPT2DoubleHeadsModel(GPT2ModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, position_ids=True, inputs_embeds=True)
     _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
 
     def __init__(self, config):

@@ -1,5 +1,6 @@
 """GLM-4V mixture-of-experts vision-language model."""
 
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
@@ -21,9 +22,7 @@ class Glm4vMoeModelBase(Glm4MoeModelBase):
 
 
 class Glm4vMoeVisionModel(Glm4vVisionModel):
-    @classmethod
-    def _can_set_experts_implementation(cls):
-        return True
+    supports_experts = True
 
     config_class = Glm4vMoeVisionConfig
 
@@ -87,6 +86,7 @@ class Glm4vMoeModel(Glm4vModel, Glm4vMoeModelBase):
 
 
 class Glm4vMoeForConditionalGeneration(ConditionalGeneration, Glm4vMoeModelBase):
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     supports_experts = True
     config_class = Glm4vMoeConfig

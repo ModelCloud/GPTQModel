@@ -3,6 +3,8 @@
 
 from torch import nn
 
+from gptqmodel_torch.execution_traits import Objective
+
 from ..beit.modeling import BeitEmbeddings, BeitForImageClassification, BeitModelBase, BeitQvAttn, BeitRelativeBias
 from ..depth_anything.modeling import DinoV2Layer
 from ..native.clip.modeling_clip import CLIPEncoder
@@ -12,6 +14,7 @@ from .configuration import Data2VecVisionConfig
 
 
 class Data2VecVisionForImageClassification(BeitForImageClassification):
+    objective = Objective.IMAGE_CLASSIFICATION
     config_class = Data2VecVisionConfig
     base_model_prefix = "data2vec_vision"
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)

@@ -4,6 +4,7 @@
 
 import torch
 
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import GenerationMixin
@@ -41,6 +42,7 @@ from .thinker import (  # noqa: F401 (encoder exports)
 
 
 class Qwen3OmniMoeForConditionalGeneration(OmniGeneration, Qwen3OmniMoeModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(inputs_embeds=True)
     text_traits = PAGED_TEXT
     config_class = Qwen3OmniMoeConfig
     thinker_class = Qwen3OmniMoeThinkerForConditionalGeneration
@@ -48,9 +50,7 @@ class Qwen3OmniMoeForConditionalGeneration(OmniGeneration, Qwen3OmniMoeModelBase
     wave_class = Qwen3OmniMoeCode2Wav
     wave_name = "code2wav"
 
-    @classmethod
-    def _can_set_experts_implementation(cls):
-        return True
+    supports_experts = True
 
     def _get_talker_user_parts(
         self, im_start_index, segment_end_index, multimodal_mask, thinker_hidden, thinker_embed

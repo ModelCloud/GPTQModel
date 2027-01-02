@@ -22,7 +22,7 @@ def _probe(reverse):
             if isinstance(cls, type) and cls.__module__ == module.__name__ and issubclass(cls, NativeModelBase):
                 capabilities[f"{path.parent.name}.{name}"] = [
                     cls._can_set_attn_implementation(),
-                    cls._can_set_experts_implementation(),
+                    cls.supports_experts,
                 ]
     return capabilities
 

@@ -5,6 +5,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.execution_traits import Objective
+
 from ..deit.modeling import DeiTClassifierOutput
 from ..model_entry import TypedModelBase
 from ..runtime import BaseModelOutputWithPooling, ImageClassifierOutput, can_return_tuple
@@ -200,6 +202,7 @@ class LevitForImageClassificationWithTeacher(LevitBase):
 
 
 class LevitForImageClassification(LevitBase):
+    objective = Objective.IMAGE_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config)
         self.classifier = LevitHead(config)

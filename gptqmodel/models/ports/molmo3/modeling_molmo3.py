@@ -8,6 +8,7 @@ from torch import nn
 
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.molmo3_vision import PatchPositions, vision_blocks
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -320,6 +321,7 @@ class MolmoGenerationOutput(CausalLMOutputWithPast):
 
 
 class Molmo3ForConditionalGeneration(Molmo3ModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, position_ids=True, logits_to_keep=True, mm_encoder_outputs=True)
     text_traits = PAGED_TEXT
     config_class = Molmo3Config
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}

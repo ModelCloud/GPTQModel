@@ -8,6 +8,7 @@ from torch.nn import functional as F
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.audio_traits import AudioGeneration
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.musicgen_inputs import MusicgenInputPreparation, musicgen_positions
 
 from ..configuration import ModelingConfig
@@ -166,6 +167,7 @@ class MusicgenMelodyModel(MusicgenModel):
 
 
 class MusicgenForCausalLM(MusicgenInputPreparation, NativeModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True)
     config_class = MusicgenDecoderConfig
     base_model_prefix = "model"
     no_split_modules = MusicgenModel.no_split_modules

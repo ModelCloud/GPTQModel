@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import torch
 from torch import nn
 
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..runtime import BaseModelOutput, can_return_tuple, capture_outputs
@@ -195,6 +196,7 @@ class UdopModel(UdopDocumentMixin, T5Model):
 
 
 class UdopForConditionalGeneration(UdopDocumentMixin, T5ForConditionalGeneration):
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True, inputs_embeds=True)
     text_traits = PAGED_TEXT
     @can_return_tuple
     def forward(self, input_ids=None, attention_mask=None, bbox=None, pixel_values=None, visual_bbox=None,

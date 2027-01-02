@@ -4,6 +4,7 @@
 from torch import nn
 
 from gptqmodel_torch.cpmant_layers import CpmAntAttn, CpmAntLayer, build_backbone, decode
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import TextTraits
 
 from ..configuration import ModelingConfig
@@ -87,6 +88,7 @@ class CpmAntModel(NativeModelBase):
 
 
 class CpmAntForCausalLM(NativeModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, position_ids=True, logits_to_keep=True)
     @property
     def text_traits(self):
         return TextTraits(

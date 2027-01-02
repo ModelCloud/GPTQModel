@@ -6,6 +6,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import FEATURE
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...rotary import PatternRotaryEmbedding
@@ -211,6 +212,7 @@ class MiMoV2FlashModel(MiMoV2FlashModelBase, MixtralModel):
 
 
 class MiMoV2FlashForCausalLM(MiMoV2FlashModelBase, MixtralForCausalLM):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     decoder_class = MiMoV2FlashModel
 

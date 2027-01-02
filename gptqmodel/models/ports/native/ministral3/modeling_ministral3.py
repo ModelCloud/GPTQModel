@@ -4,6 +4,7 @@
 
 import torch
 
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, Objective
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...residual_paths import lpcd_gqa
@@ -62,17 +63,21 @@ class Ministral3Model(Ministral3ModelBase, mistral.MistralModel):
 
 
 class Ministral3ForCausalLM(Ministral3ModelBase, mistral.MistralForCausalLM):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     decoder_class = Ministral3Model
 
 
 class Ministral3ForTokenClassification(Ministral3ModelBase, mistral.MistralForTokenClassification):
+    objective = Objective.TOKEN_CLASSIFICATION
     decoder_class = Ministral3Model
 
 
 class Ministral3ForSequenceClassification(Ministral3ModelBase, mistral.MistralForSequenceClassification):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     decoder_class = Ministral3Model
 
 
 class Ministral3ForQuestionAnswering(Ministral3ModelBase, mistral.MistralForQuestionAnswering):
+    objective = Objective.QUESTION_ANSWERING
     decoder_class = Ministral3Model

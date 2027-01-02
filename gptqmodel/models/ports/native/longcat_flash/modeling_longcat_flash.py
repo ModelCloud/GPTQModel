@@ -5,6 +5,7 @@
 import torch
 from torch import nn
 
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.longcat_flash import _LongcatRouter, identity_expert_output
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -157,5 +158,6 @@ class LongcatFlashModel(LongcatFlashModelBase, mla.DeepseekV3Model):
 
 
 class LongcatFlashForCausalLM(LongcatFlashModelBase, mla.DeepseekV3ForCausalLM):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     decoder_class = LongcatFlashModel

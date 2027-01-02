@@ -7,6 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.log_mel_encoder import spatial_audio_token_count
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -33,6 +34,7 @@ class Qwen3ASRModel(nn.Module):
 
 
 class Qwen3ASRForConditionalGeneration(TypedModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, position_ids=True, logits_to_keep=True, mm_encoder_outputs=True)
     text_traits = PAGED_TEXT
     config_class = Qwen3ASRConfig
     base_model_prefix = "model"

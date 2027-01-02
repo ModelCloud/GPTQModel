@@ -28,6 +28,8 @@ from gptqmodel_torch.blt_ops import (
 from gptqmodel_torch.blt_ops import (
     positions as _positions,
 )
+from gptqmodel_torch.cache_traits import MODEL_CACHE
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.nn import rotate_pairs
 from gptqmodel_torch.text_traits import TextTraits
 
@@ -333,7 +335,8 @@ class BltModel(NativeModelBase):
 
 
 class BltForCausalLM(NativeModelBase, GenerationMixin):
-    supports_default_dynamic_cache = False
+    forward_traits = ForwardTraits(attention_mask=True, position_ids=True, logits_to_keep=True)
+    cache_traits = MODEL_CACHE
     text_traits = TextTraits(replay_prefix=True, independent_prefix_replay=True)
     config_class = BltConfig
     base_model_prefix = "model"

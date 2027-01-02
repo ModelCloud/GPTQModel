@@ -13,6 +13,7 @@ import torch.nn.functional as F
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.execution_traits import CompileTraits
 from gptqmodel_torch.init_state import is_initialized
 
 from ..model_entry import TypedModelBase
@@ -29,6 +30,8 @@ from .configuration_nemotron_labs_diffusion import NemotronLabsDiffusionConfig
 
 
 class Ministral3RotaryEmbedding(nn.Module):
+    initialize_rotary_pair = True
+
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -187,7 +190,7 @@ class Ministral3ModelBase(TypedModelBase):
     no_split_modules = ["Ministral3DecoderLayer"]
     _can_record_outputs = {"hidden_states": Ministral3DecoderLayer, "attentions": Ministral3Attn}
     attn_features = SDPA
-    supports_fullgraph = False
+    compile_traits = CompileTraits(fullgraph=False)
     strict_fp32_patterns = ["rotary_emb"]
 
     @torch.no_grad()

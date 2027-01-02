@@ -4,6 +4,7 @@
 import torch
 from torch import nn
 
+from gptqmodel_torch.execution_traits import Objective
 from gptqmodel_torch.feature_norm import global_response_norm
 
 from ..backbone import BackboneOutput
@@ -155,6 +156,7 @@ class ConvNextV2Model(ConvNextModel):
 
 
 class ConvNextForImageClassification(ConvNextBase):
+    objective = Objective.IMAGE_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config)
         self.classifier = nn.Linear(config.hidden_sizes[-1], config.num_labels)
@@ -169,6 +171,7 @@ class ConvNextForImageClassification(ConvNextBase):
 
 
 class ConvNextV2ForImageClassification(ConvNextForImageClassification):
+    objective = Objective.IMAGE_CLASSIFICATION
     config_class = ConvNextV2Config
     block_class = ConvNextV2Block
 

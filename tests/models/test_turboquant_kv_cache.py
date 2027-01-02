@@ -394,7 +394,9 @@ def test_enable_rejects_sliding_window_layout(loaded_models):
 def test_enable_rejects_nonstandard_cache_model(loaded_models, monkeypatch):
     # Ports with their own generation cache, such as Brumby, use this capability.
     _, quant = loaded_models
-    monkeypatch.setattr(quant.model, "supports_default_dynamic_cache", False)
+    from gptqmodel_torch.cache_traits import MODEL_CACHE
+
+    monkeypatch.setattr(quant.model, "cache_traits", MODEL_CACHE)
     with pytest.raises(ValueError, match="standard dynamic cache"):
         quant.configure_kv(KVCacheConfig(quantization=_DEFAULT_KV))
 

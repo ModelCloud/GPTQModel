@@ -22,7 +22,7 @@ from torch import nn
 
 from gptqmodel.capabilities import ATTN, EAGER, FEATURE
 from gptqmodel.placement_policy import PlacementPolicy
-from gptqmodel_torch.execution_traits import CompileTraits
+from gptqmodel_torch.execution_traits import CompileTraits, Objective
 from gptqmodel_torch.init_state import is_initialized, mark_initialized
 
 from ..rope_parameters import ROPE_INIT_FUNCTIONS
@@ -118,7 +118,7 @@ class ModelBase(_ParallelPlanMixin, PlacementPolicy, nn.Module):
     attn_features: frozenset[FEATURE] = EAGER
     stateful: bool = False
     compile_traits = CompileTraits()
-    supports_fullgraph: bool | None = None
+    objective = Objective.CAUSAL_LM
     supports_gradient_checkpointing = False
     _can_record_outputs = {}
     _tied_weights_keys = None
@@ -145,9 +145,7 @@ class ModelBase(_ParallelPlanMixin, PlacementPolicy, nn.Module):
         if config.resolved_experts is None:
             from .moe import resolve_experts
 
-            config.experts_plan = resolve_experts("grouped_mm" if self._can_set_experts_implementation() else "eager")
-        candidates = [name for name in LOSS_MAPPING if name in type(self).__name__]
-        self.loss_type = max(candidates, key=len) if candidates else None
+            config.experts_plan = resolve_experts("grouped_mm" if self.supports_experts else "eager")
         if self.can_generate():
             try:
                 self.generation_config = self.generation_config_class.from_model_config(config)
@@ -158,7 +156,7 @@ class ModelBase(_ParallelPlanMixin, PlacementPolicy, nn.Module):
     @classmethod
     def can_generate(cls) -> bool:
         """Detect inherited generation capabilities independently of the model name."""
-        return callable(getattr(cls, "generate", None)) or callable(getattr(cls, "prepare_inputs_for_generation", None))
+        return getattr(cls, "forward_traits", None) is not None
 
     @classmethod
     def is_remote_code(cls) -> bool:
@@ -168,13 +166,7 @@ class ModelBase(_ParallelPlanMixin, PlacementPolicy, nn.Module):
     def is_custom_code(cls) -> bool:
         return True
 
-    supports_experts: bool | None = None
-
-    @classmethod
-    def _can_set_experts_implementation(cls) -> bool:
-        from .moe import EXPERTS_MODULES
-
-        return cls.supports_experts if cls.supports_experts is not None else cls.__module__ in EXPERTS_MODULES
+    supports_experts = False
 
     @classmethod
     def _can_set_attn_implementation(cls) -> bool:
@@ -527,7 +519,7 @@ class ModelBase(_ParallelPlanMixin, PlacementPolicy, nn.Module):
         compile_config = compile_config or self._default_compile_config()
         # A port may use data-dependent control flow. Keep the caller's request
         # intact when sharing it with another model that can compile full graphs.
-        if compile_config.fullgraph and self.supports_fullgraph is False:
+        if compile_config.fullgraph and not self.compile_traits.fullgraph:
             compile_config = replace(compile_config, fullgraph=False)
         if not compile_config.enabled:
             return self.__call__
@@ -557,7 +549,7 @@ class ModelBase(_ParallelPlanMixin, PlacementPolicy, nn.Module):
         if cached is None or cached[0] != policy:
             config = CompileConfig(backend=policy.backend, mode=policy.mode,
                                    dynamic=True if policy.compile_decode and self.compile_traits.decode else None,
-                                   fullgraph=policy.fullgraph and self.supports_fullgraph is not False)
+                                   fullgraph=policy.fullgraph and self.compile_traits.fullgraph)
             cached = (policy, self._compile_generation(config))
             self._prefill_compile_cache = cached
         return cached[1]
@@ -730,8 +722,8 @@ class ModelBase(_ParallelPlanMixin, PlacementPolicy, nn.Module):
                 _initialize(module.bias_v, nn.init.xavier_normal_)
         elif (
             isinstance(module, (nn.GroupNorm, nn.BatchNorm1d, nn.BatchNorm2d, nn.BatchNorm3d))
-            or "LayerNorm" in type(module).__name__
-            or "RMSNorm" in type(module).__name__
+            or isinstance(module, (nn.LayerNorm, nn.RMSNorm))
+            or getattr(module, "initialize_unit_gain", False)
         ):
             if getattr(module, "weight", None) is not None:
                 _initialize(module.weight, nn.init.ones_)
@@ -742,7 +734,7 @@ class ModelBase(_ParallelPlanMixin, PlacementPolicy, nn.Module):
                 _initialize(module.running_var, nn.init.ones_)
                 _initialize(module.num_batches_tracked, nn.init.zeros_)
         elif (
-            "RotaryEmbedding" in type(module).__name__
+            getattr(module, "initialize_rotary_pair", False)
             and hasattr(module, "rope_type")
             and hasattr(module, "inv_freq")
             and hasattr(module, "original_inv_freq")
@@ -878,10 +870,7 @@ class ModelBase(_ParallelPlanMixin, PlacementPolicy, nn.Module):
 
     @property
     def loss_function(self):
-        loss_type = getattr(self, "loss_type", None)
-        if loss_type is None or loss_type not in LOSS_MAPPING:
-            loss_type = "ForCausalLM"
-        return LOSS_MAPPING[loss_type]
+        return LOSS_MAPPING[self.objective]
 
     @staticmethod
     def _is_input_embedding_leaf(module) -> bool:

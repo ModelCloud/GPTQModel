@@ -6,6 +6,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.execution_traits import ForwardTraits
 
 from ..configuration import ModelingConfig
 from ..model_entry import TypedModelBase
@@ -57,6 +58,7 @@ class MusicgenMelodyConfig(MusicgenConfig):
 
 
 class MusicgenForConditionalGeneration(TypedModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, inputs_embeds=True)
     config_class = MusicgenConfig
     decoder_class = MusicgenForCausalLM
     melody = False

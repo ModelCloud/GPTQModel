@@ -6,6 +6,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import Objective
 
 from ..runtime import BaseModelOutput, capture_outputs, merge_with_config_defaults
 from ..wav2vec2.modeling import (
@@ -67,12 +68,14 @@ class SEWModel(Wav2Vec2Model):
 
 
 class SEWForCTC(Wav2Vec2ForCTC):
+    objective = Objective.CTC
     config_class = SEWConfig
     base_model_prefix = "sew"
     acoustic_model_class = SEWModel
 
 
 class SEWForSequenceClassification(Wav2Vec2ForSequenceClassification):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     config_class = SEWConfig
     base_model_prefix = "sew"
     acoustic_model_class = SEWModel

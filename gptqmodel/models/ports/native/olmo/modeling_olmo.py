@@ -8,6 +8,7 @@ from torch.nn import functional as F
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.attention import eager_grouped_attn as eager_attn_forward
 from gptqmodel_torch.attention import repeat_kv
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, CompileTraits, Objective
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
 from gptqmodel_torch.text_traits import PAGED_TEXT
@@ -29,6 +30,8 @@ from .configuration_olmo import OlmoConfig
 
 
 class OlmoLayerNorm(nn.Module):
+    initialize_unit_gain = True
+
     def __init__(self, hidden_size):
         super().__init__()
         self.normalized_shape = (hidden_size,)
@@ -86,7 +89,7 @@ class OlmoModelBase(NativeModelBase):
     supports_gradient_checkpointing = True
     no_split_modules = ["OlmoDecoderLayer"]
     attn_features = SDPA_FLEX | FLASH
-    supports_fullgraph = True
+    compile_traits = CompileTraits(fullgraph=True)
     _can_record_outputs = {"hidden_states": OlmoDecoderLayer, "attentions": OlmoAttn}
 
 
@@ -104,6 +107,7 @@ class OlmoModel(DenseDecoderForward, OlmoModelBase):
 
 
 class OlmoForCausalLM(IndexedCausalLMForward, OlmoModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()
@@ -117,6 +121,7 @@ class OlmoForCausalLM(IndexedCausalLMForward, OlmoModelBase, GenerationMixin):
 
 
 class OlmoForSequenceClassification(GenericForSequenceClassification, OlmoModelBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     def __init__(self, config):
         OlmoModelBase.__init__(self, config)
         self.num_labels = config.labels

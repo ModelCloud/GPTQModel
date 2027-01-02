@@ -6,6 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.nn import rms_norm
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -231,5 +232,6 @@ class BailingHybridModel(BailingHybridModelBase, mla.DeepseekV3Model):
 
 
 class BailingHybridForCausalLM(BailingHybridModelBase, mla.DeepseekV3ForCausalLM):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     decoder_class = BailingHybridModel

@@ -27,6 +27,7 @@ from .model_nodes import describe_text_model
 from .nn import CUDA_PROJECTION_TILE_ROWS, fixed_row_projection, longrope_tables, rotary_cos_sin
 from .nn import apply_rotary as _rotate
 from .outputs import BackboneOutput, DecoderOutput
+from .projection_traits import projection_traits, tile_projection_rows
 
 
 def packed_linear(config, in_features, out_features, group_size, bias):
@@ -34,9 +35,7 @@ def packed_linear(config, in_features, out_features, group_size, bias):
     if group_size is None:
         return nn.Linear(in_features, out_features, bias=bias)
     quant = config["quantization_config"]
-    row_tile_size = CUDA_PROJECTION_TILE_ROWS if config.get("model_type") in (
-        "dory", "k2_horizon", "laguna", "mimo_v2", "mimo_v2_flash", "minicpm3", "minicpm5_moe", "zaya",
-    ) else 0
+    row_tile_size = CUDA_PROJECTION_TILE_ROWS if tile_projection_rows(config) else 0
     if str(quant.get("quant_method") or quant.get("method")).lower() == "gptq":
         from .gptq import GPTQLinear
 
@@ -182,8 +181,8 @@ class _Attn(nn.Module):
         self.scale = None
         self.kv_groups = heads // kv_heads
         width = config["hidden_size"]
-        qwen2 = config["model_type"] in ("dream", "mimo", "qwen2", "qwen2_moe")
-        bias = qwen2 or config.get("attention_bias", False)
+        layout = projection_traits(config, index)
+        bias = layout.qkv_bias
         query_width = heads * head_dim * self.query_projection_multiplier
         key_width = kv_heads * head_dim
         value_width = kv_heads * self.value_head_dim
@@ -196,18 +195,8 @@ class _Attn(nn.Module):
                 self.add_module(self.key_projection_name, packed_linear(config, width, key_width, group, bias))
                 if self.dense_values:
                     self.add_module(self.value_projection_name, packed_linear(config, width, value_width, group, bias))
-        out_bias = config.get("attention_out_bias", False) if config["model_type"] in ("seed_oss", "recurrent_gemma") else (
-            bias and not qwen2 and config["model_type"] not in (
-                "helium", "stablelm", "glm", "glm4", "glm4_moe", "solar_open2", "mimo_v2", "mimo_v2_flash",
-            )
-        )
-        self.add_module(self.output_projection_name, packed_linear(config, heads * self.value_head_dim, width, group, out_bias))
-        self.per_head_qk_norm = config["model_type"] in (
-            "qwen3", "qwen3_moe", "mellum", "apertus", "apertus1p5_text", "doge", "dots1", "lfm3", "flint", "klear", "hy_v3",
-            "brumby",
-        )
-        if config["model_type"] in ("glm4_moe", "solar_open2"):
-            self.per_head_qk_norm = config.get("use_qk_norm", False)
+        self.add_module(self.output_projection_name, packed_linear(config, heads * self.value_head_dim, width, group, layout.output_bias))
+        self.per_head_qk_norm = layout.per_head_qk_norm
         if self.per_head_qk_norm:
             self._init_qk_norms(head_dim, config.get("rms_norm_eps", 1e-6))
 
@@ -770,9 +759,7 @@ class StandaloneQwen3(_StandaloneDecoder):
 class StandaloneMarin(StandaloneQwen3):
     """Accept the Marin registry alias using the publisher's Qwen3 layout."""
 
-    def __init__(self, config):
-        super().__init__({**config, "model_type": "qwen3"})
-        self.config["model_type"] = "marin"
+    family = "marin"
 
 
 class StandaloneMiMo(StandaloneQwen2):

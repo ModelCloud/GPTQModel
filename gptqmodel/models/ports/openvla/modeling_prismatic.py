@@ -15,6 +15,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.openvla_ops import (
     PrismaticProjector,
     action_bounds,
@@ -70,6 +71,7 @@ class PrismaticCausalLMOutputWithPast(CausalLMOutputWithPast):
 
 
 class PrismaticForConditionalGeneration(TypedModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, position_ids=True, inputs_embeds=True)
     visual_preparation = VisualPreparation.PROJECTED_PATCH_INSERTION
     text_traits = PAGED_TEXT
     config_class = PrismaticConfig
@@ -219,6 +221,7 @@ class PrismaticForConditionalGeneration(TypedModelBase, GenerationMixin):
 
 
 class OpenVLAForActionPrediction(PrismaticForConditionalGeneration):
+    forward_traits = ForwardTraits(attention_mask=True, position_ids=True, inputs_embeds=True)
     text_traits = PAGED_TEXT
     config_class = OpenVLAConfig
 

@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD, TOKEN_FORWARD
 from gptqmodel_torch.inkling_ops import (
     InklingRelativeLogits,
     InklingRouter,
@@ -413,6 +414,7 @@ class InklingModel(InklingModelBase):
 
 
 class InklingForCausalLM(InklingModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = InklingTextConfig
     model_class = InklingTextModel
@@ -471,6 +473,7 @@ class InklingForCausalLM(InklingModelBase, GenerationMixin):
 
 
 class InklingForConditionalGeneration(InklingForCausalLM):
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     config_class = InklingConfig
     input_modalities = ("image", "text", "audio")

@@ -5,6 +5,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.model_nodes import inherit_module_node
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -100,6 +101,7 @@ class GPTNeoXJapaneseModel(GPTNeoXModelBase):
 
 
 class GPTNeoXJapaneseForCausalLM(GPTNeoXModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = GPTNeoXJapaneseConfig
     base_model_prefix = "gpt_neox_japanese"

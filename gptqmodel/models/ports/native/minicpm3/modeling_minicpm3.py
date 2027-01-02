@@ -7,6 +7,7 @@ from math import sqrt
 import torch
 from torch import nn
 
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, Objective
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import CausalLMOutputWithPast, can_return_tuple, slice_logits_to_keep
@@ -89,6 +90,7 @@ class MiniCPM3Model(MiniCPM3ModelBase, granite.GraniteModel):
 
 
 class MiniCPM3ForCausalLM(MiniCPM3ModelBase, granite.GraniteForCausalLM):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     model_class = MiniCPM3Model
 
@@ -128,6 +130,7 @@ class MiniCPM3ForCausalLM(MiniCPM3ModelBase, granite.GraniteForCausalLM):
 
 
 class MiniCPM3ForSequenceClassification(MiniCPM3ModelBase, MistralForSequenceClassification):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     decoder_class = MiniCPM3Model
 
 

@@ -5,6 +5,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import Objective
 
 from ..configuration import ModelingConfig
 from ..native.roberta.modeling_roberta import RobertaEncoder, RobertaModelBase
@@ -121,6 +122,7 @@ class DistilBertTaskModel(RobertaModelBase):
 
 
 class DistilBertForMaskedLM(DistilBertTaskModel):
+    objective = Objective.MASKED_LM
     _tied_weights_keys = {"vocab_projector.weight": "distilbert.embeddings.token_embedding.weight"}
 
     def __init__(self, config):
@@ -172,6 +174,7 @@ class DistilBertForMultipleChoice(DistilBertPooledClassifier):
 
 
 class DistilBertForSequenceClassification(DistilBertPooledClassifier):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config, config.labels)
 
@@ -188,6 +191,7 @@ class DistilBertForSequenceClassification(DistilBertPooledClassifier):
 
 
 class DistilBertForTokenClassification(DistilBertTaskModel):
+    objective = Objective.TOKEN_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config)
         self.dropout = nn.Dropout(config.dropout)
@@ -207,6 +211,7 @@ class DistilBertForTokenClassification(DistilBertTaskModel):
 
 
 class DistilBertForQuestionAnswering(DistilBertTaskModel):
+    objective = Objective.QUESTION_ANSWERING
     def __init__(self, config):
         super().__init__(config)
         if config.labels != 2:

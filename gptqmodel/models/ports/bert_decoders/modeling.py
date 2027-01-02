@@ -5,6 +5,7 @@ from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.bert_layers import BertPredictionTransform, CharacterEmbeddings, RemBertPredictionHead
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..native.roberta.configuration_roberta import RobertaConfig
@@ -244,6 +245,7 @@ class BertPredictionHead(nn.Module):
 
 
 class _Decoder(RobertaModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     backbone_class = _Backbone
     head_path = "lm_head"
     base_model_prefix = "roberta"
@@ -328,21 +330,25 @@ class _Decoder(RobertaModelBase, GenerationMixin):
 
 
 class RobertaForCausalLM(_Decoder):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = RobertaConfig
 
 
 class CamembertForCausalLM(_Decoder):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = CamembertConfig
 
 
 class XLMRobertaForCausalLM(_Decoder):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = XLMRobertaConfig
 
 
 class Data2VecTextForCausalLM(_Decoder):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = Data2VecTextConfig
     base_model_prefix = "data2vec_text"
@@ -353,6 +359,7 @@ class Data2VecTextForCausalLM(_Decoder):
 
 
 class BertLMHeadModel(_Decoder):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = BertConfig
     head_path = "cls.predictions"
@@ -364,6 +371,7 @@ class BertLMHeadModel(_Decoder):
 
 
 class BertGenerationDecoder(_Decoder):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = BertGenerationConfig
     base_model_prefix = "bert"
@@ -374,6 +382,7 @@ class BertGenerationDecoder(_Decoder):
 
 
 class ErnieForCausalLM(BertLMHeadModel):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = ErnieConfig
     base_model_prefix = "ernie"
@@ -384,6 +393,7 @@ class ErnieForCausalLM(BertLMHeadModel):
 
 
 class ElectraForCausalLM(_Decoder):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = ElectraConfig
     head_path = "generator_lm_head"
@@ -392,6 +402,7 @@ class ElectraForCausalLM(_Decoder):
 
 
 class BigBirdForCausalLM(BertLMHeadModel):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = BigBirdConfig
 
@@ -402,6 +413,7 @@ class BigBirdForCausalLM(BertLMHeadModel):
 
 
 class RoFormerForCausalLM(BertLMHeadModel):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = RoFormerConfig
     base_model_prefix = "roformer"
@@ -412,6 +424,7 @@ class RoFormerForCausalLM(BertLMHeadModel):
 
 
 class RemBertForCausalLM(BertLMHeadModel):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = RemBertConfig
     base_model_prefix = "rembert"
@@ -419,11 +432,13 @@ class RemBertForCausalLM(BertLMHeadModel):
 
 
 class MegatronBertForCausalLM(BertLMHeadModel):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = MegatronBertConfig
 
 
 class RobertaPreLayerNormForCausalLM(_Decoder):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = RobertaPreLayerNormConfig
     base_model_prefix = "roberta_prelayernorm"
@@ -434,11 +449,13 @@ class RobertaPreLayerNormForCausalLM(_Decoder):
 
 
 class XLMRobertaXLForCausalLM(_Decoder):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = XLMRobertaXLConfig
 
 
 class RoCBertForCausalLM(BertLMHeadModel):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = RoCBertConfig
     base_model_prefix = "roc_bert"
@@ -465,5 +482,6 @@ class RoCBertForCausalLM(BertLMHeadModel):
 
 
 class XmodForCausalLM(_Decoder):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = XmodConfig

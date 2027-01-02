@@ -117,13 +117,15 @@
          self,
 --- a/whisper/generation_whisper.py
 +++ b/whisper/generation_whisper.py
-@@ -23,20 +23,19 @@
+@@ -23,20 +23,21 @@
  import torch.nn.functional as F
  from torch import nn
  
 -from ...runtime import EncoderDecoderCache
 -
 -from ...runtime import GenerationConfig, GenerationMixin
++from gptqmodel_torch.execution_traits import ForwardTraits
++
  from ...runtime import (
 +    BaseModelOutput,
 +    EncoderDecoderCache,
@@ -144,7 +146,15 @@
  from .tokenization_whisper import TASK_IDS, TO_LANGUAGE_CODE
  
  
-@@ -253,7 +252,7 @@
+@@ -241,6 +242,7 @@
+ 
+ 
+ class WhisperGenerationMixin(GenerationMixin):
++    forward_traits = ForwardTraits(inputs_embeds=True)
+     def _extract_token_timestamps(
+         self, generate_outputs, alignment_heads, time_precision=0.02, num_frames=None, num_input_ids=None
+     ):
+@@ -253,7 +255,7 @@
              tensor containing the timestamps in seconds for each predicted token
          """
          # Create a list with `decoder_layers` elements, each a tensor of shape
@@ -153,7 +163,7 @@
          cross_attentions = []
          for i in range(self.config.decoder_layers):
              cross_attentions.append(torch.cat([x[i] for x in generate_outputs.cross_attentions], dim=2))
-@@ -383,8 +382,6 @@
+@@ -383,8 +385,6 @@
  
          return timestamps
  
@@ -162,7 +172,7 @@
      def generate(
          self,
          input_features: torch.Tensor | None = None,
-@@ -604,7 +601,7 @@
+@@ -604,7 +604,7 @@
  
          The `monitor_progress` callback can be used to monitor the progress of the transcription:
          ```python
@@ -171,7 +181,7 @@
  
          >>> # prepare inputs like above
  
-@@ -651,6 +648,12 @@
+@@ -651,6 +651,12 @@
          ```
  
          """
@@ -184,7 +194,7 @@
          # 1. prepare generation config
          generation_config, kwargs = self._prepare_generation_config(generation_config, **kwargs)
  
-@@ -709,7 +712,7 @@
+@@ -709,7 +715,7 @@
          # `output_attentions` is deprecated - we force eager attention if this feature is
          # indirectly requested, e.g. through return_token_timestamps
          if return_token_timestamps:
@@ -193,7 +203,7 @@
  
          # 3. Retrieve logits processors
          device = kwargs["encoder_outputs"][0].device if "encoder_outputs" in kwargs else input_features.device
-@@ -1029,13 +1032,15 @@
+@@ -1029,13 +1035,15 @@
                          generate_kwargs["encoder_outputs"], (0, 0, 0, 0, 0, batch_size - cur_bsz), value=0
                      )
  
@@ -210,7 +220,7 @@
                  generation_config=generation_config,
                  logits_processor=logits_processor,
                  stopping_criteria=stopping_criteria,
-@@ -1096,7 +1101,7 @@
+@@ -1096,7 +1104,7 @@
                      i,
                      logits_processor,
                      generation_config,
@@ -219,7 +229,7 @@
                      temperature,
                  )
  
-@@ -1430,7 +1435,7 @@
+@@ -1430,7 +1438,7 @@
              # BC for models missing the `no_timestamps_token_id` in the generation config when generating short-form
              # with no timestamps. We set the timestamp begin token larger than the vocab size, such that the
              # timestamp condition is never met in the decoding loop

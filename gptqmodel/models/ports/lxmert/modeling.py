@@ -7,6 +7,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.bert_layers import BertPredictionTransform
+from gptqmodel_torch.execution_traits import Objective
 
 from ..native.roberta.modeling_roberta import RobertaAttn, RobertaLayer, RobertaModel, RobertaModelBase
 from ..runtime import ModelOutput, can_return_tuple
@@ -103,6 +104,7 @@ class LxmertAnswerBase(RobertaModelBase):
 
 
 class LxmertForQuestionAnswering(LxmertAnswerBase):
+    objective = Objective.QUESTION_ANSWERING
     def __init__(self, config):
         super().__init__(config)
         self.post_init()

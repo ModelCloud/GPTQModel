@@ -9,6 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.execution_traits import Objective
 
 from ..model_entry import TypedModelBase
 from ..runtime import BaseModelOutputWithPooling, ImageClassifierOutput, can_return_tuple
@@ -142,6 +143,7 @@ class MobileViTModel(ExpandedMobileViT):
 
 
 class MobileViTForImageClassification(ExpandedMobileViT):
+    objective = Objective.IMAGE_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config)
         self.classifier = nn.Linear(config.neck_hidden_sizes[-1], config.num_labels)
@@ -197,6 +199,7 @@ class DeepLabHead(nn.Module):
 
 
 class MobileViTForSemanticSegmentation(MobileViTBase):
+    objective = Objective.SEMANTIC_SEGMENTATION
     def __init__(self, config):
         super().__init__(config)
         self.segmentation_head = DeepLabHead(config)

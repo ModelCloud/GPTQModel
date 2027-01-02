@@ -8,6 +8,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD, CompileTraits
 from gptqmodel_torch.pixtral_layers import Mistral3MultiModalProjector, Mistral3PatchMerger  # noqa: F401
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -51,7 +52,7 @@ class Mistral3ModelBase(NativeModelBase):
     input_modalities = ("image", "text")
     supports_gradient_checkpointing = True
     attn_features = SDPA_FLEX | FLASH
-    supports_fullgraph = True
+    compile_traits = CompileTraits(fullgraph=True)
 
 
 class Mistral3Model(Mistral3ModelBase):
@@ -117,6 +118,7 @@ class Mistral3Model(Mistral3ModelBase):
 
 
 class Mistral3ForConditionalGeneration(Mistral3ModelBase, GenerationMixin):
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head(pipeline=False, fsdp=False)

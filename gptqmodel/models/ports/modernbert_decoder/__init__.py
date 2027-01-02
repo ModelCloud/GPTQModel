@@ -4,6 +4,7 @@
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import ForwardTraits, Objective
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..configuration import ModelingConfig
@@ -178,6 +179,7 @@ class ModernBertPredictionHead(nn.Module):
 
 
 class ModernBertDecoderForCausalLM(Gemma3ModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(logits_to_keep=True, inputs_embeds=True)
     text_traits = PAGED_TEXT
     input_modalities = ("text",)
     config_class = ModernBertDecoderConfig
@@ -207,6 +209,7 @@ class ModernBertDecoderForCausalLM(Gemma3ModelBase, GenerationMixin):
 
 
 class ModernBertDecoderForSequenceClassification(GenericForSequenceClassification, Gemma3ModelBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     config_class = ModernBertDecoderConfig
     base_model_class = ModernBertDecoderModel
     input_modalities = ("text",)

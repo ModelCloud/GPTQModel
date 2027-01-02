@@ -6,6 +6,7 @@
 from torch import nn
 
 from gptqmodel.utils.leapquant import LeapQuantGenerationMixin
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD, TOKEN_FORWARD, Objective
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import BaseModelOutputWithPooling, GenericForSequenceClassification, GenericForTokenClassification
@@ -67,9 +68,7 @@ class Qwen3_5DecoderLayer(HybridDecoderLayer):
 
 
 class Qwen3_5ModelBase(HybridModelBase):
-    @classmethod
-    def _can_set_experts_implementation(cls):
-        return False
+    supports_experts = False
 
     config_class = Qwen3_5Config
     no_split_modules = ["Qwen3_5DecoderLayer", "Qwen3_5VisionBlock"]
@@ -85,6 +84,7 @@ class Qwen3_5TextModel(HybridTextModel, Qwen3_5ModelBase):
 
 
 class Qwen3_5ForCausalLM(LeapQuantGenerationMixin, Qwen2ForCausalLM, Qwen3_5ModelBase):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = Qwen3_5TextConfig
     no_split_modules = Qwen3_5ModelBase.no_split_modules
@@ -142,6 +142,7 @@ class Qwen3_5Model(Qwen3VLModel, Qwen3_5ModelBase):
 
 
 class Qwen3_5ForConditionalGeneration(LeapQuantGenerationMixin, Qwen3VLForConditionalGeneration, Qwen3_5ModelBase):
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     config_class = Qwen3_5Config
     no_split_modules = Qwen3_5ModelBase.no_split_modules
@@ -149,6 +150,7 @@ class Qwen3_5ForConditionalGeneration(LeapQuantGenerationMixin, Qwen3VLForCondit
 
 
 class Qwen3_5TextForSequenceClassification(GenericForSequenceClassification, Qwen3_5ModelBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     config_class = Qwen3_5TextConfig
 
     def __init__(self, config):
@@ -160,6 +162,7 @@ class Qwen3_5TextForSequenceClassification(GenericForSequenceClassification, Qwe
 
 
 class Qwen3_5ForSequenceClassification(GenericForSequenceClassification, Qwen3_5ModelBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     config_class = Qwen3_5Config
 
     def __init__(self, config):
@@ -171,6 +174,7 @@ class Qwen3_5ForSequenceClassification(GenericForSequenceClassification, Qwen3_5
 
 
 class Qwen3_5ForTokenClassification(GenericForTokenClassification, Qwen3_5ModelBase):
+    objective = Objective.TOKEN_CLASSIFICATION
     config_class = Qwen3_5TextConfig
 
     def __init__(self, config):

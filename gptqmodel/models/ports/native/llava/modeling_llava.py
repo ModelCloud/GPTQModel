@@ -6,6 +6,7 @@ from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD, CompileTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
@@ -47,7 +48,7 @@ class LlavaModelBase(NativeModelBase):
     input_modalities = ("image", "text")
     supports_gradient_checkpointing = True
     attn_features = SDPA | FLASH
-    supports_fullgraph = True
+    compile_traits = CompileTraits(fullgraph=True)
 
 
 class LlavaModel(ImageTokenDecoder, LlavaModelBase):
@@ -108,6 +109,7 @@ class LlavaModel(ImageTokenDecoder, LlavaModelBase):
 
 
 class LlavaForConditionalGeneration(ImageTokenGeneration, LlavaModelBase, GenerationMixin):
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     decoder_type = LlavaModel
     output_type = LlavaCausalLMOutputWithPast

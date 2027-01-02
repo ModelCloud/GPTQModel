@@ -7,6 +7,7 @@ from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, CompileTraits, Objective
 from gptqmodel_torch.gptj_ops import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.gptj_ops import create_sinusoidal_positions as create_sinusoidal_positions
 from gptqmodel_torch.gptj_ops import eager_attn_forward
@@ -141,7 +142,7 @@ class GPTJModelBase(NativeModelBase):
 
     no_split_modules = ["GPTJBlock"]
     attn_features = SDPA_FLEX | FLASH
-    supports_fullgraph = True
+    compile_traits = CompileTraits(fullgraph=True)
     _can_record_outputs = {"hidden_states": GPTJBlock, "attentions": GPTJAttn}
 
 
@@ -205,6 +206,7 @@ class GPTJModel(GPTJModelBase):
 
 
 class GPTJForCausalLM(GPTJModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head(fsdp=False)
@@ -254,6 +256,7 @@ class GPTJForCausalLM(GPTJModelBase, GenerationMixin):
 
 
 class GPTJForSequenceClassification(GenericForSequenceClassification, GPTJModelBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     base_model_prefix = "transformer"
 
     def __init__(self, config):
@@ -265,6 +268,7 @@ class GPTJForSequenceClassification(GenericForSequenceClassification, GPTJModelB
 
 
 class GPTJForQuestionAnswering(GenericForQuestionAnswering, GPTJModelBase):
+    objective = Objective.QUESTION_ANSWERING
     base_model_prefix = "transformer"
 
     def __init__(self, config):

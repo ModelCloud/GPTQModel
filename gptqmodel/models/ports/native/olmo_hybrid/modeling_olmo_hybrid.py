@@ -3,6 +3,7 @@
 """OLMo decoder alternating gated delta recurrence and post-normalized attention."""
 from torch import nn
 
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.olmo_hybrid import OlmoGatedDeltaNet
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -91,6 +92,7 @@ class OlmoHybridModel(OlmoHybridModelBase):
 
 
 class OlmoHybridForCausalLM(OlmoHybridModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     forward = olmo.Olmo2ForCausalLM.forward
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}

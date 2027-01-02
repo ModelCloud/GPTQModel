@@ -9,6 +9,7 @@ from torch.nn import functional as F
 from gptqmodel.capabilities import FEATURE, FLASH
 from gptqmodel.utils.leapquant import LeapQuantGenerationMixin, make_leapquant_cache, validate_leapquant_inputs
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.router_loss import load_balancing_loss_func
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -59,6 +60,8 @@ class Glm5NextTextTopkRouter(core.DeepseekV3TopkRouter):
 
 
 class Glm5NextModelBase(core.DeepseekV3ModelBase):
+    supports_experts = True
+
     strict_fp32_patterns = [
         "e_score_correction_bias",
         "router.weight",
@@ -604,6 +607,7 @@ class Glm5NextModel(Glm5NextModelBase, CompositeModel):
 
 
 class Glm5NextForConditionalGeneration(LeapQuantGenerationMixin, Glm5NextModelBase, ConditionalGeneration):
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     composite_class = Glm5NextModel
     output_class = MultimodalMoeCausalLMOutputWithPast

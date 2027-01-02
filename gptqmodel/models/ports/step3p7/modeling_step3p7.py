@@ -16,6 +16,7 @@ from torch import nn
 from gptqmodel.capabilities import SDPA_FLEX
 from gptqmodel.utils.deterministic_order import deterministic_topk
 from gptqmodel_torch.attention import eager_gqa_forward
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, CompileTraits
 from gptqmodel_torch.model_nodes import describe_multimodal_model, describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import apply_partial_rotary_pos_emb
 from gptqmodel_torch.norm import offset_rms
@@ -75,6 +76,8 @@ def eager_attn_forward(
 
 
 class Step3p7RMSNorm(nn.Module):
+    initialize_unit_gain = True
+
     def __init__(self, hidden_size: int, eps: float = 1e-5):
         super().__init__()
         self.weight = nn.Parameter(torch.ones(hidden_size))
@@ -561,13 +564,15 @@ class Step3p7DecoderLayer(GradientCheckpointingLayer):
 
 
 class Step3p7TextModelBase(TypedModelBase):
+    supports_experts = True
+
     config_class = Step3p7TextConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
     no_split_modules = ["Step3p7DecoderLayer"]
     placement_skip_keys = ["cache"]
     attn_features = SDPA_FLEX
-    supports_fullgraph = False
+    compile_traits = CompileTraits(fullgraph=False)
     strict_fp32_patterns = ["router_bias"]
     _can_record_outputs = {
         "hidden_states": Step3p7DecoderLayer,
@@ -838,6 +843,8 @@ class Step3p7VisionBlock(GradientCheckpointingLayer):
 
 
 class Step3p7VisionModelBase(TypedModelBase):
+    supports_experts = True
+
     config_class = Step3p7VisionConfig
     base_model_prefix = "vision_model"
     supports_gradient_checkpointing = True
@@ -966,6 +973,8 @@ class Step3p7VisionModel(Step3p7VisionModelBase):
 
 
 class Step3p7Model(TypedModelBase):
+    supports_experts = True
+
     config_class = Step3p7Config
     base_model_prefix = "model"
     no_split_modules = ["Step3p7DecoderLayer", "Step3p7VisionBlock"]
@@ -1158,6 +1167,9 @@ class Step3p7Model(TypedModelBase):
 
 
 class Step3p7ForConditionalGeneration(TypedModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
+    supports_experts = True
+
     text_traits = PAGED_TEXT
     config_class = Step3p7Config
     base_model_prefix = "model"

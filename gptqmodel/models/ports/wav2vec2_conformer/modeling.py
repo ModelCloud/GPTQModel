@@ -11,6 +11,7 @@ from torch.nn import functional as F
 from gptqmodel.capabilities import FEATURE
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import encoder_eager_attn
+from gptqmodel_torch.execution_traits import Objective
 from gptqmodel_torch.nn import apply_rotary
 
 from ..rotary import SPLIT_HALF, RotaryEmbedding
@@ -218,6 +219,7 @@ class Wav2Vec2ConformerModel(Wav2Vec2Model):
 
 
 class Wav2Vec2ConformerForCTC(Wav2Vec2ForCTC):
+    objective = Objective.CTC
     config_class = Wav2Vec2ConformerConfig
     base_model_prefix = "wav2vec2_conformer"
     acoustic_model_class = Wav2Vec2ConformerModel
@@ -228,6 +230,7 @@ class Wav2Vec2ConformerForCTC(Wav2Vec2ForCTC):
 
 
 class Wav2Vec2ConformerForSequenceClassification(Wav2Vec2ForSequenceClassification):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     config_class = Wav2Vec2ConformerConfig
     base_model_prefix = "wav2vec2_conformer"
     acoustic_model_class = Wav2Vec2ConformerModel

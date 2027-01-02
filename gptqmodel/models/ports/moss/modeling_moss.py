@@ -14,6 +14,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import EAGER
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...dispatch import is_dispatch_cache
@@ -240,6 +241,7 @@ class MossModel(MossModelBase):
 
 
 class MossForCausalLM(MossModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
 

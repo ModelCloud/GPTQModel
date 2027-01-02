@@ -12,6 +12,7 @@ from torch.nn import LayerNorm
 
 from gptqmodel.capabilities import FLASH, SDPA
 from gptqmodel_torch.attention import eager_attn as eager_attn_forward
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.nn import rotate_adjacent_pairs as rotate_half
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -1181,6 +1182,7 @@ class MageVLModel(MageVLModelBase):
 
 @auto_docstring
 class MageVLForConditionalGeneration(MageVLModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
     # Reference: fix gemma3 grad acc #37208

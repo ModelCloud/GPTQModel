@@ -7,6 +7,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import FEATURE, SDPA
+from gptqmodel_torch.execution_traits import Objective
 
 from ..donut.modeling import DonutVisionEncoder
 from ..model_entry import TypedModelBase
@@ -58,6 +59,7 @@ class SwinModel(SwinBackboneModel):
 
 
 class SwinForImageClassification(SwinBackboneModel):
+    objective = Objective.IMAGE_CLASSIFICATION
     def __init__(self, config):
         super().__init__(config)
         self.classifier = nn.Linear(config.hidden_size, config.num_labels)

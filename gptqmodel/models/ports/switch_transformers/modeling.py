@@ -6,6 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..t5.modeling import T5MLP, T5Decoder, T5Encoder, T5ForConditionalGeneration, T5Layer, T5Model
@@ -80,6 +81,7 @@ class SwitchTransformersModel(T5Model):
 
 
 class SwitchTransformersForConditionalGeneration(T5ForConditionalGeneration):
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True, inputs_embeds=True)
     text_traits = PAGED_TEXT
     config_class = SwitchTransformersConfig
     no_split_modules = ["SwitchLayer"]

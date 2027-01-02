@@ -3,6 +3,7 @@
 """GLM mixture-of-experts decoder built on the shared grouped router and expert kernels."""
 
 from gptqmodel.capabilities import FEATURE, FLASH
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.mla import scaled_index_scores
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -106,6 +107,7 @@ class GlmMoeDsaModel(GlmMoeDsaModelBase, indexed.DeepseekV32Model):
 
 
 class GlmMoeDsaForCausalLM(GlmMoeDsaModelBase, core.DeepseekV3ForCausalLM):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     decoder_class = GlmMoeDsaModel
 

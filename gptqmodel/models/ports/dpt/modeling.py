@@ -8,6 +8,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import FEATURE
+from gptqmodel_torch.execution_traits import Objective
 
 from ..depth_anything.modeling import (
     DepthAnythingOutput,
@@ -132,6 +133,7 @@ class DPTMaskHead(nn.Module):
 
 
 class DPTForSemanticSegmentation(DPTModelBase):
+    objective = Objective.SEMANTIC_SEGMENTATION
     neck_class = DPTMaskNeck
     _normalize_checkpoint_state_dict = staticmethod(partial(normalize_checkpoint_state, translate=segmentation_key))
 

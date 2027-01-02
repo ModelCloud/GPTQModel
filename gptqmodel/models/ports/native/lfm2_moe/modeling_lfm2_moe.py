@@ -6,6 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import MoeCausalLMOutputWithPast, MoeModelOutputWithPast, OutputRecorder, use_experts_implementation
@@ -86,9 +87,7 @@ class Lfm2MoeDecoderLayer(Lfm2DecoderLayer):
 
 
 class Lfm2MoeModelBase(Lfm2ModelBase):
-    @classmethod
-    def _can_set_experts_implementation(cls):
-        return True
+    supports_experts = True
 
     config_class = Lfm2MoeConfig
     _can_record_outputs = {
@@ -107,12 +106,15 @@ class Lfm2MoeModelBase(Lfm2ModelBase):
 
 
 class Lfm2MoeModel(Lfm2Model, Lfm2MoeModelBase):
+    supports_experts = True
     config_class = Lfm2MoeConfig
     layer_class = Lfm2MoeDecoderLayer
     output_class = MoeModelOutputWithPast
 
 
 class Lfm2MoeForCausalLM(Lfm2ForCausalLM, Lfm2MoeModelBase):
+    supports_experts = True
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = Lfm2MoeConfig
     model_class = Lfm2MoeModel

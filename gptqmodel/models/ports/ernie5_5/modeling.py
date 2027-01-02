@@ -8,7 +8,9 @@ from dataclasses import dataclass
 
 import torch
 
+from gptqmodel_torch.cache_traits import MODEL_CACHE
 from gptqmodel_torch.ernie5_5.model import ErnieBackbone
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..model_entry import TypedModelBase
@@ -25,7 +27,8 @@ class ErnieCausalLMOutput(CausalLMOutputWithPast):
 
 
 class Ernie5_5ForCausalLM(ErnieBackbone, TypedModelBase, GenerationMixin):
-    supports_default_dynamic_cache = False
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True, inputs_embeds=True)
+    cache_traits = MODEL_CACHE
     text_traits = PAGED_TEXT
     config_class = Ernie5_5Config
     no_split_modules = ["ErnieDecoderLayer", "ErnieDraftLayer"]

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Qwen2VL multimodal encoder and decoder."""
 
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from .._qwen2_multimodal import CompositeModel, ConditionalGeneration, MultimodalTextModel
@@ -30,6 +31,7 @@ class Qwen2VLModel(CompositeModel, Qwen2VLModelBase):
 
 
 class Qwen2VLForConditionalGeneration(ConditionalGeneration, Qwen2VLModelBase):
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     config_class = Qwen2VLConfig
     composite_class = Qwen2VLModel

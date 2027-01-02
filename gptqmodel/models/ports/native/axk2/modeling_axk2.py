@@ -8,6 +8,7 @@ from torch.nn import functional as F
 
 from gptqmodel_torch.attention import split_gated_query
 from gptqmodel_torch.axk2 import _AXK2GatedNorm, _AXK2GateMLP
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, Objective
 from gptqmodel_torch.mla import scaled_index_scores
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -167,13 +168,16 @@ class AXK2Model(AXK2ModelBase, indexed.DeepseekV32Model):
 
 
 class AXK2ForCausalLM(AXK2ModelBase, mla.DeepseekV3ForCausalLM):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     decoder_class = AXK2Model
 
 
 class AXK2ForSequenceClassification(AXK2ModelBase, mistral.MistralForSequenceClassification):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     decoder_class = AXK2Model
 
 
 class AXK2ForTokenClassification(AXK2ModelBase, mistral.MistralForTokenClassification):
+    objective = Objective.TOKEN_CLASSIFICATION
     decoder_class = AXK2Model

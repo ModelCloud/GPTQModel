@@ -6,6 +6,7 @@ import math
 import torch
 from torch import nn
 
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 from gptqmodel_torch.trocr_positions import TokenPositions as _TokenPositions
 
@@ -149,6 +150,7 @@ class _Decoder(BartModelBase):
 
 
 class DecoderForCausalLM(BartModelBase, GenerationMixin):
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True, inputs_embeds=True)
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.decoder.token_embedding.weight"}
     no_split_modules = ["BartDecoderLayer", "XGLMDecoderLayer"]
@@ -190,47 +192,56 @@ class DecoderForCausalLM(BartModelBase, GenerationMixin):
 
 
 class BigBirdPegasusForCausalLM(DecoderForCausalLM):
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True, inputs_embeds=True)
     text_traits = PAGED_TEXT
     _tied_weights_keys = None
     config_class = BigBirdPegasusConfig
 
 
 class BlenderbotForCausalLM(DecoderForCausalLM):
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True, inputs_embeds=True)
     text_traits = PAGED_TEXT
     config_class = BlenderbotConfig
 
 
 class BlenderbotSmallForCausalLM(DecoderForCausalLM):
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True, inputs_embeds=True)
     text_traits = PAGED_TEXT
     config_class = BlenderbotSmallConfig
 
 
 class MarianForCausalLM(DecoderForCausalLM):
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True, inputs_embeds=True)
     text_traits = PAGED_TEXT
     config_class = MarianConfig
 
 
 class MBartForCausalLM(DecoderForCausalLM):
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True, inputs_embeds=True)
     text_traits = PAGED_TEXT
     config_class = MBartConfig
 
 
 class MvpForCausalLM(DecoderForCausalLM):
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True, inputs_embeds=True)
     text_traits = PAGED_TEXT
     config_class = MvpConfig
 
 
 class PegasusForCausalLM(DecoderForCausalLM):
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True, inputs_embeds=True)
     text_traits = PAGED_TEXT
     config_class = PegasusConfig
 
 
 class PLBartForCausalLM(DecoderForCausalLM):
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True, inputs_embeds=True)
     text_traits = PAGED_TEXT
     config_class = PLBartConfig
 
 
 class TrOCRForCausalLM(DecoderForCausalLM):
+    forward_traits = ForwardTraits(attention_mask=True, logits_to_keep=True, inputs_embeds=True)
     text_traits = PAGED_TEXT
     config_class = TrOCRConfig
     head_name = "output_projection"

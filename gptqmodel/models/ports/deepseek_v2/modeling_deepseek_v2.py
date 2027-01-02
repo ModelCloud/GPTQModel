@@ -14,6 +14,7 @@ from functools import wraps
 import torch
 from torch import nn
 
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, CompileTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..native.deepseek_v2.modeling_deepseek_v2 import (
@@ -162,7 +163,7 @@ class DeepseekV2DecoderLayer(NativeDeepseekV2DecoderLayer):
 class _NativeCheckpointLayout:
     # Cache rollback uses eager Python metadata snapshots; do not inherit the
     # native fullgraph/static-cache generation capability advertisement.
-    supports_fullgraph = False
+    compile_traits = CompileTraits(fullgraph=False)
     # Legacy V2 checkpoints keep router weights in the requested checkpoint dtype.
     strict_fp32_patterns = []
 
@@ -201,6 +202,7 @@ class DeepseekV2Model(_NativeCheckpointLayout, NativeDeepseekV2Model):
 
 
 class DeepseekV2ForCausalLM(_NativeCheckpointLayout, NativeDeepseekV2ForCausalLM):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = DeepseekV2Config
 

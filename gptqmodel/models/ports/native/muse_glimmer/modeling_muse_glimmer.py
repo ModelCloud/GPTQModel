@@ -8,6 +8,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.nn import rms_norm, rms_norm_with_float32_gain
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -36,6 +37,8 @@ from .configuration_muse_glimmer import MuseGlimmerConfig, MuseGlimmerTextConfig
 
 
 class MuseGlimmerRMSNorm(nn.Module):
+    initialize_unit_gain = True
+
     def __init__(self, size, eps, with_scale=False):
         super().__init__()
         self.eps = eps
@@ -393,6 +396,7 @@ class MuseGlimmerModel(Lfm3VlModel, MuseGlimmerModelBase):
 
 
 class MuseGlimmerForConditionalGeneration(Lfm3VlForConditionalGeneration, MuseGlimmerModelBase):
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     config_class = MuseGlimmerConfig
     model_class = MuseGlimmerModel

@@ -67,6 +67,8 @@ class V41PackedLinear(nn.Module):
 
 
 class V41RMSNorm(nn.Module):
+    initialize_unit_gain = True
+
     def __init__(self, width, eps, dtype):
         super().__init__()
         self.eps = eps

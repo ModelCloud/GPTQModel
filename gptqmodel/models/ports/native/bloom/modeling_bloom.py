@@ -8,6 +8,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import EAGER
 from gptqmodel_torch.attention import alibi_key_padding
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, Objective
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
@@ -176,6 +177,7 @@ class BloomModel(BloomModelBase):
 
 
 class BloomForCausalLM(TransformerCausalLMForward, BloomModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()
@@ -189,6 +191,7 @@ class BloomForCausalLM(TransformerCausalLMForward, BloomModelBase, GenerationMix
 
 
 class BloomForSequenceClassification(GenericForSequenceClassification, BloomModelBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     base_model_prefix = "transformer"
 
     def __init__(self, config):
@@ -200,6 +203,7 @@ class BloomForSequenceClassification(GenericForSequenceClassification, BloomMode
 
 
 class BloomForTokenClassification(GenericForTokenClassification, BloomModelBase):
+    objective = Objective.TOKEN_CLASSIFICATION
     base_model_prefix = "transformer"
 
     def __init__(self, config):
@@ -216,6 +220,7 @@ class BloomForTokenClassification(GenericForTokenClassification, BloomModelBase)
 
 
 class BloomForQuestionAnswering(GenericForQuestionAnswering, BloomModelBase):
+    objective = Objective.QUESTION_ANSWERING
     base_model_prefix = "transformer"
 
     def __init__(self, config):

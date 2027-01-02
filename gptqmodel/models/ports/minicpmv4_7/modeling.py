@@ -5,6 +5,7 @@ from collections import deque
 
 import torch
 
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..native.minicpmv4_6.modeling_minicpmv4_6 import MiniCPMV4_6ForConditionalGeneration, MiniCPMV4_6Model
@@ -105,6 +106,7 @@ class MiniCPMV4_7Model(MiniCPMV4_6Model):
 
 
 class MiniCPMV4_7ForConditionalGeneration(MiniCPMV4_6ForConditionalGeneration):
+    forward_traits = ForwardTraits(attention_mask=True, position_ids=True, logits_to_keep=True, mm_encoder_outputs=True)
     text_traits = PAGED_TEXT
     config_class = MiniCPMV4_7Config
     decoder_type = MiniCPMV4_7Model

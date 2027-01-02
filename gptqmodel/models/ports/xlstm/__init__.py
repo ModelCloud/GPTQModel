@@ -4,6 +4,8 @@
 
 from torch import nn
 
+from gptqmodel_torch.cache_traits import MODEL_CACHE
+from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import StateLayout, TextTraits
 from gptqmodel_torch.xlstm_blocks import FeedForward as FeedForward
 from gptqmodel_torch.xlstm_blocks import MatrixMemory as MatrixMemory
@@ -50,6 +52,8 @@ class xLSTMConfig(ModelingConfig):
 
 
 class xLSTMCache:
+    supports_beam_reorder = True
+
     def __init__(self):
         self.rnn_state = {}
         self.seqlen_offset = 0
@@ -93,7 +97,8 @@ class xLSTMModel(NativeModelBase):
 
 
 class xLSTMForCausalLM(NativeModelBase, GenerationMixin):
-    supports_default_dynamic_cache = False
+    forward_traits = ForwardTraits(logits_to_keep=True, inputs_embeds=True)
+    cache_traits = MODEL_CACHE
     text_traits = TextTraits(state=StateLayout.LAYER_TUPLES, state_slots=3)
     config_class = xLSTMConfig
     base_model_prefix = "backbone"

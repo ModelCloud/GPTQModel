@@ -30,6 +30,7 @@ _GAIN_FUNCTIONS = {
 
 class RMSNorm(nn.Module):
     """Bind the model's gain order once, without adding checkpoint fields."""
+    initialize_unit_gain = True
 
     gain_order = GainOrder.ROUND_BEFORE_GAIN
 

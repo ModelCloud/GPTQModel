@@ -6,6 +6,8 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from gptqmodel_torch.execution_traits import Objective
+
 from ..bert_decoders.modeling import BertPredictionHead
 from ..native.roberta.modeling_roberta import (
     BaseModelOutputWithPoolingAndCrossAttentions,
@@ -79,6 +81,7 @@ class _VisualBertClassifier(RobertaModelBase):
 
 
 class VisualBertForQuestionAnswering(_VisualBertClassifier):
+    objective = Objective.QUESTION_ANSWERING
     def _select(self, states, attention_mask):
         # VQA reads the question mark immediately before the final separator.
         index = attention_mask.long().sum(-1) - 2

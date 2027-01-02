@@ -20,6 +20,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
+from gptqmodel_torch.execution_traits import Objective
 
 from ....weight_loader import safe_open
 from .cache import Cache, MtpCache
@@ -155,7 +156,7 @@ class MtpModel(ModelBase):
     def __init__(self, main_model: ModelBase, num_mtp_layers: int):
         super().__init__(main_model.config.get_mtp_config())
         # Make sure we have the correct loss type in case of training.
-        self.loss_type = "ForCausalLM"
+        self.objective = Objective.CAUSAL_LM
         self.num_mtp_layers = num_mtp_layers
         # Infer the type of the layers based on the main model.
         base_model = main_model.get_decoder()
@@ -527,10 +528,7 @@ class MtpModel(ModelBase):
         # Assume we always can
         return True
 
-    @classmethod
-    def _can_set_experts_implementation(cls) -> bool:
-        # Assume we always can
-        return True
+    supports_experts = True
 
 
 __all__ = ["MtpLayer", "MtpLayerHC", "MtpModel"]

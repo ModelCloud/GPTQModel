@@ -4,6 +4,7 @@
 import torch
 from torch import nn
 
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, Objective
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..absolute_decoder import AbsoluteDecoder
@@ -95,6 +96,7 @@ class CTRLModel(AbsoluteDecoder, GPT2ModelBase):
 
 
 class CTRLLMHeadModel(GPT2ModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = CTRLConfig
     no_split_modules = CTRLModel.no_split_modules
@@ -110,6 +112,7 @@ class CTRLLMHeadModel(GPT2ModelBase, GenerationMixin):
 
 
 class CTRLForSequenceClassification(GenericForSequenceClassification, GPT2ModelBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     config_class = CTRLConfig
     base_model_class = CTRLModel
     base_model_prefix = "transformer"

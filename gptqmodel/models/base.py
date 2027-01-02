@@ -6771,7 +6771,8 @@ class BaseQModel(nn.Module):
                 raise ValueError(
                     "KV-cache quantization supports decoder-only models only"
                 )
-            if not getattr(self.model, "supports_default_dynamic_cache", False):
+            traits = getattr(self.model, "cache_traits", None)
+            if traits is None or not traits.quantized:
                 raise ValueError(
                     f"{type(self.model).__name__} cannot use KV-cache "
                     "quantization: the model must support the standard dynamic cache."

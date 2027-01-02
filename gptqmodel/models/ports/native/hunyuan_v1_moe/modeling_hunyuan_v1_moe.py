@@ -7,6 +7,7 @@ from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, CompileTraits, Objective
 from gptqmodel_torch.hunyuan_layers import hunyuan_route
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -96,12 +97,14 @@ class HunYuanMoEV1DecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer
 
 
 class HunYuanMoEV1ModelBase(NativeModelBase):
+    supports_experts = True
+
     config_class = HunYuanMoEV1Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
     no_split_modules = ["HunYuanMoEV1DecoderLayer"]
     attn_features = SDPA_FLEX | FLASH
-    supports_fullgraph = True
+    compile_traits = CompileTraits(fullgraph=True)
     strict_fp32_patterns = ["router.wg"]
 
     def _init_weights(self, module):
@@ -165,6 +168,7 @@ class HunYuanMoEV1Model(HunYuanMoEV1ModelBase):
 
 
 class HunYuanMoEV1ForCausalLM(HunYuanMoEV1ModelBase, GenerationMixin):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     parallel_defaults = ParallelPlan.lm_head()
@@ -222,6 +226,7 @@ class HunYuanMoEV1ForCausalLM(HunYuanMoEV1ModelBase, GenerationMixin):
 
 
 class HunYuanMoEV1ForSequenceClassification(GenericForSequenceClassification, HunYuanMoEV1ModelBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     def __init__(self, config):
         HunYuanMoEV1ModelBase.__init__(self, config)
         self.num_labels = config.labels

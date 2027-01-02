@@ -4,6 +4,7 @@
 
 from torch import nn
 
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..native.granitemoe.configuration_granitemoe import GraniteMoeConfig
@@ -35,8 +36,9 @@ class GraniteMoeSharedModel(GraniteMoeModel):
 
 
 class GraniteMoeSharedForCausalLM(GraniteMoeForCausalLM):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
-    _can_set_experts_implementation = GraniteMoeModel._can_set_experts_implementation
+    supports_experts = True
     config_class = GraniteMoeSharedConfig
 
     def __init__(self, config):

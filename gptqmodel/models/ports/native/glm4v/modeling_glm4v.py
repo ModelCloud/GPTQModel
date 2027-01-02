@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...runtime import (
@@ -121,6 +122,7 @@ class Glm4vModel(CompositeModel, Glm4vModelBase):
 
 
 class Glm4vForConditionalGeneration(ConditionalGeneration, Glm4vModelBase):
+    forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     config_class = Glm4vConfig
     composite_class = Glm4vModel

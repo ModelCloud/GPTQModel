@@ -6,6 +6,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..native.dense_mlp import ActivatedGatedMLP
@@ -100,6 +101,8 @@ class AriaTextDecoderLayer(GradientCheckpointingLayer):
 
 
 class AriaTextModel(LlamaModelBase):
+    supports_experts = True
+
     config_class = AriaTextConfig
     no_split_modules = ["AriaTextDecoderLayer"]
     _can_record_outputs = {"hidden_states": AriaTextDecoderLayer, "attentions": LlamaAttn}
@@ -122,6 +125,9 @@ class AriaTextModel(LlamaModelBase):
 
 
 class AriaTextForCausalLM(LlamaForCausalLM):
+    forward_traits = TOKEN_FORWARD
+    supports_experts = True
+
     text_traits = PAGED_TEXT
     config_class = AriaTextConfig
     no_split_modules = AriaTextModel.no_split_modules

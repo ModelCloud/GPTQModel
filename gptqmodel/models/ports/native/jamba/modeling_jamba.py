@@ -7,6 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, Objective
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ...dbrx_ops import eager_attn_forward
@@ -277,11 +278,13 @@ class JambaModel(JambaModelBase):
 
 
 class JambaForCausalLM(JambaModelBase, mixtral.MixtralForCausalLM):
+    forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     decoder_class = JambaModel
 
 
 class JambaForSequenceClassification(GenericForSequenceClassification, JambaModelBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
     def __init__(self, config):
         JambaModelBase.__init__(self, config)
         self.num_labels = config.labels
