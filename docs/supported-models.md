@@ -2189,6 +2189,9 @@ transformer stage are packed. The atrous pyramid and pixel classifier stay dense
 
 ### MobileBERT encoder
 
+For token classification, load a `MobileBertForTokenClassification` checkpoint such as
+`mrm8488/mobilebert-finetuned-pos`. The dense classifier scores every token without pooling.
+
 Load `typeform/mobilebert-uncased-mnli` as `MobileBertForSequenceClassification`
 to score premise and hypothesis pairs. The first-token pooler and classifier stay dense.
 
