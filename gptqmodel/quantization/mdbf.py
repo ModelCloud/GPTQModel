@@ -204,7 +204,9 @@ def _truncated_svd(matrix, rank, generator):
         # Release the subspace before allocating both scaled factors.
         del basis
     root = values[:rank].sqrt()
-    return u[:, :rank] * root, vh[:rank, :].T * root
+    # Drop the unscaled left factor before allocating the scaled right factor.
+    u = u[:, :rank] * root
+    return u, vh[:rank, :].T * root
 
 
 def _project(matrix, envelopes, generator):
