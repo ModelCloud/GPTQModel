@@ -324,7 +324,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | RefinedWeb | `refinedWeb`, `refinedWebModel` |
 | [Reformer](#reformer-sequence-classification) | `reformer` |
 | [Ricursive Ripple](https://huggingface.co/ricursiveAI/Ripple-65B-Preview) ([cached generation](ricursive-cached-generation.md)) | `ricursive` |
-| RoBERTa / PreLayerNorm | `roberta`, `roberta-prelayernorm` |
+| [RoBERTa](#roberta-encoder) / PreLayerNorm | `roberta`, `roberta-prelayernorm` |
 | RoFormer | `roformer` |
 | RWKV | `rwkv` |
 | Sarvam MoE / MLA | `sarvam_moe`, `sarvam_mla` |
@@ -388,6 +388,18 @@ parent. The draft model consumes the parent's shared keys and values without
 updating them. For GPTQ or AWQ calibration, supply examples with
 `inputs_embeds` containing the concatenated parent embedding and hidden state,
 `position_ids`, and `shared_kv_states`.
+
+### RoBERTa encoder
+
+Load a standalone `RobertaModel` checkpoint with `model = GPTQModel.load(path)`.
+Use `inputs = model.tokenizer(texts, padding=True, return_tensors="pt")` and
+`outputs = model(**inputs)` to obtain per-token `last_hidden_state` and
+first-token `pooler_output`. Check that the checkpoint includes trained pooler
+weights before using the pooled features downstream.
+
+Pass token IDs and attention masks together during calibration. GPTQ and AWQ
+pack the four attention projections and two feed-forward projections in each
+encoder layer. The embeddings and pooler stay dense.
 
 ### Reformer masked language modeling
 

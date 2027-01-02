@@ -540,6 +540,13 @@ def local_model_loader_for_config(payload):
         from .definitions.data2vec_vision import data2vec_vision_definition
 
         return data2vec_vision_definition(payload.get("architectures")).loader
+    if payload.get("model_type") == "roberta":
+        from .definitions.roberta import roberta_definition
+
+        return roberta_definition(
+            payload.get("architectures"), payload.get("is_decoder", False), payload.get("add_cross_attention", False),
+        ).loader
+
     if payload.get("model_type") == "beit":
         from .definitions.beit import beit_definition
 

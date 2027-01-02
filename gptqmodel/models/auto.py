@@ -530,6 +530,7 @@ from .definitions.recurrent_gemma import RecurrentGemmaQModel  # noqa: E402
 from .definitions.reformer_masked import ReformerMaskedQModel  # noqa: E402
 from .definitions.reformer import ReformerQModel, ReformerSequenceClassificationQModel  # noqa: E402
 from .definitions.reformer_qa import ReformerQuestionAnsweringQModel  # noqa: E402
+from .definitions.roberta import roberta_definition  # noqa: E402
 from .definitions.rwkv import RwkvQModel  # noqa: E402
 from .definitions.deformable_detr import DeformableDetrFeaturesQModel, DeformableDetrQModel  # noqa: E402
 from .definitions.conditional_detr import ConditionalDetrFeaturesQModel, ConditionalDetrQModel  # noqa: E402
@@ -1654,6 +1655,11 @@ def select_model_definition(model_type: str, config) -> type:
         return data2vec_audio_definition(getattr(config, "architectures", None))
     if model_type == "data2vec-vision":
         return data2vec_vision_definition(getattr(config, "architectures", None))
+    if model_type == "roberta":
+        return roberta_definition(
+            getattr(config, "architectures", None), getattr(config, "is_decoder", False),
+            getattr(config, "add_cross_attention", False),
+        )
     if model_type == "beit":
         return beit_definition(getattr(config, "architectures", None))
 
