@@ -35,7 +35,19 @@ class BertPreTrainingQModel(BertNSPQModel):
     lm_head = "cls.predictions.decoder"
 
 
+class BertEncoderQModel(BertNSPQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(BertNSPQModel.loader, model_class="gptqmodel.models.ports.bert.modeling.BertModel")
+    module_tree = BertNSPQModel.module_tree[1:]
+    calibration_device_modules = ("embeddings",)
+    lm_head = "pooler"
+
+
 def bert_definition(architectures):
+    if architectures == ["BertModel"]:
+        return BertEncoderQModel
     if architectures == ["BertForPreTraining"]:
         return BertPreTrainingQModel
     if architectures == ["BertForNextSentencePrediction"]:

@@ -18,11 +18,16 @@ from gptqmodel import (
     HubConfig,
     PlacementConfig,
 )
-from gptqmodel.models.definitions.bert import BertNSPQModel, BertPreTrainingQModel, bert_definition
+from gptqmodel.models.definitions.bert import BertEncoderQModel, BertNSPQModel, BertPreTrainingQModel, bert_definition
 from gptqmodel.models.definitions.bert_decoders import BertDecoderQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.bert.checkpoint import checkpoint_key
-from gptqmodel.models.ports.bert.modeling import BertConfig, BertForNextSentencePrediction, BertForPreTraining
+from gptqmodel.models.ports.bert.modeling import (
+    BertConfig,
+    BertForNextSentencePrediction,
+    BertForPreTraining,
+    BertModel,
+)
 
 
 _PROJECTIONS = {"attention.self.q", "attention.self.k", "attention.self.v", "attention.output.out",
@@ -30,6 +35,7 @@ _PROJECTIONS = {"attention.self.q", "attention.self.k", "attention.self.v", "att
 
 
 @pytest.mark.parametrize("architecture, definition, tensors", [
+    (BertModel, BertEncoderQModel, 199),
     (BertForNextSentencePrediction, BertNSPQModel, 201),
     (BertForPreTraining, BertPreTrainingQModel, 208),
 ])
@@ -40,14 +46,15 @@ def test_bert_encoder_plan(architecture, definition, tensors):
         model = architecture(BertConfig())
     assert len(model.state_dict()) == tensors
     plan = ModulePlan.from_tree(definition.module_tree)
-    for layer in model.bert.encoder.layer:
+    backbone = model if architecture is BertModel else model.bert
+    for layer in backbone.encoder.layer:
         owners = {key.rpartition(".")[0] for key in layer.state_dict()}
         assert {name for name in owners if plan.find(name).quantize} == _PROJECTIONS
     with pytest.raises(ValueError, match="Bidirectional"):
         architecture(BertConfig(is_decoder=True))
 
 
-@pytest.fixture(params=["BertForNextSentencePrediction", "BertForPreTraining"])
+@pytest.fixture(params=["BertModel", "BertForNextSentencePrediction", "BertForPreTraining"])
 def checkpoint(tmp_path, request):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
     settings = {"vocab_size": 32, "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 4,
@@ -55,7 +62,7 @@ def checkpoint(tmp_path, request):
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(46)
         reference = getattr(oracle, request.param)(oracle.BertConfig(**settings)).eval()
-    if request.param == "BertForPreTraining":
+    if request.param != "BertForNextSentencePrediction":
         reference.save_pretrained(tmp_path)
     else:
         reference.config.architectures = ["BertForNextSentencePrediction"]
@@ -81,10 +88,13 @@ def _pair(model):
 def test_bert_encoder_reference(tmp_path, checkpoint):
     wrapper = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), **_options(torch.float32))
     pretraining = checkpoint.config.architectures == ["BertForPreTraining"]
-    assert type(wrapper) is (BertPreTrainingQModel if pretraining else BertNSPQModel)
+    standalone = checkpoint.config.architectures == ["BertModel"]
+    assert type(wrapper) is bert_definition(checkpoint.config.architectures)
     batch = _pair(wrapper)
     assert batch["token_type_ids"].tolist() == [[0, 0, 0, 0, 1, 1], [0, 0, 0, 1, 1, 0]]
-    options = {"labels": torch.tensor([0, 1]), "output_hidden_states": True, "output_attentions": True}
+    options = {"output_hidden_states": True, "output_attentions": True}
+    if not standalone:
+        options["labels"] = torch.tensor([0, 1])
     if pretraining:
         options["next_sentence_label"] = options["labels"]
         options["labels"] = torch.full_like(batch["input_ids"], -100)
@@ -93,8 +103,12 @@ def test_bert_encoder_reference(tmp_path, checkpoint):
         assert wrapper.model(**batch, labels=options["labels"]).loss is None
     actual = wrapper.model(**batch, **options)
     expected = checkpoint(**batch, **options)
-    outputs = ("prediction_logits", "seq_relationship_logits") if pretraining else ("logits",)
-    for name in (*outputs, "loss", "attentions", "hidden_states"):
+    if standalone:
+        outputs = ("last_hidden_state", "pooler_output")
+    else:
+        outputs = ("prediction_logits", "seq_relationship_logits") if pretraining else ("logits",)
+        torch.testing.assert_close(actual.loss, expected.loss)
+    for name in (*outputs, "attentions", "hidden_states"):
         torch.testing.assert_close(actual[name], expected[name])
     embeddings = wrapper.model.get_input_embeddings()(batch.pop("input_ids"))
     values = wrapper.model(**batch, inputs_embeds=embeddings, return_dict=False)
@@ -111,7 +125,8 @@ def test_bert_encoder_round_trip(tmp_path, checkpoint, recipe):
     model.quantize(CalibrationConfig(dataset=[dict(batch)], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     model.save(tmp_path / "packed")
     packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
-    targets = {f"bert.encoder.layer.{i}.{leaf}" for i in range(2) for leaf in _PROJECTIONS}
+    prefix = "" if checkpoint.config.architectures == ["BertModel"] else "bert."
+    targets = {f"{prefix}encoder.layer.{i}.{leaf}" for i in range(2) for leaf in _PROJECTIONS}
     assert {key for key, layer in packed.model.named_modules() if hasattr(layer, "qweight")} == targets
     if checkpoint.config.architectures == ["BertForPreTraining"]:
         assert packed.model.get_output_embeddings().weight is packed.model.get_input_embeddings().weight
