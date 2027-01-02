@@ -17,10 +17,10 @@ from gptqmodel import (
     HubConfig,
     PlacementConfig,
 )
-from gptqmodel.models.definitions.distilbert import DistilBertQModel, distilbert_definition
+from gptqmodel.models.definitions.distilbert import DistilBertMaskedQModel, DistilBertQModel, distilbert_definition
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.distilbert.checkpoint import checkpoint_key
-from gptqmodel.models.ports.distilbert.modeling import DistilBertConfig, DistilBertModel
+from gptqmodel.models.ports.distilbert.modeling import DistilBertConfig, DistilBertForMaskedLM, DistilBertModel
 from gptqmodel.models.ports.native.auto import NativeModel
 
 
@@ -42,14 +42,13 @@ def test_distilbert_plan():
         }
 
 
-@pytest.fixture
-def checkpoint(tmp_path):
+def checkpoint(tmp_path, architecture="DistilBertModel", **settings):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
     config = oracle.DistilBertConfig(
         vocab_size=32, dim=32, hidden_dim=64, n_layers=2, n_heads=4, max_position_embeddings=32,
-        attn_implementation="eager",
+        attn_implementation="eager", **settings,
     )
-    reference = oracle.DistilBertModel(config).eval()
+    reference = getattr(oracle, architecture)(config).eval()
     reference.save_pretrained(tmp_path)
     words = ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]", "hello", "world"]
     (tmp_path / "vocab.txt").write_text("\n".join(words) + "\n")
@@ -59,8 +58,8 @@ def checkpoint(tmp_path):
 
 
 @torch.inference_mode()
-def test_distilbert_features(tmp_path, checkpoint):
-    reference, batch = checkpoint
+def test_distilbert_features(tmp_path):
+    reference, batch = checkpoint(tmp_path)
     model = DistilBertQModel.loader.load(tmp_path, attn_implementation="eager").eval()
     assert model.state_dict().keys() == {checkpoint_key(k) for k in reference.state_dict()}
     options = {"output_hidden_states": True, "output_attentions": True}
@@ -75,8 +74,12 @@ def test_distilbert_features(tmp_path, checkpoint):
 
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-def test_distilbert_packed(tmp_path, checkpoint, method):
-    reference, batch = checkpoint
+@pytest.mark.parametrize("architecture, definition, prefix, field", [
+    (DistilBertModel, DistilBertQModel, "", "last_hidden_state"),
+    (DistilBertForMaskedLM, DistilBertMaskedQModel, "distilbert.", "logits"),
+])
+def test_distilbert_packed(tmp_path, method, architecture, definition, prefix, field):
+    reference, batch = checkpoint(tmp_path, architecture.__name__)
     cpu = PlacementConfig(device="cpu")
     options = {
         "backend": BACKEND.TORCH, "hub": HubConfig(offline=True), "dtypes": DtypeConfig(compute=torch.bfloat16),
@@ -84,15 +87,32 @@ def test_distilbert_packed(tmp_path, checkpoint, method):
     }
     quant = method(bits=4, group_size=16, placement=cpu, fallback=None)
     wrapped = GPTQModel.load(tmp_path, quantization=quant, **options)
-    assert isinstance(wrapped, DistilBertQModel)
+    assert isinstance(wrapped, definition)
     wrapped.quantize(CalibrationConfig(dataset=[batch], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     wrapped.save(tmp_path / "packed")
     packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
-    assert isinstance(packed.model, DistilBertModel)
+    assert isinstance(packed.model, architecture)
     targets = {name for name, mod in packed.model.named_modules() if hasattr(mod, "qweight")}
     assert len(targets) == 12
-    assert all(name.startswith("transformer.layer.") for name in targets)
-    for key, value in reference.embeddings.state_dict().items():
-        torch.testing.assert_close(packed.model.state_dict()[checkpoint_key("embeddings." + key)], value.bfloat16())
+    assert all(name.startswith(prefix + "transformer.layer.") for name in targets)
+    if architecture is DistilBertForMaskedLM:
+        assert packed.model.get_output_embeddings().weight is packed.model.get_input_embeddings().weight
+    for key, value in reference.base_model.embeddings.state_dict().items():
+        torch.testing.assert_close(packed.model.state_dict()[checkpoint_key(prefix + "embeddings." + key)], value.bfloat16())
     with torch.inference_mode():
-        torch.testing.assert_close(packed(**batch).last_hidden_state, wrapped(**batch).last_hidden_state, atol=0, rtol=0)
+        torch.testing.assert_close(packed(**batch)[field], wrapped(**batch)[field], atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("tied", [True, False])
+@torch.inference_mode()
+def test_distilbert_masked_prediction(tmp_path, tied):
+    reference, batch = checkpoint(tmp_path, "DistilBertForMaskedLM", tie_word_embeddings=tied)
+    model = DistilBertMaskedQModel.loader.load(tmp_path, attn_implementation="eager").eval()
+    assert (model.get_input_embeddings().weight is model.get_output_embeddings().weight) == tied
+    labels = batch["input_ids"].masked_fill(batch["input_ids"].ne(5), -100)
+    batch["input_ids"] = batch["input_ids"].masked_fill(labels.ne(-100), 4)
+    options = {"labels": labels, "output_hidden_states": True, "output_attentions": True}
+    expected, actual = reference(**batch, **options), model(**batch, **options)
+    for key in ("logits", "loss", "hidden_states", "attentions"):
+        torch.testing.assert_close(actual[key], expected[key])
+    torch.testing.assert_close(model(**batch, return_dict=False)[0], expected.logits)
