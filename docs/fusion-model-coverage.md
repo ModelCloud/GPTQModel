@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **540 registered model types**: **75 qualified** and **465 not
+accounts for all **540 registered model types**: **76 qualified** and **464 not
 qualified for the standard dense executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. The standard matrix
@@ -17,12 +17,12 @@ routed experts with frozen LoRA on both projections. Enable it with
 `model.fuse(overrides={"expert_gate_up": True})`. Each routed expert shares
 one base multiplication across its own gate and up projections.
 
-The native numerical matrix covers **96 qualified model/parent/family groups**, each
-with GPTQ and AWQ, FP16 and BF16: **384 cases** using symmetric INT4,
+The native numerical matrix covers **97 qualified model/parent/family groups**, each
+with GPTQ and AWQ, FP16 and BF16: **388 cases** using symmetric INT4,
 `group_size=128`, `desc_act=False`, and Marlin on NVIDIA CUDA. All use separate
 native-forward baselines plus an independent integer-code weight oracle with
-`rtol=atol=2e-3`. Together with one registry contract and 75 real-model topology
-checks, the qualification suite has **460 passing cases** in the tested
+`rtol=atol=2e-3`. Together with one registry contract and 76 real-model topology
+checks, the qualification suite has **465 passing cases** in the tested
 Transformers 5.26 / Torch 2.15.0+cu132 environment. The full-model generation,
 accuracy and performance results in the [fusion planner guide](fusion-planner.md)
 are measured on Llama 3.2 1B; they are not measurements for every architecture.
@@ -169,6 +169,7 @@ leaves. Multimodal profiles cover only the declared decoder text stack.
 | `qwen3_vl_moe` | `Qwen3_VL_MoeQModel` | `qkv` | `Qwen3VLTextAttn` |
 | `qwen4_exp` | `Qwen4ExpQModel` | `qkv` | `Qwen4ExpTextAttn` |
 | `qwen4_exp_text` | `Qwen4ExpTextQModel` | `qkv` | `Qwen4ExpTextAttn` |
+| `qwen4_moe_text` | `Qwen4MoeTextQModel` | `qkv` | `Qwen4IndexedAttn` |
 | `seed_oss` | `LlamaQModel` | `gate_up` | `LlamaMLP` |
 | `smollm3` | `LlamaQModel` | `gate_up` | `LlamaMLP` |
 | `smolvlm` | `SmolVLMQModel` | `qkv`, `gate_up` | `LlamaAttn`, `LlamaMLP` |
@@ -535,7 +536,6 @@ layout alone does not authorize it.
 | `qwen4_dense` | `Qwen4QModel` | Qwen sparse attention and packed projection replay lack native fused-parent qualification. |
 | `qwen4_dense_text` | `Qwen4TextQModel` | Qwen sparse attention and packed projection replay lack native fused-parent qualification. |
 | `qwen4_moe` | `Qwen4MoeQModel` | Qwen sparse attention and packed projection replay lack native fused-parent qualification. |
-| `qwen4_moe_text` | `Qwen4MoeTextQModel` | Qwen sparse attention and packed projection replay lack native fused-parent qualification. |
 | `qwen4_text` | `Qwen4TextQModel` | Qwen sparse attention and packed projection replay lack native fused-parent qualification. |
 | `qwen4dense` | `Qwen4QModel` | Qwen sparse attention and packed projection replay lack native fused-parent qualification. |
 | `qwen4moe` | `Qwen4MoeQModel` | Qwen sparse attention and packed projection replay lack native fused-parent qualification. |
