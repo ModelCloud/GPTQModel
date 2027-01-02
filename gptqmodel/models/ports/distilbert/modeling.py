@@ -4,9 +4,19 @@
 import torch
 from torch import nn
 
+from gptqmodel_torch.activations import ACT2FN
+
 from ..configuration import ModelingConfig
 from ..native.roberta.modeling_roberta import RobertaEncoder, RobertaModelBase
-from ..runtime import BaseModelOutput, capture_outputs, create_bidirectional_mask, merge_with_config_defaults
+from ..runtime import (
+    BaseModelOutput,
+    MaskedLMOutput,
+    can_return_tuple,
+    capture_outputs,
+    create_bidirectional_mask,
+    merge_with_config_defaults,
+)
+from ..runtime.loss import aligned_cross_entropy
 from .checkpoint import checkpoint_key
 
 
@@ -22,6 +32,7 @@ class DistilBertConfig(ModelingConfig):
         "attention_probs_dropout_prob": "attention_dropout",
     }
     vocab_size: int = 30522
+    tie_word_embeddings: bool = True
     dim: int = 768
     hidden_dim: int = 3072
     n_layers: int = 6
@@ -86,3 +97,45 @@ class DistilBertModel(RobertaModelBase):
         mask = create_bidirectional_mask(self.config, x, attention_mask)
         encoded = self.transformer(x, attention_mask=mask, **kwargs)
         return BaseModelOutput(last_hidden_state=encoded.last_hidden_state)
+
+
+class DistilBertTaskModel(RobertaModelBase):
+    config_class = DistilBertConfig
+    base_model_prefix = "distilbert"
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.distilbert = DistilBertModel(config)
+
+    def get_input_embeddings(self):
+        return self.distilbert.get_input_embeddings()
+
+    def set_input_embeddings(self, value):
+        self.distilbert.set_input_embeddings(value)
+
+
+class DistilBertForMaskedLM(DistilBertTaskModel):
+    _tied_weights_keys = {"vocab_projector.weight": "distilbert.embeddings.token_embedding.weight"}
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.vocab_transform = nn.Linear(config.hidden_size, config.hidden_size)
+        self.activation = ACT2FN[config.hidden_act]
+        self.vocab_layer_norm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.vocab_projector = nn.Linear(config.hidden_size, config.vocab)
+        self.post_init()
+
+    def get_output_embeddings(self):
+        return self.vocab_projector
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, inputs_embeds=None, labels=None, **kwargs):
+        encoded = self.distilbert(
+            input_ids=input_ids, attention_mask=attention_mask, inputs_embeds=inputs_embeds, **kwargs,
+        )
+        x = self.activation(self.vocab_transform(encoded.last_hidden_state))
+        logits = self.vocab_projector(self.vocab_layer_norm(x))
+        return MaskedLMOutput(
+            logits=logits, loss=None if labels is None else aligned_cross_entropy(logits, labels),
+            hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )

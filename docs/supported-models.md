@@ -45,7 +45,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Cohere 1 / 2 / 2 MoE / Compass (North Mini / Micro Vision) | `cohere`, `cohere2`, `cohere2_moe`, `cohere_compass`, `cohere_compass_text` |
 | CPM-Ant | `cpmant` |
 | [CTRL language modeling and sequence classification](#ctrl-sequence-classification) | `ctrl` |
-| [DistilBERT encoder](#distilbert-encoder) | `distilbert` |
+| [DistilBERT encoder and masked language modeling](#distilbert-encoder) | `distilbert` |
 | Data2Vec Text | `data2vec-text` |
 | DBRX | `dbrx` |
 | DeciLM | `deci` |
@@ -414,6 +414,11 @@ feed-forward projections in each layer. The embeddings, rotary position
 table, optional embedding projection and layer norms stay dense.
 
 ### DistilBERT encoder
+
+Load a `DistilBertForMaskedLM` checkpoint directly for masked token prediction.
+Read `logits` at each masked position and set labels to `-100` elsewhere to
+exclude those positions from the loss. The vocabulary projection stays dense
+and shares the input embedding when `tie_word_embeddings` is enabled.
 
 Load a standalone `DistilBertModel` export with its WordPiece tokenizer.
 The [uncased base release](https://huggingface.co/distilbert/distilbert-base-uncased)

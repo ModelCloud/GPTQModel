@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import replace
+
 from gptqmodel import capabilities as caps
 
 from ..local import LocalModelLoader
@@ -32,7 +34,22 @@ class DistilBertQModel(BertDecoderQModel):
     lm_head = None
 
 
+class DistilBertMaskedQModel(DistilBertQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        DistilBertQModel.loader,
+        model_class="gptqmodel.models.ports.distilbert.modeling.DistilBertForMaskedLM",
+    )
+    module_tree = ["distilbert", *DistilBertQModel.module_tree]
+    calibration_device_modules = ("distilbert.embeddings",)
+    lm_head = "vocab_projector"
+
+
 def distilbert_definition(architectures):
+    if architectures == ["DistilBertForMaskedLM"]:
+        return DistilBertMaskedQModel
     if not architectures or architectures == ["DistilBertModel"]:
         return DistilBertQModel
     raise ValueError(f"Unsupported DistilBERT architecture: {architectures}")
