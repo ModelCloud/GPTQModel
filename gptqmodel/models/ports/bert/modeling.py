@@ -119,8 +119,10 @@ class BertClassificationBase(BertModelBase):
 
 class BertForTokenClassification(BertClassificationBase):
     objective = Objective.TOKEN_CLASSIFICATION
+    add_pooling_layer = False
+
     def __init__(self, config):
-        super().__init__(config, add_pooling_layer=False)
+        super().__init__(config, add_pooling_layer=self.add_pooling_layer)
 
     def _classify(self, encoded, labels):
         logits = self.classifier(self.dropout(encoded.last_hidden_state))

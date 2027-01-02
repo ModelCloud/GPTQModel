@@ -10,7 +10,7 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.execution_traits import Objective
 
 from ..bert.checkpoint import checkpoint_key
-from ..bert.modeling import BertForMaskedLM, BertModelBase
+from ..bert.modeling import BertForMaskedLM, BertForTokenClassification, BertModelBase
 from ..bert_decoders.configuration import BigBirdConfig
 from ..native.roberta.modeling_roberta import (
     RobertaClassificationHead,
@@ -167,6 +167,13 @@ class BigBirdModel(RobertaModelBase):
 
 
 class BigBirdForMaskedLM(BertForMaskedLM):
+    add_pooling_layer = True
+    config_class = BigBirdConfig
+    backbone_class = BigBirdModel
+    attn_features = EAGER
+
+
+class BigBirdForTokenClassification(BertForTokenClassification):
     add_pooling_layer = True
     config_class = BigBirdConfig
     backbone_class = BigBirdModel

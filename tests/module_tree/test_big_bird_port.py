@@ -104,8 +104,20 @@ def test_big_bird_sequence_scores(tmp_path, num_labels, labels):
         torch.testing.assert_close(actual[key], expected[key])
 
 
+def test_big_bird_token_scores(tmp_path):
+    architecture = "BigBirdForTokenClassification"
+    reference, batch = checkpoint(tmp_path, architecture, num_labels=3)
+    definition = BigBirdDecoderQModel.for_architecture([architecture])
+    model = definition.loader.load(tmp_path, attn_implementation="eager").eval()
+    labels = (batch["input_ids"] % 3).masked_fill(batch["attention_mask"] == 0, -100)
+    batch.update(labels=labels, output_hidden_states=True, output_attentions=True)
+    actual, expected = model(**batch), reference(**batch)
+    for key in ("loss", "logits", "hidden_states", "attentions"):
+        torch.testing.assert_close(actual[key], expected[key])
+
+
 @pytest.mark.parametrize("architecture", [
-    "BigBirdModel", "BigBirdForMaskedLM", "BigBirdForSequenceClassification",
+    "BigBirdModel", "BigBirdForMaskedLM", "BigBirdForSequenceClassification", "BigBirdForTokenClassification",
 ])
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_big_bird_packing(tmp_path, method, architecture):

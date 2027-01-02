@@ -41,7 +41,17 @@ class BigBirdSequenceQModel(BigBirdEncoderQModel):
     lm_head = "classifier.out_proj"
 
 
+class BigBirdTokenQModel(BigBirdSequenceQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.EAGER
+    loader = replace(
+        BigBirdEncoderQModel.loader, model_class="gptqmodel.models.ports.big_bird.modeling.BigBirdForTokenClassification",
+    )
+    lm_head = "classifier"
+
+
 BIG_BIRD_TASKS = {
+    "BigBirdForTokenClassification": BigBirdTokenQModel,
     "BigBirdForSequenceClassification": BigBirdSequenceQModel,
     "BigBirdModel": BigBirdEncoderQModel,
     "BigBirdForMaskedLM": BigBirdMaskedQModel,
