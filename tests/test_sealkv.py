@@ -3052,3 +3052,28 @@ def test_sealkv_replay_stages_one_fragmented_group():
         assert torch.equal(got, want)
     staging = count * sum(t.nbytes for t in blocks[0].values())
     assert peak * MIB <= sum(t.nbytes for t in actual) + staging + 65536
+
+
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
+@torch.inference_mode()
+def test_grouped_seal_releases_concatenated_fields():
+    from gptqmodel.utils import sealkv_cuda
+
+    cfg = LlamaConfig(
+        hidden_size=8192, head_dim=256, num_attention_heads=32, num_key_value_heads=32, num_hidden_layers=1,
+    )
+    layer = make_kv_quant_cache(cfg, SealKVConfig(bits=KVBitsConfig(4, 2))).layers[0]
+    x = torch.randn(16, 32, 128, 256, device="cuda", dtype=torch.bfloat16)
+    y = torch.randn_like(x)
+    if not sealkv_cuda.supported(x):
+        pytest.skip("requires SealKV CUDA")
+    layer.lazy_initialization(x, y)
+    grouped = {name: rows.unflatten(-2, (8, 16)).movedim(-3, 0) for name, rows in (("k", x), ("v", y))}
+    layer._seal(grouped)
+    peak, actual = _peak_delta(lambda: layer._seal(grouped))
+    # Output and all source parts together would occupy almost 26 MiB.
+    assert peak < 24, f"grouped seal retained {peak:.2f} MiB"
+    for i in range(8):
+        block = layer._seal_block({name: tensor[i:i + 1] for name, tensor in grouped.items()})
+        for field, expected in block.items():
+            assert torch.equal(actual[field][i:i + 1], expected), field
