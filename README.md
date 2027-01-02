@@ -777,7 +777,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [Chinese CLIP vision](docs/supported-models.md#chinese-clip-vision) | `chinese_clip_vision_model` |
 | [LayoutLM Base, masked language modeling, document QA, token and document classification](docs/supported-models.md#layoutlm-base) | `layoutlm` |
 | [LXMERT encoder](docs/supported-models.md#lxmert-encoder), [LXMERT VQA](docs/supported-models.md#lxmert-vqa) | `lxmert` |
-| [VisualBERT encoder](docs/supported-models.md#visualbert-encoder), [VisualBERT VQA](docs/supported-models.md#visualbert-vqa), [VisualBERT NLVR2](docs/supported-models.md#visualbert-nlvr2), [VisualBERT VCR](docs/supported-models.md#visualbert-vcr) | `visual_bert` |
+| [VisualBERT encoder](docs/supported-models.md#visualbert-encoder), [VisualBERT pretraining](docs/supported-models.md#visualbert-pretraining), [VisualBERT VQA](docs/supported-models.md#visualbert-vqa), [VisualBERT NLVR2](docs/supported-models.md#visualbert-nlvr2), [VisualBERT VCR](docs/supported-models.md#visualbert-vcr) | `visual_bert` |
 | [LayoutLMv3 Base](docs/supported-models.md#layoutlmv3-base), [FUNSD token classification](docs/supported-models.md#layoutlmv3-funsd), [document QA](docs/supported-models.md#layoutlmv3-document-qa), [RVL-CDIP](docs/supported-models.md#layoutlmv3-rvl-cdip) | `layoutlmv3` |
 | [BridgeTower retrieval, masked tokens and joint features](docs/supported-models.md#bridgetower-retrieval) | `bridgetower` |
 | [ViLT encoder](docs/supported-models.md#vilt-encoder), [ViLT VQA](docs/supported-models.md#vilt-vqa), [ViLT NLVR2](docs/supported-models.md#vilt-nlvr2), [ViLT retrieval](docs/supported-models.md#vilt-retrieval) | `vilt` |

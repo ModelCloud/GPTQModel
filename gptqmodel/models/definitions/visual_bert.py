@@ -73,3 +73,14 @@ class VisualBertFeaturesQModel(VisualBertQModel):
     calibration_device_modules = ("embeddings",)
     lm_head = "pooler"
     module_tree = VisualBertQModel.module_tree[1:]
+
+
+class VisualBertPreTrainingQModel(VisualBertQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        VisualBertQModel.loader,
+        model_class="gptqmodel.models.ports.visual_bert.modeling.VisualBertForPreTraining",
+    )
+    lm_head = "cls.predictions.decoder"

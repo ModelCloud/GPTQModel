@@ -227,7 +227,7 @@ class _Backbone(RobertaModelBase):
         )
 
 
-class _PredictionHead(nn.Module):
+class BertPredictionHead(nn.Module):
     def __init__(self, config, with_transform):
         super().__init__()
         width = config.embedding_size
@@ -267,7 +267,7 @@ class _Decoder(RobertaModelBase, GenerationMixin):
                     ACT2FN[config.hidden_act], config.vocab,
                 )
                 if config.model_type == "rembert"
-                else _PredictionHead(config, with_transform=True)
+                else BertPredictionHead(config, with_transform=True)
             )
         elif self.head_path == "generator_lm_head":
             self.generator_predictions = BertPredictionTransform(
@@ -275,7 +275,7 @@ class _Decoder(RobertaModelBase, GenerationMixin):
             )
             self.generator_lm_head = nn.Linear(config.embedding_size, config.vocab)
         elif config.model_type == "bert-generation":
-            self.lm_head = _PredictionHead(config, with_transform=False)
+            self.lm_head = BertPredictionHead(config, with_transform=False)
         else:
             self.lm_head = RobertaLMHead(config)
         self.post_init()

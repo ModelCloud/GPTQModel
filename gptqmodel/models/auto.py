@@ -445,6 +445,7 @@ from .definitions.lxmert import LxmertFeaturesQModel, LxmertQModel  # noqa: E402
 from .definitions.visual_bert import (  # noqa: E402
     VisualBertFeaturesQModel,
     VisualBertMultipleChoiceQModel,
+    VisualBertPreTrainingQModel,
     VisualBertQModel,
     VisualBertReasoningQModel,
 )
@@ -1433,6 +1434,8 @@ def select_model_definition(model_type: str, config) -> type:
         return LayoutLMSequenceQModel
     if model_type == "lxmert" and getattr(config, "architectures", None) == ["LxmertModel"]:
         return LxmertFeaturesQModel
+    if model_type == "visual_bert" and getattr(config, "architectures", None) == ["VisualBertForPreTraining"]:
+        return VisualBertPreTrainingQModel
     if model_type == "visual_bert" and getattr(config, "architectures", None) == ["VisualBertModel"]:
         return VisualBertFeaturesQModel
     if model_type == "bridgetower":

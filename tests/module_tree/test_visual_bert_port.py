@@ -18,11 +18,12 @@ from gptqmodel import (
     OffloadConfig,
     PlacementConfig,
 )
-from gptqmodel.models.definitions.visual_bert import VisualBertQModel
+from gptqmodel.models.definitions.visual_bert import VisualBertPreTrainingQModel, VisualBertQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.visual_bert.configuration import VisualBertConfig
 from gptqmodel.models.ports.visual_bert.modeling import (
     VisualBertForMultipleChoice,
+    VisualBertForPreTraining,
     VisualBertForQuestionAnswering,
     VisualBertForVisualReasoning,
 )
@@ -39,6 +40,7 @@ def test_visual_bert_release():
         model = VisualBertForQuestionAnswering(config)
     assert model.cls.out_features == 3129
     assert len(model.visual_bert.encoder.layer) == 12
+    assert VisualBertPreTrainingQModel.module_tree == VisualBertQModel.module_tree
     plan = ModulePlan.from_tree(VisualBertQModel.module_tree)
     for layer in model.visual_bert.encoder.layer:
         owners = {k.rpartition(".")[0] for k in layer.state_dict()}
@@ -47,7 +49,7 @@ def test_visual_bert_release():
 
 
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-@pytest.mark.parametrize("head", [VisualBertForQuestionAnswering, VisualBertForVisualReasoning, VisualBertForMultipleChoice])
+@pytest.mark.parametrize("head", [VisualBertForQuestionAnswering, VisualBertForVisualReasoning, VisualBertForMultipleChoice, VisualBertForPreTraining])
 def test_visual_bert_reload(tmp_path, recipe, head):
     labels = 2 if head is VisualBertForVisualReasoning else 7
     config = VisualBertConfig(vocab_size=64, hidden_size=64, intermediate_size=128, num_attention_heads=4,
@@ -70,9 +72,15 @@ def test_visual_bert_reload(tmp_path, recipe, head):
                 for row, other in zip(rows, reversed(rows))]
     with torch.inference_mode():
         row = rows[0]
-        logits = native(**row).logits
+        full = native(**row)
         short = native(input_ids=row["input_ids"][..., :-1], visual_embeds=row["visual_embeds"][..., :-1, :])
-        torch.testing.assert_close(logits, short.logits, atol=1e-5, rtol=1e-5)
+        if head is VisualBertForPreTraining:
+            # Removing a masked text token shifts the region slots one position left.
+            kept = full.prediction_logits[:, [0, 1, 2, 3, 5, 6, 7]]
+            torch.testing.assert_close(kept, short.prediction_logits, atol=1e-5, rtol=1e-5)
+            torch.testing.assert_close(full.seq_relationship_logits, short.seq_relationship_logits)
+        else:
+            torch.testing.assert_close(full.logits, short.logits, atol=1e-5, rtol=1e-5)
     loaded.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dst = tmp_path / "packed"
     loaded.save(dst)
@@ -81,8 +89,16 @@ def test_visual_bert_reload(tmp_path, recipe, head):
         f"visual_bert.encoder.layer.{i}.{path}" for i in range(2) for path in TARGETS
     }
     with torch.inference_mode():
-        result = packed.model(**row).logits
         assert isinstance(packed.model, head)
+        if head is VisualBertForPreTraining:
+            assert packed.model.get_input_embeddings().weight is packed.model.get_output_embeddings().weight
+            before, after = loaded.model(**row), packed.model(**row)
+            assert after.prediction_logits.shape == (1, 9, 64)
+            assert after.seq_relationship_logits.shape == (1, 2)
+            for key in ("prediction_logits", "seq_relationship_logits"):
+                torch.testing.assert_close(after[key], before[key], rtol=0, atol=0)
+            return
+        result = packed.model(**row).logits
         assert result.shape == (1, 2 if head is VisualBertForMultipleChoice else labels)
         assert result.isfinite().all()
         torch.testing.assert_close(result, loaded.model(**row).logits, rtol=0, atol=0)
@@ -182,3 +198,24 @@ def test_visual_bert_features(tmp_path, recipe):
         torch.testing.assert_close(packed.model.embeddings.visual_projection.weight,
                                    native.embeddings.visual_projection.weight.bfloat16())
         torch.testing.assert_close(packed.model.pooler.dense.weight, native.pooler.dense.weight.bfloat16())
+
+
+@torch.inference_mode()
+def test_visual_bert_pretraining_reference():
+    reference = pytest.importorskip("transformers", minversion="5.26.0")
+    options = {"vocab_size": 64, "hidden_size": 32, "intermediate_size": 64, "num_attention_heads": 4,
+               "num_hidden_layers": 1, "visual_embedding_dim": 8, "attn_implementation": "eager"}
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(42)
+        oracle = reference.VisualBertForPreTraining(reference.VisualBertConfig(**options)).eval()
+        model = VisualBertForPreTraining(VisualBertConfig(**options)).eval()
+        regions = torch.randn(2, 3, 8)
+    translate = VisualBertPreTrainingQModel.checkpoint_key_for_load
+    model.load_state_dict({translate(k): v for k, v in oracle.state_dict().items()}, strict=True)
+    ids = torch.tensor([[2, 3, 4, 5], [2, 6, 5, 0]])
+    batch = {"input_ids": ids, "attention_mask": ids.ne(0).long(), "visual_embeds": regions,
+             "visual_attention_mask": torch.tensor([[1, 1, 0], [1, 1, 1]])}
+    expected = oracle(**batch)
+    actual = model(**batch)
+    torch.testing.assert_close(actual.prediction_logits, expected.prediction_logits)
+    torch.testing.assert_close(actual.seq_relationship_logits, expected.seq_relationship_logits)
