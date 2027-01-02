@@ -230,6 +230,9 @@ def _admm_update(matrix, fixed, current, config, generator):
         rhs.mul_(rho).add_(cross)
         relaxed = torch.cholesky_solve(rhs.T, cholesky).T
         del rhs
+        # The final projection no longer needs either solve buffer.
+        if step + 1 == config.admm_inner_iters:
+            del cross, cholesky
         projected_input = relaxed + dual
         current, parts = _project(projected_input, config.envelope_rank, generator)
         del projected_input
