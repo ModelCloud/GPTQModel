@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import replace
+
 from gptqmodel import capabilities as caps
 
 from ..base import AWQFoldDeclaration, BaseQModel
@@ -48,7 +50,20 @@ class MobileBertQModel(BaseQModel):
         return [AWQFoldDeclaration("attention.self.v", "attention.output.out")]
 
 
+class MobileBertMaskedQModel(MobileBertQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+    loader = replace(
+        MobileBertQModel.loader, model_class="gptqmodel.models.ports.mobilebert.modeling.MobileBertForMaskedLM",
+    )
+    module_tree = ["mobilebert", *MobileBertQModel.module_tree]
+    calibration_device_modules = ("mobilebert.embeddings",)
+    lm_head = "cls.predictions.decoder"
+
+
 def mobilebert_definition(architectures):
+    if architectures == ["MobileBertForMaskedLM"]:
+        return MobileBertMaskedQModel
     if not architectures or architectures == ["MobileBertModel"]:
         return MobileBertQModel
     raise ValueError(f"Unsupported MobileBERT architecture: {architectures}")

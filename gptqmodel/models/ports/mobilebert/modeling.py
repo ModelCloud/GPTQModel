@@ -7,16 +7,21 @@ from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import encoder_eager_attn
+from gptqmodel_torch.bert_layers import BertPredictionTransform
+from gptqmodel_torch.execution_traits import Objective
 
 from ..bert.checkpoint import checkpoint_key
 from ..bert_decoders.configuration import BertConfig
 from ..native.roberta.modeling_roberta import RobertaModelBase
 from ..runtime import (
     BaseModelOutputWithPooling,
+    MaskedLMOutput,
+    can_return_tuple,
     capture_outputs,
     create_bidirectional_mask,
     merge_with_config_defaults,
 )
+from ..runtime.loss import aligned_cross_entropy
 
 
 class MobileBertConfig(BertConfig):
@@ -197,3 +202,63 @@ class MobileBertModel(RobertaModelBase):
         if hasattr(self.pooler, "dense"):
             pooled = self.pooler.dense(pooled).tanh()
         return BaseModelOutputWithPooling(last_hidden_state=x, pooler_output=pooled)
+
+
+class MobileBertPredictionHead(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        self.transform = BertPredictionTransform(
+            config.hidden_size, config.hidden_size, config.layer_norm_eps, ACT2FN[config.hidden_act],
+        )
+        self.dense = nn.Linear(config.vocab, config.hidden_size - config.embedding_size, bias=False)
+        self.decoder = nn.Linear(config.embedding_size, config.vocab)
+        self.bias = self.decoder.bias
+
+    def forward(self, hidden):
+        # Only the first embedding_size columns share the input token table.
+        weight = torch.cat((self.decoder.weight, self.dense.weight.t()), dim=1)
+        return F.linear(self.transform(hidden), weight, self.bias)
+
+
+class MobileBertTaskModel(RobertaModelBase):
+    config_class = MobileBertConfig
+    base_model_prefix = "mobilebert"
+    no_split_modules = MobileBertModel.no_split_modules
+    _normalize_checkpoint_state_dict = staticmethod(MobileBertModel._normalize_checkpoint_state_dict)
+
+    def __init__(self, config, add_pooling_layer=False):
+        super().__init__(config)
+        self.mobilebert = MobileBertModel(config, add_pooling_layer=add_pooling_layer)
+
+    def get_input_embeddings(self):
+        return self.mobilebert.get_input_embeddings()
+
+
+class MobileBertForMaskedLM(MobileBertTaskModel):
+    objective = Objective.MASKED_LM
+    _tied_weights_keys = {
+        "cls.predictions.decoder.weight": "mobilebert.embeddings.token_embedding.weight",
+        "cls.predictions.decoder.bias": "cls.predictions.bias",
+    }
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.cls = nn.Module()
+        self.cls.predictions = MobileBertPredictionHead(config)
+        self.post_init()
+
+    def get_output_embeddings(self):
+        return self.cls.predictions.decoder
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, labels=None, **kwargs):
+        encoded = self.mobilebert(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
+        )
+        logits = self.cls.predictions(encoded.last_hidden_state)
+        return MaskedLMOutput(
+            logits=logits, loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
+            hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
