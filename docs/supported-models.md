@@ -893,6 +893,10 @@ to keep the tied prediction biases at the same precision.
 
 ### XLM-RoBERTa XL
 
+For token classification, load an `XLMRobertaXLForTokenClassification`
+checkpoint. The dense classifier scores each token separately. Use `-100`
+to exclude padding or other positions from the loss.
+
 For sequence classification, load an `XLMRobertaXLForSequenceClassification`
 checkpoint. Read one row of logits per input. The classifier uses the first
 token and remains dense for both GPTQ and AWQ.
