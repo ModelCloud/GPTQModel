@@ -212,6 +212,7 @@ class MiniCPMOConfig(Qwen3Config):
         values = self.to_dict()
         values["scale_emb"] = self.scale_emb
         values.pop("model_type", None)
+        values.pop("disabled_thinking_prefix", None)
         values["attn_implementation"] = self.resolved_attn
         if self.version == "2.6":
             return Qwen2Config(**values)
@@ -252,11 +253,17 @@ class MiniCPMOConfig(Qwen3Config):
         init_vision=True,
         init_audio=True,
         init_tts=True,
+        disabled_thinking_prefix=None,
         **kwargs,
     ):
         self.version = str(kwargs.pop("version", "4.5"))
         if self.version not in ("4.5", "2.6"):
             raise ValueError(f"Unsupported MiniCPM-o version: {self.version}")
+        if disabled_thinking_prefix is None:
+            disabled_thinking_prefix = "<think>\n\n</think>\n\n" if self.version == "4.5" else ""
+        if not isinstance(disabled_thinking_prefix, str):
+            raise TypeError("disabled_thinking_prefix must be a string")
+        self.disabled_thinking_prefix = disabled_thinking_prefix
         for name, value, expected in (
             ("vision", vision_config, ("siglip", "siglip_vision_model")),
             ("audio", audio_config, ("whisper",)),

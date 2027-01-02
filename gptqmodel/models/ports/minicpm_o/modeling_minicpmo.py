@@ -144,10 +144,6 @@ class MiniCPMO(MiniCPMOModelBase):
 
         self.terminators = ["<|im_end|>", "<|endoftext|>"]
 
-        self.think_str = ""
-        if self.llm.__class__.__name__ == "Qwen3ForCausalLM":
-            self.think_str = "<think>\\n\\n</think>\\n\\n"
-
         # for streaming
         self.reset_session(reset_token2wav_cache=False)
 
@@ -1888,6 +1884,11 @@ class MiniCPMO(MiniCPMOModelBase):
 
         return prompt
 
+    def _streaming_prompt(self, enable_thinking, use_tts_template):
+        prefix = "" if enable_thinking else self.config.disabled_thinking_prefix
+        suffix = "<|tts_bos|>" if use_tts_template else ""
+        return "<|im_end|>\n<|im_start|>assistant\n" + prefix + suffix
+
     @torch.inference_mode()
     def streaming_generate(
         self,
@@ -1954,13 +1955,7 @@ class MiniCPMO(MiniCPMOModelBase):
             generate_chunk_size = 10
 
             if bos_input is None:
-                bos_input = "".join(
-                    [
-                        "<|im_end|>\n<|im_start|>assistant\n",
-                        "" if enable_thinking else self.think_str.replace("\\n", "\n"),
-                        "<|tts_bos|>" if use_tts_template else "",
-                    ]
-                )
+                bos_input = self._streaming_prompt(enable_thinking, use_tts_template)
 
             bos_input_ids = tokenizer.encode(bos_input)
             bos_input_ids = torch.tensor(bos_input_ids, dtype=torch.long, device=self.device).unsqueeze(0)
