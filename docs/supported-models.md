@@ -4444,6 +4444,29 @@ caption. For calibration, pass processed image-instruction pairs with target
 `labels` or explicit `decoder_input_ids`. Saved checkpoints include the
 language tokenizer and the separate `qformer_tokenizer/` assets.
 
+For image-conditioned features, select `"architectures": ["InstructBlipModel"]`
+in a local copy of the FLAN-T5 XL configuration. Load the directory and
+pass the processed image and instruction with `decoder_input_ids`. Read
+`output.language_model_outputs.last_hidden_state` for decoder features and
+`output.language_model_outputs.encoder_last_hidden_state` for the combined
+image and prompt context. The feature model omits the vocabulary projection.
+It uses the same decoder quantization plan and both Tokenicer tokenizers.
+
+The full XL feature inventory contains 1,362 tensors and 264 eligible
+decoder projections. CPU parity and packed reload were checked with the
+first pretrained layer of each tower at the original widths. This reduced
+configuration packs 11 projections.
+
+```mermaid
+flowchart LR
+    V[Image encoder] --> Q[Instruction Q-Former]
+    Q --> P[Projected queries and prompt]
+    P --> E[FLAN-T5 encoder]
+    E --> D[FLAN-T5 decoder]
+    D --> F[InstructBlipModel decoder features]
+    D --> H[Conditional generation vocabulary projection]
+```
+
 ### InstructBLIPVideo
 
 The released InstructBLIP FLAN-T5 XL checkpoint includes distinct image and

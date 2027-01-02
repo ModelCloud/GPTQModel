@@ -23,6 +23,7 @@ from ..runtime import (
     GradientCheckpointingLayer,
     OutputRecorder,
     Seq2SeqLMOutput,
+    Seq2SeqModelOutput,
     can_return_tuple,
     capture_outputs,
     create_bidirectional_padding_mask,
@@ -302,10 +303,9 @@ class T5Decoder(T5Stack):
         return BaseModelOutputWithPastAndCrossAttentions(last_hidden_state=hidden, cache=cache)
 
 
-class T5ForConditionalGeneration(T5ModelBase, GenerationMixin):
+class T5EncoderDecoder(T5ModelBase):
     config_class = T5Config
     supports_gradient_checkpointing = True
-    _tied_weights_keys = {"lm_head.weight": "encoder.token_embedding.weight"}
     _encoder_class = T5Encoder
     _decoder_class = T5Decoder
     # Original T5 archives include a cross-attention table the released text-to-text head never reads.
@@ -319,8 +319,6 @@ class T5ForConditionalGeneration(T5ModelBase, GenerationMixin):
         config.decoder.resolved_attn = config.resolved_attn
         self.encoder = self._encoder_class(config.encoder)
         self.decoder = self._decoder_class(config.decoder)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
-        self.post_init()
 
     def get_input_embeddings(self):
         return self.encoder.token_embedding
@@ -331,14 +329,9 @@ class T5ForConditionalGeneration(T5ModelBase, GenerationMixin):
     def prepare_decoder_input_ids_from_labels(self, labels):
         return shift_tokens_right(labels, self.config.pad_token_id, self.config.decoder_start_token_id)
 
-    def _use_scaled_head(self):
-        return self.config.scale_decoder_outputs
-
-    @can_return_tuple
-    @merge_with_config_defaults
-    def forward(self, input_ids=None, attention_mask=None, decoder_input_ids=None, decoder_attention_mask=None,
+    def _decode(self, input_ids=None, attention_mask=None, decoder_input_ids=None, decoder_attention_mask=None,
                 encoder_outputs=None, cache=None, inputs_embeds=None, decoder_inputs_embeds=None, labels=None,
-                use_cache=None, logits_to_keep=0, **kwargs):
+                use_cache=None, **kwargs):
         if decoder_inputs_embeds is None:
             if decoder_input_ids is None and labels is not None:
                 decoder_input_ids = self.prepare_decoder_input_ids_from_labels(labels)
@@ -354,6 +347,51 @@ class T5ForConditionalGeneration(T5ModelBase, GenerationMixin):
         decoded = self.decoder(
             decoder_inputs_embeds, decoder_attention_mask, memory=encoder_outputs.last_hidden_state,
             memory_attention_mask=attention_mask, cache=cache, use_cache=use_cache, **kwargs,
+        )
+        return encoder_outputs, decoded
+
+
+class T5Model(T5EncoderDecoder):
+    def __init__(self, config):
+        super().__init__(config)
+        self.post_init()
+
+    @can_return_tuple
+    @merge_with_config_defaults
+    def forward(self, input_ids=None, attention_mask=None, decoder_input_ids=None, decoder_attention_mask=None,
+                encoder_outputs=None, cache=None, inputs_embeds=None, decoder_inputs_embeds=None,
+                use_cache=None, **kwargs):
+        encoded, decoded = self._decode(
+            input_ids, attention_mask, decoder_input_ids, decoder_attention_mask, encoder_outputs,
+            cache, inputs_embeds, decoder_inputs_embeds, use_cache=use_cache, **kwargs,
+        )
+        return Seq2SeqModelOutput(
+            last_hidden_state=decoded.last_hidden_state, cache=decoded.cache, decoder_hidden_states=decoded.hidden_states,
+            decoder_attentions=decoded.attentions, cross_attentions=decoded.cross_attentions,
+            encoder_last_hidden_state=encoded.last_hidden_state, encoder_hidden_states=encoded.hidden_states,
+            encoder_attentions=encoded.attentions,
+        )
+
+
+class T5ForConditionalGeneration(T5EncoderDecoder, GenerationMixin):
+    _tied_weights_keys = {"lm_head.weight": "encoder.token_embedding.weight"}
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
+        self.post_init()
+
+    def _use_scaled_head(self):
+        return self.config.scale_decoder_outputs
+
+    @can_return_tuple
+    @merge_with_config_defaults
+    def forward(self, input_ids=None, attention_mask=None, decoder_input_ids=None, decoder_attention_mask=None,
+                encoder_outputs=None, cache=None, inputs_embeds=None, decoder_inputs_embeds=None, labels=None,
+                use_cache=None, logits_to_keep=0, **kwargs):
+        encoder_outputs, decoded = self._decode(
+            input_ids, attention_mask, decoder_input_ids, decoder_attention_mask, encoder_outputs,
+            cache, inputs_embeds, decoder_inputs_embeds, labels, use_cache, **kwargs,
         )
         hidden = decoded.last_hidden_state
         if self._use_scaled_head():

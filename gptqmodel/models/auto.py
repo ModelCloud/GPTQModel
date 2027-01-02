@@ -481,7 +481,7 @@ from .definitions.pp_ocrv5_mobile_rec import PPOCRV5MobileRecQModel  # noqa: E40
 from .definitions.pp_ocrv5_server_rec import PPOCRV5ServerRecQModel  # noqa: E402
 from .definitions.pp_ocrv6_rec import PPOCRV6SmallRecQModel, PPOCRV6TinyRecQModel  # noqa: E402
 from .definitions.blip2 import Blip2QModel  # noqa: E402
-from .definitions.instructblip import InstructBlipQModel, InstructBlipVideoQModel  # noqa: E402
+from .definitions.instructblip import InstructBlipFeaturesQModel, InstructBlipQModel, InstructBlipVideoQModel  # noqa: E402
 from .definitions.gpt_neox_japanese import GPTNeoXJapaneseQModel  # noqa: E402
 from .definitions.granitemoeshared import GraniteMoeSharedQModel  # noqa: E402
 from .definitions.hy_v4 import HYV4QModel  # noqa: E402
@@ -1444,6 +1444,8 @@ def select_model_definition(model_type: str, config) -> type:
         return VisualBertMultipleChoiceQModel
     if model_type == "visual_bert" and getattr(config, "architectures", None) == ["VisualBertForVisualReasoning"]:
         return VisualBertReasoningQModel
+    if model_type == "instructblip" and getattr(config, "architectures", None) == ["InstructBlipModel"]:
+        return InstructBlipFeaturesQModel
     if model_type == "hiera":
         return hiera_definition(getattr(config, "architectures", None))
     if model_type == "swin2sr" and getattr(config, "architectures", None) == ["Swin2SRModel"]:

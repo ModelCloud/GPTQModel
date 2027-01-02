@@ -102,7 +102,8 @@ class Blip2CaptionOutput(ModelOutput):
     language_model_outputs: ModelOutput | None = None
 
 
-class Blip2ForConditionalGeneration(TypedModelBase, GenerationMixin):
+class Blip2Base(TypedModelBase):
+    seq2seq_class = T5ForConditionalGeneration
     config_class = Blip2Config
     vision_class = Blip2VisionModel
     qformer_class = Blip2QFormerModel
@@ -117,7 +118,7 @@ class Blip2ForConditionalGeneration(TypedModelBase, GenerationMixin):
         self.vision_model = self.vision_class(config.vision_config)
         self.qformer = self.qformer_class(config.qformer_config, config.num_query_tokens)
         self.language_projection = nn.Linear(config.qformer_config.hidden_size, config.text_config.hidden_size)
-        language_model = OPTForCausalLM if config.use_decoder_only_language_model else T5ForConditionalGeneration
+        language_model = OPTForCausalLM if config.use_decoder_only_language_model else self.seq2seq_class
         self.language_model = language_model(config.text_config)
         self.post_init()
 
@@ -195,6 +196,8 @@ class Blip2ForConditionalGeneration(TypedModelBase, GenerationMixin):
         )
         return features, self.config.image_token_id
 
+
+class Blip2ForConditionalGeneration(Blip2Base, GenerationMixin):
     def _position_ids(self, position_ids, mask):
         if position_ids is None:
             return None
