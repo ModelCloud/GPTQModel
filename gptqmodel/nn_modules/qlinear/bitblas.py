@@ -24,7 +24,7 @@ from ...models._const import DEVICE, PLATFORM
 from ...nn_modules.qlinear import BaseQuantLinear, GroupedQuantLinear
 from ...quantization import FORMAT, METHOD
 from ...utils import BACKEND
-from ...utils.host import to_cpu
+from ...utils.host import requires_pinned_d2h, to_cpu
 from ...utils.kernel import get_kernel_config
 from ...utils.logger import setup_logger
 from ...utils.rocm import IS_ROCM
@@ -480,6 +480,28 @@ def unpack_gptq_qweight(qweight: torch.Tensor, bits: int) -> torch.Tensor:
         torch.bitwise_right_shift(source, bits * lane, out=dest)
         dest.bitwise_and_(mask)
     return unpacked_weight
+
+
+def _gptq_transform_codes(words: torch.Tensor, bits: int, remap: bool) -> torch.Tensor:
+    """Stream output rows into the contiguous CPU plane consumed by weight_transform."""
+    rows, packed_cols = words.shape
+    cols = packed_cols * words.element_size() * (8 // bits)
+    tile_rows = max(1, BITBLAS_REPACK_CHUNK_BYTES // max(1, cols))
+    if not words.is_cuda or rows <= tile_rows:
+        codes = unpack_gptq_qweight(words, bits)
+        if remap:
+            _remap_gptq_symmetric_codes_inplace(codes, bits)
+        return to_cpu(codes)
+
+    host = torch.empty((rows, cols), dtype=torch.int8, device="cpu")
+    pinned_staging = requires_pinned_d2h(words.device)
+    for start in range(0, rows, tile_rows):
+        codes = unpack_gptq_qweight(words[start:start + tile_rows], bits)
+        if remap:
+            _remap_gptq_symmetric_codes_inplace(codes, bits)
+        host[start:start + tile_rows].copy_(to_cpu(codes) if pinned_staging else codes)
+        del codes
+    return host
 
 
 def _pack_bitblas_codes(codes: torch.Tensor, bits: int) -> torch.Tensor:
@@ -1062,14 +1084,7 @@ class BitblasLinear(BitblasBaseQuantLinear):
             # without materializing the full unpacked INT8 weight.
             qweight = _gptq_qweight_to_bitblas(gptq_module.qweight.detach(), bits, remap_symmetric)
         else:
-            intweight = unpack_gptq_qweight(gptq_module.qweight.detach().T, bits)
-            if remap_symmetric:
-                # ``intweight`` is a freshly allocated local plane, so flip its
-                # sign bits in place instead of cloning the whole weight.
-                _remap_gptq_symmetric_codes_inplace(intweight, bits)
-            # The transform consumes CPU codes. Release the device plane before
-            # copying its transformed replacement back to the device.
-            intweight = to_cpu(intweight)
+            intweight = _gptq_transform_codes(gptq_module.qweight.detach().T, bits, remap_symmetric)
 
         intzeros = None
         if self.quant_config.with_zeros and hasattr(gptq_module, "qzeros") and gptq_module.qzeros is not None:

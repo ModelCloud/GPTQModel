@@ -768,7 +768,9 @@ def test_bitblas_awq_repack_fallback_chunk_tail_matches_oracle(device, monkeypat
 @pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("bits", [2, 4, 8])
 @pytest.mark.parametrize("remap", [False, True], ids=["plain", "remap"])
-def test_bitblas_gptq_repack_fallback_matches_oracle(device, bits, remap):
+def test_bitblas_gptq_repack_fallback_matches_oracle(device, bits, remap, monkeypatch):
+    # Force multiple CUDA tiles with a partial final row block.
+    monkeypatch.setattr("gptqmodel.nn_modules.qlinear.bitblas.BITBLAS_REPACK_CHUNK_BYTES", 257 * 2048)
     in_features, out_features, group_size = 2048, 768, 32
     source = _make_gptq_source(
         in_features=in_features,
@@ -895,7 +897,7 @@ def test_bitblas_gptq_repack_fallback_peak_memory_bounded():
         bits=4,
         group_size=128,
         device="cuda",
-        weight_transform=lambda codes: codes,
+        weight_transform=lambda codes: codes[:, ::2].contiguous(),
     )
     torch.cuda.synchronize()
     torch.cuda.empty_cache()
@@ -904,8 +906,8 @@ def test_bitblas_gptq_repack_fallback_peak_memory_bounded():
     module.repack_from_gptq(source)
     torch.cuda.synchronize()
     peak = torch.cuda.max_memory_allocated() - base
-    # Allow the code plane and quantization metadata.
-    assert peak <= 17 * MiB, f"GPTQ fallback peak {peak / MiB:.2f} MiB exceeds 17 MiB"
+    # A compression-sized transform result and metadata fit below the full INT8 plane.
+    assert peak <= 10 * MiB, f"GPTQ fallback peak {peak / MiB:.2f} MiB exceeds 10 MiB"
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")

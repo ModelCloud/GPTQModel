@@ -6547,6 +6547,23 @@ origin/main 40.50 MiB, this branch 32.25 MiB).  The bitwise/oracle tests are
 symmetric remap).
 [Tests](../tests/test_bitblas_repack_memory.py)
 
+## Stream GPTQ codes into the BitBLAS CPU transform
+
+The transform needs contiguous INT8 codes on CPU. Large CUDA layers now unpack one output-row tile at a time, keeping the existing unpacker and optional symmetric remap. A tile targets 8 MiB with at least one row. GB10 retains pinned staging. Small layers, CPU inputs, direct packing and inference keep their existing paths.
+
+```mermaid
+flowchart TD
+    A[GPTQ words] --> B[Before - unpack full GPU plane]
+    B --> C[Optional sign remap]
+    C --> D[Copy full plane to CPU]
+    A --> E[After - unpack GPU row tile]
+    E --> F[Optional sign remap]
+    F --> G[Copy into CPU row slice and release tile]
+    G -->|More rows| E
+    G -->|Done| H[CPU weight transform]
+    D --> H
+```
+
 ## BitBLAS AWQ weight-transform host streaming
 
 `AWQBitBlasKernel.pack` and `repack_from_awq` still take the legacy
