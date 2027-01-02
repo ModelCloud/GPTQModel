@@ -896,6 +896,11 @@ The original masked language release lacks pretrained pooling weights.
 
 ### X-MOD encoder
 
+`XmodForMaskedLM` scores every vocabulary token at each position.
+For SwissBERT, include `<mask>` in the input and choose the corresponding
+language adapter. For example, `de_CH` has ID 0 and `fr_CH` has ID 1 in
+the original SwissBERT checkpoint. Use `-100` for labels excluded from loss.
+
 `XmodModel` returns token states and a pooled first-token representation.
 Provide one integer `lang_ids` entry per example during calibration and inference,
 or configure `default_language`. IDs index `config.languages` in checkpoint order.
