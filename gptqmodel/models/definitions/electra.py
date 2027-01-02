@@ -55,6 +55,17 @@ class ElectraSequenceQModel(ElectraMaskedLMQModel):
     lm_head = "classifier.out_proj"
 
 
+class ElectraPreTrainingQModel(ElectraMaskedLMQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        ElectraMaskedLMQModel.loader,
+        model_class="gptqmodel.models.ports.electra.modeling.ElectraForPreTraining",
+    )
+    lm_head = "discriminator_predictions.dense_prediction"
+
+
 class ElectraTokenQModel(ElectraMaskedLMQModel):
     TRAITS = frozenset({caps.TRAIT.TEXT})
     SUPPORTS = caps.SDPA
@@ -89,6 +100,8 @@ class ElectraMultipleChoiceQModel(ElectraMaskedLMQModel):
 
 
 def electra_definition(architectures):
+    if architectures == ["ElectraForPreTraining"]:
+        return ElectraPreTrainingQModel
     if architectures == ["ElectraModel"]:
         return ElectraFeaturesQModel
     if architectures == ["ElectraForMaskedLM"]:

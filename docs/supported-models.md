@@ -1061,6 +1061,11 @@ requires `is_decoder=true`. For an encoder, use
 `inputs = model.tokenizer(texts, padding=True, return_tensors="pt")` and
 read `model(**inputs).last_hidden_state`. Pass `text_pair` for paired inputs.
 
+For `ElectraForPreTraining`, read `model(**inputs).logits` for one score per
+token. A positive score predicts a replacement. Supply binary `labels`
+with the token shape to compute loss over positions selected by the
+attention mask. GPTQ and AWQ leave the discriminator head dense.
+
 For an `ElectraForMaskedLM` generator, include `[MASK]` in the text and read
 `model(**inputs).logits` at the masked positions. Labels align with the input
 tokens. Set unscored labels to `-100`. The generator prediction transform

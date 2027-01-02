@@ -109,6 +109,37 @@ class ElectraForSequenceClassification(ElectraModelBase):
         )
 
 
+class ElectraForPreTraining(ElectraModelBase):
+    objective = Objective.TOKEN_CLASSIFICATION
+    def __init__(self, config):
+        super().__init__(config)
+        self.discriminator_predictions = nn.Sequential()
+        self.discriminator_predictions.add_module("dense", nn.Linear(config.hidden_size, config.hidden_size))
+        self.discriminator_predictions.add_module("activation", ACT2FN[config.hidden_act])
+        self.discriminator_predictions.add_module("dense_prediction", nn.Linear(config.hidden_size, 1))
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, labels=None, **kwargs):
+        encoded = self.electra(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
+        )
+        logits = self.discriminator_predictions(encoded.last_hidden_state).squeeze(-1)
+        loss = None
+        if labels is not None:
+            targets = labels.to(logits)
+            if attention_mask is None:
+                loss = nn.functional.binary_cross_entropy_with_logits(logits, targets)
+            else:
+                active = attention_mask == 1
+                loss = nn.functional.binary_cross_entropy_with_logits(logits[active], targets[active])
+        return TokenClassifierOutput(
+            logits=logits, loss=loss, hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
+
+
 class ElectraForTokenClassification(ElectraModelBase):
     objective = Objective.TOKEN_CLASSIFICATION
     def __init__(self, config):
