@@ -433,6 +433,80 @@ def _decode_248_weight(
                 work_dtype = _decode_248_work_dtype(scales.dtype, decode_dtype)
                 if wide:
                     zeros = zeros.to(work_dtype)
+                requires_grad = (
+                    scales.requires_grad or zeros.requires_grad or qweight.requires_grad
+                )
+                if not requires_grad and in_features > 0:
+                    # Unpack one group-aligned input-row tile at a time. The
+                    # unpack's int32 shift plane and the decoded output are the
+                    # only full-width operands; every intermediate stays
+                    # bounded by _DECODE_GATHER_SCRATCH_BYTES.
+                    out_features = int(qweight.shape[1])
+                    dequant_itemsize = torch.iinfo(dequant_dtype).bits // 8
+                    work_itemsize = torch.finfo(work_dtype).bits // 8
+                    decode_itemsize = torch.finfo(decode_dtype).bits // 8
+                    scratch_per_element = max(
+                        4 + dequant_itemsize,
+                        dequant_itemsize + work_itemsize,
+                    )
+                    full_unpack_bytes = (
+                        in_features * out_features * (4 + dequant_itemsize)
+                    )
+                    out_bytes = in_features * out_features * decode_itemsize
+                    # The old full-plane path peaked at either the unpack plane
+                    # or output + full-size decode temporaries. Keep the chunk
+                    # budget below that ceiling so tiling never regresses peak
+                    # memory on small layers.
+                    budget = min(
+                        _DECODE_GATHER_SCRATCH_BYTES,
+                        max(4 * 1024 * 1024, full_unpack_bytes - out_bytes),
+                    )
+                    rows = max(
+                        1,
+                        budget // max(1, out_features * scratch_per_element),
+                    )
+                    rows = max(
+                        contiguous_group_size,
+                        (rows // contiguous_group_size) * contiguous_group_size,
+                    )
+                    rows = min(in_features, rows)
+                    if rows < in_features:
+                        out = torch.empty(
+                            (in_features, out_features),
+                            dtype=decode_dtype,
+                            device=qweight.device,
+                        )
+                        for start in range(0, in_features, rows):
+                            stop = min(start + rows, in_features)
+                            first_word = start // pack_factor
+                            last_word = (stop + pack_factor - 1) // pack_factor
+                            weight = torch.bitwise_and(
+                                _right_shift_unpack(
+                                    qweight[first_word:last_word].unsqueeze(1).expand(
+                                        -1, pack_factor, -1
+                                    ),
+                                    wf_unsqueeze_neg_one,
+                                    dequant_dtype,
+                                ),
+                                maxq,
+                            )
+                            weight = weight.reshape(
+                                weight.shape[0] * weight.shape[1], out_features
+                            )[: stop - start]
+                            group_start = start // contiguous_group_size
+                            _decode_248_contiguous_weight(
+                                weight,
+                                zeros[group_start:],
+                                scales[group_start:],
+                                in_features=stop - start,
+                                group_size=contiguous_group_size,
+                                wide=wide,
+                                work_dtype=work_dtype,
+                                decode_dtype=decode_dtype,
+                                out=out[start:stop],
+                            )
+                            del weight
+                        return out
                 weight = torch.bitwise_and(
                     _right_shift_unpack(
                         qweight.unsqueeze(1).expand(-1, pack_factor, -1),
@@ -516,6 +590,7 @@ def _decode_248_contiguous_weight(
     wide: bool,
     work_dtype: torch.dtype,
     decode_dtype: torch.dtype,
+    out: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Decode canonical contiguous groups by broadcasting group metadata.
 
@@ -556,7 +631,8 @@ def _decode_248_contiguous_weight(
             pieces.append(value.reshape(row_end - row_start, out_features))
         return pieces[0] if len(pieces) == 1 else torch.cat(pieces, dim=0)
 
-    out = torch.empty((in_features, out_features), dtype=decode_dtype, device=weight.device)
+    if out is None:
+        out = torch.empty((in_features, out_features), dtype=decode_dtype, device=weight.device)
     for row_start, row_end, groups, rows_per_group in segments:
         group_start = row_start // group_size
         rows = weight[row_start:row_end].reshape(groups, rows_per_group, out_features)
@@ -2607,6 +2683,49 @@ class TorchQuantEmbeddings(TorchLinear):
     def _embedding_decode_dtype(self, output_dtype: torch.dtype) -> torch.dtype:
         # Preserve the stored scale and round once to the output dtype.
         return torch.promote_types(self._decode_dtype(), output_dtype)
+
+    def dequantize_weight_tiled(
+        self,
+        *,
+        dtype: torch.dtype,
+        decode_dtype: torch.dtype,
+        chunk_bytes: int = 8 * 1024 * 1024,
+    ) -> torch.Tensor:
+        """Materialize the dense embedding table in bounded row chunks.
+
+        The row decoder already decodes selected token rows without retaining
+        dense state.  Feeding it contiguous row ranges writes the published
+        table directly in the requested dtype, so an FP32 decode no longer
+        lives beside the full narrowed table.
+        """
+
+        qweight = getattr(self, "qweight", None)
+        if not isinstance(qweight, torch.Tensor):
+            return self.dequantize_weight(dtype=decode_dtype).to(dtype=dtype)
+        state = self._embedding_row_decode_state()
+        if state is None:
+            return self.dequantize_weight(dtype=decode_dtype).to(dtype=dtype)
+
+        rows = int(self.in_features)
+        cols = int(self.out_features)
+        device = qweight.device
+        table = torch.empty((rows, cols), dtype=dtype, device=device)
+        if rows == 0 or cols == 0:
+            return table
+        decode_bytes = max(1, torch.finfo(decode_dtype).bits // 8)
+        row_tile = max(1, chunk_bytes // max(1, cols * decode_bytes))
+        with torch.no_grad():
+            for start in range(0, rows, row_tile):
+                stop = min(start + row_tile, rows)
+                indices = torch.arange(
+                    start, stop, device=device, dtype=torch.int64
+                )
+                tile = self._dequantize_embedding_row_chunk(
+                    indices, state, decode_dtype
+                )
+                table[start:stop].copy_(tile.to(dtype))
+                del tile, indices
+        return table
 
     def _embedding_row_decode_state(self):
         """Keep the group and zero-point metadata used by row decode.

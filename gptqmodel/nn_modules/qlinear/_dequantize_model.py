@@ -79,7 +79,9 @@ def dequantize_quantized_model(
         if isinstance(module, TorchQuantEmbeddings):
             output_dtype = dtype if dtype is not None else module.embedding_output_dtype()
             decode_dtype = module._embedding_decode_dtype(output_dtype)
-            table = module.dequantize_weight(dtype=decode_dtype).detach().to(device=device, dtype=output_dtype)
+            table = module.dequantize_weight_tiled(
+                dtype=output_dtype, decode_dtype=decode_dtype
+            ).detach()
             replacements[key] = nn.Embedding.from_pretrained(table, freeze=False)
             continue
 

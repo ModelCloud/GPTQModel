@@ -30603,3 +30603,154 @@ zero groups and an invalid exponent.
 | Resources | Peak transient storage at `M=1024, K=N=4096` drops 104.75 → 73.63 MiB including the 32 MiB output; no retained scratch or dense cache |
 | Runtime contract | FP64 output dtype unchanged; no environment switch, monkeypatch, global state or Python regex; no new persistent weight copy |
 | Selectability | n/a: public APIs and `fp64_mode="auto"` dispatch unchanged |
+
+## Dense model export and materialization scratch
+
+Dense checkpoint export and `dequantize_model` publish a target-dtype weight
+or embedding table while the packed checkpoint remains the only persistent
+storage. The pre-change decoders materialized full-plane INT32/FP32/FP64
+intermediates beside that published tensor, and the Torch embedding
+materializer held a full FP32 decode table beside a narrowed copy.
+
+The bounded path decodes one aligned tile at a time, writes it directly into
+the preallocated published tensor (including the transposed Conv1D
+orientation), and releases the tile before the next one. Shared dense-export
+helpers live in `gptqmodel/utils/model_dequant.py`; the embedding helper is
+`TorchQuantEmbeddings.dequantize_weight_tiled` in
+`gptqmodel/nn_modules/qlinear/torch.py`, called from
+`gptqmodel/nn_modules/qlinear/_dequantize_model.py`. The contiguous-group
+`TorchLinear` decode bounds its unpack and decode planes by group-aligned input
+rows and writes through `_decode_248_contiguous_weight(..., out=...)`. The
+`_checkpoint_layout.py` metadata rules were audited and left unchanged.
+
+### Old and new tensor lifecycle
+
+```mermaid
+flowchart LR
+    subgraph OLD_DE["Before: full-plane dense export"]
+        direction TB
+        P0["packed checkpoint shard"] --> U0["full unpack / decode plane"]
+        S0["scale and zero metadata"] --> F0["full expanded or FP32/FP64 plane"]
+        U0 --> F0
+        F0 --> C0["full cast and optional transpose copy"]
+        C0 --> W0["published target tensor"]
+        E0["packed embedding"] --> T0["full FP32 table"]
+        T0 --> N0["narrowed output table"]
+        L0["packed linear"] --> I0["full INT32 code plane"]
+        I0 --> D0["full decoded output"]
+    end
+    style F0 fill:#ffccc7,stroke:#cf1322
+    style T0 fill:#ffccc7,stroke:#cf1322
+    style I0 fill:#ffccc7,stroke:#cf1322
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW_DE["After: bounded tile into the published tensor"]
+        direction TB
+        P1["packed checkpoint shard"] --> T1["one aligned row or column tile"]
+        S1["scale and zero metadata"] --> B1["tile-local scale/zero broadcast"]
+        T1 --> B1
+        B1 --> W1["copy target-dtype slice into published tensor"]
+        W1 --> Q1{"more tiles?"}
+        Q1 -- "yes" --> T1
+        Q1 -- "no" --> OUT1["published tensor; tile released"]
+        E1["packed embedding rows"] --> R1["decode row chunk directly to target dtype"]
+        R1 --> N1["copy into preallocated target table"]
+        L1["packed linear rows"] --> G1["group-aligned unpack tile"]
+        G1 --> D1["decode into preallocated output slice"]
+    end
+    style T1 fill:#d9f7be,stroke:#237804
+    style B1 fill:#d9f7be,stroke:#237804
+    style R1 fill:#d9f7be,stroke:#237804
+    style G1 fill:#d9f7be,stroke:#237804
+```
+
+| Operation | Before | After |
+| --- | --- | --- |
+| AWQ GEMM export | Full unpacked codes plus full FP32 plane and transpose copy | 2/4/8-bit output-column tiles on packed-word boundaries; continuous widths row-tile; group-sized zero points; direct transposed write |
+| AWQ GEMV export | Full row decode | Output-row tiles with group broadcast; GEMV_FAST keeps its existing bounded decoder |
+| FP8 shard export | Full weight decode plus expanded block-scale plane | Row tiles; scale grid sliced per tile including partial edge blocks; multiplier, inverse and heuristic semantics preserved |
+| NVFP4 shard export | Full decode plane with combined scale | Row tiles with row-aligned raw E4M3 scales; `scale_2` and FP64 range-preserving path preserved |
+| MX FP8/FP4 shard export | Full FP32 decode plane | Row tiles applying E8M0 and `scale_2`; non-tileable layouts keep the full fallback |
+| QQQ export | Full input-row decode | 16-row-aligned input tiles for grouped and channelwise scales, preserving rounding and clamping |
+| NF12 export | Full FP16/FP32 decode plane | 16-row-aligned `_decode_weight_rows` tiles |
+| Paro export | Full identity basis and full AWQ decode | 4 MiB identity-basis chunks and module output-column tiles |
+| VPTQ export | Full module decode | Vector-aligned output-row tiles through `dequantize(index_start, index_end)` |
+| Embedding materialization | Full FP32 decode table then narrowed copy | Row chunks decoded directly into the preallocated target table |
+| TorchLinear contiguous decode | Full INT32 unpack plane plus full output | Group-aligned row tiles capped by 32 MiB (and the old peak ceiling on small layers), writing into a preallocated output |
+| Retained state | No scratch retained | Unchanged: no dense/dequantized cache retained |
+
+### Measured impact
+
+Measured on a shared host with one RTX 4090 (GPU 3, SM89, Torch
+`2.15.0+cu132`). `scripts/bench_ab.py --self-check` on the same GPU measured a
+3.0% A/A noise floor. The same-commit alternating A/B driver is
+`scripts/bench_model_dequant_memory.py`: each case builds inputs once, then
+alternates the pre-change full-plane formula and the installed tiled converter
+or materializer. Peak is the synchronized CUDA `max_memory_allocated` delta
+after cache eviction, median of four alternating memory rounds; latency is the
+`scripts/bench_ab.py` alternating protocol over six rounds with five calls per
+round and one warmup. All sizes are 4096 x 4096 with FP16 output unless noted.
+
+```bash
+cd <candidate-tree>
+CUDA_VISIBLE_DEVICES=3 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_model_dequant_memory.py --device cuda:0 \
+  --rounds 6 --memory-rounds 4 --iters 5 --warmup 1
+```
+
+| Case (RTX 4090) | Peak before (MiB) | Peak after (MiB) | Peak change | Latency before (ms) | Latency after (ms) | Noise floor | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| AWQ GEMM 4-bit | 328.81 | **65.34** | -263.47 (-80%) | 15.18 | 14.32 | 6.3% | within noise |
+| AWQ GEMV 4-bit | 264.84 | **64.47** | -200.37 (-76%) | 15.35 | **14.12** | 6.5% | faster |
+| FP8 block scale | 208.01 | **88.01** | -120.00 (-58%) | 15.50 | 15.10 | 4.7% | within noise |
+| NVFP4 raw E4M3 scales | 497.00 | **108.00** | -389.00 (-78%) | 15.50 | 16.25 | 4.7% | slower |
+| MX E8M0 scales | 210.50 | **74.00** | -136.50 (-65%) | 15.34 | 18.24 | 7.7% | slower |
+| Embedding 4096 x 4096 BF16 | 273.16 | **72.01** | -201.15 (-74%) | 0.878 | **0.677** | 3.0% | faster |
+| TorchLinear contiguous decode | 80.00 | **62.00** | -18.00 (-23%) | 0.231 | **0.185** | 3.0% | faster |
+
+The MX export trades about 2.9 ms of offline export latency for a 65% peak
+reduction; its row-tile loop applies the E8M0 and `scale_2` grids per tile.
+NVFP4 also measured about 0.75 ms slower in this run; AWQ GEMM, FP8 and AWQ
+GEMV are within noise or faster, and the embedding and TorchLinear paths
+improve. CPU live-storage
+probes (Torch profiler `self_cpu_memory_usage`, 4096 x 4096 FP16 output) show
+QQQ 200.57 -> 53.07 MiB, NF12 128.00 -> 69.00 MiB, Paro 200.83 -> 117.83 MiB
+(the module forward still stages one bounded output-column weight tile), and
+VPTQ 97.06 -> 46.09 MiB.
+
+These are offline export and materialization paths, not forward kernels:
+small-M decode and large-M prefill performance regimes do not apply.
+
+The regression tests are in
+[`tests/test_model_dequant_scratch_memory.py`](../tests/test_model_dequant_scratch_memory.py)
+and
+[`tests/kernels/test_torch_linear_contiguous_scratch_memory.py`](../tests/kernels/test_torch_linear_contiguous_scratch_memory.py).
+On unmodified base `48275f47`, the same test files (copied outside the tree so
+they import the base package) produce 51 passed and 17 failed; every failure
+is an intended peak-bound assertion (AWQ GEMM/GEMV CPU+CUDA 82.2 MiB against
+40, FP8 52.0 against 48, MX 52.5 against 45, NVFP4 124.0 against 100, QQQ 52.2
+against 30, NF12 38.0 against 36, Paro 52.3 against 46, VPTQ 98.1 against 60,
+embedding 70.4 against 58 CPU and 273.2 against 120 CUDA, TorchLinear
+contiguous 80.0 against 70 CPU+CUDA). All 51 parity/control nodes pass on base,
+so the red evidence is assertion-based rather than missing-symbol collection
+failure. All 68 nodes pass on the candidate; parity compares independent
+Torch/FP64 oracles and untouched full-plane decoders across tile boundaries,
+partial edge blocks and transposed publication.
+
+Per-format mechanisms and the contract table are in
+[dense model export and materialization tiling](dense-model-export-tiling.md).
+
+| Field | Value |
+| --- | --- |
+| Operation | Dense checkpoint export (`convert_awq_file`, `convert_fp8_shard`, `convert_nvfp4_shard`, `convert_mx_shard`, `convert_qqq_file`, `convert_nf12_file`, `convert_paro_file`, `convert_vptq_file`), embedding materialization and TorchLinear contiguous decode |
+| Regimes | Offline export and model materialization at layer shapes up to 4096 x 4096; forward M regimes are not applicable to export |
+| Dispatch domain | Public converter and `dequantize_model` entry points unchanged; tile sizes derive from 8 MiB dense-export, 4 MiB Paro basis, 8 MiB embedding and 32 MiB contiguous-decode budgets |
+| Layouts | Packed checkpoint layouts, scale grids, group/vector boundaries, partial edge blocks and Conv1D transposition unchanged |
+| Numerics | Bitwise equal to independent FP64/full-plane oracles and untouched module decoders; NVFP4 FP64 range-preserving and FP8 reciprocal/heuristic branches preserved |
+| Determinism | No new sort, top-k, atomics or parallel reduction; fixed tile order is deterministic |
+| Arch coverage | CPU x86-64 and NVIDIA RTX 4090 (SM89) measured; ROCm, MPS and other CUDA architectures not measured here |
+| Resources | No retained cache; each tile is released before the next and persistent storage remains the packed checkpoint plus published target tensor |
+| Runtime contract | Eager Torch only, no graph capture change, no environment switch, monkeypatch or global state; no new kernel or Python regex |
+| Selectability | n/a: public converter and module APIs unchanged |

@@ -11,6 +11,7 @@ import hashlib
 import inspect
 import json
 import logging
+import math
 import operator
 import shutil
 import tempfile
@@ -23,9 +24,10 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, Optional, Seque
 import torch
 
 from gptqmodel_torch.attention_keys import canonicalize_attn_key
+from gptqmodel_torch.awq import _derive_awq_shifts
 
 from .._quant_methods import SINQ_EXPORT_QUANT_METHOD
-from ..quantization.awq.utils.packing_utils import reverse_awq_order, unpack_awq
+from ..quantization.awq.utils.packing_utils import _unpack_columnwise
 from ..quantization.config import (
     FORMAT,
     META_FIELD_EMBEDDING_MODULES,
@@ -359,6 +361,303 @@ def _finalize_decoded_weight(
             raise ValueError(f"Expected a 2-D Conv1D weight for '{name}', got shape {tuple(weight.shape)}")
         weight = weight.t()
     return finalize_for_save(weight, target_dtype)
+
+
+# Bound transient dense-export decode storage to one row tile.  The final
+# published weight is still the only persistent result of an export shard;
+# every decoder below materializes intermediate arithmetic only for one tile
+# and releases it before the next tile starts.
+_DENSE_EXPORT_TILE_BYTES = 8 * 1024 * 1024
+
+
+def _dense_export_row_tile(
+    rows: int,
+    cols: int,
+    *,
+    itemsize: int = 4,
+    budget: int = _DENSE_EXPORT_TILE_BYTES,
+) -> int:
+    if rows <= 0:
+        return 0
+    return max(1, min(rows, budget // max(1, cols * itemsize)))
+
+
+def _tiled_decoded_weight(
+    name: str,
+    rows: int,
+    cols: int,
+    target_dtype: torch.dtype,
+    decode_rows: Callable[[int, int], torch.Tensor],
+    *,
+    device: torch.device,
+    transpose: bool,
+    row_tile: int | None = None,
+    output_shape: tuple[int, ...] | None = None,
+    budget: int = _DENSE_EXPORT_TILE_BYTES,
+) -> torch.Tensor:
+    """Decode a logical ``[rows, cols]`` weight one bounded row tile at a time.
+
+    ``transpose`` writes the published ``[cols, rows]`` orientation directly so
+    a Conv1D or transposed checkpoint never needs a second full-plane copy.
+    """
+
+    if row_tile is None:
+        row_tile = _dense_export_row_tile(rows, cols, budget=budget)
+    if transpose:
+        if output_shape is not None and output_shape != (cols, rows):
+            raise ValueError(f"Transposed output shape {output_shape} does not match {(cols, rows)}")
+        out = torch.empty((cols, rows), dtype=target_dtype, device=device)
+        for start in range(0, rows, max(1, row_tile)):
+            stop = min(start + row_tile, rows)
+            tile = decode_rows(start, stop)
+            if tile.dtype != target_dtype:
+                tile = tile.to(target_dtype)
+            out[:, start:stop].copy_(tile.t())
+            del tile
+        return finalize_for_save(out, target_dtype)
+
+    shape = tuple(output_shape) if output_shape is not None else (rows, cols)
+    elements = 1
+    for dimension in shape:
+        elements *= dimension
+    if elements != rows * cols:
+        raise ValueError(f"Output shape {shape} does not match {rows} x {cols}")
+    out = torch.empty(shape, dtype=target_dtype, device=device)
+    flat = out if out.shape == (rows, cols) else out.view(rows, cols)
+    for start in range(0, rows, max(1, row_tile)):
+        stop = min(start + row_tile, rows)
+        tile = decode_rows(start, stop)
+        if tile.dtype != target_dtype:
+            tile = tile.to(target_dtype)
+        flat[start:stop].copy_(tile)
+        del tile
+    return finalize_for_save(out, target_dtype)
+
+
+def _published_transpose(
+    name: str, transpose_weight: Callable[[str], bool] | None
+) -> bool:
+    return bool(transpose_weight is not None and transpose_weight(name))
+
+
+def _scale_grid_tileable(
+    scale: Optional[torch.Tensor],
+    rows: int,
+    cols: int,
+    block_shape: Optional[Tuple[int, int]],
+) -> bool:
+    if not isinstance(scale, torch.Tensor) or scale.ndim != 2:
+        return False
+    if tuple(scale.shape) == (rows, cols):
+        return True
+    if block_shape is None:
+        return False
+    block_rows, block_cols = block_shape
+    if block_rows <= 0 or block_cols <= 0:
+        return False
+    expected = _expected_block_grid_shape((rows, cols), block_shape)
+    return tuple(scale.shape) == expected or _block_scale_grid_covers_weight(
+        tuple(scale.shape), (rows, cols), block_shape
+    )
+
+
+def _scale_tile_for_rows(
+    scale: torch.Tensor,
+    start: int,
+    stop: int,
+    rows: int,
+    cols: int,
+    block_shape: Optional[Tuple[int, int]],
+) -> torch.Tensor:
+    """Slice a 2-D elementwise or block scale grid to one output-row tile."""
+
+    if tuple(scale.shape) == (rows, cols):
+        return scale[start:stop]
+    assert block_shape is not None
+    block_rows, block_cols = block_shape
+    row_blocks = torch.arange(
+        start, stop, device=scale.device, dtype=torch.long
+    ) // max(1, block_rows)
+    tile = scale.index_select(0, row_blocks)
+    if tile.shape[1] == cols:
+        return tile
+    return tile.repeat_interleave(block_cols, dim=1)[:, :cols]
+
+
+def _dequantize_fp8_tiled(
+    tensor: torch.Tensor,
+    target_dtype: torch.dtype,
+    *,
+    scale_tensor: Optional[torch.Tensor],
+    scale_inv: Optional[torch.Tensor],
+    block_shape: Optional[Tuple[int, int]],
+    scale_semantics: str,
+    name: str,
+    transpose_weight: Callable[[str], bool] | None,
+) -> torch.Tensor:
+    """Decode one 2-D FP8 weight through bounded row tiles."""
+
+    if scale_semantics not in {"multiplier", "inverse", "heuristic"}:
+        raise ValueError(
+            "FP8 scale semantics must be 'multiplier', 'inverse', or 'heuristic'"
+        )
+    rows, cols = tensor.shape
+    if scale_semantics == "inverse" and scale_inv is not None:
+        mode = "reciprocal_inv"
+        source = scale_inv
+    elif scale_tensor is not None:
+        mode = "scale"
+        source = scale_tensor
+    elif scale_inv is not None:
+        if scale_semantics == "inverse":
+            mode = "scale_inv_inverse"
+            source = scale_inv
+        elif scale_semantics == "heuristic":
+            max_abs = (
+                float(torch.max(torch.abs(scale_inv.to(torch.float32))).item())
+                if scale_inv.numel()
+                else 0.0
+            )
+            mode = "scale_inv_multiplier" if max_abs <= 1.0 else "scale_inv_inverse"
+            source = scale_inv
+        else:
+            mode = "scale_inv_multiplier"
+            source = scale_inv
+    else:
+        mode = "plain"
+        source = None
+
+    def decode_rows(start: int, stop: int) -> torch.Tensor:
+        weight_tile = tensor[start:stop]
+        if source is None:
+            return dequantize_fp8(
+                weight_tile,
+                axis=None,
+                target_dtype=target_dtype,
+                scale_semantics=scale_semantics,
+            )
+        scale_tile = _scale_tile_for_rows(
+            source, start, stop, rows, cols, block_shape
+        )
+        if mode == "scale":
+            return dequantize_fp8(
+                weight_tile,
+                scale=scale_tile,
+                axis=None,
+                target_dtype=target_dtype,
+            )
+        if mode == "reciprocal_inv":
+            reciprocal = torch.reciprocal(scale_tile.to(torch.float32))
+            return dequantize_fp8(
+                weight_tile,
+                scale=reciprocal,
+                axis=None,
+                target_dtype=target_dtype,
+            )
+        return dequantize_fp8(
+            weight_tile,
+            scale_inv=scale_tile,
+            axis=None,
+            target_dtype=target_dtype,
+            scale_semantics=(
+                "inverse" if mode == "scale_inv_inverse" else "multiplier"
+            ),
+        )
+
+    return _tiled_decoded_weight(
+        name,
+        rows,
+        cols,
+        target_dtype,
+        decode_rows,
+        device=tensor.device,
+        transpose=_published_transpose(name, transpose_weight),
+    )
+
+
+def _decode_qqq_weight(
+    name: str,
+    module,
+    target_dtype: torch.dtype,
+    transpose_weight: Callable[[str], bool] | None,
+) -> torch.Tensor:
+    """Decode a QQQ module in bounded input-row tiles.
+
+    ``B`` stores sixteen input rows per packed row and the group scales are
+    applied before the channel scale, matching ``_dequantize_weight_for_torch``
+    exactly.  The returned weight is published in ``[out, in]`` (or the
+    Conv1D transposed orientation when requested).
+    """
+
+    packed = module._checkpoint_B()
+    in_features = module.in_features
+    out_features = module.out_features
+    device = packed.device
+    if in_features == 0 or out_features == 0:
+        transpose = not _published_transpose(name, transpose_weight)
+        shape = (in_features, out_features) if transpose else (out_features, in_features)
+        return finalize_for_save(
+            torch.empty(shape, dtype=target_dtype, device=device), target_dtype
+        )
+
+    s_channel = module._unpermute_scales(
+        module._checkpoint_scale("s_channel"), module._scale_perm_single_i
+    ).to(torch.float32)
+    grouped = module.group_size != in_features
+    s_group = None
+    if grouped:
+        if in_features % module.group_size:
+            # The legacy gather tail is not row-tile aligned; keep the
+            # existing full decoder for that unusual layout.
+            plane, channel = module._dequantize_weight_for_torch()
+            weight = (plane * channel.reshape(1, -1)).t().contiguous()
+            return _finalize_decoded_weight(name, weight, target_dtype, transpose_weight)
+        s_group = module._unpermute_scales(
+            module._checkpoint_scale("s_group"), module._scale_perm_i
+        ).to(torch.float32)
+
+    align = math.lcm(16, module.group_size) if grouped else 16
+    budget_rows = max(
+        1, _DENSE_EXPORT_TILE_BYTES // max(1, out_features * 4)
+    )
+    row_tile = max(align, (budget_rows // align) * align)
+    row_tile = min(in_features, row_tile)
+
+    def decode_rows(start: int, stop: int) -> torch.Tensor:
+        codes = module._unpack_code_rows(packed[start // 16 : stop // 16])
+        if grouped:
+            weight = codes.to(torch.float32)
+            weight.sub_(8.0)
+            group_start = start // module.group_size
+            group_stop = stop // module.group_size
+            tile_groups = group_stop - group_start
+            weight = weight.reshape(tile_groups, module.group_size, out_features)
+            weight.mul_(
+                s_group[group_start:group_stop].reshape(tile_groups, 1, out_features)
+            )
+            weight = weight.reshape(stop - start, out_features)
+            weight.round_()
+            weight.clamp_(-128.0, 127.0)
+        else:
+            signed = codes.to(torch.int8)
+            signed.bitwise_xor_(8)
+            signed.sub_(8)
+            weight = signed.to(torch.float32)
+            weight.mul_(16.0)
+        weight.mul_(s_channel.reshape(1, -1))
+        return weight
+
+    transpose = not _published_transpose(name, transpose_weight)
+    return _tiled_decoded_weight(
+        name,
+        in_features,
+        out_features,
+        target_dtype,
+        decode_rows,
+        device=device,
+        transpose=transpose,
+        row_tile=row_tile,
+    )
 
 
 def _is_deepseek_v4_routed_expert_weight_key(
@@ -1545,35 +1844,59 @@ def convert_fp8_shard(
                     block_source_shape,
                 )
 
-            scale_arg = scale_tensor
-            scale_inv_arg = scale_inv
-            scale_arg = _expand_padded_block_scale(
-                scale_arg,
-                weight_shape=(rows, cols),
-                block_shape=effective_block,
-            )
-            scale_inv_arg = _expand_padded_block_scale(
-                scale_inv_arg,
-                weight_shape=(rows, cols),
-                block_shape=effective_block,
-            )
             if scale_semantics == "inverse" and scale_inv is not None:
-                scale_arg = torch.reciprocal(scale_inv.to(torch.float32))
-                scale_inv_arg = None
+                tiled_source = scale_inv
+            elif scale_tensor is not None:
+                tiled_source = scale_tensor
+            else:
+                tiled_source = scale_inv
+            tileable = tensor.ndim == 2 and (
+                tiled_source is None
+                or _scale_grid_tileable(tiled_source, rows, cols, effective_block)
+            )
+            if tileable:
+                tensors[key] = _dequantize_fp8_tiled(
+                    tensor,
+                    target_dtype,
+                    scale_tensor=scale_tensor,
+                    scale_inv=scale_inv,
+                    block_shape=effective_block,
+                    scale_semantics=scale_semantics,
+                    name=key,
+                    transpose_weight=transpose_weight,
+                )
+            else:
+                scale_arg = scale_tensor
+                scale_inv_arg = scale_inv
                 scale_arg = _expand_padded_block_scale(
                     scale_arg,
                     weight_shape=(rows, cols),
                     block_shape=effective_block,
                 )
-            deq = dequantize_fp8(
-                tensor,
-                scale=scale_arg,
-                scale_inv=scale_inv_arg,
-                axis=None,
-                target_dtype=target_dtype,
-                scale_semantics=scale_semantics,
-            )
-            tensors[key] = _finalize_decoded_weight(key, deq, target_dtype, transpose_weight)
+                scale_inv_arg = _expand_padded_block_scale(
+                    scale_inv_arg,
+                    weight_shape=(rows, cols),
+                    block_shape=effective_block,
+                )
+                if scale_semantics == "inverse" and scale_inv is not None:
+                    scale_arg = torch.reciprocal(scale_inv.to(torch.float32))
+                    scale_inv_arg = None
+                    scale_arg = _expand_padded_block_scale(
+                        scale_arg,
+                        weight_shape=(rows, cols),
+                        block_shape=effective_block,
+                    )
+                deq = dequantize_fp8(
+                    tensor,
+                    scale=scale_arg,
+                    scale_inv=scale_inv_arg,
+                    axis=None,
+                    target_dtype=target_dtype,
+                    scale_semantics=scale_semantics,
+                )
+                tensors[key] = _finalize_decoded_weight(
+                    key, deq, target_dtype, transpose_weight
+                )
         elif key.endswith("_scale_inv"):
             LOG.debug("Dropping auxiliary FP8 tensor '%s' after dequantization", key)
             continue
@@ -1733,13 +2056,39 @@ def convert_nvfp4_shard(
                 raise ValueError(f"Non-finite NVFP4 effective scale for {key}")
 
             LOG.debug("Using scale tensor '%s' for NVFP4 weight '%s'", scale_key, key)
-            deq = dequantize_f4_e2m1(
-                tensor,
-                scale=scale,
-                axis=None,
-                target_dtype=decode_dtype,
+            rows = tensor.shape[0]
+            logical_cols = tensor.shape[-1] * 2
+            tileable = (
+                tensor.ndim == 2
+                and scale.ndim == 2
+                and scale.shape[0] == rows
+                and scale.shape[1] * 16 == logical_cols
             )
-            tensors[key] = _finalize_decoded_weight(key, deq, target_dtype, transpose_weight)
+            if tileable:
+                tensors[key] = _tiled_decoded_weight(
+                    key,
+                    rows,
+                    logical_cols,
+                    target_dtype,
+                    lambda start, stop: dequantize_f4_e2m1(
+                        tensor[start:stop],
+                        scale=scale[start:stop],
+                        axis=None,
+                        target_dtype=decode_dtype,
+                    ),
+                    device=tensor.device,
+                    transpose=_published_transpose(key, transpose_weight),
+                )
+            else:
+                deq = dequantize_f4_e2m1(
+                    tensor,
+                    scale=scale,
+                    axis=None,
+                    target_dtype=decode_dtype,
+                )
+                tensors[key] = _finalize_decoded_weight(
+                    key, deq, target_dtype, transpose_weight
+                )
         elif key.endswith((".weight_scale", ".weight_scale_2")):
             LOG.debug("Dropping auxiliary NVFP4 tensor '%s' after dequantization", key)
             continue
@@ -1827,17 +2176,74 @@ def convert_mx_shard(
                 scale = scale.reshape(-1, scale.shape[-1])
             if isinstance(scale_inv, torch.Tensor) and scale_inv.ndim == tensor.ndim and tensor.ndim > 2:
                 scale_inv = scale_inv.reshape(-1, scale_inv.shape[-1])
-            if is_fp8:
-                dense = dequantize_fp8(
-                    flat_weight, scale=scale, scale_inv=scale_inv,
-                    axis=None, target_dtype=torch.float32,
+            rows = flat_weight.shape[0]
+            out_shape = (*tensor.shape[:-1], logical_cols)
+            transpose = _published_transpose(key, transpose_weight)
+            scale_tileable = scale is None or (
+                isinstance(scale, torch.Tensor)
+                and scale.ndim == 2
+                and scale.shape[0] == rows
+            )
+            scale_inv_tileable = scale_inv is None or (
+                isinstance(scale_inv, torch.Tensor)
+                and scale_inv.ndim == 2
+                and scale_inv.shape[0] == rows
+            )
+            tileable = (
+                flat_weight.ndim == 2
+                and scale_tileable
+                and scale_inv_tileable
+                and (is_fp8 or isinstance(scale, torch.Tensor))
+                and (not transpose or tensor.ndim == 2)
+            )
+            if tileable:
+                def decode_rows(start: int, stop: int) -> torch.Tensor:
+                    if is_fp8:
+                        return dequantize_fp8(
+                            flat_weight[start:stop],
+                            scale=scale[start:stop] if isinstance(scale, torch.Tensor) else scale,
+                            scale_inv=(
+                                scale_inv[start:stop]
+                                if isinstance(scale_inv, torch.Tensor)
+                                else scale_inv
+                            ),
+                            axis=None,
+                            target_dtype=torch.float32,
+                        )
+                    packed = flat_weight[start:stop]
+                    if tensor.dtype != torch.uint8:
+                        packed = packed.view(torch.uint8)
+                    return dequantize_f4_e2m1(
+                        packed,
+                        scale=scale[start:stop],
+                        axis=None,
+                        target_dtype=torch.float32,
+                    )
+
+                tensors[key] = _tiled_decoded_weight(
+                    key,
+                    rows,
+                    logical_cols,
+                    target_dtype,
+                    decode_rows,
+                    device=tensor.device,
+                    transpose=transpose,
+                    output_shape=None if transpose else out_shape,
                 )
             else:
-                packed = flat_weight.view(torch.uint8) if tensor.dtype != torch.uint8 else flat_weight
-                dense = dequantize_f4_e2m1(packed, scale=scale, axis=None, target_dtype=torch.float32)
-            tensors[key] = _finalize_decoded_weight(
-                key, dense.reshape(*tensor.shape[:-1], logical_cols), target_dtype, transpose_weight
-            )
+                if is_fp8:
+                    dense = dequantize_fp8(
+                        flat_weight, scale=scale, scale_inv=scale_inv,
+                        axis=None, target_dtype=torch.float32,
+                    )
+                else:
+                    packed = flat_weight.view(torch.uint8) if tensor.dtype != torch.uint8 else flat_weight
+                    dense = dequantize_f4_e2m1(
+                        packed, scale=scale, axis=None, target_dtype=torch.float32
+                    )
+                tensors[key] = _finalize_decoded_weight(
+                    key, dense.reshape(*tensor.shape[:-1], logical_cols), target_dtype, transpose_weight
+                )
         elif key.endswith((".weight_scale", ".weight_scale_inv", ".weight_scale_2", ".scale")):
             if key.endswith(".scale"):
                 weight_key = key[:-len(".scale")] + ".weight"
@@ -2000,34 +2406,148 @@ def _awq_gemv_fast_k_order(*, device=None) -> torch.Tensor:
 
 _AWQ_AFFINE_TILE_BYTES = 8 * 1024 * 1024
 _AWQ_GEMV_FAST_DECODE_TILE_BYTES = 8 * 1024 * 1024
+_AWQ_GEMV_DECODE_TILE_BYTES = 8 * 1024 * 1024
 
 
-def _dequantize_awq_gemm(qweight, qzeros, scales, bits: int) -> torch.Tensor:
-    """Reconstruct a GEMM-layout AWQ weight as ``[out_features, in_features]``."""
+def _decode_awq_gemm_weight(
+    name: str,
+    qweight: torch.Tensor,
+    qzeros: torch.Tensor,
+    scales: torch.Tensor,
+    bits: int,
+    target_dtype: torch.dtype,
+    transpose_weight: Callable[[str], bool] | None,
+) -> torch.Tensor:
+    """Reconstruct a GEMM-layout AWQ weight in bounded output tiles."""
 
-    # AWQ packs along the output axis with the 4-bit `[0, 2, 4, 6, 1, 3, 5, 7]`
-    # interleave; wider widths are a contiguous little-endian stream.
-    # The packed words can include padding beyond the logical output width.
-    # ``scales`` keeps the logical width in its last dimension, matching the
-    # runtime decoder, so truncate the unpacked codes to that width.
+    device = qweight.device
     logical_out_features = scales.shape[-1]
-    unpacked_weight, unpacked_zeros = unpack_awq(
-        qweight, qzeros, bits, count=logical_out_features
-    )
-    unpacked_weight, unpacked_zeros = reverse_awq_order(
-        unpacked_weight, unpacked_zeros, bits
-    )
-    unpacked_weight = unpacked_weight.to(torch.float32)
-    unpacked_zeros = unpacked_zeros.to(torch.float32)
-
+    in_features = qweight.shape[0]
     num_groups = scales.shape[0]
-    group_size = unpacked_weight.shape[0] // num_groups
-    scales_full = scales.to(torch.float32).repeat_interleave(group_size, dim=0)
-    zeros_full = unpacked_zeros.repeat_interleave(group_size, dim=0)
-    return ((unpacked_weight - zeros_full) * scales_full).t().contiguous()
+    transpose_published = transpose_weight is not None and bool(transpose_weight(name))
+    if in_features == 0 or logical_out_features == 0:
+        shape = (
+            (in_features, logical_out_features)
+            if transpose_published
+            else (logical_out_features, in_features)
+        )
+        return finalize_for_save(torch.empty(shape, dtype=target_dtype, device=device), target_dtype)
+    if num_groups == 0:
+        raise ValueError("AWQ GEMM checkpoint requires at least one scale group")
+
+    group_size = in_features // num_groups
+    shifts = _derive_awq_shifts(device, bits) if bits == 4 else None
+    # Zero points stay group-sized: they are broadcast over the input rows.
+    zeros = _unpack_columnwise(
+        qzeros, bits, count=logical_out_features, dtype=torch.int32, shifts=shifts
+    ).to(torch.float32)
+    scales_f = scales.to(torch.float32)
+    pack_factor = 32 // bits if bits in (2, 4, 8) else None
+
+    if pack_factor is None:
+        # Continuous bit streams do not align output columns to packed words.
+        # Fall back to row tiles and publish the transposed orientation
+        # directly into the output slice.
+        row_groups = torch.arange(
+            in_features, device=device, dtype=torch.long
+        ) // group_size
+        row_tile = _dense_export_row_tile(in_features, logical_out_features)
+        if transpose_published:
+            out = torch.empty(
+                (in_features, logical_out_features), dtype=target_dtype, device=device
+            )
+        else:
+            out = torch.empty(
+                (logical_out_features, in_features), dtype=target_dtype, device=device
+            )
+        for start in range(0, in_features, row_tile):
+            stop = min(start + row_tile, in_features)
+            codes = _unpack_columnwise(
+                qweight[start:stop],
+                bits,
+                count=logical_out_features,
+                dtype=torch.int32,
+                shifts=shifts,
+            ).to(torch.float32)
+            groups = row_groups[start:stop]
+            zeros_rows = zeros[groups]
+            scales_rows = scales_f[groups]
+            codes.sub_(zeros_rows).mul_(scales_rows)
+            if transpose_published:
+                out[start:stop].copy_(codes)
+            else:
+                out[:, start:stop].copy_(codes.t())
+            del codes, zeros_rows, scales_rows
+        return finalize_for_save(out, target_dtype)
+
+    # Common 2/4/8-bit layouts: tile output columns on packed-word
+    # boundaries.  Each tile writes contiguous published rows, so the
+    # arithmetic and transpose never require a full-plane intermediate.
+    budget_cols = max(
+        1, _DENSE_EXPORT_TILE_BYTES // max(1, in_features * 4)
+    )
+    tile_cols = max(pack_factor, (budget_cols // pack_factor) * pack_factor)
+    if transpose_published:
+        row_tile = _dense_export_row_tile(in_features, logical_out_features)
+        out = torch.empty(
+            (in_features, logical_out_features), dtype=target_dtype, device=device
+        )
+        row_groups = torch.arange(
+            in_features, device=device, dtype=torch.long
+        ) // group_size
+        for start in range(0, in_features, row_tile):
+            stop = min(start + row_tile, in_features)
+            codes = _unpack_columnwise(
+                qweight[start:stop],
+                bits,
+                count=logical_out_features,
+                dtype=torch.int32,
+                shifts=shifts,
+            ).to(torch.float32)
+            groups = row_groups[start:stop]
+            zeros_rows = zeros[groups]
+            scales_rows = scales_f[groups]
+            codes.sub_(zeros_rows).mul_(scales_rows)
+            out[start:stop].copy_(codes)
+            del codes, zeros_rows, scales_rows
+        return finalize_for_save(out, target_dtype)
+
+    row_groups = torch.arange(
+        in_features, device=device, dtype=torch.long
+    ) // group_size
+    out = torch.empty(
+        (logical_out_features, in_features), dtype=target_dtype, device=device
+    )
+    for col_start in range(0, logical_out_features, tile_cols):
+        col_stop = min(col_start + tile_cols, logical_out_features)
+        word_start = col_start // pack_factor
+        word_stop = (col_stop + pack_factor - 1) // pack_factor
+        tile_cols_actual = col_stop - col_start
+        codes = _unpack_columnwise(
+            qweight[:, word_start:word_stop],
+            bits,
+            count=tile_cols_actual,
+            dtype=torch.int32,
+            shifts=shifts,
+        ).to(torch.float32)
+        zeros_rows = zeros[:, col_start:col_stop][row_groups]
+        scales_rows = scales_f[:, col_start:col_stop][row_groups]
+        codes.sub_(zeros_rows).mul_(scales_rows)
+        out[col_start:col_stop].copy_(codes.t())
+        del codes, zeros_rows, scales_rows
+    return finalize_for_save(out, target_dtype)
 
 
-def _dequantize_awq_gemv(qweight, qzeros, scales, bits: int, group_size: int) -> torch.Tensor:
+def _decode_awq_gemv_weight(
+    name: str,
+    qweight: torch.Tensor,
+    qzeros: torch.Tensor,
+    scales: torch.Tensor,
+    bits: int,
+    group_size: int,
+    target_dtype: torch.dtype,
+    transpose_weight: Callable[[str], bool] | None,
+) -> torch.Tensor:
     """Reconstruct a GEMV-layout AWQ weight (``[out, in/8]``, natural order)."""
 
     if bits != 4:
@@ -2035,15 +2555,50 @@ def _dequantize_awq_gemv(qweight, qzeros, scales, bits: int, group_size: int) ->
             f"AWQ GEMV checkpoints store 4-bit codes; got bits={bits}. "
             "Use a GEMM or LLM-AWQ export for other widths."
         )
-    codes, zeros = unpack_awq(qweight, qzeros, bits)
-    codes = codes.to(torch.float32)
-    zeros = zeros.to(torch.float32)
-    in_features = codes.shape[1]
-    groups = _awq_group_index(in_features, group_size, device=codes.device)
-    # GEMV stores scales and integer zero points as [out_features, padded_groups].
-    scale = scales.to(torch.float32)[:, groups]
-    zero = zeros[:, groups]
-    return (codes - zero) * scale
+    device = qweight.device
+    out_features = qweight.shape[0]
+    in_features = qweight.shape[1] * 8
+    if in_features == 0 or out_features == 0:
+        shape = (
+            (in_features, out_features)
+            if transpose_weight is not None and bool(transpose_weight(name))
+            else (out_features, in_features)
+        )
+        return finalize_for_save(torch.empty(shape, dtype=target_dtype, device=device), target_dtype)
+
+    groups = _awq_group_index(in_features, group_size, device=device)
+    transpose_published = transpose_weight is not None and bool(transpose_weight(name))
+    if transpose_published:
+        out = torch.empty(
+            (in_features, out_features), dtype=target_dtype, device=device
+        )
+    else:
+        out = torch.empty(
+            (out_features, in_features), dtype=target_dtype, device=device
+        )
+    # GEMV_FAST bounds its nibble/code planes to 8 MiB; the GEMV layout expands
+    # four FP32 planes per tile, so keep the per-plane budget to 2 MiB.
+    row_tile = max(
+        1, _AWQ_GEMV_DECODE_TILE_BYTES // max(1, in_features * 4)
+    )
+    for start in range(0, out_features, row_tile):
+        stop = min(start + row_tile, out_features)
+        codes = _unpack_columnwise(
+            qweight[start:stop], bits, count=in_features, dtype=torch.int32
+        ).to(torch.float32)
+        zeros = _unpack_columnwise(
+            qzeros[start:stop], bits, dtype=torch.int32
+        ).to(torch.float32)
+        scale_table = scales[start:stop].to(torch.float32)
+        zeros_rows = zeros[:, groups]
+        scales_rows = scale_table[:, groups]
+        codes.sub_(zeros_rows).mul_(scales_rows)
+        if transpose_published:
+            out[:, start:stop].copy_(codes.t())
+        else:
+            out[start:stop].copy_(codes)
+        del codes, zeros, zeros_rows, scales_rows, scale_table
+    return finalize_for_save(out, target_dtype)
 
 
 def _dequantize_awq_gemv_fast(
@@ -2247,18 +2802,40 @@ def convert_awq_file(
         scales = buf["scales"]
         bits = _awq_module_int(config, prefix, "bits", default_bits)
         group_size = _awq_module_int(config, prefix, "group_size", default_group_size)
+        name = f"{prefix}.weight"
 
         if layout == "gemv":
-            weight = _dequantize_awq_gemv(qweight, buf["qzeros"], scales, bits, group_size)
+            weight = _decode_awq_gemv_weight(
+                name,
+                qweight,
+                buf["qzeros"],
+                scales,
+                bits,
+                group_size,
+                target_dtype,
+                transpose_weight,
+            )
         elif layout == "gemv_fast":
-            weight = _dequantize_awq_gemv_fast(
-                qweight, buf[zeros_key], scales, bits, group_size
+            weight = _finalize_decoded_weight(
+                name,
+                _dequantize_awq_gemv_fast(
+                    qweight, buf[zeros_key], scales, bits, group_size
+                ),
+                target_dtype,
+                transpose_weight,
             )
         else:
-            weight = _dequantize_awq_gemm(qweight, buf["qzeros"], scales, bits)
+            weight = _decode_awq_gemm_weight(
+                name,
+                qweight,
+                buf["qzeros"],
+                scales,
+                bits,
+                target_dtype,
+                transpose_weight,
+            )
 
-        name = f"{prefix}.weight"
-        tensors[name] = _finalize_decoded_weight(name, weight, target_dtype, transpose_weight)
+        tensors[name] = weight
         LOG.debug(
             "Dequantized AWQ module '%s' (%s layout, bits=%s) to dtype %s",
             prefix,
@@ -2391,8 +2968,32 @@ def convert_vptq_file(
         # tensors, which can hide a truncated index or codebook buffer.
         module.load_state_dict(buf)
         module._validate_loaded_state()
-        weight = module.dequantize(dtype=torch.float32)
-        tensors[f"{prefix}.weight"] = finalize_for_save(weight.t() if transpose else weight, target_dtype)
+        vector_len = max(1, int(module.vector_len))
+        budget_rows = max(
+            1, _DENSE_EXPORT_TILE_BYTES // max(1, in_features * 4)
+        )
+        chunk_vectors = max(1, budget_rows // vector_len)
+        row_tile = min(out_features, max(vector_len, chunk_vectors * vector_len))
+
+        def decode_rows(start: int, stop: int) -> torch.Tensor:
+            index_start = start // vector_len
+            index_end = (stop + vector_len - 1) // vector_len
+            return module.dequantize(
+                dtype=torch.float32,
+                index_start=index_start,
+                index_end=index_end,
+            )
+
+        tensors[f"{prefix}.weight"] = _tiled_decoded_weight(
+            f"{prefix}.weight",
+            out_features,
+            in_features,
+            target_dtype,
+            decode_rows,
+            device=module.centroids.weight.device,
+            transpose=transpose,
+            row_tile=row_tile,
+        )
 
     return tensors
 
@@ -2484,10 +3085,10 @@ def convert_qqq_file(
         module.s_channel.copy_(buf["s_channel"])
         if effective_group_size != in_features:
             module.s_group.copy_(s_group)
-        plane, channel = module._dequantize_weight_for_torch()
-        weight = (plane * channel.reshape(1, -1)).t().contiguous()
         name = f"{prefix}.weight"
-        tensors[name] = _finalize_decoded_weight(name, weight, target_dtype, transpose_weight)
+        tensors[name] = _decode_qqq_weight(
+            name, module, target_dtype, transpose_weight
+        )
         if "bias" in buf:
             tensors[prefix + ".bias"] = finalize_for_save(buf["bias"].to(target_dtype), target_dtype)
 
@@ -2497,9 +3098,9 @@ def convert_qqq_file(
 # The dense decoder reconstructs the effective weight from a basis.  Feeding a
 # full FP32 identity to a projection with a wide input allocates
 # ``in_features ** 2 * 4`` bytes (3 GiB for a 28672-wide down projection), so
-# the basis is streamed in row chunks.  This bounds the identity to a fixed
-# budget without changing the per-row result for the common small layers.
-_PARO_DENSE_IDENTITY_BYTES = 64 * 1024 * 1024
+# the basis is streamed in row chunks.  This bounds both the identity and the
+# decoded tile without changing the per-row result.
+_PARO_DENSE_IDENTITY_BYTES = 4 * 1024 * 1024
 
 
 def _paro_dense_identity_rows(in_features: int) -> int:
@@ -2713,25 +3314,40 @@ def convert_paro_file(
         module.channel_scales.copy_(buf["channel_scales"])
 
         module.eval()
-        chunk_rows = _paro_dense_identity_rows(in_features)
-        chunks = []
-        with torch.inference_mode():
-            for start in range(0, in_features, chunk_rows):
-                rows = min(chunk_rows, in_features - start)
-                # ``torch.eye(rows, in_features)`` always puts the ones in the
-                # first columns; later chunks must select their own input
-                # columns or every chunk would decode the same basis rows.
-                basis = torch.zeros(rows, in_features, dtype=torch.float32)
-                basis[torch.arange(rows), torch.arange(start, start + rows)] = 1.0
-                chunks.append(module(basis))
-        effective = torch.cat(chunks, dim=0) if len(chunks) > 1 else chunks[0]
-        if tuple(effective.shape) != (in_features, out_features):
-            raise ValueError(
-                f"Paro module {prefix} decoded {tuple(effective.shape)}; expected "
-                f"{(in_features, out_features)}."
-            )
         name = f"{prefix}.weight"
-        tensors[name] = _finalize_decoded_weight(name, effective.t(), target_dtype, transpose_weight)
+        device = module.qweight.device
+        chunk_rows = min(
+            _paro_dense_identity_rows(in_features),
+            _dense_export_row_tile(in_features, out_features),
+        )
+        chunk_rows = max(1, chunk_rows)
+
+        def decode_rows(start: int, stop: int) -> torch.Tensor:
+            rows = stop - start
+            # ``torch.eye(rows, in_features)`` always puts the ones in the
+            # first columns; later chunks must select their own input
+            # columns or every chunk would decode the same basis rows.
+            basis = torch.zeros(
+                rows, in_features, dtype=torch.float32, device=device
+            )
+            basis[
+                torch.arange(rows, device=device),
+                torch.arange(start, start + rows, device=device),
+            ] = 1.0
+            return module(basis)
+
+        transpose = not _published_transpose(name, transpose_weight)
+        with torch.inference_mode():
+            tensors[name] = _tiled_decoded_weight(
+                name,
+                in_features,
+                out_features,
+                target_dtype,
+                decode_rows,
+                device=device,
+                transpose=transpose,
+                row_tile=chunk_rows,
+            )
 
     return tensors
 
@@ -2803,14 +3419,29 @@ def convert_nf12_file(
         module.nf12_exp_base.copy_(buf["nf12_exp_base"])
         if "bias" in buf:
             module.bias.copy_(buf["bias"].to(module.bias.dtype))
-        weight = module.dequantize_weight(dtype=torch.float32)
-        if tuple(weight.shape) != (out_features, in_features):
-            raise ValueError(
-                f"NF12 module {prefix} decoded {tuple(weight.shape)}; expected "
-                f"{(out_features, in_features)}."
-            )
         name = f"{prefix}.weight"
-        tensors[name] = _finalize_decoded_weight(name, weight, target_dtype, transpose_weight)
+        packed_device = module.nf12_packed.device
+        escapes = module.nf12_escapes
+        base = module._exp_base()
+        row_tile = _dense_export_row_tile(out_features, in_features)
+        row_tile = max(16, (row_tile // 16) * 16)
+        row_tile = min(out_features, row_tile)
+
+        def decode_rows(start: int, stop: int) -> torch.Tensor:
+            return module._decode_weight_rows(
+                module.nf12_packed, escapes, base, start, stop, torch.float32
+            )
+
+        tensors[name] = _tiled_decoded_weight(
+            name,
+            out_features,
+            in_features,
+            target_dtype,
+            decode_rows,
+            device=packed_device,
+            transpose=_published_transpose(name, transpose_weight),
+            row_tile=row_tile,
+        )
         if "bias" in buf:
             tensors[prefix + ".bias"] = finalize_for_save(
                 buf["bias"].to(target_dtype), target_dtype
