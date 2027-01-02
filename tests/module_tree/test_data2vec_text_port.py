@@ -10,29 +10,40 @@ from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQMod
 from gptqmodel import capabilities as caps
 from gptqmodel.models.auto import select_model_definition
 from gptqmodel.models.definitions.bert_decoders import Data2VecTextDecoderQModel
-from gptqmodel.models.definitions.data2vec_text import Data2VecTextEncoderQModel
+from gptqmodel.models.definitions.data2vec_text import Data2VecTextEncoderQModel, Data2VecTextMaskedLMQModel
 from gptqmodel.models.local import local_model_loader_for_config
 from gptqmodel.models.ports.bert.checkpoint import checkpoint_key
-from gptqmodel.models.ports.data2vec_text.modeling import Data2VecTextConfig, Data2VecTextModel
+from gptqmodel.models.ports.data2vec_text.modeling import (
+    Data2VecTextConfig,
+    Data2VecTextForMaskedLM,
+    Data2VecTextModel,
+)
 from tests.module_tree.test_roberta_encoder_port import _PROJECTIONS, _batch, _options
 
 
-def test_data2vec_text_routes():
-    config = Data2VecTextConfig(architectures=["Data2VecTextModel"])
+_CASES = [
+    (Data2VecTextModel, Data2VecTextEncoderQModel, 199),
+    (Data2VecTextForMaskedLM, Data2VecTextMaskedLMQModel, 204),
+]
+
+
+@pytest.mark.parametrize("architecture, wrapper, count", _CASES)
+def test_data2vec_text_routes(architecture, wrapper, count):
+    config = Data2VecTextConfig(architectures=[architecture.__name__])
     definition = select_model_definition("data2vec-text", config)
-    assert definition is Data2VecTextEncoderQModel
+    assert definition is wrapper
     assert caps.capabilities_for(definition, "data2vec-text").traits == {caps.TRAIT.TEXT}
     with torch.device("meta"):
-        assert len(Data2VecTextModel(config).state_dict()) == 199
+        assert len(architecture(config).state_dict()) == count
     for overrides in ({"is_decoder": True}, {"add_cross_attention": True},
                       {"architectures": ["Data2VecTextForCausalLM"]}, {"architectures": None}):
-        payload = {"architectures": ["Data2VecTextModel"], **overrides}
+        payload = {"architectures": [architecture.__name__], **overrides}
         assert select_model_definition("data2vec-text", Data2VecTextConfig(**payload)) is Data2VecTextDecoderQModel
         assert local_model_loader_for_config({"model_type": "data2vec-text", **payload}) is Data2VecTextDecoderQModel.loader
 
 
-@pytest.fixture
-def checkpoint(tmp_path):
+@pytest.fixture(params=[architecture.__name__ for architecture, _, _ in _CASES])
+def checkpoint(tmp_path, request):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
     config = oracle.Data2VecTextConfig(
         vocab_size=32, hidden_size=32, num_hidden_layers=2, num_attention_heads=4,
@@ -40,7 +51,7 @@ def checkpoint(tmp_path):
     )
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(53)
-        reference = oracle.Data2VecTextModel(config).eval()
+        reference = getattr(oracle, request.param)(config).eval()
     reference.save_pretrained(tmp_path)
     vocab = {"<s>": 0, "<pad>": 1, "</s>": 2, "<unk>": 3, "a": 4, "b": 5, "<mask>": 6}
     (tmp_path / "vocab.json").write_text(json.dumps(vocab))
@@ -52,9 +63,15 @@ def checkpoint(tmp_path):
 @torch.inference_mode()
 def test_data2vec_text_reference(tmp_path, checkpoint):
     model = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), **_options(torch.float32))
-    assert type(model) is Data2VecTextEncoderQModel
+    assert type(model) is Data2VecTextDecoderQModel.for_architecture(checkpoint.config.architectures)
     batch = model.tokenizer(["a", "b"], text_pair=["aba", "b"], padding=True, return_tensors="pt")
     flags = {"output_hidden_states": True, "output_attentions": True}
+    if checkpoint.config.architectures == ["Data2VecTextForMaskedLM"]:
+        labels = torch.full_like(batch["input_ids"], -100)
+        labels[:, 1] = batch["input_ids"][:, 1]
+        batch["input_ids"][:, 1] = 6
+        flags["labels"] = labels
+        assert model.model.get_input_embeddings().weight is model.model.get_output_embeddings().weight
     actual = model.model(**batch, **flags)
     expected = checkpoint(**batch, **flags)
     assert actual.keys() == expected.keys()
@@ -74,8 +91,13 @@ def test_data2vec_text_reload(tmp_path, checkpoint, recipe):
     model.quantize(CalibrationConfig(dataset=[dict(batch)], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     model.save(tmp_path / "packed")
     packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
-    assert packed.model.config.architectures == ["Data2VecTextModel"]
-    targets = {f"encoder.layer.{i}.{leaf}" for i in range(2) for leaf in _PROJECTIONS}
+    assert packed.model.config.architectures == checkpoint.config.architectures
+    prefix = "" if checkpoint.config.architectures == ["Data2VecTextModel"] else "data2vec_text."
+    if checkpoint.config.architectures == ["Data2VecTextForMaskedLM"]:
+        head = packed.model.lm_head
+        assert head.decoder.weight is packed.model.get_input_embeddings().weight
+        assert head.decoder.bias is head.bias
+    targets = {f"{prefix}encoder.layer.{i}.{leaf}" for i in range(2) for leaf in _PROJECTIONS}
     assert {key for key, layer in packed.model.named_modules() if hasattr(layer, "qweight")} == targets
     weights = packed.model.state_dict()
     for key, value in checkpoint.state_dict().items():
