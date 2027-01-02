@@ -462,6 +462,10 @@ class SealKVLayer(TurboQuantLayer):
             while i < len(middle):
                 records = middle[i:i + group_size]
                 packed = _packed_group_view(records, fields)
+                if packed is None and len(middle) == 1:
+                    # A singleton already owns every field. Add the group axis
+                    # as a view so replay writes straight into the final K/V.
+                    packed = {key: records[0][key].unsqueeze(0) for key in fields}
                 if packed is None:
                     packed = {key: torch.stack([block[key] for block in records]) for key in fields}
                     groups = (packed,)
@@ -488,7 +492,7 @@ class SealKVLayer(TurboQuantLayer):
         return output
 
     def _materialize(self, chunks):
-        if self.cuda_backend and self.batch_size and self.num_heads and len(chunks) > 3:
+        if self.cuda_backend and self.batch_size and self.num_heads and len(chunks) >= 3:
             return self._materialize_cuda(chunks)
         return self._materialize_direct(chunks)
 
