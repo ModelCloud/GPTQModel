@@ -25,7 +25,8 @@ class LukeMaskedQModel(LukeQModel):
     loader = replace(LukeQModel.loader, model_class="gptqmodel.models.ports.luke.modeling.LukeForMaskedLM")
     calibration_device_modules = ("luke.embeddings", "luke.entity_embeddings")
     module_tree = ["luke", *LukeQModel.module_tree]
-    lm_head = "lm_head.decoder"
+    # The tie flag controls the entity table only. The word head stays dense and independent.
+    lm_head = None
 
 
 def luke_definition(architectures):
