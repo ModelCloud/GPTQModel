@@ -8,6 +8,8 @@ existing requests generate tokens. Use `model.continuous_dispatch()` when
 your application owns the scheduling loop. The example below uses a
 standalone Llama decoder to show exactly when a shared prefix saves work.
 
+For a tested throughput profile, see [Llama 3.2 1B INT4 with NF12 and SealKV](#llama-32-1b-int4-with-nf12-and-sealkv).
+
 ## Before you start
 
 - Load a supported model in evaluation mode on one resident CPU or GPU.
@@ -426,3 +428,106 @@ reconstruction for 64-wide FP16/BF16 rows at four bits. The persistent
 fields are packed codes, packed mean, BF16 step and BF16 scale. Other
 widths and devices keep the existing codec. Sealing is lossy. Compare
 packed and unpacked weight runs using identical page sizes and KV policy.
+
+## Llama 3.2 1B INT4 with NF12 and SealKV
+
+Use this throughput profile as a starting point for two concurrent requests
+on one NVIDIA GPU. It targets the pinned GPTQ INT4 checkpoint below and
+requires a GPTQModel checkout containing #12739 and #12741, BF16 support,
+the CUDA toolkit and CUDA driver bindings. The library still defaults to
+token-wise prefill.
+
+1. Load the INT4 checkpoint on one device. Enable fusion and compile
+   prefill and decode separately with `OptimizationConfig`.
+2. After optimization, pack the tied embedding and output head together
+   and pack the RMSNorm gains with NF12. This modifies the model in place
+   for inference. The quantized projections stay INT4.
+3. Use 4,096-token KV pages, SealKV K4V4, gather attention and no radix
+   reuse. Automatic sizing targets 2,048 prompt tokens per step and may
+   select less under memory pressure. Print the resolved width to check it.
+
+```python
+import os
+
+import torch
+from huggingface_hub import snapshot_download
+from tokenizers import Tokenizer
+
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, KVBitsConfig, OptimizationConfig, PlacementConfig, SealKVConfig
+from gptqmodel.utils.nf12_serving import pack_tied_bf16
+from gptqmodel_torch import BatchConfig, KVCacheConfig
+
+path = snapshot_download(
+    "ModelCloud/Llama-3.2-1B-gptqmodel-ci-4bit",
+    revision="f54bf6c2ab9efea7f0a50239d34cb84546d0f6e5",
+)
+tokenizer = Tokenizer.from_file(os.path.join(path, "tokenizer.json"))
+with torch.inference_mode():
+    model = GPTQModel.load(
+        path,
+        backend=BACKEND.TORCH,
+        placement=PlacementConfig(device="cuda:0"),
+        dtypes=DtypeConfig(compute=torch.bfloat16),
+    )
+    model.optimize(OptimizationConfig(
+        fusion=True,
+        trace_fusion=True,
+        compile_prefill=True,
+        compile_decode=True,
+        mode="reduce-overhead",
+    ))
+    pack_tied_bf16(model.model)
+    dispatch = model.continuous_dispatch(
+        batching=BatchConfig(batch=2),
+        prefill_chunk_size="auto",
+        kv=KVCacheConfig(
+            backend="paged",
+            tokens_per_page=4096,
+            quantization=SealKVConfig(bits=KVBitsConfig(key=4, value=4)),
+            attn="gather",
+            radix=None,
+        ),
+    )
+    print("Selected chunk width", dispatch.prefill_chunk_size)
+    prompts = ["The capital of France is", "The largest ocean is"]
+    outputs = [[] for _ in prompts]
+    for i, prompt in enumerate(prompts):
+        ids = [128000] + tokenizer.encode(prompt, add_special_tokens=False).ids
+        dispatch.submit(i, ids, max_new_tokens=16, eos_token_ids=(128001,))
+    remaining = len(prompts)
+    while remaining:
+        for i, token, done in dispatch.step():
+            outputs[i].append(token)
+            if done:
+                remaining -= 1
+    for tokens in outputs:
+        print(tokenizer.decode(tokens))
+```
+
+The short prompts exercise scheduling and generation. A page seals once
+it fills. Use prompts of at least 4,096 tokens to exercise compression.
+The BOS and EOS IDs here belong to this checkpoint.
+
+### Measured performance and quality
+
+Two simultaneous synthetic prompts of 32,768 tokens each, followed by
+64 decode steps, ran on a shared NVIDIA PG506-230 with PyTorch 2.15.0+cu132.
+The rates below combine both requests. Warm up each width before timing
+to exclude initial compilation and graph capture. Prefill includes sealing
+and the first output. Peak allocated memory includes the model.
+
+| Prefill width | Prefill tokens/s | Decode tokens/s | Peak prefill MiB |
+|---|---:|---:|---:|
+| 128 | 2,341 | 33.4 | 1,927 |
+| Auto selected 2,048 | 10,190 | 34.8 | 2,137 |
+
+In this run, 2,048 gave 4.35× the prefill throughput for 210 MiB more
+peak allocation. Shared GPU load varied across runs. Pin
+`prefill_chunk_size=128` to reproduce the smaller baseline.
+
+On 32,768 tokens of repository text, perplexity was 9.3529 at 128 and
+9.3561 at 2,048. All nine greedy tokens matched on that sample. On a
+4,096-token sample the ninth token differed. Both runs used NF12 and
+SealKV, so this comparison isolates chunk width. Validate quality on
+your own prompts before deployment. See the
+[benchmark and validation report](https://github.com/ModelCloud/GPTQModel/pull/12741).
