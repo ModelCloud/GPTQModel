@@ -492,9 +492,10 @@ initialized packed arena.
 
 CUDA replay writes groups of blocks directly into the dense output. It can
 read existing arena storage and consecutive prefill group views. Reordered
-or otherwise separate block records are stacked before replay. With only one
-sealed block, replay adds a group dimension as a view and writes both operands
-at the sink offset. This avoids a temporary dense block and a packed copy.
+or otherwise separate block records are stacked before replay. When one block
+remains, including after an arena prefix or full prefill group, replay adds a
+group dimension to each contiguous field as a view. It writes both operands
+after the preceding tokens without stacking the last block.
 
 ```mermaid
 flowchart TD
@@ -503,7 +504,7 @@ flowchart TD
     C --> D[Existing arena prefix]
     C --> E[Consecutive prefill group views]
     C --> F[Stack separate or replaced blocks]
-    C --> H[View a single sealed block as one group]
+    C --> H[View the last standalone block as one group]
     H --> G
     D --> G[replay writes directly into dense output]
     E --> G
