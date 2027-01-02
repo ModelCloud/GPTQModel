@@ -22,13 +22,13 @@ from gptqmodel.models.ports.longformer.checkpoint import checkpoint_key
 from gptqmodel.models.ports.native.auto import NativeModel
 
 
-def checkpoint(path):
+def checkpoint(path, architecture="LongformerModel", tied=True):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
     config = oracle.LongformerConfig(
-        vocab_size=32, hidden_size=32, intermediate_size=64, num_attention_heads=4,
+        tie_word_embeddings=tied, vocab_size=32, hidden_size=32, intermediate_size=64, num_attention_heads=4,
         max_position_embeddings=64, num_hidden_layers=2, attention_window=[4, 8], attn_implementation="eager",
     )
-    reference = oracle.LongformerModel(config).eval()
+    reference = getattr(oracle, architecture)(config).eval()
     reference.save_pretrained(path)
     words = ["[CLS]", "[PAD]", "[SEP]", "[UNK]", "[MASK]", "hello", "world"]
     (path / "vocab.txt").write_text("\n".join(words) + "\n")
@@ -62,9 +62,27 @@ def test_longformer_sparse_features(tmp_path, use_global):
         torch.testing.assert_close(getattr(actual, key), getattr(expected, key))
 
 
+@pytest.mark.parametrize("tied", [True, False])
+@torch.inference_mode()
+def test_longformer_masked_prediction(tmp_path, tied):
+    architecture = "LongformerForMaskedLM"
+    reference, batch = checkpoint(tmp_path, architecture, tied)
+    model = longformer_definition([architecture]).loader.load(tmp_path, attn_implementation="eager").eval()
+    assert (model.get_input_embeddings().weight is model.get_output_embeddings().weight) == tied
+    labels = torch.full_like(batch["input_ids"], -100)
+    labels[:, 3] = batch["input_ids"][:, 3]
+    batch["input_ids"][:, 3] = 4
+    batch.update(labels=labels, output_hidden_states=True, output_attentions=True)
+    actual, expected = model(**batch), reference(**batch)
+    for key in ("loss", "logits", "hidden_states", "attentions", "global_attentions"):
+        torch.testing.assert_close(actual[key], expected[key])
+
+
+@pytest.mark.parametrize("architecture", ["LongformerModel", "LongformerForMaskedLM"])
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-def test_longformer_packing(tmp_path, method):
-    reference, batch = checkpoint(tmp_path)
+def test_longformer_packing(tmp_path, method, architecture):
+    reference, batch = checkpoint(tmp_path, architecture)
+    prefix = "" if architecture == "LongformerModel" else "longformer."
     cpu = PlacementConfig(device="cpu")
     options = {
         "backend": BACKEND.TORCH, "hub": HubConfig(offline=True), "dtypes": DtypeConfig(compute=torch.bfloat16),
@@ -77,9 +95,11 @@ def test_longformer_packing(tmp_path, method):
     packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
     targets = {name for name, mod in packed.model.named_modules() if hasattr(mod, "qweight")}
     assert len(targets) == 12
-    assert all(name.startswith("encoder.layer.") and "_global" not in name for name in targets)
+    assert all(name.startswith(prefix + "encoder.layer.") and "_global" not in name for name in targets)
     for name, value in reference.state_dict().items():
         if "_global" in name:
             torch.testing.assert_close(packed.model.state_dict()[checkpoint_key(name)], value.bfloat16())
+    if prefix:
+        assert packed.model.get_input_embeddings().weight is packed.model.get_output_embeddings().weight
     with torch.inference_mode():
         torch.testing.assert_close(packed(**batch).to_tuple(), wrapped(**batch).to_tuple(), atol=0, rtol=0)
