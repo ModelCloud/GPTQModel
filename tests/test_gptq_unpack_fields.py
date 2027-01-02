@@ -61,3 +61,45 @@ def test_shift_qzeros_peak():
     assert peak <= 18 * words.nbytes + 1024 * 1024
     assert (shifted == 0).all()
     assert (words == -1).all()
+
+
+def test_split_three_bit_signed_word_boundaries():
+    # Build each 96-bit block as a Python integer, including both split lanes.
+    values = torch.arange(-96, 96, dtype=torch.int32).reshape(64, 3).t()
+    expected = []
+    for row in values.tolist():
+        words = []
+        for start in range(0, len(row), 32):
+            block = sum((value & 7) << (3 * i) for i, value in enumerate(row[start:start + 32]))
+            words.extend((block >> shift) & 0xFFFFFFFF for shift in (0, 32, 64))
+        expected.append(words)
+    packed = torch.tensor(expected, dtype=torch.int64).int()
+    assert torch.equal(pack_cols(values, 3, pack_dtype=torch.int32), packed)
+    assert torch.equal(unpack_cols(packed, 3), values & 7)
+    assert torch.equal(unpack_rows(packed.t(), 3), values.t() & 7)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA allocator statistics")
+@pytest.mark.parametrize("operation", ["pack", "rows", "cols"])
+def test_split_three_bit_scratch(operation):
+    words = torch.full((512, 384), -1, device="cuda", dtype=torch.int32)
+    fields = torch.full((512, 4096), 7, device="cuda", dtype=torch.int32)
+    if operation == "pack":
+        def run():
+            return pack_cols(fields, 3, pack_dtype=torch.int32)
+        expected = words
+    elif operation == "rows":
+        def run():
+            return unpack_rows(words.t(), 3)
+        expected = fields.t()
+    else:
+        def run():
+            return unpack_cols(words, 3)
+        expected = fields
+    run()
+    baseline = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+    result = run()
+    peak = torch.cuda.max_memory_allocated() - baseline
+    assert torch.equal(result, expected)
+    assert peak <= fields.nbytes + 2 * 1024 * 1024

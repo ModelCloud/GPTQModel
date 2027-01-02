@@ -30815,6 +30815,21 @@ helpers live in `gptqmodel/utils/model_dequant.py`; the embedding helper is
 rows and writes through `_decode_248_contiguous_weight(..., out=...)`. The
 `_checkpoint_layout.py` metadata rules were audited and left unchanged.
 
+### Split-word 3-bit GPTQ scratch
+
+Each group of 32 fields occupies three signed INT32 words. During packing,
+lanes 10 and 21 cross a word boundary. Shifting in INT32 keeps the low
+part and the next word reads the remaining bits from the original field.
+During unpacking, each mask removes arithmetic sign extension. The signed
+INT32 path therefore needs no INT64 copy. Other input conversions and the
+planar format remain unchanged.
+
+```mermaid
+flowchart LR
+    A[Before - widen words or fields to INT64] --> B[Shift and combine] --> C[Narrow to INT32]
+    D[After - read INT32 directly] --> E[Shift and combine in INT32] --> F[Return INT32]
+```
+
 ### GPTQ zero-point correction scratch
 
 GPTQ v1 correction and its inverse adjust each logical zero point by one
