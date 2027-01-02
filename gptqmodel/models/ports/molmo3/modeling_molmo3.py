@@ -8,6 +8,7 @@ from torch import nn
 
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.molmo3_vision import PatchPositions, vision_blocks
 from gptqmodel_torch.text_traits import PAGED_TEXT
@@ -224,6 +225,8 @@ class MolmoModelOutput(BaseModelOutputWithPast):
 
 
 class Molmo3Model(Molmo3ModelBase):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_token_pooling", "image_grids", "image_position_ids", "image_num_crops"))
+
     config_class = Molmo3Config
 
     def __init__(self, config):
@@ -321,6 +324,8 @@ class MolmoGenerationOutput(CausalLMOutputWithPast):
 
 
 class Molmo3ForConditionalGeneration(Molmo3ModelBase, GenerationMixin):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_token_pooling", "image_grids", "image_position_ids", "image_num_crops"))
+
     forward_traits = ForwardTraits(attention_mask=True, position_ids=True, logits_to_keep=True, mm_encoder_outputs=True)
     text_traits = PAGED_TEXT
     config_class = Molmo3Config

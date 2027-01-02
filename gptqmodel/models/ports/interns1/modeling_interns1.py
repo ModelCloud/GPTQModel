@@ -24,6 +24,7 @@ import torch.nn as nn
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.llama_layers import LlamaRMSNorm, TwoProjectionMLP
 from gptqmodel_torch.router_loss import masked_load_balancing_loss as load_balancing_loss_func
@@ -502,6 +503,8 @@ class InternS1ModelOutputWithPast(ModelOutput):
 
 
 class InternS1Model(InternS1ModelBase):
+    image_inputs = EncoderInputTraits("pixel_values", ("vision_feature_layer", "vision_feature_select_strategy"))
+
     config_class = InternS1Config
 
     def __init__(self, config: InternS1Config):
@@ -743,6 +746,8 @@ class InternS1CausalLMOutputWithPast(ModelOutput):
 
 
 class InternS1ForConditionalGeneration(InternS1ModelBase, GenerationMixin):
+    image_inputs = EncoderInputTraits("pixel_values", ("vision_feature_layer", "vision_feature_select_strategy"))
+
     forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = InternS1Config

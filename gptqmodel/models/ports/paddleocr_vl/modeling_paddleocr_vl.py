@@ -14,6 +14,7 @@ from torch.nn import functional as F
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import tiled_eager_grouped_attn
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.llama_layers import GatedMLP, TwoProjectionMLP
 from gptqmodel_torch.model_nodes import describe_multimodal_model, inherit_module_node
@@ -690,6 +691,8 @@ class PaddleOCRVLModelBase(TypedModelBase):
 
 
 class PaddleOCRVLForConditionalGeneration(PaddleOCRVLModelBase, GenerationMixin):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_grid_thw",))
+
     forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {}

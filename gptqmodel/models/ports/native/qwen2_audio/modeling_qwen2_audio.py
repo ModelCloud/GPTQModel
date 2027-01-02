@@ -9,6 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.log_mel_encoder import log_mel_embeddings
 from gptqmodel_torch.text_traits import PAGED_TEXT
@@ -28,6 +29,8 @@ from .configuration_qwen2_audio import Qwen2AudioConfig, Qwen2AudioEncoderConfig
 
 
 class Qwen2AudioEncoder(VoxtralEncoder):
+    encoder_inputs = EncoderInputTraits("input_features", ("attention_mask",))
+
     config_class = Qwen2AudioEncoderConfig
 
     @capture_outputs

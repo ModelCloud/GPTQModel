@@ -9,6 +9,7 @@ from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import encoder_eager_attn
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 
 from ..runtime.attention import resolve_attn
 
@@ -77,6 +78,8 @@ class TextLayer(nn.Module):
 
 
 class MusicgenTextEncoder(nn.Module):
+    encoder_inputs = EncoderInputTraits("input_ids", ("attention_mask",))
+
     def __init__(self, config, attn_implementation="sdpa"):
         super().__init__()
         self.attn_implementation = attn_implementation

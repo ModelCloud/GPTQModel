@@ -26,6 +26,7 @@ from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import TOKEN_FORWARD, CompileTraits
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 from gptqmodel_torch.media_config import ConditionalInputTraits
@@ -367,6 +368,8 @@ class Lfm3OmniDownsampler(nn.Module):
 
 
 class Lfm3OmniEncoder(nn.Module):
+    encoder_inputs = EncoderInputTraits("input_features", ("feature_lengths",))
+
     def __init__(self, config: Lfm3OmniEncoderConfig):
         super().__init__()
         self.config = config
@@ -469,6 +472,9 @@ class Lfm3OmniProjector(nn.Module):
 
 @auto_docstring
 class Lfm3OmniModel(Lfm3OmniModelBase):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_grid_thw",))
+    video_inputs = EncoderInputTraits("pixel_values_videos", ("video_grid_thw",))
+
     def __init__(self, config: Lfm3OmniConfig):
         super().__init__(config)
         self.language_model = Lfm3Model(config.text_config)
@@ -727,6 +733,9 @@ class Lfm3OmniGenerationMode(str, Enum):
     """
 )
 class Lfm3OmniForConditionalGeneration(Lfm3OmniModelBase, GenerationMixin):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_grid_thw",))
+    video_inputs = EncoderInputTraits("pixel_values_videos", ("video_grid_thw",))
+
     forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     @property

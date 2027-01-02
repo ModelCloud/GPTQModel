@@ -7,6 +7,7 @@ from torch import nn
 
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.baichuan_layers import RMSNorm
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -64,6 +65,8 @@ class Pix2StructVisionLayer(GradientCheckpointingLayer):
 
 
 class Pix2StructVisionEncoder(TypedModelBase):
+    encoder_inputs = EncoderInputTraits("flattened_patches", ("attention_mask",))
+
     config_class = Pix2StructVisionConfig
     main_input_name = "flattened_patches"
     input_modalities = ("image",)

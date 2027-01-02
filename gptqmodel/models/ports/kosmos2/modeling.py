@@ -10,6 +10,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 from gptqmodel_torch.trocr_positions import TokenPositions
@@ -174,6 +175,8 @@ class Kosmos2CausalLMOutput(CausalLMOutputWithPast):
 
 
 class Kosmos2ForConditionalGeneration(TypedModelBase, GenerationMixin):
+    image_inputs = EncoderInputTraits("pixel_values", ("interpolate_pos_encoding",))
+
     forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     config_class = Kosmos2Config

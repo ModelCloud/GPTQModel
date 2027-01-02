@@ -6,6 +6,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import ForwardTraits, Objective
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -57,6 +58,8 @@ class _MBartStack:
 
 
 class MBartEncoder(_MBartStack, Speech2TextStack):
+    encoder_inputs = EncoderInputTraits("input_ids", ("attention_mask", "inputs_embeds"))
+
     config_class = MBartStackConfig
 
     def __init__(self, config):

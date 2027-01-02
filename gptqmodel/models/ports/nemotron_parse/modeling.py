@@ -9,6 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -85,6 +86,8 @@ class VisionLayer(nn.Module):
 
 
 class DocumentEncoder(nn.Module):
+    encoder_inputs = EncoderInputTraits("pixel_values")
+
     main_input_name = "pixel_values"
 
     def __init__(self, config):

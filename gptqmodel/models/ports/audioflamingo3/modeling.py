@@ -9,6 +9,7 @@ from torch import nn
 
 from gptqmodel.capabilities import FLASH
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -23,6 +24,8 @@ def audio_token_lengths(frame_counts):
 
 
 class AudioFlamingo3Encoder(Qwen2AudioEncoder):
+    encoder_inputs = EncoderInputTraits("input_features", ("input_features_mask",))
+
     config_class = AudioFlamingo3EncoderConfig
 
     def forward(self, input_features, input_features_mask=None, **kwargs):

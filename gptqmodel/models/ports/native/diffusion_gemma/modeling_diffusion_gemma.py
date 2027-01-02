@@ -10,6 +10,7 @@ from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.diffusion_traits import DiffusionTraits, Sampling
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.gemma4_media import Gemma4UnifiedMultimodalEmbedder
 
@@ -211,6 +212,8 @@ class DiffusionGemmaEncoderTextModel(DiffusionGemmaModelBase):
 
 
 class DiffusionGemmaEncoderModel(DiffusionGemmaModelBase):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_position_ids",))
+
     def __init__(self, config):
         super().__init__(config)
         self.language_model = DiffusionGemmaEncoderTextModel(config.text_config)

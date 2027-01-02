@@ -14,6 +14,7 @@ from torch.nn import functional as F
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_gqa_forward
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import MEDIA_FORWARD, TOKEN_FORWARD, CompileTraits
 from gptqmodel_torch.model_nodes import describe_multimodal_model, describe_text_model
 from gptqmodel_torch.nn import rms_norm_with_float32_gain
@@ -1887,6 +1888,8 @@ def _normalize_feature_list(pooler) -> list[torch.Tensor]:
 
 
 class MistralLarge4Model(MistralLarge4ModelBase):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_sizes", "vision_feature_layer"))
+
     config_class = MistralLarge4Config
     base_model_prefix = "model"
     input_modalities = ("image", "text")
@@ -2089,6 +2092,8 @@ class MistralLarge4Model(MistralLarge4ModelBase):
 class MistralLarge4ForConditionalGeneration(
     MistralLarge4ModelBase, GenerationMixin
 ):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_sizes", "vision_feature_layer"))
+
     forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     config_class = MistralLarge4Config

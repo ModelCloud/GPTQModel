@@ -2049,6 +2049,8 @@ class Cache:
     supports_beam_reorder = True
 
 
+    auto_compile = True
+
     def __init__(
         self,
         layers: list[CacheLayerMixin | LinearAttnCacheLayerMixin | DummyLayer] | None = None,
@@ -2629,6 +2631,8 @@ class DynamicCache(Cache):
     ```
     """
 
+    auto_compile = False
+
     def __init__(
         self,
         ddp_cache_data: Iterable[tuple[torch.Tensor | None, ...]] | None = None,
@@ -2858,6 +2862,10 @@ class EncoderDecoderCache(Cache):
     EncoderDecoderCache()
     ```
     """
+
+    @property
+    def auto_compile(self):
+        return self.self_attention_cache.auto_compile
 
     def __init__(self, *caches) -> None:
         # For dp and ddp support, if only one argument is passed, it should be an iterable of DynamicCache ddp data

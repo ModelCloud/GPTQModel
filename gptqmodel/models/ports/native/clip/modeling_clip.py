@@ -12,6 +12,7 @@ from torch.nn.modules.utils import _pair
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_attn as eager_attn_forward
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import Objective
 
 from ...runtime import (
@@ -358,6 +359,8 @@ def _get_vector_norm(embeddings):
 
 
 class CLIPModel(CLIPModelBase):
+    image_inputs = EncoderInputTraits("pixel_values", ("interpolate_pos_encoding",))
+
     def __init__(self, config):
         super().__init__(config)
         self.projection_dim = config.projection_dim

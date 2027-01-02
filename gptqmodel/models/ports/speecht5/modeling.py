@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.trocr_positions import TokenPositions
 
@@ -116,6 +117,8 @@ class SpeechT5Stack(SpeechT5ModelBase):
 
 
 class SpeechT5Encoder(SpeechT5Stack):
+    encoder_inputs = EncoderInputTraits("input_values", ("attention_mask", "mask_time_indices"))
+
     config_class = SpeechT5EncoderConfig
     main_input_name = "input_values"
 

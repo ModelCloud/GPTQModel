@@ -522,9 +522,9 @@ class WeightLoader:
         root = targets.get("")
         # transformers reads ``hf_device_map`` values as storage tiers
         # ("cpu" / "disk" / device), so publish storage, not ``cpu>cuda:0``.
-        model.hf_device_map = {
-            name: str(target.storage) for name, target in placement.module_targets(model).items()
-        }
+        from gptqmodel_torch.placement_traits import publish_targets
+
+        model.hf_device_map = publish_targets(model, placement.module_targets(model))
         if root is not None and not root.offloaded:
             return model
 

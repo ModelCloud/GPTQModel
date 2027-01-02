@@ -7,6 +7,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -89,6 +90,9 @@ class Molmo2ModelBase(TypedModelBase):
 
 
 class Molmo2Model(Molmo2ModelBase):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_token_pooling", "image_grids", "image_num_crops"))
+    video_inputs = EncoderInputTraits("pixel_values_videos", ("video_token_pooling", "video_grids"))
+
     def __init__(self, config):
         super().__init__(config)
         feature_width = config.vision_config.hidden_size * len(config.adapter_config.vision_feature_layer)
@@ -180,6 +184,9 @@ class Molmo2Model(Molmo2ModelBase):
 
 
 class Molmo2ForConditionalGeneration(Molmo2ModelBase, GenerationMixin):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_token_pooling", "image_grids", "image_num_crops"))
+    video_inputs = EncoderInputTraits("pixel_values_videos", ("video_token_pooling", "video_grids"))
+
     forward_traits = ForwardTraits(attention_mask=True, position_ids=True, logits_to_keep=True, mm_encoder_outputs=True)
     text_traits = PAGED_TEXT
     def __init__(self, config):

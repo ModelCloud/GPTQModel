@@ -9,6 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import FEATURE, FLASH
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -84,6 +85,8 @@ class DeepseekVLHybridModelBase(DeepseekVLModelBase):
 
 
 class DeepseekVLHybridModel(ImageTokenDecoder, DeepseekVLHybridModelBase):
+    image_inputs = EncoderInputTraits("pixel_values", ("high_res_pixel_values",))
+
     output_type = DeepseekVLBaseModelOutputWithPast
 
     def __init__(self, config):
@@ -154,6 +157,8 @@ class DeepseekVLHybridModel(ImageTokenDecoder, DeepseekVLHybridModelBase):
 
 
 class DeepseekVLHybridForConditionalGeneration(ImageTokenGeneration, DeepseekVLHybridModelBase, GenerationMixin):
+    image_inputs = EncoderInputTraits("pixel_values", ("high_res_pixel_values",))
+
     forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     decoder_type = DeepseekVLHybridModel

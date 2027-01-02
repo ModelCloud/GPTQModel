@@ -8,6 +8,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.capabilities import FEATURE, SDPA
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.nn import sinusoidal_2d_positions
 from gptqmodel_torch.text_traits import PAGED_TEXT
@@ -209,6 +210,8 @@ class GraniteDoclingTextModel(GraniteModel):
 
 
 class GraniteDoclingModel(NativeModelBase):
+    image_inputs = EncoderInputTraits("pixel_values", ("pixel_attention_mask", "tile_fine_mask"))
+
     config_class = GraniteDoclingConfig
     attn_features = SDPA
 
@@ -286,6 +289,8 @@ class GraniteDoclingModel(NativeModelBase):
 
 
 class GraniteDoclingForConditionalGeneration(NativeModelBase, GenerationMixin):
+    image_inputs = EncoderInputTraits("pixel_values", ("pixel_attention_mask", "tile_fine_mask"))
+
     forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     config_class = GraniteDoclingConfig

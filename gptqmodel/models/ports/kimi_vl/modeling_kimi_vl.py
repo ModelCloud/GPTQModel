@@ -12,6 +12,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import SDPA
 from gptqmodel.weight_loader import safe_open
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.mla import deepseek_v3_topk
@@ -473,6 +474,8 @@ class _Projector(nn.Module):
 
 class KimiVLForConditionalGeneration(TypedModelBase, GenerationMixin):
     """Kimi-VL A3B-Instruct multimodal causal language model."""
+    image_inputs = EncoderInputTraits("pixel_values", ("image_grid_hws",))
+
     forward_traits = ForwardTraits(attention_mask=True, position_ids=True, logits_to_keep=True)
     text_traits = PAGED_TEXT
 

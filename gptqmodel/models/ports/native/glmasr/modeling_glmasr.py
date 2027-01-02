@@ -9,6 +9,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import FLASH, SDPA
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -92,6 +93,8 @@ class GlmAsrModelBase(NativeModelBase):
 
 
 class GlmAsrEncoder(GlmAsrModelBase):
+    encoder_inputs = EncoderInputTraits("input_features")
+
     config_class = GlmAsrEncoderConfig
     _can_record_outputs = {"attentions": GlmAsrAttn, "hidden_states": GlmAsrEncoderLayer}
 

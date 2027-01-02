@@ -11,6 +11,7 @@ from torch.nn import functional as F
 from gptqmodel.capabilities import EAGER
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import softcapped_eager_attn
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -225,6 +226,8 @@ class DonutVisionStage(GradientCheckpointingLayer):
 
 
 class DonutVisionEncoder(TypedModelBase):
+    encoder_inputs = EncoderInputTraits("pixel_values", ("bool_masked_pos",))
+
     config_class = DonutVisionConfig
     stage_class = DonutVisionStage
     main_input_name = "pixel_values"

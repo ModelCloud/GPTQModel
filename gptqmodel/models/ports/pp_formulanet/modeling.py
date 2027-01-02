@@ -6,6 +6,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 from gptqmodel_torch.vision_windows import (
@@ -97,6 +98,8 @@ class PPFormulaNetPatchEmbedding(nn.Module):
 
 
 class PPFormulaNetVisionEncoder(TypedModelBase):
+    encoder_inputs = EncoderInputTraits("pixel_values")
+
     config_class = PPFormulaNetVisionConfig
     main_input_name = "pixel_values"
     input_modalities = ("image",)

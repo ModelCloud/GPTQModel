@@ -12,6 +12,7 @@ from torch.nn import functional as F
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.audio_traits import AudioGeneration
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import ForwardTraits, Objective
 
 from ...runtime import (
@@ -254,6 +255,8 @@ class ParakeetModelBase(NativeModelBase):
 
 
 class ParakeetEncoder(ParakeetModelBase):
+    encoder_inputs = EncoderInputTraits("input_features", ("attention_mask", "output_attention_mask"))
+
     def _get_subsampling_output_length(self, input_lengths):
         factor = self.config.subsampling_factor
         return (input_lengths + factor - 1) // factor

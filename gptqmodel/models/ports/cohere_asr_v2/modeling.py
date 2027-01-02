@@ -5,6 +5,7 @@
 import torch
 from torch import nn
 
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.nn import rotate_half
 from gptqmodel_torch.text_traits import PAGED_TEXT
@@ -197,6 +198,8 @@ class CohereAsrV2Decoder(nn.Module):
 
 
 class SpeechEncoder(CohereAsrV2Encoder):
+    encoder_inputs = EncoderInputTraits("input_features", ("attention_mask",))
+
     main_input_name = "input_features"
 
     def forward(self, input_features, attention_mask=None, output_hidden_states=False, **kwargs):

@@ -25,6 +25,7 @@ import torch.nn as nn
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import CompileTraits, ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -193,6 +194,8 @@ class InternS2PreviewTimeSeriesEncoderLayer(GradientCheckpointingLayer):
 
 
 class InternS2PreviewTimeSeriesEncoder(TypedModelBase):
+    encoder_inputs = EncoderInputTraits("input_features")
+
     config: InternS2PreviewTimeSeriesConfig
     base_model_prefix = "model"
     main_input_name = "input_features"
@@ -584,6 +587,9 @@ class InternS2PreviewCausalLMOutputWithPast(ModelOutput):
 
 
 class InternS2PreviewModel(InternS2PreviewModelBase):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_grid_thw",))
+    video_inputs = EncoderInputTraits("pixel_values_videos", ("video_grid_thw",))
+
     base_model_prefix = "model"
     _checkpoint_conversion_mapping = {}
     # Reference: fix gemma3 grad acc #37208
@@ -951,6 +957,9 @@ class InternS2PreviewModel(InternS2PreviewModelBase):
 
 
 class InternS2PreviewForConditionalGeneration(InternS2PreviewModelBase, GenerationMixin):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_grid_thw",))
+    video_inputs = EncoderInputTraits("pixel_values_videos", ("video_grid_thw",))
+
     forward_traits = ForwardTraits(attention_mask=True, position_ids=True, logits_to_keep=True)
     text_traits = PAGED_TEXT
     _checkpoint_conversion_mapping = {}

@@ -30,6 +30,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import EAGER
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import TOKEN_FORWARD, CompileTraits
 from gptqmodel_torch.inkling2_layers import (
     Inkling2DecoderLayer,
@@ -396,6 +397,8 @@ class Inkling2LoopModelOutputWithPast(ModelOutput):
 class Inkling2LoopModel(Inkling2LoopModelBase):
     """Vision backbone plus language model, without the language modeling head."""
 
+    image_inputs = EncoderInputTraits("pixel_values", ("image_grid_thw",))
+
     config_class = Inkling2LoopConfig
     config: Inkling2LoopConfig
     base_model_prefix = "model"
@@ -492,6 +495,8 @@ class Inkling2LoopModel(Inkling2LoopModelBase):
 
 class Inkling2LoopForConditionalGeneration(Inkling2LoopModelBase, GenerationMixin):
     """Image-text model with a language modeling head."""
+    image_inputs = EncoderInputTraits("pixel_values", ("image_grid_thw",))
+
     forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
 

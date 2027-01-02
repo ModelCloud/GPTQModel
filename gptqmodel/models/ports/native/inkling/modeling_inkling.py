@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import MEDIA_FORWARD, TOKEN_FORWARD
 from gptqmodel_torch.inkling_ops import (
     InklingRelativeLogits,
@@ -336,6 +337,8 @@ class InklingVisionModel(InklingModelBase):
 
 
 class InklingModel(InklingModelBase):
+    image_inputs = EncoderInputTraits("pixel_values")
+
     config_class = InklingConfig
     input_modalities = ("image", "text", "audio")
 
@@ -473,6 +476,8 @@ class InklingForCausalLM(InklingModelBase, GenerationMixin):
 
 
 class InklingForConditionalGeneration(InklingForCausalLM):
+    image_inputs = EncoderInputTraits("pixel_values")
+
     forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     config_class = InklingConfig

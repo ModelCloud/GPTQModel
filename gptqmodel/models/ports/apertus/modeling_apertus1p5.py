@@ -20,6 +20,7 @@ from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
 from gptqmodel_torch.apertus_image import ApertusImageTokenizer, image_codes
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import MEDIA_FORWARD, TOKEN_FORWARD, CompileTraits
 from gptqmodel_torch.llava import _ImageTokenDecoder
 from gptqmodel_torch.text_traits import PAGED_TEXT
@@ -255,6 +256,8 @@ class Apertus1p5TextForCausalLM(Apertus1p5TextModelBase, GenerationMixin):
 class Apertus1p5Model(Apertus1p5ModelBase):
     # code assignment is an argmax over codebook logits: half precision flips ~10% of image codes (bf16, 131k
     # codebook), so both tokenizers are kept in fp32 even when the model is loaded in fp16/bf16
+    image_inputs = EncoderInputTraits("pixel_values", ("image_sizes",))
+
     strict_fp32_patterns = ["vision_tokenizer", "audio_tokenizer"]
 
     def __init__(self, config: Apertus1p5Config):
@@ -518,6 +521,8 @@ class Apertus1p5Model(Apertus1p5ModelBase):
 
 @auto_docstring
 class Apertus1p5ForConditionalGeneration(Apertus1p5ModelBase, GenerationMixin):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_sizes",))
+
     forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     output_modalities = ("text",)

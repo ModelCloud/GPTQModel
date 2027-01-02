@@ -11,6 +11,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import EAGER
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 
 from ..model_entry import TypedModelBase
 from ..runtime import (
@@ -153,6 +154,8 @@ class VitsEncoder(TypedModelBase):
 
 
 class VitsTextEncoder(nn.Module):
+    encoder_inputs = EncoderInputTraits("input_ids", ("attention_mask", "padding_mask"))
+
     def __init__(self, config):
         super().__init__()
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, padding_idx=config.pad_token_id)

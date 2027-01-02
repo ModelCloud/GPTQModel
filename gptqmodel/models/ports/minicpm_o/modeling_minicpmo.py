@@ -40,6 +40,7 @@ from torch import nn
 from torch.nn.utils.parametrizations import weight_norm
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -3796,6 +3797,8 @@ class MiniCPMWhisperEncoderLayer(GradientCheckpointingLayer):
 # Copied from from transformers.models.whisper.modeling_whisper.WhisperEncoder and add use_cache for streaming inference
 class MiniCPMWhisperEncoder(WhisperEncoder):
     # Streaming MiniCPM-o consumes encoder hidden states only; attention probabilities are not recorded.
+    encoder_inputs = EncoderInputTraits("input_features", ("attention_mask", "use_extra_context", "prefix_extra_frames", "suffix_extra_frames", "cnn_min_length"))
+
     _can_record_outputs = {"hidden_states": MiniCPMWhisperEncoderLayer}
 
     def __init__(self, config: WhisperConfig):

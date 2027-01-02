@@ -5,6 +5,7 @@
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -36,6 +37,8 @@ def _text_input_states(stack, input_ids, inputs_embeds, seen):
 
 
 class M2M100Encoder(Speech2TextStack):
+    encoder_inputs = EncoderInputTraits("input_ids", ("attention_mask", "inputs_embeds"))
+
     config_class = M2M100StackConfig
 
     def __init__(self, config):

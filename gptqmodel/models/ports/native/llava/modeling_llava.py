@@ -6,6 +6,7 @@ from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import MEDIA_FORWARD, CompileTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -52,6 +53,8 @@ class LlavaModelBase(NativeModelBase):
 
 
 class LlavaModel(ImageTokenDecoder, LlavaModelBase):
+    image_inputs = EncoderInputTraits("pixel_values", ("vision_feature_layer", "vision_feature_select_strategy", "image_sizes"))
+
     output_type = LlavaModelOutputWithPast
     projector_class = LlavaMultiModalProjector
 
@@ -109,6 +112,8 @@ class LlavaModel(ImageTokenDecoder, LlavaModelBase):
 
 
 class LlavaForConditionalGeneration(ImageTokenGeneration, LlavaModelBase, GenerationMixin):
+    image_inputs = EncoderInputTraits("pixel_values", ("vision_feature_layer", "vision_feature_select_strategy"))
+
     forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     decoder_type = LlavaModel

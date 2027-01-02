@@ -10,6 +10,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import MEDIA_FORWARD, TOKEN_FORWARD
 from gptqmodel_torch.gemma4_media import (
     AudioTowerLayers as AudioTowerLayers,
@@ -323,6 +324,8 @@ class Gemma4VisionModel(VisionTowerLayers, Gemma4ModelBase):
 
 
 class Gemma4Model(Gemma4UnifiedModel, Gemma4ModelBase):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_position_ids",))
+
     supports_experts = True
     config_class = Gemma4Config
     output_class = Gemma4ModelOutputWithPast

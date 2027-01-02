@@ -10,6 +10,7 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 from gptqmodel_torch.trocr_positions import TokenPositions
@@ -139,6 +140,8 @@ class Speech2TextEncoderOutput(SpeechEncoderOutput):
 
 
 class Speech2TextEncoder(Speech2TextStack):
+    encoder_inputs = EncoderInputTraits("input_features", ("attention_mask",))
+
     main_input_name = "input_features"
 
     def __init__(self, config):

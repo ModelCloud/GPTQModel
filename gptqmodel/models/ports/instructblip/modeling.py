@@ -6,6 +6,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.llama_layers import TwoProjectionMLP
 from gptqmodel_torch.text_traits import PAGED_TEXT
@@ -83,6 +84,9 @@ class InstructBlipQFormerModel(Blip2QFormerModel):
 
 
 class InstructBlipMixin:
+    image_inputs = EncoderInputTraits("pixel_values", ("qformer_input_ids", "qformer_attention_mask", "interpolate_pos_encoding", "query_options"))
+    video_inputs = EncoderInputTraits("pixel_values", ("qformer_input_ids", "qformer_attention_mask", "interpolate_pos_encoding"))
+
     config_class = InstructBlipConfig
     vision_class = InstructBlipVisionModel
     qformer_class = InstructBlipQFormerModel

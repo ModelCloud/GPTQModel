@@ -4,6 +4,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 from gptqmodel_torch.visual_tokens import validate_media_groups
@@ -85,6 +86,9 @@ class LlavaOnevision15VisionModel(NativeModelBase):
 
 
 class LlavaOnevision15Model(NativeModelBase):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_grid_thw",))
+    video_inputs = EncoderInputTraits("pixel_values_videos", ("video_grid_thw",))
+
     config_class = LlavaOnevision15Config
     attn_features = SDPA
 
@@ -147,6 +151,9 @@ class LlavaOnevision15Model(NativeModelBase):
 
 
 class LlavaOnevision15ForConditionalGeneration(NativeModelBase, GenerationMixin):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_grid_thw",))
+    video_inputs = EncoderInputTraits("pixel_values_videos", ("video_grid_thw",))
+
     forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     config_class = LlavaOnevision15Config

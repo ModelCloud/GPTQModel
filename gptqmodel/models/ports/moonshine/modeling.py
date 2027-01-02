@@ -9,6 +9,7 @@ from torch.nn import functional as F
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_grouped_attn
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import TOKEN_FORWARD
 from gptqmodel_torch.nn import rotate_adjacent_pairs
 from gptqmodel_torch.text_traits import PAGED_TEXT
@@ -155,6 +156,8 @@ def frame_attn_mask(mask, frames):
 
 
 class MoonshineEncoder(TypedModelBase):
+    encoder_inputs = EncoderInputTraits("input_values", ("attention_mask",))
+
     config_class = MoonshineTowerConfig
     main_input_name = "input_values"
     attn_features = SDPA

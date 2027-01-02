@@ -6,6 +6,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -34,6 +35,9 @@ class VideoLlama3ModelBase(TypedModelBase):
 
 
 class VideoLlama3Model(VideoLlama3ModelBase):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_grid_thw", "image_merge_sizes"))
+    video_inputs = EncoderInputTraits("pixel_values_videos", ("video_grid_thw", "video_merge_sizes", "video_compression_mask"))
+
     output_type = MultimodalBaseModelOutputWithPast
 
     def __init__(self, config):
@@ -115,6 +119,9 @@ class VideoLlama3Model(VideoLlama3ModelBase):
 
 
 class VideoLlama3ForConditionalGeneration(ImageTokenGeneration, VideoLlama3ModelBase, GenerationMixin):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_grid_thw", "image_merge_sizes"))
+    video_inputs = EncoderInputTraits("pixel_values_videos", ("video_grid_thw", "video_merge_sizes"))
+
     forward_traits = MEDIA_FORWARD
     text_traits = PAGED_TEXT
     decoder_type = VideoLlama3Model

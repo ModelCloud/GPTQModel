@@ -9,6 +9,7 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import FLASH, SDPA_FLEX
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import MEDIA_FORWARD, TOKEN_FORWARD, CompileTraits
 from gptqmodel_torch.gemma4_media import Gemma4UnifiedMultimodalEmbedder, Gemma4UnifiedVisionEmbedder
 from gptqmodel_torch.text_traits import PAGED_TEXT
@@ -358,6 +359,9 @@ class Gemma4UnifiedAudioModelOutput(BaseModelOutputWithPooling):
 
 
 class Gemma4UnifiedModel(Gemma4UnifiedModelBase):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_position_ids",))
+    video_inputs = EncoderInputTraits("pixel_values_videos", ("video_position_ids", "num_frames_per_video"))
+
     text_class = Gemma4UnifiedTextModel
     output_class = Gemma4UnifiedModelOutputWithPast
 
@@ -576,6 +580,8 @@ def _multimodal_masks(config, inputs_embeds, attention_mask, cache, position_ids
 
 
 class Gemma4UnifiedForConditionalGeneration(Gemma4UnifiedModelBase, GenerationMixin):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_position_ids",))
+
     forward_traits = MEDIA_FORWARD
     provides_shared_kv_states = True
     text_traits = PAGED_TEXT

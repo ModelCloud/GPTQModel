@@ -5,6 +5,7 @@
 import torch
 from torch.nn import functional as F
 
+from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import MEDIA_FORWARD
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -49,6 +50,9 @@ class LlavaOnevisionConfig(LlavaNextConfig):
 
 
 class LlavaOnevisionModel(LlavaImageVideoModel, LlavaNextModel):
+    image_inputs = EncoderInputTraits("pixel_values", ("image_sizes", "batch_num_images", "vision_feature_layer", "vision_feature_select_strategy"))
+    video_inputs = EncoderInputTraits("pixel_values_videos", ("vision_feature_layer", "vision_feature_select_strategy"))
+
     config_class = LlavaOnevisionConfig
 
     def _newline(self, features):

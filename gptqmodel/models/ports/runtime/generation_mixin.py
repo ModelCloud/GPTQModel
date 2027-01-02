@@ -43,7 +43,9 @@ import torch.distributed as dist
 from torch import nn
 
 from gptqmodel_torch.cache_traits import RUNTIME_CACHE, CacheOwner
-from gptqmodel_torch.execution_traits import ForwardTraits
+from gptqmodel_torch.encoder_traits import TEXT_ENCODER
+from gptqmodel_torch.execution_traits import CompileTraits, ForwardTraits
+from gptqmodel_torch.placement_traits import RESIDENT
 
 from ....utils.hub import has_file
 from ....utils.remote_code import get_class_from_dynamic_module
@@ -135,7 +137,6 @@ from .generation_stopping import (
     MaxTimeCriteria,
     StopStringCriteria,
 )
-from .generic import is_flash_attn_requested
 from .import_utils import is_torch_greater_or_equal
 from .kwargs import TransformersKwargs
 from .logging import get_logger
@@ -846,20 +847,8 @@ class GenerationMixin(ContinuousMixin):
     ) -> dict[str, Any]:
         # 1. get encoder
         encoder = self.get_encoder()
-        # GPT-QModel does not use Accelerate device hooks.
-        # 2. Prepare encoder args and encoder kwargs from model kwargs and generation config.
-        irrelevant_prefix = ["decoder_", "cross_attn", "use_cache", "cache"]
-        encoder_kwargs = {
-            argument: value
-            for argument, value in model_kwargs.items()
-            if not any(argument.startswith(p) for p in irrelevant_prefix)
-        }
-        encoder_signature = set(inspect.signature(encoder.forward).parameters)
-        encoder_accepts_wildcard = "kwargs" in encoder_signature or "model_kwargs" in encoder_signature
-        if not encoder_accepts_wildcard:
-            encoder_kwargs = {
-                argument: value for argument, value in encoder_kwargs.items() if argument in encoder_signature
-            }
+        inputs = getattr(encoder, "encoder_inputs", TEXT_ENCODER)
+        encoder_kwargs = inputs.select(model_kwargs)
         encoder_kwargs["output_attentions"] = generation_config.output_attentions
         encoder_kwargs["output_hidden_states"] = generation_config.output_hidden_states
 
@@ -871,36 +860,30 @@ class GenerationMixin(ContinuousMixin):
 
         return model_kwargs
 
+    def _media_encoder_inputs(self):
+        for modality in ("image", "video"):
+            if modality in self.input_modalities:
+                inputs = getattr(self.base_model, f"{modality}_inputs", None)
+                if inputs is not None:
+                    yield modality, inputs
+
     def _prepare_multimodal_encoder_kwargs_for_generation(
         self: "ModelBase", model_kwargs: dict[str, Any]
     ) -> torch.Tensor:
         """Prepares image/video hidden states if model support this modality"""
         model_kwargs.setdefault("mm_encoder_outputs", {})
         keys_to_pop = set()
-        for modality in ["image", "video"]:
-            if (
-                modality in self.input_modalities
-                and (encoder_fn := getattr(self.base_model, f"get_{modality}_features", None)) is not None
-            ):
-                encoder_kwargs = {
-                    key: model_kwargs[key]
-                    for key in inspect.signature(encoder_fn).parameters
-                    if key != "kwargs" and key in model_kwargs
-                }
-                keys_to_pop.update(encoder_kwargs.keys())
-                # all models use only two arg names to define the main input (only fuyu uses `image_patches`)
-                if any(
-                    key in encoder_kwargs
-                    for key in ["pixel_values", "pixel_values_images", "pixel_values_videos", "image_patches"]
-                ):
-                    if model_kwargs["mm_encoder_outputs"].get(f"{modality}") is not None:
-                        raise ValueError(
-                            f"You cannot pass both: raw pixels and pre-computed embeddings for input {modality}"
-                        )
-                    encoder_kwargs["return_dict"] = True
-                    model_kwargs["mm_encoder_outputs"][modality] = encoder_fn(**encoder_kwargs)
+        for modality, inputs in self._media_encoder_inputs():
+            if inputs.primary not in model_kwargs:
+                continue
+            if model_kwargs["mm_encoder_outputs"].get(modality) is not None:
+                raise ValueError(f"You cannot pass both: raw pixels and pre-computed embeddings for input {modality}")
+            encoder_kwargs = inputs.select(model_kwargs)
+            keys_to_pop.update(encoder_kwargs)
+            encode = self.base_model.get_image_features if modality == "image" else self.base_model.get_video_features
+            model_kwargs["mm_encoder_outputs"][modality] = encode(**encoder_kwargs, return_dict=True)
 
-        # Pop after encoding all modalities as tey might have shared arguments
+        # Image and video encoders can share arguments.
         for key in keys_to_pop:
             model_kwargs.pop(key, None)
         return model_kwargs
@@ -1742,10 +1725,11 @@ class GenerationMixin(ContinuousMixin):
                 model_kwargs.pop(key, None)
 
         unused_model_args = []
-        model_args = set(inspect.signature(self.prepare_inputs_for_generation).parameters)
+        parameters = inspect.signature(self.prepare_inputs_for_generation).parameters
+        model_args = set(parameters)
         # `kwargs`/`model_kwargs` is often used to handle optional forward pass inputs like `attention_mask`. If
         # `prepare_inputs_for_generation` doesn't accept them, then a stricter check can be made ;)
-        if "kwargs" in model_args or "model_kwargs" in model_args:
+        if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
             # Keep extension-specific argument validation, including wrapped forwards.
             model_args |= set(inspect.signature(self.forward).parameters)
             model_args.update(self.forward_traits.accepted_inputs)
@@ -1754,17 +1738,8 @@ class GenerationMixin(ContinuousMixin):
         if self.config.is_encoder_decoder:
             base_model = getattr(self, self.base_model_prefix, None)
 
-            # allow encoder kwargs
-            encoder = getattr(self, "encoder", None)
-            # `MusicgenForConditionalGeneration` has `text_encoder` and `audio_encoder`.
-            # Also, it has `base_model_prefix = "encoder_decoder"` but there is no `self.encoder_decoder`
-            # TODO: A better way to handle this.
-            if encoder is None and base_model is not None:
-                encoder = getattr(base_model, "encoder", None)
-
-            if encoder is not None:
-                encoder_model_args = set(inspect.signature(encoder.forward).parameters)
-                model_args |= encoder_model_args
+            encoder = self.get_encoder()
+            model_args.update(getattr(encoder, "encoder_inputs", TEXT_ENCODER).accepted_inputs)
 
             # allow decoder kwargs
             decoder = getattr(self, "decoder", None)
@@ -1774,6 +1749,10 @@ class GenerationMixin(ContinuousMixin):
             if decoder is not None:
                 decoder_model_args = set(inspect.signature(decoder.forward).parameters)
                 model_args |= {f"decoder_{x}" for x in decoder_model_args}
+
+        if self._supports_mm_encoder_outputs():
+            for _, inputs in self._media_encoder_inputs():
+                model_args.update(inputs.accepted_inputs)
 
         # TransformersKwargs are model-agnostic attention and generation arguments such as 'output_attentions'
         for key, value in model_kwargs.items():
@@ -1968,7 +1947,8 @@ class GenerationMixin(ContinuousMixin):
         for tensor parallelism. Either of them is a list with a value per layer if the layers differ in it. Returns
         `None` when the cache cannot be early initialized.
         """
-        if hasattr(self, "hf_device_map") and len(set(self.hf_device_map.values())) > 1:
+        placement = getattr(self, "placement_traits", RESIDENT)
+        if not placement.single_device:
             # The model layers are on different devices
             return None
         text_config = self.config.get_text_config(decoder=True)
@@ -1977,7 +1957,7 @@ class GenerationMixin(ContinuousMixin):
             # MLA models have distinct key (`qk_head_dim`) and value (`v_head_dim`) sizes.
             return None
         kv_heads, head_dim = get_head_shapes(text_config)
-        tp_size = getattr(self, "_tp_size", None) or 1
+        tp_size = placement.tensor_parallel_size
         if tp_size > 1:
             kv_heads = get_kv_heads_per_rank(self.tp_plan, kv_heads, tp_size)
             if kv_heads is None:
@@ -2218,27 +2198,14 @@ class GenerationMixin(ContinuousMixin):
         valid_hardware = self.device.type in ["cuda", "xpu", "neuron", "tpu", "mps"] or bool(
             generation_config.compile_config is not None and getattr(generation_config.compile_config, "compile_all_devices", False)
         )
-        # Note: for some models that only use linear attention (e.g. Mamba), even a DynamicCache is compilable since all
-        # Encoder-decoder models hold that cache in a subcache, so we unwrap it to check the cache the decoder actually generates with
-        decoder_cache = cache.self_attention_cache if isinstance(cache, EncoderDecoderCache) else cache
-        # Note: for some models that only use linear attention (e.g. Mamba), even a DynamicCache is compilable since all
-        # layers are, but we don't want to ALWAYS compile when calling `generate`, so we check the type
-        using_compilable_cache = cache is not None and cache.is_compileable and type(decoder_cache) is not DynamicCache
-        can_compile = valid_hardware and using_compilable_cache
-
-        # Exception 1: Some quantization methods do not support compilation
-        if getattr(self, "hf_quantizer", None) is not None:
-            can_compile &= self.hf_quantizer.is_compileable
-
-        if hasattr(self, "hf_device_map"):
-            all_model_devices = set(self.hf_device_map.values())
-            # Exception 2: Don't compile if the model is using CPU offload (as of April 2025, this results in a crash)
-            has_cpu_offload = "cpu" in all_model_devices and len(all_model_devices) > 1
-            can_compile &= not has_cpu_offload
-
-            # Exception 3: Disk offload is not supported for compilation
-            has_disk_offload = "disk" in all_model_devices
-            can_compile &= not has_disk_offload
+        can_compile = (
+            valid_hardware
+            and cache is not None
+            and cache.is_compileable
+            and getattr(cache, "auto_compile", True)
+            and getattr(self, "compile_traits", CompileTraits()).decode
+            and getattr(self, "placement_traits", RESIDENT).allows_compile
+        )
 
         # If the user has manually specified compilation options, but compilation is not possible, let's warn
         # them
@@ -2247,17 +2214,6 @@ class GenerationMixin(ContinuousMixin):
                 "You have set `compile_config`, but we are unable to meet the criteria for compilation. Compilation "
                 "will be skipped."
             )
-
-        if can_compile:
-            # If we use FA and a static cache, we cannot compile with fullgraph
-            if is_flash_attn_requested(self.config):
-                # only raise warning if the user passed an explicit compile-config
-                if generation_config.compile_config is not None and generation_config.compile_config.fullgraph:
-                    logger.warning_once(
-                        "When using Flash Attention and a static cache, you cannot use the option `CompileConfig(fullgraph=True)` as "
-                        "FA introduces graph breaks. We overrode the option with `fullgraph=False`."
-                    )
-                    generation_config.compile_config.fullgraph = False
 
         return can_compile
 
