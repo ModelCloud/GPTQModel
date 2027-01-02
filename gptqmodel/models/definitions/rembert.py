@@ -65,6 +65,16 @@ class RemBertTokenQModel(RemBertTaskQModel):
     lm_head = "classifier"
 
 
+class RemBertMultipleChoiceQModel(RemBertTaskQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        RemBertEncoderQModel.loader, model_class="gptqmodel.models.ports.rembert.modeling.RemBertForMultipleChoice",
+    )
+    lm_head = "classifier"
+
+
 class RemBertQAQModel(RemBertTaskQModel):
     TRAITS = frozenset({caps.TRAIT.TEXT})
     SUPPORTS = caps.SDPA
@@ -78,6 +88,8 @@ class RemBertQAQModel(RemBertTaskQModel):
 def rembert_definition(architectures, is_decoder=False, add_cross_attention=False):
     if is_decoder or add_cross_attention:
         return RemBertDecoderQModel
+    if architectures == ["RemBertForMultipleChoice"]:
+        return RemBertMultipleChoiceQModel
     if architectures == ["RemBertForTokenClassification"]:
         return RemBertTokenQModel
     if architectures == ["RemBertForQuestionAnswering"]:
