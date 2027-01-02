@@ -62,7 +62,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Emu3 token decoder | `Emu3`, `emu3_text_model` |
 | Ergo | `ergo` |
 | SDAR 1.7B Chat | `sdar` |
-| ERNIE decoder / 4.5 / 5.5 / MoE / VL MoE | `ernie4_5`, `ernie4_5_moe`, `ernie4_5_moe_vl`, `ernie4_5_vl_moe`, `ernie5_5_moe`, `ernie` |
+| [ERNIE encoder](#ernie-encoder) / decoder / 4.5 / 5.5 / MoE / VL MoE | `ernie4_5`, `ernie4_5_moe`, `ernie4_5_moe_vl`, `ernie4_5_vl_moe`, `ernie5_5_moe`, `ernie` |
 | EXAONE 3 / 4 / 4.5 / MoE | `exaone`, `exaone4`, `exaone4_5`, `exaone4_5_text`, `exaone_moe` |
 | Falcon / Falcon H1 / Falcon Mamba | `falcon`, `falcon_h1`, `falcon_mamba` |
 | FastVLM / LLaVA-Qwen2 | `llava_qwen2` |
@@ -571,6 +571,19 @@ For calibration, pass batches with `input_ids` and `attention_mask`. GPTQ and
 plain AWQ pack the six attention and feed-forward projections per layer.
 The score projection stays dense. The original `microsoft/biogpt` checkpoint
 provides a language model and requires a trained head for classification.
+
+### ERNIE encoder
+
+Load a standalone `ErnieModel` checkpoint such as
+[Text2Vec Chinese Paraphrase](https://huggingface.co/shibing624/text2vec-base-chinese-paraphrase/tree/e90c150a9c7fb55a67712a766d6820c55fb83cdd).
+Pass `input_ids`, `attention_mask` and optional `token_type_ids` for paired
+text. Checkpoints with `use_task_id` also accept per-token `task_type_ids`,
+which default to zero. Read token vectors from `last_hidden_state` and
+the pooled first-token representation from `pooler_output`.
+
+GPTQ and AWQ pack six attention and feed-forward projections per layer.
+The embeddings, layer norms and pooler stay dense. For autoregressive
+generation, load an `ErnieForCausalLM` checkpoint with `is_decoder: true`.
 
 ### ERNIE 5.5 Flash
 

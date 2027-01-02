@@ -409,6 +409,7 @@ MODEL = vendored.MODEL | _entries({
     "pp_chart2table": "pp_chart2table.modeling.PPChart2TableModel",
     "fast_vlm": "fastvlm.modeling.FastVlmModel",
     "deepseek_vl_hybrid": "deepseek_vl_hybrid.modeling.DeepseekVLHybridModel",
+    "ernie": "ernie.modeling.ErnieModel",
     "led": "led.modeling.LEDModel",
     "pegasus_x": "pegasus_x.modeling.PegasusXModel",
     "canary": "canary.modeling.CanaryModel",

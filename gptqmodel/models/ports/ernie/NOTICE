@@ -1,0 +1,3 @@
+Independent ERNIE encoder based on the shared BERT-family backbone.
+Verified against Transformers 5.26 and shibing624/text2vec-base-chinese-paraphrase
+revision e90c150a9c7fb55a67712a766d6820c55fb83cdd.
