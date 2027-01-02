@@ -50,7 +50,18 @@ class ErnieSequenceQModel(ErnieEncoderQModel):
     lm_head = "classifier"
 
 
+class ErnieTokenQModel(ErnieSequenceQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        ErnieEncoderQModel.loader, model_class="gptqmodel.models.ports.ernie.modeling.ErnieForTokenClassification"
+    )
+
+
 def ernie_definition(architectures):
+    if architectures == ["ErnieForTokenClassification"]:
+        return ErnieTokenQModel
     if architectures == ["ErnieForSequenceClassification"]:
         return ErnieSequenceQModel
     if architectures == ["ErnieForMaskedLM"]:

@@ -20,6 +20,7 @@ from gptqmodel.models.definitions.ernie import (
     ErnieEncoderQModel,
     ErnieMaskedQModel,
     ErnieSequenceQModel,
+    ErnieTokenQModel,
     ernie_definition,
 )
 from gptqmodel.models.ports.bert.checkpoint import checkpoint_key
@@ -27,6 +28,7 @@ from gptqmodel.models.ports.ernie.modeling import (
     ErnieConfig,
     ErnieForMaskedLM,
     ErnieForSequenceClassification,
+    ErnieForTokenClassification,
     ErnieModel,
 )
 from gptqmodel.models.ports.native.auto import MODEL_MAPPING
@@ -46,6 +48,7 @@ def test_ernie_encoder_selection():
     (ErnieModel, ErnieEncoderQModel),
     (ErnieForMaskedLM, ErnieMaskedQModel),
     (ErnieForSequenceClassification, ErnieSequenceQModel),
+    (ErnieForTokenClassification, ErnieTokenQModel),
 ])
 def reference(tmp_path, request):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
@@ -78,6 +81,9 @@ def test_ernie_tasks_and_bidirectional_attention(tmp_path, reference):
     options = {"output_attentions": True, "output_hidden_states": True}
     if definition is ErnieSequenceQModel:
         batch["labels"] = torch.tensor([0, 1])
+    elif definition is ErnieTokenQModel:
+        assert wrapper.model.ernie.pooler is None
+        batch["labels"] = torch.tensor([[-100, 1, 0, -100, 1, -100], [-100, 0, -100, 1, -100, -100]])
     elif definition is ErnieMaskedQModel:
         batch["labels"] = torch.tensor([[-100, 9, -100, -100, -100, -100], [-100, -100, -100, 7, -100, -100]])
     expected = reference(**batch, **options)

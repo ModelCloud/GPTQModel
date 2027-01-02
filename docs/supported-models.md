@@ -658,6 +658,12 @@ Its `logits` contain five scores per review. Optional `labels` support
 single-label classification, multi-label classification and regression
 according to the checkpoint configuration.
 
+For named entity recognition, load an `ErnieForTokenClassification`
+checkpoint such as [ERNIE 3.0 Chinese NER](https://huggingface.co/gyr66/Ernie-3.0-base-chinese-finetuned-ner/tree/3f3c3fa40cf87298586dbbed55fd7ca1988719a8).
+Use `logits.argmax(-1)` for one label ID per token and map the IDs through
+`config.id2label`. Set optional `labels` to `-100` at padding and special
+token positions to exclude them from the loss.
+
 For masked-token prediction, load an `ErnieForMaskedLM` checkpoint such as
 the [ERNIE 3.0 Chinese safetensors conversion](https://huggingface.co/nghuyong/ernie-3.0-base-zh/tree/be1c25ce81315ef12b16b47aee74ab902a63bb93).
 Read `logits` at the input mask positions. Optional `labels` align with
