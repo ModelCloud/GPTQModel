@@ -107,13 +107,13 @@ class XCLIPModel(CLIPModel):
         self.prompts_generator.layernorm = nn.LayerNorm(width)
         self.prompts_generator.decoder = nn.ModuleList(PromptLayer(config) for _ in range(config.prompt_layers))
 
-    def encode_frames(self, pixel_values):
+    def encode_frames(self, pixel_values, interpolate_pos_encoding=False):
         if pixel_values.ndim != 5 or pixel_values.shape[1] != self.config.vision_config.num_frames:
             raise ValueError("Expected a video batch with the configured number of frames")
-        return self.vision_model(pixel_values.flatten(0, 1))
+        return self.vision_model(pixel_values.flatten(0, 1), interpolate_pos_encoding=interpolate_pos_encoding)
 
-    def forward(self, input_ids, pixel_values, attention_mask=None):
-        visual = self.encode_frames(pixel_values)
+    def forward(self, input_ids, pixel_values, attention_mask=None, interpolate_pos_encoding=False):
+        visual = self.encode_frames(pixel_values, interpolate_pos_encoding=interpolate_pos_encoding)
         batch, frames = pixel_values.shape[:2]
         projected = self.visual_projection(visual.pooler_output).reshape(batch, frames, -1)
         mixed = self.mit.encoder(projected + self.mit.position_embedding, is_causal=False).last_hidden_state

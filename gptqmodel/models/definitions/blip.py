@@ -5,8 +5,6 @@
 from collections.abc import Mapping
 from dataclasses import replace
 
-import torch
-
 from gptqmodel import capabilities as caps
 
 from ...utils.model import MODALITY
@@ -14,7 +12,7 @@ from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..ports.blip.checkpoint import checkpoint_key, text_checkpoint_key, vision_checkpoint_key
 from ._vlm_calibration import finalize_conversation_batches, pop_conversation_calibration_options
-from .vit import ViTQModel
+from .vit import ViTQModel, capture_vision_tower, with_vision_interpolation
 
 
 class BlipQModel(BaseQModel):
@@ -62,6 +60,9 @@ class BlipQModel(BaseQModel):
         sort, minimum = pop_conversation_calibration_options(kwargs, label="blip")
         return finalize_conversation_batches(batches, sort=sort, min_length=minimum, label="blip")
 
+    def run_input_capture(self, example, use_cache, data_device):
+        return super().run_input_capture(with_vision_interpolation(example), use_cache, data_device)
+
 
 class BlipRetrievalQModel(ViTQModel):
     TRAITS = frozenset({caps.TRAIT.VISION})
@@ -82,12 +83,7 @@ class BlipRetrievalQModel(ViTQModel):
     }]
 
     def run_input_capture(self, example, use_cache, data_device):
-        interpolate = example.get("interpolate_pos_encoding", False)
-        if isinstance(interpolate, torch.Tensor):
-            if interpolate.any() != interpolate.all():
-                raise ValueError("BLIP requires one interpolation setting per calibration batch")
-            interpolate = bool(interpolate.all())
-        return self.model.vision_model(example["pixel_values"], interpolate_pos_encoding=interpolate)
+        return capture_vision_tower(self.model.vision_model, example)
 
 
 class BlipFeaturesQModel(BlipRetrievalQModel):
@@ -125,6 +121,9 @@ class BlipVisionQModel(ViTQModel):
 
     def get_input_embeddings(self):
         return self.model.embeddings.patch_embedding
+
+    def run_input_capture(self, example, use_cache, data_device):
+        return super().run_input_capture(with_vision_interpolation(example), use_cache, data_device)
 
 
 class BlipTextQModel(ViTQModel):

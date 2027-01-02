@@ -2,28 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize SigLIP encoders and image classifiers."""
 
-import torch
-
 from gptqmodel import capabilities as caps
 
 from ..local import LocalModelLoader
 from ..ports.clipseg.checkpoint import checkpoint_key as clip_key
-from .vit import ViTQModel
+from .vit import ViTQModel, capture_vision_tower, with_vision_interpolation
 
 
 def checkpoint_key(name):
     if name.startswith("vision_model.head.attention."):
         return name.replace(".head.attention.", ".head.self_attn.")
     return clip_key(name)
-
-
-def _interpolate_batch(example):
-    flags = example.get("interpolate_pos_encoding", False)
-    if not torch.is_tensor(flags):
-        return bool(flags)
-    if flags.any() != flags.all():
-        raise ValueError("SigLIP requires a consistent interpolation flag across the batch")
-    return bool(flags.all())
 
 
 class SiglipQModel(ViTQModel):
@@ -46,7 +35,7 @@ class SiglipQModel(ViTQModel):
     module_tree = ["vision_model", *ViTQModel.module_tree[1:]]
 
     def run_input_capture(self, example, use_cache, data_device):
-        return self.model.vision_model(example["pixel_values"], interpolate_pos_encoding=_interpolate_batch(example))
+        return capture_vision_tower(self.model.vision_model, example)
 
 
 def vision_checkpoint_key(name):
@@ -71,9 +60,7 @@ class SiglipVisionQModel(ViTQModel):
     module_tree = ViTQModel.module_tree[1:]
 
     def run_input_capture(self, example, use_cache, data_device):
-        if "interpolate_pos_encoding" in example:
-            example = {**example, "interpolate_pos_encoding": _interpolate_batch(example)}
-        return super().run_input_capture(example, use_cache, data_device)
+        return super().run_input_capture(with_vision_interpolation(example), use_cache, data_device)
 
 
 def text_checkpoint_key(name):

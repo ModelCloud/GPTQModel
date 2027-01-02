@@ -8,7 +8,7 @@ from gptqmodel import capabilities as caps
 
 from ..local import LocalModelLoader
 from ..ports.owlvit.checkpoint import checkpoint_key, encoder_checkpoint_key
-from .vit import ViTQModel
+from .vit import ViTQModel, capture_vision_tower, with_vision_interpolation
 
 
 class OwlViTQModel(ViTQModel):
@@ -33,9 +33,7 @@ class OwlViTQModel(ViTQModel):
     module_tree = ["owlvit", "vision_model", *ViTQModel.module_tree[1:]]
 
     def run_input_capture(self, example, use_cache, data_device):
-        flags = example.get("interpolate_pos_encoding")
-        interpolate = bool(flags.all()) if flags is not None else False
-        return self.model.owlvit.vision_model(example["pixel_values"], interpolate_pos_encoding=interpolate)
+        return capture_vision_tower(self.model.owlvit.vision_model, example)
 
 
 class OwlViTVisionQModel(ViTQModel):
@@ -56,10 +54,7 @@ class OwlViTVisionQModel(ViTQModel):
     module_tree = OwlViTQModel.module_tree[1:]
 
     def run_input_capture(self, example, use_cache, data_device):
-        flags = example.get("interpolate_pos_encoding")
-        if flags is not None:
-            example = {**example, "interpolate_pos_encoding": bool(flags.all())}
-        return self.model(**example)
+        return super().run_input_capture(with_vision_interpolation(example), use_cache, data_device)
 
 
 class OwlViTTextQModel(ViTQModel):
@@ -95,6 +90,4 @@ class OwlViTDualQModel(OwlViTVisionQModel):
     lm_head = "visual_projection"
 
     def run_input_capture(self, example, use_cache, data_device):
-        flags = example.get("interpolate_pos_encoding")
-        interpolate = bool(flags.all()) if flags is not None else False
-        return self.model.vision_model(example["pixel_values"], interpolate_pos_encoding=interpolate)
+        return capture_vision_tower(self.model.vision_model, example)
