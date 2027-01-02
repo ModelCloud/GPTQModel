@@ -96,7 +96,23 @@ def test_longformer_sequence_scores(tmp_path, num_labels, labels, use_default):
         torch.testing.assert_close(actual[key], expected[key])
 
 
+@pytest.mark.parametrize("use_global", [True, False])
+@torch.inference_mode()
+def test_longformer_token_scores(tmp_path, use_global):
+    architecture = "LongformerForTokenClassification"
+    reference, batch = checkpoint(tmp_path, architecture, num_labels=3)
+    model = longformer_definition([architecture]).loader.load(tmp_path, attn_implementation="eager").eval()
+    if not use_global:
+        batch.pop("global_attention_mask")
+    labels = (batch["input_ids"] % 3).masked_fill(batch["attention_mask"] == 0, -100)
+    batch.update(labels=labels, output_hidden_states=True, output_attentions=True)
+    actual, expected = model(**batch), reference(**batch)
+    for key in ("loss", "logits", "hidden_states", "attentions", "global_attentions"):
+        torch.testing.assert_close(getattr(actual, key), getattr(expected, key))
+
+
 @pytest.mark.parametrize("architecture", [
+    "LongformerForTokenClassification",
     "LongformerModel", "LongformerForMaskedLM", "LongformerForSequenceClassification",
 ])
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])

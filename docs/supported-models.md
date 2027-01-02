@@ -6869,6 +6869,10 @@ on subsequent loads.
 
 ### Longformer
 
+For token classification, load `LongformerForTokenClassification` and pass
+`global_attention_mask` when selected tokens need full-document context.
+By default the classifier uses only local windows and scores each token.
+
 For sequence classification, load `LongformerForSequenceClassification`.
 The first token receives global attention by default. Pass an explicit
 `global_attention_mask` to override that choice during calibration and inference.
