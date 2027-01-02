@@ -18,6 +18,7 @@ from ..runtime import (
     can_return_tuple,
 )
 from ..runtime.loss import aligned_cross_entropy
+from ..runtime.multiple_choice import flatten_choices, multiple_choice_output
 
 
 class BertModel(RobertaModel):
@@ -54,6 +55,23 @@ class BertModelBase(RobertaModelBase):
 
     def get_input_embeddings(self):
         return self.bert.get_input_embeddings()
+
+
+class BertForMultipleChoice(BertModelBase):
+    def __init__(self, config):
+        super().__init__(config)
+        dropout = config.hidden_dropout_prob if config.classifier_dropout is None else config.classifier_dropout
+        self.dropout = nn.Dropout(dropout)
+        self.classifier = nn.Linear(config.hidden_size, 1)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, labels=None, **kwargs):
+        choices, inputs = flatten_choices(input_ids, attention_mask, token_type_ids, position_ids, inputs_embeds)
+        encoded = self.bert(**inputs, **kwargs)
+        scores = self.classifier(self.dropout(encoded.pooler_output))
+        return multiple_choice_output(scores, choices, encoded, labels)
 
 
 class BertForQuestionAnswering(BertModelBase):

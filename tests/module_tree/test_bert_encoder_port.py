@@ -21,6 +21,7 @@ from gptqmodel import (
 from gptqmodel.models.definitions.bert import (
     BertEncoderQModel,
     BertMaskedLMQModel,
+    BertMultipleChoiceQModel,
     BertNSPQModel,
     BertPreTrainingQModel,
     BertQuestionAnsweringQModel,
@@ -34,6 +35,7 @@ from gptqmodel.models.ports.bert.checkpoint import checkpoint_key
 from gptqmodel.models.ports.bert.modeling import (
     BertConfig,
     BertForMaskedLM,
+    BertForMultipleChoice,
     BertForNextSentencePrediction,
     BertForPreTraining,
     BertForQuestionAnswering,
@@ -50,6 +52,7 @@ _PROJECTIONS = {"attention.self.q", "attention.self.k", "attention.self.v", "att
 @pytest.mark.parametrize("architecture, definition, tensors", [
     (BertModel, BertEncoderQModel, 199),
     (BertForMaskedLM, BertMaskedLMQModel, 204),
+    (BertForMultipleChoice, BertMultipleChoiceQModel, 201),
     (BertForNextSentencePrediction, BertNSPQModel, 201),
     (BertForPreTraining, BertPreTrainingQModel, 208),
     (BertForQuestionAnswering, BertQuestionAnsweringQModel, 199),
@@ -90,7 +93,7 @@ def test_bert_sequence_loss(labels, count, dropout):
 
 @pytest.fixture(params=[
     "BertModel", "BertForMaskedLM", "BertForNextSentencePrediction", "BertForPreTraining", "BertForSequenceClassification",
-    "BertForTokenClassification", "BertForQuestionAnswering",
+    "BertForTokenClassification", "BertForQuestionAnswering", "BertForMultipleChoice",
 ])
 def checkpoint(tmp_path, request):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
@@ -118,6 +121,11 @@ def _options(dtype):
 
 
 def _pair(model):
+    if isinstance(model.model, BertForMultipleChoice):
+        batch = model.tokenizer(["hello world"] * 3 + ["today"] * 3,
+                                text_pair=["today", "hello", "world", "hello", "tomorrow", "world"],
+                                padding=True, return_tensors="pt")
+        return {key: value.reshape(2, 3, -1) for key, value in batch.items()}
     return model.tokenizer(["hello world", "today"], text_pair=["today", "tomorrow"], padding=True, return_tensors="pt")
 
 
@@ -128,7 +136,11 @@ def test_bert_encoder_reference(tmp_path, checkpoint):
     standalone = checkpoint.config.architectures == ["BertModel"]
     assert type(wrapper) is bert_definition(checkpoint.config.architectures)
     batch = _pair(wrapper)
-    assert batch["token_type_ids"].tolist() == [[0, 0, 0, 0, 1, 1], [0, 0, 0, 1, 1, 0]]
+    segments = batch["token_type_ids"]
+    if isinstance(wrapper.model, BertForMultipleChoice):
+        segments = segments[:, 0]
+        batch["position_ids"] = torch.arange(6).expand_as(batch["input_ids"]).contiguous()
+    assert segments.tolist() == [[0, 0, 0, 0, 1, 1], [0, 0, 0, 1, 1, 0]]
     options = {"output_hidden_states": True, "output_attentions": True}
     outputs = ("logits",)
     if standalone:
@@ -186,3 +198,15 @@ def test_bert_encoder_round_trip(tmp_path, checkpoint, recipe):
             torch.testing.assert_close(weights[owner], value.bfloat16(), atol=0, rtol=0)
     with torch.inference_mode():
         torch.testing.assert_close(packed(**_pair(packed)).to_tuple(), model(**batch).to_tuple(), atol=0, rtol=0)
+
+
+def test_bert_choice_shape_validation():
+    config = BertConfig(vocab_size=16, hidden_size=16, intermediate_size=32, num_attention_heads=2, num_hidden_layers=1)
+    model = BertForMultipleChoice(config).eval()
+    tokens = torch.ones(2, 3, 4, dtype=torch.long)
+    with pytest.raises(ValueError, match="choices"):
+        model(input_ids=tokens[:, 0])
+    with pytest.raises(ValueError, match="attention_mask"):
+        model(input_ids=tokens, attention_mask=tokens.transpose(0, 1))
+    with pytest.raises(ValueError, match="exactly one"):
+        model(input_ids=tokens, inputs_embeds=model.get_input_embeddings()(tokens))
