@@ -16,6 +16,7 @@ from ..runtime import (
     DynamicCache,
     GenerationMixin,
     GenericForSequenceClassification,
+    GenericForTokenClassification,
     GradientCheckpointingLayer,
     capture_outputs,
     create_causal_mask,
@@ -33,6 +34,7 @@ class BioGptConfig(ModelingConfig):
     max_position_embeddings: int = 1024
     hidden_act: str = "gelu"
     hidden_dropout_prob: float = 0.1
+    classifier_dropout: float | None = None
     attention_probs_dropout_prob: float = 0.1
     activation_dropout: float = 0.0
     layerdrop: float = 0.0
@@ -135,12 +137,33 @@ class BioGptForCausalLM(OPTModelBase, GenerationMixin):
         return self.biogpt.token_embedding
 
 
-class BioGptForSequenceClassification(GenericForSequenceClassification, OPTModelBase):
+class BioGptClassificationBase(OPTModelBase):
     config_class = BioGptConfig
-    base_model_prefix = "biogpt"
-    base_model_class = BioGptModel
     no_split_modules = BioGptModel.no_split_modules
     _can_record_outputs = BioGptModel._can_record_outputs
 
     def get_input_embeddings(self):
         return self.biogpt.token_embedding
+
+
+class BioGptForSequenceClassification(GenericForSequenceClassification, BioGptClassificationBase):
+    base_model_prefix = "biogpt"
+    base_model_class = BioGptModel
+
+
+class BioGptForTokenClassification(GenericForTokenClassification, BioGptClassificationBase):
+    base_model_prefix = "biogpt"
+    base_model_class = BioGptModel
+
+    def __init__(self, config):
+        BioGptClassificationBase.__init__(self, config)
+        self.num_labels = config.labels
+        self._register_base_model(config)
+        dropout = config.hidden_dropout_prob if config.classifier_dropout is None else config.classifier_dropout
+        self.dropout = nn.Dropout(dropout)
+        self.classifier = nn.Linear(config.hidden_size, config.labels)
+        self.post_init()
+
+    @property
+    def score(self):
+        return self.classifier

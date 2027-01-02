@@ -45,3 +45,22 @@ class BioGptSequenceClassificationQModel(BioGptQModel):
     )
     lm_head = "score"
     calibration_inputs = "tensor_kwargs"
+
+
+class BioGptTokenClassificationQModel(BioGptSequenceClassificationQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        BioGptQModel.loader,
+        model_class="gptqmodel.models.ports.biogpt.BioGptForTokenClassification",
+    )
+    lm_head = "classifier"
+
+
+def biogpt_definition(architectures):
+    if architectures == ["BioGptForTokenClassification"]:
+        return BioGptTokenClassificationQModel
+    if architectures == ["BioGptForSequenceClassification"]:
+        return BioGptSequenceClassificationQModel
+    return BioGptQModel
