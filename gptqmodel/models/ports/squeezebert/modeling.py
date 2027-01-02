@@ -16,7 +16,7 @@ from ..native.roberta.modeling_roberta import (
     RobertaModelBase,
     RobertaPooler,
 )
-from ..runtime import MaskedLMOutput, SequenceClassifierOutput, can_return_tuple
+from ..runtime import MaskedLMOutput, SequenceClassifierOutput, TokenClassifierOutput, can_return_tuple
 from ..runtime.loss import aligned_cross_entropy
 
 
@@ -111,10 +111,9 @@ class SqueezeBertForMaskedLM(RobertaModelBase):
         )
 
 
-class SqueezeBertForSequenceClassification(RobertaModelBase):
+class SqueezeBertClassifier(RobertaModelBase):
     config_class = SqueezeBertConfig
     base_model_prefix = "transformer"
-    objective = Objective.SEQUENCE_CLASSIFICATION
 
     def __init__(self, config):
         super().__init__(config)
@@ -130,8 +129,26 @@ class SqueezeBertForSequenceClassification(RobertaModelBase):
             input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
             position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
         )
+        return self._classify(encoded, labels)
+
+
+class SqueezeBertForSequenceClassification(SqueezeBertClassifier):
+    objective = Objective.SEQUENCE_CLASSIFICATION
+
+    def _classify(self, encoded, labels):
         logits = self.classifier(self.dropout(encoded.pooler_output))
         loss = None if labels is None else self.loss_function(labels=labels, pooled_logits=logits, config=self.config)
         return SequenceClassifierOutput(
             logits=logits, loss=loss, hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
+
+
+class SqueezeBertForTokenClassification(SqueezeBertClassifier):
+    objective = Objective.TOKEN_CLASSIFICATION
+
+    def _classify(self, encoded, labels):
+        logits = self.classifier(self.dropout(encoded.last_hidden_state))
+        return TokenClassifierOutput(
+            logits=logits, loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
+            hidden_states=encoded.hidden_states, attentions=encoded.attentions,
         )

@@ -51,7 +51,10 @@ def test_dense(tmp_path):
 
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-@pytest.mark.parametrize("architecture", ["SqueezeBertModel", "SqueezeBertForMaskedLM", "SqueezeBertForSequenceClassification"])
+@pytest.mark.parametrize("architecture", [
+    "SqueezeBertModel", "SqueezeBertForMaskedLM", "SqueezeBertForSequenceClassification",
+    "SqueezeBertForTokenClassification",
+])
 def test_reloads(tmp_path, method, architecture):
     _, prepared, words = checkpoint(tmp_path, architecture)
     prefix = "" if architecture == "SqueezeBertModel" else "transformer."
@@ -125,6 +128,17 @@ def test_sequence_classifier(tmp_path, classes, labels):
     architecture = "SqueezeBertForSequenceClassification"
     reference, prepared, words = checkpoint(tmp_path, architecture, num_labels=classes)
     model = squeezebert_definition([architecture]).loader.load(prepared, attn_implementation="eager").eval()
+    actual, expected = model(**words, labels=labels), reference(**words, labels=labels)
+    torch.testing.assert_close(actual.logits, expected.logits)
+    torch.testing.assert_close(actual.loss, expected.loss)
+
+
+@torch.inference_mode()
+def test_token_classifier(tmp_path):
+    architecture = "SqueezeBertForTokenClassification"
+    reference, prepared, words = checkpoint(tmp_path, architecture, num_labels=3)
+    model = squeezebert_definition([architecture]).loader.load(prepared, attn_implementation="eager").eval()
+    labels = torch.tensor([[-100, 1, 0, 2, -100, -100], [-100, 2, 1, 0, 2, -100]])
     actual, expected = model(**words, labels=labels), reference(**words, labels=labels)
     torch.testing.assert_close(actual.logits, expected.logits)
     torch.testing.assert_close(actual.loss, expected.loss)

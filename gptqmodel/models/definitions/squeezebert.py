@@ -50,7 +50,18 @@ class SqueezeBertSequenceQModel(SqueezeBertMaskedQModel):
     lm_head = "classifier"
 
 
+class SqueezeBertTokenQModel(SqueezeBertSequenceQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+    loader = replace(
+        SqueezeBertQModel.loader,
+        model_class="gptqmodel.models.ports.squeezebert.modeling.SqueezeBertForTokenClassification",
+    )
+
+
 def squeezebert_definition(architectures):
+    if architectures == ["SqueezeBertForTokenClassification"]:
+        return SqueezeBertTokenQModel
     if architectures == ["SqueezeBertForSequenceClassification"]:
         return SqueezeBertSequenceQModel
     if architectures == ["SqueezeBertForMaskedLM"]:
