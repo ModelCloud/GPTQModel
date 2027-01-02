@@ -20,11 +20,11 @@ from gptqmodel import (
     PlacementConfig,
     SDPAttn,
 )
-from gptqmodel.models.definitions.dinov3_vit import DINOv3ViTQModel
+from gptqmodel.models.definitions.dinov3_vit import DINOv3ViTBackboneQModel, DINOv3ViTQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.dinov3_vit.checkpoint import checkpoint_key, normalize_checkpoint_state
 from gptqmodel.models.ports.dinov3_vit.configuration import DINOv3ViTConfig
-from gptqmodel.models.ports.dinov3_vit.modeling import DINOv3ViTModel
+from gptqmodel.models.ports.dinov3_vit.modeling import DINOv3ViTBackbone, DINOv3ViTModel
 from gptqmodel.models.ports.native.auto import NativeModel, NativeProcessor
 
 
@@ -33,12 +33,13 @@ _PROJECTIONS = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "m
 _TINY = {"hidden_size": 64, "intermediate_size": 128, "num_attention_heads": 4, "num_hidden_layers": 2, "num_register_tokens": 4, "image_size": 56, "patch_size": 14}
 
 
-def test_released_dinov3_plan():
+@pytest.mark.parametrize("model_cls, definition", [(DINOv3ViTModel, DINOv3ViTQModel), (DINOv3ViTBackbone, DINOv3ViTBackboneQModel)])
+def test_released_dinov3_plan(model_cls, definition):
     config = DINOv3ViTConfig.load(_FIXTURE)
     with torch.device("meta"):
-        model = DINOv3ViTModel(config)
+        model = model_cls(config)
     assert len(model.state_dict()) == 211
-    plan = ModulePlan.from_tree(DINOv3ViTQModel.module_tree)
+    plan = ModulePlan.from_tree(definition.module_tree)
     assert len(model.encoder.layers) == 12
     for layer in model.encoder.layers:
         assert layer.self_attn.k.bias is None
@@ -63,11 +64,11 @@ def test_masked_rectangular_grid(implementation):
 
 
 @pytest.fixture
-def tiny_release(tmp_path):
+def tiny_release(tmp_path, request):
     source = tmp_path / "bundle/variants/small"
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(444)
-        model = NativeModel.build(DINOv3ViTConfig(**_TINY)).eval().to(torch.bfloat16)
+        model = getattr(request, "param", NativeModel.build)(DINOv3ViTConfig(**_TINY)).eval().to(torch.bfloat16)
     state = model.state_dict()
     legacy = {
         "embeddings.patch_embeddings.weight": "embedder.patch_embedding.weight",
@@ -100,6 +101,7 @@ def test_nested_image_features(tiny_release):
     assert native(**pixels).last_hidden_state.shape == (1, 21, 64)
 
 
+@pytest.mark.parametrize("tiny_release", [DINOv3ViTModel, DINOv3ViTBackbone], indirect=True)
 @pytest.mark.parametrize("recipe", ["gptq", "awq"])
 def test_calibration_save_and_reload_preserve_dense_image_owners(tiny_release, tmp_path, recipe):
     source, dense = tiny_release
@@ -128,7 +130,29 @@ def test_calibration_save_and_reload_preserve_dense_image_owners(tiny_release, t
     assert packed.processor.image_processor.size == {"height": 56, "width": 56}
     held_out = Image.new("RGB", (92, 61), (15, 216, 143))
     with torch.inference_mode():
-        before = working(**working.processor(held_out)).last_hidden_state
-        after = packed(**packed.processor(held_out)).last_hidden_state
+        before = working(**working.processor(held_out))[0]
+        after = packed(**packed.processor(held_out))[0]
+    if isinstance(dense, DINOv3ViTBackbone):
+        assert isinstance(packed.model, DINOv3ViTBackbone)
+        after, before = after[0], before[0]
+        assert after.shape == (1, 64, 4, 4)
     assert after.dtype == torch.bfloat16 and after.isfinite().all()
     torch.testing.assert_close(after, before, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("reshape, normalize", [(True, True), (False, False)])
+@torch.inference_mode()
+def test_dinov3_backbone_rectangular_features(reshape, normalize):
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    options = dict(**_TINY, out_indices=[0, 1, -1], reshape_hidden_states=reshape,
+                   apply_layernorm=normalize, attn_implementation="eager")
+    ref = oracle.DINOv3ViTBackbone(oracle.DINOv3ViTConfig(**options)).eval()
+    native = DINOv3ViTBackbone(DINOv3ViTConfig(**options)).eval()
+    native.load_state_dict(normalize_checkpoint_state(ref.state_dict()), strict=True)
+    pixels = torch.randn(2, 3, 42, 70, generator=torch.Generator().manual_seed(41))
+    expected = ref(pixels, output_hidden_states=True)
+    actual = native(pixels, output_hidden_states=True)
+    assert native.channels == [64, 64, 64]
+    torch.testing.assert_close(actual.feature_maps, expected.feature_maps)
+    torch.testing.assert_close(actual.hidden_states, expected.hidden_states)
+    torch.testing.assert_close(native(pixels, return_dict=False), (actual.feature_maps,))

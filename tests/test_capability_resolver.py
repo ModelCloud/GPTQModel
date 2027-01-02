@@ -248,3 +248,14 @@ def test_convnext_backbone_capabilities(family, architecture):
     capabilities = caps.capabilities_for(definition, family)
     assert capabilities.traits == {caps.TRAIT.VISION}
     assert not capabilities.supports
+
+
+def test_dinov3_vit_backbone_capabilities():
+    from gptqmodel import capabilities as caps
+    from gptqmodel.models.auto import select_model_definition
+    from gptqmodel.models.ports.dinov3_vit.configuration import DINOv3ViTConfig
+
+    config = DINOv3ViTConfig(architectures=["DINOv3ViTBackbone"])
+    definition = select_model_definition(config.model_type, config)
+    assert definition.loader.model_class.endswith(".DINOv3ViTBackbone")
+    assert caps.capabilities_for(definition, config.model_type).permits(ATTN.SDPA)
