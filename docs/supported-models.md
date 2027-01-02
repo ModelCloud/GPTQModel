@@ -3294,6 +3294,13 @@ prompt. Each encoder layer averages the query attention across the batch
 while retaining separate prompt features. Custom patch masks and training
 are unsupported.
 
+For standalone encoder features, load a `SegGptModel` checkpoint with the same
+three prompt inputs. The output includes a raw `last_hidden_state` grid of
+shape `[batch, 56, 28, 1024]` and four normalized `intermediate_hidden_states`
+grids. Pass `output_hidden_states=True` for the embeddings and every layer
+output. Before the third block merges image and mask streams, the leading
+dimension is twice the batch size. The encoder has no mask decoder.
+
 Use one such tensor dictionary per calibration example. GPTQ and plain
 AWQ quantize the fused QKV, attention output and two MLP projections in
 each of 24 encoder layers. The two streams merge after layer three.

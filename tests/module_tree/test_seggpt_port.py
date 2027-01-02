@@ -22,7 +22,7 @@ from gptqmodel.models.definitions.seggpt import SegGptQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.seggpt.checkpoint import checkpoint_key, normalize_checkpoint_state
 from gptqmodel.models.ports.seggpt.configuration import SegGptConfig
-from gptqmodel.models.ports.seggpt.modeling import SegGptForImageSegmentation
+from gptqmodel.models.ports.seggpt.modeling import SegGptForImageSegmentation, SegGptModel
 from gptqmodel.weight_loader import safe_open
 
 
@@ -45,6 +45,9 @@ def test_seggpt_released_projection_plan():
     config = SegGptConfig.load(Path(__file__).parents[1] / "fixtures" / "ports" / "seggpt")
     with torch.device("meta"):
         model = SegGptForImageSegmentation(config)
+        encoder = SegGptModel(config)
+    assert len(encoder.state_dict()) == 346
+    assert not hasattr(encoder, "decoder")
     assert len(model.state_dict()) == 354
     assert model.embeddings.position_embeddings.shape == (1, 197, 1024)
     plan = ModulePlan.from_tree(SegGptQModel.module_tree)
@@ -70,10 +73,25 @@ def test_prompt_merge():
         m(x, x, x[:1])
 
 
+@torch.inference_mode()
+def test_seggpt_encoder_outputs():
+    reference = pytest.importorskip("transformers", minversion="5.26.0")
+    oracle = reference.SegGptModel(reference.SegGptConfig(**_TINY, attn_implementation="eager")).eval()
+    model = SegGptModel(SegGptConfig(**_TINY)).eval()
+    model.load_state_dict(normalize_checkpoint_state(oracle.state_dict()))
+    inputs = [torch.randn(2, 3, 32, 32) for _ in range(3)]
+    expected = oracle(*inputs, output_hidden_states=True)
+    actual = model(*inputs, output_hidden_states=True)
+    torch.testing.assert_close(dict(actual), dict(expected))
+    assert [grid.size(0) for grid in actual.hidden_states] == [4, 4, 2, 2]
+    assert model(*inputs).hidden_states is None
+
+
+@pytest.mark.parametrize("model_cls", [SegGptModel, SegGptForImageSegmentation])
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-def test_seggpt_nested_checkpoint_and_packed_reload(tmp_path, recipe):
+def test_seggpt_nested_checkpoint_and_packed_reload(tmp_path, recipe, model_cls):
     source = tmp_path / "variants/base"
-    dense = SegGptForImageSegmentation(SegGptConfig(**_TINY)).eval().bfloat16()
+    dense = model_cls(SegGptConfig(**_TINY)).eval().bfloat16()
     state = dense.state_dict()
     for name in ("model.encoder.layers.0.attention.qkv.weight", "model.embeddings.mask_token"):
         state[name] = state.pop(checkpoint_key(name))
@@ -98,16 +116,17 @@ def test_seggpt_nested_checkpoint_and_packed_reload(tmp_path, recipe):
             if key.removesuffix(".weight") not in paths:
                 torch.testing.assert_close(tensors.get_tensor(key), weight, rtol=0, atol=0)
     packed = GPTQModel.load(dest, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), **options)
+    assert type(packed.model) is model_cls
     assert packed.tokenizer is None
 
     inputs = packed.processor(images[-1], prompt_images=images[0], prompt_masks=images[1])
     assert inputs.pixel_values.shape == (1, 3, 32, 32)
     with torch.inference_mode():
         args = {k: v.bfloat16() for k, v in inputs.items()}
-        torch.testing.assert_close(packed(**args).pred_masks, working(**args).pred_masks, atol=0, rtol=0)
+        torch.testing.assert_close(dict(packed(**args)), dict(working(**args)), atol=0, rtol=0)
         batch = {k: torch.cat((v, v if k == "pixel_values" else v.flip(-1))) for k, v in args.items()}
-        result = packed(**batch, feature_ensemble=True).pred_masks
-        torch.testing.assert_close(result, working(**batch, feature_ensemble=True).pred_masks, atol=0, rtol=0)
+        result = dict(packed(**batch, feature_ensemble=True))
+        torch.testing.assert_close(result, dict(working(**batch, feature_ensemble=True)), atol=0, rtol=0)
 
 
 @pytest.mark.parametrize("index, expected", [(0, [2, 2, 13, 13]), (2, [7.5] * 4)])

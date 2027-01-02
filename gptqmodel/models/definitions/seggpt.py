@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import replace
+
 from gptqmodel import capabilities as caps
 
 from ...utils.model import MODALITY
@@ -30,3 +32,12 @@ class SegGptQModel(ViTQModel):
         "post_attn_layernorm:!": (),
         "mlp": ("up:2", "down:3"),
     }]
+
+
+class SegGptFeaturesQModel(SegGptQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
+    loader = replace(SegGptQModel.loader, model_class="gptqmodel.models.ports.seggpt.modeling.SegGptModel")
+    modality = []
+    lm_head = "encoder.layernorm"

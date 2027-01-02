@@ -381,6 +381,7 @@ MODEL = vendored.MODEL | _entries({
     "swiftformer": "swiftformer.modeling.SwiftFormerModel",
     "glpn": "glpn.modeling.GLPNModel",
     "segformer": "segformer.modeling.SegformerModel",
+    "seggpt": "seggpt.modeling.SegGptModel",
     "timesformer": "timesformer.modeling.TimesformerModel",
     "yolos": "yolos.modeling.YolosModel",
     "vit_msn": "vit_msn.modeling.ViTMSNModel",
