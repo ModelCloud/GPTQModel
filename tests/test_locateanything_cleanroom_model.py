@@ -225,3 +225,13 @@ def test_native_lora_checkpoint_round_trip(tmp_path):
     model.save(tmp_path)
     restored = LocateAnythingQModel.loader.load(tmp_path, dtype=torch.float32).eval()
     torch.testing.assert_close(_tokens(restored, [1, 2]), logits)
+
+
+def test_nested_decoder_binding_is_resolved_once_and_serializable():
+    config = LocateAnythingConfig(text_config={"model_type": "qwen3"})
+    assert isinstance(config.text_config, Qwen3Config)
+    assert config.decoder_binding.placement == ("Qwen3DecoderLayer",)
+    assert "decoder_binding" not in config.to_dict()
+    assert LocateAnythingConfig(**config.to_dict()).decoder_binding == config.decoder_binding
+    with pytest.raises(ValueError, match="mismatch"):
+        LocateAnythingConfig(text_config={"model_type": "qwen2", "architectures": ["Qwen3ForCausalLM"]})

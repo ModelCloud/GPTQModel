@@ -345,6 +345,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.florence2.Florence2Config": [
         "florence2"
     ],
+    "gptqmodel.models.ports.fnet.modeling.FNetConfig": [
+        "fnet"
+    ],
     "gptqmodel.models.ports.focalnet.configuration.FocalNetConfig": [
         "focalnet"
     ],

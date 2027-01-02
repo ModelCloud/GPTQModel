@@ -747,6 +747,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [ViT-MSN Small](docs/supported-models.md#vit-msn-small) | `vit_msn` |
 | [V-JEPA 2 ViT-L/16](docs/supported-models.md#v-jepa-2-video-features), [TimeSformer Base](docs/supported-models.md#timesformer-video-features) | `vjepa2` |
 | [BEiT Base features and classification](docs/supported-models.md#beit-base), [masked BEiT](docs/supported-models.md#masked-beit), [DiT RVL-CDIP](docs/supported-models.md#dit-rvl-cdip) | `beit` |
+| [FNet encoder](docs/supported-models.md#fnet-encoder) | `fnet` |
 | [FocalNet Tiny classification, features and masked reconstruction](docs/supported-models.md#focalnet-tiny) | `focalnet` |
 | [ConvNeXt Tiny classification and features](docs/supported-models.md#convnext-tiny) | `convnext` |
 | [Hiera Tiny features and classification](docs/supported-models.md#hiera-tiny), [Hiera Tiny MAE](docs/supported-models.md#hiera-tiny-mae) | `hiera` |

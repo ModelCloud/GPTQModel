@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import math
+from copy import copy
 from dataclasses import dataclass
 
 import torch
@@ -14,13 +15,13 @@ from ..model_entry import TypedModelBase
 from ..runtime import ImageClassifierOutput, ModelOutput, can_return_tuple
 from ..runtime import initialization as init
 from .checkpoint import normalize_checkpoint_state
-from .configuration import HieraConfig
+from .configuration import HieraConfig, PatchLayout
 
 
 class HieraEmbeddings(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.backbone = tuple(config.architectures or ()) == ("HieraBackbone",)
+        self.raster_order = config.raster_order
         self.patch_embedding = nn.Conv2d(
             config.channels,
             config.embed_dim,
@@ -35,7 +36,7 @@ class HieraEmbeddings(nn.Module):
         batch, width, height, length = grid.shape
         tokens = grid.flatten(2).transpose(1, 2) + self.position_embedding
         # Backbone checkpoints feed raster-order patches directly into the encoder.
-        if self.backbone:
+        if self.raster_order:
             return tokens
         # Put the three pairs of intra-unit row/column bits in pooling order.
         # The innermost token index then enumerates independent mask units.
@@ -129,12 +130,15 @@ class HieraEncoder(nn.Module):
 
 
 class HieraBase(TypedModelBase):
+    patch_layout = PatchLayout()
     config_class = HieraConfig
     main_input_name = "pixel_values"
     input_modalities = ("image",)
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
 
     def __init__(self, config):
+        config = copy(config)
+        config.bind_layout(self.patch_layout)
         super().__init__(config)
         self.embeddings = HieraEmbeddings(config)
         self.encoder = HieraEncoder(config)
@@ -169,8 +173,11 @@ class HieraModelOutput(ModelOutput):
 
 
 class HieraBackbone(HieraBase):
+    patch_layout = PatchLayout(raster=True)
+
     def __init__(self, config):
         super().__init__(config)
+        config = self.config
         self.hidden_states_norms = nn.ModuleDict({
             name: nn.LayerNorm(config.embed_dim << max(0, i - 1))
             for i, name in zip(config.out_indices, config.out_features)
@@ -268,8 +275,11 @@ class HieraMAEOutput(ModelOutput):
 
 
 class HieraForPreTraining(HieraBase):
+    patch_layout = PatchLayout(masked=True)
+
     def __init__(self, config):
         super().__init__(config)
+        config = self.config
         self.encoder_norm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.multiscale_fusion = nn.Module()
         self.multiscale_fusion.multi_scale_fusion_heads = nn.ModuleList(

@@ -18,6 +18,7 @@
 from huggingface_hub.dataclasses import strict
 
 from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
+from gptqmodel_torch.stage_traits import CheckpointTraits
 
 from ...rope_parameters import RopeParameters
 from ...runtime import auto_docstring
@@ -49,6 +50,7 @@ class Qwen3MoeConfig(InferredHeadDim, TokenClassificationConfig):
     ```
     """
 
+    checkpoint_traits = CheckpointTraits(dense_slices=True, split_experts=True)
     model_type = "qwen3_moe"
     routes_experts = True
 

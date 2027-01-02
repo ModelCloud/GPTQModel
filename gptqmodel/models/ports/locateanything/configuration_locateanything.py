@@ -8,15 +8,12 @@ from __future__ import annotations
 from gptqmodel_torch.locateanything_sampling import build_token_ids
 
 from ..configuration import ModelingConfig
+from ..decoder_binding import BoundDecoderConfig, DecoderBinding, resolve_decoder
 from ..native.qwen2.configuration_qwen2 import Qwen2Config
 from ..native.qwen3.configuration_qwen3 import Qwen3Config
 from ..runtime import ConfigBase
 
 
-_DECODER_CONFIGS = {
-    "Qwen2ForCausalLM": Qwen2Config,
-    "Qwen3ForCausalLM": Qwen3Config,
-}
 _ALLOWED_ATTN = (None, "eager", "sdpa")
 
 
@@ -72,7 +69,7 @@ class MoonViTConfig(ModelingConfig):
         self.merge_kernel_size = list(merge_kernel_size)
 
 
-class LocateAnythingConfig(ModelingConfig):
+class LocateAnythingConfig(BoundDecoderConfig, ModelingConfig):
     model_type = "locateanything"
     sub_configs = {"vision_config": MoonViTConfig, "text_config": Qwen2Config}
 
@@ -110,15 +107,15 @@ class LocateAnythingConfig(ModelingConfig):
         self.vision_config = MoonViTConfig(**vision)
 
         text = _as_dict(text_config)
-        architectures = text.get("architectures") or ["Qwen2ForCausalLM"]
-        architecture = architectures[0]
-        text_config_class = _DECODER_CONFIGS.get(architecture)
-        if text_config_class is None:
-            raise ValueError(f"Unsupported LocateAnything decoder: {architecture}")
-        text["architectures"] = [architecture]
+        from .modeling_decoder import LocateAnythingQwen2ForCausalLM, LocateAnythingQwen3ForCausalLM
+
+        self.decoder_binding = resolve_decoder(text, {
+            "Qwen2ForCausalLM": DecoderBinding(Qwen2Config, LocateAnythingQwen2ForCausalLM, ("Qwen2DecoderLayer",)),
+            "Qwen3ForCausalLM": DecoderBinding(Qwen3Config, LocateAnythingQwen3ForCausalLM, ("Qwen3DecoderLayer",)),
+        }, "LocateAnything", default="Qwen2ForCausalLM")
         text.pop("resolved_attn", None)
         text.pop("model_type", None)
-        self.text_config = normalize_block_config(text_config_class(**text))
+        self.text_config = normalize_block_config(self.decoder_binding.config(**text))
 
         self.vision_config.resolved_attn = self.resolved_attn
         self.text_config.resolved_attn = self.resolved_attn

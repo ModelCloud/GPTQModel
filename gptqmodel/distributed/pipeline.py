@@ -83,6 +83,8 @@ class PipelineStage:
                 if kind is not None:
                     identity.self_attn = SimpleNamespace(layer_type=kind)
                 layers[idx] = identity
+        if (aliases := getattr(model, "parameter_aliases", None)) is not None:
+            aliases.restrict_to_stage(model)
 
     @torch.inference_mode()
     def forward(self, input_ids, *, cache=None, attention_mask=None, position_ids=None):

@@ -223,3 +223,16 @@ def test_hiera_masked_reconstruction():
         torch.testing.assert_close(actual[key], expected[key], rtol=2e-5, atol=2e-6)
     with pytest.raises(ValueError, match="noise"):
         native(x, noise=noise[:1])
+
+
+def test_variant_owns_patch_order_and_mask_without_mutating_shared_config():
+    cfg = HieraConfig(**_TINY)
+    with torch.device("meta"):
+        backbone = HieraBackbone(cfg)
+        mae = HieraForPreTraining(_masked_config())
+        classifier = HieraForImageClassification(cfg)
+    assert backbone.embeddings.raster_order and not backbone.config.masked
+    assert not classifier.embeddings.raster_order and not classifier.config.masked
+    assert not mae.embeddings.raster_order and mae.config.masked
+    assert 0 < mae.config.visible_units < cfg.visible_units
+    assert not cfg.masked and not cfg.raster_order

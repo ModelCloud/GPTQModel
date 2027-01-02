@@ -1,11 +1,28 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import dataclass
+
 from ..backbone import backbone_indices
 from ..configuration import ModelingConfig
 
 
 TINY_DEPTHS = (1, 2, 7, 2)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PatchLayout:
+    raster: bool = False
+    masked: bool = False
+
+
+PATCH_LAYOUTS = {
+    (): PatchLayout(),
+    ("HieraModel",): PatchLayout(),
+    ("HieraForImageClassification",): PatchLayout(),
+    ("HieraBackbone",): PatchLayout(raster=True),
+    ("HieraForPreTraining",): PatchLayout(masked=True),
+}
 
 
 class HieraConfig(ModelingConfig):
@@ -39,11 +56,21 @@ class HieraConfig(ModelingConfig):
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
-        if self.architectures and not self.masked and tuple(self.architectures) not in {
-            ("HieraModel",), ("HieraBackbone",), ("HieraForImageClassification",),
-        }:
+        layout = PATCH_LAYOUTS.get(tuple(self.architectures or ()))
+        if layout is None:
             raise ValueError("Hiera unsupported checkpoint architecture")
-        if tuple(self.architectures or ()) == ("HieraBackbone",):
+        self.bind_layout(layout)
+
+    def to_dict(self):
+        data = super().to_dict()
+        data.pop("masked", None)
+        data.pop("raster_order", None)
+        return data
+
+    def bind_layout(self, layout):
+        self.raster_order = layout.raster
+        self.masked = layout.masked
+        if layout.raster:
             if tuple(self.stage_names) != ("stem", "stage1", "stage2", "stage3", "stage4"):
                 raise ValueError("Invalid Hiera stage names")
             self.out_indices = backbone_indices(self.stage_names, self.out_features, self.out_indices)
@@ -89,10 +116,6 @@ class HieraConfig(ModelingConfig):
             (n + 2 * pad - kernel) // step + 1
             for n, pad, kernel, step in zip(self.image_size, self.patch_padding, self.patch_size, self.patch_stride)
         )
-
-    @property
-    def masked(self):
-        return bool(self.architectures and list(self.architectures) == ["HieraForPreTraining"])
 
     @property
     def visible_units(self):

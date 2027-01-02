@@ -20,7 +20,6 @@ from ..runtime import CausalLMOutputWithPast, can_return_tuple
 from ..runtime import initialization as init
 from .configuration_locateanything import LocateAnythingConfig, normalize_attn_implementation
 from .generate_utils import handle_pattern, select_multi_position
-from .modeling_decoder import LocateAnythingQwen2ForCausalLM, LocateAnythingQwen3ForCausalLM
 from .modeling_vit import MoonViTModelBase, MoonViTPositionTable
 
 
@@ -127,8 +126,7 @@ class LocateAnythingForConditionalGeneration(LocateAnythingModelBase):
     def __init__(self, config: LocateAnythingConfig):
         config.resolved_attn = normalize_attn_implementation(config.resolved_attn)
         super().__init__(config)
-        architecture = config.text_config.architectures[0]
-        self.no_split_modules = ["Qwen3DecoderLayer"] if "Qwen3" in architecture else ["Qwen2DecoderLayer"]
+        self.no_split_modules = list(config.decoder_binding.placement)
         self.template = config.template
         self.mlp_checkpoint = config.mlp_checkpoint
         self.image_token_index = config.image_token_index
@@ -142,10 +140,7 @@ class LocateAnythingForConditionalGeneration(LocateAnythingModelBase):
             nn.GELU(),
             nn.Linear(text_width, text_width),
         )
-        if "Qwen3" in architecture:
-            self.language_model = LocateAnythingQwen3ForCausalLM(config.text_config)
-        else:
-            self.language_model = LocateAnythingQwen2ForCausalLM(config.text_config)
+        self.language_model = config.decoder_binding.factory(config.text_config)
 
         self.token_ids = config.sampler_token_ids
         self.post_init()

@@ -306,6 +306,7 @@ layout alone does not authorize it.
 | `flava_text_model` | `FlavaTextQModel` | FlavaText has no qualified fusion profile for the bidirectional text encoder. |
 | `flex_olmo` | `FlexOlmoQModel` | Definition does not opt this model type into projection fusion. |
 | `florence2` | `Florence2QModel` | Florence-2 decoder fusion with image-conditioned BART encoder states remains unqualified. |
+| `fnet` | `FNetQModel` | Fourier mixing has no attention projections and the feed-forward projections are sequential. |
 | `focalnet` | `FocalNetQModel` | FocalNet has no attention projections. |
 | `fsmt` | `FSMTQModel` | FSMT uses split post-norm decoder projections and has no fusion qualification. |
 | `fun_asr_nano` | `FunAsrNanoQModel` | SAN-M and adaptor use dense projections. Fused projection execution has not been qualified for the audio-conditioned Qwen3 decoder. |

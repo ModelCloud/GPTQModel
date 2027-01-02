@@ -125,7 +125,7 @@ def _declared_tied_weights_keys(model) -> Dict[str, str]:
             expanded = getter(all_submodels=True)
         except TypeError:  # pragma: no cover - older signature
             expanded = getter()
-        if isinstance(expanded, dict) and expanded:
+        if isinstance(expanded, dict) and (expanded or getattr(model, "parameter_aliases", None) is not None):
             return dict(expanded)
     declared = getattr(model, "all_tied_weights_keys", None)
     if isinstance(declared, dict):
@@ -158,11 +158,9 @@ def resolve_tied_weights_keys(
     if not declared:
         return {}
     config = getattr(model, "config", None)
-    # Transformers ties a composite's head from the *wrapper* flag; a nested
-    # decoder's flag only gates that decoder's own declared pairs. Keeping the
-    # wrapper flag as the gate also preserves #4369 for legacy remote-code
-    # models whose synthesized `all_tied_weights_keys` includes nested entries.
-    if config is None or not bool(getattr(config, "tie_word_embeddings", False)):
+    # Native alias plans have already applied the embedding policy of each
+    # declaring owner. A wrapper's flag must not discard unrelated child ties.
+    if getattr(model, "parameter_aliases", None) is None and not getattr(config, "tie_word_embeddings", False):
         return {}
 
     def _backed_source(name: str) -> Tuple[Optional[str], Optional[bool]]:
