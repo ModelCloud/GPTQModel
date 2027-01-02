@@ -15,6 +15,7 @@ from gptqmodel.nn_modules.qlinear import bitblas_awq as bitblas_awq_module
 from gptqmodel.nn_modules.qlinear.bitblas import (
     BitblasLinear,
     BitblasQuantizationConfig,
+    _gptq_transform_codes,
     unpack_gptq_qweight,
     unpack_gptq_qzeros,
 )
@@ -1026,3 +1027,21 @@ def test_awq_affine_host_transfer_reuses_one_tile():
     assert torch.equal(codes, expected)
     # One 8 MiB FP32 tile, one 2 MiB transfer tile and small group metadata.
     assert peak <= 11 * MiB
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")
+@pytest.mark.parametrize("bits", [2, 4, 8])
+def test_bitblas_gptq_transform_balances_device_scratch(bits, monkeypatch):
+    # The 257-row limit requires three transfers. A 172-row tile leaves
+    # 171 rows for the last copy instead of a single row.
+    cols, rows = 2048, 515
+    monkeypatch.setattr("gptqmodel.nn_modules.qlinear.bitblas.BITBLAS_REPACK_CHUNK_BYTES", 257 * cols)
+    words = torch.randint(-(2**31), 2**31 - 1, (cols * bits // 32, rows), dtype=torch.int32, device="cuda")
+    expected = _oracle_gptq_codes(words, bits, remap=True)
+    torch.cuda.reset_peak_memory_stats()
+    base = torch.cuda.memory_allocated()
+    codes = _gptq_transform_codes(words.T, bits, remap=True)
+    scratch = torch.cuda.max_memory_allocated() - base
+    assert codes.device.type == "cpu"
+    assert torch.equal(codes.view(torch.uint8), expected.view(torch.uint8))
+    assert scratch <= 172 * cols
