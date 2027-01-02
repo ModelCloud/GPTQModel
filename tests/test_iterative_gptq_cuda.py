@@ -160,6 +160,29 @@ def test_nfx_escape_overflow_keeps_dense_source(dtype):
     assert stats["allocated_bytes"] == stats["dense_bytes"] == x.nbytes
 
 
+@pytest.mark.parametrize("escaped", [False, True])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_nfx_pack_escape_table_releases_reserved_capacity(dtype, escaped):
+    from gptqmodel_nfx import format_for
+
+    codec = format_for(dtype)
+    x = torch.ones(4096, 8192, device="cuda", dtype=dtype)
+    if escaped:
+        # Three groups fall below the exponent window and use the raw table.
+        x[0, :24] = 2.0**-30
+    stats = {}
+    packed = pack_rows(x, stats)
+    assert isinstance(packed, PackedRows)
+    assert packed.escapes.shape == ((3, 8) if escaped else (0, 8))
+    # The logical escape table owns exactly its live rows, not the full reserve.
+    storage_bytes = packed.escapes.untyped_storage().nbytes()
+    logical_bytes = packed.escapes.nbytes
+    assert storage_bytes == logical_bytes, f"escape storage {storage_bytes} != {logical_bytes}"
+    assert stats["allocated_bytes"] == packed.packed.nbytes + packed.escapes.nbytes
+    decoded = codec.decode(packed.packed, packed.escapes, packed.base // 2)
+    assert torch.equal(decoded.view(codec.SPEC.int_dtype), x.view(codec.SPEC.int_dtype))
+
+
 def test_nfx_guards_and_empty_selection():
     x = torch.ones(16, 128, device="cuda")
     p = pack_rows(x)

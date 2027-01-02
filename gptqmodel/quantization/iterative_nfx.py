@@ -7,6 +7,9 @@ from dataclasses import dataclass
 import torch
 
 
+_ESCAPE_COMPACT_MIN_BYTES = 2 << 20
+
+
 @dataclass(frozen=True)
 class PackedRows:
     """NF28 source weights or NF57 projected weights with a shared escape table."""
@@ -103,6 +106,16 @@ def pack_rows(matrix, stats=None):
     if used > capacity:
         record("overflow", used)
         return matrix
-    # The logical escape slice retains the entire reserved allocation.
-    record("packed", used, packed.nbytes + escapes.nbytes)
-    return PackedRows(packed, escapes[:used], base)
+    # The kernel needs the bounded capacity before the escape count is known.
+    # A view would pin that whole reserve for the packed weight's lifetime, so
+    # copy the live rows into an exact allocation when that releases at least
+    # 2 MiB. Smaller reserves stay as views: on faster GPUs the copy launch
+    # costs more latency than the small allocation saves.
+    reserve_bytes = capacity * escapes.element_size() * escapes.shape[1]
+    live_bytes = used * escapes.element_size() * escapes.shape[1]
+    if reserve_bytes - live_bytes >= _ESCAPE_COMPACT_MIN_BYTES:
+        escapes = escapes[:used].clone()
+    else:
+        escapes = escapes[:used]
+    record("packed", used, packed.nbytes + escapes.untyped_storage().nbytes())
+    return PackedRows(packed, escapes, base)

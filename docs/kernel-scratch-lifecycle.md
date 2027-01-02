@@ -27075,6 +27075,103 @@ CUDA_VISIBLE_DEVICES=1 PYTHONPATH=. /root/venv/bin/python \
   --baseline-root /root/gptqmodel-agents/r24/gptq_iterative_base
 ```
 
+## Iterative-GPTQ NFX escape-table retention
+
+Iterative-GPTQ compresses its FP32 weight copy and FP64 weight–Gram product
+through the native `nfx_pack` kernel.  The kernel writes escapes into a
+reserved table whose capacity is one group per 32 groups for NF28 and one per
+100 for NF57, so an overflow can be detected without a second allocation.  The
+previous wrapper returned `escapes[:used]`, a logical view over that entire
+reserve.  Normal random matrices use only about 0.3–0.4% of the reserve, yet the
+packed weight pinned all of it for its lifetime.  On a 4096 x 14336 NF28 matrix
+the live table was 182 KiB while the view retained a 7 MiB allocation; NF57
+retained 4.7 MiB for 360 KiB of live escapes.
+
+`pack_rows` now copies the live rows into an exact allocation and drops the
+reserve when doing so releases at least 2 MiB.  Smaller reserves keep the
+logical view because their copy launch measured slower than the allocation
+saved.  The native kernel, wire layout, escape indices and decoded values are
+unchanged.  Peak includes the transient reserve plus live copy until the reserve
+is released; retained storage is the exact table.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: logical view pins the full reserve"]
+        A1["pack_rows"] --> B1["nfx_pack<br/>packed + escapes[capacity] + count"]
+        B1 --> C1["used = int(count)"]
+        C1 --> D1["escapes[:used] view"]
+        D1 --> E1["PackedRows retains capacity<br/>7 MiB for 182 KiB live"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: compact when the released reserve is material"]
+        A2["pack_rows"] --> B2["nfx_pack"]
+        B2 --> C2["used = int(count)"]
+        C2 --> D2{"reserve - live >= 2 MiB?"}
+        D2 -- Yes --> E2["escapes[:used].clone()<br/>exact allocation, drop reserve"]
+        D2 -- No --> F2["escapes[:used]<br/>small reserve stays attached"]
+        E2 --> G2["PackedRows"]
+        F2 --> G2
+        G2 --> H2["diagnostics count retained storage"]
+    end
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Packed escape table | `escapes[:used]` view over the kernel reserve | Exact clone when at least 2 MiB is released |
+| Reserve below 2 MiB released | View over the reserve | Unchanged view; copy latency is larger than the saving |
+| Native `nfx_pack` kernel | Allocates capacity-sized table | Unchanged |
+| Wire layout and decoded values | Escape index plus raw group | Unchanged; bitwise identical |
+| `allocated_bytes` diagnostic | Counted reserve capacity | Counts retained storage: exact clone or attached small reserve |
+| Peak during packing | Reserve + packed payload | Reserve + live copy until the reserve is freed, then packed + live copy |
+
+Measured with `scripts/bench_gptq_nfx_scratch.py` on an idle RTX 4090
+(`CUDA_VISIBLE_DEVICES=1`, SM89, torch 2.15.0+cu132) on a shared host.  Both
+arms call the same native `nfx_pack` in one process through
+`scripts/bench_ab.py`; the baseline arm is the pre-change wrapper.  Rounds
+alternate arm order, 6 rounds x 5 calls, 3 memory repeats, and the measured
+noise floor is 3.0% (`scripts/bench_ab.py --self-check`: 94.4 vs 94.3 us, 1.00x).
+Peak is `torch.cuda.max_memory_allocated` delta including the packed payload;
+retained is the live storage of `packed` plus `escapes`.
+
+| Dtype | Shape | Used / capacity | Peak before (MiB) | Peak after (MiB) | Retained before (MiB) | Retained after (MiB) | Median before (ms) | Median after (ms) | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| FP32 | 2048 x 2048 | 393 / 16384 | 14.50 | 14.50 | 14.50 | 14.50 | 0.093 | 0.094 | within noise |
+| FP32 | 4096 x 4096 | 1680 / 65536 | 58.00 | 58.00 | 58.00 | 58.00 | 0.249 | 0.250 | within noise |
+| FP32 | 4096 x 14336 | 5691 / 229376 | 203.00 | 203.18 | 203.00 | **196.17** | 0.769 | 0.774 | within noise |
+| FP32 | 14336 x 4096 | 5691 / 229376 | 203.00 | 203.18 | 203.00 | **196.17** | 0.767 | 0.775 | within noise |
+| FP64 | 2048 x 2048 | 401 / 5242 | 28.82 | 28.82 | 28.82 | 28.82 | 0.752 | 0.743 | within noise |
+| FP64 | 4096 x 4096 | 1548 / 20971 | 115.28 | 115.28 | 115.28 | 115.28 | 2.595 | 2.594 | within noise |
+| FP64 | 4096 x 14336 | 5629 / 73400 | 403.48 | 403.83 | 403.48 | **399.34** | 8.844 | 8.856 | within noise |
+| FP64 | 14336 x 4096 | 5629 / 73400 | 403.48 | 403.83 | 403.48 | **399.34** | 8.858 | 8.879 | within noise |
+
+The wide rows save 6.83 MiB (NF28) and 4.14 MiB (NF57) of retained scratch.
+Peak rises by the live-copy size (0.18–0.35 MiB) only while compaction runs;
+the old reserve is freed before return.  The 2048- and 4096-square rows release
+less than the 2 MiB gate, so they keep their original retention and timing.
+All measured latency cells remain within their per-cell noise floor
+(3.0-4.7%).
+
+The same script on an idle RTX 5090 (SM120, `CUDA_VISIBLE_DEVICES=2`,
+`CUDA_DEVICE_ORDER=PCI_BUS_ID`, 5 rounds x 5 calls, 2 memory repeats) measured
+the same retained values.  The wide NF28 cells ran 0.470 -> 0.479 ms and
+0.468 -> 0.476 ms, and the wide NF57 cells 6.283 -> 6.293 ms and
+6.276 -> 6.283 ms; every cell stayed within the 3.0% noise floor.
+
+The regression is
+[`tests/test_iterative_gptq_cuda.py`](../tests/test_iterative_gptq_cuda.py):
+`test_nfx_pack_escape_table_releases_reserved_capacity` checks zero-escape and
+three-escape matrices for both dtypes.  On unmodified base `4123691`, all four
+nodes fail at the storage-retention assertion (for example a 4,194,304-byte
+allocation for an empty NF28 table, or 2,684,352 bytes for a 192-byte NF57
+table); on the change all four pass and the
+decoded bits match the source.  The existing wire-format, overflow, guard and
+solver-codec tests remain green.
+
+[Benchmark](../scripts/bench_gptq_nfx_scratch.py)
+
 ## ReCast and CDQuant processor replay scratch
 
 The ReCast and CDQuant processors own the capture-to-pack transition: ReCast
