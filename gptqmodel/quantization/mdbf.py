@@ -201,6 +201,8 @@ def _truncated_svd(matrix, rank, generator):
         basis = _orthonormal_basis(basis)
         u, values, vh = _gram_svd(basis.T @ matrix)
         u = basis @ u
+        # Release the subspace before allocating both scaled factors.
+        del basis
     root = values[:rank].sqrt()
     return u[:, :rank] * root, vh[:rank, :].T * root
 
