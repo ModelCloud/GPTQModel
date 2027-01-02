@@ -46,11 +46,16 @@ def split_projections(state):
 
 def prepare_squeezebert(source, destination):
     """Import one unsharded SqueezeBERT safetensors checkpoint into a new directory."""
-    from .modeling import SqueezeBertConfig, SqueezeBertForMaskedLM, SqueezeBertModel
+    from .modeling import (
+        SqueezeBertConfig,
+        SqueezeBertForMaskedLM,
+        SqueezeBertForSequenceClassification,
+        SqueezeBertModel,
+    )
 
     source, destination = Path(source), Path(destination)
     config = SqueezeBertConfig.load(str(source), local_files_only=True)
-    models = {cls.__name__: cls for cls in (SqueezeBertModel, SqueezeBertForMaskedLM)}
+    models = {cls.__name__: cls for cls in (SqueezeBertModel, SqueezeBertForMaskedLM, SqueezeBertForSequenceClassification)}
     weights = safetensors_load_file(source / "model.safetensors")
     # The original pretraining release carries both MLM and sentence-pair
     # parameters but does not declare an architecture.

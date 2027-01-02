@@ -5807,6 +5807,12 @@ entity embeddings and the three extra pair-specific queries stay dense.
 
 ### SqueezeBERT
 
+For `SqueezeBertForSequenceClassification`, use the pooled classifier logits
+for each input sentence or sentence pair. The pooler and classification head
+stay dense. For supervised loss, pass one class index per input for single-label
+classification, a floating-point target matrix for multi-label classification,
+or scalar targets for a one-output regression model.
+
 For `SqueezeBertForMaskedLM`, read the vocabulary logits at masked positions
 or supply token labels with `-100` at positions excluded from the loss. The
 importer also recognizes the original SqueezeBERT pretraining layout without

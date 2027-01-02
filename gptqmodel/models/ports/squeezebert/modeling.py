@@ -16,7 +16,7 @@ from ..native.roberta.modeling_roberta import (
     RobertaModelBase,
     RobertaPooler,
 )
-from ..runtime import MaskedLMOutput, can_return_tuple
+from ..runtime import MaskedLMOutput, SequenceClassifierOutput, can_return_tuple
 from ..runtime.loss import aligned_cross_entropy
 
 
@@ -108,4 +108,30 @@ class SqueezeBertForMaskedLM(RobertaModelBase):
         return MaskedLMOutput(
             logits=logits, loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
             hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
+
+
+class SqueezeBertForSequenceClassification(RobertaModelBase):
+    config_class = SqueezeBertConfig
+    base_model_prefix = "transformer"
+    objective = Objective.SEQUENCE_CLASSIFICATION
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.transformer = SqueezeBertModel(config)
+        self.dropout = nn.Dropout(config.hidden_dropout_prob)
+        self.classifier = nn.Linear(config.hidden_size, config.labels)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, labels=None, **kwargs):
+        encoded = self.transformer(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
+        )
+        logits = self.classifier(self.dropout(encoded.pooler_output))
+        loss = None if labels is None else self.loss_function(labels=labels, pooled_logits=logits, config=self.config)
+        return SequenceClassifierOutput(
+            logits=logits, loss=loss, hidden_states=encoded.hidden_states, attentions=encoded.attentions,
         )
