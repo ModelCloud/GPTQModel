@@ -139,6 +139,7 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | flex_olmo | causal, moe | Y | Y | Y | Y | Y | Y | - | - | - |
 | flint | causal, moe | Y | - | Y | Y | Y | Y | - | - | - |
 | florence2 | vision | Y | Y | - | - | - | - | - | - | - |
+| fnet | text | - | - | - | - | - | - | - | - | - |
 | focalnet | vision | - | - | - | - | - | - | - | - | - |
 | fsmt | encoder_decoder | Y | Y | - | - | - | Y | - | - | - |
 | fun_asr_nano | audio | Y | Y | - | - | - | - | - | - | - |

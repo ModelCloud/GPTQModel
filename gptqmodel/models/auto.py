@@ -418,6 +418,7 @@ from .definitions.pp_formulanet import PPFormulaNetQModel  # noqa: E402
 from .definitions.ast import ASTFeaturesQModel, ASTQModel  # noqa: E402
 from .definitions.swin2sr import Swin2SRFeaturesQModel, Swin2SRQModel  # noqa: E402
 from .definitions.swinv2 import Swinv2QModel, swinv2_definition  # noqa: E402
+from .definitions.fnet import FNetQModel, fnet_definition  # noqa: E402
 from .definitions.focalnet import FocalNetBackboneQModel, FocalNetFeaturesQModel, FocalNetMaskedQModel, FocalNetQModel  # noqa: E402
 from .definitions.superglue import SuperGlueQModel  # noqa: E402
 from .definitions.lightglue import LightGlueQModel  # noqa: E402
@@ -653,6 +654,7 @@ MODEL_MAP = {
     "audio-spectrogram-transformer": ASTQModel,
     "swin2sr": Swin2SRQModel,
     "swinv2": Swinv2QModel,
+    "fnet": FNetQModel,
     "focalnet": FocalNetQModel,
     "convnext": ConvNextQModel,
     "superglue": SuperGlueQModel,
@@ -1507,6 +1509,7 @@ DEFINITION_ROUTES = {
     "florence2": exact_head({
         "Florence2Model": Florence2FeaturesQModel,
     }),
+    "fnet": by_head(fnet_definition),
     "focalnet": exact_head({
         "FocalNetBackbone": FocalNetBackboneQModel,
         "FocalNetForMaskedImageModeling": FocalNetMaskedQModel,

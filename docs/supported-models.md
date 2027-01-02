@@ -200,6 +200,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [ViT-MSN Small](#vit-msn-small) | `vit_msn` |
 | [V-JEPA 2 ViT-L/16](#v-jepa-2-video-features) | `vjepa2` |
 | [BEiT Base features and classification](#beit-base), [masked BEiT](#masked-beit), [DiT RVL-CDIP](#dit-rvl-cdip) | `beit` |
+| [FNet encoder](#fnet-encoder) | `fnet` |
 | [FocalNet Tiny classification, features and masked reconstruction](#focalnet-tiny) | `focalnet` |
 | [ConvNeXt Tiny classification and features](#convnext-tiny) | `convnext` |
 | [Hiera Tiny features and classification](#hiera-tiny), [Hiera Tiny MAE](#hiera-tiny-mae) | `hiera` |
@@ -2347,6 +2348,17 @@ For higher feature fidelity, try quantizing only the final two blocks with
 `dynamic={r"-:^encoder[.]layers[.][0-9][.]": {}}`. This packs eight
 projections. Compare against dense features on your own images before
 choosing between the two plans.
+
+### FNet encoder
+
+Use a standalone `FNetModel` export of [Google FNet Base](https://huggingface.co/google/fnet-base),
+including the pooler and tokenizer assets. The original pretraining checkpoint
+has a separate task head. Read `last_hidden_state` for token features and
+`pooler_output` for the first-token summary. The two-dimensional Fourier
+transform mixes every token including padding. Keep sequence lengths consistent
+with the target workload and omit attention backend selection. GPTQ and AWQ
+pack both feed-forward projections per block without folding across residuals
+or the activation. Embeddings and pooling stay dense.
 
 ### FocalNet Tiny
 
