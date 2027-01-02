@@ -45,7 +45,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Cohere 1 / 2 / 2 MoE / Compass (North Mini / Micro Vision) | `cohere`, `cohere2`, `cohere2_moe`, `cohere_compass`, `cohere_compass_text` |
 | CPM-Ant | `cpmant` |
 | [CTRL language modeling and sequence classification](#ctrl-sequence-classification) | `ctrl` |
-| [ALBERT encoder, masked LM, sequence and token classification](#albert-encoder) | `albert` |
+| [ALBERT encoder, masked LM, classification and question answering](#albert-encoder) | `albert` |
 | [DistilBERT encoder, masked language modeling, classification, question answering and multiple choice](#distilbert-encoder) | `distilbert` |
 | [Data2Vec Text](#data2vec-text) | `data2vec-text` |
 | DBRX | `dbrx` |
@@ -491,6 +491,11 @@ mapping to interpret the highest scoring label.
 subword pieces. For example, [ALBERT OntoNotes NER](https://huggingface.co/djagatiya/ner-albert-base-v2-ontonotesv5-englishv4)
 assigns entity tags using a dense classifier. Set labels to `-100` for
 special tokens, padding or other positions to exclude from the loss.
+
+`AlbertForQuestionAnswering` returns `start_logits` and `end_logits` for
+each token. For [SQuAD ALBERT](https://huggingface.co/shuheng/squad_albert_finetuned),
+encode the question first and the passage second. Choose an ordered span
+within the passage by maximizing the sum of its start and end scores.
 
 GPTQ and AWQ calibrate on the inputs to each invocation of a shared group,
 then pack each physical projection once. The embedding projection and pooler

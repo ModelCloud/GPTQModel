@@ -103,7 +103,25 @@ def test_albert_classification(tmp_path, architecture, num_labels, labels):
     torch.testing.assert_close(result, (expected.logits,))
 
 
+@torch.inference_mode()
+def test_albert_question_answering(tmp_path):
+    architecture = "AlbertForQuestionAnswering"
+    reference, batch = checkpoint(tmp_path, architecture=architecture)
+    model = albert_definition([architecture]).loader.load(tmp_path, attn_implementation="eager").eval()
+    options = {
+        "output_hidden_states": True, "output_attentions": True,
+        "start_positions": torch.tensor([[1], [9]]), "end_positions": torch.tensor([[3], [9]]),
+    }
+    actual, expected = model(**batch, **options), reference(**batch, **options)
+    for key in ("start_logits", "end_logits", "loss", "hidden_states", "attentions"):
+        torch.testing.assert_close(actual[key], expected[key])
+    embeds = model.get_input_embeddings()(batch.pop("input_ids"))
+    result = model(inputs_embeds=embeds, **batch, return_dict=False)
+    torch.testing.assert_close(result, (expected.start_logits, expected.end_logits))
+
+
 @pytest.mark.parametrize("architecture", [
+    "AlbertForQuestionAnswering",
     "AlbertModel", "AlbertForMaskedLM", "AlbertForSequenceClassification", "AlbertForTokenClassification",
 ])
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])

@@ -86,7 +86,20 @@ class AlbertTokenQModel(AlbertQModel):
     lm_head = "classifier"
 
 
+class AlbertQuestionAnsweringQModel(AlbertQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+    loader = replace(
+        AlbertQModel.loader, model_class="gptqmodel.models.ports.albert.modeling.AlbertForQuestionAnswering",
+    )
+    module_tree = ["albert", *AlbertQModel.module_tree]
+    calibration_device_modules = ("albert.embeddings", "albert.encoder.embedding_hidden_mapping_in")
+    lm_head = "qa_outputs"
+
+
 def albert_definition(architectures):
+    if architectures == ["AlbertForQuestionAnswering"]:
+        return AlbertQuestionAnsweringQModel
     if architectures == ["AlbertForTokenClassification"]:
         return AlbertTokenQModel
     if architectures == ["AlbertForSequenceClassification"]:
