@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **541 registered model types**: **76 qualified** and **465 not
+accounts for all **542 registered model types**: **76 qualified** and **466 not
 qualified for the standard dense executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. The standard matrix
@@ -190,6 +190,7 @@ layout alone does not authorize it.
 | --- | --- | --- |
 | `Emu3` | `Emu3DecoderQModel` | Definition does not opt this model type into projection fusion. |
 | `agnes` | `AgnesQModel` | Package-owned hybrid multimodal implementation; fusion executor and recurrent replay remain unqualified. |
+| `albert` | `AlbertQModel` | The shared encoder groups use separate attention projections. |
 | `altclip` | `AltCLIPQModel` | AltCLIP has no qualified fusion profile for the bidirectional vision encoder. |
 | `altclip_text_model` | `AltCLIPTextQModel` | AltCLIP has no qualified fusion profile for the standalone text encoder. |
 | `altclip_vision_model` | `AltCLIPVisionQModel` | AltCLIP Vision has no qualified fusion profile for the bidirectional vision encoder. |

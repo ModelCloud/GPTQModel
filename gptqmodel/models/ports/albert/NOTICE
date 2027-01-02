@@ -1,0 +1,4 @@
+ALBERT by Zhenzhong Lan et al. (https://arxiv.org/abs/1909.11942).
+The factorized embedding projection and cross-layer parameter sharing
+follow the paper. Checkpoint layout and outputs were checked with
+albert/albert-base-v2 and Transformers 5.26.0 as a black-box reference.

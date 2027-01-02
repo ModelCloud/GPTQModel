@@ -361,6 +361,7 @@ from .definitions.zdtaichu5 import ZDTaichu5QModel  # noqa: E402
 from .definitions.aria import AriaQModel  # noqa: E402
 from .definitions.aria_text import AriaTextQModel  # noqa: E402
 from .definitions.bamba import BambaQModel  # noqa: E402
+from .definitions.albert import AlbertQModel, albert_definition  # noqa: E402
 from .definitions.beam import BeamQModel  # noqa: E402
 from .definitions.bert import bert_definition  # noqa: E402
 from .definitions.distilbert import DistilBertQModel, distilbert_definition  # noqa: E402
@@ -607,6 +608,7 @@ MODEL_MAP = {
     "axk1": AXK1QModel,
     "bamba": BambaQModel,
     "bart": BartQModel,
+    "albert": AlbertQModel,
     "beam": BeamQModel,
     "bert": BertDecoderQModel,
     "bert-generation": BertGenerationQModel,
@@ -1461,6 +1463,8 @@ def select_model_definition(model_type: str, config) -> type:
         return LxmertPreTrainingQModel
     if model_type == "lxmert" and getattr(config, "architectures", None) == ["LxmertModel"]:
         return LxmertFeaturesQModel
+    if model_type == "albert":
+        return albert_definition(getattr(config, "architectures", None))
     if model_type == "distilbert":
         return distilbert_definition(getattr(config, "architectures", None))
     if model_type == "bert":

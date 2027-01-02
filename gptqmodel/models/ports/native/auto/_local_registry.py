@@ -25,6 +25,7 @@ def _entries(names):
 # These packages export names matching the public architecture and individual
 # submodel names. Checkpoint model_type strings do not always match package names.
 _FAMILIES = {
+    "albert": "albert.modeling.Albert",
     "distilbert": "distilbert.modeling.DistilBert",
     "beam": "beam.Beam",
     "blip": "blip.configuration.Blip",
@@ -887,6 +888,7 @@ TOKENIZER = DEFAULT_TOKENIZERS | _entries({
     "sdar": "qwen.tokenization_qwen2.Qwen2Tokenizer",
 }) | {
     "Emu3": ("gptqmodel_torch.tokenization.emu3", "Emu3Tokenizer"),
+    "albert": ("gptqmodel_torch.tokenization.legacy_albert", "AlbertTokenizer"),
     "distilbert": ("gptqmodel_torch.tokenization.legacy_bert", "BertTokenizer"),
     "fsmt": ("gptqmodel_torch.tokenization.legacy_fsmt", "FSMTTokenizer"),
 }
