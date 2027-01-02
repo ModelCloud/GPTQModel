@@ -404,6 +404,11 @@ def local_model_loader_for_config(payload):
 
         return LongT5FeaturesQModel.loader
 
+    if payload.get("model_type") == "seamless_m4t" and "SeamlessM4TForTextToText" in (payload.get("architectures") or ()):
+        from .definitions.seamless_m4t import SeamlessM4TTextQModel
+
+        return SeamlessM4TTextQModel.loader
+
     if payload.get("model_type") == "deimv2" and payload.get("architectures") == ["Deimv2Model"]:
         from .definitions.deimv2 import Deimv2FeaturesQModel
 

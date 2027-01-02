@@ -188,18 +188,20 @@ class SeamlessM4TForSpeechToText(Speech2TextForConditionalGeneration):
     def generate(self, inputs=None, *, tgt_lang=None, generation_config=None, **kwargs):
         if tgt_lang is not None:
             config = self.generation_config if generation_config is None else generation_config
-            languages = getattr(config, "text_decoder_lang_to_code_id", None)
-            if not languages:
-                raise ValueError("SeamlessM4T target languages require the checkpoint generation configuration")
-            language = tgt_lang.removeprefix("__").removesuffix("__")
-            if language not in languages:
-                raise ValueError(f"Unsupported SeamlessM4T target language {tgt_lang!r}")
             features = inputs if inputs is not None else kwargs.get("input_features")
-            encoded = kwargs.get("encoder_outputs")
-            if features is None and encoded is None:
-                raise ValueError("Supply SeamlessM4T input features or encoded speech")
-            source = features if features is not None else encoded.last_hidden_state
-            kwargs["decoder_input_ids"] = torch.full(
-                (source.shape[0], 1), languages[language], device=source.device, dtype=torch.long,
-            )
+            kwargs["decoder_input_ids"] = target_language_prompt(config, tgt_lang, features, kwargs.get("encoder_outputs"))
         return super().generate(inputs, generation_config=generation_config, **kwargs)
+
+
+def target_language_prompt(config, tgt_lang, source, encoded):
+    languages = getattr(config, "text_decoder_lang_to_code_id", None)
+    if not languages:
+        raise ValueError("SeamlessM4T target languages require the checkpoint generation configuration")
+    language = tgt_lang.removeprefix("__").removesuffix("__")
+    if language not in languages:
+        raise ValueError(f"Unsupported SeamlessM4T target language {tgt_lang!r}")
+    if source is None:
+        if encoded is None:
+            raise ValueError("Supply SeamlessM4T inputs or encoder outputs")
+        source = encoded[0]
+    return torch.full((source.shape[0], 1), languages[language], device=source.device, dtype=torch.long)

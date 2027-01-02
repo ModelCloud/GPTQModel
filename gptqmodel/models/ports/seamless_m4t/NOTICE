@@ -1,5 +1,5 @@
-SeamlessM4T v1 speech-to-text is independently implemented in GPT-QModel.
-Reference behavior: Transformers 5.26.0 SeamlessM4TForSpeechToText,
+SeamlessM4T v1 speech-to-text and text-to-text translation is independently implemented in GPT-QModel.
+Reference behavior: Transformers 5.26.0 SeamlessM4TForSpeechToText, SeamlessM4TForTextToText,
 SeamlessM4TFeatureExtractor and SeamlessM4TTokenizer.
 Released checkpoints:
   facebook/hf-seamless-m4t-medium at ecf60d4df63baaac3f82ae6a7ad7adcb19dcb26c
