@@ -457,51 +457,54 @@ from gptqmodel import BACKEND, DtypeConfig, GPTQModel, KVBitsConfig, Optimizatio
 from gptqmodel.utils.nf12_serving import pack_tied_bf16
 from gptqmodel_torch import BatchConfig, KVCacheConfig
 
-path = snapshot_download(
-    "ModelCloud/Llama-3.2-1B-gptqmodel-ci-4bit",
-    revision="f54bf6c2ab9efea7f0a50239d34cb84546d0f6e5",
+optimization = OptimizationConfig(
+    fusion=True,
+    trace_fusion=True,
+    compile_prefill=True,
+    compile_decode=True,
+    mode="reduce-overhead",
 )
-tokenizer = Tokenizer.from_file(os.path.join(path, "tokenizer.json"))
-with torch.inference_mode():
-    model = GPTQModel.load(
-        path,
-        backend=BACKEND.TORCH,
-        placement=PlacementConfig(device="cuda:0"),
-        dtypes=DtypeConfig(compute=torch.bfloat16),
+kv = KVCacheConfig(
+    backend="paged",
+    tokens_per_page=4096,
+    quantization=SealKVConfig(bits=KVBitsConfig(key=4, value=4)),
+    attn="gather",
+    radix=None,
+)
+batching = BatchConfig(batch=2)
+
+if torch.cuda.is_available() and not torch.version.hip and torch.cuda.is_bf16_supported():
+    path = snapshot_download(
+        "ModelCloud/Llama-3.2-1B-gptqmodel-ci-4bit",
+        revision="f54bf6c2ab9efea7f0a50239d34cb84546d0f6e5",
     )
-    model.optimize(OptimizationConfig(
-        fusion=True,
-        trace_fusion=True,
-        compile_prefill=True,
-        compile_decode=True,
-        mode="reduce-overhead",
-    ))
-    pack_tied_bf16(model.model)
-    dispatch = model.continuous_dispatch(
-        batching=BatchConfig(batch=2),
-        prefill_chunk_size="auto",
-        kv=KVCacheConfig(
-            backend="paged",
-            tokens_per_page=4096,
-            quantization=SealKVConfig(bits=KVBitsConfig(key=4, value=4)),
-            attn="gather",
-            radix=None,
-        ),
-    )
-    print("Selected chunk width", dispatch.prefill_chunk_size)
-    prompts = ["The capital of France is", "The largest ocean is"]
-    outputs = [[] for _ in prompts]
-    for i, prompt in enumerate(prompts):
-        ids = [128000] + tokenizer.encode(prompt, add_special_tokens=False).ids
-        dispatch.submit(i, ids, max_new_tokens=16, eos_token_ids=(128001,))
-    remaining = len(prompts)
-    while remaining:
-        for i, token, done in dispatch.step():
-            outputs[i].append(token)
-            if done:
-                remaining -= 1
-    for tokens in outputs:
-        print(tokenizer.decode(tokens))
+    tokenizer = Tokenizer.from_file(os.path.join(path, "tokenizer.json"))
+    with torch.inference_mode():
+        model = GPTQModel.load(
+            path,
+            backend=BACKEND.TORCH,
+            placement=PlacementConfig(device="cuda:0"),
+            dtypes=DtypeConfig(compute=torch.bfloat16),
+        )
+        model.optimize(optimization)
+        pack_tied_bf16(model.model)
+        dispatch = model.continuous_dispatch(batching=batching, prefill_chunk_size="auto", kv=kv)
+        print("Selected chunk width", dispatch.prefill_chunk_size)
+        prompts = ["The capital of France is", "The largest ocean is"]
+        outputs = [[] for _ in prompts]
+        for i, prompt in enumerate(prompts):
+            ids = [128000] + tokenizer.encode(prompt, add_special_tokens=False).ids
+            dispatch.submit(i, ids, max_new_tokens=16, eos_token_ids=(128001,))
+        remaining = len(prompts)
+        while remaining:
+            for i, token, done in dispatch.step():
+                outputs[i].append(token)
+                if done:
+                    remaining -= 1
+        for tokens in outputs:
+            print(tokenizer.decode(tokens))
+else:
+    print("This profile requires an NVIDIA GPU with BF16 support.")
 ```
 
 The short prompts exercise scheduling and generation. A page seals once
