@@ -475,7 +475,7 @@ from .definitions.dpt import DPTQModel, dpt_definition  # noqa: E402
 from .definitions.zoedepth import ZoeDepthQModel  # noqa: E402
 from .definitions.dinov2 import Dinov2QModel, Dinov2WithRegistersQModel, dinov2_definition  # noqa: E402
 from .definitions.dinov3_vit import DINOv3ViTQModel  # noqa: E402
-from .definitions.dinov3_convnext import DINOv3ConvNextQModel  # noqa: E402
+from .definitions.dinov3_convnext import DINOv3ConvNextBackboneQModel, DINOv3ConvNextQModel  # noqa: E402
 from .definitions.pp_ocrv5_mobile_rec import PPOCRV5MobileRecQModel  # noqa: E402
 from .definitions.pp_ocrv5_server_rec import PPOCRV5ServerRecQModel  # noqa: E402
 from .definitions.pp_ocrv6_rec import PPOCRV6SmallRecQModel, PPOCRV6TinyRecQModel  # noqa: E402
@@ -1538,6 +1538,8 @@ def select_model_definition(model_type: str, config) -> type:
         return FocalNetMaskedQModel
     if model_type == "focalnet" and getattr(config, "architectures", None) == ["FocalNetModel"]:
         return FocalNetFeaturesQModel
+    if model_type == "dinov3_convnext" and getattr(config, "architectures", None) == ["DINOv3ConvNextBackbone"]:
+        return DINOv3ConvNextBackboneQModel
     if model_type == "convnext" and getattr(config, "architectures", None) == ["ConvNextBackbone"]:
         return ConvNextBackboneQModel
     if model_type == "convnext" and getattr(config, "architectures", None) == ["ConvNextModel"]:
