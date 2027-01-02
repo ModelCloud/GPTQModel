@@ -2437,6 +2437,11 @@ choosing between the two plans.
 
 ### FNet encoder
 
+For `FNetForQuestionAnswering`, tokenize a question and passage as a pair.
+Read `start_logits` and `end_logits` at passage positions to select an answer
+span. Use a checkpoint with a trained `qa_outputs` head. GPTQ and AWQ
+keep this head dense.
+
 For `FNetForTokenClassification`, read `logits` with shape
 `[batch, sequence, labels]`. Use `-100` to exclude positions from the loss.
 The [FNet NER checkpoint](https://huggingface.co/kizunasunhy/fnet-base-finetuned-ner)
