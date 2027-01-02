@@ -4,11 +4,21 @@
 import torch
 from torch import nn
 
+from gptqmodel_torch.execution_traits import Objective
+
 from ..bert.checkpoint import checkpoint_key
+from ..bert_decoders.modeling import BertPredictionHead
 from ..configuration import ModelingConfig
 from ..native.auto import NativeModelBase
 from ..native.roberta.modeling_roberta import RobertaFFNOutput, RobertaIntermediate, RobertaPooler
-from ..runtime import BaseModelOutputWithPooling, capture_outputs, merge_with_config_defaults
+from ..runtime import (
+    BaseModelOutputWithPooling,
+    MaskedLMOutput,
+    can_return_tuple,
+    capture_outputs,
+    merge_with_config_defaults,
+)
+from ..runtime.loss import aligned_cross_entropy
 
 
 class FNetConfig(ModelingConfig):
@@ -28,6 +38,10 @@ class FNetConfig(ModelingConfig):
     eos_token_id: int = 2
     tie_word_embeddings: bool = True
     use_tpu_fourier_optimizations: bool = False
+
+    @property
+    def embedding_size(self):
+        return self.hidden_size
 
 
 class FNetEmbeddings(nn.Module):
@@ -106,3 +120,39 @@ class FNetModel(NativeModelBase):
             x = layer(x)
         pooled = self.pooler(x) if self.pooler is not None else None
         return BaseModelOutputWithPooling(last_hidden_state=x, pooler_output=pooled)
+
+
+class FNetForMaskedLM(NativeModelBase):
+    config_class = FNetConfig
+    base_model_prefix = "fnet"
+    attn_features = frozenset()
+    objective = Objective.MASKED_LM
+    _tied_weights_keys = {
+        "cls.predictions.decoder.weight": "fnet.embeddings.token_embedding.weight",
+        "cls.predictions.decoder.bias": "cls.predictions.bias",
+    }
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.fnet = FNetModel(config)
+        self.cls = nn.Module()
+        self.cls.predictions = BertPredictionHead(config, with_transform=True)
+        self.post_init()
+
+    def get_input_embeddings(self):
+        return self.fnet.get_input_embeddings()
+
+    def get_output_embeddings(self):
+        return self.cls.predictions.decoder
+
+    @can_return_tuple
+    def forward(self, input_ids=None, token_type_ids=None, position_ids=None, inputs_embeds=None, labels=None, **kwargs):
+        encoded = self.fnet(
+            input_ids=input_ids, token_type_ids=token_type_ids, position_ids=position_ids,
+            inputs_embeds=inputs_embeds, **kwargs,
+        )
+        logits = self.cls.predictions(encoded.last_hidden_state)
+        return MaskedLMOutput(
+            logits=logits, hidden_states=encoded.hidden_states,
+            loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
+        )
