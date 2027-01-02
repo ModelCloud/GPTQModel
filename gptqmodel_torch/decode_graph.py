@@ -20,11 +20,13 @@ class DecodeTraits:
     width: int
     bits: KVBitsConfig
     dtype: torch.dtype
-    max_batch: int
+    max_grid_batch: int
     splits: int
 
 
-_TRAITS = DecodeTraits(4096, 64, KVBitsConfig(4, 4), torch.bfloat16, 2, 32)
+# Append uses grid.y and attention uses grid.z for the active batch.
+_TRAITS = DecodeTraits(page_size=4096, width=64, bits=KVBitsConfig(4, 4), dtype=torch.bfloat16,
+                       max_grid_batch=65535, splits=32)
 
 
 @lru_cache(maxsize=None)
@@ -81,12 +83,18 @@ class DecodePlan:
         page = self.traits.page_size
         self.max_tokens = config.max_position_embeddings
         self.capacity = (self.max_tokens + page - 1) // page
+        self.batch_sizes = range(0)
         self.buckets = {}
         self.replays = 0
         self.module, self.attn, self.append, self.combine = _kernels(device)
 
+    def bind_batch(self, capacity):
+        """Intersect the scheduler limit and kernel geometry, without capturing unused sizes."""
+        maximum = min(capacity, self.traits.max_grid_batch, self.runner.decode_traits.max_rows)
+        self.batch_sizes = range(1, maximum + 1)
+
     def accepts(self, requests):
-        return len(requests) <= self.traits.max_batch and all(
+        return len(requests) in self.batch_sizes and all(
             r.position >= r.prompt_length and r.context is None and r.position < self.max_tokens
             and (r.selection is None or r.selection.cache_key is None) for r in requests
         )
@@ -96,6 +104,8 @@ class DecodePlan:
                 or torch.nn.modules.module._global_forward_hooks or torch.nn.modules.module._global_forward_pre_hooks):
             raise RuntimeError("Model execution policy changed. Recreate the dispatcher.")
         batch = len(requests)
+        if batch not in self.batch_sizes:
+            raise ValueError("Unsupported decode graph batch size")
         with torch.cuda.device(self.device):
             if batch not in self.buckets:
                 self.buckets[batch] = DecodeState(self, batch, codec)

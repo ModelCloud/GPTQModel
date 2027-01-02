@@ -26,7 +26,12 @@ from weakref import WeakKeyDictionary
 import torch
 
 from ..nn_modules.qlinear import _check_forward_dtype
-from ..nn_modules.qlinear._projection_op import COMPILED_PROJECTIONS, HAS_NATIVE_PROJECTION, StripeLaunch
+from ..nn_modules.qlinear._projection_op import (
+    COMPILED_PROJECTIONS,
+    HAS_NATIVE_PROJECTION,
+    STRIPE_TRAITS,
+    StripeLaunch,
+)
 from ..nn_modules.qlinear._runtime_cache import tensor_cache_key
 from ..utils.marlin import marlin_pad_dim, replace_parameter
 from ..utils.model import get_layers_with_prefixes
@@ -52,6 +57,8 @@ def _decode_rows(op, rows, tensors):
 
 class ContinuousProjections:
     """Per-dispatch phase graphs. Keep mutable paged KV state outside the compiled region."""
+
+    decode_traits = STRIPE_TRAITS
 
     def __init__(self, policy):
         self.policy = policy
@@ -148,7 +155,7 @@ class ContinuousProjections:
     def project(self, op, x, operands, prefill, max_rows):
         # Only M varies with active requests. Keep K, packed widths and strides static.
         flat = x.view(-1, x.shape[-1])
-        if flat.shape[0] > max_rows:
+        if self.whole_decode or flat.shape[0] > max_rows:
             return op(x, operands)
         dynamic = max_rows > 2 and flat.shape[0] > 1
         if dynamic:
@@ -1065,8 +1072,9 @@ class _FusionGroup:
             return self._trace_projection(x)
         if self.trace_fusion and (continuous := _continuous_projection.get()) is not None:
             runner, prefill, limit = continuous
-            if (prefill and runner.prefill_width is not None and limit > 2 and x.is_cuda and x.is_contiguous()
-                    and not x.is_neg() and not torch.is_grad_enabled() and x.shape[-1] >= 512
+            traits = runner.decode_traits
+            if (prefill and runner.prefill_width is not None and limit > traits.max_rows and x.is_cuda and x.is_contiguous()
+                    and not x.is_neg() and not torch.is_grad_enabled() and x.shape[-1] >= traits.min_input_width
                     and x.numel() // x.shape[-1] == limit == runner.prefill_width
                     and not torch.cuda.is_current_stream_capturing()):
                 with self._lock:
@@ -1075,7 +1083,12 @@ class _FusionGroup:
                     return result
             if (runner.policy.backend == "inductor" and runner.policy.mode in (None, "default", "reduce-overhead")
                     and x.is_cuda and x.is_contiguous() and not x.is_neg() and not torch.is_grad_enabled()
-                    and x.shape[-1] >= 512 and 0 < x.numel() // x.shape[-1] <= min(2, limit)):
+                    and x.shape[-1] >= traits.min_input_width
+                    and 0 < x.numel() // x.shape[-1] <= min(traits.max_rows, limit)):
+                # Whole-forward capture already covers the activation and down
+                # projection. Preserve their original BF16 reduction order.
+                if runner.whole_decode:
+                    region = False
                 with self._lock:
                     launch = self._stripe
                     # A local reference leases all pointer owners through the launch.

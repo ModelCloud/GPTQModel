@@ -343,3 +343,31 @@ def test_continuous_native_projection_regions(dtype):
         assert calls == [True]
         mlp.gate.clear_weight_cache()
         assert group._stripe is None
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason="NVIDIA CUDA")
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@torch.inference_mode()
+def test_projection_graph_range_uses_native_geometry(dtype):
+    from gptqmodel.models.fusion import ContinuousProjections
+
+    if torch.cuda.get_device_capability()[0] < 8:
+        pytest.skip("Native INT4 projection requires NVIDIA SM80 or newer")
+    policy = OptimizationConfig(fusion=True, trace_fusion=True, compile_decode=True, mode="reduce-overhead")
+    runner = ContinuousProjections(policy)
+    limit = runner.decode_traits.max_rows
+    wrapper, _ = _wrapper(dtype=dtype, device="cuda", automatic=False, canonical=True, hidden_size=512)
+    mlp = wrapper.model.model.layers[0].mlp
+    inputs = [torch.randn(rows, 1, 512, device="cuda", dtype=dtype) for rows in range(1, limit + 1)]
+    expected = [mlp(x) for x in inputs]
+    wrapper.optimize(policy)
+    with runner(False, limit):
+        for x, oracle in zip(inputs, expected, strict=True):
+            torch.testing.assert_close(mlp(x), oracle, atol=0.002, rtol=0.002)
+        assert runner.captures == limit
+        for x, oracle in reversed(list(zip(inputs, expected, strict=True))):
+            torch.testing.assert_close(mlp(x), oracle, atol=0.002, rtol=0.002)
+    assert (runner.captures, runner.replays) == (limit, 2 * limit)
+    group = next(g for g in wrapper._fusion_plan.groups if g.parent is mlp)
+    with pytest.raises(ValueError, match="geometry"):
+        group._stripe(inputs[-1].new_empty(limit + 1, 1, 512))

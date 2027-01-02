@@ -706,6 +706,7 @@ class ContinuousDispatch:
             self._codec = PageCodec(self.kv_config.quantization, self.device, page_backend)
         self.decode_plan = decode_plan
         if decode_plan is not None:
+            decode_plan.bind_batch(self.batch)
             self._codec.compact_page_size = page_size
             self._codec.capture_sealing = True
         radix = self.kv_config.radix

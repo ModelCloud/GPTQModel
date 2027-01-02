@@ -160,13 +160,16 @@ without padding inactive requests. K and N come from each projection. The
 compiled region covers eligible projections and leaves mutable KV updates
 outside the graph. Single-row calls specialize separately.
 
-For one or two active rows and K ≥ 512, the default Inductor policy uses
+For up to eight active rows and K ≥ 512, the default Inductor policy uses
 NVRTC-specialized launches directly for eligible continuous INT4 groups.
 It caches the operand bindings and checks their owners, storage, strides,
 versions and hooks before reuse. The native gated MLP can include gate/up,
 SiLU, the gated product and the down projection in one region. SiLU and the
 product round separately to the activation dtype. Other activations and
 ineligible down projections retain the model's original continuation.
+Whole-decoder graphs capture the original activation and down projection
+to preserve their reduction order. The projection launch and graph planner
+share `STRIPE_TRAITS`, which derives row capacity from warps per block.
 
 Set `mode="reduce-overhead"` to capture these regions as CUDA graphs.
 Prefill and decode capture separately for each live input shape. Layers on

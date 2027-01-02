@@ -21,9 +21,32 @@ def test_graph_rejects_cpu_and_dynamic_rotary_before_cuda_initialization(monkeyp
         DecodePlan.prepare(None, config, None, None, torch.device("cpu"))
 
 
+@pytest.mark.parametrize("capacity,kernel_limit,expected", [(1, 8, 1), (4, 8, 4), (12, 8, 8), (8, 3, 3)])
+def test_decode_range_intersects_scheduler_and_projection_traits(capacity, kernel_limit, expected):
+    from gptqmodel_torch.dispatch import ContinuousDispatch
+    from gptqmodel_torch.kv_policy import BatchConfig, KVCacheConfig
+
+    plan = DecodePlan.__new__(DecodePlan)
+    plan.runner = SimpleNamespace(decode_traits=SimpleNamespace(max_rows=kernel_limit))
+    plan.max_tokens = 32768
+    dispatch = ContinuousDispatch(
+        None, device="cpu", layer_count=1, dtype=torch.bfloat16, decode_plan=plan,
+        batching=BatchConfig(batch=capacity),
+        kv=KVCacheConfig(backend="paged", tokens_per_page=4096, quantization=SealKVConfig()),
+    )
+    assert tuple(dispatch.decode_plan.batch_sizes) == tuple(range(1, expected + 1))
+    req = SimpleNamespace(position=20, prompt_length=20, context=None, selection=None)
+    assert not plan.accepts([])
+    assert plan.accepts([req] * expected)
+    assert not plan.accepts([req] * (expected + 1))
+    req.position = 19
+    assert not plan.accepts([req])
+
+
 @pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip, reason="CUDA only")
+@pytest.mark.parametrize("batch", range(1, 9))
 @torch.inference_mode()
-def test_device_lengths_and_page_rollover():
+def test_device_lengths_and_page_rollover(batch):
     if torch.cuda.get_device_capability()[0] < 8:
         pytest.skip("BF16 requires SM80")
     pytest.importorskip("cuda.bindings.driver")
@@ -34,7 +57,7 @@ def test_device_lengths_and_page_rollover():
     plan = DecodePlan(None, config, None, device)
     codec = PageCodec(SealKVConfig(bits=KVBitsConfig(4, 4)), device)
     codec.compact_page_size = 4096
-    state = DecodeState(plan, 2, codec)
+    state = DecodeState(plan, batch, codec)
     module = SimpleNamespace(layer_idx=0, scaling=0.125)
     torch.manual_seed(196)
 
@@ -45,11 +68,12 @@ def test_device_lengths_and_page_rollover():
         return SimpleNamespace(layers={(0, i): sample(2, 4096, 64) for i in range(2)})
 
     sealed = SimpleNamespace(layers=codec.pack_page(tail().layers))
-    a = SimpleNamespace(position=0, first_page=0, pages=[tail()], cuda_tables={})
+    short = [SimpleNamespace(position=i * 257, first_page=0, pages=[tail()], cuda_tables={})
+             for i in range(batch - 1)]
     b = SimpleNamespace(position=8191, first_page=0, pages=[sealed, tail()], cuda_tables={})
-    q, k, v = sample(2, 4, 1, 64), sample(2, 2, 1, 64), sample(2, 2, 1, 64)
+    q, k, v = sample(batch, 4, 1, 64), sample(batch, 2, 1, 64), sample(batch, 2, 1, 64)
     graph = torch.cuda.CUDAGraph()
-    for step, requests in enumerate(([a, b], [a, b], [b, a])):
+    for step, requests in enumerate(([*short, b], [*short, b], [b, *short])):
         if step == 1:
             b.pages[-1].layers = codec.pack_page(b.pages[-1].layers)
             b.pages.append(SimpleNamespace(layers={}))
@@ -76,6 +100,9 @@ def test_device_lengths_and_page_rollover():
             expected = scores.softmax(-1) @ dense[1]
             torch.testing.assert_close(out[row].transpose(0, 1).float(), expected, atol=2e-3, rtol=5e-3)
             req.position += 1
+        state.visited = []
+        direct = state.sealkv_decode(module, q, k, v, None, {})
+        assert torch.equal(out, direct)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip, reason="CUDA only")
@@ -104,18 +131,18 @@ def test_nf12_decode_graph_regroups_and_rebinds():
                        attn="gather")
     plan = DecodePlan.prepare(model, model.config, runner, kv, model.device)
     kwargs = {"device": model.device, "dtype": model.dtype, "kv": kv, "layer_count": 1, "model_masks": True,
-                  "batching": BatchConfig(batch=2), "prefill_chunk_size": 128}
+                  "batching": BatchConfig(batch=8), "prefill_chunk_size": 128}
     eager = ContinuousDispatch(model, **kwargs)
     graphed = ContinuousDispatch(model, **kwargs, decode_plan=plan, projection_context=runner)
     for token in (13, 81):
         for dispatch in (eager, graphed):
-            dispatch.submit(0, [1, token, 7], max_new_tokens=4)
-            dispatch.submit(1, [1, 6, token], max_new_tokens=2)
-        for _ in range(4):
+            for i in range(8):
+                dispatch.submit(i, [1, token, 7 + i], max_new_tokens=2 + i)
+        for _ in range(9):
             assert graphed.step() == eager.step()
-        assert len(plan.buckets) == 2
-    assert plan.replays == 6
-    assert graphed.graph_stats()["decode"] == {"captures": 2, "replays": 6}
+        assert set(plan.buckets) == set(range(1, 9))
+    assert plan.replays == 16
+    assert graphed.graph_stats()["decode"] == {"captures": 8, "replays": 16}
     assert all(not any(counts.values()) for counts in eager.graph_stats().values())
     graphed.submit(2, [1, 2], max_new_tokens=3)
     graphed.step()
