@@ -584,11 +584,13 @@ def test_initialize_codes_releases_assignment_before_next_fit(monkeypatch, devic
     fit = aqlm_module._fit_kmeans
     assign = aqlm_module._assign_centers
     assignments = []
+    destinations = []
 
-    def record_assignment(vectors, centers):
-        result = assign(vectors, centers)
+    def record_assignment(vectors, centers, **kwargs):
+        result = assign(vectors, centers, **kwargs)
         if vectors.shape[0] == 64:
             assignments.append(weakref.ref(result))
+            destinations.append((result.data_ptr(), result.stride(0)))
         return result
 
     def check_fit(*args, **kwargs):
@@ -599,6 +601,8 @@ def test_initialize_codes_releases_assignment_before_next_fit(monkeypatch, devic
     monkeypatch.setattr(aqlm_module, "_fit_kmeans", check_fit)
     actual = AQLM._initialize_codes(None, weight, scales, **options)
     assert len(assignments) == 3
+    codes = actual[1]
+    assert destinations == [(codes[:, :, i].data_ptr(), codes.stride(1)) for i in range(3)]
     torch.testing.assert_close(actual, expected, atol=0, rtol=0)
 
 

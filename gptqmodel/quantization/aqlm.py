@@ -168,15 +168,17 @@ def _assign_centers(
     centers: torch.Tensor,
     *,
     chunk_rows: Optional[int] = None,
+    out: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     """Assign each row of ``vectors`` to its deterministic nearest center."""
-    if vectors.numel() == 0:
-        return torch.empty((vectors.shape[0],), dtype=torch.int64, device=vectors.device)
     rows = vectors.shape[0]
+    if out is None:
+        out = torch.empty((rows,), dtype=torch.int64, device=vectors.device)
+    if vectors.numel() == 0:
+        return out
     centers_count = centers.shape[0]
     if chunk_rows is None:
         chunk_rows = _row_chunk_size(centers_count, vectors.shape[-1])
-    result = torch.empty((rows,), dtype=torch.int64, device=vectors.device)
     for start in range(0, rows, chunk_rows):
         stop = min(start + chunk_rows, rows)
         # Direct differences avoid the cancellation in ||x||^2 + ||c||^2 - 2xc.
@@ -184,9 +186,9 @@ def _assign_centers(
         # The subtraction owns its storage. Release it before building tie masks.
         distances = differences.square_().sum(dim=-1)
         del differences
-        result[start:stop] = _argmin_rows(distances)
+        out[start:stop] = _argmin_rows(distances)
         del distances
-    return result
+    return out
 
 
 def _segment_sum_by_index(
@@ -629,16 +631,16 @@ class AQLM:
                 seed=kmeans_seed + 1009 * codebook_index,
                 sample_limit=kmeans_sample_limit,
             )
-            assignment = _assign_centers(residual, centers)
+            # Flatten only the two leading dimensions. Each book writes directly
+            # into its strided column of the final interleaved codes.
+            assignment = _assign_centers(residual, centers, out=codes[:, :, codebook_index].view(-1))
             codebooks[codebook_index] = centers
-            codes[:, :, codebook_index] = assignment.reshape(out_features, num_groups)
             if codebook_index + 1 == num_codebooks:
                 break  # No subsequent fit consumes the final residual.
             chunk_rows = _temporary_chunk_rows(in_group_size, itemsize=4)
             for start in range(0, residual.shape[0], chunk_rows):
                 stop = min(start + chunk_rows, residual.shape[0])
                 residual[start:stop].sub_(centers.index_select(0, assignment[start:stop]))
-            # The codes tensor owns a copy. Free the full index vector before the next fit.
             del assignment, centers
         return codebooks, codes
 

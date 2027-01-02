@@ -366,3 +366,29 @@ flowchart TD
 | Error evaluation | Last gather and unscaled block still live | Both released |
 | Loss reduction | Decoded rows retained | Released after subtraction |
 | Next block | Previous error retained | Only scalar loss carried forward |
+
+## Residual assignment storage
+
+`AQLM._initialize_codes` allocates contiguous int64 codes with shape
+`[output rows, input groups, codebooks]`. Flattening the first two dimensions
+of a single codebook column gives a view with stride equal to the number of
+codebooks. Each chunk writes its indices into that disjoint column.
+
+```mermaid
+flowchart TD
+    A["_initialize_codes allocates codes"] --> B["_fit_kmeans uses independent assignments"]
+    B --> C["_assign_centers writes into a column view"]
+    C --> D{"Last codebook?"}
+    D -->|No| E["Gather centers with the view and update residual"]
+    E --> F["Release view and centers"]
+    F --> B
+    D -->|Yes| G["Return codebooks and codes"]
+```
+
+| Stage | Previous storage | Current storage |
+| --- | --- | --- |
+| K-means sample | Independent assignment vector | Unchanged |
+| Full residual | Separate vector copied into codes | Direct writes into codes |
+| Residual update | Read separate vector | Read the same indices through the view |
+
+Assignment errors propagate before any partial result can be returned.
