@@ -8,8 +8,8 @@ from gptqmodel_torch.bert_layers import BertPredictionTransform
 
 from ..bert_decoders.configuration import ElectraConfig
 from ..bert_decoders.modeling import _Backbone
-from ..native.roberta.modeling_roberta import RobertaModelBase
-from ..runtime import MaskedLMOutput, can_return_tuple
+from ..native.roberta.modeling_roberta import RobertaClassificationHead, RobertaModelBase
+from ..runtime import MaskedLMOutput, SequenceClassifierOutput, can_return_tuple
 from ..runtime.loss import aligned_cross_entropy
 
 
@@ -31,22 +31,28 @@ class ElectraModel(_Backbone):
         )
 
 
-class ElectraForMaskedLM(RobertaModelBase):
+class ElectraModelBase(RobertaModelBase):
     config_class = ElectraConfig
     base_model_prefix = "electra"
-    _tied_weights_keys = {"generator_lm_head.weight": "electra.embeddings.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)
         self.electra = ElectraModel(config)
+
+    def get_input_embeddings(self):
+        return self.electra.get_input_embeddings()
+
+
+class ElectraForMaskedLM(ElectraModelBase):
+    _tied_weights_keys = {"generator_lm_head.weight": "electra.embeddings.token_embedding.weight"}
+
+    def __init__(self, config):
+        super().__init__(config)
         self.generator_predictions = BertPredictionTransform(
             config.hidden_size, config.embedding_size, config.layer_norm_eps, ACT2FN["gelu"]
         )
         self.generator_lm_head = nn.Linear(config.embedding_size, config.vocab)
         self.post_init()
-
-    def get_input_embeddings(self):
-        return self.electra.get_input_embeddings()
 
     def get_output_embeddings(self):
         return self.generator_lm_head
@@ -62,4 +68,31 @@ class ElectraForMaskedLM(RobertaModelBase):
         return MaskedLMOutput(
             logits=logits, loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
             hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
+
+
+class ElectraClassificationHead(RobertaClassificationHead):
+    def forward(self, x):
+        hidden = nn.functional.gelu(self.dense(self.dropout(x[:, 0])))
+        return self.out_proj(self.dropout(hidden))
+
+
+class ElectraForSequenceClassification(ElectraModelBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.num_labels = config.labels
+        self.classifier = ElectraClassificationHead(config)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, labels=None, **kwargs):
+        encoded = self.electra(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
+        )
+        logits = self.classifier(encoded.last_hidden_state)
+        loss = None if labels is None else self.loss_function(labels=labels, pooled_logits=logits, config=self.config)
+        return SequenceClassifierOutput(
+            logits=logits, loss=loss, hidden_states=encoded.hidden_states, attentions=encoded.attentions,
         )

@@ -682,6 +682,11 @@ For an `ElectraForMaskedLM` generator, include `[MASK]` in the text and read
 tokens. Set unscored labels to `-100`. The generator prediction transform
 and vocabulary projection remain dense by default.
 
+For `ElectraForSequenceClassification`, read `model(**inputs).logits` for
+one prediction vector per sequence or sentence pair. The dense classifier
+uses the first token. Pass class indices for single-label tasks, floating
+target vectors for multilabel tasks, or scalar targets for regression.
+
 For calibration, provide token IDs, padding masks and any segment IDs. GPTQ
 and AWQ pack six linear projections per encoder layer. The input embeddings,
 optional embedding projection and layer normalization stay dense. AWQ can
