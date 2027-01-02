@@ -1155,15 +1155,8 @@ class SinglePositionMultiTokenCandidateGenerator(CandidateGenerator):
         generation_config: "GenerationConfig",
         **kwargs,
     ):
-        if (
-            "Gemma4Assistant" not in assistant_model.__class__.__name__
-            and "Gemma4UnifiedAssistant" not in assistant_model.__class__.__name__
-        ):
-            raise ValueError(
-                f"Expected assistant_model to be a Gemma4AssistantForCausalLM or Gemma4UnifiedAssistantForCausalLM. Got {assistant_model.__class__.__name__}"
-                " This candidate generator requires that the assistant model is able to work from a shared_kv_states"
-                " dictionary. Currently, only the Gemma4AssistantForCausalLM and Gemma4UnifiedAssistantForCausalLM support this."
-            )
+        if not getattr(assistant_model, "consumes_shared_kv_states", False):
+            raise ValueError("Assistant must declare support for consuming shared_kv_states")
 
         # Prepare the assistant and the embedding
         self.assistant_model = assistant_model

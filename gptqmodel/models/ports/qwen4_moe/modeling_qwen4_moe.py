@@ -3,7 +3,10 @@
 
 from dataclasses import replace
 
+import torch
+
 from gptqmodel_torch.execution_traits import MEDIA_FORWARD, TOKEN_FORWARD
+from gptqmodel_torch.stage_traits import ResidualLayout
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
 from ..qwen4.modeling_qwen4 import (
@@ -44,17 +47,37 @@ class _LoadShardedPLE:
         return super()._load_checkpoint_weights(state_dict, checkpoint_files, selected)
 
 
+def _run_stream_layers(decoder, indices, hidden, input_ids, cache):
+    seen = cache.get_seq_length(indices.start)
+    batch, length = input_ids.shape
+    positions = torch.arange(seen, seen + length, device=hidden.device).expand(3, batch, length)
+    phases = decoder.rotary_emb(hidden, positions)
+    valid = torch.ones((batch, seen + length), device=hidden.device, dtype=torch.bool)
+    for index in indices:
+        hidden = decoder.layers[index](
+            hidden, position_embeddings=phases, compression_mask=valid, cache=cache, ple_input_ids=input_ids,
+        )
+    return hidden
+
+
+def _project_streams(model, hidden):
+    return model.lm_head(model.base_model.hyper_connection_mixer(hidden)[:, -1:])
+
+
 class Qwen4MoeForCausalLM(_LoadShardedPLE, Qwen4ForCausalLM):
     forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     retain_language_model_prefix = False
     config_class = Qwen4MoeTextConfig
     model_class = Qwen4MoeTextModel
-    residual_cache = Qwen4Cache
 
     @property
-    def residual_streams(self):
-        return self.config.hc_count
+    def residual_layout(self):
+        return ResidualLayout(
+            streams=self.config.hc_count, cache_factory=Qwen4Cache,
+            input_embedding="model.token_embedding", output_modules=("model.hyper_connection_mixer", "lm_head"),
+            run_layers=_run_stream_layers, project_logits=_project_streams,
+        )
 
     supports_experts = True
 

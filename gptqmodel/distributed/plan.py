@@ -4,6 +4,8 @@
 
 from dataclasses import dataclass
 
+from gptqmodel_torch.stage_traits import ResidualLayout
+
 from .topology import ParallelTopology
 
 
@@ -23,6 +25,7 @@ class ResolvedParallelPlan:
     owns_head: bool
     kv_heads: tuple[int, ...]
     projections: tuple[ProjectionSlice, ...]
+    residual: ResidualLayout | None = None
 
 
 def resolve_inference_plan(model, topology: ParallelTopology) -> ResolvedParallelPlan:
@@ -30,10 +33,11 @@ def resolve_inference_plan(model, topology: ParallelTopology) -> ResolvedParalle
     from .pipeline import stage_layers
     from .tensor import _plan
 
-    if getattr(model, "residual_streams", None) is not None:
+    layout = getattr(model, "residual_layout", None)
+    if layout is not None:
         from .residual import residual_plan
 
-        return residual_plan(model, topology)
+        return residual_plan(model, topology, layout)
     decoder = model.base_model
     local = stage_layers(len(decoder.layers), topology.pp_size, topology.pp_rank)
     projections = []

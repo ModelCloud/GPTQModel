@@ -6,34 +6,13 @@ import math
 from copy import deepcopy
 
 from ..configuration import ModelingConfig
-from ..native.llama.configuration_llama import LlamaConfig
-from ..native.phi3.configuration_phi3 import Phi3Config
-from ..native.qwen2.configuration_qwen2 import Qwen2Config
-from ..native.qwen3.configuration_qwen3 import Qwen3Config
-from ..native.qwen3_moe.configuration_qwen3_moe import Qwen3MoeConfig
+from ..decoder_binding import BoundDecoderConfig, resolve_decoder
 from ..runtime import ConfigBase
 from .configuration_intern_vit import InternVisionConfig
 from .conversation import get_conv_template
 
 
-def decoder_config_class(architecture):
-    classes = {
-        "LlamaForCausalLM": LlamaConfig,
-        "Qwen2ForCausalLM": Qwen2Config,
-        "Qwen3ForCausalLM": Qwen3Config,
-        "Qwen3MoeForCausalLM": Qwen3MoeConfig,
-        "Phi3ForCausalLM": Phi3Config,
-    }
-    if architecture == "InternLM2ForCausalLM":
-        from ..internlm2.configuration_internlm2 import InternLM2Config
-
-        return InternLM2Config
-    if architecture not in classes:
-        raise ValueError(f"Unsupported InternVL chat decoder: {architecture!r}")
-    return classes[architecture]
-
-
-class InternVLChatConfig(ModelingConfig):
+class InternVLChatConfig(BoundDecoderConfig, ModelingConfig):
     model_type = "internvl_chat"
     is_composition = True
     sub_configs = {"vision_config": InternVisionConfig, "llm_config": ConfigBase}
@@ -49,17 +28,15 @@ class InternVLChatConfig(ModelingConfig):
         llm_config = deepcopy(llm_config) if llm_config is not None else {
             "architectures": ["Qwen2ForCausalLM"]}
         raw = llm_config if isinstance(llm_config, dict) else llm_config.to_dict()
-        architectures = raw.get("architectures")
-        if not isinstance(architectures, list) or len(architectures) != 1:
-            raise ValueError("InternVL llm_config must declare exactly one architecture")
-        config_class = decoder_config_class(architectures[0])
-        if raw.get("model_type", config_class.model_type) != config_class.model_type:
-            raise ValueError("InternVL decoder architecture/model_type mismatch")
+        from .modeling_internvl_chat import decoder_bindings
+
+        self.decoder_binding = resolve_decoder(raw, decoder_bindings(), "InternVL chat")
+        config_class = self.decoder_binding.config
         # Preserve both OpenGVLab Phi3 multipliers using native LongRoPE's
         # explicit attention_factor. Released configs carry the checkpoint field
         # `rope_scaling`; it is converted to `rope_parameters` here, at parse time.
         legacy_rope = raw.get("rope_scaling")
-        if architectures[0] == "Phi3ForCausalLM" and legacy_rope:
+        if legacy_rope and config_class.model_type == "phi3":
             kind = legacy_rope.get("type", legacy_rope.get("rope_type"))
             if kind in ("su", "yarn"):
                 scale = raw.get("max_position_embeddings", 4096) / raw.get("original_max_position_embeddings", 4096)

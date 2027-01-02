@@ -32,7 +32,7 @@ class DistributedInference:
         self.plan = resolve_inference_plan(model, context.topology)
         self.context = context
         self.model = model
-        if getattr(model, "residual_streams", None) is not None:
+        if self.plan.residual is not None:
             from .residual import ResidualStage
 
             if kv is not None or optimization is not None:
@@ -78,7 +78,7 @@ class DistributedInference:
             if metadata.get("checkpoint_layout") == "mlx_affine_bf16_text":
                 from .qwen4_checkpoint import load_prepared_text
 
-                if metadata.get("model_type") != "qwen4_moe_text" or packed:
+                if packed:
                     raise ValueError("Expected prepared Qwen4 MoE text weights")
                 if backend not in (None, BACKEND.AUTO) or dtype not in (None, torch.bfloat16) or kv or optimization:
                     raise ValueError("Prepared Qwen4 requires BF16, automatic backend, native cache and eager execution")

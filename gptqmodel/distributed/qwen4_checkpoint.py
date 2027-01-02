@@ -78,6 +78,8 @@ def _bank(checkpoint, key, param, context):
 def load_prepared_text(path, metadata, context):
     from ..models.ports.qwen4_moe import Qwen4MoeForCausalLM, Qwen4MoeTextConfig
 
+    if metadata.get("model_type") != Qwen4MoeTextConfig.model_type:
+        raise ValueError("Expected prepared Qwen4 MoE text weights")
     config = Qwen4MoeTextConfig.from_dict({k: v for k, v in metadata.items() if k != "checkpoint_layout"})
     checkpoint = CheckpointSession(path)
     with torch.device("meta"):

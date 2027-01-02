@@ -3,8 +3,10 @@
 """Owner-specific model initialization and token table binding."""
 
 from dataclasses import dataclass
+from itertools import cycle
 from math import isfinite
 
+import pcre
 from torch import nn
 
 
@@ -43,3 +45,43 @@ class EmbeddingSlot:
             self.owner.set_input_embeddings(replacement)
         else:
             setattr(self.owner, self.name, replacement)
+
+
+@dataclass(slots=True)
+class ParameterAliasPlan:
+    """Concrete target-to-owner paths for one model instance."""
+
+    pairs: dict[str, str]
+    local_only: bool = False
+
+    def restrict_to_stage(self, model):
+        self.local_only = True
+        if not self.pairs:
+            return
+        names = {key for key, _ in model.named_parameters(remove_duplicate=False)}
+        names.update(key for key, _ in model.named_buffers(remove_duplicate=False))
+        self.pairs = {k: v for k, v in self.pairs.items() if k in names and v in names}
+
+    @staticmethod
+    def expand(model, tied_mapping):
+        common_case = all(
+            name.endswith(("weight", "bias")) and name.replace(".", "").replace("_", "").isalnum()
+            for name in tied_mapping.keys() | tied_mapping.values()
+        )
+        if common_case:
+            return tied_mapping.copy()
+
+        expanded = {}
+        names = {name for name, _ in model.named_parameters(remove_duplicate=False)} | {
+            name for name, _ in model.named_buffers(remove_duplicate=False)
+        }
+        for target, source in tied_mapping.items():
+            source_pattern = pcre.escape(source) if source.replace(".", "").replace("_", "").isalnum() else source
+            target_pattern = pcre.escape(target) if target.replace(".", "").replace("_", "").isalnum() else target
+            sources = sorted(filter(pcre.compile(source_pattern).match, names))
+            targets = sorted(filter(pcre.compile(target_pattern).match, names))
+            if not sources or not targets or len(targets) % len(sources) != 0:
+                raise ValueError(f"Invalid tie_weights_keys mapping {source}:{target}")
+            for target_name, source_name in zip(targets, cycle(sources)):
+                expanded[target_name] = expanded.get(source_name, source_name)
+        return expanded

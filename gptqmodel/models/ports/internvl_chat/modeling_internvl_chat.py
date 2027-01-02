@@ -11,6 +11,7 @@ from gptqmodel_torch.execution_traits import ForwardTraits
 from gptqmodel_torch.text_traits import PAGED_TEXT
 from gptqmodel_torch.visual_prompt import VisualPreparation
 
+from ..decoder_binding import DecoderBinding
 from ..model_entry import TypedModelBase
 from ..native.llama.modeling_llama import LlamaForCausalLM
 from ..native.phi3.modeling_phi3 import Phi3ForCausalLM
@@ -23,18 +24,19 @@ from .conversation import get_conv_template
 from .modeling_intern_vit import InternVisionModel
 
 
-def decoder_model_class(architecture):
-    if architecture == "InternLM2ForCausalLM":
-        from .modeling_internlm2 import InternVLInternLM2ForCausalLM
+def decoder_bindings():
+    from .modeling_internlm2 import InternVLInternLM2ForCausalLM
 
-        return InternVLInternLM2ForCausalLM
     return {
-        "LlamaForCausalLM": LlamaForCausalLM,
-        "Qwen2ForCausalLM": Qwen2ForCausalLM,
-        "Qwen3ForCausalLM": Qwen3ForCausalLM,
-        "Qwen3MoeForCausalLM": Qwen3MoeForCausalLM,
-        "Phi3ForCausalLM": Phi3ForCausalLM,
-    }[architecture]
+        "LlamaForCausalLM": DecoderBinding(LlamaForCausalLM.config_class, LlamaForCausalLM),
+        "Qwen2ForCausalLM": DecoderBinding(Qwen2ForCausalLM.config_class, Qwen2ForCausalLM),
+        "Qwen3ForCausalLM": DecoderBinding(Qwen3ForCausalLM.config_class, Qwen3ForCausalLM),
+        "Qwen3MoeForCausalLM": DecoderBinding(Qwen3MoeForCausalLM.config_class, Qwen3MoeForCausalLM),
+        "Phi3ForCausalLM": DecoderBinding(Phi3ForCausalLM.config_class, Phi3ForCausalLM),
+        "InternLM2ForCausalLM": DecoderBinding(
+            InternVLInternLM2ForCausalLM.config_class, InternVLInternLM2ForCausalLM, output="output",
+        ),
+    }
 
 
 class InternVLChatModel(TypedModelBase, GenerationMixin):
@@ -46,12 +48,11 @@ class InternVLChatModel(TypedModelBase, GenerationMixin):
     base_model_prefix = ""
     supports_gradient_checkpointing = True
     no_split_modules = ["InternVisionEncoderLayer"]
-    _tied_weights_keys = {"language_model.lm_head.weight": "language_model.model.token_embedding.weight"}
 
     def __init__(self, config, vision_model=None, language_model=None):
         # Revalidate mutable config before any model tensors are allocated.
         config = InternVLChatConfig(**config.to_dict())
-        architecture = config.llm_config.architectures[0]
+        binding = config.decoder_binding
         if config.use_backbone_lora or config.use_llm_lora:
             raise ValueError("Merge InternVL LoRA adapters into the base checkpoint before loading")
         # Validate the conversation name before allocating a decoder.
@@ -67,15 +68,16 @@ class InternVLChatModel(TypedModelBase, GenerationMixin):
         # Vision uses the inspected eager implementation, independent of optional
         # flash-attn/apex/timm imports or checkpoint use_fa3 flags.
         self.vision_model = vision_model if vision_model is not None else InternVisionModel(config.vision_config)
-        self.language_model = language_model if language_model is not None else decoder_model_class(architecture)(config.llm_config)
+        self.language_model = language_model if language_model is not None else binding.factory(config.llm_config)
         width = config.vision_config.hidden_size * int(1 / self.downsample_ratio) ** 2
         self.mlp1 = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, config.llm_config.hidden_size),
                                   nn.GELU(), nn.Linear(config.llm_config.hidden_size, config.llm_config.hidden_size))
         self.img_context_token_id = config.img_context_token_id
         self.conv_template = template
         self.system_message = config.system_message
-        if architecture == "InternLM2ForCausalLM":
-            self._tied_weights_keys = {"language_model.output.weight": "language_model.model.token_embedding.weight"}
+        self._tied_weights_keys = {
+            f"language_model.{binding.output}.weight": "language_model.model.token_embedding.weight",
+        }
         self.post_init()
 
     def _image_embeddings(self, input_ids, pixel_values=None, image_flags=None, visual_features=None, *, img_context_token_id=None):

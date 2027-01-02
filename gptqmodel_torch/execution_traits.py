@@ -63,12 +63,19 @@ class ForwardTraits:
     logits_to_keep: bool = False
     mm_encoder_outputs: bool = False
     inputs_embeds: bool = False
+    primary_input: str | None = None
+    preparation_inputs: frozenset[str] = frozenset()
+    decoder_inputs: frozenset[str] = frozenset()
 
     @property
     def accepted_inputs(self):
-        return frozenset(name for name in (
-            "attention_mask", "position_ids", "logits_to_keep", "mm_encoder_outputs", "inputs_embeds",
-        ) if getattr(self, name))
+        flags = ("attention_mask", "position_ids", "logits_to_keep", "mm_encoder_outputs", "inputs_embeds")
+        inputs = {key for key in flags if getattr(self, key)}
+        if self.primary_input:
+            inputs.add(self.primary_input)
+        inputs.update(self.preparation_inputs)
+        inputs.update(f"decoder_{key}" for key in self.decoder_inputs)
+        return frozenset(inputs)
 
 
 TOKEN_FORWARD = ForwardTraits(attention_mask=True, position_ids=True, logits_to_keep=True, inputs_embeds=True)

@@ -12,6 +12,7 @@ from gptqmodel_torch.checkpoint_keys import (
     dense_export_expert_bank_fusions,
     native_checkpoint_key_mapping,
 )
+from gptqmodel_torch.stage_traits import CheckpointTraits
 
 
 def _expert_plans(model, keys):
@@ -129,13 +130,14 @@ def load_distributed_checkpoint(path, context, *, dtype=None):
 
     path = Path(path)
     config = NativeConfig.load(path if path.is_dir() else path.parent, local_files_only=True)
-    if config.model_type not in {"llama", "qwen3", "qwen3_moe"} or getattr(config, "quantization_config", None):
-        raise ValueError("Distributed checkpoint loading supports floating-point Llama, Qwen3 and Qwen3 MoE only")
+    storage = CheckpointTraits.resolve(config)
+    if not storage.dense_slices or getattr(config, "quantization_config", None):
+        raise ValueError("Distributed loading requires a declared floating-point slice layout")
     checkpoint = CheckpointSession(path)
     with torch.device("meta"):
         model = NativeForCausalLM.build(config, dtype=dtype or config.dtype).eval()
     sources = _source_keys(model, checkpoint)
-    banks = _expert_plans(model, checkpoint.weight_map) if getattr(config, "routes_experts", False) else {}
+    banks = _expert_plans(model, checkpoint.weight_map) if storage.split_experts else {}
     slices = _slices(model, context.topology)
     engine = DistributedInference(model, context)
     loaded = {}
