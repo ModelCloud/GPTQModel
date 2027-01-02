@@ -248,13 +248,20 @@ class RoCBertDecoderQModel(BertDecoderQModel):
 
     @classmethod
     def encoder_tasks(cls):
-        from .roc_bert import RoCBertEncoderQModel, RoCBertMaskedLMQModel, RoCBertSequenceQModel, RoCBertTokenQModel
+        from .roc_bert import (
+            RoCBertEncoderQModel,
+            RoCBertMaskedLMQModel,
+            RoCBertQAQModel,
+            RoCBertSequenceQModel,
+            RoCBertTokenQModel,
+        )
 
         return {
             "RoCBertModel": RoCBertEncoderQModel,
             "RoCBertForMaskedLM": RoCBertMaskedLMQModel,
             "RoCBertForSequenceClassification": RoCBertSequenceQModel,
             "RoCBertForTokenClassification": RoCBertTokenQModel,
+            "RoCBertForQuestionAnswering": RoCBertQAQModel,
         }
 
 

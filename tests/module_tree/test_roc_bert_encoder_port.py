@@ -32,7 +32,10 @@ def test_roc_bert_encoder_plan():
         RoCBertModel(RoCBertConfig(is_decoder=True))
 
 
-@pytest.fixture(params=["RoCBertModel", "RoCBertForMaskedLM", "RoCBertForSequenceClassification", "RoCBertForTokenClassification"])
+@pytest.fixture(params=[
+    "RoCBertModel", "RoCBertForMaskedLM", "RoCBertForSequenceClassification",
+    "RoCBertForTokenClassification", "RoCBertForQuestionAnswering",
+])
 def checkpoint(tmp_path, request):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
     config = oracle.RoCBertConfig(
@@ -79,6 +82,8 @@ def test_roc_bert_encoder_reference(tmp_path, checkpoint):
     elif checkpoint.config.architectures == ["RoCBertForTokenClassification"]:
         assert wrapper.model.dropout.p == 0.25
         flags["labels"] = (ids % 3).masked_fill(batch["attention_mask"] == 0, -100)
+    elif checkpoint.config.architectures == ["RoCBertForQuestionAnswering"]:
+        flags.update(start_positions=torch.tensor([1, 1]), end_positions=torch.tensor([3, 2]))
     actual = wrapper.model(ids, batch["input_shape_ids"], batch["input_pronunciation_ids"],
                            batch["attention_mask"], batch["token_type_ids"], **flags)
     expected = checkpoint(**batch, **flags)
@@ -87,7 +92,12 @@ def test_roc_bert_encoder_reference(tmp_path, checkpoint):
     assert actual.attentions[0][1, :, :, -1].count_nonzero() == 0
     embeddings = wrapper.model.get_input_embeddings()(batch.pop("input_ids"))
     values = wrapper.model(**batch, inputs_embeds=embeddings, return_dict=False)
-    outputs = (expected.logits,) if "labels" in flags else (expected.last_hidden_state, expected.pooler_output)
+    if "start_positions" in flags:
+        outputs = (expected.start_logits, expected.end_logits)
+    elif "labels" in flags:
+        outputs = (expected.logits,)
+    else:
+        outputs = (expected.last_hidden_state, expected.pooler_output)
     torch.testing.assert_close(values, outputs)
     torch.testing.assert_close(wrapper.model(ids).to_tuple(), checkpoint(ids).to_tuple())
 

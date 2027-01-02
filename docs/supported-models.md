@@ -404,6 +404,10 @@ updating them. For GPTQ or AWQ calibration, supply examples with
 
 ### RoCBert
 
+For `RoCBertForQuestionAnswering`, encode the question and passage as a
+pair. Select answer spans from `start_logits` and `end_logits` over the
+passage tokens. The span classifier stays dense.
+
 For `RoCBertForTokenClassification`, use the attention mask to exclude
 padding when reading per-token `logits`. The classifier stays dense.
 
