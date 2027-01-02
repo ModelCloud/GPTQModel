@@ -66,6 +66,25 @@ SPDX-License-Identifier: Apache-2.0 -->
 - For [ByteLevel tokenizers](../../gptqmodel-tokenizer-normalization/SKILL.md#added-literals-and-byte-runs),
   decode before and after extending the vocabulary on the same instance.
 
+#### Cache row selection and rollback
+
+Live K/V can follow a beam while its packed prefix or rollback record stays
+in the old row order. Give two prompts distinct values at each step. Swap
+them without changing batch size. In a separate run, where supported, call
+`batch_repeat_interleave(2)` then `batch_select_indices(torch.tensor([3, 0, 2]))`.
+The expected source rows are `[1, 0, 1]`. Append different tokens to the two
+copies and compare the next update with independent single-prompt runs.
+For FP8 with a shared scale, give the initial rows equal peak magnitudes
+and opposite signs so the reference uses the same scale.
+
+For [layers with rollback](../../../../tests/test_runtime_cache.py), enable
+recording before two updates, change rows, then `crop(-1)` and continue.
+Check the restored convolution and recurrent state or compressed group tail
+and sliding window against the selected prompts at the accepted step. Use
+a partial group so restoring raw candidates affects the result. For deferred
+reorders, compose two selections before the next read. A length check cannot
+detect a stale prefix.
+
 #### KV cache retention and calibration
 
 - Prefill beyond sliding windows 1 and 2, then decode twice. Compare each
