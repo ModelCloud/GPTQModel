@@ -45,7 +45,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Cohere 1 / 2 / 2 MoE / Compass (North Mini / Micro Vision) | `cohere`, `cohere2`, `cohere2_moe`, `cohere_compass`, `cohere_compass_text` |
 | CPM-Ant | `cpmant` |
 | [CTRL language modeling and sequence classification](#ctrl-sequence-classification) | `ctrl` |
-| [DistilBERT encoder, masked language modeling and sequence classification](#distilbert-encoder) | `distilbert` |
+| [DistilBERT encoder, masked language modeling, sequence and token classification](#distilbert-encoder) | `distilbert` |
 | Data2Vec Text | `data2vec-text` |
 | DBRX | `dbrx` |
 | DeciLM | `deci` |
@@ -425,6 +425,12 @@ feed-forward projections in each layer. The embeddings, rotary position
 table, optional embedding projection and layer norms stay dense.
 
 ### DistilBERT encoder
+
+For token classification, load a `DistilBertForTokenClassification` checkpoint
+such as [dslim/distilbert-NER](https://huggingface.co/dslim/distilbert-NER).
+The dense classifier returns logits for each WordPiece. Exclude padding and
+special tokens when decoding predictions. For loss computation, assign
+`-100` to every position you want to ignore.
 
 For sequence classification, load a `DistilBertForSequenceClassification`
 checkpoint such as the [English SST-2 classifier](https://huggingface.co/distilbert/distilbert-base-uncased-finetuned-sst-2-english).

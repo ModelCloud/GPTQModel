@@ -21,6 +21,7 @@ from gptqmodel.models.definitions.distilbert import (
     DistilBertMaskedQModel,
     DistilBertQModel,
     DistilBertSequenceQModel,
+    DistilBertTokenQModel,
     distilbert_definition,
 )
 from gptqmodel.models.module_plan import ModulePlan
@@ -29,6 +30,7 @@ from gptqmodel.models.ports.distilbert.modeling import (
     DistilBertConfig,
     DistilBertForMaskedLM,
     DistilBertForSequenceClassification,
+    DistilBertForTokenClassification,
     DistilBertModel,
 )
 from gptqmodel.models.ports.native.auto import NativeModel
@@ -88,6 +90,7 @@ def test_distilbert_features(tmp_path):
     (DistilBertModel, DistilBertQModel, "", "last_hidden_state"),
     (DistilBertForMaskedLM, DistilBertMaskedQModel, "distilbert.", "logits"),
     (DistilBertForSequenceClassification, DistilBertSequenceQModel, "distilbert.", "logits"),
+    (DistilBertForTokenClassification, DistilBertTokenQModel, "distilbert.", "logits"),
 ])
 def test_distilbert_packed(tmp_path, method, architecture, definition, prefix, field):
     reference, batch = checkpoint(tmp_path, architecture.__name__)
@@ -146,3 +149,17 @@ def test_distilbert_sequence_classification(tmp_path, count, labels):
     embeds = model.get_input_embeddings()(batch["input_ids"])
     result = model(inputs_embeds=embeds, attention_mask=batch["attention_mask"], return_dict=False)
     torch.testing.assert_close(result[0], expected.logits)
+
+
+@torch.inference_mode()
+def test_distilbert_token_classification(tmp_path):
+    reference, batch = checkpoint(tmp_path, "DistilBertForTokenClassification", num_labels=5)
+    model = DistilBertTokenQModel.loader.load(tmp_path, attn_implementation="eager").eval()
+    labels = torch.tensor([[-100, 4, 3, -100], [-100, 1, -100, -100]])
+    options = {"labels": labels, "output_hidden_states": True, "output_attentions": True}
+    expected, actual = reference(**batch, **options), model(**batch, **options)
+    for key in ("logits", "loss", "hidden_states", "attentions"):
+        torch.testing.assert_close(actual[key], expected[key])
+    embeds = model.get_input_embeddings()(batch["input_ids"])
+    result = model(inputs_embeds=embeds, attention_mask=batch["attention_mask"], labels=labels, return_dict=False)
+    torch.testing.assert_close(result, (expected.loss, expected.logits))
