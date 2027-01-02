@@ -111,7 +111,27 @@ def test_longformer_token_scores(tmp_path, use_global):
         torch.testing.assert_close(getattr(actual, key), getattr(expected, key))
 
 
+@pytest.mark.parametrize("use_default", [True, False])
+@torch.inference_mode()
+def test_longformer_qa_global_question(tmp_path, use_default):
+    architecture = "LongformerForQuestionAnswering"
+    reference, batch = checkpoint(tmp_path, architecture)
+    model = longformer_definition([architecture]).loader.load(tmp_path, attn_implementation="eager").eval()
+    if use_default:
+        batch.pop("global_attention_mask")
+        with pytest.raises(ValueError, match="three separators"):
+            model(**batch)
+        batch["input_ids"][0, 3:5] = 2
+        batch["input_ids"][1, 2:4] = 2
+    batch.update(start_positions=torch.tensor([5, 4]), end_positions=torch.tensor([7, 5]),
+                 output_hidden_states=True, output_attentions=True)
+    actual, expected = model(**batch), reference(**batch)
+    for key in ("loss", "start_logits", "end_logits", "hidden_states", "attentions", "global_attentions"):
+        torch.testing.assert_close(actual[key], expected[key])
+
+
 @pytest.mark.parametrize("architecture", [
+    "LongformerForQuestionAnswering",
     "LongformerForTokenClassification",
     "LongformerModel", "LongformerForMaskedLM", "LongformerForSequenceClassification",
 ])

@@ -6889,6 +6889,11 @@ on subsequent loads.
 
 ### Longformer
 
+For extractive question answering, pass a question and context pair to
+`LongformerForQuestionAnswering`. With standard three-separator tokenization,
+tokens before the first separator receive global attention. Supply an explicit
+`global_attention_mask` for custom input layouts or precomputed embeddings.
+
 For token classification, load `LongformerForTokenClassification` and pass
 `global_attention_mask` when selected tokens need full-document context.
 By default the classifier uses only local windows and scores each token.

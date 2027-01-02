@@ -70,7 +70,21 @@ class LongformerTokenQModel(LongformerSequenceQModel):
     lm_head = "classifier"
 
 
+class LongformerQuestionAnsweringQModel(LongformerQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.EAGER
+    loader = replace(
+        LongformerQModel.loader,
+        model_class="gptqmodel.models.ports.longformer.modeling.LongformerForQuestionAnswering",
+    )
+    module_tree = ["longformer", *LongformerQModel.module_tree]
+    calibration_device_modules = ("longformer.embeddings", "qa_outputs")
+    lm_head = "qa_outputs"
+
+
 def longformer_definition(architectures):
+    if architectures == ["LongformerForQuestionAnswering"]:
+        return LongformerQuestionAnsweringQModel
     if architectures == ["LongformerForTokenClassification"]:
         return LongformerTokenQModel
     if architectures == ["LongformerForSequenceClassification"]:
