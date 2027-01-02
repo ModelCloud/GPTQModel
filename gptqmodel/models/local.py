@@ -462,6 +462,11 @@ def local_model_loader_for_config(payload):
 
         return sewd_definition(payload.get("architectures")).loader
 
+    if payload.get("model_type") == "deberta":
+        from .definitions.deberta import deberta_definition
+
+        return deberta_definition(payload.get("architectures")).loader
+
     if payload.get("model_type") == "deberta-v2":
         from .definitions.deberta_v2 import deberta_v2_definition
 

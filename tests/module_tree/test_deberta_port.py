@@ -16,9 +16,10 @@ from gptqmodel import (
     HubConfig,
     PlacementConfig,
 )
-from gptqmodel.models.definitions.deberta import DebertaQModel
+from gptqmodel.models.definitions.deberta import DebertaMaskedQModel, DebertaQModel
+from gptqmodel.models.local import local_model_loader_for_config
 from gptqmodel.models.module_plan import ModulePlan
-from gptqmodel.models.ports.deberta.modeling import DebertaConfig, DebertaModel
+from gptqmodel.models.ports.deberta.modeling import DebertaConfig, DebertaForMaskedLM, DebertaModel
 from gptqmodel.models.ports.deberta_v2.checkpoint import checkpoint_key
 
 
@@ -34,14 +35,15 @@ def test_deberta_plan():
         }
 
 
-def checkpoint(tmp_path, relative=True):
+def checkpoint(tmp_path, relative=True, architecture=DebertaModel, **settings):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
     config = oracle.DebertaConfig(
         vocab_size=32, hidden_size=32, intermediate_size=64, num_hidden_layers=2, num_attention_heads=4,
         max_position_embeddings=32, relative_attention=relative,
         pos_att_type=["p2c", "c2p"] if relative else None, position_biased_input=not relative,
+        **settings,
     )
-    reference = oracle.DebertaModel(config).eval()
+    reference = getattr(oracle, architecture.__name__)(config).eval()
     reference.save_pretrained(tmp_path)
     from test_llama_local_port import save_tokenizer
 
@@ -63,8 +65,15 @@ def test_deberta_features(tmp_path, relative):
 
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-def test_deberta_packed(tmp_path, method):
-    _, batch = checkpoint(tmp_path)
+@pytest.mark.parametrize("architecture, definition, settings", [
+    (DebertaModel, DebertaQModel, {}),
+    (DebertaForMaskedLM, DebertaMaskedQModel, {"legacy": True}),
+    (DebertaForMaskedLM, DebertaMaskedQModel, {"legacy": False}),
+])
+def test_deberta_packed(tmp_path, method, architecture, definition, settings):
+    _, batch = checkpoint(tmp_path, architecture=architecture, **settings)
+    prefix = "" if architecture is DebertaModel else "deberta."
+    fields = ("last_hidden_state",) if architecture is DebertaModel else ("logits",)
     cpu = PlacementConfig(device="cpu")
     options = {
         "backend": BACKEND.TORCH, "hub": HubConfig(offline=True), "dtypes": DtypeConfig(compute=torch.bfloat16),
@@ -72,16 +81,34 @@ def test_deberta_packed(tmp_path, method):
     }
     quant = method(bits=4, group_size=16, placement=cpu, fallback=None)
     wrapped = GPTQModel.load(tmp_path, quantization=quant, **options)
-    assert isinstance(wrapped, DebertaQModel)
+    assert type(wrapped) is definition
     wrapped.quantize(CalibrationConfig(dataset=[batch], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     wrapped.save(tmp_path / "packed")
     packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
-    assert isinstance(packed.model, DebertaModel)
+    assert type(packed.model) is architecture
     targets = {name for name, mod in packed.model.named_modules() if hasattr(mod, "qweight")}
     assert len(targets) == 8
-    assert all(name.startswith("encoder.layer.") for name in targets)
+    assert all(name.startswith(prefix + "encoder.layer.") for name in targets)
     with torch.inference_mode():
-        before = wrapped(**batch).last_hidden_state
-        after = packed(**batch).last_hidden_state
-        assert torch.isfinite(after).all()
-        torch.testing.assert_close(after, before, atol=0, rtol=0)
+        before, after = wrapped(**batch), packed(**batch)
+        for field in fields:
+            assert torch.isfinite(after[field]).all()
+            torch.testing.assert_close(after[field], before[field], atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+@torch.inference_mode()
+def test_deberta_masked_lm(tmp_path, legacy):
+    reference, batch = checkpoint(tmp_path, architecture=DebertaForMaskedLM, legacy=legacy)
+    payload = {"model_type": "deberta", "architectures": ["DebertaForMaskedLM"]}
+    assert local_model_loader_for_config(payload) is DebertaMaskedQModel.loader
+    native = DebertaMaskedQModel.loader.load(tmp_path, attn_implementation="eager").eval()
+    if legacy:
+        assert native.get_output_embeddings().weight is native.get_input_embeddings().weight
+        assert native.cls.predictions.decoder.bias is native.cls.predictions.bias
+    labels = batch["input_ids"].masked_fill(batch["input_ids"].ne(5), -100)
+    batch["input_ids"].masked_fill_(labels.ne(-100), 4)
+    options = {"labels": labels, "output_hidden_states": True, "output_attentions": True}
+    expected, actual = reference(**batch, **options), native(**batch, **options)
+    for key in ("logits", "loss", "hidden_states", "attentions"):
+        torch.testing.assert_close(actual[key], expected[key])

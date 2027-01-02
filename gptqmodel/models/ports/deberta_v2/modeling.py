@@ -240,6 +240,7 @@ class DebertaV2Model(RobertaModelBase):
 
 
 class DebertaV2TaskModel(RobertaModelBase):
+    encoder_class = DebertaV2Model
     config_class = DebertaV2Config
     base_model_prefix = "deberta"
     attn_features = EAGER
@@ -247,7 +248,7 @@ class DebertaV2TaskModel(RobertaModelBase):
 
     def __init__(self, config):
         super().__init__(config)
-        self.deberta = DebertaV2Model(config)
+        self.deberta = self.encoder_class(config)
 
     def get_input_embeddings(self):
         return self.deberta.get_input_embeddings()
