@@ -15,37 +15,41 @@ from pathlib import Path
 
 
 _ROOT = Path(__file__).resolve().parents[1]
-_SOURCE = _ROOT / "gptqmodel_ext" / "exllamav2" / "cuda" / "q_matrix.cu"
+_SOURCES = (
+    _ROOT / "gptqmodel_ext" / "exllamav2" / "cuda" / "q_matrix.cu",
+    _ROOT / "gptqmodel_ext" / "exllamav2" / "cuda" / "q_matrix_awq.cu",
+)
 
 
-def _make_sequential_body():
-    source = _SOURCE.read_text()
+def _make_sequential_body(source_path):
+    source = source_path.read_text()
     start = source.index("bool QMatrix::make_sequential(")
     end = source.index("\n}\n", start) + 3
     return source[start:end]
 
 
 def test_make_sequential_uses_one_current_stream():
-    body = _make_sequential_body()
+    for source_path in _SOURCES:
+        body = _make_sequential_body(source_path)
 
-    assert "const cudaStream_t stream = at::cuda::getCurrentCUDAStream();" in body
-    assert (
-        "cudaMemcpyAsync(cuda_q_perm, cpu_x_map16, perm_bytes, "
-        "cudaMemcpyHostToDevice, stream)" in body
-    )
-    assert (
-        "cudaMemcpyAsync(cuda_q_invperm, cpu_x_map_inv16, perm_bytes, "
-        "cudaMemcpyHostToDevice, stream)" in body
-    )
-    assert "make_sequential_kernel<<<gridDim, blockDim, 0, stream>>>" in body
-    assert (
-        "cudaMemcpyAsync(cuda_q_weight, cuda_new_qweight, qweight_bytes, "
-        "cudaMemcpyDeviceToDevice, stream)" in body
-    )
+        assert "const cudaStream_t stream = at::cuda::getCurrentCUDAStream();" in body
+        assert (
+            "cudaMemcpyAsync(cuda_q_perm, cpu_x_map16, perm_bytes, "
+            "cudaMemcpyHostToDevice, stream)" in body
+        )
+        assert (
+            "cudaMemcpyAsync(cuda_q_invperm, cpu_x_map_inv16, perm_bytes, "
+            "cudaMemcpyHostToDevice, stream)" in body
+        )
+        assert "cutlass_make_sequential_kernel<<<gridDim, blockDim, 0, stream>>>" in body
+        assert "cutlass_copy_column_tile_kernel<<<copy_grid, copy_block, 0, stream>>>" in body
+        assert "cudaMalloc(" not in body
+        assert "at::empty(" in body
 
 
 def test_make_sequential_synchronizes_only_its_stream():
-    body = _make_sequential_body()
+    for source_path in _SOURCES:
+        body = _make_sequential_body(source_path)
 
-    assert "cudaStreamSynchronize(stream)" in body
-    assert "cudaDeviceSynchronize()" not in body
+        assert "cudaStreamSynchronize(stream)" in body
+        assert "cudaDeviceSynchronize()" not in body

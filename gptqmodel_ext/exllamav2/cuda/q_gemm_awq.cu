@@ -165,6 +165,9 @@ void gemm_half_q_half_cuda_part
             b->groupsize,
             b->cuda_q_perm,
             b->rows_4,
+            b->q_weight_stride,
+            b->qzeros_stride,
+            b->scales_stride,
             c_split_stride,
             clear
         );

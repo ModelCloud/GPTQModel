@@ -19,6 +19,11 @@ public:
     int width;
     int groups;
     int groupsize;
+    // Row strides of the packed operands. Contiguous matrices use width,
+    // width / 8 and width; fused views bind a slice of a wider allocation.
+    int q_weight_stride;
+    int qzeros_stride;
+    int scales_stride;
 
     int rows_8;
     int rows_6;

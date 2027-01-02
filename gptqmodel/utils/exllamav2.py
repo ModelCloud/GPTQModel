@@ -346,12 +346,34 @@ def exllamav2_awq_gemm_half_q_half(a, q_handle: int, c, force_cuda: bool = False
     _exllamav2_op("exllamav2_awq", "gemm_half_q_half_awq")(a, int(q_handle), c, bool(force_cuda))
 
 
+def _native_row_major(tensor, field):
+    """Whether ``clone_q_matrix`` can bind this operand without copying it."""
+
+    if tensor.dim() != 2 or tensor.stride(1) != 1:
+        return False
+    rows, columns = tensor.shape
+    if rows > 1 and tensor.stride(0) < columns:
+        return False
+    if field == "qweight":
+        return (rows <= 1 or tensor.stride(0) % 4 == 0) and tensor.data_ptr() % 16 == 0
+    if field == "qzeros":
+        return True
+    return (rows <= 1 or tensor.stride(0) % 2 == 0) and tensor.data_ptr() % 4 == 0
+
+
 def exllamav2_clone_q_matrix(module, *, awq=False, compact=False):
     """Bind already-shuffled native words, retaining permutation ownership in Python."""
     name, suffix = ("exllamav2_awq", "_awq") if awq else ("exllamav2", "")
-    tensors = [getattr(module, field) for field in ("qweight", "qzeros", "scales")]
+    fields = ("qweight", "qzeros", "scales")
+    tensors = [getattr(module, field) for field in fields]
     if compact:
-        tensors = [tensor.contiguous() for tensor in tensors]
+        # A fused source holds row-major column slices of the fused allocation.
+        # The native kernels can read those views directly when their strides
+        # keep the packed loads aligned; only other layouts need a compact copy.
+        tensors = [
+            tensor if _native_row_major(tensor, field) else tensor.contiguous()
+            for tensor, field in zip(tensors, fields)
+        ]
     metadata = getattr(module, "q_tensors", None) or {}
     handle = _exllamav2_op(name, "clone_q_matrix" + suffix)(
         int(module.q_handle), *tensors, metadata.get("q_perm"), metadata.get("q_invperm"))

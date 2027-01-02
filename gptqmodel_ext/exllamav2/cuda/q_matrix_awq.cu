@@ -1,4 +1,5 @@
 #include <ATen/cuda/CUDAContext.h>
+#include <ATen/ATen.h>
 #include <climits>
 #include "q_matrix.cuh"
 #include "matrix_view.cuh"
@@ -69,7 +70,10 @@ QMatrix::QMatrix
     device(_device),
     height(_height),
     width(_width),
-    groups(_groups)
+    groups(_groups),
+    q_weight_stride(_width),
+    qzeros_stride(_width / 8),
+    scales_stride(_width)
 {
     cudaSetDevice(device);
 
@@ -189,14 +193,17 @@ __global__ void cutlass_reconstruct_gptq_kernel
     const int groups,
     half* __restrict__ b,
     const int rows_4,
+    const int q_weight_stride,
+    const int qzeros_stride,
+    const int scales_stride,
     const int col_start,
     const int tile_width,
     const int out_width
 )
 {
     MatrixView_half_rw b_(b, size_k, out_width);
-    MatrixView_q4_row b_gptq_qzeros_(b_gptq_qzeros, groups, size_n);
-    MatrixView_half b_gptq_scales_(b_gptq_scales, groups, size_n);
+    MatrixView_q4_row b_gptq_qzeros_(b_gptq_qzeros, groups, size_n, qzeros_stride);
+    MatrixView_half b_gptq_scales_(b_gptq_scales, groups, size_n, scales_stride);
 
     int offset_k = BLOCK_KN_SIZE * blockIdx.y;
     int offset_n = BLOCK_KN_SIZE * blockIdx.x * 4;
@@ -233,7 +240,7 @@ __global__ void cutlass_reconstruct_gptq_kernel
 
     int qk = offset_k / (32 / 4);
 
-    const uint32_t* b_ptr = b_q_weight + qk * size_n + n;
+    const uint32_t* b_ptr = b_q_weight + qk * q_weight_stride + n;
 
     // Initial zeros/scale
 
@@ -276,7 +283,7 @@ __global__ void cutlass_reconstruct_gptq_kernel
             dequant_4bit_8_gptq(load_int4.z, dq[2], z1z16[2], y1y16[2], size_n, false);
             dequant_4bit_8_gptq(load_int4.w, dq[3], z1z16[3], y1y16[3], size_n, false);
 
-            b_ptr += size_n;
+            b_ptr += q_weight_stride;
             //half* dqh = (half*)dq;
             if (b_q_perm)
             {
@@ -529,6 +536,9 @@ void QMatrix::reconstruct(half* out, int col_start, int tile_width, int out_widt
             groups,
             out,
             rows_4,
+            q_weight_stride,
+            qzeros_stride,
+            scales_stride,
             col_start,
             tile,
             out_width_eff
@@ -541,18 +551,21 @@ __global__ void cutlass_make_sequential_kernel
     const uint32_t* __restrict__ w,
     uint32_t* __restrict__ w_new,
     const uint16_t* __restrict__ q_perm,
-    const int w_height,
-    const int w_width
+    const int src_width,
+    const int src_col_start,
+    const int dst_width
 )
 {
     const uint64_t* w2 = (uint64_t*) w;
     uint64_t* w_new2 = (uint64_t*) w_new;
-    int w2_stride = w_width >> 1;
+    const int src_stride = src_width >> 1;
+    const int dst_stride = dst_width >> 1;
 
-    int w2_column = THREADS_X * blockIdx.x + threadIdx.x;
-    if (w2_column >= w2_stride) return;
+    const int w2_column = THREADS_X * blockIdx.x + threadIdx.x;
+    if (w2_column >= dst_stride) return;
+    const int src_column = (src_col_start >> 1) + w2_column;
 
-    int w_new2_row = blockIdx.y;
+    const int w_new2_row = blockIdx.y;
 
     int q_perm_idx = w_new2_row << 3;
 
@@ -568,14 +581,29 @@ __global__ void cutlass_make_sequential_kernel
         int w2_row_shift = w2_subrow << 2;
         int wnew2_row_shift = i << 2;
 
-        uint64_t src = w2[w2_row * w2_stride + w2_column];
+        uint64_t src = w2[w2_row * src_stride + src_column];
         src >>= w2_row_shift;
         src &= 0x0000000f0000000f;
         src <<= wnew2_row_shift;
         dst |= src;
     }
 
-    w_new2[w_new2_row * w2_stride + w2_column] = dst;
+    w_new2[w_new2_row * dst_stride + w2_column] = dst;
+}
+
+__global__ void cutlass_copy_column_tile_kernel
+(
+    const uint32_t* __restrict__ src,
+    uint32_t* __restrict__ dst,
+    const int tile_width,
+    const int dst_width,
+    const int dst_col_start
+)
+{
+    const int col = blockIdx.x * blockDim.x + threadIdx.x;
+    if (col >= tile_width) return;
+    const int row = blockIdx.y;
+    dst[row * dst_width + dst_col_start + col] = src[row * tile_width + col];
 }
 
 bool QMatrix::make_sequential(const uint32_t* cpu_g_idx)
@@ -585,12 +613,16 @@ bool QMatrix::make_sequential(const uint32_t* cpu_g_idx)
         return false;
     }
 
-    uint32_t* cuda_new_qweight = NULL;
-    const size_t qweight_bytes = static_cast<size_t>(height / 8) * static_cast<size_t>(width) * sizeof(uint32_t);
-    cudaError_t err = cudaMalloc(&cuda_new_qweight, qweight_bytes);
-    if (err != cudaSuccess) {
-        cudaError_t cuda_status = cudaGetLastError(); // Clear error
-        return false;
+    constexpr int64_t kMakeSequentialChunkBytes = 4LL * 1024 * 1024;
+    const int packed_rows = height / 8;
+    int tile_cols = width;
+    if (packed_rows > 0 && width > 0)
+    {
+        int64_t budget_cols = kMakeSequentialChunkBytes /
+            (static_cast<int64_t>(packed_rows) * static_cast<int64_t>(sizeof(uint32_t)));
+        budget_cols = (budget_cols / 32) * 32;
+        if (budget_cols < 32) budget_cols = 32;
+        if (budget_cols < tile_cols) tile_cols = static_cast<int>(budget_cols);
     }
 
     uint32_t* cpu_g_idx_map = (uint32_t*) calloc(groups, sizeof(uint32_t));
@@ -602,12 +634,13 @@ bool QMatrix::make_sequential(const uint32_t* cpu_g_idx)
     // inside the matrix. Reject the tensor instead of corrupting the heap;
     // the caller reports the error.
     auto fail_cleanup = [&]() -> bool {
-        cudaFree(cuda_new_qweight);
         free(cpu_g_idx_map);
         free(cpu_x_map);
         free(cpu_x_map_inv);
         return false;
     };
+
+    cudaError_t err = cudaSuccess;
 
     if (!cpu_g_idx_map || (height > 0 && (!cpu_x_map || !cpu_x_map_inv)))
     {
@@ -672,30 +705,51 @@ bool QMatrix::make_sequential(const uint32_t* cpu_g_idx)
 
     // Rearrange rows in w
 
-    dim3 blockDim, gridDim;
-    blockDim.x = THREADS_X;
-    blockDim.y = 1;
-    gridDim.x = DIVIDE(width, THREADS_X);
-    gridDim.y = height / 8;
-
-    if (err == cudaSuccess)
+    at::Tensor staging;
+    if (err == cudaSuccess && packed_rows > 0 && width > 0)
     {
-        cutlass_make_sequential_kernel<<<gridDim, blockDim, 0, stream>>>(
-            cuda_q_weight, cuda_new_qweight, cuda_q_perm, height / 8, width);
-        err = cudaGetLastError();
+        try {
+            staging = at::empty(
+                {static_cast<int64_t>(packed_rows) * static_cast<int64_t>(tile_cols)},
+                at::TensorOptions().dtype(at::kInt).device(
+                    at::kCUDA, static_cast<c10::DeviceIndex>(device)));
+        } catch (...) {
+            free(cpu_g_idx_map);
+            free(cpu_x_map);
+            free(cpu_x_map_inv);
+            return false;
+        }
+        uint32_t* staging_ptr = reinterpret_cast<uint32_t*>(staging.data_ptr<int32_t>());
+        for (int col_start = 0; col_start < width && err == cudaSuccess; col_start += tile_cols)
+        {
+            const int cols = tile_cols < width - col_start ? tile_cols : width - col_start;
+            dim3 blockDim, gridDim;
+            blockDim.x = THREADS_X;
+            blockDim.y = 1;
+            gridDim.x = DIVIDE(cols, THREADS_X);
+            gridDim.y = packed_rows;
+            cutlass_make_sequential_kernel<<<gridDim, blockDim, 0, stream>>>(
+                cuda_q_weight, staging_ptr, cuda_q_perm, width, col_start, cols);
+            err = cudaGetLastError();
+            if (err == cudaSuccess)
+            {
+                dim3 copy_block, copy_grid;
+                copy_block.x = 256;
+                copy_block.y = 1;
+                copy_grid.x = DIVIDE(cols, 256);
+                copy_grid.y = packed_rows;
+                cutlass_copy_column_tile_kernel<<<copy_grid, copy_block, 0, stream>>>(
+                    staging_ptr, cuda_q_weight, cols, width, col_start);
+                err = cudaGetLastError();
+            }
+        }
     }
-
-    // Replace qweights
-
-    if (err == cudaSuccess)
-        err = cudaMemcpyAsync(cuda_q_weight, cuda_new_qweight, qweight_bytes, cudaMemcpyDeviceToDevice, stream);
 
     // Cleanup
 
     // Wait for any queued copies before releasing their host staging buffers.
     const cudaError_t sync_err = cudaStreamSynchronize(stream);
 
-    cudaFree(cuda_new_qweight);
     free(cpu_g_idx_map);
     free(cpu_x_map);
     free(cpu_x_map_inv);

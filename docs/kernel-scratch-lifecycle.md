@@ -10054,6 +10054,202 @@ the BF16/FP32 outputs are bitwise equal to the pre-change tree, while FP16
 column tiling can select a different cuBLAS kernel and differs by at most one
 FP16 ULP.
 
+## ExLlamaV2 fused-view binding and act-order staging
+
+Two transient buffers remained in the ExLlamaV2 native path outside the
+bounded dense fallback. A fused projection leaves each source module holding
+row-major column slices of the fused packed tensors; the fallback forward
+compacted all three operands before binding a native descriptor. And
+`QMatrix::make_sequential` staged the entire packed weight in a raw
+`cudaMalloc` buffer while sorting act-order rows.
+
+### Fused-view operand binding
+
+Before, `exllamav2_clone_q_matrix(compact=True)` called `tensor.contiguous()`
+on `qweight`, `qzeros` and `scales`. On a fused projection those slices have
+`stride(1) == 1` but a row stride wider than their logical width, so every
+fallback forward copied the full packed weight into temporary contiguous
+tensors and kept them alive until the kernel returned.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: per-forward compact copies"]
+        S0["source module holds strided qweight, qzeros, scales"] --> C0["contiguous copies of all three operands"]
+        C0 --> K0["clone_q_matrix binds contiguous pointers"]
+        K0 --> G0["native GEMM or dense fallback"]
+        G0 --> R0["release copies before epilogue"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: stride-aware descriptor binding"]
+        S1["fused source holds row-major column slices"] --> Q1{"row-major and aligned?"}
+        Q1 -- yes --> K1["clone_q_matrix binds data pointers and row strides"]
+        Q1 -- no --> C1["compact copy fallback"]
+        C1 --> K1
+        K1 --> G1["packed GEMM, reconstruct and repair index row * stride"]
+        G1 --> R1["release descriptor"]
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class C1 failure
+```
+
+`QMatrix` now carries `q_weight_stride`, `qzeros_stride` and `scales_stride`.
+`clone_q_matrix` accepts row-major slices whose row strides keep the packed
+loads aligned (16-byte weight rows, 4-byte scale rows); the Python wrapper
+still compacts any other layout. The GPTQ/AWQ packed GEMM, the GPTQ
+reconstruction and repair kernels, and `GptqDecodeView` all read through those
+strides. Column offsets, nibble order, scale/zero lookup, accumulation order
+and rounding are unchanged.
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Fused source fallback operands | Per-forward `.contiguous()` copies of `qweight`, `qzeros`, `scales` | Row-major aligned slices bound directly; copies only for other layouts |
+| Descriptor metadata | Contiguous `width` row stride only | `q_weight_stride`, `qzeros_stride`, `scales_stride` |
+| GEMM / reconstruct / repair addressing | `row * width` | `row * stride`; identical values and arithmetic order |
+| Persistent storage | Packed weights only | Unchanged; no new cache or expanded weight copy |
+| Public API / dtype contract | FP16/BF16/FP32 outputs, graph capture | Unchanged |
+
+Measured with
+[`scripts/bench_exllamav2_fusion_view_scratch.py`](../scripts/bench_exllamav2_fusion_view_scratch.py)
+on an RTX 4090 (GPU 0, SM89, torch 2.15.0+cu132, shared host, selected GPU
+idle, `bench_ab.py` A/A noise floor 3.0%). The baseline arm is the pre-change
+Python forward with explicit compact copies; the candidate arm is the shipped
+forward. Both run in one process with alternating order. `K = 4096`,
+`N = 11008`, FP16, no bias; peak is the Torch allocator peak above the
+resident inputs and latency is the alternating A/B median.
+
+| Variant | M | Peak before | Peak after | Saved | Before median | After median | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| GPTQ | 1 | 23.70 MiB | 1.36 MiB | 22.34 MiB | 38.1 us | 28.6 us | 1.33x faster |
+| GPTQ | 4 | 27.80 MiB | 5.46 MiB | 22.34 MiB | 45.3 us | 35.7 us | 1.27x faster |
+| GPTQ | 16 | 44.18 MiB | 21.84 MiB | 22.34 MiB | 85.5 us | 69.8 us | 1.23x faster |
+| GPTQ | 64 | 39.68 MiB | 17.34 MiB | 22.34 MiB | 180.4 us | 164.5 us | 1.10x faster |
+| GPTQ | 512 | 49.09 MiB | 26.75 MiB | 22.34 MiB | 376.3 us | 334.8 us | 1.12x faster |
+| GPTQ | 2048 | 81.34 MiB | 59.00 MiB | 22.34 MiB | 1227.2 us | 1196.6 us | within 3.0% noise |
+| AWQ | 1 | 23.70 MiB | 1.36 MiB | 22.34 MiB | 42.1 us | 32.7 us | 1.29x faster |
+| AWQ | 4 | 27.80 MiB | 5.46 MiB | 22.34 MiB | 50.6 us | 40.6 us | 1.25x faster |
+| AWQ | 16 | 44.18 MiB | 21.84 MiB | 22.34 MiB | 90.4 us | 75.3 us | 1.20x faster |
+| AWQ | 64 | 39.68 MiB | 17.34 MiB | 22.34 MiB | 169.4 us | 147.1 us | 1.15x faster, 6.0% noise |
+| AWQ | 512 | 49.09 MiB | 26.75 MiB | 22.34 MiB | 378.5 us | 341.7 us | 1.11x faster, 5.7% noise |
+| AWQ | 2048 | 81.34 MiB | 59.00 MiB | 22.34 MiB | 1240.8 us | 1197.8 us | within 4.2% noise |
+
+The saved column is the three compact operand copies (`22.34 MiB` at
+`4096 x 11008`: `21.5 MiB` packed weight plus zeros and scales); the remaining
+peak is the required output and the bounded dense fallback or split
+accumulator already documented above.
+
+The same alternating A/B run on an RTX 5090 (GPU 2, SM120, torch
+2.15.0+cu132) reproduced identical peak reductions (`23.70 -> 1.36 MiB` at
+`M = 1`, `81.34 -> 59.00 MiB` at `M = 2048`) and faster medians at every row:
+GPTQ `1.31x` at `M = 1`, `1.24x` at `M = 4`, `1.22x` at `M = 16`, `1.12x` at
+`M = 64` and `M = 512`, and `1.02x` at `M = 2048`; AWQ `1.28x`, `1.22x`,
+`1.20x`, `1.12x`, `1.15x`, and `1.03x` at the same rows. The noise floor was
+3.0% except AWQ `M = 512` at 5.1%.
+
+### Act-order row staging
+
+`QMatrix::make_sequential` sorts packed rows by `g_idx` before the nibble
+shuffle. The old path allocated `height / 8 * width * 4` bytes with
+`cudaMalloc`, reordered every column into it, copied the whole matrix back and
+only then freed it. A `4096 x 11008` layer staged 21.5 MiB; an `8192 x 28672`
+layer staged 112.0 MiB.
+
+The staging buffer is now a Torch allocator tensor capped at a 4 MiB budget.
+Columns are processed in tiles: the reorder kernel reads the tile's source
+columns into the staging rows and the copy-back kernel writes those columns
+back. A later tile only reads columns no earlier tile wrote, so the in-place
+reorder is race-free; the permutation metadata and per-nibble arithmetic are
+unchanged.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: full packed-weight staging"]
+        P0["packed qweight height/8 x width"] --> M0["cudaMalloc full copy<br/>21.5 MiB at 4096 x 11008"]
+        M0 --> K0["cutlass_make_sequential_kernel over all columns"]
+        K0 --> C0["cudaMemcpyAsync whole matrix back"]
+        C0 --> F0["cudaFree staging"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: 4 MiB column-tile staging"]
+        P1["packed qweight"] --> T1["tile columns into 4 MiB at::empty"]
+        T1 --> R1["cutlass_make_sequential_kernel reads source columns into staging"]
+        R1 --> W1["cutlass_copy_column_tile_kernel writes those columns back"]
+        W1 --> N1{"more columns?"}
+        N1 -- yes --> T1
+        N1 -- no --> F1["staging released"]
+    end
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Staging allocation | Raw `cudaMalloc` of the full packed weight | Torch allocator tensor capped at 4 MiB |
+| 4096 x 11008 packed layer | 21.5 MiB transient VRAM | 4.0 MiB transient VRAM |
+| 8192 x 28672 packed layer | 112.0 MiB transient VRAM | 4.0 MiB transient VRAM |
+| Launch shape | One reorder launch plus one full copy | One reorder and one copy-back per column tile |
+| Row mapping, nibble order, determinism | Host histogram and stable sort | Unchanged; same `q_perm` and `q_invperm` |
+| Persistent state | None | None |
+
+Measured with
+[`scripts/bench_exllamav2_act_order_scratch.py`](../scripts/bench_exllamav2_act_order_scratch.py)
+on RTX 4090 GPU 0 (torch 2.15.0+cu132, selected GPU idle; `bench_ab.py` A/A
+noise floor 3.0%). Baseline and candidate child processes alternate every
+round; the parent samples the child's per-process GPU memory with NVML, and
+the child also reports the Torch allocator peak, so the reported peak covers
+both raw `cudaMalloc` and allocator-backed staging. `K = 4096`, `N = 11008`,
+group 128, 32 groups, FP16, median of four rounds.
+
+| Variant | Staging peak | Forward M=1 | Forward M=16 | Forward M=512 | Forward M=2048 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Before | 22.00 MiB | 0.0157 ms | 0.0519 ms | 0.3161 ms | 1.1355 ms |
+| After | 4.00 MiB | 0.0154 ms | 0.0507 ms | 0.3175 ms | 1.1366 ms |
+
+Forward latencies remain within 2% of each other, inside the 3.0% noise floor,
+and outputs are bitwise equal. A separate single-round NVML run on a
+`K = 8192`, `N = 28672`, 64-group layer measured `112.00 -> 4.00 MiB`
+(forward `M = 1`: `0.1414` vs `0.1415 ms`), confirming the 4 MiB cap does not
+scale with the packed weight. No staging buffer is retained after
+`make_q_matrix` returns.
+
+### Changed kernel entries
+
+| Entry | Role | Dispatch and layout | Numerics and determinism | Resources |
+| --- | --- | --- | --- | --- |
+| `clone_q_matrix` in `q_matrix_clone.h` | Bind finalized packed words without reshuffling | GPTQ/AWQ descriptors; accepts contiguous or row-major strided `(height/8, width)` words, `(groups, width/8)` zeros and `(groups, width)` FP16 scales | Copies strides and pointers only; no arithmetic | Host descriptor only; Python copies only non-row-major or misaligned layouts |
+| `cutlass_gemm_half_q_half_gptq_kernel` in `q_gemm_kernel_gptq.cuh` and `q_gemm_kernel_awq.cuh` | Decode/small-M packed GEMM (`M <= 50`) | GPTQ and AWQ 4-bit, group sizes 32/64/128, `desc_act` false/true; reads through operand row strides | Same half2 dot, FP32 accumulation, split-K reduce and output rounding; bitwise equal to contiguous binding | Split-K scratch unchanged and capped at 32 MiB; no new shared memory |
+| `cutlass_reconstruct_gptq_kernel` in `q_matrix.cu` and `q_matrix_awq.cu` | Dense fallback FP16 weight tile reconstruction | GPTQ/AWQ 4-bit, column tiles; reads through operand row strides | Same nibble decode and half2 scale multiply; bitwise equal | Bounded dense fallback tiles unchanged |
+| `cutlass_reconstruct_gptq_float`, `cutlass_repair_gptq_half_prefill` via `GptqDecodeView` in `gptq_decode_range.cuh` | Dense fallback BF16/FP32 reconstruction and nonfinite repair | GPTQ/AWQ 4-bit, column tiles; reads through operand row strides | Same decode and FP64 repair path; bitwise equal | Bounded dense fallback tiles unchanged |
+| `cutlass_make_sequential_kernel` in `q_matrix.cu` and `q_matrix_awq.cu` | Act-order row permutation per column tile | GPTQ/AWQ act-order with `g_idx`, width multiple of 8, tile width multiple of 32 (or the final width) | Same nibble gathering from `q_perm`; deterministic | Reads source tile and writes staging rows; no persistent state |
+| `cutlass_copy_column_tile_kernel` in `q_matrix.cu` and `q_matrix_awq.cu` | Copy one reordered staging tile back to its source columns | Same column tiles | Plain element copy | Staging tensor capped at 4 MiB and released with the call |
+
+### Regressions and coverage
+
+`tests/kernels/test_exllamav2_fusion_view_stride.py` covers GPTQ and AWQ
+strided fused views over decode and prefill rows (`M = 1, 4, 16, 50, 64, 512,
+2048`), bitwise parity with contiguous operands, an exact FP64 oracle on a
+deterministic packed fixture, BF16 parity, and decode/prefill peak bounds. On
+the pre-fix tree the 28 parity/oracle nodes pass while all 4 memory nodes fail:
+decode peaks at 23.7 MiB against 6.0 MiB and prefill at 40.6 MiB against
+34.0 MiB. All 32 nodes pass on the branch.
+
+`tests/kernels/test_exllamav2_act_order_scratch.py` compares GPTQ and AWQ
+reordered words with an independent Torch decode of the runtime nibble layout,
+pins `q_perm`/`q_invperm` against `argsort(..., stable=True)`, checks GPTQ
+`desc_act` forward against an FP64 oracle at `M = 1, 8, 16, 64, 512, 2048`,
+and bounds the staging peak. On the pre-fix tree the 8 parity/oracle nodes pass
+and both staging nodes fail at `0.0 MiB` (the full `cudaMalloc` is outside the
+Torch allocator); all 10 nodes pass on the branch.
+
+Hardware run: NVIDIA RTX 4090 (SM89) and RTX 5090 (SM120) on the shared host;
+`bench_ab.py --self-check` on GPU 0 reported 3.0% noise. The RTX 5090 parity,
+memory, and alternating A/B runs were executed on GPU 2; the act-order
+staging NVML comparison was measured on RTX 4090 GPU 0. ROCm is unsupported
+for the ExLlamaV2 extension.
+
 ## Tetra and LLVQ portable forward scratch
 
 `TetraLinear` is the portable Torch decoder for both Tetra and LLVQ
