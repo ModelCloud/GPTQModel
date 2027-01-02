@@ -6988,13 +6988,19 @@ prefix replay counts all positions supplied in that call.
 
 ### UMT5
 
+For standalone `UMT5EncoderModel` checkpoints, supply `input_ids` and
+`attention_mask` for calibration and inference. GPTQ and AWQ pack seven
+linear projections per encoder layer and retain the relative attention biases
+in floating point. Read token features from `last_hidden_state`.
+
 For `UMT5Model` checkpoints, supply `input_ids` and `decoder_input_ids` with
 their respective attention masks. Read encoder features from
 `encoder_last_hidden_state` and decoder features from `last_hidden_state`.
 Use `UMT5ForConditionalGeneration` checkpoints for generation.
 
 UMT5 uses a learned relative attention bias table in each encoder and decoder
-self-attention layer. GPTQ and plain AWQ pack eleven decoder linears per block
+self-attention layer. For encoder-decoder checkpoints, GPTQ and plain AWQ
+pack eleven decoder linears per block
 using the same paired source and target calibration as T5. The encoder and
 each layer's bias table stay in floating point.
 
