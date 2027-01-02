@@ -126,6 +126,7 @@ from .definitions.diffusion_gemma import DiffusionGemmaQModel  # noqa: E402
 from .definitions.dots1 import Dots1QModel  # noqa: E402
 from .definitions.dots_ocr import DotsOCRQModel  # noqa: E402
 from .definitions.dream import DreamQModel  # noqa: E402
+from .definitions.ernie import ernie_definition  # noqa: E402
 from .definitions.ernie4_5 import Ernie4_5QModel  # noqa: E402
 from .definitions.ernie4_5_moe import Ernie4_5_MoeQModel  # noqa: E402
 from .definitions.ernie4_5_vl_moe import Ernie4_5_VLMoeQModel  # noqa: E402
@@ -1485,6 +1486,8 @@ def select_model_definition(model_type: str, config) -> type:
     if model_type in ("dinov2", "dinov2_with_registers"):
         return dinov2_definition(model_type, getattr(config, "architectures", None))
 
+    if model_type == "ernie":
+        return ernie_definition(getattr(config, "architectures", None))
     if model_type == "vivit":
         return vivit_definition(getattr(config, "architectures", None))
     if model_type == "videomae":

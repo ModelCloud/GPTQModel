@@ -309,6 +309,11 @@ def local_model_loader_for_config(payload):
 
         return swin_definition(payload.get("architectures")).loader
 
+    if payload.get("model_type") == "ernie":
+        from .definitions.ernie import ernie_definition
+
+        return ernie_definition(payload.get("architectures")).loader
+
     if payload.get("model_type") == "ijepa":
         from .definitions.ijepa import ijepa_definition
 
