@@ -19,7 +19,7 @@ from gptqmodel import (
 from gptqmodel.models.definitions.fnet import FNetQModel, fnet_definition
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.bert.checkpoint import checkpoint_key
-from gptqmodel.models.ports.fnet.modeling import FNetConfig, FNetForMaskedLM, FNetModel
+from gptqmodel.models.ports.fnet.modeling import FNetConfig, FNetForMaskedLM, FNetForSequenceClassification, FNetModel
 from gptqmodel.models.ports.native.auto import NativeModel
 
 
@@ -81,8 +81,24 @@ def test_fnet_masked_lm(tmp_path):
     torch.testing.assert_close(actual, expected.to_tuple())
 
 
+@pytest.mark.parametrize("labels, count", [
+    (torch.tensor([1, 2]), 3),
+    (torch.tensor([0.25, 0.75]), 1),
+    (torch.tensor([[1., 0.], [1., 1.]]), 2),
+])
+@torch.inference_mode()
+def test_fnet_sequence_classification(tmp_path, labels, count):
+    reference, batch = checkpoint(tmp_path, "FNetForSequenceClassification", num_labels=count)
+    model = fnet_definition(["FNetForSequenceClassification"]).loader.load(tmp_path).eval()
+    expected = reference(**batch, labels=labels, output_hidden_states=True)
+    actual = model(**batch, labels=labels, output_hidden_states=True)
+    torch.testing.assert_close(actual.to_tuple(), expected.to_tuple())
+    batch["inputs_embeds"] = model.get_input_embeddings()(batch.pop("input_ids"))
+    torch.testing.assert_close(model(**batch, return_dict=False), (expected.logits,))
+
+
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-@pytest.mark.parametrize("architecture", [FNetModel, FNetForMaskedLM])
+@pytest.mark.parametrize("architecture", [FNetModel, FNetForMaskedLM, FNetForSequenceClassification])
 def test_fnet_packed(tmp_path, method, architecture):
     reference, batch = checkpoint(tmp_path, architecture.__name__)
     cpu = PlacementConfig(device="cpu")

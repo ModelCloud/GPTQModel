@@ -2402,6 +2402,11 @@ choosing between the two plans.
 
 ### FNet encoder
 
+For `FNetForSequenceClassification`, read `logits` for one score per class
+and sequence. The [SST-2 checkpoint](https://huggingface.co/gchhablani/fnet-base-finetuned-sst2)
+orders its scores as negative then positive. Quantization keeps the pooler
+and classifier dense.
+
 For a standalone `FNetForMaskedLM` export, include `[MASK]` in the input
 and inspect `logits` at the masked positions. Use `-100` for labels to
 exclude from the loss. The masked prediction head stays dense and shares

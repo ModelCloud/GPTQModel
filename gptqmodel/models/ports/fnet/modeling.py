@@ -14,6 +14,7 @@ from ..native.roberta.modeling_roberta import RobertaFFNOutput, RobertaIntermedi
 from ..runtime import (
     BaseModelOutputWithPooling,
     MaskedLMOutput,
+    SequenceClassifierOutput,
     can_return_tuple,
     capture_outputs,
     merge_with_config_defaults,
@@ -122,10 +123,28 @@ class FNetModel(NativeModelBase):
         return BaseModelOutputWithPooling(last_hidden_state=x, pooler_output=pooled)
 
 
-class FNetForMaskedLM(NativeModelBase):
+class FNetTaskModel(NativeModelBase):
     config_class = FNetConfig
     base_model_prefix = "fnet"
     attn_features = frozenset()
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.fnet = FNetModel(config)
+
+    def get_input_embeddings(self):
+        return self.fnet.get_input_embeddings()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, token_type_ids=None, position_ids=None, inputs_embeds=None, labels=None, **kwargs):
+        encoded = self.fnet(
+            input_ids=input_ids, token_type_ids=token_type_ids, position_ids=position_ids,
+            inputs_embeds=inputs_embeds, **kwargs,
+        )
+        return self._predict(encoded, labels)
+
+
+class FNetForMaskedLM(FNetTaskModel):
     objective = Objective.MASKED_LM
     _tied_weights_keys = {
         "cls.predictions.decoder.weight": "fnet.embeddings.token_embedding.weight",
@@ -134,25 +153,31 @@ class FNetForMaskedLM(NativeModelBase):
 
     def __init__(self, config):
         super().__init__(config)
-        self.fnet = FNetModel(config)
         self.cls = nn.Module()
         self.cls.predictions = BertPredictionHead(config, with_transform=True)
         self.post_init()
 
-    def get_input_embeddings(self):
-        return self.fnet.get_input_embeddings()
-
     def get_output_embeddings(self):
         return self.cls.predictions.decoder
 
-    @can_return_tuple
-    def forward(self, input_ids=None, token_type_ids=None, position_ids=None, inputs_embeds=None, labels=None, **kwargs):
-        encoded = self.fnet(
-            input_ids=input_ids, token_type_ids=token_type_ids, position_ids=position_ids,
-            inputs_embeds=inputs_embeds, **kwargs,
-        )
+    def _predict(self, encoded, labels):
         logits = self.cls.predictions(encoded.last_hidden_state)
         return MaskedLMOutput(
             logits=logits, hidden_states=encoded.hidden_states,
             loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
         )
+
+
+class FNetForSequenceClassification(FNetTaskModel):
+    objective = Objective.SEQUENCE_CLASSIFICATION
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.dropout = nn.Dropout(config.hidden_dropout_prob)
+        self.classifier = nn.Linear(config.hidden_size, config.labels)
+        self.post_init()
+
+    def _predict(self, encoded, labels):
+        logits = self.classifier(self.dropout(encoded.pooler_output))
+        loss = None if labels is None else self.loss_function(labels=labels, pooled_logits=logits, config=self.config)
+        return SequenceClassifierOutput(logits=logits, loss=loss, hidden_states=encoded.hidden_states)

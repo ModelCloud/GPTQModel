@@ -33,17 +33,35 @@ class FNetQModel(BaseQModel):
     lm_head = None
 
 
-class FNetMaskedLMQModel(FNetQModel):
+class FNetTaskQModel(FNetQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = frozenset()
+
+    module_tree = ["fnet", *FNetQModel.module_tree]
+    calibration_device_modules = ("fnet.embeddings",)
+
+
+class FNetMaskedLMQModel(FNetTaskQModel):
     TRAITS = frozenset({caps.TRAIT.TEXT})
     SUPPORTS = frozenset()
 
     loader = replace(FNetQModel.loader, model_class="gptqmodel.models.ports.fnet.modeling.FNetForMaskedLM")
-    module_tree = ["fnet", *FNetQModel.module_tree]
-    calibration_device_modules = ("fnet.embeddings",)
     lm_head = "cls.predictions.decoder"
 
 
+class FNetSequenceQModel(FNetTaskQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = frozenset()
+
+    loader = replace(
+        FNetQModel.loader, model_class="gptqmodel.models.ports.fnet.modeling.FNetForSequenceClassification",
+    )
+    lm_head = "classifier"
+
+
 def fnet_definition(architectures):
+    if architectures == ["FNetForSequenceClassification"]:
+        return FNetSequenceQModel
     if architectures == ["FNetForMaskedLM"]:
         return FNetMaskedLMQModel
     if not architectures or architectures == ["FNetModel"]:
