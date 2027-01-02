@@ -6,6 +6,7 @@ from ..deberta_v2.modeling import (
     DebertaV2Config,
     DebertaV2ForMaskedLM,
     DebertaV2ForSequenceClassification,
+    DebertaV2ForTokenClassification,
     DebertaV2Model,
 )
 
@@ -34,5 +35,10 @@ class DebertaForMaskedLM(DebertaV2ForMaskedLM):
 
 
 class DebertaForSequenceClassification(DebertaV2ForSequenceClassification):
+    config_class = DebertaConfig
+    encoder_class = DebertaModel
+
+
+class DebertaForTokenClassification(DebertaV2ForTokenClassification):
     config_class = DebertaConfig
     encoder_class = DebertaModel
