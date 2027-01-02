@@ -88,6 +88,10 @@ class CompressedCacheMixin:
             record = page.layers.get(stream)
             width = page_span + candidates
             if record is None:
+                # A page-aligned full write starts at local group zero and
+                # leaves no tail for decode. Keep growth below for later writes.
+                if query_length == self.page_size and req.position % self.page_size == 0 and candidates:
+                    width = candidates
                 record = _CompressedPage(first.clone(), first.clone(), values.new_zeros((width, *values.shape[1:])))
                 page.layers[stream] = record
             elif width > record.values.size(0):
