@@ -3,6 +3,7 @@
 """Bidirectional X-MOD with per-example language adapters."""
 
 import torch
+from torch import nn
 
 from ..bert_decoders.configuration import XmodConfig
 from ..bert_decoders.modeling import _Backbone
@@ -10,6 +11,7 @@ from ..native.roberta.modeling_roberta import (
     RobertaClassificationHead,
     RobertaForMaskedLM,
     RobertaForSequenceClassification,
+    RobertaForTokenClassification,
     RobertaLMHead,
     RobertaModelBase,
     RobertaPooler,
@@ -54,37 +56,39 @@ class XmodModel(_Backbone):
         )
 
 
-class XmodForMaskedLM(RobertaForMaskedLM):
+class _XmodPrediction:
     config_class = XmodConfig
     no_split_modules = XmodModel.no_split_modules
 
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, lang_ids=None, labels=None, **kwargs):
+        return super().forward(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            position_ids=position_ids, inputs_embeds=inputs_embeds, lang_ids=lang_ids, labels=labels, **kwargs,
+        )
+
+
+class XmodForMaskedLM(_XmodPrediction, RobertaForMaskedLM):
     def __init__(self, config):
         RobertaModelBase.__init__(self, config)
         self.roberta = XmodModel(config, add_pooling_layer=False)
         self.lm_head = RobertaLMHead(config)
         self.post_init()
 
-    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
-                inputs_embeds=None, lang_ids=None, labels=None, **kwargs):
-        return super().forward(
-            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
-            position_ids=position_ids, inputs_embeds=inputs_embeds, lang_ids=lang_ids, labels=labels, **kwargs,
-        )
 
-
-class XmodForSequenceClassification(RobertaForSequenceClassification):
-    config_class = XmodConfig
-    no_split_modules = XmodModel.no_split_modules
-
+class XmodForSequenceClassification(_XmodPrediction, RobertaForSequenceClassification):
     def __init__(self, config):
         RobertaModelBase.__init__(self, config)
         self.roberta = XmodModel(config, add_pooling_layer=False)
         self.classifier = RobertaClassificationHead(config)
         self.post_init()
 
-    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
-                inputs_embeds=None, lang_ids=None, labels=None, **kwargs):
-        return super().forward(
-            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
-            position_ids=position_ids, inputs_embeds=inputs_embeds, lang_ids=lang_ids, labels=labels, **kwargs,
-        )
+
+class XmodForTokenClassification(_XmodPrediction, RobertaForTokenClassification):
+    def __init__(self, config):
+        RobertaModelBase.__init__(self, config)
+        self.roberta = XmodModel(config, add_pooling_layer=False)
+        probability = config.hidden_dropout_prob if config.classifier_dropout is None else config.classifier_dropout
+        self.dropout = nn.Dropout(probability)
+        self.classifier = nn.Linear(config.hidden_size, config.labels)
+        self.post_init()

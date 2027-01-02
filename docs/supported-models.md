@@ -919,6 +919,11 @@ For [mono-xm](https://huggingface.co/antoinelouis/mono-xm), tokenize each query
 and candidate passage as a pair and compare their single relevance scores.
 Use the language IDs from this checkpoint's own `languages` list.
 
+`XmodForTokenClassification` predicts labels at each token position.
+For [SwissBERT NER](https://huggingface.co/ZurichNLP/swissbert-ner), map
+scores to BIO tags using the checkpoint's `id2label` and exclude padding
+and special tokens. This checkpoint has four adapters.
+
 `XmodModel` returns token states and a pooled first-token representation.
 Provide one integer `lang_ids` entry per example during calibration and inference,
 or configure `default_language`. IDs index `config.languages` in checkpoint order.

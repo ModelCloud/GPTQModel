@@ -36,3 +36,10 @@ class XmodSequenceQModel(XmodEncoderQModel):
     module_tree = XmodDecoderQModel.module_tree
     calibration_device_modules = ("roberta.embeddings",)
     lm_head = "classifier.out_proj"
+
+
+class XmodTokenQModel(XmodSequenceQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+    loader = replace(XmodEncoderQModel.loader, model_class="gptqmodel.models.ports.xmod.XmodForTokenClassification")
+    lm_head = "classifier"
