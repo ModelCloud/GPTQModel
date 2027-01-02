@@ -53,7 +53,7 @@ def test_dense(tmp_path):
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 @pytest.mark.parametrize("architecture", [
     "SqueezeBertModel", "SqueezeBertForMaskedLM", "SqueezeBertForSequenceClassification",
-    "SqueezeBertForTokenClassification",
+    "SqueezeBertForTokenClassification", "SqueezeBertForQuestionAnswering",
 ])
 def test_reloads(tmp_path, method, architecture):
     _, prepared, words = checkpoint(tmp_path, architecture)
@@ -141,4 +141,16 @@ def test_token_classifier(tmp_path):
     labels = torch.tensor([[-100, 1, 0, 2, -100, -100], [-100, 2, 1, 0, 2, -100]])
     actual, expected = model(**words, labels=labels), reference(**words, labels=labels)
     torch.testing.assert_close(actual.logits, expected.logits)
+    torch.testing.assert_close(actual.loss, expected.loss)
+
+
+@torch.inference_mode()
+def test_span_prediction(tmp_path):
+    architecture = "SqueezeBertForQuestionAnswering"
+    reference, prepared, words = checkpoint(tmp_path, architecture)
+    model = squeezebert_definition([architecture]).loader.load(prepared, attn_implementation="eager").eval()
+    positions = {"start_positions": torch.tensor([[1], [2]]), "end_positions": torch.tensor([[3], [4]])}
+    actual, expected = model(**words, **positions), reference(**words, **positions)
+    torch.testing.assert_close(actual.start_logits, expected.start_logits)
+    torch.testing.assert_close(actual.end_logits, expected.end_logits)
     torch.testing.assert_close(actual.loss, expected.loss)
