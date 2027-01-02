@@ -611,7 +611,7 @@ def local_model_loader_for_config(payload):
         from .definitions.data2vec_vision import data2vec_vision_definition
 
         return data2vec_vision_definition(payload.get("architectures")).loader
-    if payload.get("model_type") in ("camembert", "data2vec-text", "roc_bert", "xlm-roberta", "xmod"):
+    if payload.get("model_type") in ("big_bird", "camembert", "data2vec-text", "roc_bert", "xlm-roberta", "xmod"):
         from .auto import MODEL_MAP_CASEFOLD
 
         return MODEL_MAP_CASEFOLD[payload["model_type"]].for_architecture(

@@ -173,6 +173,12 @@ class BigBirdDecoderQModel(BertDecoderQModel):
 
     loader = _loader("BigBirdConfig", "BigBirdForCausalLM")
 
+    @classmethod
+    def encoder_tasks(cls):
+        from .big_bird import BIG_BIRD_TASKS
+
+        return BIG_BIRD_TASKS
+
 
 class RoFormerDecoderQModel(BertDecoderQModel):
     TRAITS = frozenset({caps.TRAIT.CAUSAL})

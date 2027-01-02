@@ -445,6 +445,7 @@ MODEL = vendored.MODEL | _entries({
     "musicgen_melody_decoder": "musicgen.MusicgenMelodyModel",
     "musicgen_decoder": "musicgen.MusicgenModel",
     "reformer": "reformer.ReformerModel",
+    "big_bird": "big_bird.modeling.BigBirdModel",
     "rembert": "rembert.modeling.RemBertModel",
     "roc_bert": "roc_bert.modeling.RoCBertModel",
     "nemotron": "decoder_variants.modeling.NemotronModel",

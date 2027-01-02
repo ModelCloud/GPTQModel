@@ -20,7 +20,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | mBART and mBART-50 translation, sequence classification, question answering and standalone decoder | `mbart` |
 | Beam | `beam` |
 | [BERT](#bert-next-sentence-prediction-and-pretraining) / BERT Generation / [Megatron-BERT](#megatron-bert-encoder) / [RemBERT](#rembert) / [RoCBert](#rocbert) | `bert`, `bert-generation`, `megatron-bert`, `rembert`, `roc_bert` |
-| BigBird / BigBird-Pegasus | `big_bird`, `bigbird_pegasus` |
+| [BigBird](#bigbird) / BigBird-Pegasus | `big_bird`, `bigbird_pegasus` |
 | [BioGPT](#biogpt) | `biogpt` |
 | BitNet | `bitnet` |
 | BlenderBot / BlenderBot Small | `blenderbot`, `blenderbot-small` |
@@ -1023,6 +1023,18 @@ For `XLMRobertaForMaskedLM`, tokenize text containing `<mask>` and read
 Pass the original token IDs as `labels` at those positions and `-100`
 elsewhere for loss. The vocabulary head stays dense and shares weights with
 the input embeddings when weight tying is enabled.
+
+### BigBird
+
+Load a standalone `BigBirdModel` export with its pooler for bidirectional features.
+The [Google BigBird base](https://huggingface.co/google/bigbird-roberta-base)
+release includes additional pretraining heads. Export the encoder separately
+and preserve its tokenizer. GPTQ and AWQ pack six projections per layer.
+
+For `block_sparse`, evaluation uses full attention on inputs of at most
+`(5 + 2 * num_random_blocks) * block_size` tokens. Longer inputs use sparse
+blocks with global endpoints. The choice is made for each batch. This path
+supports inference only. Causal checkpoints still require `original_full`.
 
 ### BERT encoder and task heads
 
