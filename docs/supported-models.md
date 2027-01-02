@@ -631,6 +631,10 @@ For sequence classification, load `DebertaForSequenceClassification` and pass on
 per example. The pooler and classifier stay dense. Use the checkpoint label map to interpret
 the logits. Regression checkpoints return a single score per example.
 
+For token classification, `DebertaForTokenClassification` returns logits shaped
+`[batch, tokens, labels]`. The classifier stays dense. Use `-100` in the labels to exclude
+padding or special tokens from the loss.
+
 ### DeBERTa-v2 multiple choice
 
 Use `DebertaV2ForMultipleChoice` with eager attention and a non-convolutional encoder.
