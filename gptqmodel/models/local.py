@@ -399,6 +399,11 @@ def local_model_loader_for_config(payload):
 
         return DeformableDetrFeaturesQModel.loader
 
+    if payload.get("model_type") == "electra":
+        from .definitions.electra import electra_definition
+
+        return electra_definition(payload.get("architectures")).loader
+
     if payload.get("model_type") == "biogpt":
         from .definitions.biogpt import biogpt_definition
 

@@ -1,0 +1,4 @@
+GPT-QModel independently implements bidirectional ELECTRA using its BERT-family backbone.
+Architecture: https://arxiv.org/abs/2003.10555
+Validation: google/electra-small-discriminator at 7964615d0e87d3862556bbac0a8f531a3e9f694f
+and an isolated Transformers 5.26 reference.

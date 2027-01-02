@@ -169,6 +169,9 @@ class _Backbone(RobertaModelBase):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Specify exactly one of input_ids and inputs_embeds")
+        if not self.config.is_decoder:
+            use_cache = False
+            cache = None
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
             if encoder_hidden_states is not None:
@@ -202,7 +205,10 @@ class _Backbone(RobertaModelBase):
             hidden = self.embeddings_project(hidden)
         if self.has_embedding_hidden_mapping:
             hidden = self.encoder.embedding_hidden_mapping_in(hidden)
-        mask = create_causal_mask(self.config, hidden, attention_mask, cache, position_ids)
+        if self.config.is_decoder:
+            mask = create_causal_mask(self.config, hidden, attention_mask, cache, position_ids)
+        else:
+            mask = create_bidirectional_mask(self.config, hidden, attention_mask)
         if encoder_attention_mask is not None:
             encoder_attention_mask = create_bidirectional_mask(
                 self.config, hidden, encoder_attention_mask, encoder_hidden_states=encoder_hidden_states
