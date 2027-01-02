@@ -31,6 +31,7 @@ from gptqmodel.models.definitions.roberta_prelayernorm import (
 from gptqmodel.models.definitions.xlm_roberta_xl import (
     XLMRobertaXLEncoderQModel,
     XLMRobertaXLMaskedLMQModel,
+    XLMRobertaXLQuestionAnsweringQModel,
     XLMRobertaXLSequenceClassificationQModel,
     XLMRobertaXLTokenClassificationQModel,
     xlm_roberta_xl_definition,
@@ -95,6 +96,7 @@ def test_prelayernorm_encoder_plan():
 _XL_TASKS = {
     "XLMRobertaXLModel": XLMRobertaXLEncoderQModel,
     "XLMRobertaXLForMaskedLM": XLMRobertaXLMaskedLMQModel,
+    "XLMRobertaXLForQuestionAnswering": XLMRobertaXLQuestionAnsweringQModel,
     "XLMRobertaXLForTokenClassification": XLMRobertaXLTokenClassificationQModel,
     "XLMRobertaXLForSequenceClassification": XLMRobertaXLSequenceClassificationQModel,
 }
@@ -166,7 +168,7 @@ def test_prelayernorm_encoder_reference(tmp_path, checkpoint, attn):
         assert wrapper.model.dropout.p == checkpoint.dropout.p
         labels = batch["input_ids"] % 3
         outputs["labels"] = labels.masked_fill(batch["attention_mask"] == 0, -100)
-    elif architecture == "RobertaPreLayerNormForQuestionAnswering":
+    elif architecture in {"RobertaPreLayerNormForQuestionAnswering", "XLMRobertaXLForQuestionAnswering"}:
         assert wrapper.model.base_model.pooler is None
         outputs["start_positions"] = torch.tensor([[5], [99]])
         outputs["end_positions"] = torch.tensor([[6], [99]])
@@ -181,7 +183,7 @@ def test_prelayernorm_encoder_reference(tmp_path, checkpoint, attn):
     assert actual.keys() == expected.keys()
     for key in expected:
         torch.testing.assert_close(actual[key], expected[key])
-    if architecture == "RobertaPreLayerNormForQuestionAnswering":
+    if architecture in {"RobertaPreLayerNormForQuestionAnswering", "XLMRobertaXLForQuestionAnswering"}:
         values = wrapper.model(
             batch["input_ids"], batch["attention_mask"], torch.zeros_like(batch["input_ids"]), return_dict=False,
         )

@@ -903,6 +903,10 @@ to keep the tied prediction biases at the same precision.
 
 ### XLM-RoBERTa XL
 
+For extractive question answering, load an `XLMRobertaXLForQuestionAnswering`
+checkpoint. Pass paired questions and passages and read `start_logits` and
+`end_logits` from the dense span projection.
+
 For token classification, load an `XLMRobertaXLForTokenClassification`
 checkpoint. The dense classifier scores each token separately. Use `-100`
 to exclude padding or other positions from the loss.

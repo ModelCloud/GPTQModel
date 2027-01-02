@@ -200,3 +200,14 @@ class XLMRobertaXLForTokenClassification(RobertaPreLayerNormForTokenClassificati
     config_class = XLMRobertaXLConfig
     backbone_class = XLMRobertaXLModel
     base_model_prefix = "roberta"
+
+
+class XLMRobertaXLForQuestionAnswering(RobertaPreLayerNormForQuestionAnswering):
+    objective = Objective.QUESTION_ANSWERING
+    config_class = XLMRobertaXLConfig
+    base_model_prefix = "roberta"
+
+    def _build_base_model(self, config):
+        if config.labels != 2:
+            raise ValueError("XLM-RoBERTa XL requires two span labels")
+        return XLMRobertaXLModel(config, add_pooling_layer=False)
