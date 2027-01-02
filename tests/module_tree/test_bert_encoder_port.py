@@ -23,6 +23,7 @@ from gptqmodel.models.definitions.bert import (
     BertMaskedLMQModel,
     BertNSPQModel,
     BertPreTrainingQModel,
+    BertSequenceClassificationQModel,
     bert_definition,
 )
 from gptqmodel.models.definitions.bert_decoders import BertDecoderQModel
@@ -33,6 +34,7 @@ from gptqmodel.models.ports.bert.modeling import (
     BertForMaskedLM,
     BertForNextSentencePrediction,
     BertForPreTraining,
+    BertForSequenceClassification,
     BertModel,
 )
 
@@ -46,6 +48,7 @@ _PROJECTIONS = {"attention.self.q", "attention.self.k", "attention.self.v", "att
     (BertForMaskedLM, BertMaskedLMQModel, 204),
     (BertForNextSentencePrediction, BertNSPQModel, 201),
     (BertForPreTraining, BertPreTrainingQModel, 208),
+    (BertForSequenceClassification, BertSequenceClassificationQModel, 201),
 ])
 def test_bert_encoder_plan(architecture, definition, tensors):
     assert bert_definition(["BertLMHeadModel"]) is BertDecoderQModel
@@ -62,7 +65,26 @@ def test_bert_encoder_plan(architecture, definition, tensors):
         architecture(BertConfig(is_decoder=True))
 
 
-@pytest.fixture(params=["BertModel", "BertForMaskedLM", "BertForNextSentencePrediction", "BertForPreTraining"])
+@pytest.mark.parametrize("labels, count, dropout", [
+    (torch.tensor([1.5, -0.25]), 1, 0.0),
+    (torch.tensor([[1., 0., 1.], [0., 1., 1.]]), 3, None),
+])
+def test_bert_sequence_loss(labels, count, dropout):
+    config = BertConfig(vocab_size=16, hidden_size=16, intermediate_size=32, num_attention_heads=2,
+                        num_hidden_layers=1, num_labels=count, hidden_dropout_prob=0.2, classifier_dropout=dropout)
+    model = BertForSequenceClassification(config).eval()
+    assert model.dropout.p == (0.2 if dropout is None else dropout)
+    output = model(input_ids=torch.tensor([[2, 5, 3], [2, 6, 3]]), labels=labels)
+    if count == 1:
+        expected = torch.nn.functional.mse_loss(output.logits.squeeze(-1), labels)
+    else:
+        expected = torch.nn.functional.binary_cross_entropy_with_logits(output.logits, labels)
+    torch.testing.assert_close(output.loss, expected)
+
+
+@pytest.fixture(params=[
+    "BertModel", "BertForMaskedLM", "BertForNextSentencePrediction", "BertForPreTraining", "BertForSequenceClassification",
+])
 def checkpoint(tmp_path, request):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
     settings = {"vocab_size": 32, "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 4,
