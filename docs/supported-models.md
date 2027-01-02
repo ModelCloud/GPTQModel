@@ -783,6 +783,12 @@ dimensions.
 
 ### UDOP
 
+For document features, load a standalone `UdopModel` checkpoint. Supply
+`decoder_input_ids` with the document inputs and read `last_hidden_state`
+for the decoder or `encoder_last_hidden_state` for the fused document.
+This architecture stores separate sequence bias tables and has no generation
+head. GPTQ and plain AWQ quantize ten projections per decoder block.
+
 UDOP reads page images with word-level bounding boxes and generates answers
 to document questions. Large uses a 224-pixel canvas and Large-512 uses a
 512-pixel canvas. Tokenicer aligns OCR words and boxes to input tokens and
