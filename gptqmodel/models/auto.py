@@ -418,7 +418,7 @@ from .definitions.convnext import ConvNextFeaturesQModel, ConvNextQModel, ConvNe
 from .definitions.hiera import HieraQModel, hiera_definition  # noqa: E402
 from .definitions.sam import SamHQQModel, SamHQVisionQModel, SamQModel, SamVisionQModel  # noqa: E402
 from .definitions.sam2 import Sam2QModel, Sam2VisionQModel  # noqa: E402
-from .definitions.seggpt import SegGptQModel  # noqa: E402
+from .definitions.seggpt import SegGptFeaturesQModel, SegGptQModel  # noqa: E402
 from .definitions.vitmatte import VitMatteQModel  # noqa: E402
 from .definitions.vitpose import VitPoseBackboneQModel, VitPoseQModel  # noqa: E402
 from .definitions.mobilevit import MobileViTQModel, mobilevit_definition  # noqa: E402
@@ -1514,6 +1514,8 @@ def select_model_definition(model_type: str, config) -> type:
         return Mask2FormerFeaturesQModel
     if model_type == "glpn":
         return glpn_definition(getattr(config, "architectures", None))
+    if model_type == "seggpt" and getattr(config, "architectures", None) == ["SegGptModel"]:
+        return SegGptFeaturesQModel
     if model_type == "segformer":
         return segformer_definition(getattr(config, "architectures", None))
 

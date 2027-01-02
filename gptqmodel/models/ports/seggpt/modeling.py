@@ -100,7 +100,14 @@ class SegGptOutput(ModelOutput):
     pred_masks: torch.Tensor | None = None
 
 
-class SegGptForImageSegmentation(TypedModelBase):
+@dataclass
+class SegGptEncoderOutput(ModelOutput):
+    last_hidden_state: torch.Tensor | None = None
+    hidden_states: tuple | None = None
+    intermediate_hidden_states: tuple | None = None
+
+
+class SegGptBase(TypedModelBase):
     config_class = SegGptConfig
     main_input_name = "pixel_values"
     input_modalities = ("image",)
@@ -112,11 +119,76 @@ class SegGptForImageSegmentation(TypedModelBase):
         self.encoder = nn.Module()
         self.encoder.layers = nn.ModuleList(PromptLayer(config, i) for i in range(config.layers_hidden))
         self.encoder.layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.decoder = MaskDecoder(config)
-        self.post_init()
 
     def get_input_embeddings(self):
         return self.embeddings.patch_embeddings.projection
+
+    def _encode(
+        self,
+        pixel_values,
+        prompt_pixel_values,
+        prompt_masks,
+        embedding_type=None,
+        bool_masked_pos=None,
+        feature_ensemble=False,
+        labels=None,
+        output_hidden_states=False,
+    ):
+        if labels is not None or bool_masked_pos is not None:
+            raise NotImplementedError("SegGPT supports inference with the query half masked")
+        if embedding_type not in (None, "instance", "semantic"):
+            raise ValueError("Expected instance or semantic prompt type")
+        if (
+            pixel_values.shape != prompt_pixel_values.shape
+            or pixel_values.shape != prompt_masks.shape
+            or pixel_values.shape[1:] != (3, self.config.image_size[1], self.config.image_size[1])
+        ):
+            raise ValueError("Expected matching batches of square RGB images and prompt masks")
+        x = self.embeddings(pixel_values, prompt_pixel_values, prompt_masks, embedding_type)
+        states = [x] if output_hidden_states else None
+        features = []
+        for i, layer in enumerate(self.encoder.layers):
+            x = layer(x, feature_ensemble=feature_ensemble) if feature_ensemble else layer(x)
+            if states is not None:
+                states.append(x)
+            if i in self.config.intermediate_hidden_state_indices:
+                features.append(self.encoder.layernorm(x))
+        return SegGptEncoderOutput(
+            last_hidden_state=x,
+            hidden_states=tuple(states) if states is not None else None,
+            intermediate_hidden_states=tuple(features),
+        )
+
+
+class SegGptModel(SegGptBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(
+        self,
+        pixel_values,
+        prompt_pixel_values,
+        prompt_masks,
+        bool_masked_pos=None,
+        feature_ensemble=False,
+        embedding_type=None,
+        labels=None,
+        output_hidden_states=None,
+        **kwargs,
+    ):
+        return self._encode(
+            pixel_values, prompt_pixel_values, prompt_masks, embedding_type, bool_masked_pos, feature_ensemble, labels,
+            output_hidden_states=self.config.output_hidden_states if output_hidden_states is None else output_hidden_states,
+        )
+
+
+class SegGptForImageSegmentation(SegGptBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.decoder = MaskDecoder(config)
+        self.post_init()
 
     @can_return_tuple
     def forward(
@@ -130,20 +202,7 @@ class SegGptForImageSegmentation(TypedModelBase):
         labels=None,
         **kwargs,
     ):
-        if labels is not None or bool_masked_pos is not None:
-            raise NotImplementedError("SegGPT supports inference with the query half masked")
-        if embedding_type not in (None, "instance", "semantic"):
-            raise ValueError("Expected instance or semantic prompt type")
-        if (
-            pixel_values.shape != prompt_pixel_values.shape
-            or pixel_values.shape != prompt_masks.shape
-            or pixel_values.shape[1:] != (3, self.config.image_size[1], self.config.image_size[1])
-        ):
-            raise ValueError("Expected matching batches of square RGB images and prompt masks")
-        x = self.embeddings(pixel_values, prompt_pixel_values, prompt_masks, embedding_type)
-        features = []
-        for i, layer in enumerate(self.encoder.layers):
-            x = layer(x, feature_ensemble=feature_ensemble) if feature_ensemble else layer(x)
-            if i in self.config.intermediate_hidden_state_indices:
-                features.append(self.encoder.layernorm(x))
-        return SegGptOutput(pred_masks=self.decoder(features))
+        output = self._encode(
+            pixel_values, prompt_pixel_values, prompt_masks, embedding_type, bool_masked_pos, feature_ensemble, labels,
+        )
+        return SegGptOutput(pred_masks=self.decoder(output.intermediate_hidden_states))
