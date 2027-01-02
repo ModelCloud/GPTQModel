@@ -5,7 +5,13 @@ from torch import nn
 from gptqmodel_torch.activations import ACT2FN
 
 from ..native.roberta.modeling_roberta import RobertaModelBase
-from ..runtime import MaskedLMOutput, SequenceClassifierOutput, TokenClassifierOutput, can_return_tuple
+from ..runtime import (
+    GenericForQuestionAnswering,
+    MaskedLMOutput,
+    SequenceClassifierOutput,
+    TokenClassifierOutput,
+    can_return_tuple,
+)
 from ..runtime.loss import aligned_cross_entropy
 from .configuration import RoFormerConfig
 from .modeling import BertPredictionHead, _Backbone
@@ -112,4 +118,17 @@ class RoFormerForTokenClassification(RoFormerModelBase):
         return TokenClassifierOutput(
             loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
             logits=logits, hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
+
+
+class RoFormerForQuestionAnswering(GenericForQuestionAnswering, RobertaModelBase):
+    config_class = RoFormerConfig
+    base_model_prefix = "roformer"
+    base_model_class = RoFormerModel
+
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, inputs_embeds=None,
+                start_positions=None, end_positions=None, **kwargs):
+        return super().forward(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            inputs_embeds=inputs_embeds, start_positions=start_positions, end_positions=end_positions, **kwargs,
         )
