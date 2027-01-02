@@ -13,6 +13,7 @@ from ..runtime import (
     can_return_tuple,
 )
 from ..runtime.loss import aligned_cross_entropy
+from ..runtime.multiple_choice import flatten_choices, multiple_choice_output
 
 
 class Data2VecTextModel(RobertaModel):
@@ -24,9 +25,9 @@ class Data2VecTextModelBase(RobertaModelBase):
     config_class = Data2VecTextConfig
     base_model_prefix = "data2vec_text"
 
-    def __init__(self, config):
+    def __init__(self, config, add_pooling_layer=False):
         super().__init__(config)
-        self.data2vec_text = Data2VecTextModel(config, add_pooling_layer=False)
+        self.data2vec_text = Data2VecTextModel(config, add_pooling_layer=add_pooling_layer)
 
     def get_input_embeddings(self):
         return self.data2vec_text.get_input_embeddings()
@@ -119,3 +120,19 @@ class Data2VecTextForQuestionAnswering(GenericForQuestionAnswering, RobertaModel
             position_ids=position_ids, inputs_embeds=inputs_embeds, start_positions=start_positions,
             end_positions=end_positions, **kwargs,
         )
+
+
+class Data2VecTextForMultipleChoice(Data2VecTextModelBase):
+    def __init__(self, config):
+        super().__init__(config, add_pooling_layer=True)
+        self.dropout = nn.Dropout(config.hidden_dropout_prob)
+        self.classifier = nn.Linear(config.hidden_size, 1)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, token_type_ids=None, attention_mask=None, labels=None,
+                position_ids=None, inputs_embeds=None, **kwargs):
+        choices, inputs = flatten_choices(input_ids, attention_mask, token_type_ids, position_ids, inputs_embeds)
+        encoded = self.data2vec_text(**inputs, **kwargs)
+        scores = self.classifier(self.dropout(encoded.pooler_output))
+        return multiple_choice_output(scores, choices, encoded, labels)

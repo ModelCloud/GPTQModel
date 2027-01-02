@@ -115,6 +115,7 @@ class Data2VecTextDecoderQModel(RobertaDecoderQModel):
         from .data2vec_text import (
             Data2VecTextEncoderQModel,
             Data2VecTextMaskedLMQModel,
+            Data2VecTextMultipleChoiceQModel,
             Data2VecTextQAQModel,
             Data2VecTextSequenceQModel,
             Data2VecTextTokenQModel,
@@ -126,6 +127,7 @@ class Data2VecTextDecoderQModel(RobertaDecoderQModel):
             "Data2VecTextForSequenceClassification": Data2VecTextSequenceQModel,
             "Data2VecTextForTokenClassification": Data2VecTextTokenQModel,
             "Data2VecTextForQuestionAnswering": Data2VecTextQAQModel,
+            "Data2VecTextForMultipleChoice": Data2VecTextMultipleChoiceQModel,
         }
 
 
