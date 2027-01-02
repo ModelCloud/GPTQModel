@@ -189,9 +189,10 @@ class BertPredictionModelBase(BertModelBase):
 
 
 class BertForMaskedLM(BertPredictionModelBase):
+    add_pooling_layer = False
     objective = Objective.MASKED_LM
     def __init__(self, config):
-        super().__init__(config, add_pooling_layer=False)
+        super().__init__(config, add_pooling_layer=self.add_pooling_layer)
         self.post_init()
 
     @can_return_tuple

@@ -8,6 +8,7 @@ from torch.nn import functional as F
 from gptqmodel.capabilities import EAGER
 
 from ..bert.checkpoint import checkpoint_key
+from ..bert.modeling import BertForMaskedLM
 from ..bert_decoders.configuration import BigBirdConfig
 from ..native.roberta.modeling_roberta import (
     RobertaEmbeddings,
@@ -158,3 +159,10 @@ class BigBirdModel(RobertaModelBase):
         hidden = hidden[:, :length]
         pooled = self.pooler(hidden[:, 0]).tanh() if self.pooler is not None else None
         return BaseModelOutputWithPooling(last_hidden_state=hidden, pooler_output=pooled)
+
+
+class BigBirdForMaskedLM(BertForMaskedLM):
+    add_pooling_layer = True
+    config_class = BigBirdConfig
+    backbone_class = BigBirdModel
+    attn_features = EAGER

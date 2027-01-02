@@ -19,4 +19,18 @@ class BigBirdEncoderQModel(RobertaEncoderQModel):
     )
 
 
-BIG_BIRD_TASKS = {"BigBirdModel": BigBirdEncoderQModel}
+class BigBirdMaskedQModel(BigBirdEncoderQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.EAGER
+    loader = replace(
+        BigBirdEncoderQModel.loader, model_class="gptqmodel.models.ports.big_bird.modeling.BigBirdForMaskedLM",
+    )
+    module_tree = ["bert", *BigBirdEncoderQModel.module_tree]
+    calibration_device_modules = ("bert.embeddings", "bert.pooler", "cls")
+    lm_head = "cls.predictions.decoder"
+
+
+BIG_BIRD_TASKS = {
+    "BigBirdModel": BigBirdEncoderQModel,
+    "BigBirdForMaskedLM": BigBirdMaskedQModel,
+}
