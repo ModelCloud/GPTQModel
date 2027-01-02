@@ -5,6 +5,7 @@ from ..bert_decoders.configuration import CamembertConfig
 from ..native.roberta.modeling_roberta import (
     RobertaForMaskedLM,
     RobertaForSequenceClassification,
+    RobertaForTokenClassification,
     RobertaModel,
 )
 
@@ -18,4 +19,8 @@ class CamembertForMaskedLM(RobertaForMaskedLM):
 
 
 class CamembertForSequenceClassification(RobertaForSequenceClassification):
+    config_class = CamembertConfig
+
+
+class CamembertForTokenClassification(RobertaForTokenClassification):
     config_class = CamembertConfig
