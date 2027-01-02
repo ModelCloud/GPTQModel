@@ -505,6 +505,7 @@ from .definitions.mamba_ssm import Mamba2QModel, MambaQModel  # noqa: E402
 from .definitions.mellum import MellumQModel  # noqa: E402
 from .definitions.modernbert import ModernBertQModel, modernbert_definition  # noqa: E402
 from .definitions.modernbert_decoder import ModernBertDecoderQModel, modernbert_decoder_definition  # noqa: E402
+from .definitions.xlm_roberta_xl import xlm_roberta_xl_definition  # noqa: E402
 from .definitions.roberta_prelayernorm import roberta_prelayernorm_definition  # noqa: E402
 from .definitions.roformer import roformer_definition  # noqa: E402
 from .definitions.moshi import MoshiQModel  # noqa: E402
@@ -1688,6 +1689,7 @@ DEFINITION_ROUTES = {
     "wavlm": by_head(wavlm_definition),
     "whisper": by_head(whisper_definition),
     "xlm-roberta": by_decoder(),
+    "xlm-roberta-xl": by_decoder(xlm_roberta_xl_definition),
     "yolos": exact_head({
         "YolosModel": YolosFeaturesQModel,
     }),

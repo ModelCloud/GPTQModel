@@ -18,7 +18,7 @@ from gptqmodel import (
     PlacementConfig,
     SDPAttn,
 )
-from gptqmodel.models.definitions.bert_decoders import RobertaPreLayerNormDecoderQModel
+from gptqmodel.models.definitions.bert_decoders import RobertaPreLayerNormDecoderQModel, XLMRobertaXLDecoderQModel
 from gptqmodel.models.definitions.roberta_prelayernorm import (
     RobertaPreLayerNormEncoderQModel,
     RobertaPreLayerNormMaskedLMQModel,
@@ -28,12 +28,15 @@ from gptqmodel.models.definitions.roberta_prelayernorm import (
     RobertaPreLayerNormTokenClassificationQModel,
     roberta_prelayernorm_definition,
 )
+from gptqmodel.models.definitions.xlm_roberta_xl import XLMRobertaXLEncoderQModel, xlm_roberta_xl_definition
 from gptqmodel.models.local import local_model_loader_for_config
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.bert.checkpoint import checkpoint_key
 from gptqmodel.models.ports.bert_decoders.roberta_prelayernorm import (
     RobertaPreLayerNormConfig,
     RobertaPreLayerNormModel,
+    XLMRobertaXLConfig,
+    XLMRobertaXLModel,
 )
 
 
@@ -49,6 +52,21 @@ _TASKS = {
     "RobertaPreLayerNormForSequenceClassification": RobertaPreLayerNormSequenceClassificationQModel,
     "RobertaPreLayerNormForTokenClassification": RobertaPreLayerNormTokenClassificationQModel,
 }
+
+
+def test_xlm_roberta_xl_encoder_plan():
+    architecture = ["XLMRobertaXLModel"]
+    assert xlm_roberta_xl_definition(architecture) is XLMRobertaXLEncoderQModel
+    assert xlm_roberta_xl_definition(architecture, is_decoder=True) is XLMRobertaXLDecoderQModel
+    assert xlm_roberta_xl_definition(architecture, add_cross_attention=True) is XLMRobertaXLDecoderQModel
+    assert xlm_roberta_xl_definition(["XLMRobertaXLForCausalLM"]) is XLMRobertaXLDecoderQModel
+    with torch.device("meta"):
+        model = XLMRobertaXLModel(XLMRobertaXLConfig())
+    assert len(model.state_dict()) == 583
+    plan = ModulePlan.from_tree(XLMRobertaXLEncoderQModel.module_tree)
+    for layer in model.encoder.layer:
+        owners = {key.rpartition(".")[0] for key in layer.state_dict()}
+        assert {name for name in owners if plan.find(name).quantize} == _PROJECTIONS
 
 
 def test_prelayernorm_encoder_plan():
@@ -68,10 +86,14 @@ def test_prelayernorm_encoder_plan():
         RobertaPreLayerNormModel(RobertaPreLayerNormConfig(is_decoder=True))
 
 
-@pytest.fixture(params=list(_TASKS))
+_ENCODER_TASKS = {**_TASKS, "XLMRobertaXLModel": XLMRobertaXLEncoderQModel}
+
+
+@pytest.fixture(params=list(_ENCODER_TASKS))
 def checkpoint(tmp_path, request):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
-    config = oracle.RobertaPreLayerNormConfig(
+    config_cls = oracle.XLMRobertaXLConfig if request.param == "XLMRobertaXLModel" else oracle.RobertaPreLayerNormConfig
+    config = config_cls(
         vocab_size=32, hidden_size=32, num_hidden_layers=2, num_attention_heads=4,
         intermediate_size=64, max_position_embeddings=32, type_vocab_size=1, attn_implementation="eager",
     )
@@ -114,7 +136,7 @@ def test_prelayernorm_encoder_reference(tmp_path, checkpoint, attn):
     options["attn"] = attn
     wrapper = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), **options)
     architecture = checkpoint.config.architectures[0]
-    assert type(wrapper) is _TASKS[architecture]
+    assert type(wrapper) is _ENCODER_TASKS[architecture]
     assert local_model_loader_for_config(json.loads((tmp_path / "config.json").read_text())) is wrapper.loader
     batch = _batch(wrapper)
     outputs = {"output_hidden_states": True, "output_attentions": isinstance(attn, EagerAttn)}
@@ -169,8 +191,8 @@ def test_prelayernorm_encoder_round_trip(tmp_path, checkpoint, recipe):
     model.save(tmp_path / "packed")
     packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
     architecture = checkpoint.config.architectures[0]
-    assert type(packed) is _TASKS[architecture]
-    prefix = "" if architecture == "RobertaPreLayerNormModel" else "roberta_prelayernorm."
+    assert type(packed) is _ENCODER_TASKS[architecture]
+    prefix = "" if architecture in {"RobertaPreLayerNormModel", "XLMRobertaXLModel"} else "roberta_prelayernorm."
     if architecture == "RobertaPreLayerNormForMaskedLM":
         assert packed.model.get_output_embeddings().weight is packed.model.get_input_embeddings().weight
         assert packed.model.get_output_embeddings().bias is packed.model.lm_head.bias
