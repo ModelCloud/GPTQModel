@@ -10,6 +10,25 @@ block scale of every 16-column group is chosen by **Schur Replay**
 ([arXiv:2609.36654](https://arxiv.org/abs/2609.36654)) or by the max-scaled
 baseline. Activations keep the model's dtype.
 
+## E4M3 scale lookup
+
+NVFP4 uses the nearest grid entry during scale initialization, replay
+candidate selection, fallback rounding and scale encoding. The insertion
+index now becomes the upper endpoint. Deriving the predecessor first keeps
+both endpoints at the final entry for values above the grid. A strict
+distance comparison preserves the lower endpoint on ties.
+
+```mermaid
+flowchart TD
+    A[Find insertion indices] --> B[Before]
+    B --> C[Allocate separate lower and upper endpoints]
+    C --> D[Select while retaining indices and both distances]
+    A --> E[After]
+    E --> F[Derive lower endpoint and clamp both buffers in place]
+    F --> G[Compare distances and release both distance buffers]
+    G --> H[Select using the comparison mask]
+```
+
 ## E2M1 packing scratch
 
 After calibrated replay, the packer maps magnitudes to eight bins. Asking
