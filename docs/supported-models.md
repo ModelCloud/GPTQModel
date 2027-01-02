@@ -6850,6 +6850,10 @@ on subsequent loads.
 
 ### Longformer
 
+For sequence classification, load `LongformerForSequenceClassification`.
+The first token receives global attention by default. Pass an explicit
+`global_attention_mask` to override that choice during calibration and inference.
+
 For masked-token prediction, use a `LongformerForMaskedLM` checkpoint with its
 vocabulary projection. The original Longformer Base configuration omits
 `architectures`. Set it to `["LongformerForMaskedLM"]` in the local export

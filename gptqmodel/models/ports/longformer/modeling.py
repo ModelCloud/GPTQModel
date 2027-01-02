@@ -13,6 +13,7 @@ from ..led.attention import LEDAttn, LEDAttnMask
 from ..native.auto import NativeModelBase
 from ..native.roberta.configuration_roberta import RobertaConfig
 from ..native.roberta.modeling_roberta import (
+    RobertaClassificationHead,
     RobertaEmbeddings,
     RobertaFFNOutput,
     RobertaIntermediate,
@@ -23,6 +24,7 @@ from ..runtime import (
     BaseModelOutputWithPooling,
     MaskedLMOutput,
     OutputRecorder,
+    SequenceClassifierOutput,
     can_return_tuple,
     capture_outputs,
     merge_with_config_defaults,
@@ -179,5 +181,38 @@ class LongformerForMaskedLM(LongformerTaskModel):
         return LongformerMaskedLMOutput(
             loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
             logits=logits, hidden_states=output.hidden_states, attentions=output.attentions,
+            global_attentions=output.global_attentions,
+        )
+
+
+@dataclass
+class LongformerSequenceOutput(SequenceClassifierOutput):
+    global_attentions: tuple[torch.Tensor, ...] | None = None
+
+
+class LongformerForSequenceClassification(LongformerTaskModel):
+    objective = Objective.SEQUENCE_CLASSIFICATION
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.classifier = RobertaClassificationHead(config)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, global_attention_mask=None, token_type_ids=None,
+                position_ids=None, inputs_embeds=None, labels=None, **kwargs):
+        tokens = input_ids if input_ids is not None else inputs_embeds
+        if global_attention_mask is None and tokens is not None:
+            # Let the classifier token read the entire sequence, including distant windows.
+            global_attention_mask = torch.zeros(tokens.shape[:2], dtype=torch.bool, device=tokens.device)
+            global_attention_mask[:, :1] = True
+        output = self.longformer(
+            input_ids=input_ids, attention_mask=attention_mask, global_attention_mask=global_attention_mask,
+            token_type_ids=token_type_ids, position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
+        )
+        logits = self.classifier(output.last_hidden_state)
+        loss = None if labels is None else self.loss_function(labels=labels, pooled_logits=logits, config=self.config)
+        return LongformerSequenceOutput(
+            loss=loss, logits=logits, hidden_states=output.hidden_states, attentions=output.attentions,
             global_attentions=output.global_attentions,
         )
