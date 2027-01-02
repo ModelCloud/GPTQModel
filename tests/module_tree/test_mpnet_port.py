@@ -34,6 +34,8 @@ def checkpoint(path, architecture="MPNetModel", tied=True, num_labels=2):
     (path / "vocab.txt").write_text("\n".join(words) + "\n")
     (path / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "MPNetTokenizer"}))
     ids = torch.tensor([[0, 5, 6, 2, 1], [0, 6, 2, 1, 1]])
+    if architecture == "MPNetForMultipleChoice":
+        ids = torch.stack((ids, ids.flip(0)), dim=1)
     return reference, {"input_ids": ids, "attention_mask": ids.ne(1).long()}
 
 
@@ -114,7 +116,21 @@ def test_mpnet_answer_positions(tmp_path):
         torch.testing.assert_close(actual[key], expected[key])
 
 
+@torch.inference_mode()
+def test_mpnet_choice_order(tmp_path):
+    architecture = "MPNetForMultipleChoice"
+    reference, batch = checkpoint(tmp_path, architecture)
+    model = mpnet_definition([architecture]).loader.load(tmp_path, attn_implementation="eager").eval()
+    actual = model(**batch, labels=torch.tensor([0, 1]), output_hidden_states=True, output_attentions=True)
+    expected = reference(**batch, labels=torch.tensor([0, 1]), output_hidden_states=True, output_attentions=True)
+    for key in ("loss", "logits", "hidden_states", "attentions"):
+        torch.testing.assert_close(actual[key], expected[key])
+    swapped = model(**{key: value.flip(1) for key, value in batch.items()})
+    torch.testing.assert_close(swapped.logits, actual.logits.flip(1))
+
+
 @pytest.mark.parametrize("architecture", [
+    "MPNetForMultipleChoice",
     "MPNetForQuestionAnswering",
     "MPNetModel", "MPNetForMaskedLM", "MPNetForSequenceClassification", "MPNetForTokenClassification",
 ])

@@ -488,6 +488,10 @@ table, optional embedding projection and layer norms stay dense.
 
 ### MPNet encoder
 
+For [multiple-choice MPNet](https://huggingface.co/daze-unlv/microsoft-mpnet-base),
+supply token IDs and attention masks shaped `[batch, choices, tokens]` during
+calibration and inference. `MPNetForMultipleChoice` returns one score per choice.
+
 For extractive question answering, load an `MPNetForQuestionAnswering` checkpoint
 and pass the question and context as a pair. Select the answer span from the
 context using `start_logits` and `end_logits`. GPTQ and AWQ keep the span

@@ -64,7 +64,18 @@ class MPNetQuestionAnsweringQModel(MPNetQModel):
     lm_head = "qa_outputs"
 
 
+class MPNetMultipleChoiceQModel(MPNetTokenQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+    loader = replace(
+        MPNetQModel.loader, model_class="gptqmodel.models.ports.mpnet.modeling.MPNetForMultipleChoice",
+    )
+    calibration_device_modules = (*MPNetTokenQModel.calibration_device_modules, "mpnet.pooler")
+
+
 def mpnet_definition(architectures):
+    if architectures == ["MPNetForMultipleChoice"]:
+        return MPNetMultipleChoiceQModel
     if architectures == ["MPNetForQuestionAnswering"]:
         return MPNetQuestionAnsweringQModel
     if architectures == ["MPNetForTokenClassification"]:
