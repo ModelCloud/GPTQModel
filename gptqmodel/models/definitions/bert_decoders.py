@@ -84,6 +84,12 @@ class XLMRobertaDecoderQModel(RobertaDecoderQModel):
 
     loader = _loader("XLMRobertaConfig", "XLMRobertaForCausalLM")
 
+    @classmethod
+    def encoder_tasks(cls):
+        from .xlm_roberta import XLMRobertaEncoderQModel
+
+        return {"XLMRobertaModel": XLMRobertaEncoderQModel}
+
 
 class Data2VecTextDecoderQModel(RobertaDecoderQModel):
     TRAITS = frozenset({caps.TRAIT.CAUSAL})

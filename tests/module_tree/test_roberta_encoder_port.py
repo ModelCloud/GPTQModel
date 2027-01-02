@@ -17,7 +17,8 @@ from gptqmodel import (
     HubConfig,
     PlacementConfig,
 )
-from gptqmodel.models.definitions.bert_decoders import RobertaDecoderQModel
+from gptqmodel.models.auto import select_model_definition
+from gptqmodel.models.definitions.bert_decoders import RobertaDecoderQModel, XLMRobertaDecoderQModel
 from gptqmodel.models.definitions.roberta import (
     RobertaEncoderQModel,
     RobertaMaskedLMQModel,
@@ -25,12 +26,12 @@ from gptqmodel.models.definitions.roberta import (
     RobertaQuestionAnsweringQModel,
     RobertaSequenceClassificationQModel,
     RobertaTokenClassificationQModel,
-    roberta_definition,
 )
+from gptqmodel.models.definitions.xlm_roberta import XLMRobertaEncoderQModel
+from gptqmodel.models.local import local_model_loader_for_config
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.bert.checkpoint import checkpoint_key
 from gptqmodel.models.ports.native.roberta.modeling_roberta import (
-    RobertaConfig,
     RobertaForMaskedLM,
     RobertaForMultipleChoice,
     RobertaForQuestionAnswering,
@@ -38,6 +39,7 @@ from gptqmodel.models.ports.native.roberta.modeling_roberta import (
     RobertaForTokenClassification,
     RobertaModel,
 )
+from gptqmodel.models.ports.xlm_roberta.modeling import XLMRobertaModel
 
 
 _PROJECTIONS = {"attention.self.q", "attention.self.k", "attention.self.v", "attention.output.out",
@@ -51,6 +53,7 @@ _LABELS = {
 
 _CASES = [
     (RobertaModel, RobertaEncoderQModel, 199),
+    (XLMRobertaModel, XLMRobertaEncoderQModel, 199),
     (RobertaForMaskedLM, RobertaMaskedLMQModel, 204),
     (RobertaForMultipleChoice, RobertaMultipleChoiceQModel, 201),
     (RobertaForQuestionAnswering, RobertaQuestionAnsweringQModel, 199),
@@ -62,12 +65,16 @@ _CASES = [
 @pytest.mark.parametrize("architecture, definition, tensors", _CASES)
 def test_roberta_encoder_plan(architecture, definition, tensors):
     names = [architecture.__name__]
-    assert roberta_definition(names) is definition
-    assert roberta_definition(["RobertaForCausalLM"], is_decoder=True) is RobertaDecoderQModel
-    assert roberta_definition(names, is_decoder=True) is RobertaDecoderQModel
-    assert roberta_definition(names, add_cross_attention=True) is RobertaDecoderQModel
+    config = architecture.config_class(architectures=names)
+    assert select_model_definition(config.model_type, config) is definition
+    decoder = XLMRobertaDecoderQModel if architecture is XLMRobertaModel else RobertaDecoderQModel
+    for flags in ({"is_decoder": True}, {"add_cross_attention": True}, {"architectures": None},
+                  {"architectures": [decoder.loader.model_class.rsplit(".", 1)[-1]]}):
+        kwargs = {"architectures": names, **flags}
+        assert select_model_definition(config.model_type, architecture.config_class(**kwargs)) is decoder
+        assert local_model_loader_for_config({"model_type": config.model_type, **kwargs}) is decoder.loader
     with torch.device("meta"):
-        model = architecture(RobertaConfig())
+        model = architecture(config)
     assert len(model.state_dict()) == tensors
     plan = ModulePlan.from_tree(definition.module_tree)
     backbone = getattr(model, "roberta", model)
@@ -79,7 +86,8 @@ def test_roberta_encoder_plan(architecture, definition, tensors):
 @pytest.fixture(params=[architecture.__name__ for architecture, _, _ in _CASES])
 def checkpoint(tmp_path, request):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
-    config = oracle.RobertaConfig(
+    config_class = oracle.XLMRobertaConfig if request.param == "XLMRobertaModel" else oracle.RobertaConfig
+    config = config_class(
         vocab_size=32, hidden_size=32, num_hidden_layers=2, num_attention_heads=4,
         intermediate_size=64, max_position_embeddings=32, type_vocab_size=1, attn_implementation="eager",
     )
@@ -90,6 +98,18 @@ def checkpoint(tmp_path, request):
         torch.manual_seed(47)
         reference = getattr(oracle, request.param)(config).eval()
     reference.save_pretrained(tmp_path)
+    if request.param == "XLMRobertaModel":
+        from gptqmodel_torch.tokenization.engines.sentencepiece_model_pb2 import CONTROL, NORMAL, UNKNOWN, ModelProto
+
+        # XLM-R reserves padding outside the SentencePiece vocabulary.
+        proto = ModelProto()
+        proto.trainer_spec.unk_id = 0
+        for piece, kind in (("<unk>", UNKNOWN), ("<s>", CONTROL), ("</s>", CONTROL),
+                            ("▁hello", NORMAL), ("▁world", NORMAL)):
+            proto.pieces.add(piece=piece, score=-1.0, type=kind)
+        (tmp_path / "sentencepiece.bpe.model").write_bytes(proto.SerializeToString())
+        (tmp_path / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "XLMRobertaTokenizer"}))
+        return reference
     vocab = {"<s>": 0, "<pad>": 1, "</s>": 2, "<unk>": 3, "a": 4, "b": 5, "<mask>": 6}
     (tmp_path / "vocab.json").write_text(json.dumps(vocab))
     (tmp_path / "merges.txt").write_text("#version: 0.2\n")
@@ -102,6 +122,8 @@ def _options(dtype):
 
 
 def _batch(model):
+    if isinstance(model, XLMRobertaEncoderQModel):
+        return model.tokenizer(["hello world", "hello"], text_pair=["world", "hello"], padding=True, return_tensors="pt")
     if isinstance(model, RobertaMultipleChoiceQModel):
         pairs = model.tokenizer(
             ["a"] * 3 + ["b"] * 3, text_pair=["a", "b", "ab", "ba", "a", "b"], padding=True, return_tensors="pt",
@@ -116,9 +138,11 @@ def _batch(model):
 def test_roberta_encoder_reference(tmp_path, checkpoint):
     wrapper = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), **_options(torch.float32))
     architecture = checkpoint.config.architectures[0]
-    assert type(wrapper) is roberta_definition([architecture])
+    assert type(wrapper) is select_model_definition(checkpoint.config.model_type, checkpoint.config)
     batch = _batch(wrapper)
-    if architecture == "RobertaForMultipleChoice":
+    if architecture == "XLMRobertaModel":
+        assert batch["input_ids"].tolist() == [[0, 4, 5, 2, 2, 5, 2], [0, 4, 2, 2, 4, 2, 1]]
+    elif architecture == "RobertaForMultipleChoice":
         assert batch["input_ids"].shape == (2, 3, 7)
         assert batch["input_ids"][1, 0].tolist() == [0, 5, 2, 2, 5, 4, 2]
     elif architecture == "RobertaForQuestionAnswering":
@@ -163,7 +187,8 @@ def test_roberta_encoder_round_trip(tmp_path, checkpoint, recipe):
     if architecture in _LABELS:
         assert packed.model.config.id2label == checkpoint.config.id2label
         assert packed.model.config.label2id == checkpoint.config.label2id
-    prefix = "" if architecture == "RobertaModel" else "roberta."
+    assert packed.model.config.architectures == [architecture]
+    prefix = "" if architecture in ("RobertaModel", "XLMRobertaModel") else "roberta."
     if architecture == "RobertaForMaskedLM":
         head = packed.model.lm_head
         assert head.decoder.weight is packed.model.roberta.get_input_embeddings().weight

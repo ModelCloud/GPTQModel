@@ -657,6 +657,16 @@ six attention and feed-forward projections per layer. The embeddings,
 normalization layers and pooler stay dense. For autoregressive generation
 use `MegatronBertForCausalLM` with `is_decoder` enabled.
 
+### XLM-RoBERTa encoder
+
+Load an `XLMRobertaModel` checkpoint with `model = GPTQModel.load(path)`.
+Use `model.tokenizer(texts, text_pair=pairs, padding=True, return_tensors="pt")`
+for multilingual pairs. Pass the resulting token IDs and masks to the model
+and use the same input format for calibration. The native encoder returns
+`last_hidden_state` and `pooler_output`. GPTQ and AWQ pack six projections
+per layer and retain embeddings and the pooler in floating point.
+Decoder and cross-attention configurations keep the causal loader.
+
 ### BERT encoder and task heads
 
 For standalone `BertModel` checkpoints with a pooler, use `model = GPTQModel.load(path)`
