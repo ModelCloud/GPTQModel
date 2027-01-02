@@ -5063,6 +5063,15 @@
       }
     }
   },
+  "luke": {
+    "default": {
+      "layers": {
+        "encoder.layer": [
+        {"layers": "0-11", "groups": [{"source": "attention.self.v", "targets": ["attention.output.out"], "boundary": null, "feature": "attention.output.out", "status": "ok"}]}
+        ]
+      }
+    }
+  },
   "roberta": {
     "default": {
       "spec": {"overrides": {"is_decoder": true}},

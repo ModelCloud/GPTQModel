@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **549 registered model types**: **76 qualified** and **473 not
+accounts for all **550 registered model types**: **76 qualified** and **474 not
 qualified for the standard dense executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. The standard matrix
@@ -429,6 +429,7 @@ layout alone does not authorize it.
 | `longformer` | `LongformerQModel` | Local and global projections follow separate sparse attention paths. |
 | `longllama` | `LlamaQModel` | Package-owned LongLLaMA memory/cache port; fusion executor has not been qualified. |
 | `longt5` | `LongT5QModel` | LongT5 uses the split T5 decoder attention projections with learned relative bias and encoder memory. |
+| `luke` | `LukeQModel` | Definition does not opt this model type into projection fusion. |
 | `lw_detr` | `LwDetrQModel` | LW-DETR alternates local and global windows and has no fusion qualification. |
 | `lxmert` | `LxmertQModel` | LXMERT has no qualified fusion profile for its language encoder. |
 | `m2m_100` | `M2M100QModel` | M2M100 uses split decoder projections for self-attention and encoder cross-attention. |

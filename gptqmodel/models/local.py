@@ -534,6 +534,11 @@ def local_model_loader_for_config(payload):
 
         return T5TokenQModel.loader
 
+    if payload.get("model_type") == "luke":
+        from .definitions.luke import luke_definition
+
+        return luke_definition(payload.get("architectures")).loader
+
     if payload.get("model_type") == "modernbert":
         from .definitions.modernbert import modernbert_definition
 

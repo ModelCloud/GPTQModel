@@ -661,6 +661,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | Mistral / Mistral 3 / Mistral Large 4 / Ministral / Ministral 3 | `mistral`, `mistral3`, `mistral_large4`, `ministral3`, `ministral` |
 | Mixtral | `mixtral` |
 | MobileLLM | `mobilellm` |
+| LUKE | `luke` |
 | ModernBERT | `modernbert` |
 | ModernBERT Decoder | `modernbert-decoder` |
 | [Molmo2 4B / 8B](docs/supported-models.md#molmo2) | `molmo2` |

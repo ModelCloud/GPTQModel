@@ -358,6 +358,7 @@ def test_model_attn_symbols():
                 "bert.py", "ports/bert_decoders/adapters.py", "ports/bert_decoders/prenorm.py",
                 "ports/mobilebert/modeling.py",
                 "ports/convbert/__init__.py",
+                "ports/luke/modeling.py",
                 "ports/native/roberta/modeling_roberta.py",
             }
             for node in _long_attn_symbols(
