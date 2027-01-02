@@ -5831,6 +5831,11 @@ entity embeddings and the three extra pair-specific queries stay dense.
 
 ### SqueezeBERT
 
+For `SqueezeBertForQuestionAnswering`, tokenize the question and context as a
+pair with Tokenicer. Pass the attention mask and token type IDs alongside the
+input IDs. Use `start_logits` and `end_logits` to select an answer span within
+the context. Supply both token positions to compute the span loss.
+
 For `SqueezeBertForTokenClassification`, read one vector of logits per input
 token. Supply integer labels aligned to the input IDs and use `-100` for
 padding and other positions to exclude from the loss.

@@ -16,7 +16,13 @@ from ..native.roberta.modeling_roberta import (
     RobertaModelBase,
     RobertaPooler,
 )
-from ..runtime import MaskedLMOutput, SequenceClassifierOutput, TokenClassifierOutput, can_return_tuple
+from ..runtime import (
+    MaskedLMOutput,
+    QuestionAnsweringModelOutput,
+    SequenceClassifierOutput,
+    TokenClassifierOutput,
+    can_return_tuple,
+)
 from ..runtime.loss import aligned_cross_entropy
 
 
@@ -151,4 +157,32 @@ class SqueezeBertForTokenClassification(SqueezeBertClassifier):
         return TokenClassifierOutput(
             logits=logits, loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
             hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
+
+
+class SqueezeBertForQuestionAnswering(RobertaModelBase):
+    config_class = SqueezeBertConfig
+    base_model_prefix = "transformer"
+    objective = Objective.QUESTION_ANSWERING
+
+    def __init__(self, config):
+        super().__init__(config)
+        if config.labels != 2:
+            raise ValueError("SqueezeBERT span prediction requires two output scores")
+        self.transformer = SqueezeBertModel(config)
+        self.qa_outputs = nn.Linear(config.hidden_size, config.labels)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, start_positions=None, end_positions=None, **kwargs):
+        encoded = self.transformer(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
+        )
+        spans = self.qa_outputs(encoded.last_hidden_state)
+        start, end = (scores.contiguous() for scores in spans.unbind(-1))
+        return QuestionAnsweringModelOutput(
+            loss=self.loss_function(start, end, start_positions, end_positions, **kwargs),
+            start_logits=start, end_logits=end, hidden_states=encoded.hidden_states, attentions=encoded.attentions,
         )

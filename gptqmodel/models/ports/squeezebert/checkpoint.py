@@ -49,6 +49,7 @@ def prepare_squeezebert(source, destination):
     from .modeling import (
         SqueezeBertConfig,
         SqueezeBertForMaskedLM,
+        SqueezeBertForQuestionAnswering,
         SqueezeBertForSequenceClassification,
         SqueezeBertForTokenClassification,
         SqueezeBertModel,
@@ -58,6 +59,7 @@ def prepare_squeezebert(source, destination):
     config = SqueezeBertConfig.load(str(source), local_files_only=True)
     models = {cls.__name__: cls for cls in (
         SqueezeBertModel, SqueezeBertForMaskedLM, SqueezeBertForSequenceClassification, SqueezeBertForTokenClassification,
+        SqueezeBertForQuestionAnswering,
     )}
     weights = safetensors_load_file(source / "model.safetensors")
     # The original pretraining release carries both MLM and sentence-pair
