@@ -495,6 +495,7 @@ from .definitions.jetmoe import JetMoeQModel  # noqa: E402
 from .definitions.mamba_ssm import Mamba2QModel, MambaQModel  # noqa: E402
 from .definitions.mellum import MellumQModel  # noqa: E402
 from .definitions.modernbert_decoder import ModernBertDecoderQModel, modernbert_decoder_definition  # noqa: E402
+from .definitions.roformer import roformer_definition  # noqa: E402
 from .definitions.moshi import MoshiQModel  # noqa: E402
 from .definitions.moonshine import MoonshineQModel  # noqa: E402
 from .definitions.moonshine_streaming import MoonshineStreamingQModel  # noqa: E402
@@ -1536,6 +1537,8 @@ def select_model_definition(model_type: str, config) -> type:
         return BlipVQAQModel
     if model_type == "blip" and "BlipForImageTextRetrieval" in (getattr(config, "architectures", None) or ()):
         return BlipRetrievalQModel
+    if model_type == "roformer":
+        return roformer_definition(getattr(config, "architectures", None))
     if model_type == "hubert":
         return hubert_definition(getattr(config, "architectures", None))
     if model_type == "wav2vec2-conformer":
