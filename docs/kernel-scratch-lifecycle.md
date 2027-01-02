@@ -14603,6 +14603,222 @@ gradient suites.
 | Runtime contract | `KERNEL_FEATURE.GRAPH_CAPTURE` and compile levels unchanged; compiled CPU grad tests pass; no new environment switch or global state |
 | Selectability | Existing `backend=` selections and `dequantize_model` paths unchanged; forced dense fallback remains `backend="gptq_torch"` for unsupported shapes |
 
+## CPU int4pack residual packing and column unpack scratch
+
+The earlier CPU int4pack work bounded the dense affine tiles and the
+checkpoint/AVX512 row unpack windows, but five transient planes still grew
+with the full layer:
+
+1. **AWQ int4pack transform.** `pack_awq_int4_cpu`
+   (`gptqmodel/nn_modules/qlinear/_cpu_int4pack_layout.py`) built the whole
+   `[out_features, in_features]` int32 code operand before calling
+   `aten::_convert_weight_to_int4pack_for_cpu`. On a 2048 x 4096 layer that is
+   a 32 MiB plane beside the 4 MiB packed output.
+2. **Dense runtime decode.** `runtime_int4pack_dense_weight` decoded the whole
+   uint8 code plane before its bounded affine loop, holding a full
+   `[out_features, in_features]` code tensor beside the call-local weight.
+3. **Checkpoint rebuilds.** `rebuild_awq_qweight`,
+   `rebuild_avx512_awq_qweight` and `rebuild_avx512_qweight` materialised full
+   code, nibble-permutation, checkpoint-byte and packed-word planes at once.
+4. **HF int4 pack and inverse.** `pack_hf_int4` and
+   `avx512_checkpoint_bytes` (`torch_cpu_avx512.py`) allocated full nibble
+   reconstruction and transpose temporaries beside their output.
+5. **Planar column unpack.** `planar_unpack_cols` transposed the whole packed
+   input, ran the row decoder over the full unpacked plane, and transposed the
+   result again.
+
+The shipped paths tile each stage at block boundaries, write directly into the
+preallocated result where possible (`pack_awq_columns(..., out=...)`), and keep
+all other operands bitwise unchanged. `pack_gptq_int4_cpu`, the planar
+row/column packers, `planar_unpack_rows` and the AVX512 transformed decode were
+already bounded; `gptqmodel/utils/packing.py` only dispatches packers and has no
+full-plane staging, so it was left unchanged.
+
+### Old and new tensor lifecycle
+
+#### AWQ int4pack transform
+
+```mermaid
+flowchart LR
+    subgraph OLD_AWQ_PACK["Before: full int32 code plane"]
+        Q0["checkpoint qweight"] --> C0["shift into full<br/>int32 [out, in]"]
+        C0 --> O0["ATen int4pack op"]
+        O0 --> P0["packed uint8 [out, in/2]"]
+        C0 -.-> PEAK0["32 MiB code plane live"]
+        PEAK0 -.-> P0
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW_AWQ_PACK["After: ATen block-aligned code tiles"]
+        Q1["checkpoint qweight"] --> LOOP1{"output rows remain?"}
+        LOOP1 -- "yes" --> C1["shift bounded tile<br/>at most 8 MiB int32"]
+        C1 --> O1["ATen int4pack op"]
+        O1 --> COPY1["copy tile into preallocated<br/>packed uint8 result"]
+        COPY1 --> LOOP1
+        LOOP1 -- "no" --> P1["return packed"]
+        Q1 -. "unknown block probe" .-> F1["single full-plane fallback"]
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class F1 failure
+```
+
+#### Dense runtime decode and checkpoint rebuild
+
+```mermaid
+flowchart LR
+    subgraph OLD_DECODE["Before: full code plane"]
+        Q0["runtime qweight"] --> C0["int4pack_to_codes<br/>full uint8 [out, in]"]
+        C0 --> TILE0["bounded affine row tiles"]
+        S0["scales and qzeros"] --> TILE0
+        TILE0 --> W0["output weight [in, out]"]
+        Q0 -.-> R0["checkpoint rebuild reads<br/>full code / byte planes"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW_DECODE["After: input-column windows and rebuild tiles"]
+        Q1["runtime qweight"] --> W1["input-column window<br/>at most 2 MiB uint8"]
+        W1 --> B1["_unpack_blocks_columns<br/>batched ATen block view"]
+        B1 --> TILE1["contiguous affine row tile"]
+        S1["group scale and zero row"] --> TILE1
+        TILE1 --> OUT1["write contiguous rows<br/>into output weight"]
+        Q1 -. "rebuild" .-> R1["output-group tile<br/>byte / code plane"]
+        R1 --> PACK1["pack_awq_columns into<br/>preallocated result slice"]
+    end
+```
+
+#### HF int4 pack and checkpoint inverse
+
+```mermaid
+flowchart LR
+    subgraph OLD_HF["Before: full nibble planes"]
+        C0["codes [out, in]"] --> L0["full low/high shift"]
+        L0 --> P0["full permute and copy"]
+        P0 --> O0["packed [out, in/2]"]
+        B0["packed"] --> R0["full low/high byte planes"]
+        R0 --> B0OUT["checkpoint bytes [out, in/2]"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW_HF["After: 32-row group tiles"]
+        C1["codes [out, in]"] --> T1["group tile of 32 rows"]
+        T1 --> L1["shift and permute tile"]
+        L1 --> P1["copy into packed result"]
+        P1 --> MORE1{"more groups?"}
+        MORE1 -- "yes" --> T1
+        MORE1 -- "no" --> OUT1["packed result"]
+        B1["packed"] --> RT1["checkpoint group tile"]
+        RT1 --> RB1["reconstruct low/high bytes"]
+        RB1 --> CP1["copy into checkpoint result"]
+        CP1 --> MORE2{"more groups?"}
+        MORE2 -- "yes" --> RT1
+    end
+```
+
+#### Planar column unpack
+
+```mermaid
+flowchart LR
+    subgraph OLD_PLANAR_COLS["Before: full transposes"]
+        P0["packed [rows, cols]"] --> T0["transpose + contiguous<br/>full copy"]
+        T0 --> U0["planar_unpack_rows"]
+        U0 --> R0["full unpacked plane"]
+        R0 --> T1["transpose + contiguous<br/>second full copy"]
+        T1 --> O0["result [rows, cols*32]"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW_PLANAR_COLS["After: direct row tiles"]
+        P1["packed [rows, cols]"] --> TILE1["row tile up to 8 MiB<br/>int32 result"]
+        TILE1 --> DEC1["decode each plane word<br/>in int32"]
+        DEC1 --> OUT1["write directly into<br/>preallocated result"]
+        OUT1 --> MORE1{"more rows?"}
+        MORE1 -- "yes" --> TILE1
+        MORE1 -- "no" --> DONE1["result [rows, cols*32]"]
+    end
+```
+
+| Mechanism | Before | After | Code |
+| --- | --- | --- | --- |
+| AWQ int4pack transform | Full int32 code plane (32 MiB at 2048x4096) | Block-aligned int32 tiles bounded to 8 MiB; fallback when block probe is unknown | `_cpu_int4pack_layout.py:pack_awq_int4_cpu` |
+| Dense runtime decode | Full uint8 code plane beside the bounded affine tiles | 2 MiB input-column window decoded through one batched ATen block view; output rows stay contiguous | `_cpu_int4pack_layout.py:runtime_int4pack_dense_weight`, `_unpack_blocks_columns` |
+| AWQ checkpoint rebuild | Full code plane plus full packed result | 4 MiB code tile packed directly into a preallocated result slice | `_cpu_int4pack_layout.py:rebuild_awq_qweight` |
+| AVX512 AWQ rebuild | Full code and low/high permutation planes | 4 MiB output-group tiles decoded into one code buffer and packed directly into the result | `_cpu_int4pack_layout.py:rebuild_avx512_awq_qweight` |
+| AVX512 GPTQ rebuild | Full checkpoint-byte plane and code scatter | 2 MiB output-row tiles for identity, byte-order and split-pair desc_act paths | `_cpu_int4pack_layout.py:rebuild_avx512_qweight` |
+| HF int4 pack / inverse | Full nibble shift, permute and byte reconstruction planes | 1 MiB group tiles writing into preallocated packed or checkpoint output | `torch_cpu_avx512.py:pack_hf_int4`, `avx512_checkpoint_bytes` |
+| Planar column unpack | Full transposed input, unpacked plane and transposed result | Direct int32 row tiles up to 8 MiB | `planar_packing.py:planar_unpack_cols` |
+| Retained state | None beyond packed tensors and metadata | Unchanged | n/a |
+
+### Measured impact
+
+Measured on the shared host (AMD Eng Sample `100-000001458-01`, AVX512-BF16,
+torch `2.15.0+cu132`) with `torch.set_num_threads(16)`, five alternating A/B
+rounds and five iterations per round after two warmups. Peak is the
+`TorchDispatchMode` live CPU storage peak around one call; latency is the
+round median from `scripts/bench_ab.py`. Every output hash matched between the
+old and new arms (columns `sha_before`, `sha_after` in the script output).
+
+```bash
+PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_cpu_int4pack_residual_scratch.py \
+  --threads 16 --rounds 5 --iters 5 --warmup 2
+```
+
+| Case (shape) | Peak MiB before | Peak MiB after | Latency ms before | Latency ms after | Noise | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| AWQ int4pack `2048x4096` | 36.00 | 13.00 | 5.415 | 2.621 | 3.0% | faster, lower peak |
+| GPTQ runtime decode `2048x4096` | 26.01 | 19.01 | 12.649 | 2.763 | 3.0% | faster, lower peak |
+| AWQ runtime decode `2048x4096` | 44.02 | 36.02 | 20.254 | 10.232 | 7.5% | faster, lower peak |
+| AWQ checkpoint rebuild `2048x4096` | 16.00 | 10.00 | 11.701 | 11.520 | 6.0% | within noise, lower peak |
+| AVX512 AWQ rebuild `2048x4096` | 16.00 | 12.00 | 1.055 | 1.296 | 3.0% | lower peak, slower one-time rebuild |
+| AVX512 GPTQ rebuild `2048x4096` desc_act split | 16.02 | 12.02 | 1.811 | 1.957 | 3.0% | lower peak, slower one-time rebuild |
+| Planar column unpack `4096x4096` 7-bit | 128.00 | 72.00 | 43.658 | 12.736 | 6.1% | faster, lower peak |
+| HF int4 pack `4096x2048` codes | 8.00 | 6.00 | 0.375 | 0.550 | 3.0% | lower peak, one-time packing cost |
+| HF checkpoint bytes `4096x2048` packed | 8.00 | 6.00 | 0.445 | 0.708 | 3.0% | lower peak, one-time export cost |
+
+The two HF helper cases are single-call pack/export paths; the A/B run on the
+shared host showed some latency spread for these sub-millisecond calls. The
+hot inference paths (dense runtime decode and AVX512 dequantize) keep their
+bounded affine tiles and the AWQ transform now allocates a quarter of the
+previous int32 code plane. The checkpoint rebuilds trade 0.1-0.2 ms of
+one-time export latency for 4-8 MiB lower transient peak.
+
+The targeted regression tests are in
+[`tests/kernels/test_cpu_int4pack_scratch_memory.py`](../tests/kernels/test_cpu_int4pack_scratch_memory.py)
+(`test_pack_awq_int4_cpu_peak_and_bitwise`,
+`test_runtime_decode_code_tile_peak_and_bitwise`,
+`test_rebuild_awq_qweight_peak_and_checkpoint_parity`,
+`test_rebuild_avx512_awq_qweight_peak_and_checkpoint_parity`,
+`test_rebuild_avx512_qweight_peak_and_checkpoint_parity`,
+`test_hf_int4_pack_peak_and_parity`,
+`test_avx512_checkpoint_bytes_peak_and_parity`) and
+[`tests/test_planar_unpack_scratch_10292.py`](../tests/test_planar_unpack_scratch_10292.py)
+(`test_planar_unpack_cols_*`). On the base commit the 14 new peak assertions
+fail at the old full-plane numbers while the parity assertions pass; on the
+candidate all pass with bitwise-identical outputs.
+
+### Kernel contract
+
+| Field | Value |
+| --- | --- |
+| Operation | CPU 4-bit GPTQ/AWQ int4pack layout packing, dense runtime/checkpoint decode, and planar `gptq_p` column unpacking; no inference kernel math or dispatch changed |
+| Regimes | Small-M decode (`M=1`), large-M prefill (`M=2048`) dense fallback and export; the scratch bounds depend on layer width, not batch rows |
+| Dispatch domain | Unchanged: `BACKEND.GPTQ_TORCH_CPU_AVX512`, `BACKEND.AWQ_TORCH_CPU_AVX512`, fused/ATen CPU int4pack classes, and planar `gptq_p` format; unknown ATen block probes keep the original single-call path |
+| Layouts | Unchanged packed `qweight`/`qzeros`/`scales` and checkpoint byte order; the tiled paths copy the exact same nibble fields into the same destination layout |
+| Numerics | Bit-exact against the previous full-plane implementations for every tested shape, dtype, group size, `desc_act` and split-pair branch; independent Torch/NumPy references in the regression tests |
+| Determinism | Elementwise nibble permutation and shifts only; no reductions, atomics or tie ordering; repeated runs are bitwise identical |
+| Arch coverage | CPU x86-64 with AVX512-BF16 for the AVX512 paths and ATen CPU int4pack for the portable paths; CUDA/GPU paths untouched |
+| Resources | Transient code tiles bounded by 2-8 MiB; checkpoint byte/nibble tiles bounded by 1-4 MiB; planar column unpack uses one 8 MiB int32 row tile beside the returned result; no dense weight or code plane is retained after the call |
+| Runtime contract | Forward dtype, graph capture and compile behavior unchanged; no environment switches, global caches or monkeypatching added |
+| Selectability | Existing `backend=` selections and `dequantize_weight` / export entry points unchanged |
+
 ## AVX512-BF16 INT4 recovery scratch
 
 The AVX512-BF16 INT4 group-scaled CPU kernel normally reduces BF16

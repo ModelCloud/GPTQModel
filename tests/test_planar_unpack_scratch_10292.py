@@ -12,11 +12,13 @@ from __future__ import annotations
 
 import pytest
 import torch
+from torch.profiler import ProfilerActivity, profile
 
 from gptqmodel.utils import planar_packing
 from gptqmodel.utils.planar_packing import (
     PLANAR_FORMAT_BITS,
     planar_pack_rows,
+    planar_unpack_cols,
     planar_unpack_rows,
 )
 
@@ -162,3 +164,84 @@ def test_planar_unpack_rows_bounds_cuda_scratch(bits: int):
             bits,
         )
         assert torch.equal(result[block * 32 : (block + 1) * 32].cpu(), expected)
+
+
+def _reference_unpack_cols(packed: torch.Tensor, bits: int) -> torch.Tensor:
+    """Independent column-oriented decode using the Python row reference."""
+
+    return _reference_unpack_rows(
+        packed.transpose(0, 1).contiguous().cpu(), bits
+    ).transpose(0, 1).contiguous()
+
+
+@pytest.mark.parametrize("bits", PLANAR_FORMAT_BITS)
+def test_planar_unpack_cols_matches_reference(bits: int):
+    rows = 5
+    blocks = 3
+    packed = _signed_words(rows, blocks * bits)
+
+    actual = planar_unpack_cols(packed, bits)
+
+    assert actual.dtype == torch.int32
+    assert actual.device.type == "cpu"
+    expected = _reference_unpack_cols(packed, bits)
+    assert torch.equal(actual, expected)
+
+
+@pytest.mark.parametrize("bits", PLANAR_FORMAT_BITS)
+def test_planar_unpack_cols_multiple_tiles_match_reference(bits: int, monkeypatch):
+    rows = 5
+    blocks = 7
+    packed = _signed_words(rows, blocks * bits)
+    # Force two row tiles so the loop covers full and partial tiles.
+    monkeypatch.setattr(planar_packing, "_UNPACK_TILE_BYTES", 32 * blocks * 4 * 2)
+
+    actual = planar_unpack_cols(packed, bits)
+
+    assert torch.equal(actual, _reference_unpack_cols(packed, bits))
+
+
+def _profile_peak(fn):
+    live = 0
+    peak = 0
+
+    def walk(event):
+        nonlocal live, peak
+        for child in getattr(event, "cpu_children", ()):
+            walk(child)
+        live += getattr(event, "self_cpu_memory_usage", 0) or 0
+        if live > peak:
+            peak = live
+
+    with profile(activities=[ProfilerActivity.CPU], profile_memory=True) as prof:
+        result = fn()
+    for event in prof.events():
+        if getattr(event, "cpu_parent", None) is None:
+            walk(event)
+    return peak, result
+
+
+def test_planar_unpack_cols_bounds_cpu_scratch():
+    """Column unpack decodes row tiles directly instead of full transposes."""
+
+    bits = 7
+    rows = 4096
+    blocks = 128
+    packed = _signed_words(rows, blocks * bits)
+    output_bytes = rows * blocks * 32 * 4
+
+    peak, result = _profile_peak(lambda: planar_unpack_cols(packed, bits))
+
+    # The old transpose wrapper held the full transposed input, unpacked plane
+    # and transposed result together (128 MiB peak); tiling holds the 64 MiB
+    # result plus one bounded tile.
+    assert peak <= 100 * 2**20, (
+        f"planar_unpack_cols peaked {peak / 2**20:.1f} MiB for a "
+        f"{output_bytes / 2**20:.1f} MiB result"
+    )
+    assert result.shape == (rows, blocks * 32)
+    for row in (0, rows // 2, rows - 1):
+        expected = _reference_unpack_cols(
+            packed[row : row + 1], bits
+        )
+        assert torch.equal(result[row : row + 1], expected)

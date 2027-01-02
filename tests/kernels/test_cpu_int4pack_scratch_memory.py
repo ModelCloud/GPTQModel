@@ -34,6 +34,10 @@ from gptqmodel.nn_modules.qlinear._cpu_int4pack_layout import (
     bounded_checkpoint_gptq_weight,
     int4pack_decode_dtype,
     int4pack_to_codes,
+    pack_awq_int4_cpu,
+    rebuild_avx512_awq_qweight,
+    rebuild_avx512_qweight,
+    rebuild_awq_qweight,
 )
 from gptqmodel.nn_modules.qlinear.torch_aten_kernel import (
     TorchAtenLinear,
@@ -42,6 +46,8 @@ from gptqmodel.nn_modules.qlinear.torch_aten_kernel import (
 from gptqmodel.nn_modules.qlinear.torch_aten_kernel_awq import TorchAtenAwqLinear
 from gptqmodel.nn_modules.qlinear.torch_cpu_avx512 import (
     TorchCpuAvx512Linear,
+    avx512_checkpoint_bytes,
+    pack_hf_int4,
     unpack_hf_int4,
 )
 from gptqmodel.nn_modules.qlinear.torch_cpu_avx512_awq import TorchCpuAvx512AwqLinear
@@ -865,3 +871,209 @@ def test_bounded_checkpoint_gptq_weight_matches_base(desc_act, num_itr, dtype):
     )
     assert actual is not None
     assert torch.equal(actual, expected)
+
+
+@pytest.mark.parametrize("cls", [FUSED_AWQ, ATEN_AWQ], ids=_class_id)
+def test_pack_awq_int4_cpu_peak_and_bitwise(cls):
+    """The AWQ int4pack transform tiles its int32 code plane."""
+
+    _require_available(cls)
+    in_features, out_features, group_size = 2048, 4096, GROUP_SIZE
+    module = _build_awq(
+        cls, in_features=in_features, out_features=out_features,
+        group_size=group_size,
+    )
+    peak, (packed, zeros) = _profile_peak(lambda: pack_awq_int4_cpu(module))
+    # The full-plane transform peaked at 36 MiB: 32 MiB of int32 codes beside
+    # the 4 MiB packed output. The bounded tile stays under 18 MiB.
+    assert peak <= 18 * MIB, f"pack_awq_int4_cpu peaked {peak / MIB:.1f} MiB"
+
+    from gptqmodel_torch.awq import _derive_awq_shifts, _unpack_columnwise
+
+    words = module.qweight.t()
+    shifts = _derive_awq_shifts(words.device, module.bits).int()
+    codes = torch.empty(
+        (words.size(0), shifts.numel(), words.size(1)),
+        device=words.device,
+        dtype=torch.int32,
+    )
+    torch.bitwise_right_shift(words[:, None, :], shifts[:, None], out=codes)
+    codes.bitwise_and_(15)
+    expected = torch.ops.aten._convert_weight_to_int4pack_for_cpu(
+        codes.flatten(0, 1), 1
+    ).contiguous()
+    expected_zeros = (
+        _unpack_columnwise(
+            module.qzeros, module.bits, dtype=torch.int32, shifts=shifts
+        )
+        .reshape_as(module.scales)
+        .to(torch.uint8)
+    )
+    assert torch.equal(packed, expected)
+    assert torch.equal(zeros, expected_zeros)
+
+
+@pytest.mark.parametrize(
+    "cls,budget_mib",
+    [
+        (FUSED_GPTQ, 22),
+        (ATEN_GPTQ, 22),
+        (FUSED_AWQ, 40),
+        (ATEN_AWQ, 40),
+    ],
+    ids=lambda value: value.__name__ if isinstance(value, type) else str(value),
+)
+def test_runtime_decode_code_tile_peak_and_bitwise(cls, budget_mib):
+    """The dense runtime decode bounds the unpacked code plane as well."""
+
+    _require_available(cls)
+    in_features, out_features, group_size = 2048, 4096, GROUP_SIZE
+    if _is_awq(cls):
+        module = _build_awq(
+            cls, in_features=in_features, out_features=out_features,
+            group_size=group_size,
+        )
+    else:
+        module = _build_gptq(
+            cls, in_features=in_features, out_features=out_features,
+            group_size=group_size,
+        )
+    _warm_inference(module)
+    peak, actual = _profile_peak(
+        lambda: module._runtime_dense_weight(
+            torch.bfloat16, use_zero_codes=False
+        )
+    )
+    # Full-plane codes peaked at 26.01 (GPTQ) and 44.02 (AWQ) MiB; the bounded
+    # output-channel tile drops 7.76 and 9.52 MiB respectively.
+    assert peak <= budget_mib * MIB, (
+        f"{cls.__name__} runtime decode peaked {peak / MIB:.1f} MiB"
+    )
+    expected = _old_runtime_decode(
+        module, torch.bfloat16, use_zero_codes=False
+    )
+    assert torch.equal(actual, expected)
+
+
+@pytest.mark.parametrize("cls", [FUSED_AWQ, ATEN_AWQ], ids=_class_id)
+def test_rebuild_awq_qweight_peak_and_checkpoint_parity(cls):
+    """The AWQ checkpoint rebuild tiles the code plane and stays byte-exact."""
+
+    _require_available(cls)
+    in_features, out_features, group_size = 2048, 4096, GROUP_SIZE
+    module = _build_awq(
+        cls, in_features=in_features, out_features=out_features,
+        group_size=group_size,
+    )
+    original = module.qweight.clone()
+    _warm_inference(module)
+
+    peak, rebuilt = _profile_peak(lambda: rebuild_awq_qweight(module))
+    # The full-plane inverse peaked at 16 MiB (8 MiB code plane plus
+    # permutations); the 4 MiB tiled inverse drops 4 MiB.
+    assert peak <= 14 * MIB, f"rebuild_awq_qweight peaked {peak / MIB:.1f} MiB"
+    assert torch.equal(rebuilt, original)
+
+
+def test_rebuild_avx512_awq_qweight_peak_and_checkpoint_parity():
+    """The AVX512 AWQ checkpoint rebuild tiles its code and pack planes."""
+
+    _require_available(AVX_AWQ)
+    in_features, out_features, group_size = 2048, 4096, GROUP_SIZE
+    module = _build_awq(
+        AVX_AWQ, in_features=in_features, out_features=out_features,
+        group_size=group_size,
+    )
+    original = module.qweight.clone()
+    _warm_inference(module)
+
+    peak, rebuilt = _profile_peak(
+        lambda: rebuild_avx512_awq_qweight(module)
+    )
+    # The full-plane inverse peaked at 16 MiB; the tiled inverse drops 4 MiB.
+    assert peak <= 14 * MIB, (
+        f"rebuild_avx512_awq_qweight peaked {peak / MIB:.1f} MiB"
+    )
+    assert torch.equal(rebuilt, original)
+
+
+@pytest.mark.parametrize(
+    "in_features,out_features,desc_act,budget_mib",
+    [
+        (2048, 4096, True, 14),
+        (4096, 8192, False, 26),
+    ],
+    ids=["split-pairs", "large-identity"],
+)
+def test_rebuild_avx512_qweight_peak_and_checkpoint_parity(
+    in_features, out_features, desc_act, budget_mib
+):
+    """The AVX512 GPTQ rebuild bounds checkpoint bytes per output tile."""
+
+    _require_available(AVX_GPTQ)
+    module = _build_gptq(
+        AVX_GPTQ,
+        in_features=in_features,
+        out_features=out_features,
+        group_size=GROUP_SIZE,
+        desc_act=desc_act,
+    )
+    original = module.qweight.clone()
+    _warm_inference(module)
+
+    peak, rebuilt = _profile_peak(lambda: rebuild_avx512_qweight(module))
+    # The full-plane rebuild peaked at 16.02 (split-pairs 2048x4096) and
+    # 32 MiB (identity 4096x8192); tiling drops both by at least 4 MiB.
+    assert peak <= budget_mib * MIB, (
+        f"rebuild_avx512_qweight peaked {peak / MIB:.1f} MiB"
+    )
+    assert torch.equal(rebuilt, original)
+
+
+def test_hf_int4_pack_peak_and_parity():
+    """The HF int4 packer bounds its nibble and transpose tile scratch."""
+
+    out_features, in_features = 4096, 2048
+    generator = torch.Generator().manual_seed(4884)
+    codes = torch.randint(
+        0,
+        16,
+        (out_features, in_features),
+        dtype=torch.uint8,
+        generator=generator,
+    )
+    grouped = codes.reshape(out_features // 32, 32, in_features // 2, 2)
+    expected_packed = (
+        (grouped[:, :16] | (grouped[:, 16:] << 4))
+        .permute(0, 2, 1, 3)
+        .reshape(out_features, in_features // 2)
+        .contiguous()
+    )
+    pack_peak, packed = _profile_peak(lambda: pack_hf_int4(codes))
+    # The full-plane packer peaked at 8 MiB; the tiled packer stays under 7.
+    assert pack_peak <= 7 * MIB, f"pack_hf_int4 peaked {pack_peak / MIB:.1f} MiB"
+    assert torch.equal(packed, expected_packed)
+
+
+def test_avx512_checkpoint_bytes_peak_and_parity():
+    """The checkpoint-byte inverse bounds its nibble reconstruction tiles."""
+
+    out_features, in_features = 4096, 2048
+    generator = torch.Generator().manual_seed(4884)
+    codes = torch.randint(
+        0,
+        16,
+        (out_features, in_features),
+        dtype=torch.uint8,
+        generator=generator,
+    )
+    packed = pack_hf_int4(codes)
+    expected_bytes = codes[:, 0::2] | (codes[:, 1::2] << 4)
+    bytes_peak, checkpoint_bytes = _profile_peak(
+        lambda: avx512_checkpoint_bytes(packed, out_features, in_features)
+    )
+    # The full-plane inverse peaked at 8 MiB; the tiled inverse stays under 7.
+    assert bytes_peak <= 7 * MIB, (
+        f"avx512_checkpoint_bytes peaked {bytes_peak / MIB:.1f} MiB"
+    )
+    assert torch.equal(checkpoint_bytes, expected_bytes)
