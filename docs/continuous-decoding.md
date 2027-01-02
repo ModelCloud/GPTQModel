@@ -635,15 +635,17 @@ For the benchmark's placed, packed evaluation wrapper, enable the two
 projection phases before creating the scheduler.
 
 ```python
-from gptqmodel import KVBitsConfig, OptimizationConfig, SealKVConfig
-from gptqmodel_torch import BatchConfig, KVCacheConfig
+from gptqmodel import OptimizationConfig
 
-wrapper.model.set_experts_implementation("grouped_mm")
-policy = OptimizationConfig(
-    fusion=True, trace_fusion=True, compile_prefill=True,
-    compile_decode=True, mode="reduce-overhead",
-)
-wrapper.optimize(policy)
+
+def optimize_moe(wrapper):
+    wrapper.model.set_experts_implementation("grouped_mm")
+    policy = OptimizationConfig(
+        fusion=True, trace_fusion=True, compile_prefill=True,
+        compile_decode=True, mode="reduce-overhead",
+    )
+    wrapper.optimize(policy)
+    return policy
 ```
 
 ### Qwen3 MoE
@@ -655,14 +657,20 @@ windows and router output requests are ineligible for this graph.
 Recreate the dispatcher after changing the expert plan.
 
 ```python
-dispatch = wrapper.continuous_dispatch(
-    batching=BatchConfig(batch=4),
-    prefill_chunk_size=1024, prefill_graph=True, decode_graph=True,
-    kv=KVCacheConfig(
-        backend="paged", tokens_per_page=4096, radix=None, attn="gather",
-        quantization=SealKVConfig(bits=KVBitsConfig(4, 4)),
-    ),
-)
+from gptqmodel import KVBitsConfig, SealKVConfig
+from gptqmodel_torch import BatchConfig, KVCacheConfig
+
+
+def qwen3_dispatch(wrapper):
+    optimize_moe(wrapper)
+    return wrapper.continuous_dispatch(
+        batching=BatchConfig(batch=4),
+        prefill_chunk_size=1024, prefill_graph=True, decode_graph=True,
+        kv=KVCacheConfig(
+            backend="paged", tokens_per_page=4096, radix=None, attn="gather",
+            quantization=SealKVConfig(bits=KVBitsConfig(4, 4)),
+        ),
+    )
 ```
 
 ### Qwen4 MoE text
@@ -675,7 +683,8 @@ the next replay. The first prefill warms the graph and restores the
 recurrent state before decoding. Reuse the same graph for another
 unpadded prompt batch with the same row count and capacity.
 
-Use the optimized wrapper above with equal-length CUDA token IDs shaped
+Pass a fresh packed wrapper to each helper. Both call `optimize_moe` once.
+For Qwen4 use equal-length CUDA token IDs shaped
 `[batch, length]`. The capacity includes the prompt and decode positions.
 
 ```python
@@ -683,7 +692,9 @@ import torch
 from gptqmodel.models.fusion import ContinuousProjections
 from gptqmodel.models.ports.qwen4.decode_graph import Qwen4DecodeGraph
 
-with torch.inference_mode():
+@torch.inference_mode()
+def qwen4_decode(wrapper, ids):
+    policy = optimize_moe(wrapper)
     runner = ContinuousProjections(policy)
     runner.prefill_width = ids.size(0) * 128
     graph = Qwen4DecodeGraph(
@@ -691,7 +702,7 @@ with torch.inference_mode():
         capacity=ids.size(1) + 256,
     )
     first = graph.prefill(ids, chunk_size=128)
-    continuation = graph.decode(first, steps=256)  # [256, batch]
+    return graph.decode(first, steps=256)  # [256, batch]
 ```
 
 The default `compact_kv=True` gathers at most five active rows per KV
@@ -777,3 +788,16 @@ When adding a port, exercise the same behavior with two unrelated names,
 one incompatible declaration, and a mixed layout. Compare cached logits to
 full-context logits after reordering requests. For a new graph declaration,
 test rejection of unsupported geometry and replay against the direct path.
+
+### Binding execution traits
+
+When constructing a dispatcher, `model_execution_traits(model)` reads
+the head's declarations into a frozen `ModelExecutionTraits` snapshot.
+It holds the text state layout, conditional inputs, visual preparation,
+audio or diffusion strategy, and compilation capabilities. A head must
+choose a single generation strategy. Media inputs can accompany text
+decoding. A delegated decoder supplies its own execution requirements.
+
+The dispatcher applies query mask slicing before separating requests by
+cache ownership. A query-only validity mask and a scheduler-built additive
+mask use different layouts and cannot be requested together.

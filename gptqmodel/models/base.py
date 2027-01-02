@@ -6107,12 +6107,11 @@ class BaseQModel(nn.Module):
         decode_graph: bool = False, prefill_graph: bool = False,
     ):
         """Schedule native decoding with model-specific cache and generation semantics."""
-        from gptqmodel_torch.audio_traits import audio_generation
         from gptqmodel_torch.conditional_dispatch import ConditionalDispatchAdapter
-        from gptqmodel_torch.diffusion_dispatch import DiffusionDispatch, supports_diffusion_dispatch
+        from gptqmodel_torch.diffusion_dispatch import DiffusionDispatch
         from gptqmodel_torch.dispatch import ContinuousDispatch
+        from gptqmodel_torch.execution_traits import model_execution_traits
         from gptqmodel_torch.musicgen_dispatch import MusicgenDispatch
-        from gptqmodel_torch.text_traits import text_traits
 
         from .dispatch import create_speech_dispatch, resolve_dispatch_model
 
@@ -6141,15 +6140,14 @@ class BaseQModel(nn.Module):
             raise ValueError("prefill_graph requires prefill_chunk_size")
         if type(decode_graph) is not bool:
             raise TypeError("decode_graph must be a bool")
-        text = text_traits(model)
+        traits = model_execution_traits(model)
+        text = traits.text
         if decode_graph and not (text and text.device_paged_decode):
             raise ValueError("Model does not support device paged decode")
         if prefill_chunk_size is not None and not (text and text.paged_prompt_chunks):
             raise ValueError("This model does not support chunked paged prefill")
-        diffusion = supports_diffusion_dispatch(model)
-        audio = audio_generation(model)
-        if audio and diffusion:
-            raise ValueError("Conflicting audio and diffusion generation declarations")
+        diffusion = traits.diffusion
+        audio = traits.audio
         if policy and (diffusion or audio):
             raise ValueError("kv requires a paged text dispatcher")
         if audio and audio.is_music:
@@ -6163,12 +6161,12 @@ class BaseQModel(nn.Module):
             return DiffusionDispatch(model, batching=batching,
                                      generation_kwargs=generation_kwargs, forward_context=model_global_state_lock().reader)
 
-        adapter = resolve_dispatch_model(model, forward=self.forward)
+        adapter = resolve_dispatch_model(model, forward=self.forward, execution=traits)
         encoder_decoder = text is not None and getattr(model.config, "is_encoder_decoder", False)
         if adapter is None and not encoder_decoder:
             raise ValueError(f"{type(model).__name__} has no supported generative decoding head")
         config = model.config.get_text_config(decoder=True)
-        conditional = ConditionalDispatchAdapter(model, device=device)
+        conditional = ConditionalDispatchAdapter(model, device=device, execution=traits)
         projections = None
         execution = getattr(model, "_execution_policy", None)
         if device.type == "cuda" and execution and execution.trace_fusion and (

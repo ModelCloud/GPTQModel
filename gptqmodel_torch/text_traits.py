@@ -32,6 +32,8 @@ class TextTraits:
     def __post_init__(self):
         if not isinstance(self.state, StateLayout):
             raise TypeError("Expected a StateLayout")
+        if self.scheduler_mask and self.query_only_mask:
+            raise ValueError("scheduler_mask and query_only_mask require incompatible mask layouts")
         needs_slots = self.state in {StateLayout.TENSOR_LIST, StateLayout.LAYER_TUPLES}
         if self.state_slots < 0 or bool(self.state_slots) != needs_slots:
             raise ValueError("Declare positive state_slots only for tensor lists or per-layer tuples")

@@ -48,6 +48,7 @@ def test_declaration_controls_dispatch_even_when_identity_is_identical():
 
 @pytest.mark.parametrize("options", [
     {"full_prefill": True, "paged_prompt_chunks": True},
+    {"scheduler_mask": True, "query_only_mask": True},
     {"state": StateLayout.TENSOR_LIST},
     {"replay_prefix": True, "device_paged_decode": True},
     {"state": StateLayout.REQUEST_CACHE, "track_ntk_alpha": True},
@@ -57,3 +58,37 @@ def test_declaration_controls_dispatch_even_when_identity_is_identical():
 def test_conflicting_contracts_fail_before_forward(options):
     with pytest.raises(ValueError):
         TextTraits(**options)
+
+
+@pytest.mark.parametrize("query_only", [False, True])
+@pytest.mark.parametrize("layout", ["paged", "request", "prefix", "separate_prefix"])
+def test_cache_paths_preserve_mask_and_forward_options(layout, query_only):
+    model = Example()
+    model.config = SimpleNamespace(return_dict=False)
+    model.text_traits = TextTraits(
+        state=StateLayout.REQUEST_CACHE if layout == "request" else StateLayout.PAGED,
+        prompt_length=2 if layout.endswith("prefix") else 0,
+        separate_prefix=layout == "separate_prefix",
+        query_only_mask=query_only,
+        full_prefill=True,
+    )
+    seen = []
+
+    def forward(input_ids, cache, attention_mask, position_ids=None, return_dict=False, use_cache=False):
+        assert return_dict and use_cache
+        seen.append((attention_mask, position_ids))
+        return SimpleNamespace(logits=input_ids, cache=input_ids)
+
+    model.forward = forward
+    adapter = resolve_dispatch_model(model, forward=forward)
+    requests = [SimpleNamespace(model_state={}) for _ in range(2)]
+    ids = torch.tensor([[1], [2]])
+    mask = torch.tensor([[1, 0], [0, 1]])
+    output = adapter(
+        ids, cache=SimpleNamespace(requests=requests, get_seq_length=lambda: 0),
+        attention_mask=mask, position_ids=ids, use_cache=True, ignored=True,
+    )
+    assert len(seen) == (2 if layout == "request" else 1)
+    torch.testing.assert_close(torch.cat([m for m, _ in seen]), mask[:, -1:] if query_only else mask)
+    torch.testing.assert_close(torch.cat([p for _, p in seen]), ids)
+    torch.testing.assert_close(output.logits, ids)

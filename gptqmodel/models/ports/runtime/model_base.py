@@ -12,7 +12,7 @@ introspection and the loss dispatch. Checkpoint load/save live in
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from itertools import cycle
 from typing import Callable
 
@@ -22,6 +22,7 @@ from torch import nn
 
 from gptqmodel.capabilities import ATTN, EAGER, FEATURE
 from gptqmodel.placement_policy import PlacementPolicy
+from gptqmodel_torch.execution_traits import CompileTraits
 from gptqmodel_torch.init_state import is_initialized, mark_initialized
 
 from ..rope_parameters import ROPE_INIT_FUNCTIONS
@@ -30,14 +31,6 @@ from .generation import CompileConfig, GenerationConfig
 from .loss import LOSS_MAPPING
 from .output_capturing import _CAN_RECORD_REGISTRY
 from .parallel_plan import ParallelPlan
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class CompileTraits:
-    """Generation phases the port can compile when requested by execution policy."""
-
-    prefill: bool = True
-    decode: bool = True
 
 
 def _initialize(tensor: torch.Tensor, op, *args, **kwargs) -> None:

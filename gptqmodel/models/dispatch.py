@@ -8,8 +8,8 @@ from types import SimpleNamespace
 
 import torch
 
-from gptqmodel_torch.media_config import conditional_input_traits
-from gptqmodel_torch.text_traits import StateLayout, TextTraits, text_traits
+from gptqmodel_torch.execution_traits import model_execution_traits
+from gptqmodel_torch.text_traits import StateLayout, TextTraits
 
 
 def create_speech_dispatch(model, **kwargs):
@@ -64,6 +64,7 @@ class DispatchModel:
     variadic: bool
     traits: TextTraits
     suppress_token_ids: tuple[int, ...]
+
     @property
     def replay_prefix(self):
         return self.traits.replay_prefix
@@ -87,19 +88,35 @@ class DispatchModel:
         return output
 
     def _step(self, input_ids, *, cache, **kwargs):
+        if not self.variadic:
+            kwargs = {k: v for k, v in kwargs.items() if k in self.parameters}
+        if getattr(self.model.config, "return_dict", True) is False and (
+            self.variadic or "return_dict" in self.parameters
+        ):
+            kwargs["return_dict"] = True
+        if self.traits.query_only_mask and kwargs.get("attention_mask") is not None:
+            # The recurrent mixer masks the current query, while the scheduler tracks the full history.
+            kwargs["attention_mask"] = kwargs["attention_mask"][..., -input_ids.size(1):]
         if self.traits.prompt_length and not self.traits.separate_prefix:
             if cache.get_seq_length():
                 input_ids = input_ids.new_tensor([r.tokens[: r.position + input_ids.shape[1]] for r in cache.requests])
-            return self.forward(
-                input_ids=input_ids, cache=_LearnedPrefixCache(cache, self.traits.prompt_length), use_cache=True
-            )
+            cache = _LearnedPrefixCache(cache, self.traits.prompt_length)
+            if self.variadic or "use_cache" in self.parameters:
+                kwargs["use_cache"] = True
         if self.traits.state is StateLayout.REQUEST_CACHE:
             # LSH rotation seeds and bucket-factor decisions are local to a generation.
             # Preserve each request's decoder-owned cache as cohorts regroup.
             logits = []
+            if self.variadic or "use_cache" in self.parameters:
+                kwargs["use_cache"] = True
             for i, request in enumerate(cache.requests):
+                row = {
+                    key: value[i : i + 1] if torch.is_tensor(value) and value.ndim and value.size(0) == len(cache.requests)
+                    else value
+                    for key, value in kwargs.items()
+                }
                 output = self.forward(
-                    input_ids=input_ids[i : i + 1], cache=request.model_state.get("decoder_cache"), use_cache=True
+                    input_ids=input_ids[i : i + 1], cache=request.model_state.get("decoder_cache"), **row
                 )
                 request.model_state["decoder_cache"] = output.cache
                 logits.append(output.logits)
@@ -107,19 +124,28 @@ class DispatchModel:
         if self.traits.state is StateLayout.RECURRENT_MEMS:
             from gptqmodel_torch.xlnet_state import xlnet_recurrent_step
 
-            return xlnet_recurrent_step(
-                self.forward, self.model.prepare_inputs_for_generation, cache, input_ids, len(self.model.transformer.layer),
-            )
+            # The recurrent segment replays one token and appends a prediction query.
+            # Memory positions are masked separately inside the decoder.
+            kwargs.pop("use_cache", None)
+
+            def prepare(tokens, **state):
+                prepared = self.model.prepare_inputs_for_generation(tokens, **state)
+                mask = kwargs.get("attention_mask")
+                if mask is not None:
+                    width = prepared["input_ids"].size(1) - 1
+                    mask = mask[..., -width:]
+                    kwargs["attention_mask"] = torch.nn.functional.pad(mask, (width - mask.size(-1), 1), value=1)
+                return {**kwargs, **prepared}
+
+            return xlnet_recurrent_step(self.forward, prepare, cache, input_ids, len(self.model.transformer.layer))
         if self.traits.separate_prefix:
             cache = _LearnedPrefixCache(cache, self.traits.prompt_length, separate_prefix=True)
         if self.traits.track_ntk_alpha:
             cache.ntk_alpha = cache.get_recurrent_state(0) if cache.get_seq_length() else None
-        if self.traits.query_only_mask and kwargs.get("attention_mask") is not None:
-            # The recurrent mixer masks the current query, while the scheduler tracks the full history.
-            kwargs["attention_mask"] = kwargs["attention_mask"][:, -input_ids.size(1):]
         kwargs["input_ids"] = input_ids
         if self.replay_prefix:
-            kwargs["use_cache"] = False
+            if self.variadic or "use_cache" in self.parameters:
+                kwargs["use_cache"] = False
         elif self.traits.state is StateLayout.TENSOR_LIST:
             kwargs["state"] = [cache.get_recurrent_state(0, i) for i in range(self.traits.state_slots)] if cache.get_seq_length() else None
         elif self.traits.state is StateLayout.LAYER_TUPLES:
@@ -130,12 +156,6 @@ class DispatchModel:
             kwargs["cache"] = SimpleNamespace(rnn_state=states, seqlen_offset=cache.get_seq_length())
         else:
             kwargs["cache"] = cache
-        if not self.variadic:
-            kwargs = {k: v for k, v in kwargs.items() if k in self.parameters}
-        if getattr(self.model.config, "return_dict", True) is False and (
-            self.variadic or "return_dict" in self.parameters
-        ):
-            kwargs["return_dict"] = True
         output = self.forward(**kwargs)
         if self.traits.track_ntk_alpha:
             cache.update_recurrent_state(cache.ntk_alpha, 0)
@@ -149,12 +169,13 @@ class DispatchModel:
         return output
 
 
-def resolve_dispatch_model(model, *, forward=None):
+def resolve_dispatch_model(model, *, forward=None, execution=None):
     """Return a guarded cohort forward and its input requirements for a loaded text decoder."""
-    inputs = conditional_input_traits(model)
+    execution = execution or model_execution_traits(model)
+    inputs = execution.inputs
     if inputs.text_decoder_path:
         return resolve_dispatch_model(model.get_submodule(inputs.text_decoder_path))
-    traits = text_traits(model)
+    traits = execution.text
     if traits is None or getattr(model.config, "is_encoder_decoder", False):
         return None
     params = signature(model.forward).parameters

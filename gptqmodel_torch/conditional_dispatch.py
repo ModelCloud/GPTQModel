@@ -125,7 +125,7 @@ class ConditionalDispatchAdapter:
     use their adapter to retain encoder outputs and cross-attention K/V.
     """
 
-    def __init__(self, model, device=None):
+    def __init__(self, model, device=None, *, execution=None):
         self.encoder_decoder = None
         self.requires_rotary_context = False
         self.input_vocab_size = 0
@@ -135,10 +135,12 @@ class ConditionalDispatchAdapter:
 
             self.encoder_decoder = EncoderDecoderAdapter(model, device=device)
             return
-        decoder_path = conditional_input_traits(model).decoder_path
+        owner = model
+        inputs = execution.inputs if execution else conditional_input_traits(model)
+        decoder_path = inputs.decoder_path
         if decoder_path:
             model = model.get_submodule(decoder_path)
-        self.visual_prompt = VisualPrompt.from_model(model)
+        self.visual_prompt = VisualPrompt.from_model(model, execution=execution if model is owner else None)
         if self.visual_prompt is not None:
             self.media_tokens.update(self.visual_prompt.media_tokens)
             model = self.visual_prompt.decoder
@@ -152,7 +154,7 @@ class ConditionalDispatchAdapter:
         self.media_tokens.update(conditional_media_tokens(model.config))
         self.fields = _model_state(model)
         self.requires_rotary_context = any(key.endswith("inv_freq") for _, key, _ in self.fields)
-        traits = conditional_input_traits(model)
+        traits = inputs if owner is model else conditional_input_traits(model)
         self.cross_layers = set(traits.cross_attention_layers)
         self.suppress_token_ids = traits.suppress_token_ids
         with _lock_registry:

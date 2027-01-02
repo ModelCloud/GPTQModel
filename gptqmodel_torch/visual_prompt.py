@@ -22,29 +22,29 @@ class VisualPreparation(Enum):
 
 
 class VisualPrompt:
-    def __init__(self, model, decoder, media_tokens=()):
-        self.kind = model.visual_preparation
+    def __init__(self, model, decoder, kind, media_tokens=()):
+        self.kind = kind
         self.model = model
         self.decoder = decoder
         self.media_tokens = media_tokens
 
     @classmethod
-    def from_model(cls, model):
-        kind = getattr(model, "visual_preparation", None)
+    def from_model(cls, model, *, execution=None):
+        kind = execution.visual if execution else getattr(model, "visual_preparation", None)
         if kind is None:
             return None
         if kind is VisualPreparation.IMAGE_TOKEN_EXPANSION:
-            return _ImageTokenExpansion(model, model, (LLAVA_IMAGE_TOKEN_INDEX,))
+            return _ImageTokenExpansion(model, model, kind, (LLAVA_IMAGE_TOKEN_INDEX,))
         if kind is VisualPreparation.IMAGE_CONTEXT_EMBEDDINGS:
-            return _ImageContextEmbeddings(model, model.language_model)
+            return _ImageContextEmbeddings(model, model.language_model, kind)
         if kind is VisualPreparation.BOUNDED_IMAGE_EMBEDDINGS:
-            return _BoundedImageEmbeddings(model, model.llm)
+            return _BoundedImageEmbeddings(model, model.llm, kind)
         if kind is VisualPreparation.PROJECTED_PATCH_INSERTION:
-            return cls(model, model.language_model)
+            return cls(model, model.language_model, kind)
         if kind is VisualPreparation.LEFT_PADDED_MERGE:
-            return cls(model, model.llm, model.visual_media_tokens)
+            return cls(model, model.llm, kind, model.visual_media_tokens)
         if kind in (VisualPreparation.GRID_MERGE, VisualPreparation.IMAGE_VIDEO_GRID_MERGE):
-            return cls(model, model.llm, (OVIS2_VISUAL_ATOM_ID, *OVIS2_INDICATOR_IDS))
+            return cls(model, model.llm, kind, (OVIS2_VISUAL_ATOM_ID, *OVIS2_INDICATOR_IDS))
         raise TypeError("visual_preparation must be a VisualPreparation member or None")
 
     def prepare(self, input_ids, values, default_mask):
