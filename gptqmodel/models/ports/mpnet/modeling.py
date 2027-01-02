@@ -89,7 +89,12 @@ class MPNetModel(RobertaModelBase):
         offsets = torch.arange(x.shape[1], device=x.device)
         bias = self.encoder.relative_attention_bias(offsets, offsets)
         mask = create_bidirectional_mask(self.config, x, attention_mask)
-        encoded = self.encoder(x, attention_mask=bias if mask is None else bias + mask, **kwargs)
+        if mask is not None:
+            if mask.dtype == torch.bool:
+                bias = bias.masked_fill(~mask, torch.finfo(x.dtype).min)
+            else:
+                bias = bias + mask
+        encoded = self.encoder(x, attention_mask=bias, **kwargs)
         hidden = encoded.last_hidden_state
         pooled = self.pooler(hidden) if self.pooler is not None else None
         return BaseModelOutputWithPooling(last_hidden_state=hidden, pooler_output=pooled)
