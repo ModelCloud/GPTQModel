@@ -740,6 +740,7 @@ def test_bitblas_awq_repack_fallback_matches_oracle(device):
 def test_bitblas_awq_repack_fallback_chunk_tail_matches_oracle(device, monkeypatch):
     # Two-word column chunks over five packed words exercise the short tail.
     monkeypatch.setattr(bitblas_awq_module, "BITBLAS_REPACK_CHUNK_BYTES", 16384)
+    monkeypatch.setattr(bitblas_awq_module, "_AWQ_HOST_DECODE_BYTES", 16384)
     in_features, out_features, group_size = 256, 40, 128
     source = _make_awq_source(
         in_features=in_features,
@@ -980,7 +981,7 @@ def test_bitblas_awq_direct_pack_strided_words(device):
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")
 @pytest.mark.parametrize("target", ["cpu", "cuda"])
 def test_bitblas_awq_transform_chunk_lifetime(target):
-    # One full 8 MiB INT32 tile followed by a partial tile.
+    # One full decode tile followed by a partial tile.
     source = _make_awq_source(in_features=2048, out_features=1152, group_size=128, device="cuda")
     shifts = bitblas_awq_module._awq_reverse_shifts(source.qweight.device, 4)
     torch.cuda.reset_peak_memory_stats()
@@ -993,8 +994,8 @@ def test_bitblas_awq_transform_chunk_lifetime(target):
     assert codes.device.type == target
     assert codes.is_contiguous()
     assert torch.equal(codes.cpu(), expected)
-    # The wide tile may overlap with only one 2 MiB byte tile.
-    assert scratch <= 10 * MiB + 4096, scratch
+    # Host transfers overlap a 6 MiB INT32 tile and a 1.5 MiB INT8 tile.
+    assert scratch <= (7.5 if target == "cpu" else 10) * MiB + 4096, scratch
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")
