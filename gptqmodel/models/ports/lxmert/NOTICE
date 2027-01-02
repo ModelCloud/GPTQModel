@@ -1,3 +1,5 @@
 Independent LXMERT VQA implementation (Tan and Bansal, arXiv:1908.07490).
 Reuses GPT-QModel's bidirectional encoder and attention blocks. Checked against
 Transformers 5.26 and unc-nlp/lxmert-vqa-uncased 945e6172c6c93befbe8d64683f22d34cb567e8ab.
+Pretraining inference verified against unc-nlp/lxmert-base-uncased
+628572c96242d1496147beec1c13a1bb7869605d.

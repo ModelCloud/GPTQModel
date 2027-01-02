@@ -6,8 +6,10 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from gptqmodel_torch.bert_layers import BertPredictionTransform
+
 from ..native.roberta.modeling_roberta import RobertaAttn, RobertaLayer, RobertaModel, RobertaModelBase
-from ..runtime import ModelOutput
+from ..runtime import ModelOutput, can_return_tuple
 from .configuration import LxmertConfig
 
 
@@ -83,7 +85,7 @@ class LxmertModel(RobertaModel):
         return LxmertOutput(language_output=text, vision_output=regions, pooled_output=self.pooler(text))
 
 
-class LxmertForQuestionAnswering(RobertaModelBase):
+class LxmertAnswerBase(RobertaModelBase):
     config_class = LxmertConfig
     base_model_prefix = "lxmert"
 
@@ -95,12 +97,68 @@ class LxmertForQuestionAnswering(RobertaModelBase):
             nn.Linear(width, 2 * width), nn.GELU(), nn.LayerNorm(2 * width, eps=config.layer_norm_eps),
             nn.Linear(2 * width, config.num_qa_labels),
         )
-        self.post_init()
 
     def get_input_embeddings(self):
         return self.lxmert.embeddings.token_embedding
+
+
+class LxmertForQuestionAnswering(LxmertAnswerBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.post_init()
 
     def forward(self, input_ids, visual_feats, visual_pos, attention_mask=None, visual_attention_mask=None,
                 token_type_ids=None, **kwargs):
         features = self.lxmert(input_ids, visual_feats, visual_pos, attention_mask, visual_attention_mask, token_type_ids)
         return AnswerOutput(question_answering_score=self.answer_head(features.pooled_output))
+
+
+@dataclass
+class LxmertPreTrainingOutput(ModelOutput):
+    prediction_logits: torch.Tensor | None = None
+    cross_relationship_score: torch.Tensor | None = None
+    question_answering_score: torch.Tensor | None = None
+
+
+class LxmertForPreTraining(LxmertAnswerBase):
+    _tied_weights_keys = {"cls.predictions.decoder.weight": "lxmert.embeddings.token_embedding.weight"}
+
+    def __init__(self, config):
+        if not config.task_qa:
+            raise ValueError("LXMERT pretraining inference requires the answer head")
+        super().__init__(config)
+        width = config.hidden_size
+        self.cls = nn.Module()
+        predictions = self.cls.predictions = nn.Module()
+        predictions.transform = BertPredictionTransform(width, width, config.layer_norm_eps, nn.GELU())
+        predictions.decoder = nn.Linear(width, config.vocab, bias=False)
+        predictions.bias = nn.Parameter(torch.zeros(config.vocab))
+        self.cls.seq_relationship = nn.Linear(width, 2)
+        # The region prediction weights are checkpoint-owned but only used for training losses.
+        if config.task_obj_predict:
+            region = self.obj_predict_head = nn.Module()
+            region.transform = BertPredictionTransform(width, width, config.layer_norm_eps, nn.GELU())
+            region.decoder_dict = nn.ModuleDict()
+            if config.visual_obj_loss:
+                region.decoder_dict["obj"] = nn.Linear(width, config.num_object_labels)
+            if config.visual_attr_loss:
+                region.decoder_dict["attr"] = nn.Linear(width, config.num_attr_labels)
+            if config.visual_feat_loss:
+                region.decoder_dict["feat"] = nn.Linear(width, config.visual_feat_dim)
+        self.post_init()
+
+    def get_output_embeddings(self):
+        return self.cls.predictions.decoder
+
+    @can_return_tuple
+    def forward(self, input_ids, visual_feats, visual_pos, attention_mask=None, visual_attention_mask=None,
+                token_type_ids=None, labels=None, obj_labels=None, matched_label=None, ans=None, **kwargs):
+        if any(value is not None for value in (labels, obj_labels, matched_label, ans)):
+            raise ValueError("LXMERT pretraining supports inference only")
+        features = self.lxmert(input_ids, visual_feats, visual_pos, attention_mask, visual_attention_mask, token_type_ids)
+        predictions = self.cls.predictions
+        return LxmertPreTrainingOutput(
+            prediction_logits=predictions.decoder(predictions.transform(features.language_output)) + predictions.bias,
+            cross_relationship_score=self.cls.seq_relationship(features.pooled_output),
+            question_answering_score=self.answer_head(features.pooled_output),
+        )
