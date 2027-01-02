@@ -11,7 +11,7 @@ from gptqmodel_torch.attention import softcapped_eager_attn
 from gptqmodel_torch.baichuan_layers import RMSNorm
 
 from ..runtime import OutputRecorder
-from ..t5.modeling import T5Attn, T5Encoder, T5ForConditionalGeneration, T5Layer, T5RelativeAttnBias
+from ..t5.modeling import T5Attn, T5Encoder, T5ForConditionalGeneration, T5Layer, T5Model, T5RelativeAttnBias
 from .configuration import LongT5Config, LongT5EncoderConfig
 
 
@@ -170,3 +170,9 @@ class LongT5ForConditionalGeneration(T5ForConditionalGeneration):
     config_class = LongT5Config
     _encoder_class = LongT5Encoder
     no_split_modules = ["T5Layer", "LongT5EncoderLayer"]
+
+
+class LongT5Model(T5Model):
+    config_class = LongT5Config
+    _encoder_class = LongT5Encoder
+    no_split_modules = LongT5ForConditionalGeneration.no_split_modules

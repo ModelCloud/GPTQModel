@@ -19,10 +19,11 @@ from gptqmodel import (
     OffloadConfig,
     PlacementConfig,
 )
-from gptqmodel.models.definitions.longt5 import LongT5QModel
+from gptqmodel.models.definitions.longt5 import LongT5FeaturesQModel, LongT5QModel
+from gptqmodel.models.local import local_model_loader_for_config
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.longt5.configuration import LongT5Config
-from gptqmodel.models.ports.longt5.modeling import LongT5ForConditionalGeneration, _sum_global_slots
+from gptqmodel.models.ports.longt5.modeling import LongT5ForConditionalGeneration, LongT5Model, _sum_global_slots
 from gptqmodel.models.ports.t5.checkpoint import checkpoint_key
 from gptqmodel_torch.tokenization.legacy_t5 import T5Tokenizer
 
@@ -47,7 +48,11 @@ def test_longt5_released_inventory_and_quantization_plan(mode, geometry, head_pr
         assert shapes.pop("lm_head.weight") == shapes["encoder.token_embedding.weight"]
     assert len(shapes) == count
     assert hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest() == digest
-    tree = LongT5QModel._resolve_effective_module_tree(model, None)
+    with torch.device("meta"):
+        features = LongT5Model(config)
+    assert set(features.state_dict()) == set(model.state_dict()) - {"lm_head.weight"}
+    tree = LongT5FeaturesQModel._resolve_effective_module_tree(features, None)
+    assert tree == LongT5QModel._resolve_effective_module_tree(model, None)
     plan = ModulePlan.from_tree(tree)
     expected = {
         "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
@@ -123,13 +128,38 @@ def test_longt5_matches_independent_reference(mode):
     torch.testing.assert_close(native.generate(**generation, max_new_tokens=4, num_beams=2, use_cache=False), tokens)
 
 
-def checkpoint(path, mode, *, shared_head=False):
+@pytest.mark.parametrize("mode", ["local", "transient-global"])
+@torch.inference_mode()
+def test_longt5_feature_states_and_cache(mode):
+    transformers = pytest.importorskip("transformers")
+    options = settings(mode, attn_implementation="eager")
+    reference = transformers.LongT5Model(transformers.LongT5Config(**options)).eval()
+    native = LongT5Model(LongT5Config(**options)).eval()
+    native.load_state_dict({checkpoint_key(k): v for k, v in reference.state_dict().items()}, strict=True)
+    inputs = batches()
+    tokens = native.prepare_decoder_input_ids_from_labels(inputs.pop("labels"))
+    expected = reference(**inputs, decoder_input_ids=tokens, use_cache=False)
+    full = native(**inputs, decoder_input_ids=tokens, use_cache=False)
+    torch.testing.assert_close(full.encoder_last_hidden_state, expected.encoder_last_hidden_state)
+    torch.testing.assert_close(full.last_hidden_state, expected.last_hidden_state)
+    prefix = native(**inputs, decoder_input_ids=tokens[:, :-1], use_cache=True)
+    bank = prefix.cache.cross_attention_cache.layers[0].keys
+    resumed = native(
+        attention_mask=inputs["attention_mask"], decoder_input_ids=tokens[:, -1:],
+        encoder_outputs=(prefix.encoder_last_hidden_state,), cache=prefix.cache, use_cache=True,
+    )
+    assert resumed.cache.cross_attention_cache.layers[0].keys is bank
+    assert resumed.cache.get_seq_length() == tokens.shape[1]
+    torch.testing.assert_close(resumed.last_hidden_state, full.last_hidden_state[:, -1:])
+
+
+def checkpoint(path, mode, *, shared_head=False, model_cls=LongT5ForConditionalGeneration):
     pieces = ["<pad>", "</s>", "<unk>", "▁", *"abcdefghijklmnopqrstuvwxyz"]
     T5Tokenizer(vocab=[(piece, -float(index)) for index, piece in enumerate(pieces)], extra_ids=0).save(path)
     config = LongT5Config(**settings(mode, tie_word_embeddings=shared_head, scale_decoder_outputs=False))
     with torch.random.fork_rng():
         torch.manual_seed(47)
-        model = LongT5ForConditionalGeneration(config).eval()
+        model = model_cls(config).eval()
     state = model.state_dict()
     state["shared.weight"] = state.pop("encoder.token_embedding.weight")
     if shared_head:
@@ -148,15 +178,24 @@ def checkpoint(path, mode, *, shared_head=False):
 
 @pytest.mark.parametrize("mode", ["local", "transient-global"])
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-def test_longt5_packed_round_trip(tmp_path, mode, method):
-    shared_head = mode == "local"
-    original = checkpoint(tmp_path, mode, shared_head=shared_head)
+@pytest.mark.parametrize("model_cls", [LongT5ForConditionalGeneration, LongT5Model])
+def test_longt5_packed_round_trip(tmp_path, mode, method, model_cls):
+    features = model_cls is LongT5Model
+    shared_head = mode == "local" and not features
+    original = checkpoint(tmp_path, mode, shared_head=shared_head, model_cls=model_cls)
     wrapped = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH, attn=EagerAttn())
     assert not wrapped.model.config.scale_decoder_outputs
-    assert (wrapped.model.get_input_embeddings().weight is wrapped.model.get_output_embeddings().weight) == shared_head
+    if features:
+        assert type(wrapped) is LongT5FeaturesQModel
+        assert local_model_loader_for_config(json.loads((tmp_path / "config.json").read_text())) is wrapped.loader
+        assert wrapped.awq_fold_declarations(wrapped.model.decoder.layers[0]) == []
+        assert not hasattr(wrapped.model, "lm_head")
+    else:
+        assert (wrapped.model.get_input_embeddings().weight is wrapped.model.get_output_embeddings().weight) == shared_head
     row = batches()
+    field = "last_hidden_state" if features else "logits"
     with torch.no_grad():
-        torch.testing.assert_close(wrapped.model(**row, use_cache=False).logits, original(**row, use_cache=False).logits)
+        torch.testing.assert_close(wrapped.model(**row, use_cache=False)[field], original(**row, use_cache=False)[field])
 
     quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     if method is AWQConfig:
@@ -170,11 +209,17 @@ def test_longt5_packed_round_trip(tmp_path, mode, method):
     loaded = GPTQModel.load(output, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     model = loaded.model
     assert model.config.model_type == "longt5" and not model.config.scale_decoder_outputs
-    assert (model.get_input_embeddings().weight is model.get_output_embeddings().weight) == shared_head
+    assert type(model) is model_cls
+    if not features:
+        assert (model.get_input_embeddings().weight is model.get_output_embeddings().weight) == shared_head
     assert sum(hasattr(module, "qweight") for module in model.decoder.modules()) == 33
     for name, tensor in model.encoder.state_dict().items():
         torch.testing.assert_close(tensor, original.encoder.state_dict()[name].to(tensor.dtype))
     with torch.no_grad():
-        assert torch.isfinite(model(**row, use_cache=False).logits).all()
+        result = model(**row, use_cache=False)
+        assert torch.isfinite(result[field]).all()
+        if features:
+            torch.testing.assert_close(dict(result), dict(source.model(**row, use_cache=False)), atol=0, rtol=0)
+            return
         tokens = loaded.generate(input_ids=row["input_ids"], attention_mask=row["attention_mask"], max_new_tokens=3)
     assert tokens.shape[0] == 2 and tokens.shape[-1] > 1

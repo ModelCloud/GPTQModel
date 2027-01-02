@@ -393,6 +393,11 @@ def local_model_loader_for_config(payload):
 
         return DFineFeaturesQModel.loader
 
+    if payload.get("model_type") == "longt5" and "LongT5Model" in (payload.get("architectures") or ()):
+        from .definitions.longt5 import LongT5FeaturesQModel
+
+        return LongT5FeaturesQModel.loader
+
     if payload.get("model_type") == "deimv2" and payload.get("architectures") == ["Deimv2Model"]:
         from .definitions.deimv2 import Deimv2FeaturesQModel
 
