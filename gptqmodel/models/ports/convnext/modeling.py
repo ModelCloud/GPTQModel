@@ -191,3 +191,8 @@ class ConvNextBackbone(ConvNextBase):
         _, states = self.encoder(self.embeddings(pixel_values), output_hidden_states=True)
         maps = tuple(norm(states[i]) for norm, i in zip(self.hidden_states_norms.values(), self.config.out_indices))
         return BackboneOutput(feature_maps=maps, hidden_states=states if output_hidden_states else None)
+
+
+class ConvNextV2Backbone(ConvNextBackbone):
+    config_class = ConvNextV2Config
+    block_class = ConvNextV2Block

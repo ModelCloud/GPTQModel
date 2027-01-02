@@ -1750,6 +1750,11 @@ GPTQ and plain AWQ pack all 36 MLP projections with a group size of 32.
 Use processed image batches for calibration. Global response normalization,
 convolutions, layer normalization and the classifier stay dense.
 
+For multiscale features, load a `ConvNextV2Backbone` checkpoint with output
+normalization weights for the selected stages. With `out_indices=[2, 4]`,
+`model(**inputs).feature_maps` returns normalized 28 × 28 and 7 × 7 grids
+for a 224 × 224 input. The default selects only the final grid.
+
 For features, set `"architectures": ["ConvNextV2Model"]` in a local copy of
 the release's `config.json` and pass the directory to `GPTQModel.load`.
 The V2 encoder keeps its global response normalization and omits the

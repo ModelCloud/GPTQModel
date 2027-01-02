@@ -236,13 +236,15 @@ def test_siglip_classifier_capabilities(family, prefix):
     assert capabilities.supports.isdisjoint(caps.TRANSFORMS)
 
 
-def test_convnext_backbone_capabilities():
+@pytest.mark.parametrize("family, architecture", [("convnext", "ConvNextBackbone"), ("convnextv2", "ConvNextV2Backbone")])
+def test_convnext_backbone_capabilities(family, architecture):
     from gptqmodel import capabilities as caps
     from gptqmodel.models.auto import select_model_definition
-    from gptqmodel.models.ports.convnext.configuration import ConvNextConfig
+    from gptqmodel.models.ports.convnext.configuration import ConvNextConfig, ConvNextV2Config
 
-    definition = select_model_definition("convnext", ConvNextConfig(architectures=["ConvNextBackbone"]))
-    assert definition.loader.model_class.endswith(".ConvNextBackbone")
-    capabilities = caps.capabilities_for(definition, "convnext")
+    config_cls = ConvNextConfig if family == "convnext" else ConvNextV2Config
+    definition = select_model_definition(family, config_cls(architectures=[architecture]))
+    assert definition.loader.model_class.endswith(f".{architecture}")
+    capabilities = caps.capabilities_for(definition, family)
     assert capabilities.traits == {caps.TRAIT.VISION}
     assert not capabilities.supports

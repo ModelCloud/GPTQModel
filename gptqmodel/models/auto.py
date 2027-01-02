@@ -413,7 +413,7 @@ from .definitions.focalnet import FocalNetBackboneQModel, FocalNetFeaturesQModel
 from .definitions.superglue import SuperGlueQModel  # noqa: E402
 from .definitions.lightglue import LightGlueQModel  # noqa: E402
 from .definitions.swiftformer import SwiftFormerFeaturesQModel, SwiftFormerQModel  # noqa: E402
-from .definitions.convnext import ConvNextBackboneQModel  # noqa: E402
+from .definitions.convnext import ConvNextBackboneQModel, ConvNextV2BackboneQModel  # noqa: E402
 from .definitions.convnext import ConvNextFeaturesQModel, ConvNextQModel, ConvNextV2FeaturesQModel, ConvNextV2QModel  # noqa: E402
 from .definitions.hiera import HieraQModel, hiera_definition  # noqa: E402
 from .definitions.sam import SamHQQModel, SamHQVisionQModel, SamQModel, SamVisionQModel  # noqa: E402
@@ -1542,6 +1542,8 @@ def select_model_definition(model_type: str, config) -> type:
         return ConvNextBackboneQModel
     if model_type == "convnext" and getattr(config, "architectures", None) == ["ConvNextModel"]:
         return ConvNextFeaturesQModel
+    if model_type == "convnextv2" and getattr(config, "architectures", None) == ["ConvNextV2Backbone"]:
+        return ConvNextV2BackboneQModel
     if model_type == "convnextv2" and getattr(config, "architectures", None) == ["ConvNextV2Model"]:
         return ConvNextV2FeaturesQModel
     if model_type == "levit":
