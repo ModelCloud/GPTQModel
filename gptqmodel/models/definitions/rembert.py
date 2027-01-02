@@ -27,9 +27,29 @@ class RemBertEncoderQModel(RemBertDecoderQModel):
     lm_head = None
 
 
+class RemBertTaskQModel(RemBertEncoderQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    module_tree = RemBertDecoderQModel.module_tree
+    calibration_device_modules = ("rembert.embeddings", "rembert.encoder.embedding_hidden_mapping_in")
+
+
+class RemBertMaskedLMQModel(RemBertTaskQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        RemBertEncoderQModel.loader, model_class="gptqmodel.models.ports.rembert.modeling.RemBertForMaskedLM",
+    )
+    lm_head = "cls.predictions.decoder"
+
+
 def rembert_definition(architectures, is_decoder=False, add_cross_attention=False):
     if is_decoder or add_cross_attention:
         return RemBertDecoderQModel
+    if architectures == ["RemBertForMaskedLM"]:
+        return RemBertMaskedLMQModel
     if not architectures or architectures == ["RemBertModel"]:
         return RemBertEncoderQModel
     return RemBertDecoderQModel

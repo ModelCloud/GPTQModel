@@ -693,6 +693,11 @@ score per choice and pass one zero-based choice index per question for loss.
 
 ### RemBERT
 
+For `RemBertForMaskedLM`, use a checkpoint with the masked prediction
+head, such as [RemBERT Sindhi extended](https://huggingface.co/Kashif786/rembert-sindhi-extended).
+Read `logits` at each `[MASK]` position. The output projection has its
+own embedding width and stays dense.
+
 Use a standalone `RemBertModel` safetensors checkpoint for bidirectional
 token features (`last_hidden_state`) and first-token summaries (`pooler_output`).
 The [Google encoder](https://huggingface.co/google/rembert/discussions/3)
