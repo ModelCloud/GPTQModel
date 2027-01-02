@@ -16,10 +16,14 @@ from gptqmodel import (
     HubConfig,
     PlacementConfig,
 )
-from gptqmodel.models.definitions.nystromformer import NystromformerQModel
+from gptqmodel.models.definitions.nystromformer import NystromformerMaskedQModel, NystromformerQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.nystromformer.checkpoint import checkpoint_key
-from gptqmodel.models.ports.nystromformer.modeling import NystromformerConfig, NystromformerModel
+from gptqmodel.models.ports.nystromformer.modeling import (
+    NystromformerConfig,
+    NystromformerForMaskedLM,
+    NystromformerModel,
+)
 
 
 def test_nystromformer_plan():
@@ -36,13 +40,13 @@ def test_nystromformer_plan():
         }
 
 
-def checkpoint(tmp_path, kernel=3):
+def checkpoint(tmp_path, kernel=3, architecture=NystromformerModel, **settings):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
     config = oracle.NystromformerConfig(
         vocab_size=32, hidden_size=32, intermediate_size=64, num_hidden_layers=2, num_attention_heads=4,
-        max_position_embeddings=32, conv_kernel_size=kernel, pad_token_id=0, attn_implementation="eager",
+        max_position_embeddings=32, conv_kernel_size=kernel, pad_token_id=0, attn_implementation="eager", **settings,
     )
-    reference = oracle.NystromformerModel(config).eval()
+    reference = getattr(oracle, architecture.__name__)(config).eval()
     reference.save_pretrained(tmp_path)
     from test_llama_local_port import save_tokenizer
 
@@ -64,8 +68,14 @@ def test_nystromformer_features(tmp_path, kernel):
 
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-def test_nystromformer_packed(tmp_path, method):
-    _, batch = checkpoint(tmp_path)
+@pytest.mark.parametrize("architecture, definition", [
+    (NystromformerModel, NystromformerQModel),
+    (NystromformerForMaskedLM, NystromformerMaskedQModel),
+])
+def test_nystromformer_packed(tmp_path, method, architecture, definition):
+    _, batch = checkpoint(tmp_path, architecture=architecture)
+    prefix = "" if architecture is NystromformerModel else "nystromformer."
+    fields = ("last_hidden_state",) if architecture is NystromformerModel else ("logits",)
     cpu = PlacementConfig(device="cpu")
     options = {
         "backend": BACKEND.TORCH, "hub": HubConfig(offline=True), "dtypes": DtypeConfig(compute=torch.bfloat16),
@@ -73,16 +83,34 @@ def test_nystromformer_packed(tmp_path, method):
     }
     quant = method(bits=4, group_size=16, placement=cpu, fallback=None)
     wrapped = GPTQModel.load(tmp_path, quantization=quant, **options)
-    assert isinstance(wrapped, NystromformerQModel)
+    assert type(wrapped) is definition
     wrapped.quantize(CalibrationConfig(dataset=[batch], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     wrapped.save(tmp_path / "packed")
     packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
-    assert isinstance(packed.model, NystromformerModel)
+    assert type(packed.model) is architecture
+    if architecture is NystromformerForMaskedLM:
+        assert packed.model.get_output_embeddings().bias is packed.model.cls.predictions.bias
+        assert packed.model.get_output_embeddings().weight is packed.model.get_input_embeddings().weight
     targets = {name for name, mod in packed.model.named_modules() if hasattr(mod, "qweight")}
     assert len(targets) == 12
-    assert all(name.startswith("encoder.layer.") for name in targets)
+    assert all(name.startswith(prefix + "encoder.layer.") for name in targets)
     with torch.inference_mode():
-        before = wrapped(**batch).last_hidden_state
-        after = packed(**batch).last_hidden_state
-        assert torch.isfinite(after).all()
-        torch.testing.assert_close(after, before, atol=0, rtol=0)
+        before, after = wrapped(**batch), packed(**batch)
+        for field in fields:
+            assert torch.isfinite(after[field]).all()
+            torch.testing.assert_close(after[field], before[field], atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("tied", [True, False])
+@torch.inference_mode()
+def test_nystromformer_masked_lm(tmp_path, tied):
+    reference, batch = checkpoint(tmp_path, architecture=NystromformerForMaskedLM, tie_word_embeddings=tied)
+    model = NystromformerMaskedQModel.loader.load(tmp_path, attn_implementation="eager").eval()
+    assert (model.get_output_embeddings().weight is model.get_input_embeddings().weight) == tied
+    assert model.get_output_embeddings().bias is model.cls.predictions.bias
+    labels = batch["input_ids"].masked_fill(batch["input_ids"].ne(5), -100)
+    batch["input_ids"].masked_fill_(labels.ne(-100), 4)
+    options = {"labels": labels, "output_hidden_states": True, "output_attentions": True}
+    expected, actual = reference(**batch, **options), model(**batch, **options)
+    for key in ("logits", "loss", "hidden_states", "attentions"):
+        torch.testing.assert_close(actual[key], expected[key])

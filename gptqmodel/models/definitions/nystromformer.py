@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import replace
 
 from gptqmodel import capabilities as caps
 
@@ -33,3 +34,30 @@ class NystromformerQModel(BertDecoderQModel):
     calibration_device_modules = ("embeddings",)
     lm_head = None
     awq_folds = (AWQFoldDeclaration("attn.self.v", "attn.output.out"),)
+
+
+class NystromformerTaskQModel(NystromformerQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.EAGER
+
+    module_tree = ["nystromformer", *NystromformerQModel.module_tree]
+    calibration_device_modules = ("nystromformer.embeddings",)
+
+
+class NystromformerMaskedQModel(NystromformerTaskQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.EAGER
+
+    loader = replace(
+        NystromformerQModel.loader,
+        model_class="gptqmodel.models.ports.nystromformer.modeling.NystromformerForMaskedLM",
+    )
+    lm_head = "cls.predictions.decoder"
+
+
+def nystromformer_definition(architectures):
+    if architectures == ["NystromformerForMaskedLM"]:
+        return NystromformerMaskedQModel
+    if not architectures or architectures == ["NystromformerModel"]:
+        return NystromformerQModel
+    raise ValueError(f"Unsupported Nystromformer architecture {architectures}")
