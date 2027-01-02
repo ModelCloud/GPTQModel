@@ -736,7 +736,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [PP-Chart2Table](docs/supported-models.md#pp-chart2table) | `pp_chart2table` |
 | [PP-FormulaNet](docs/supported-models.md#pp-formulanet) | `pp_formulanet` |
 | [DINOv2 Small features and ImageNet classification](docs/supported-models.md#dinov2-small) | `dinov2` |
-| [DINOv2 Small with registers, features and ImageNet classification](docs/supported-models.md#dinov2-small) | `dinov2_with_registers` |
+| [DINOv2 Small with registers, features, backbone and ImageNet classification](docs/supported-models.md#dinov2-small) | `dinov2_with_registers` |
 | [DINOv3 ViT Small](docs/supported-models.md#dinov3-vit-small) | `dinov3_vit` |
 | [DINOv3 ConvNeXt Tiny](docs/supported-models.md#dinov3-convnext-tiny) | `dinov3_convnext` |
 | [I-JEPA ViT-H/14](docs/supported-models.md#i-jepa-vit-h14) | `ijepa` |

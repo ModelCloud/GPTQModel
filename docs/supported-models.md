@@ -191,7 +191,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [PP-Chart2Table](#pp-chart2table) | `pp_chart2table` |
 | [PP-FormulaNet](#pp-formulanet) | `pp_formulanet` |
 | [DINOv2 Small features and ImageNet classification](#dinov2-small) | `dinov2` |
-| [DINOv2 Small with registers, features and ImageNet classification](#dinov2-small) | `dinov2_with_registers` |
+| [DINOv2 Small with registers, features, backbone and ImageNet classification](#dinov2-small) | `dinov2_with_registers` |
 | [DINOv3 ViT Small](#dinov3-vit-small) | `dinov3_vit` |
 | [DINOv3 ConvNeXt Tiny](#dinov3-convnext-tiny) | `dinov3_convnext` |
 | [I-JEPA ViT-H/14](#i-jepa-vit-h14) | `ijepa` |
@@ -1234,16 +1234,25 @@ token followed by the mean of the patch tokens. The [classifier with registers](
 uses the same recipe. Load `facebook/dinov2-with-registers-small-imagenet1k-1-layer`.
 Its four registers participate in self-attention and stay out of the patch mean.
 
+For multistage features, load a checkpoint declaring `Dinov2WithRegistersBackbone`.
+Select stages with `out_indices` or `out_features`. For example, `[0, 6, 12]` selects
+the stem, sixth block and final block on Small. Read `model(**inputs).feature_maps`.
+Spatial outputs omit the class token and all registers. Set `reshape_hidden_states`
+to false for token sequences including those prefixes. GPTQ and plain AWQ share
+the same 72 targets as the feature model and leave register embeddings dense.
+
 | `dinov2_with_registers` architecture | Previous result | Current result |
 | --- | --- | --- |
 | `Dinov2WithRegistersModel` | Features | Features |
 | `Dinov2WithRegistersForImageClassification` | Configuration error | ImageNet logits |
+| `Dinov2WithRegistersBackbone` | Configuration error | Selected feature maps |
 | Unknown architecture | Configuration error | Configuration error |
 
 ```mermaid
 flowchart LR
     A[dinov2_definition] --> B{Architecture}
     B -->|Feature model| C[Dinov2WithRegistersModel]
+    B -->|Backbone| H[Dinov2WithRegistersBackbone] --> I[Selected stages]
     B -->|Classifier| D[Dinov2WithRegistersForImageClassification]
     B -->|Unknown| E[Configuration error]
     D --> F[Class token and patch mean] --> G[Dense classifier]

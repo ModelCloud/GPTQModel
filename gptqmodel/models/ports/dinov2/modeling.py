@@ -64,6 +64,10 @@ class Dinov2WithRegistersModel(Dinov2Model):
     base_model_prefix = "dinov2_with_registers"
     embedding_class = Dinov2RegisterEmbeddings
 
+    def __init__(self, config):
+        super().__init__(config)
+        self.patch_start = 1 + config.num_register_tokens
+
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, Dinov2RegisterEmbeddings):
@@ -93,9 +97,7 @@ class Dinov2ForImageClassification(Dinov2ClassifierMixin, Dinov2Model):
 
 
 class Dinov2WithRegistersForImageClassification(Dinov2ClassifierMixin, Dinov2WithRegistersModel):
-    def __init__(self, config):
-        super().__init__(config)
-        self.patch_start = 1 + config.num_register_tokens
+    pass
 
 
 class Dinov2BackboneMixin:
@@ -121,4 +123,8 @@ class Dinov2BackboneMixin:
 
 
 class Dinov2Backbone(Dinov2BackboneMixin, Dinov2Model):
+    pass
+
+
+class Dinov2WithRegistersBackbone(Dinov2BackboneMixin, Dinov2WithRegistersModel):
     pass

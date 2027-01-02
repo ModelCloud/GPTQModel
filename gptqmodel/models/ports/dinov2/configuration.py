@@ -14,7 +14,7 @@ class Dinov2Config(DepthAnythingDinoV2Config):
 
     @property
     def _is_backbone(self):
-        return self._backbone_architecture is not None and self.architectures == [self._backbone_architecture]
+        return self.architectures == [self._backbone_architecture]
 
     def _validate_outputs(self):
         if not self._is_backbone:
@@ -43,7 +43,7 @@ class Dinov2Config(DepthAnythingDinoV2Config):
 
 class Dinov2WithRegistersConfig(Dinov2Config):
     model_type = "dinov2_with_registers"
-    _backbone_architecture = None
+    _backbone_architecture = "Dinov2WithRegistersBackbone"
     _feature_architecture = "Dinov2WithRegistersModel"
     _classifier_architecture = "Dinov2WithRegistersForImageClassification"
     num_register_tokens: int = 4
@@ -52,7 +52,8 @@ class Dinov2WithRegistersConfig(Dinov2Config):
 
     def __post_init__(self, **kwargs):
         # The feature model returns tokens even when the backbone advertises spatial maps.
-        self.reshape_hidden_states = False
+        if not self._is_backbone:
+            self.reshape_hidden_states = False
         super().__post_init__(**kwargs)
         if self.num_register_tokens < 1 or self.interpolate_offset != 0:
             raise ValueError("DINOv2 registers require a positive token count and zero interpolation offset")

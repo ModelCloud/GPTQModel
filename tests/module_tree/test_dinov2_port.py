@@ -25,6 +25,7 @@ from gptqmodel.models.definitions.dinov2 import (
     Dinov2BackboneQModel,
     Dinov2ClassificationQModel,
     Dinov2QModel,
+    Dinov2WithRegistersBackboneQModel,
     Dinov2WithRegistersClassificationQModel,
     Dinov2WithRegistersQModel,
 )
@@ -35,6 +36,7 @@ from gptqmodel.models.ports.dinov2.modeling import (
     Dinov2Backbone,
     Dinov2ForImageClassification,
     Dinov2Model,
+    Dinov2WithRegistersBackbone,
     Dinov2WithRegistersForImageClassification,
     Dinov2WithRegistersModel,
 )
@@ -42,7 +44,7 @@ from gptqmodel.models.ports.native.auto import NativeModel, NativeProcessor
 
 
 _FIXTURE = Path(__file__).resolve().parent.parent / "fixtures/ports/dinov2"
-_BACKBONES = (Dinov2Backbone,)
+_BACKBONES = (Dinov2Backbone, Dinov2WithRegistersBackbone)
 _CLASSIFIERS = (Dinov2ForImageClassification, Dinov2WithRegistersForImageClassification)
 _PROJECTIONS = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.up", "mlp.down"}
 _TINY = {"hidden_size": 64, "num_attention_heads": 4, "num_hidden_layers": 2, "image_size": 56, "patch_size": 14}
@@ -53,6 +55,7 @@ _TINY = {"hidden_size": 64, "num_attention_heads": 4, "num_hidden_layers": 2, "i
     (Dinov2Backbone, Dinov2BackboneQModel, 223),
     (Dinov2ForImageClassification, Dinov2ClassificationQModel, 225),
     (Dinov2WithRegistersModel, Dinov2WithRegistersQModel, 224),
+    (Dinov2WithRegistersBackbone, Dinov2WithRegistersBackboneQModel, 224),
     (Dinov2WithRegistersForImageClassification, Dinov2WithRegistersClassificationQModel, 226),
 ])
 def test_released_dinov2_plan(model_class, definition, owners):
@@ -227,8 +230,9 @@ def test_dinov2_classifier_rectangular_feature_pooling(model_class):
 @pytest.mark.parametrize("spatial", [True, False])
 @torch.inference_mode()
 def test_dinov2_backbone_stages(model_class, spatial):
+    options = {"num_register_tokens": 3} if model_class is Dinov2WithRegistersBackbone else {}
     config = model_class.config_class(
-        **_TINY, architectures=[model_class.__name__], out_features=["stem", "stage2"],
+        **_TINY, **options, architectures=[model_class.__name__], out_features=["stem", "stage2"],
         reshape_hidden_states=spatial, apply_layernorm=spatial, attn_implementation="eager",
     )
     model = model_class(config).eval()
@@ -236,6 +240,7 @@ def test_dinov2_backbone_stages(model_class, spatial):
     output = model(pixels, output_hidden_states=True)
     assert len(output.hidden_states) == 3
     assert len(output.feature_maps) == 2
+    assert output.hidden_states[0].shape[1] == 16 + options.get("num_register_tokens", 0)
     for index, feature in zip((0, 2), output.feature_maps):
         expected = output.hidden_states[index]
         if spatial:
