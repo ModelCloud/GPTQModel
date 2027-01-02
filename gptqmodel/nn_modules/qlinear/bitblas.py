@@ -486,13 +486,17 @@ def _gptq_transform_codes(words: torch.Tensor, bits: int, remap: bool) -> torch.
     """Stream output rows into the contiguous CPU plane consumed by weight_transform."""
     rows, packed_cols = words.shape
     cols = packed_cols * words.element_size() * (8 // bits)
-    tile_rows = max(1, BITBLAS_REPACK_CHUNK_BYTES // max(1, cols))
-    if not words.is_cuda or rows <= tile_rows:
+    max_rows = max(1, BITBLAS_REPACK_CHUNK_BYTES // max(1, cols))
+    if not words.is_cuda or rows <= max_rows:
         codes = unpack_gptq_qweight(words, bits)
         if remap:
             _remap_gptq_symmetric_codes_inplace(codes, bits)
         return to_cpu(codes)
 
+    # Spread rows over the same number of transfers so a short final
+    # block does not force larger decoded buffers on earlier copies.
+    transfers = (rows + max_rows - 1) // max_rows
+    tile_rows = (rows + transfers - 1) // transfers
     host = torch.empty((rows, cols), dtype=torch.int8, device="cpu")
     pinned_staging = requires_pinned_d2h(words.device)
     for start in range(0, rows, tile_rows):
