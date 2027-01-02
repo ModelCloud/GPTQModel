@@ -826,7 +826,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [Depth Anything V2 Small](docs/supported-models.md#depth-anything-v2-small) | `depth_anything` |
 | [CvT-13](docs/supported-models.md#cvt-13) | `cvt` |
 | [LeViT-128S](docs/supported-models.md#levit-128s) | `levit` |
-| [MobileBERT encoder and masked LM](docs/supported-models.md#mobilebert-encoder) | `mobilebert` |
+| [MobileBERT encoder, masked LM and sequence classification](docs/supported-models.md#mobilebert-encoder) | `mobilebert` |
 | [MobileViT XX-Small](docs/supported-models.md#mobilevit-xx-small), [DeepLabV3 MobileViT Small](docs/supported-models.md#deeplabv3-mobilevit-small) | `mobilevit` |
 | [Swin Tiny classification and features](docs/supported-models.md#swin-tiny), [Swin Base SimMIM](docs/supported-models.md#swin-base-simmim) | `swin` |
 | [Swin2SR Lightweight](docs/supported-models.md#swin2sr-lightweight) | `swin2sr` |
