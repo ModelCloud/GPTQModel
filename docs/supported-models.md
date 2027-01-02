@@ -5710,6 +5710,10 @@ and prompts for calibration through the checkpoint processor.
 
 ### LUKE
 
+`LukeForMultipleChoice` scores alternatives grouped as `[batch, choices, tokens]`.
+Use matching batch and choice axes for entity IDs and mention positions during
+calibration and inference.
+
 `LukeForQuestionAnswering` returns `start_logits` and `end_logits` for the
 question and context tokens. Restrict candidate spans to context positions.
 

@@ -37,6 +37,9 @@ def checkpoint(path, aware=True, architecture="LukeModel", tied=True, **kwargs):
         "entity_attention_mask": torch.tensor([[1, 1], [1, 0]]),
         "entity_position_ids": torch.tensor([[[1, 2], [3, -1]], [[2, -1], [-1, -1]]]),
     }
+    if architecture == "LukeForMultipleChoice":
+        ids = torch.stack((ids, ids.flip(0), ids.roll(1, dims=1)), dim=1)
+        entities = {name: torch.stack((value, value.flip(0), value), dim=1) for name, value in entities.items()}
     return reference, {"input_ids": ids, "attention_mask": ids.ne(1).long()}, entities
 
 
@@ -56,7 +59,7 @@ def test_luke_entity_attention(tmp_path, aware):
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 @pytest.mark.parametrize("architecture", [
     "LukeModel", "LukeForMaskedLM", "LukeForSequenceClassification", "LukeForTokenClassification",
-    "LukeForQuestionAnswering",
+    "LukeForQuestionAnswering", "LukeForMultipleChoice",
 ])
 def test_luke_reloads_dense_entity_queries(tmp_path, method, architecture):
     _, words, entities = checkpoint(tmp_path, architecture=architecture)
@@ -140,3 +143,19 @@ def test_luke_answer_spans_index_word_states(tmp_path):
         actual, expected = model(**batch), reference(**batch)
         assert actual.start_logits.shape == actual.end_logits.shape == words["input_ids"].shape
         torch.testing.assert_close(actual.to_tuple(), expected.to_tuple())
+
+
+@torch.inference_mode()
+def test_luke_choices_preserve_entity_assignments(tmp_path):
+    architecture = "LukeForMultipleChoice"
+    reference, words, entities = checkpoint(tmp_path, architecture=architecture)
+    model = luke_definition([architecture]).loader.load(tmp_path, attn_implementation="eager").eval()
+    for inputs in (words, words | entities):
+        batch = inputs | {"labels": torch.tensor([1, 2]), "output_hidden_states": True, "output_attentions": True}
+        actual, expected = model(**batch), reference(**batch)
+        assert actual.logits.shape == (2, 3)
+        torch.testing.assert_close(actual.to_tuple(), expected.to_tuple())
+        reversed_choices = model(**{name: value.flip(1) for name, value in inputs.items()})
+        torch.testing.assert_close(reversed_choices.logits, expected.logits.flip(1))
+    with pytest.raises(ValueError, match="choice axes"):
+        model(**words, entity_ids=entities["entity_ids"].transpose(0, 1))
