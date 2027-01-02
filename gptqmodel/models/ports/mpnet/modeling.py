@@ -8,10 +8,17 @@ from gptqmodel_torch.execution_traits import Objective
 from gptqmodel_torch.nn import positions_from_nonpadding_ids
 
 from ..native.roberta.configuration_roberta import RobertaConfig
-from ..native.roberta.modeling_roberta import RobertaEncoder, RobertaLMHead, RobertaModelBase, RobertaPooler
+from ..native.roberta.modeling_roberta import (
+    RobertaClassificationHead,
+    RobertaEncoder,
+    RobertaLMHead,
+    RobertaModelBase,
+    RobertaPooler,
+)
 from ..runtime import (
     BaseModelOutputWithPooling,
     MaskedLMOutput,
+    SequenceClassifierOutput,
     can_return_tuple,
     capture_outputs,
     create_bidirectional_mask,
@@ -149,4 +156,25 @@ class MPNetForMaskedLM(MPNetTaskModel):
         return MaskedLMOutput(
             loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
             logits=logits, hidden_states=output.hidden_states, attentions=output.attentions,
+        )
+
+
+class MPNetForSequenceClassification(MPNetTaskModel):
+    objective = Objective.SEQUENCE_CLASSIFICATION
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.classifier = RobertaClassificationHead(config)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, position_ids=None, inputs_embeds=None, labels=None, **kwargs):
+        output = self.mpnet(
+            input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
+            inputs_embeds=inputs_embeds, **kwargs,
+        )
+        logits = self.classifier(output.last_hidden_state)
+        loss = None if labels is None else self.loss_function(labels=labels, pooled_logits=logits, config=self.config)
+        return SequenceClassifierOutput(
+            loss=loss, logits=logits, hidden_states=output.hidden_states, attentions=output.attentions,
         )

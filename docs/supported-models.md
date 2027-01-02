@@ -488,6 +488,10 @@ table, optional embedding projection and layer norms stay dense.
 
 ### MPNet encoder
 
+For sentence pairs, load [Symanto MPNet](https://huggingface.co/symanto/mpnet-base-snli-mnli)
+as `MPNetForSequenceClassification`. Provide the premise and hypothesis as
+a pair during calibration and inference. The classifier remains in floating point.
+
 Load [Microsoft MPNet Base](https://huggingface.co/microsoft/mpnet-base) as
 `MPNetForMaskedLM` to score masked tokens. GPTQ and AWQ leave the vocabulary
 decoder tied to the input embeddings. If tokenizer metadata omits the padding
