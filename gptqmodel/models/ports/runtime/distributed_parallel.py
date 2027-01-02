@@ -53,6 +53,10 @@ def replace_layer_number_by_wildcard(name: str) -> str:
 
 
 def _get_parameter_plan(parameter_name: str, plan: dict[str, str], is_weight: bool = True) -> str | None:
+    if parameter_name in plan:
+        return plan[parameter_name]
+    if is_weight and "." in parameter_name and (owner := parameter_name.rpartition(".")[0]) in plan:
+        return plan[owner]
     generic_param_name = replace_layer_number_by_wildcard(parameter_name)
     if generic_param_name in plan:
         return plan[generic_param_name]
@@ -206,14 +210,39 @@ def _kv_heads_are_sharded(tp_plan: dict[str, str]) -> bool:
     return False
 
 
-def get_kv_heads_per_rank(tp_plan: dict[str, str], kv_heads: int | list[int], tp_size: int) -> int | list[int] | None:
-    """Return the KV heads each rank holds under ``tp_plan``, or ``None`` if not evenly shardable."""
-    if not _kv_heads_are_sharded(tp_plan):
+def get_kv_heads_per_rank(
+    tp_plan: dict[str, str], kv_heads: int | list[int], tp_size: int, *, num_layers: int | None = None,
+) -> int | list[int] | None:
+    """Resolve each layer independently, including concrete overrides of wildcard rules."""
+    if tp_size == 1 or not tp_plan:
         return kv_heads
-    layer_heads = [kv_heads] if isinstance(kv_heads, int) else kv_heads
-    if any(heads % tp_size for heads in layer_heads):
-        return None
-    return kv_heads // tp_size if isinstance(kv_heads, int) else [h // tp_size for h in layer_heads]
+    scalar = isinstance(kv_heads, int)
+    if scalar and num_layers is None:
+        if not _kv_heads_are_sharded(tp_plan):
+            return kv_heads
+        return kv_heads // tp_size if kv_heads % tp_size == 0 else None
+    counts = [kv_heads] * num_layers if scalar else kv_heads
+    shared = {}
+    specific = {}
+    for path, style in tp_plan.items():
+        parts = path.split(".")
+        for position, part in enumerate(parts):
+            if part == "*" or part.isdigit():
+                if part.isdigit():
+                    parts[position] = "*"
+                    specific.setdefault(int(part), {})[".".join(parts)] = style
+                else:
+                    shared[path] = style
+                break
+        else:
+            shared[path] = style
+    local = []
+    for index, count in enumerate(counts):
+        sharded = _kv_heads_are_sharded(shared | specific.get(index, {}))
+        if sharded and count % tp_size:
+            return None
+        local.append(count // tp_size if sharded else count)
+    return local[0] if scalar and len(set(local)) == 1 else local
 
 
 class TensorParallelLayer:
@@ -807,7 +836,7 @@ if is_torch_distributed_available():
 def apply_tensor_parallelism(model, tp_mesh, tp_plan: dict[str, str]):
     """Apply parameter sharding and forward hooks on the TP mesh."""
     modules = dict(model.named_modules())
-    parameters = dict(model.named_parameters())
+    parameters = dict(model.named_parameters(remove_duplicate=False))
 
     if "moe_tp_experts" in tp_plan.values():
         _warning_once_on_rank_zero(

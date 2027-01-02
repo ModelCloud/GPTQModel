@@ -131,7 +131,7 @@ class DistributedConfig:
             if (self.fsdp_size * self.tp_size) % self.ep_size:
                 raise ValueError("`ep_size` must divide `fsdp_size * tp_size`.")
 
-        if self.dp_size > 1 and self.pp_size > 1:
+        if self.fsdp_size > 1 and self.pp_size > 1:
             raise ValueError(
                 "Combining FSDP with pipeline parallelism is not supported yet. "
                 "Use DistributedConfig(tp_size=N, fsdp_size=M), or combine TP and PP."
@@ -330,7 +330,7 @@ def prepare_distribute_model(
 
     if distributed_config.tp_size > 1 and device_map is not None:
         raise ValueError("Tensor parallelism and `device_map` are mutually exclusive.")
-    if distributed_config.dp_size > 1 and not is_torch_greater_or_equal("2.8"):
+    if distributed_config.fsdp_size > 1 and not is_torch_greater_or_equal("2.8"):
         raise OSError("FSDP2 requires `torch>=2.8` (distributed checkpoint save/load).")
 
     device_map, mesh_manager = initialize_distributed_mesh(distributed_config)

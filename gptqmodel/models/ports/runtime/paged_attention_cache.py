@@ -1216,7 +1216,11 @@ class PagedAttnCache:
         self._block_table_key: str | None = None
 
         kv_heads = find_kv_heads(config)
-        rank_kv_heads = get_kv_heads_per_rank(distributed_helper.tp_plan, kv_heads, distributed_helper.tp_size)
+        rank_kv_heads = get_kv_heads_per_rank(
+            distributed_helper.tp_plan, kv_heads, distributed_helper.tp_size, num_layers=config.num_hidden_layers,
+        )
+        if isinstance(rank_kv_heads, list):
+            raise ValueError("Paged attention requires uniform local KV head counts across layers")
         if rank_kv_heads is None:
             raise ValueError(
                 f"Number of key value heads {kv_heads} must be divisible by tensor parallel size "

@@ -43,6 +43,7 @@ class PipelineStage:
     """Pipeline-parallel stage metadata derived from a 1-D PP device mesh."""
 
     def __init__(self, pp_mesh):
+        self.embedding_path = None
         self.pp_rank = pp_mesh.get_local_rank()
         self.pp_size = pp_mesh.size()
         self.pp_group = pp_mesh.get_group()
@@ -107,7 +108,8 @@ class PipelineStage:
         """Return the PP rank that owns a checkpoint parameter key, or ``None`` if unknown."""
         base_prefix = f"{base_model_prefix}."
 
-        if key.startswith(f"{base_prefix}embed_tokens."):
+        embedding_path = self.embedding_path or f"{base_prefix}token_embedding"
+        if key.startswith(f"{embedding_path}."):
             return 0
 
         if key.startswith(f"{base_prefix}norm.") or key.startswith("lm_head."):
@@ -117,7 +119,7 @@ class PipelineStage:
         if not key.startswith(layers_prefix):
             return None
 
-        layer_idx = int(key.split(".")[2])
+        layer_idx = int(key.removeprefix(layers_prefix).partition(".")[0])
         for rank in range(self.pp_size):
             start_layer, end_layer = self.layer_range_for_rank(rank, num_layers)
             if start_layer <= layer_idx < end_layer:
@@ -172,10 +174,11 @@ def apply_pipeline_parallelism(model, pp_mesh):
     start_layer, end_layer = stage.layer_range_for_rank(stage.pp_rank, num_layers)
     tied = getattr(model.config, "tie_word_embeddings", False)
 
-    # When tied, keep embed_tokens on the last stage too so _finalize_model_loading can tie lm_head locally.
-    keep_embed_tokens = stage.pp_is_first_stage or (tied and stage.pp_is_last_stage)
-    if not keep_embed_tokens:
-        base_model.embed_tokens = PipelineIdentityLayer()
+    # Resolve through the native owner, including nested token tables.
+    embedding = model.get_input_embeddings()
+    stage.embedding_path = next(name for name, module in model.named_modules() if module is embedding)
+    if not stage.pp_is_first_stage and not (tied and stage.pp_is_last_stage):
+        model.set_input_embeddings(PipelineIdentityLayer())
 
     for layer_idx in range(num_layers):
         if layer_idx < start_layer or layer_idx >= end_layer:
