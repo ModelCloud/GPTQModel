@@ -131,12 +131,17 @@ class SealedStageCache(StageCache):
         return result
 
 
-def stage_cache(stage, kv_config):
-    if kv_config is None:
+def normalize_cache(kv_config):
+    if kv_config is None or kv_config == KVCacheConfig():
         return None
     if (not isinstance(kv_config, KVCacheConfig) or kv_config.backend != "paged"
             or kv_config.tokens_per_page != DecodePlan.traits.page_size or kv_config.radix is not None
             or kv_config.attn != "native" or not isinstance(kv_config.quantization, SealKVConfig)
             or kv_config.quantization.bits != DecodePlan.traits.bits):
         raise ValueError("Expected native paged SealKV K4V4 with 4096 tokens per page")
-    return SealedStageCache(stage, kv_config.quantization)
+    return kv_config
+
+
+def stage_cache(stage, kv_config):
+    config = normalize_cache(kv_config)
+    return None if config is None else SealedStageCache(stage, config.quantization)

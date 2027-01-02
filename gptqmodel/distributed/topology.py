@@ -140,6 +140,13 @@ class ParallelContext:
             context._owned.append(dist.group.WORLD)
         known = {tuple(range(topology.world_size)): dist.group.WORLD}
         try:
+            # Different decompositions of the same world must fail before new_group.
+            device = context.device if dist.get_backend() == "nccl" else "cpu"
+            sizes = torch.tensor([topology.dp_size, topology.tp_size, topology.pp_size], device=device)
+            layouts = torch.empty((topology.world_size * 3,), dtype=sizes.dtype, device=device)
+            dist.all_gather_into_tensor(layouts, sizes)
+            if not torch.equal(layouts.view(-1, 3), sizes.expand(topology.world_size, -1)):
+                raise ValueError("All ranks must use the same distributed modes and sizes")
             for axis, ranks in topology.groups():
                 if len(ranks) == 1:
                     continue

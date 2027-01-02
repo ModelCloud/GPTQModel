@@ -26,28 +26,30 @@ def compose(parts, x, axis, bias):
 
 @pytest.mark.parametrize("kernel", [TorchLinear, MarlinLinear])
 @pytest.mark.parametrize("axis", [0, 1])
+@pytest.mark.parametrize("size", [2, 4])
 @pytest.mark.parametrize("rows", [1, 128])
 @torch.no_grad()
-def test_packed_int4_shards(kernel, axis, rows):
+def test_packed_int4_shards(kernel, axis, size, rows):
     if kernel is MarlinLinear and (not torch.cuda.is_available() or torch.version.hip or torch.cuda.get_device_capability()[0] < 8):
         pytest.skip("Marlin needs an SM80 or newer NVIDIA GPU")
     device = "cuda" if torch.cuda.is_available() else "cpu"
     torch.manual_seed(615)
-    layer = kernel(bits=4, group_size=128, desc_act=False, sym=True, in_features=512,
-                   out_features=384, bias=True, compile=False).to(device)
+    k, n = 256 * size, 192 * size
+    layer = kernel(bits=4, group_size=128, desc_act=False, sym=True, in_features=k,
+                   out_features=n, bias=True, compile=False).to(device)
     layer.qweight.random_()
     layer.qzeros.fill_(-2004318072)
     layer.scales.uniform_(0.002, 0.01)
     layer.bias.uniform_()
     shifts = torch.arange(0, 32, 4, device=device)
     codes = (layer.qweight[:, None, :] >> shifts[:, None]) & 15
-    reference = (codes.reshape(512, 384).float() - 8) * layer.scales.float().repeat_interleave(128, 0)
+    reference = (codes.reshape(k, n).float() - 8) * layer.scales.float().repeat_interleave(128, 0)
     layer.post_init()
-    shards = [shard_projection(layer, axis=axis, rank=r, size=2) for r in range(2)]
+    shards = [shard_projection(layer, axis=axis, rank=r, size=size) for r in range(size)]
     for shard in shards:
-        assert shard.qweight.untyped_storage().nbytes() * 2 == layer.qweight.nbytes
-        assert shard.scales.untyped_storage().nbytes() * 2 == layer.scales.nbytes
-    x = torch.randn(rows, 512, dtype=torch.float16, device=device)
+        assert shard.qweight.untyped_storage().nbytes() * size == layer.qweight.nbytes
+        assert shard.scales.untyped_storage().nbytes() * size == layer.scales.nbytes
+    x = torch.randn(rows, k, dtype=torch.float16, device=device)
     expected = x.float() @ reference + layer.bias.float()
     actual = compose(shards, x, axis, layer.bias)
     torch.testing.assert_close(actual.float(), expected, rtol=0.002, atol=0.004)
@@ -55,11 +57,13 @@ def test_packed_int4_shards(kernel, axis, rows):
 
 @pytest.mark.parametrize("kernel", [NF12Linear, ServingNF12Linear])
 @pytest.mark.parametrize("axis", [0, 1])
+@pytest.mark.parametrize("size", [2, 4])
 @torch.no_grad()
-def test_nf12_reindexes_escapes(kernel, axis):
+def test_nf12_reindexes_escapes(kernel, axis, size):
     if kernel is ServingNF12Linear and not torch.cuda.is_available():
         pytest.skip("Native NF12 requires CUDA")
     device = "cuda" if torch.cuda.is_available() else "cpu"
+    torch.manual_seed(615)
     weight = torch.randn(64, 256, dtype=torch.bfloat16, device=device)
     weight[::5, ::17] = 1024
     packed, escapes, base = codec.encode(weight, 60)
@@ -74,9 +78,9 @@ def test_nf12_reindexes_escapes(kernel, axis):
         module.nf12_exp_base.fill_(base)
         module.bias = bias
         module.post_init()
-    shards = [shard_projection(module, axis=axis, rank=r, size=2) for r in range(2)]
+    shards = [shard_projection(module, axis=axis, rank=r, size=size) for r in range(size)]
     assert sum(s.nf12_escapes.numel() for s in shards) == escapes.numel()
-    for shard, expected in zip(shards, weight.chunk(2, axis)):
+    for shard, expected in zip(shards, weight.chunk(size, axis)):
         actual = codec.decode(shard.nf12_packed, shard.nf12_escapes, base)
         assert torch.equal(actual, expected)
     x = torch.zeros(4, 256, dtype=torch.bfloat16, device=device)
@@ -113,3 +117,10 @@ def test_declared_shard_layout_survives_renamed_projection():
     layer.tp_layout = None
     with pytest.raises(ValueError, match="declare packed"):
         validate_projection(layer, axis=0, rank=1, size=2)
+
+
+def test_biasless_int4_shard():
+    layer = TorchLinear(bits=4, group_size=128, desc_act=False, sym=True, in_features=512,
+                        out_features=384, bias=False, compile=False)
+    layer.qzeros.fill_(-2004318072)
+    assert shard_projection(layer, axis=0, rank=0, size=2).bias is None

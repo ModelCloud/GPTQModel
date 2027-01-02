@@ -17,14 +17,19 @@ class DistributedInference:
     are evaluated. For asynchronous admissions use DistributedScheduler instead.
     """
 
-    def __init__(self, model, context: ParallelContext, *, optimization=None, activation_dtype=None):
+    def __init__(self, model, context: ParallelContext, *, optimization=None, activation_dtype=None, kv=None):
         from .pipeline import PipelineStage
-        from .tensor import apply_tensor, validate_tensor
+        from .plan import resolve_inference_plan
+        from .tensor import apply_tensor
 
         if getattr(model, "parallel_context", None) is not None:
             raise ValueError("Model already belongs to a distributed inference context")
+        if kv is not None:
+            from .sealed import normalize_cache
+
+            kv = normalize_cache(kv)
         model.eval()
-        validate_tensor(model, context)
+        self.plan = resolve_inference_plan(model, context.topology)
         self.context = context
         self.model = model
         self.stage = PipelineStage(model, context, activation_dtype=activation_dtype)
@@ -35,10 +40,85 @@ class DistributedInference:
         model.parallel_context = context
         self._owns_context = False
         self._closed = False
+        self.kv = kv
         if optimization is not None:
             from .optimization import configure_stage
 
             configure_stage(self.stage, optimization, context)
+
+    @classmethod
+    def load(cls, src, *, distributed, dtype=None, backend=None, optimization=None, kv=None):
+        """Collectively load a local checkpoint. Close the returned engine on every rank."""
+        import json
+        from pathlib import Path
+
+        from ..dtypes import DtypeConfig
+        from ..models.auto import GPTQModel
+        from ..utils import BACKEND
+        from ..utils.load_policy import PlacementConfig
+        from .loader import load_distributed_checkpoint
+
+        if kv is not None:
+            from .sealed import normalize_cache
+
+            kv = normalize_cache(kv)
+        path = Path(src)
+        root = path if path.is_dir() else path.parent
+        metadata = json.loads((root / "config.json").read_text())
+        packed = bool(metadata.get("quantization_config")) or (root / "quantize_config.json").is_file()
+        ctx = ParallelContext.create(distributed)
+        try:
+            if packed and backend == BACKEND.GPTQ_TORCH:
+                from .packed_loader import load_packed_checkpoint
+
+                engine = load_packed_checkpoint(path, ctx, dtype=dtype)
+            elif packed:
+                # Reuse validated packer/loader state. Quantized weights must initially
+                # fit on each rank until local projections have been bound.
+                wrapper = GPTQModel.load(
+                    src, placement=PlacementConfig(device=ctx.device),
+                    backend=BACKEND.AUTO if backend is None else backend,
+                    dtypes=DtypeConfig(compute=dtype) if dtype is not None else None,
+                )
+                engine = cls(wrapper.model, ctx)
+                engine.tokenizer = wrapper.tokenizer
+            else:
+                if backend not in (None, BACKEND.AUTO):
+                    raise ValueError("Dense distributed loading requires the automatic backend")
+                engine = load_distributed_checkpoint(path, ctx, dtype=dtype)
+            engine._owns_context = True
+            if optimization is not None:
+                from .optimization import configure_stage
+
+                configure_stage(engine.stage, optimization, ctx)
+            engine.kv = kv
+            return engine
+        except BaseException:
+            ctx.close()
+            raise
+
+    def rank_report(self):
+        """Describe this rank without collectives. Count aliased model storage only once."""
+        from itertools import chain
+
+        storage = {}
+        for tensor in chain(self.model.parameters(), self.model.buffers()):
+            if not tensor.is_meta:
+                data = tensor.untyped_storage()
+                storage[tensor.device, data.data_ptr()] = data.nbytes()
+        stage = self.stage
+        itemsize = stage.activation_dtype.itemsize
+        kv = sum(count * stage.decoder.layers[i].self_attn.head_dim
+                 for i, count in zip(self.plan.layer_range, self.plan.kv_heads, strict=True))
+        return {
+            "rank": self.plan.topology.rank,
+            "device": str(self.context.device),
+            "layers": tuple(self.plan.layer_range),
+            "kv_heads": self.plan.kv_heads,
+            "model_storage_bytes": sum(storage.values()),
+            "dense_kv_bytes_per_token": 2 * kv * itemsize,
+            "pipeline_send_bytes_per_token": 0 if stage.last else stage.hidden_size * itemsize,
+        }
 
     def __enter__(self):
         return self
@@ -78,6 +158,13 @@ class DistributedInference:
     def local_forward(self, input_ids, *, cache=None, attention_mask=None, position_ids=None):
         if self._closed:
             raise RuntimeError("Distributed inference context is closed")
+        if self.kv is not None:
+            if attention_mask is not None or position_ids is not None:
+                raise ValueError("Distributed SealKV requires unmasked contiguous inputs")
+            if cache is None:
+                from .sealed import stage_cache
+
+                cache = stage_cache(self.stage, self.kv)
         return self.stage.forward(input_ids, cache=cache, attention_mask=attention_mask, position_ids=position_ids)
 
     @torch.inference_mode()
@@ -115,7 +202,8 @@ class DistributedInference:
         return tokens
 
     @torch.inference_mode()
-    def generate(self, input_ids, *, max_new_tokens, temperature=0.0, seed=0, eos_token_id=None, pad_token_id=None):
+    def generate(self, input_ids, *, max_new_tokens, temperature=0.0, seed=0, eos_token_id=None,
+                 pad_token_id=None, microbatch_size=None):
         """Generate a fixed-width batch. Optional EOS pads the remaining slots."""
         if type(max_new_tokens) is not int or max_new_tokens < 0:
             raise ValueError("max_new_tokens must be a nonnegative integer")
@@ -124,6 +212,8 @@ class DistributedInference:
         local = self._batch(input_ids)
         t = self.context.topology
         rows, width = local.shape
+        if microbatch_size is not None and (type(microbatch_size) is not int or microbatch_size < 1):
+            raise ValueError("microbatch_size must be a positive integer")
         result = local.new_empty((rows, width + max_new_tokens))
         result[:, :width] = local
         if rows and max_new_tokens:
@@ -137,9 +227,17 @@ class DistributedInference:
                 finished = torch.zeros((rows, 1), dtype=torch.bool, device=local.device)
                 if pad_token_id is None:
                     pad_token_id = eos_token_id
-            cache = None
+            chunk = microbatch_size or rows
+            caches = [None] * ((rows + chunk - 1) // chunk)
             for step in range(max_new_tokens):
-                logits, cache = self.local_forward(local, cache=cache)
+                # Issue the next microbatch as soon as the downstream stage
+                # accepts the preceding activations. Sample once after draining.
+                outputs = []
+                for i, batch in enumerate(local.split(chunk)):
+                    scores, caches[i] = self.local_forward(batch, cache=caches[i])
+                    if scores is not None:
+                        outputs.append(scores)
+                logits = torch.cat(outputs) if len(outputs) > 1 else scores
                 local = self.sample(logits, batch_size=rows, temperature=temperature, generators=generators)
                 if eos_token_id is not None:
                     local.masked_fill_(finished, pad_token_id)

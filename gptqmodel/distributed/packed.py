@@ -139,6 +139,8 @@ def shard_projection(module, *, axis: int, rank: int, size: int):
     for name in ("qweight", "scales", "qzeros", "g_idx", "bias"):
         source = getattr(module, name)
         if source is None:
+            if name == "bias" and not layout.permuted_scales and not hasattr(local, name):
+                local.register_buffer(name, None)
             continue
         if source.numel() == 0 or (name == "g_idx" and axis == 0) or (name == "bias" and axis == 1):
             value = source.detach().clone()

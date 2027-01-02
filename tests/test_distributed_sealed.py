@@ -39,3 +39,9 @@ def test_page_rollover_and_compaction():
     torch.testing.assert_close(logits, expected, atol=0.01, rtol=0.01)
     with pytest.raises(ValueError, match="4096"):
         stage_cache(stage, KVCacheConfig(backend="paged", quantization=SealKVConfig()))
+
+
+def test_dynamic_cache_is_default():
+    assert stage_cache(None, KVCacheConfig()) is None
+    with pytest.raises(ValueError, match="SealKV"):
+        stage_cache(None, KVCacheConfig(backend="static"))

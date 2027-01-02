@@ -40,7 +40,7 @@ def test_compile_only_requested_phase(prefill, decode):
 def test_unsupported_options_do_not_partially_install():
     stage, context, mlp = _stage("cpu")
     original = mlp.forward
-    for config in (OptimizationConfig(fusion=True), OptimizationConfig(compile_decode=True),
+    for config in (OptimizationConfig(fusion=True, trace_fusion=True), OptimizationConfig(compile_decode=True),
                    OptimizationConfig(compile_decode=True, backend="cudagraphs")):
         with pytest.raises(ValueError):
             configure_stage(stage, config, context)

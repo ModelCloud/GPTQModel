@@ -88,10 +88,9 @@ def _layout(model, rank, size):
     return shards, routed, heads
 
 
-def _plan(model, context):
+def _plan(model, topo):
     if getattr(model, "_tensor_partitioned", False):
         raise ValueError("Model already partitioned")
-    topo = context.topology
     plan = _layout(model, topo.tp_rank, topo.tp_size)
     for shard in plan[0]:
         module = getattr(shard.owner, shard.field)
@@ -105,7 +104,7 @@ def _plan(model, context):
 def validate_tensor(model, context):
     """Check all participating layers before any parameter is replaced."""
     if context.topology.tp_size > 1:
-        _plan(model, context)
+        _plan(model, context.topology)
 
 
 def _reduce(group):
@@ -136,7 +135,7 @@ def apply_tensor(model, context):
     topo = context.topology
     if topo.tp_size == 1:
         return model
-    shards, routed, heads = _plan(model, context)
+    shards, routed, heads = _plan(model, context.topology)
     reduce_output = _reduce(context.tp_group)
     for shard in shards:
         module = getattr(shard.owner, shard.field)

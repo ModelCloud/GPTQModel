@@ -27,15 +27,20 @@ class _GateUp(nn.Module):
 class _CapturedPair:
     """Keep one static allocation per phase. Other shapes execute eagerly."""
 
-    def __init__(self, pair, x):
+    def __init__(self, pair, x, workspaces, phase):
         self.bindings = GraphBindings(pair)
         self.bindings.check()
         self.stream = torch.cuda.current_stream(x.device)
-        self.workspace = GraphWorkspace(
-            x.device, GraphTraits(False, False, False, False),
-            inputs=BufferSpec(tuple(x.shape), x.dtype),
-            result=BufferSpec((*x.shape[:-1], pair.gate.out_features), x.dtype),
-        )
+        # Each stage runs its layers sequentially. Never share scratch between
+        # streams or phases. The returned product is cloned before the next layer.
+        inputs = BufferSpec(tuple(x.shape), x.dtype)
+        result = BufferSpec((*x.shape[:-1], pair.gate.out_features), x.dtype)
+        key = (self.stream, phase, inputs, result)
+        if key not in workspaces:
+            workspaces[key] = GraphWorkspace(
+                x.device, GraphTraits(False, False, False, False), inputs=inputs, result=result,
+            )
+        self.workspace = workspaces[key]
         self.inputs = self.workspace.buffers["inputs"]
         self.inputs.copy_(x)
         result = self.workspace.buffers["result"]
@@ -51,7 +56,8 @@ class _CapturedPair:
 
 
 class _PhaseForward:
-    def __init__(self, mlp, policy, context):
+    def __init__(self, mlp, policy, context, workspaces):
+        self.workspaces = workspaces
         self.original = mlp.forward
         names = getattr(self.original, "gated_projection_tail", ())
         if len(names) != 4:
@@ -60,7 +66,7 @@ class _PhaseForward:
         if type(gate) is not nn.Linear or type(up) is not nn.Linear:
             raise ValueError("Distributed compilation currently requires dense gate and up projections")
         self.device = context.device
-        self.pair = _GateUp(gate, up, activation)
+        self.pair = self.original.pair if policy.fusion else _GateUp(gate, up, activation)
         self.pair.training = mlp.training
         self.mlp = mlp
         self.names = names
@@ -79,6 +85,8 @@ class _PhaseForward:
         components = self.pair.gate, self.pair.up, self.pair.activation, self.down
         if any(getattr(self.mlp, name) is not value for name, value in zip(self.names, components, strict=True)):
             raise RuntimeError("Projection bindings changed. Rebuild the distributed stage.")
+        if self.policy.fusion:
+            self.original.bindings.check()
         phase = "decode" if decode else "prefill"
         route = self.routes.get(phase)
         if self.policy.backend == "cudagraphs":
@@ -86,7 +94,7 @@ class _PhaseForward:
                     or torch.is_autocast_enabled("cuda") or torch.cuda.is_current_stream_capturing()):
                 return self.original(x)
             if route is None:
-                route = self.routes[phase] = _CapturedPair(self.pair, x)
+                route = self.routes[phase] = _CapturedPair(self.pair, x, self.workspaces, phase)
             product = route.run(self.pair, x)
         else:
             if route is None:
@@ -108,9 +116,13 @@ def configure_stage(stage, optimization: OptimizationConfig | None, context):
         return
     if not isinstance(optimization, OptimizationConfig):
         raise TypeError("Expected OptimizationConfig")
-    if optimization.fusion or optimization.stream_workspace_bytes is not None:
-        raise ValueError("Distributed stages do not support fusion or stream workspace overrides")
+    from .fusion import fuse_stage
+
+    if optimization.trace_fusion or optimization.stream_workspace_bytes is not None:
+        raise ValueError("Distributed stages do not support tracing or stream workspace overrides")
     if not (optimization.compile_prefill or optimization.compile_decode):
+        if optimization.fusion:
+            fuse_stage(stage)
         return
     if optimization.backend not in ("eager", "cudagraphs") or optimization.mode is not None:
         raise ValueError("Distributed compilation requires backend='eager' or 'cudagraphs' and no mode override")
@@ -120,9 +132,12 @@ def configure_stage(stage, optimization: OptimizationConfig | None, context):
     if ((optimization.compile_decode and not traits.decode) or (optimization.compile_prefill and not traits.prefill)
             or (optimization.fullgraph and not traits.fullgraph)):
         raise ValueError("Model execution traits prohibit the requested compilation policy")
+    if optimization.fusion:
+        fuse_stage(stage)
     routes = []
+    workspaces = {}
     for index in stage.layer_range:
         mlp = stage.decoder.layers[index].mlp
-        routes.append((mlp, _PhaseForward(mlp, optimization, context)))
+        routes.append((mlp, _PhaseForward(mlp, optimization, context, workspaces)))
     for mlp, route in routes:
         mlp.forward = route
