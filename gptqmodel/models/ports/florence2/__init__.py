@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from .configuration import Florence2Config, Florence2VisionConfig
-from .modeling import Florence2ForConditionalGeneration
+from .modeling import Florence2ForConditionalGeneration, Florence2Model
 
 
 def __getattr__(name: str):
@@ -13,4 +13,4 @@ def __getattr__(name: str):
     raise AttributeError(name)
 
 
-__all__ = ["Florence2Config", "Florence2ForConditionalGeneration", "Florence2Processor", "Florence2VisionConfig"]
+__all__ = ["Florence2Config", "Florence2ForConditionalGeneration", "Florence2Model", "Florence2Processor", "Florence2VisionConfig"]

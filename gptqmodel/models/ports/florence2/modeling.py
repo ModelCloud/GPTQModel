@@ -155,23 +155,24 @@ class Florence2Body(nn.Module):
         self.language_model = BartModel(config.text_config)
 
 
-class Florence2ForConditionalGeneration(TypedModelBase, GenerationMixin):
+class Florence2Model(TypedModelBase):
     config_class = Florence2Config
     input_modalities = ("image", "text")
     supports_gradient_checkpointing = True
     attn_features = SDPA
     no_split_modules = ["Florence2VisionLayer", "BartEncoderLayer", "BartDecoderLayer"]
     _tied_weights_keys = {
-        "lm_head.weight": "model.language_model.shared.weight",
         "model.language_model.encoder.token_embedding.weight": "model.language_model.shared.weight",
         "model.language_model.decoder.token_embedding.weight": "model.language_model.shared.weight",
     }
 
     def __init__(self, config):
         super().__init__(config)
-        self.model = Florence2Body(config)
-        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
+        self._build_model(config)
         self.post_init()
+
+    def _build_model(self, config):
+        self.model = Florence2Body(config)
 
     def _init_weights(self, module):
         super()._init_weights(module)
@@ -219,6 +220,36 @@ class Florence2ForConditionalGeneration(TypedModelBase, GenerationMixin):
             raise ValueError("Florence-2 image placeholders must match the image feature count in each prompt")
         return inputs_embeds.masked_scatter(slots.unsqueeze(-1), features), attention_mask
 
+    @can_return_tuple
+    @merge_with_config_defaults
+    def forward(self, input_ids=None, pixel_values=None, attention_mask=None, decoder_input_ids=None,
+                decoder_attention_mask=None, encoder_outputs=None, cache=None, inputs_embeds=None,
+                decoder_inputs_embeds=None, use_cache=None, **kwargs):
+        if encoder_outputs is None:
+            inputs_embeds, attention_mask = self._condition_on_image(
+                input_ids, inputs_embeds, attention_mask, pixel_values,
+            )
+        if decoder_input_ids is None and decoder_inputs_embeds is None:
+            memory = inputs_embeds if encoder_outputs is None else encoder_outputs[0]
+            decoder_input_ids = torch.full((memory.size(0), 1), self.config.decoder_start_token_id,
+                                           dtype=torch.long, device=memory.device)
+        return self.model.language_model(
+            inputs_embeds=inputs_embeds, attention_mask=attention_mask, decoder_input_ids=decoder_input_ids,
+            decoder_attention_mask=decoder_attention_mask, encoder_outputs=encoder_outputs, cache=cache,
+            decoder_inputs_embeds=decoder_inputs_embeds, use_cache=use_cache, **kwargs,
+        )
+
+
+class Florence2ForConditionalGeneration(Florence2Model, GenerationMixin):
+    _tied_weights_keys = {
+        **Florence2Model._tied_weights_keys,
+        "lm_head.weight": "model.language_model.shared.weight",
+    }
+
+    def _build_model(self, config):
+        super()._build_model(config)
+        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
+
     def prepare_decoder_input_ids_from_labels(self, labels):
         return shift_tokens_right(labels, self.config.pad_token_id, self.config.decoder_start_token_id)
 
@@ -243,21 +274,14 @@ class Florence2ForConditionalGeneration(TypedModelBase, GenerationMixin):
     def forward(self, input_ids=None, pixel_values=None, attention_mask=None, decoder_input_ids=None,
                 decoder_attention_mask=None, encoder_outputs=None, cache=None, inputs_embeds=None,
                 decoder_inputs_embeds=None, labels=None, use_cache=None, logits_to_keep=0, **kwargs):
-        if encoder_outputs is None:
-            inputs_embeds, attention_mask = self._condition_on_image(
-                input_ids, inputs_embeds, attention_mask, pixel_values,
-            )
-        if decoder_input_ids is None and decoder_inputs_embeds is None:
-            if labels is not None:
-                decoder_input_ids = self.prepare_decoder_input_ids_from_labels(labels)
-            else:
-                memory = inputs_embeds if encoder_outputs is None else encoder_outputs[0]
-                decoder_input_ids = torch.full((memory.size(0), 1), self.config.decoder_start_token_id,
-                                               dtype=torch.long, device=memory.device)
-        outputs = self.model.language_model(
-            inputs_embeds=inputs_embeds, attention_mask=attention_mask, decoder_input_ids=decoder_input_ids,
-            decoder_attention_mask=decoder_attention_mask, encoder_outputs=encoder_outputs, cache=cache,
-            decoder_inputs_embeds=decoder_inputs_embeds, use_cache=use_cache if labels is None else False, **kwargs,
+        if labels is not None and decoder_input_ids is None and decoder_inputs_embeds is None:
+            decoder_input_ids = self.prepare_decoder_input_ids_from_labels(labels)
+        outputs = super().forward(
+            input_ids=input_ids, pixel_values=pixel_values, attention_mask=attention_mask,
+            decoder_input_ids=decoder_input_ids, decoder_attention_mask=decoder_attention_mask,
+            encoder_outputs=encoder_outputs, cache=cache, inputs_embeds=inputs_embeds,
+            decoder_inputs_embeds=decoder_inputs_embeds, use_cache=use_cache if labels is None else False,
+            return_dict=True, **kwargs,
         )
         logits, loss = seq2seq_logits_and_loss(self.lm_head, outputs.last_hidden_state, labels, logits_to_keep)
         return Seq2SeqLMOutput(

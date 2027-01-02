@@ -20,9 +20,9 @@ from gptqmodel import (
     OffloadConfig,
     PlacementConfig,
 )
-from gptqmodel.models.definitions.florence2 import Florence2QModel
+from gptqmodel.models.definitions.florence2 import Florence2FeaturesQModel, Florence2QModel
 from gptqmodel.models.module_plan import ModulePlan
-from gptqmodel.models.ports.florence2 import Florence2Config, Florence2ForConditionalGeneration
+from gptqmodel.models.ports.florence2 import Florence2Config, Florence2ForConditionalGeneration, Florence2Model
 from gptqmodel.models.ports.florence2.checkpoint import checkpoint_key
 from gptqmodel.models.ports.florence2.processing import Florence2ImageProcessor, Florence2Processor
 from gptqmodel.models.ports.runtime import TokenizersBackend
@@ -44,9 +44,10 @@ def _settings():
     }
 
 
-def test_released_base_tensor_inventory():
+@pytest.mark.parametrize("model_cls, definition", [(Florence2Model, Florence2FeaturesQModel), (Florence2ForConditionalGeneration, Florence2QModel)])
+def test_released_base_tensor_inventory(model_cls, definition):
     with torch.device("meta"):
-        model = Florence2ForConditionalGeneration(Florence2Config(
+        model = model_cls(Florence2Config(
             image_token_id=51289, text_config={
                 "model_type": "bart", "d_model": 768, "vocab_size": 51328, "encoder_layers": 6,
                 "decoder_layers": 6, "encoder_attention_heads": 12, "decoder_attention_heads": 12,
@@ -61,26 +62,30 @@ def test_released_base_tensor_inventory():
     assert len(tensors) == 665
     digest = hashlib.sha256(json.dumps(tensors, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     assert digest == "b5c7d35583f700b06e78ec8c477fb365a73f58f41140b27711a56d5f0df359a0"
-    plan = ModulePlan.from_tree(Florence2QModel.module_tree)
+    plan = ModulePlan.from_tree(definition.module_tree)
     owners = {name.rpartition(".")[0] for name in model.model.language_model.decoder.layers[0].state_dict()}
     specs = [plan.find(owner) for owner in owners]
     assert all(spec is not None and (spec.quantize or "!" in spec.flags) for spec in specs)
     assert sum(spec.quantize for spec in specs) == 10
     shared = model.model.language_model.shared.weight
-    assert shared is model.lm_head.weight
+    if model_cls is Florence2Model:
+        assert not hasattr(model, "lm_head")
+    else:
+        assert shared is model.lm_head.weight
     assert shared is model.model.language_model.decoder.token_embedding.weight
     assert shared is model.model.language_model.encoder.token_embedding.weight
 
 
 @torch.no_grad()
-def test_native_logits_image_features_and_cached_generation_match_reference():
+@pytest.mark.parametrize("model_cls", [Florence2Model, Florence2ForConditionalGeneration])
+def test_native_logits_image_features_and_cached_generation_match_reference(model_cls):
     transformers = pytest.importorskip("transformers")
     reference_config = transformers.Florence2Config(**_settings(), attn_implementation="eager")
     native_config = Florence2Config(**_settings(), attn_implementation="eager")
     with torch.random.fork_rng():
         torch.manual_seed(32)
-        reference = transformers.Florence2ForConditionalGeneration(reference_config).eval()
-        native = Florence2ForConditionalGeneration(native_config).eval()
+        reference = getattr(transformers, model_cls.__name__)(reference_config).eval()
+        native = model_cls(native_config).eval()
     native.load_state_dict({checkpoint_key(name): tensor for name, tensor in reference.state_dict().items()}, strict=True)
     pixels = torch.arange(2 * 3 * 13 * 17, dtype=torch.float32).reshape(2, 3, 13, 17).div(1000)
     inputs = torch.tensor([[4] * 21 + [0, 12, 2, 1], [4] * 21 + [0, 16, 15, 2]])
@@ -91,6 +96,11 @@ def test_native_logits_image_features_and_cached_generation_match_reference():
     batch = {"input_ids": inputs, "pixel_values": pixels, "attention_mask": inputs.ne(1).long()}
     actual = native(**batch, decoder_input_ids=decoder, use_cache=False)
     expected = reference(**batch, decoder_input_ids=decoder, use_cache=False)
+    if model_cls is Florence2Model:
+        for key in ("last_hidden_state", "encoder_last_hidden_state"):
+            torch.testing.assert_close(actual[key], expected[key], atol=3e-6, rtol=3e-6)
+        assert native(**batch, use_cache=False).last_hidden_state.shape == (2, 1, 32)
+        return
     torch.testing.assert_close(actual.logits, expected.logits, atol=3e-6, rtol=3e-6)
     greedy = native.generate(**batch, max_new_tokens=4, num_beams=1, use_cache=True)
     torch.testing.assert_close(greedy, native.generate(**batch, max_new_tokens=4, num_beams=1, use_cache=False))
@@ -98,7 +108,7 @@ def test_native_logits_image_features_and_cached_generation_match_reference():
 
 
 @pytest.fixture
-def source(tmp_path):
+def source(tmp_path, request):
     root = tmp_path / "source"
     tokens = ["<s>", "<pad>", "</s>", "<unk>", "<image>", "What", "does", "the", "image", "describe?", "parrot", "<probe>"]
     graph = Tokenizer(models.WordLevel(dict(zip(tokens, range(len(tokens)), strict=True)), unk_token="<unk>"))
@@ -109,7 +119,7 @@ def source(tmp_path):
     processor = Florence2Processor(image_processor, tokenizer, image_token_id=4, patch_geometry=((3, 2, 1), (3, 2, 1)))
     with torch.random.fork_rng():
         torch.manual_seed(162)
-        model = Florence2ForConditionalGeneration(Florence2Config(**_settings())).eval()
+        model = getattr(request, "param", Florence2ForConditionalGeneration)(Florence2Config(**_settings())).eval()
     names = {
         "model.vision_tower.patch_projections.0.proj.weight": "model.vision_tower.convs.0.conv.weight",
         "model.vision_tower.stages.0.0.1.self_attn.fused_qkv.weight": "model.vision_tower.blocks.0.0.channel_block.channel_attn.qkv.weight",
@@ -149,6 +159,7 @@ def test_nested_processor_resolves_selected_image_and_tokenizer(source, tmp_path
     assert root_batch.input_ids[0, -2] == 10
 
 
+@pytest.mark.parametrize("source", [Florence2Model, Florence2ForConditionalGeneration], indirect=True)
 @pytest.mark.parametrize("config_class", [GPTQConfig, AWQConfig])
 def test_released_key_aliases_quantize_save_reload(source, tmp_path, config_class):
     root, dense = source
@@ -156,7 +167,7 @@ def test_released_key_aliases_quantize_save_reload(source, tmp_path, config_clas
     wrapper = GPTQModel.load(root, quantization=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH, hub=HubConfig(offline=True))
     image = torch.arange(3 * 16 * 20).remainder(256).reshape(3, 16, 20).to(torch.uint8)
     row = dict(wrapper.processor(images=image, text="<CAPTION>"))
-    if config_class is GPTQConfig:
+    if config_class is GPTQConfig or type(dense) is Florence2Model:
         row["decoder_input_ids"] = torch.tensor([[2, 0, 10]])
     else:
         row["labels"] = torch.tensor([[0, 10, 2]])
@@ -167,6 +178,13 @@ def test_released_key_aliases_quantize_save_reload(source, tmp_path, config_clas
     assert sum(hasattr(module, "qweight") for module in reloaded.model.modules()) == 10
     expected = dense.model.vision_tower.patch_projections[0].proj.weight.bfloat16()
     torch.testing.assert_close(reloaded.model.model.vision_tower.patch_projections[0].proj.weight, expected, rtol=0, atol=0)
+    if type(dense) is Florence2Model:
+        assert type(reloaded.model) is Florence2Model
+        assert reloaded.model.get_input_embeddings().weight is reloaded.model.get_decoder().token_embedding.weight
+        with torch.inference_mode():
+            torch.testing.assert_close(reloaded(**row, use_cache=False).last_hidden_state,
+                                       wrapper(**row, use_cache=False).last_hidden_state, atol=0, rtol=0)
+        return
     assert reloaded.model.lm_head.weight is reloaded.model.get_input_embeddings().weight
     generated = reloaded.generate(**reloaded.processor(images=image, text="<CAPTION>"), max_new_tokens=3)
     assert generated.shape[0] == 1

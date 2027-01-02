@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize the BART decoder in native Florence-2 checkpoints."""
 
+from dataclasses import replace
+
 from gptqmodel import capabilities as caps
 
 from ...utils.model import MODALITY
@@ -39,3 +41,11 @@ class Florence2QModel(BaseQModel):
 
     def awq_fold_declarations(self, layer):
         return []
+
+
+class Florence2FeaturesQModel(Florence2QModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(Florence2QModel.loader, model_class="gptqmodel.models.ports.florence2.Florence2Model")
+    lm_head = "model.language_model.shared"

@@ -259,3 +259,14 @@ def test_dinov3_vit_backbone_capabilities():
     definition = select_model_definition(config.model_type, config)
     assert definition.loader.model_class.endswith(".DINOv3ViTBackbone")
     assert caps.capabilities_for(definition, config.model_type).permits(ATTN.SDPA)
+
+
+def test_florence2_feature_capabilities():
+    from gptqmodel import capabilities as caps
+    from gptqmodel.models.auto import select_model_definition
+    from gptqmodel.models.ports.florence2 import Florence2Config
+
+    config = Florence2Config(architectures=["Florence2Model"])
+    definition = select_model_definition(config.model_type, config)
+    assert definition.loader.model_class.endswith(".Florence2Model")
+    assert caps.capabilities_for(definition, config.model_type).permits(ATTN.SDPA)
