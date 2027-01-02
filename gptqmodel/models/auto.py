@@ -269,7 +269,7 @@ from .definitions.paligemma import PaliGemmaQModel  # noqa: E402
 from .definitions.pix2struct import Pix2StructQModel  # noqa: E402
 from .definitions.trocr_vision import TrOCRVisionQModel  # noqa: E402
 from .definitions.donut import DonutQModel  # noqa: E402
-from .definitions.grounding_dino import GroundingDinoQModel  # noqa: E402
+from .definitions.grounding_dino import GroundingDinoFeaturesQModel, GroundingDinoQModel  # noqa: E402
 from .definitions.parakeet import ParakeetCTCQModel, ParakeetRNNTQModel, ParakeetTDTQModel  # noqa: E402
 from .definitions.qwen3_asr import Qwen3ASRQModel  # noqa: E402
 from .definitions.kyutai_speech_to_text import KyutaiSpeechToTextQModel  # noqa: E402
@@ -1482,6 +1482,8 @@ def select_model_definition(model_type: str, config) -> type:
         return OwlViTDualQModel
     if model_type == "owlv2" and "Owlv2Model" in (getattr(config, "architectures", None) or ()):
         return Owlv2DualQModel
+    if model_type == "grounding-dino" and getattr(config, "architectures", None) == ["GroundingDinoModel"]:
+        return GroundingDinoFeaturesQModel
     if model_type == "blip" and "BlipModel" in (getattr(config, "architectures", None) or ()):
         return BlipFeaturesQModel
     if model_type == "blip" and "BlipForQuestionAnswering" in (getattr(config, "architectures", None) or ()):

@@ -12,7 +12,7 @@ from torch.nn import functional as F
 from gptqmodel.capabilities import EAGER, FEATURE
 from gptqmodel_torch.activations import ACT2FN
 
-from ..donut.modeling import DonutVisionEncoder
+from ..donut.modeling import DonutVisionEncoder, DonutWindowAttn
 from ..internvl_chat.modeling_intern_vit import DropPath
 from ..model_entry import TypedModelBase
 from ..native.roberta.modeling_roberta import RobertaEmbeddings, RobertaEncoder
@@ -27,6 +27,20 @@ class GroundingDinoOutput(ModelOutput):
     logits: torch.Tensor | None = None
     pred_boxes: torch.Tensor | None = None
     input_ids: torch.Tensor | None = None
+
+
+@dataclass
+class GroundingDinoModelOutput(ModelOutput):
+    last_hidden_state: torch.Tensor | None = None
+    init_reference_points: torch.Tensor | None = None
+    intermediate_hidden_states: torch.Tensor | None = None
+    intermediate_reference_points: torch.Tensor | None = None
+    encoder_last_hidden_state_vision: torch.Tensor | None = None
+    encoder_last_hidden_state_text: torch.Tensor | None = None
+    enc_outputs_class: torch.Tensor | None = None
+    enc_outputs_coord_logits: torch.Tensor | None = None
+    encoder_logits: torch.Tensor | None = None
+    encoder_pred_boxes: torch.Tensor | None = None
 
 
 def phrase_inputs(input_ids, token_type_ids, limit):
@@ -295,6 +309,7 @@ class _Decoder(nn.Module):
         self.query_position_mlp = _BoxMLP(self.width, 2 * self.width, self.width, depth=2)
 
     def forward(self, hidden, boxes, vision, text, vision_mask, text_mask, ratios, shapes, box_head):
+        states = []
         scales = torch.cat((ratios, ratios), dim=-1)[:, None]
         for index, layer in enumerate(self.layers):
             anchors = boxes[:, :, None] * scales
@@ -303,9 +318,14 @@ class _Decoder(nn.Module):
             embedding = _sinusoid(coords, self.width // 2).flatten(-2).to(hidden.dtype)
             position = self.query_position_mlp(embedding)
             hidden = layer(hidden, position, vision, text, vision_mask, text_mask, anchors, shapes)
+            if box_head is None:
+                states.append(self.output_layernorm(hidden))
+                continue
             prior = torch.special.logit(boxes, eps=1e-5)
             if index + 1 < len(self.layers):
                 boxes = (prior + box_head(hidden)).sigmoid().detach()
+        if box_head is None:
+            return states[-1], torch.stack(states, dim=1)
         hidden = self.output_layernorm(hidden)
         return hidden, (prior + box_head(hidden)).sigmoid()
 
@@ -375,6 +395,7 @@ class _Detector(nn.Module):
         ids, types, phrase_mask, text_positions = phrase_inputs(input_ids, token_type_ids, limit)
         text_mask = attention_mask[:, :limit].bool()
         text = self.text_projection(self.text_backbone(ids, types, phrase_mask, text_positions))
+        prompt_features = text if box_head is None else None
         text_pos = _sinusoid(text_positions.to(text.dtype) * (2 * pi), self.width).to(text.dtype)
         vision, image_pos, visible, ratios, centers, proposals, shapes = self._images(pixels, pixel_mask)
         vision, text = self.encoder(vision, text, visible, text_mask, image_pos, text_pos, phrase_mask,
@@ -382,7 +403,10 @@ class _Detector(nn.Module):
 
         valid_proposals = ((proposals > 0.01) & (proposals < 0.99)).all(-1) & visible
         encoded = self.proposal_layernorm(self.proposal_projection(vision.masked_fill(~valid_proposals[..., None], 0)))
-        scores = _contrastive_scores(encoded, text, text_mask, limit).amax(-1)
+        proposal_logits = _contrastive_scores(encoded, text, text_mask, limit)
+        scores = proposal_logits.amax(-1)
+        if box_head is not None:
+            del proposal_logits
         proposal_coords = torch.log(proposals / (1 - proposals)).masked_fill(~valid_proposals[..., None], torch.inf)
         proposal_coords = proposal_coords + self.proposal_box_head(encoded)
         count = self.config.queries
@@ -392,13 +416,21 @@ class _Detector(nn.Module):
         boxes = proposal_coords.gather(1, indices[..., None].expand(-1, -1, 4)).detach().sigmoid()
         query_ids = torch.arange(count, device=indices.device)
         queries = self.query_embedding(query_ids).to(text.dtype)[None].expand(pixels.size(0), -1, -1)
-        hidden, boxes = self.decoder(queries, boxes, vision, text, visible, text_mask, ratios, shapes, box_head)
+        hidden, result = self.decoder(queries, boxes, vision, text, visible, text_mask, ratios, shapes, box_head)
+        if box_head is None:
+            return GroundingDinoModelOutput(
+                last_hidden_state=hidden, init_reference_points=boxes, intermediate_hidden_states=result,
+                intermediate_reference_points=boxes[:, None].expand(-1, result.size(1), -1, -1),
+                encoder_last_hidden_state_vision=vision, encoder_last_hidden_state_text=text,
+                enc_outputs_class=proposal_logits, enc_outputs_coord_logits=proposal_coords,
+                encoder_logits=_contrastive_scores(queries, prompt_features, text_mask, limit), encoder_pred_boxes=boxes,
+            )
         return GroundingDinoOutput(
-            logits=_contrastive_scores(hidden, text, text_mask, limit), pred_boxes=boxes, input_ids=ids,
+            logits=_contrastive_scores(hidden, text, text_mask, limit), pred_boxes=result, input_ids=ids,
         )
 
 
-class GroundingDinoForObjectDetection(TypedModelBase):
+class GroundingDinoBase(TypedModelBase):
     config_class = GroundingDinoConfig
     main_input_name = "pixel_values"
     input_modalities = ("image", "text")
@@ -408,8 +440,6 @@ class GroundingDinoForObjectDetection(TypedModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.model = _Detector(config)
-        self.box_head = _BoxMLP(config.hidden_size, config.hidden_size, 4, depth=3)
-        self.post_init()
 
     def _init_weights(self, module):
         super()._init_weights(module)
@@ -438,3 +468,24 @@ class GroundingDinoForObjectDetection(TypedModelBase):
         if attention_mask.shape != input_ids.shape:
             raise ValueError("Grounding DINO attention_mask must match input_ids")
         return self.model(pixel_values, pixel_mask, input_ids, attention_mask, token_type_ids, self.box_head)
+
+
+class GroundingDinoForObjectDetection(GroundingDinoBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.box_head = _BoxMLP(config.hidden_size, config.hidden_size, 4, depth=3)
+        self.post_init()
+
+
+class GroundingDinoModel(GroundingDinoBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.box_head = None
+        # Standalone Swin checkpoints retain an unused final norm and derive window indices.
+        vision = self.model.vision_backbone
+        backbone = config.backbone_config
+        vision.final_layernorm = nn.LayerNorm(backbone.embed_dim << (len(backbone.depths) - 1), eps=backbone.layer_norm_eps)
+        for module in vision.modules():
+            if isinstance(module, DonutWindowAttn):
+                module.register_buffer("relative_position_index", module.relative_position_index, persistent=False)
+        self.post_init()

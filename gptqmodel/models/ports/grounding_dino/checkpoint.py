@@ -85,3 +85,9 @@ def checkpoint_key(name):
             path[-2] = _ATTN_SLOTS.get(path[-2], path[-2])
         return ".".join(path)
     return name
+
+
+def feature_checkpoint_key(name):
+    if name.startswith("backbone.conv_encoder.model.swin.layernorm."):
+        return "model.vision_backbone.final_layernorm." + name.rsplit(".", 1)[-1]
+    return checkpoint_key(name if name.startswith("model.") else "model." + name)
