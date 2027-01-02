@@ -10,6 +10,8 @@ class PvtV2Config(SegformerConfig):
     mlp_ratios: tuple | list = (8, 8, 4, 4)
     linear_attention: bool = False
     qkv_bias: bool = True
+    out_features: list | tuple | None = None
+    out_indices: list | tuple | None = None
 
     @property
     def encoder_norm_eps(self):

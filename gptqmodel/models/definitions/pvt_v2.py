@@ -39,7 +39,16 @@ class PvtV2FeaturesQModel(PvtV2QModel):
     lm_head = "encoder.stages.3.norm"
 
 
+class PvtV2BackboneQModel(PvtV2FeaturesQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
+    loader = replace(PvtV2QModel.loader, model_class="gptqmodel.models.ports.pvt_v2.modeling.PvtV2Backbone")
+
+
 def pvt_v2_definition(architectures):
+    if architectures and list(architectures) == ["PvtV2Backbone"]:
+        return PvtV2BackboneQModel
     if architectures and list(architectures) == ["PvtV2Model"]:
         return PvtV2FeaturesQModel
     if architectures and list(architectures) != ["PvtV2ForImageClassification"]:

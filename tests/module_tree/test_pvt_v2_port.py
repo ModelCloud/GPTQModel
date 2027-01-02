@@ -26,7 +26,7 @@ from gptqmodel.models.definitions.pvt_v2 import PvtV2QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.pvt_v2.checkpoint import checkpoint_key
 from gptqmodel.models.ports.pvt_v2.configuration import PvtV2Config
-from gptqmodel.models.ports.pvt_v2.modeling import PvtV2ForImageClassification, PvtV2Model
+from gptqmodel.models.ports.pvt_v2.modeling import PvtV2Backbone, PvtV2ForImageClassification, PvtV2Model
 from gptqmodel.weight_loader import safe_open
 
 
@@ -84,9 +84,25 @@ def test_pvt_v2_encoder_keys_and_features():
     torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state)
 
 
-@pytest.mark.parametrize("features", [False, True])
+@torch.inference_mode()
+def test_pvt_v2_backbone_stage_selection():
+    reference = pytest.importorskip("transformers", minversion="5.26.0")
+    options = dict(_TINY, out_features=["stage1", "stage3"])
+    oracle = reference.PvtV2Backbone(reference.PvtV2Config(**options, attn_implementation="eager")).eval()
+    model = PvtV2Backbone(PvtV2Config(**options)).eval()
+    model.load_state_dict({checkpoint_key(key): value for key, value in oracle.state_dict().items()})
+    pixels = torch.randn(2, 3, 61, 95)
+    expected = oracle(pixels, output_hidden_states=True)
+    actual = model(pixels, output_hidden_states=True)
+    torch.testing.assert_close(actual.feature_maps, expected.feature_maps)
+    torch.testing.assert_close(actual.hidden_states, expected.hidden_states)
+    assert model(pixels).hidden_states is None
+
+
+@pytest.mark.parametrize("model_cls", [PvtV2ForImageClassification, PvtV2Model, PvtV2Backbone])
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-def test_pvt_v2_native_and_packed_outputs(tmp_path, method, features):
+def test_pvt_v2_native_and_packed_outputs(tmp_path, method, model_cls):
+    features = model_cls is not PvtV2ForImageClassification
     folder = "vision/classification"
     source = tmp_path / folder
     source.mkdir(parents=True)
@@ -109,13 +125,15 @@ def test_pvt_v2_native_and_packed_outputs(tmp_path, method, features):
     if features:
         config_path = source / "config.json"
         config = json.loads(config_path.read_text())
-        config["architectures"] = ["PvtV2Model"]
+        config["architectures"] = [model_cls.__name__]
+        if model_cls is PvtV2Backbone:
+            config["out_indices"] = [0, -1]
         config_path.write_text(json.dumps(config))
     options = {"backend": BACKEND.TORCH, "dtypes": DtypeConfig(compute=torch.bfloat16), "attn": EagerAttn()}
     quant = method(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig), fallback=None)
     wrapped = GPTQModel.load(tmp_path, quantization=quant, hub=HubConfig(subfolder=folder, offline=True), **options)
     if features:
-        assert isinstance(wrapped.model, PvtV2Model)
+        assert type(wrapped.model) is model_cls
         assert not hasattr(wrapped.model, "classifier")
     rows = [wrapped.processor(Image.new("RGB", (84, 52), color)) for color in ("red", "gray", "cyan")]
     wrapped.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
@@ -134,6 +152,11 @@ def test_pvt_v2_native_and_packed_outputs(tmp_path, method, features):
     batch = loaded.processor(Image.new("RGB", (74, 45), "orange")).to(dtype=torch.bfloat16)
     with torch.inference_mode():
         output = loaded(**batch)
+        if model_cls is PvtV2Backbone:
+            assert type(loaded.model) is model_cls
+            assert [grid.shape[-2:] for grid in output.feature_maps] == [(16, 16), (2, 2)]
+            torch.testing.assert_close(output.feature_maps, wrapped(**batch).feature_maps, atol=0, rtol=0)
+            return
         key = "last_hidden_state" if features else "logits"
         torch.testing.assert_close(output[key], wrapped(**batch)[key], atol=0, rtol=0)
     assert output[key].shape == ((1, _TINY["hidden_sizes"][-1], 2, 2) if features else (1, 5))
