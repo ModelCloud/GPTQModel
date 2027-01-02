@@ -3744,6 +3744,10 @@
       "definition": "MossQModel",
       "reason": "Package-owned MOSS Moon-003 four-way packed Q/V/K and parallel attention/MLP; fusion executor has not been qualified."
     },
+    "mpnet": {
+      "definition": "MPNetQModel",
+      "reason": "The bidirectional encoder uses separate attention projections."
+    },
     "mpt": {
       "definition": "MptQModel",
       "reason": "No separate, non-expert QKV or gate/up role group in the declared module tree."

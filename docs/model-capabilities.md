@@ -327,6 +327,7 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | moshi | causal | Y | Y | Y | Y | Y | Y | - | - | - |
 | moss | causal | Y | - | - | - | - | - | - | - | - |
 | moss_transcribe_diarize | audio | Y | Y | - | - | - | - | - | - | - |
+| mpnet | text | Y | Y | - | - | - | - | - | - | - |
 | mpt | causal | Y | - | - | - | - | - | - | - | - |
 | mt5 | encoder_decoder | Y | Y | - | - | - | - | - | - | - |
 | muse_glimmer | vision | Y | Y | Y | Y | Y | Y | - | - | - |

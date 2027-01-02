@@ -1,0 +1,82 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+import json
+
+import pytest
+import torch
+
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
+from gptqmodel.models.definitions.mpnet import MPNetQModel, mpnet_definition
+from gptqmodel.models.ports.mpnet.checkpoint import checkpoint_key
+from gptqmodel.models.ports.native.auto import NativeModel
+
+
+def checkpoint(path):
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    config = oracle.MPNetConfig(
+        vocab_size=32, hidden_size=32, intermediate_size=64, num_attention_heads=4,
+        max_position_embeddings=180, num_hidden_layers=2, attn_implementation="eager",
+    )
+    reference = oracle.MPNetModel(config).eval()
+    reference.save_pretrained(path)
+    words = ["<s>", "<pad>", "</s>", "[UNK]", "<mask>", "hello", "world"]
+    (path / "vocab.txt").write_text("\n".join(words) + "\n")
+    (path / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "MPNetTokenizer"}))
+    ids = torch.tensor([[0, 5, 6, 2, 1], [0, 6, 2, 1, 1]])
+    return reference, {"input_ids": ids, "attention_mask": ids.ne(1).long()}
+
+
+def test_mpnet_selection():
+    assert mpnet_definition(["MPNetModel"]) is MPNetQModel
+    with pytest.raises(ValueError, match="Unsupported"):
+        mpnet_definition(["Unknown"])
+
+
+@torch.inference_mode()
+def test_mpnet_relative_bias(tmp_path):
+    reference, batch = checkpoint(tmp_path)
+    model = MPNetQModel.loader.load(tmp_path, attn_implementation="eager").eval()
+    assert model.state_dict().keys() == {checkpoint_key(k) for k in reference.state_dict()}
+    batch = {key: value.repeat(1, 30) for key, value in batch.items()}
+    options = {"output_hidden_states": True, "output_attentions": True}
+    actual, expected = model(**batch, **options), reference(**batch, **options)
+    for key in ("last_hidden_state", "pooler_output", "hidden_states", "attentions"):
+        torch.testing.assert_close(actual[key], expected[key])
+    sdpa = NativeModel.load(tmp_path, attn_implementation="sdpa").eval()
+    embeds = sdpa.get_input_embeddings()(batch.pop("input_ids"))
+    result = sdpa(inputs_embeds=embeds, **batch, return_dict=False)
+    torch.testing.assert_close(result, reference(inputs_embeds=embeds, **batch, return_dict=False))
+
+
+@pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
+def test_mpnet_packing(tmp_path, method):
+    reference, batch = checkpoint(tmp_path)
+    cpu = PlacementConfig(device="cpu")
+    options = {
+        "backend": BACKEND.TORCH, "hub": HubConfig(offline=True), "dtypes": DtypeConfig(compute=torch.bfloat16),
+        "attn": EagerAttn(),
+    }
+    quant = method(bits=4, group_size=16, placement=cpu, fallback=None)
+    wrapped = GPTQModel.load(tmp_path, quantization=quant, **options)
+    wrapped.quantize(CalibrationConfig(dataset=[batch], batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    wrapped.save(tmp_path / "packed")
+    packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
+    targets = {name for name, mod in packed.model.named_modules() if hasattr(mod, "qweight")}
+    assert len(targets) == 12
+    assert all(name.startswith("encoder.layer.") for name in targets)
+    torch.testing.assert_close(
+        packed.model.encoder.relative_attention_bias.weight, reference.encoder.relative_attention_bias.weight.bfloat16(),
+    )
+    with torch.inference_mode():
+        torch.testing.assert_close(packed(**batch).to_tuple(), wrapped(**batch).to_tuple(), atol=0, rtol=0)
