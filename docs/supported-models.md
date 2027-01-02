@@ -404,6 +404,11 @@ updating them. For GPTQ or AWQ calibration, supply examples with
 
 ### RoCBert
 
+For `RoCBertForMaskedLM`, encode Chinese text containing `[MASK]` and
+read `logits` at the masked positions. Supply matching shape and
+pronunciation IDs from the same tokenizer call. The prediction head
+shares the input token embedding weights by default.
+
 Use a standalone `RoCBertModel` encoder export with the tokenizer assets from
 [RoCBert Chinese](https://huggingface.co/weiweishi/roc-bert-base-zh).
 Pass `input_shape_ids` and `input_pronunciation_ids` alongside the matching

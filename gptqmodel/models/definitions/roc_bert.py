@@ -25,3 +25,21 @@ class RoCBertEncoderQModel(RoCBertDecoderQModel):
     calibration_device_modules = ("embeddings",)
     module_tree = RoCBertDecoderQModel.module_tree[1:]
     lm_head = None
+
+
+class RoCBertTaskQModel(RoCBertEncoderQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    calibration_device_modules = ("roc_bert.embeddings",)
+    module_tree = RoCBertDecoderQModel.module_tree
+
+
+class RoCBertMaskedLMQModel(RoCBertTaskQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        RoCBertEncoderQModel.loader, model_class="gptqmodel.models.ports.roc_bert.modeling.RoCBertForMaskedLM",
+    )
+    lm_head = "cls.predictions.decoder"
