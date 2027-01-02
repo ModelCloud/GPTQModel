@@ -1842,9 +1842,11 @@
       "layers": ["encoder.layer"],
       "blocks": [
         ["attention.self.q", "attention.self.k", "attention.self.v"],
-        ["attention.output.out"],
+        ["attention.output.out", "attention.output.LayerNorm:!"],
+        ["cross_attn.self.q:!", "cross_attn.self.k:!", "cross_attn.self.v:!"],
+        ["cross_attn.output.out:!", "cross_attn.output.LayerNorm:!"],
         ["intermediate.up"],
-        ["output.down"]
+        ["output.down", "output.LayerNorm:!"]
       ]
     },
     "MobileBertQModel/gptq": {
