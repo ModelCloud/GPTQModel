@@ -861,6 +861,12 @@ the root. Check the tensor names because a release marked `Data2VecTextModel`
 can contain masked language model weights and omit the pooler. A newly
 initialized pooler needs training before use for a downstream task.
 
+For a checkpoint with `data2vec_text` and `lm_head` weights, use an export
+with `architectures` set to `["Data2VecTextForMaskedLM"]`. Include `<mask>`
+in the input and read `model(**inputs).logits` at the masked token positions.
+Labels align with the input tokens. Use `-100` for unscored positions.
+The masked language model keeps its prediction head dense by default.
+
 Tokenize with `inputs = model.tokenizer(texts, padding=True, return_tensors="pt")`
 and read `model(**inputs).last_hidden_state` for token features or
 `pooler_output` for pooled features. Use token IDs and masks for calibration.

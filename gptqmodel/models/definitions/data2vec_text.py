@@ -18,3 +18,16 @@ class Data2VecTextEncoderQModel(RobertaEncoderQModel):
         config_class=Data2VecTextDecoderQModel.loader.config_class,
         model_class="gptqmodel.models.ports.data2vec_text.modeling.Data2VecTextModel",
     )
+
+
+class Data2VecTextMaskedLMQModel(Data2VecTextEncoderQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        Data2VecTextEncoderQModel.loader,
+        model_class="gptqmodel.models.ports.data2vec_text.modeling.Data2VecTextForMaskedLM",
+    )
+    module_tree = Data2VecTextDecoderQModel.module_tree
+    calibration_device_modules = ("data2vec_text.embeddings",)
+    lm_head = "lm_head.decoder"

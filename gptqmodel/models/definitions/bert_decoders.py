@@ -100,9 +100,12 @@ class Data2VecTextDecoderQModel(RobertaDecoderQModel):
 
     @classmethod
     def encoder_tasks(cls):
-        from .data2vec_text import Data2VecTextEncoderQModel
+        from .data2vec_text import Data2VecTextEncoderQModel, Data2VecTextMaskedLMQModel
 
-        return {"Data2VecTextModel": Data2VecTextEncoderQModel}
+        return {
+            "Data2VecTextModel": Data2VecTextEncoderQModel,
+            "Data2VecTextForMaskedLM": Data2VecTextMaskedLMQModel,
+        }
 
 
 class BertDecoderQModel(RobertaDecoderQModel):
