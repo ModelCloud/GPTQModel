@@ -402,7 +402,7 @@ Pass token IDs and attention masks together during calibration. GPTQ and AWQ
 pack the four attention projections and two feed-forward projections in each
 encoder layer. The embeddings and pooler stay dense.
 
-### RoFormer encoder and masked language modeling
+### RoFormer encoder and prediction heads
 
 Load a standalone `RoFormerModel` checkpoint with `is_decoder: false`.
 Pass `input_ids`, an `attention_mask` for padded batches and optional
@@ -414,6 +414,11 @@ its tokenizer. Replace the selected tokens with the tokenizer's mask ID and
 read `logits` at those positions. For loss, provide the original token IDs
 as `labels` and set every other position to `-100`. The prediction head and
 its tied token embeddings stay dense.
+
+For sequence classification, load a trained `RoFormerForSequenceClassification`
+checkpoint. Keep the classification token first and pad on the right. The
+dense classifier uses the first token's hidden state and returns one row
+of `logits` per example. Use `token_type_ids` for sentence pairs.
 
 GPTQ and plain AWQ pack the query, key, value, attention output and both
 feed-forward projections in each layer. The embeddings, rotary position
