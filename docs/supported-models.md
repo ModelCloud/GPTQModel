@@ -955,6 +955,11 @@ and special tokens. This checkpoint has four adapters.
 questions. Encode each question and passage as a pair, supply the adapter
 ID for each pair and select an ordered span within the passage.
 
+`XmodForMultipleChoice` scores candidate sequences with input IDs and masks
+shaped `[batch, choices, tokens]`. Pass one language ID per question to reuse
+its adapter across candidates. For multilingual candidates, pass `lang_ids`
+shaped `[batch, choices]`.
+
 `XmodModel` returns token states and a pooled first-token representation.
 Provide one integer `lang_ids` entry per example during calibration and inference,
 or configure `default_language`. IDs index `config.languages` in checkpoint order.

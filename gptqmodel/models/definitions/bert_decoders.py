@@ -255,6 +255,7 @@ class XmodDecoderQModel(RobertaDecoderQModel):
         from .xmod import (
             XmodEncoderQModel,
             XmodMaskedLMQModel,
+            XmodMultipleChoiceQModel,
             XmodQuestionAnsweringQModel,
             XmodSequenceQModel,
             XmodTokenQModel,
@@ -263,6 +264,7 @@ class XmodDecoderQModel(RobertaDecoderQModel):
         return {
             "XmodModel": XmodEncoderQModel,
             "XmodForMaskedLM": XmodMaskedLMQModel,
+            "XmodForMultipleChoice": XmodMultipleChoiceQModel,
             "XmodForQuestionAnswering": XmodQuestionAnsweringQModel,
             "XmodForSequenceClassification": XmodSequenceQModel,
             "XmodForTokenClassification": XmodTokenQModel,
