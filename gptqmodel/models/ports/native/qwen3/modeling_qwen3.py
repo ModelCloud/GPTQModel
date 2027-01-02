@@ -110,6 +110,7 @@ class Qwen3Model(Qwen3ModelBase):
 
 
 class Qwen3ForCausalLM(SlicedCausalLMForward, Qwen3ModelBase, GenerationMixin):
+    input_embedding_path = "model.token_embedding"
     forward_traits = TOKEN_FORWARD
     text_traits = PAGED_TEXT
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}

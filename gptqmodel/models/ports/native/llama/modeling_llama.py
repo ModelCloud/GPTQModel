@@ -103,6 +103,7 @@ class LlamaModel(DenseDecoderForward, LlamaModelBase):
 
 
 class LlamaForCausalLM(IndexedCausalLMForward, LlamaModelBase, GenerationMixin):
+    input_embedding_path = "model.token_embedding"
     forward_traits = TOKEN_FORWARD
     decoder_final_norm = "norm"
     parallel_attn_mlp = False

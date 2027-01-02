@@ -105,51 +105,27 @@ class NativeModelBase(TypedModelBase):
             return (layer, *self._INPUT_EMBEDDING_NAMES)
         return self._INPUT_EMBEDDING_NAMES
 
-    def _resolve_input_embedding(self):
+    def _input_embedding_slot(self):
+        from ...runtime.owner_traits import EmbeddingSlot
+
+        if self.input_embedding_path is not None:
+            return super()._input_embedding_slot()
         owners = tuple(self._input_embedding_owners())
         for owner in owners:
             for name in self._input_embedding_names(owner):
                 module = getattr(owner, name, None)
                 if isinstance(module, nn.Module):
-                    return owner, name, module
+                    return EmbeddingSlot(owner, name)
         # ``embeddings`` is a legacy leaf spelling. Composite containers such as
         # CLIPTextEmbeddings must keep resolving their canonical token table.
         for owner in owners:
             for name in self._INPUT_EMBEDDING_LEGACY_NAMES:
                 module = getattr(owner, name, None)
                 if self._is_input_embedding_leaf(module):
-                    return owner, name, module
-        return None
-
-    def get_input_embeddings(self):
-        """Resolve the token embedding by canonical name with legacy fallbacks.
-
-        Transformers' default only looks for ``_input_embed_layer`` (normally
-        ``embed_tokens``), which the canonical ``token_embedding`` migration no
-        longer matches. Keeping one shared resolver avoids 100+ per-family
-        copies and still supports ports that were never migrated.
-        """
-
-        resolved = self._resolve_input_embedding()
-        if resolved is not None:
-            return resolved[2]
+                    return EmbeddingSlot(owner, name)
         names = (*self._input_embedding_names(), *self._INPUT_EMBEDDING_LEGACY_NAMES)
         raise NotImplementedError(
             f"`get_input_embeddings` found no token embedding on {type(self).__name__}; "
-            f"tried {', '.join(names)}."
-        )
-
-    def set_input_embeddings(self, value):
-        """Replace the token embedding wherever ``get_input_embeddings`` found it."""
-
-        resolved = self._resolve_input_embedding()
-        if resolved is not None:
-            owner, name, _ = resolved
-            setattr(owner, name, value)
-            return
-        names = (*self._input_embedding_names(), *self._INPUT_EMBEDDING_LEGACY_NAMES)
-        raise NotImplementedError(
-            f"`set_input_embeddings` found no token embedding on {type(self).__name__}; "
             f"tried {', '.join(names)}."
         )
 

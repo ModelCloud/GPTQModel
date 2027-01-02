@@ -70,3 +70,22 @@ def test_streaming_prefix_survives_decoder_alias_and_serialization(version, expe
         start = "<|im_end|>\n<|im_start|>assistant\n"
         assert model._streaming_prompt(False, True) == start + "<empty><|tts_bos|>"
         assert model._streaming_prompt(True, False) == start
+
+
+@pytest.mark.parametrize("family", ["llama", "qwen3"])
+def test_bound_token_table_replacement_and_retying(family):
+    if family == "llama":
+        from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig as Config
+        from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM as Head
+    else:
+        from gptqmodel.models.ports.native.qwen3.configuration_qwen3 import Qwen3Config as Config
+        from gptqmodel.models.ports.native.qwen3.modeling_qwen3 import Qwen3ForCausalLM as Head
+
+    model = Head(Config(vocab_size=32, hidden_size=16, intermediate_size=32, num_hidden_layers=1,
+                        num_attention_heads=2, num_key_value_heads=2, head_dim=8, tie_word_embeddings=True))
+    model.token_embedding = nn.Embedding(32, 16)
+    replacement = nn.Embedding(32, 16)
+    model.set_input_embeddings(replacement)
+    model.tie_weights()
+    assert model.get_input_embeddings() is model.model.token_embedding is replacement
+    assert model.lm_head.weight is replacement.weight
