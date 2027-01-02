@@ -47,7 +47,21 @@ class DistilBertMaskedQModel(DistilBertQModel):
     lm_head = "vocab_projector"
 
 
+class DistilBertSequenceQModel(DistilBertQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        DistilBertQModel.loader,
+        model_class="gptqmodel.models.ports.distilbert.modeling.DistilBertForSequenceClassification",
+    )
+    module_tree = ["distilbert", *DistilBertQModel.module_tree]
+    calibration_device_modules = ("distilbert.embeddings",)
+
+
 def distilbert_definition(architectures):
+    if architectures == ["DistilBertForSequenceClassification"]:
+        return DistilBertSequenceQModel
     if architectures == ["DistilBertForMaskedLM"]:
         return DistilBertMaskedQModel
     if not architectures or architectures == ["DistilBertModel"]:

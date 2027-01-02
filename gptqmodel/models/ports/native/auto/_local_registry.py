@@ -887,6 +887,7 @@ TOKENIZER = DEFAULT_TOKENIZERS | _entries({
     "sdar": "qwen.tokenization_qwen2.Qwen2Tokenizer",
 }) | {
     "Emu3": ("gptqmodel_torch.tokenization.emu3", "Emu3Tokenizer"),
+    "distilbert": ("gptqmodel_torch.tokenization.legacy_bert", "BertTokenizer"),
     "fsmt": ("gptqmodel_torch.tokenization.legacy_fsmt", "FSMTTokenizer"),
 }
 
