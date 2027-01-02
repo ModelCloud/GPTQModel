@@ -5,7 +5,7 @@ from torch import nn
 from gptqmodel_torch.activations import ACT2FN
 
 from ..native.roberta.modeling_roberta import RobertaModelBase
-from ..runtime import MaskedLMOutput, SequenceClassifierOutput, can_return_tuple
+from ..runtime import MaskedLMOutput, SequenceClassifierOutput, TokenClassifierOutput, can_return_tuple
 from ..runtime.loss import aligned_cross_entropy
 from .configuration import RoFormerConfig
 from .modeling import BertPredictionHead, _Backbone
@@ -91,4 +91,25 @@ class RoFormerForSequenceClassification(RoFormerModelBase):
         loss = self.loss_function(labels=labels, pooled_logits=logits, config=self.config) if labels is not None else None
         return SequenceClassifierOutput(
             loss=loss, logits=logits, hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
+
+
+class RoFormerForTokenClassification(RoFormerModelBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.num_labels = config.labels
+        self.dropout = nn.Dropout(config.hidden_dropout_prob)
+        self.classifier = nn.Linear(config.hidden_size, config.labels)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, inputs_embeds=None, labels=None, **kwargs):
+        encoded = self.roformer(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            inputs_embeds=inputs_embeds, **kwargs,
+        )
+        logits = self.classifier(self.dropout(encoded.last_hidden_state))
+        return TokenClassifierOutput(
+            loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
+            logits=logits, hidden_states=encoded.hidden_states, attentions=encoded.attentions,
         )
