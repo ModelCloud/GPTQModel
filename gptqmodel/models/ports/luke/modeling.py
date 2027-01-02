@@ -24,6 +24,7 @@ from ..native.roberta.modeling_roberta import (
 )
 from ..runtime import GradientCheckpointingLayer, ModelOutput, can_return_tuple
 from ..runtime.loss import aligned_cross_entropy
+from ..runtime.multiple_choice import flatten_choices
 
 
 class LukeConfig(RobertaConfig):
@@ -262,13 +263,14 @@ class LukeClassifierOutput(ModelOutput):
 
 
 class LukeClassifier(LukeTaskModel):
+    output_size = None
     pool = True
 
     def __init__(self, config):
         super().__init__(config, add_pooling_layer=self.pool)
         dropout = config.classifier_dropout
         self.dropout = nn.Dropout(config.hidden_dropout_prob if dropout is None else dropout)
-        self.classifier = nn.Linear(config.hidden_size, config.labels)
+        self.classifier = nn.Linear(config.hidden_size, self.output_size or config.labels)
         self.post_init()
 
     @can_return_tuple
@@ -335,4 +337,33 @@ class LukeForQuestionAnswering(LukeTaskModel):
             loss=self.loss_function(start, end, start_positions, end_positions, **kwargs),
             start_logits=start, end_logits=end, hidden_states=encoded.hidden_states,
             entity_hidden_states=encoded.entity_hidden_states, attentions=encoded.attentions,
+        )
+
+
+class LukeForMultipleChoice(LukeClassifier):
+    output_size = 1
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                entity_ids=None, entity_attention_mask=None, entity_token_type_ids=None, entity_position_ids=None,
+                inputs_embeds=None, labels=None, **kwargs):
+        choices, inputs = flatten_choices(input_ids, attention_mask, token_type_ids, position_ids, inputs_embeds)
+        if entity_ids is not None:
+            tokens = input_ids if input_ids is not None else inputs_embeds
+            if entity_ids.ndim != 3 or entity_ids.shape[:2] != tokens.shape[:2]:
+                raise ValueError("entity_ids must match the batch and choice axes")
+            inputs["entity_ids"] = entity_ids.flatten(0, 1)
+            for name, tensor in (("entity_attention_mask", entity_attention_mask),
+                                 ("entity_token_type_ids", entity_token_type_ids),
+                                 ("entity_position_ids", entity_position_ids)):
+                if tensor is not None:
+                    if tensor.shape[:3] != entity_ids.shape:
+                        raise ValueError(f"{name} must match entity_ids")
+                    inputs[name] = tensor.flatten(0, 1)
+        encoded = self.luke(**inputs, **kwargs)
+        logits = self.classifier(self.dropout(encoded.pooler_output)).view(-1, choices)
+        return LukeClassifierOutput(
+            loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
+            logits=logits, hidden_states=encoded.hidden_states, entity_hidden_states=encoded.entity_hidden_states,
+            attentions=encoded.attentions,
         )

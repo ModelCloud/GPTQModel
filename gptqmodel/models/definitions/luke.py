@@ -49,7 +49,15 @@ class LukeQuestionAnsweringQModel(LukeMaskedQModel):
     lm_head = "qa_outputs"
 
 
+class LukeMultipleChoiceQModel(LukeSequenceQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+    loader = replace(LukeQModel.loader, model_class="gptqmodel.models.ports.luke.modeling.LukeForMultipleChoice")
+
+
 def luke_definition(architectures):
+    if architectures == ["LukeForMultipleChoice"]:
+        return LukeMultipleChoiceQModel
     if architectures == ["LukeForQuestionAnswering"]:
         return LukeQuestionAnsweringQModel
     if architectures == ["LukeForTokenClassification"]:
