@@ -71,9 +71,12 @@ class CamembertDecoderQModel(RobertaDecoderQModel):
 
     @classmethod
     def encoder_tasks(cls):
-        from .camembert import CamembertEncoderQModel
+        from .camembert import CamembertEncoderQModel, CamembertMaskedLMQModel
 
-        return {"CamembertModel": CamembertEncoderQModel}
+        return {
+            "CamembertModel": CamembertEncoderQModel,
+            "CamembertForMaskedLM": CamembertMaskedLMQModel,
+        }
 
     loader = _loader("CamembertConfig", "CamembertForCausalLM")
 

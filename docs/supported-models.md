@@ -762,6 +762,12 @@ Read `model(**inputs).last_hidden_state` for token features and
 attention and two feed-forward projections per encoder layer. The embedding
 tables and pooler stay dense.
 
+For masked language modeling, load a `CamembertForMaskedLM` checkpoint such
+as `almanach/camembert-base`. Include `<mask>` in the text and read
+`model(**inputs).logits` at the masked positions. Supply token labels with
+`-100` at ignored positions to compute loss. GPTQ and AWQ keep the vocabulary
+decoder dense and preserve its weight tie to the token embeddings.
+
 ### BioGPT
 
 Use `GPTQModel.load(path)` with a fine-tuned `BioGptForSequenceClassification`
