@@ -404,6 +404,9 @@ updating them. For GPTQ or AWQ calibration, supply examples with
 
 ### RoCBert
 
+For `RoCBertForTokenClassification`, use the attention mask to exclude
+padding when reading per-token `logits`. The classifier stays dense.
+
 For `RoCBertForSequenceClassification`, read `logits` for one score per
 label and input sequence. The [Dianping checkpoint](https://huggingface.co/BitesBytesLab/roc-bert-base-zh-finetune-dianping)
 uses five numbered labels. The pooler and classifier stay dense.
