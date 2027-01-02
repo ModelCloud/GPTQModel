@@ -588,3 +588,26 @@ def test_aqlm_load_signed_bytes_without_widening_codes():
     peak = torch.cuda.max_memory_allocated() - before
     assert torch.equal(layer.codes, result.codes)
     assert peak < 2 * result.codes.nbytes
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA memory statistics")
+def test_aqlm_load_cpu_codes_directly_into_cuda_buffer():
+    layer = AQLMLinear(
+        bits=2, in_features=4096, out_features=1024, num_codebooks=2,
+        nbits_per_codebook=8, in_group_size=8, dtype=torch.float16,
+    )
+    result = SimpleNamespace(
+        codebooks=torch.ones((2, 256, 1, 8), device="cuda", dtype=torch.float16),
+        scales=torch.ones((1024, 1, 1, 1), device="cpu", dtype=torch.float16),
+        codes=torch.randint(-128, 128, layer.code_shape, device="cpu", dtype=torch.int8),
+    )
+    torch.cuda.synchronize()
+    torch.cuda.reset_peak_memory_stats()
+    before = torch.cuda.memory_allocated()
+    layer.load_quant_result(result)
+    torch.cuda.synchronize()
+    peak = torch.cuda.max_memory_allocated() - before
+    assert layer.codes.is_cuda
+    assert torch.equal(layer.codes.cpu(), result.codes)
+    assert torch.equal(layer.scales.cpu(), result.scales)
+    assert peak < 2 * result.codes.nbytes
