@@ -739,6 +739,11 @@ obtain one score vector per example. For single-label tasks, look up the
 highest-scoring index in `model.config.id2label`. GPTQ and AWQ leave both
 linear layers of the first-token classifier in floating point.
 
+For `XLMRobertaForTokenClassification`, `model(**inputs).logits` contains
+one label vector per subword. Align `labels` with the tokenized input and
+use `-100` for positions to ignore in the loss. GPTQ and AWQ leave the
+token classifier in floating point.
+
 For `XLMRobertaForMaskedLM`, tokenize text containing `<mask>` and read
 `model(**inputs).logits` at each masked position for vocabulary scores.
 Pass the original token IDs as `labels` at those positions and `-100`

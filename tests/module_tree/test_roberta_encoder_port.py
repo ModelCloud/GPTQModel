@@ -31,6 +31,7 @@ from gptqmodel.models.definitions.xlm_roberta import (
     XLMRobertaEncoderQModel,
     XLMRobertaMaskedLMQModel,
     XLMRobertaSequenceClassificationQModel,
+    XLMRobertaTokenClassificationQModel,
 )
 from gptqmodel.models.local import local_model_loader_for_config
 from gptqmodel.models.module_plan import ModulePlan
@@ -46,6 +47,7 @@ from gptqmodel.models.ports.native.roberta.modeling_roberta import (
 from gptqmodel.models.ports.xlm_roberta.modeling import (
     XLMRobertaForMaskedLM,
     XLMRobertaForSequenceClassification,
+    XLMRobertaForTokenClassification,
     XLMRobertaModel,
 )
 
@@ -58,11 +60,13 @@ _LABELS = {
     "RobertaForSequenceClassification": ("negative", "neutral", "positive"),
     "XLMRobertaForSequenceClassification": ("en", "es", "fr"),
     "RobertaForTokenClassification": ("O", "B-ORG", "I-ORG"),
+    "XLMRobertaForTokenClassification": ("O", "B-LOC", "I-LOC"),
 }
 
 _CASES = [
     (RobertaModel, RobertaEncoderQModel, 199),
     (XLMRobertaModel, XLMRobertaEncoderQModel, 199),
+    (XLMRobertaForTokenClassification, XLMRobertaTokenClassificationQModel, 199),
     (XLMRobertaForSequenceClassification, XLMRobertaSequenceClassificationQModel, 201),
     (XLMRobertaForMaskedLM, XLMRobertaMaskedLMQModel, 204),
     (RobertaForMaskedLM, RobertaMaskedLMQModel, 204),
@@ -168,8 +172,11 @@ def test_roberta_encoder_reference(tmp_path, checkpoint):
     elif architecture == "RobertaForQuestionAnswering":
         options["start_positions"] = torch.tensor([4, 0])
         options["end_positions"] = torch.tensor([5, 0])
-    elif architecture == "RobertaForTokenClassification":
-        options["labels"] = torch.tensor([[-100, 1, 2, 0, -100], [-100, 0, -100, -100, -100]])
+    elif architecture in ("RobertaForTokenClassification", "XLMRobertaForTokenClassification"):
+        labels = torch.full_like(batch["input_ids"], -100)
+        labels[0, 1:3] = torch.tensor([1, 2])
+        labels[1, 1] = 0
+        options["labels"] = labels
     elif architecture in ("RobertaForSequenceClassification", "XLMRobertaForSequenceClassification"):
         options["labels"] = torch.tensor([2, 0])
     elif architecture in ("RobertaForMaskedLM", "XLMRobertaForMaskedLM"):
