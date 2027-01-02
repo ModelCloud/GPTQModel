@@ -22,7 +22,7 @@ from gptqmodel.models.definitions.vjepa2 import VJEPA2QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.vjepa2.checkpoint import checkpoint_key
 from gptqmodel.models.ports.vjepa2.configuration import VJEPA2Config
-from gptqmodel.models.ports.vjepa2.modeling import VJEPA2Model
+from gptqmodel.models.ports.vjepa2.modeling import VJEPA2ForVideoClassification, VJEPA2Model
 from gptqmodel.weight_loader import safe_open
 
 
@@ -86,15 +86,16 @@ def test_vjepa2_features_and_predictions_match_reference(masked):
 
 
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-def test_vjepa2_nested_checkpoint_and_packed_reload(tmp_path, recipe):
+@pytest.mark.parametrize("model_cls", [VJEPA2Model, VJEPA2ForVideoClassification])
+def test_vjepa2_nested_checkpoint_and_packed_reload(tmp_path, recipe, model_cls):
     source = tmp_path / "variants/base"
-    dense = VJEPA2Model(VJEPA2Config(**_TINY)).eval().bfloat16()
+    dense = model_cls(VJEPA2Config(**_TINY, num_labels=5, num_pooler_layers=1)).eval().bfloat16()
     state = dense.state_dict()
     state["encoder.layer.0.attention.query.weight"] = state.pop(
         "encoder.layers.0.self_attn.q.weight"
     )
     dense.save(source, state_dict=state, save_original_format=False)
-    direct = VJEPA2Model.load(source, local_files_only=True, dtype=torch.bfloat16)
+    direct = model_cls.load(source, local_files_only=True, dtype=torch.bfloat16)
     torch.testing.assert_close(direct.state_dict(), dense.state_dict(), rtol=0, atol=0)
     (source / "video_preprocessor_config.json").write_text(json.dumps({"size": 16, "crop_size": 16}), encoding="utf-8")
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
@@ -120,6 +121,10 @@ def test_vjepa2_nested_checkpoint_and_packed_reload(tmp_path, recipe):
     torch.testing.assert_close(inputs.pixel_values_videos, working.processor(clips[-1]).pixel_values_videos)
     with torch.inference_mode():
         actual, expected = packed(**inputs), working(**inputs)
+        if model_cls is VJEPA2ForVideoClassification:
+            assert actual.logits.shape == (1, 5)
+            torch.testing.assert_close(actual.logits, expected.logits, atol=0, rtol=0)
+            return
         torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state, atol=0, rtol=0)
         torch.testing.assert_close(actual.predictor_output.last_hidden_state, expected.predictor_output.last_hidden_state,
                                    atol=0, rtol=0)
@@ -148,3 +153,16 @@ def test_vjepa2_bfloat16_rotary_attention_matches_reference():
     expected = reference(pixels, skip_predictor=True, output_attentions=True)
     actual = native(pixels, skip_predictor=True, output_attentions=True)
     torch.testing.assert_close(actual.attentions[0], expected.attentions[0], rtol=0, atol=0)
+
+
+@torch.inference_mode()
+def test_vjepa2_attention_pooling_matches_reference():
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    opts = dict(**_TINY, num_labels=5, num_pooler_layers=2, attn_implementation="eager")
+    with torch.random.fork_rng():
+        torch.manual_seed(12)
+        reference = oracle.VJEPA2ForVideoClassification(oracle.VJEPA2Config(**opts)).eval()
+        pixels = torch.randn(2, 4, 3, 16, 16)
+    native = VJEPA2ForVideoClassification(VJEPA2Config(**opts)).eval()
+    native.load_state_dict({checkpoint_key(k): v for k, v in reference.state_dict().items()}, strict=True)
+    torch.testing.assert_close(native(pixels).logits, reference(pixel_values_videos=pixels).logits)

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """V-JEPA 2 video features with a dense target predictor."""
 
+from copy import copy
 from dataclasses import dataclass
 
 import torch
@@ -9,9 +10,11 @@ from torch import nn
 
 from gptqmodel.capabilities import SDPA
 from gptqmodel_torch.attention import eager_attn
+from gptqmodel_torch.execution_traits import Objective
 
 from ..model_entry import TypedModelBase
-from ..runtime import ModelOutput, can_return_tuple
+from ..native.clip.modeling_clip import CLIPMLP
+from ..runtime import ModelOutput, SequenceClassifierOutput, can_return_tuple
 from ..vit.modeling import ViTAttn, ViTEncoder, ViTLayer
 from .checkpoint import normalize_checkpoint_state
 from .configuration import VJEPA2Config
@@ -180,4 +183,66 @@ class VJEPA2Model(TypedModelBase):
         return VJEPA2Output(
             last_hidden_state=features, masked_hidden_state=visible, predictor_output=prediction,
             hidden_states=trace, attentions=attentions,
+        )
+
+
+class VJEPA2CrossAttn(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        self.attn_heads = config.attn_heads
+        self.q = nn.Linear(config.hidden_size, config.hidden_size)
+        self.k = nn.Linear(config.hidden_size, config.hidden_size)
+        self.v = nn.Linear(config.hidden_size, config.hidden_size)
+
+    def forward(self, query, features):
+        def split(tensor):
+            return tensor.unflatten(-1, (self.attn_heads, -1)).transpose(1, 2)
+
+        scores = torch.nn.functional.scaled_dot_product_attention(
+            split(self.q(query)), split(self.k(features)), split(self.v(features)),
+        )
+        return scores.transpose(1, 2).flatten(2)
+
+
+class VJEPA2Pooler(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        # The pooler always expands by four, independently of the encoder MLP.
+        config = copy(config)
+        config.intermediate_size = 4 * config.hidden_size
+        self.layers = nn.ModuleList(ViTLayer(config) for _ in range(config.pooler_layers_hidden))
+        self.query_tokens = nn.Parameter(torch.zeros(1, 1, config.hidden_size))
+        self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.cross_attn = VJEPA2CrossAttn(config)
+        self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.mlp = CLIPMLP(config)
+
+    def forward(self, features):
+        for layer in self.layers:
+            features = layer(features)
+        query = self.query_tokens.expand(features.size(0), -1, -1)
+        pooled = query + self.cross_attn(query, self.input_layernorm(features))
+        return (pooled + self.mlp(self.post_attn_layernorm(pooled)))[:, 0]
+
+
+class VJEPA2ForVideoClassification(VJEPA2Model):
+    objective = Objective.VIDEO_CLASSIFICATION
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.pooler = VJEPA2Pooler(config)
+        self.classifier = nn.Linear(config.hidden_size, config.num_labels)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, pixel_values_videos, labels=None, output_hidden_states=False, output_attentions=False, **kwargs):
+        if labels is not None:
+            raise NotImplementedError("V-JEPA 2 supports classifier inference only")
+        features = super().forward(
+            pixel_values_videos, skip_predictor=True, output_hidden_states=output_hidden_states,
+            output_attentions=output_attentions, return_dict=True,
+        )
+        return SequenceClassifierOutput(
+            logits=self.classifier(self.pooler(features.last_hidden_state)),
+            hidden_states=features.hidden_states, attentions=features.attentions,
         )
