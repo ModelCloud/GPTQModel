@@ -140,7 +140,7 @@ def test_albert_multiple_choice(tmp_path):
 @pytest.mark.parametrize("architecture", [
     "AlbertForMultipleChoice",
     "AlbertForQuestionAnswering",
-    "AlbertModel", "AlbertForMaskedLM", "AlbertForSequenceClassification", "AlbertForTokenClassification",
+    "AlbertModel", "AlbertForPreTraining", "AlbertForMaskedLM", "AlbertForSequenceClassification", "AlbertForTokenClassification",
 ])
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_albert_group_replay_and_packing(tmp_path, method, monkeypatch, architecture):
@@ -180,7 +180,7 @@ def test_albert_group_replay_and_packing(tmp_path, method, monkeypatch, architec
     with torch.inference_mode():
         actual, expected = packed(**batch), wrapped(**batch)
         torch.testing.assert_close(actual.to_tuple(), expected.to_tuple(), atol=0, rtol=0)
-        if architecture == "AlbertForMaskedLM":
+        if architecture in {"AlbertForMaskedLM", "AlbertForPreTraining"}:
             assert packed.model.get_input_embeddings().weight is packed.model.get_output_embeddings().weight
     for handle in handles:
         handle.remove()
@@ -189,3 +189,16 @@ def test_albert_group_replay_and_packing(tmp_path, method, monkeypatch, architec
     for key, value in reference.state_dict().items():
         if not key.startswith(prefix + "encoder.albert_layer_groups"):
             torch.testing.assert_close(packed.model.state_dict()[checkpoint_key(key)], value.bfloat16(), atol=0, rtol=0)
+
+
+def test_albert_pretraining_joint_loss(tmp_path):
+    reference, batch = checkpoint(tmp_path, architecture="AlbertForPreTraining")
+    model = albert_definition(["AlbertForPreTraining"]).loader.load(tmp_path, attn_implementation="eager").eval()
+    batch["labels"] = batch["input_ids"].masked_fill(batch["attention_mask"] == 0, -100)
+    assert model(**batch).loss is None
+    batch["sentence_order_label"] = torch.tensor([0, 1])
+    with torch.inference_mode():
+        expected, actual = reference(**batch), model(**batch)
+    torch.testing.assert_close(actual.prediction_logits, expected.prediction_logits)
+    torch.testing.assert_close(actual.sop_logits, expected.sop_logits)
+    torch.testing.assert_close(actual.loss, expected.loss)
