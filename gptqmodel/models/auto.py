@@ -545,6 +545,7 @@ from .definitions.recurrent_gemma import RecurrentGemmaQModel  # noqa: E402
 from .definitions.reformer_masked import ReformerMaskedQModel  # noqa: E402
 from .definitions.reformer import ReformerQModel, ReformerSequenceClassificationQModel  # noqa: E402
 from .definitions.reformer_qa import ReformerQuestionAnsweringQModel  # noqa: E402
+from .definitions.rembert import rembert_definition  # noqa: E402
 from .definitions.roberta import roberta_definition  # noqa: E402
 from .definitions.rwkv import RwkvQModel  # noqa: E402
 from .definitions.deformable_detr import DeformableDetrFeaturesQModel, DeformableDetrQModel  # noqa: E402
@@ -1611,6 +1612,7 @@ DEFINITION_ROUTES = {
         "ReformerForSequenceClassification": ReformerSequenceClassificationQModel,
         "ReformerForQuestionAnswering": ReformerQuestionAnsweringQModel,
     }),
+    "rembert": by_decoder(rembert_definition),
     "rf_detr": by_head(rf_detr_definition),
     "roberta": by_decoder(roberta_definition),
     "roberta-prelayernorm": by_decoder(roberta_prelayernorm_definition),

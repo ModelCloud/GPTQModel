@@ -19,7 +19,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | BART / PLBART | `bart`, `plbart` |
 | mBART and mBART-50 translation, sequence classification, question answering and standalone decoder | `mbart` |
 | Beam | `beam` |
-| [BERT](#bert-next-sentence-prediction-and-pretraining) / BERT Generation / [Megatron-BERT](#megatron-bert-encoder) / RemBERT / RoCBert | `bert`, `bert-generation`, `megatron-bert`, `rembert`, `roc_bert` |
+| [BERT](#bert-next-sentence-prediction-and-pretraining) / BERT Generation / [Megatron-BERT](#megatron-bert-encoder) / [RemBERT](#rembert) / RoCBert | `bert`, `bert-generation`, `megatron-bert`, `rembert`, `roc_bert` |
 | BigBird / BigBird-Pegasus | `big_bird`, `bigbird_pegasus` |
 | [BioGPT](#biogpt) | `biogpt` |
 | BitNet | `bitnet` |
@@ -687,6 +687,18 @@ and `inputs = {key: value.unsqueeze(0) for key, value in pairs.items()}`.
 Pass tensors shaped `[batch, choices, tokens]` for both calibration and inference.
 The pooler and classifier stay dense. Use `model(**inputs).logits` for one
 score per choice and pass one zero-based choice index per question for loss.
+
+### RemBERT
+
+Use a standalone `RemBertModel` safetensors checkpoint for bidirectional
+token features (`last_hidden_state`) and first-token summaries (`pooler_output`).
+The [Google encoder](https://huggingface.co/google/rembert/discussions/3)
+also loads when its config omits `architectures`. An explicit
+`RemBertForCausalLM` architecture or decoder flag keeps the causal path.
+
+GPTQ and AWQ pack the four attention projections and both feed-forward
+projections per block. The input embedding projection and pooler stay dense.
+AWQ can fold the value projection into the attention output.
 
 ### Reformer masked language modeling
 

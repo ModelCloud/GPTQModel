@@ -1,0 +1,97 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+import json
+
+import pytest
+import torch
+
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, PlacementConfig
+from gptqmodel.models.definitions.bert_decoders import RemBertDecoderQModel
+from gptqmodel.models.definitions.rembert import RemBertEncoderQModel, rembert_definition
+from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.models.ports.bert.checkpoint import checkpoint_key
+from gptqmodel.models.ports.rembert.modeling import RemBertConfig, RemBertModel
+from tests.module_tree.test_bert_encoder_port import _PROJECTIONS, _options, _pair
+
+
+def test_rembert_encoder_plan():
+    assert rembert_definition(["RemBertForCausalLM"]) is RemBertDecoderQModel
+    assert rembert_definition(None) is RemBertEncoderQModel
+    assert rembert_definition(["RemBertModel"], is_decoder=True) is RemBertDecoderQModel
+    assert rembert_definition(["RemBertModel"], add_cross_attention=True) is RemBertDecoderQModel
+    with torch.device("meta"):
+        model = RemBertModel(RemBertConfig())
+    assert len(model.state_dict()) == 521
+    assert model.encoder.embedding_hidden_mapping_in.weight.shape == (1152, 256)
+    plan = ModulePlan.from_tree(RemBertEncoderQModel.module_tree)
+    for layer in model.encoder.layer:
+        owners = {key.rpartition(".")[0] for key in layer.state_dict()}
+        assert {name for name in owners if plan.find(name).quantize} == _PROJECTIONS
+    with pytest.raises(ValueError, match="bidirectional"):
+        RemBertModel(RemBertConfig(is_decoder=True))
+
+
+@pytest.fixture
+def checkpoint(tmp_path):
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    config = oracle.RemBertConfig(
+        vocab_size=32, bos_token_id=2, eos_token_id=3, hidden_size=32, input_embedding_size=16, output_embedding_size=48, intermediate_size=64,
+        num_hidden_layers=2, num_attention_heads=4, max_position_embeddings=32, attn_implementation="eager",
+    )
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(66)
+        reference = oracle.RemBertModel(config).eval()
+        with torch.no_grad():
+            for layer in reference.encoder.layer:
+                layer.attention.self.value.bias.uniform_(-0.1, 0.1)
+    reference.save_pretrained(tmp_path)
+    words = ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]", "hello", "world", "today", "tomorrow"]
+    (tmp_path / "vocab.txt").write_text("\n".join(words) + "\n")
+    (tmp_path / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "BertTokenizer"}))
+    return reference
+
+
+@pytest.mark.parametrize("bare_config", [False, True])
+@torch.inference_mode()
+def test_rembert_encoder_reference(tmp_path, checkpoint, bare_config):
+    if bare_config:
+        path = tmp_path / "config.json"
+        payload = json.loads(path.read_text())
+        del payload["architectures"]
+        path.write_text(json.dumps(payload))
+    wrapper = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), **_options(torch.float32))
+    assert type(wrapper) is RemBertEncoderQModel
+    batch = _pair(wrapper)
+    flags = {"output_attentions": True, "output_hidden_states": True}
+    actual = wrapper.model(**batch, **flags)
+    expected = checkpoint(**batch, **flags)
+    torch.testing.assert_close(actual.to_tuple(), expected.to_tuple())
+    assert actual.attentions[0][0, :, 0, -1].min() > 0
+    assert actual.attentions[0][1, :, :, -1].count_nonzero() == 0
+    embeddings = wrapper.model.get_input_embeddings()(batch.pop("input_ids"))
+    values = wrapper.model(**batch, inputs_embeds=embeddings, return_dict=False)
+    torch.testing.assert_close(values, (expected.last_hidden_state, expected.pooler_output))
+
+
+@pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
+def test_rembert_encoder_reload(tmp_path, checkpoint, recipe):
+    cpu = PlacementConfig(device="cpu")
+    options = _options(torch.bfloat16)
+    quant = recipe(bits=4, group_size=16, placement=cpu, fallback=None)
+    model = GPTQModel.load(tmp_path, quantization=quant, **options)
+    batch = _pair(model)
+    model.quantize(CalibrationConfig(dataset=[dict(batch)], batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    model.save(tmp_path / "packed")
+    packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
+    targets = {f"encoder.layer.{i}.{leaf}" for i in range(2) for leaf in _PROJECTIONS}
+    assert {k for k, layer in packed.model.named_modules() if hasattr(layer, "qweight")} == targets
+    weights = packed.model.state_dict()
+    for key, value in checkpoint.state_dict().items():
+        owner = checkpoint_key(key)
+        if recipe is AWQConfig and owner.endswith(".attention.self.v.bias"):
+            torch.testing.assert_close(weights[owner], model.model.state_dict()[owner], atol=0, rtol=0)
+        elif owner.rpartition(".")[0] not in targets:
+            torch.testing.assert_close(weights[owner], value.bfloat16(), atol=0, rtol=0)
+    with torch.inference_mode():
+        torch.testing.assert_close(packed(**_pair(packed)).to_tuple(), model(**batch).to_tuple(), atol=0, rtol=0)
