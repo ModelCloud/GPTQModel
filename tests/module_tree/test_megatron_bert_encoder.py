@@ -19,12 +19,14 @@ from gptqmodel.models.definitions.bert_decoders import MegatronBertDecoderQModel
 from gptqmodel.models.definitions.megatron_bert import (
     MegatronBertEncoderQModel,
     MegatronBertMaskedLMQModel,
+    MegatronBertSequenceQModel,
     megatron_bert_definition,
 )
 from gptqmodel.models.ports.bert.checkpoint import checkpoint_key
 from gptqmodel.models.ports.megatron_bert.modeling import (
     MegatronBertConfig,
     MegatronBertForMaskedLM,
+    MegatronBertForSequenceClassification,
     MegatronBertModel,
 )
 from gptqmodel.models.ports.native.auto import MODEL_MAPPING
@@ -43,6 +45,7 @@ def test_megatron_bert_encoder_selection():
 @pytest.fixture(params=[
     (MegatronBertModel, MegatronBertEncoderQModel),
     (MegatronBertForMaskedLM, MegatronBertMaskedLMQModel),
+    (MegatronBertForSequenceClassification, MegatronBertSequenceQModel),
 ])
 def reference(tmp_path, request):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
@@ -76,6 +79,8 @@ def test_megatron_bert_positions_and_bidirectional_attention(tmp_path, reference
     if definition is MegatronBertMaskedLMQModel:
         assert wrapper.model.bert.pooler is None
         batch["labels"] = torch.tensor([[-100, 9, -100, -100, -100, -100], [-100, -100, -100, 7, -100, -100]])
+    elif definition is MegatronBertSequenceQModel:
+        batch["labels"] = torch.tensor([0, 1])
     expected = reference(**batch, **options)
     actual = wrapper.model(**batch, **options)
     torch.testing.assert_close(dict(actual), dict(expected))
@@ -114,3 +119,19 @@ def test_megatron_bert_encoder_reload(tmp_path, reference, method):
             torch.testing.assert_close(state[name], value.bfloat16(), atol=0, rtol=0)
     with torch.inference_mode():
         torch.testing.assert_close(dict(packed(**batch)), dict(wrapper(**batch)), atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("labels", [torch.tensor([0.25, -0.4]), torch.tensor([[1., 0., 1.], [1., 1., 0.]])])
+def test_megatron_bert_sequence_loss(labels):
+    config = MegatronBertConfig(
+        vocab_size=64, hidden_size=32, num_hidden_layers=1, num_attention_heads=4,
+        intermediate_size=64, num_labels=1 if labels.ndim == 1 else 3, classifier_dropout=0.25,
+    )
+    model = MegatronBertForSequenceClassification(config).eval()
+    assert model.dropout.p == config.hidden_dropout_prob
+    output = model(**_batch(), labels=labels)
+    if labels.ndim == 1:
+        expected = torch.nn.functional.mse_loss(output.logits.squeeze(-1), labels)
+    else:
+        expected = torch.nn.functional.binary_cross_entropy_with_logits(output.logits, labels)
+    torch.testing.assert_close(output.loss, expected)

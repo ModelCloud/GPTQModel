@@ -692,6 +692,12 @@ six attention and feed-forward projections per layer. The embeddings,
 normalization layers and pooler stay dense. For autoregressive generation
 use `MegatronBertForCausalLM` with `is_decoder` enabled.
 
+For sequence classification, load a `MegatronBertForSequenceClassification`
+checkpoint such as [KBLab Swedish Zero-Shot](https://huggingface.co/KBLab/megatron-bert-large-swedish-cased-165-zero-shot/tree/d30d440976c44a0272db86238c25a0df6b219ba3).
+Pair a premise with a hypothesis and use `config.id2label` to map the
+highest-scoring index from `logits` to entailment, neutral or contradiction.
+GPTQ and AWQ keep the pooler and classifier in floating point.
+
 For masked-token prediction, load a `MegatronBertForMaskedLM` checkpoint
 such as [KBLab Swedish Cased 600K](https://huggingface.co/KBLab/megatron-bert-base-swedish-cased-600k/tree/f1c26877cc1424c6679096a342f8bb2c9c050e5d).
 Read `logits` at each mask position. For loss, supply token-aligned
