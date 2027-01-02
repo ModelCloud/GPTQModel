@@ -30815,6 +30815,25 @@ helpers live in `gptqmodel/utils/model_dequant.py`; the embedding helper is
 rows and writes through `_decode_248_contiguous_weight(..., out=...)`. The
 `_checkpoint_layout.py` metadata rules were audited and left unchanged.
 
+### GPTQ zero-point correction scratch
+
+GPTQ v1 correction and its inverse adjust each logical zero point by one
+with wraparound. All column unpackers return private INT32 fields, so the
+addition and mask can reuse those fields. The ordinary column packer also
+shifts its private masked values in place before the same bitwise OR.
+The three-bit split-word and planar packers keep their existing layouts.
+Neither the caller's packed words nor its logical input values are modified.
+
+```mermaid
+flowchart LR
+    A[Decode private fields] --> B[Before - separate addition and mask] --> C[Pack]
+    A --> D[After - add and mask in place] --> C
+    C --> E[Ordinary packing - mask into private fields]
+    E --> F[Before - separate shifted fields] --> H[OR packed lanes]
+    E --> G[After - shift in place] --> H
+    C --> I[Split-word or planar packing unchanged]
+```
+
 ### Old and new tensor lifecycle
 
 ```mermaid

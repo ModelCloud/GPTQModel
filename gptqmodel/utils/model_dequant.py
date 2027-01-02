@@ -1445,7 +1445,9 @@ def pack_cols(values: torch.Tensor, bits: int, *, pack_dtype: torch.dtype, plana
     # OR keeps the exact bit pattern even when a 2-bit field lands in the sign
     # bit.  Grouping the columns keeps the whole operation on-device.
     shifts = torch.arange(pack_factor, device=values.device, dtype=compute_dtype) * bits
-    words = values_uint.reshape(rows, cols // pack_factor, pack_factor) << shifts
+    # The mask created private storage even when the dtype conversion was a view.
+    words = values_uint.reshape(rows, cols // pack_factor, pack_factor)
+    words.bitwise_left_shift_(shifts)
     return reduce(operator.or_, words.unbind(-1)).to(pack_dtype)
 
 
@@ -1613,8 +1615,9 @@ def _shift_gptq_qzeros(qzeros: torch.Tensor, bits: int, *, delta: int, planar: b
     # is not equivalent to shifting each decoded zero-point. Decode the fields,
     # shift them in logical space, then repack into the original storage dtype.
     zeros = unpack_cols(qzeros, bits, planar=planar)
-    shifted = (zeros + delta) & ((1 << bits) - 1)
-    return pack_cols(shifted, bits, pack_dtype=qzeros.dtype, planar=planar)
+    # All unpackers return private INT32 fields. Reuse them through wraparound.
+    zeros.add_(delta).bitwise_and_((1 << bits) - 1)
+    return pack_cols(zeros, bits, pack_dtype=qzeros.dtype, planar=planar)
 
 
 def _correct_gptq_v1_qzeros(qzeros: torch.Tensor, bits: int, *, planar: bool = False) -> torch.Tensor:

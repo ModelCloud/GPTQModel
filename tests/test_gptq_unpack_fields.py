@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from gptqmodel.utils.model_dequant import unpack_cols, unpack_rows
+from gptqmodel.utils.model_dequant import _shift_gptq_qzeros, pack_cols, unpack_cols, unpack_rows
 
 
 @pytest.mark.parametrize("decode", [unpack_rows, unpack_cols])
@@ -32,3 +32,32 @@ def test_unpack_single_field_plane(decode):
     assert peak <= fields.nbytes + 1024 * 1024
     assert (fields == 15).all()
     assert (packed == -1).all()
+
+
+@pytest.mark.parametrize("bits,planar", [(2, False), (3, False), (3, True), (4, False),
+                                         (5, True), (6, True), (7, True), (8, False)])
+@pytest.mark.parametrize("delta", [-1, 1])
+def test_shift_qzeros_wraparound(bits, planar, delta):
+    mask = (1 << bits) - 1
+    values = torch.tensor([0, 1, mask - 1, mask], dtype=torch.int32).repeat(3, 16)
+    source = values.clone()
+    words = pack_cols(values, bits, pack_dtype=torch.int32, planar=planar)
+    assert torch.equal(source, values)
+    original = words.clone()
+    shifted = _shift_gptq_qzeros(words, bits, delta=delta, planar=planar)
+    assert torch.equal(unpack_cols(shifted, bits, planar=planar), (values + delta) & mask)
+    assert torch.equal(words, original)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA allocator statistics")
+def test_shift_qzeros_peak():
+    words = torch.full((512, 1024), -1, device="cuda", dtype=torch.int32)
+    _shift_gptq_qzeros(words, 4, delta=1)
+    baseline = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+    shifted = _shift_gptq_qzeros(words, 4, delta=1)
+    peak = torch.cuda.max_memory_allocated() - baseline
+    # Two decoded planes and two packed OR accumulators, plus allocator slack.
+    assert peak <= 18 * words.nbytes + 1024 * 1024
+    assert (shifted == 0).all()
+    assert (words == -1).all()
