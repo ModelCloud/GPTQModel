@@ -31,6 +31,7 @@ from gptqmodel.models.definitions.roberta_prelayernorm import (
 from gptqmodel.models.definitions.xlm_roberta_xl import (
     XLMRobertaXLEncoderQModel,
     XLMRobertaXLMaskedLMQModel,
+    XLMRobertaXLSequenceClassificationQModel,
     xlm_roberta_xl_definition,
 )
 from gptqmodel.models.local import local_model_loader_for_config
@@ -93,6 +94,7 @@ def test_prelayernorm_encoder_plan():
 _XL_TASKS = {
     "XLMRobertaXLModel": XLMRobertaXLEncoderQModel,
     "XLMRobertaXLForMaskedLM": XLMRobertaXLMaskedLMQModel,
+    "XLMRobertaXLForSequenceClassification": XLMRobertaXLSequenceClassificationQModel,
 }
 _ENCODER_TASKS = {**_TASKS, **_XL_TASKS}
 
@@ -106,6 +108,7 @@ def checkpoint(tmp_path, request):
         intermediate_size=64, max_position_embeddings=32, type_vocab_size=1, attn_implementation="eager",
     )
     labels = {
+        "XLMRobertaXLForSequenceClassification": ("negative", "neutral", "positive"),
         "RobertaPreLayerNormForSequenceClassification": ("negative", "neutral", "positive"),
         "RobertaPreLayerNormForTokenClassification": ("O", "B-ORG", "I-ORG"),
     }
@@ -153,7 +156,7 @@ def test_prelayernorm_encoder_reference(tmp_path, checkpoint, attn):
         labels[:, 1] = batch["input_ids"][:, 1]
         batch["input_ids"][:, 1] = 6
         outputs["labels"] = labels
-    elif architecture == "RobertaPreLayerNormForSequenceClassification":
+    elif architecture in {"RobertaPreLayerNormForSequenceClassification", "XLMRobertaXLForSequenceClassification"}:
         assert wrapper.model.classifier.dropout.p == checkpoint.classifier.dropout.p
         outputs["labels"] = torch.tensor([0, 2])
     elif architecture == "RobertaPreLayerNormForTokenClassification":
@@ -206,7 +209,10 @@ def test_prelayernorm_encoder_round_trip(tmp_path, checkpoint, recipe):
     if architecture in {"RobertaPreLayerNormForMaskedLM", "XLMRobertaXLForMaskedLM"}:
         assert packed.model.get_output_embeddings().weight is packed.model.get_input_embeddings().weight
         assert packed.model.get_output_embeddings().bias is packed.model.lm_head.bias
-    elif architecture in {"RobertaPreLayerNormForSequenceClassification", "RobertaPreLayerNormForTokenClassification"}:
+    elif architecture in {
+        "RobertaPreLayerNormForSequenceClassification", "XLMRobertaXLForSequenceClassification",
+        "RobertaPreLayerNormForTokenClassification",
+    }:
         assert packed.model.config.id2label == checkpoint.config.id2label
         assert packed.model.config.label2id == checkpoint.config.label2id
     targets = {f"{prefix}encoder.layer.{i}.{leaf}" for i in range(2) for leaf in _PROJECTIONS}

@@ -105,7 +105,7 @@ class RobertaPreLayerNormForSequenceClassification(RobertaPreLayerNormModelBase)
     @can_return_tuple
     def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
                 inputs_embeds=None, labels=None, **kwargs):
-        encoded = self.roberta_prelayernorm(
+        encoded = self.base_model(
             input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
             position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
         )
@@ -186,3 +186,10 @@ class XLMRobertaXLForMaskedLM(RobertaPreLayerNormForMaskedLM):
         "lm_head.decoder.weight": "roberta.embeddings.token_embedding.weight",
         "lm_head.decoder.bias": "lm_head.bias",
     }
+
+
+class XLMRobertaXLForSequenceClassification(RobertaPreLayerNormForSequenceClassification):
+    objective = Objective.SEQUENCE_CLASSIFICATION
+    config_class = XLMRobertaXLConfig
+    backbone_class = XLMRobertaXLModel
+    base_model_prefix = "roberta"

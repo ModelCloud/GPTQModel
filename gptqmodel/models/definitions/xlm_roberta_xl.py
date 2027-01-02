@@ -33,11 +33,26 @@ class XLMRobertaXLMaskedLMQModel(XLMRobertaXLEncoderQModel):
     lm_head = "lm_head.decoder"
 
 
+class XLMRobertaXLSequenceClassificationQModel(XLMRobertaXLEncoderQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        XLMRobertaXLEncoderQModel.loader,
+        model_class="gptqmodel.models.ports.bert_decoders.roberta_prelayernorm.XLMRobertaXLForSequenceClassification",
+    )
+    module_tree = XLMRobertaXLDecoderQModel.module_tree
+    calibration_device_modules = ("roberta.embeddings",)
+    lm_head = "classifier.out_proj"
+
+
 def xlm_roberta_xl_definition(architectures, is_decoder=False, add_cross_attention=False):
     if is_decoder or add_cross_attention:
         return XLMRobertaXLDecoderQModel
     if architectures == ["XLMRobertaXLForMaskedLM"]:
         return XLMRobertaXLMaskedLMQModel
+    if architectures == ["XLMRobertaXLForSequenceClassification"]:
+        return XLMRobertaXLSequenceClassificationQModel
     if architectures == ["XLMRobertaXLModel"]:
         return XLMRobertaXLEncoderQModel
     return XLMRobertaXLDecoderQModel
