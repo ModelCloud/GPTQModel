@@ -86,9 +86,9 @@ class XLMRobertaDecoderQModel(RobertaDecoderQModel):
 
     @classmethod
     def encoder_tasks(cls):
-        from .xlm_roberta import XLMRobertaEncoderQModel
+        from .xlm_roberta import XLM_ROBERTA_TASKS
 
-        return {"XLMRobertaModel": XLMRobertaEncoderQModel}
+        return XLM_ROBERTA_TASKS
 
 
 class Data2VecTextDecoderQModel(RobertaDecoderQModel):
