@@ -50,7 +50,20 @@ class ConvBertMaskedQModel(ConvBertQModel):
     lm_head = "generator_lm_head"
 
 
+class ConvBertSequenceQModel(ConvBertQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+    loader = replace(
+        ConvBertQModel.loader, model_class="gptqmodel.models.ports.convbert.ConvBertForSequenceClassification",
+    )
+    module_tree = ["convbert", *ConvBertQModel.module_tree]
+    calibration_device_modules = ("convbert.embeddings", "convbert.embeddings_project")
+    lm_head = "classifier"
+
+
 def convbert_definition(architectures):
+    if architectures == ["ConvBertForSequenceClassification"]:
+        return ConvBertSequenceQModel
     if architectures == ["ConvBertForMaskedLM"]:
         return ConvBertMaskedQModel
     return ConvBertQModel

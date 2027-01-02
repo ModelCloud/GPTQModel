@@ -75,3 +75,31 @@ def test_convbert_masked_prediction(tied, width):
     torch.testing.assert_close(actual.logits, expected.logits)
     torch.testing.assert_close(actual.loss, expected.loss)
     torch.testing.assert_close(actual.hidden_states, expected.hidden_states)
+
+
+@pytest.mark.parametrize("labels", [1, 3])
+@torch.inference_mode()
+def test_convbert_sentence_scores(labels):
+    from gptqmodel.models.definitions.convbert import ConvBertSequenceQModel
+    from gptqmodel.models.ports.convbert import ConvBertForSequenceClassification
+
+    reference = pytest.importorskip("transformers", minversion="5.26.0")
+    options = _TINY | {
+        "architectures": ["ConvBertForSequenceClassification"], "num_labels": labels,
+        "embedding_size": 32, "hidden_act": "relu", "classifier_dropout": 0.2,
+    }
+    config = ConvBertConfig(**options)
+    assert select_model_definition("convbert", config) is ConvBertSequenceQModel
+    assert ConvBertSequenceQModel.module_tree == ["convbert", *ConvBertQModel.module_tree]
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(62)
+        oracle = reference.ConvBertForSequenceClassification(reference.ConvBertConfig(**options)).eval()
+        model = ConvBertForSequenceClassification(config).eval()
+    model.load_state_dict({checkpoint_key(k): t for k, t in oracle.state_dict().items()}, strict=True)
+    ids = torch.tensor([[2, 4, 1, 0, 0], [2, 7, 2, 4, 1]])
+    targets = torch.tensor([0.3, 0.6]) if labels == 1 else torch.tensor([0, 2])
+    batch = {"input_ids": ids, "attention_mask": ids.ne(0).long(), "labels": targets, "output_hidden_states": True}
+    actual, expected = model(**batch), oracle(**batch)
+    torch.testing.assert_close(actual.logits, expected.logits)
+    torch.testing.assert_close(actual.loss, expected.loss)
+    torch.testing.assert_close(actual.hidden_states, expected.hidden_states)
