@@ -3,13 +3,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-import torch
-
 from gptqmodel import capabilities as caps
 
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
+from ..ports.runtime.mixer_traits import restore_mixer_buffers
 
 
 class FalconH1QModel(BaseQModel):
@@ -42,44 +41,9 @@ class FalconH1QModel(BaseQModel):
     ]
 
     def _restore_falcon_h1_mup_buffers(self, model) -> None:
-        """Rebuild the non-persistent MuP vector after a lazy shell load.
-
-        ``FalconH1Mixer.mup_vector`` is registered with ``persistent=False`` and
-        computed from the config in ``FalconH1Model.__init__``. CheckpointSource
-        materializes the decoder from checkpoint tensors only, so the buffer
-        stays on META unless it is re-registered here.
-        """
-        from ..ports.native.falcon_h1.modeling_falcon_h1 import compute_mup_vector
-
         root = getattr(model, "model", model)
-        layers = getattr(root, "layers", None)
-        if layers is None:
-            return
-
-        config = getattr(root, "config", None) or getattr(model, "config", None)
-        if config is None:
-            return
-
-        for layer in layers:
-            mamba = getattr(layer, "mamba", None)
-            if mamba is None or mamba.__class__.__name__ != "FalconH1Mixer":
-                continue
-
-            buffer = getattr(mamba, "mup_vector", None)
-            if isinstance(buffer, torch.Tensor) and not getattr(buffer, "is_meta", False) and buffer.device.type != "meta":
-                continue
-
-            target_device = getattr(buffer, "device", None)
-            if target_device is None or target_device.type == "meta":
-                target_device = getattr(getattr(mamba, "D", None), "device", None)
-            if target_device is None or target_device.type == "meta":
-                target_device = torch.device("cpu")
-
-            mamba.register_buffer(
-                "mup_vector",
-                compute_mup_vector(config).to(device=target_device),
-                persistent=False,
-            )
+        for layer in getattr(root, "layers", ()):
+            restore_mixer_buffers(getattr(layer, "mamba", None))
 
     def after_model_load(self, model, load_quantized_model=False):
         model = super().after_model_load(model, load_quantized_model=load_quantized_model)

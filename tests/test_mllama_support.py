@@ -11,6 +11,7 @@ from torch import nn
 from gptqmodel import OffloadConfig
 from gptqmodel.models.definitions.mllama import MLlamaQModel, MLlamaTextQModel
 from gptqmodel.models.ports.native.mllama.configuration_mllama import MllamaTextConfig
+from gptqmodel.models.ports.native.mllama.modeling_mllama import MllamaCrossAttnDecoderLayer as NativeLayer
 from gptqmodel.models.ports.native.mllama.modeling_mllama import MllamaForCausalLM
 from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.model import find_modules, get_layers_with_prefixes
@@ -49,11 +50,11 @@ class _DecoderLayer(nn.Module):
 
 
 class MllamaCrossAttnDecoderLayer(_DecoderLayer):
+    keep_dense_during_quantization = NativeLayer.keep_dense_during_quantization
+
+
+class LegacyCrossAttnDecoderLayer(MllamaCrossAttnDecoderLayer):
     pass
-
-
-# Simulate the external class name used by legacy checkpoints.
-LegacyCrossAttnDecoderLayer = type("MllamaCrossAttentionDecoderLayer", (_DecoderLayer,), {})
 
 
 class _Rotary(nn.Module):
@@ -200,6 +201,8 @@ def test_mllama_loader_selection_skips_legacy_cross_attention_decoder_layers():
 def test_mllama_quantize_layer_skips_cross_attention_decoder_layers():
     qcfg = SimpleNamespace()
 
+    unrelated = type("MllamaCrossAttentionDecoderLayer", (_DecoderLayer,), {})
+    assert MLlamaQModel.should_quantize_layer(unrelated(), "layers.0", 0, qcfg)
     assert MLlamaQModel.should_quantize_layer(_DecoderLayer(), "layers.0", 0, qcfg)
     assert not MLlamaQModel.should_quantize_layer(
         LegacyCrossAttnDecoderLayer(),

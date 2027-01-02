@@ -78,10 +78,10 @@ class InternS1QModel(BaseQModel):
         config = getattr(model, "config", None)
         text = getattr(config, "text_config", None)
         blocks = tree[-1]
-        if getattr(text, "model_type", None) == "qwen3_moe" and "mlp:moe:?" not in blocks:
+        if getattr(text, "routes_experts", False) and "mlp:moe:?" not in blocks:
             sparse_layers = [
                 index for index in range(text.num_hidden_layers)
-                if index not in text.mlp_only_layers and (index + 1) % text.decoder_sparse_step == 0
+                if text.routes_experts_at(index)
             ]
             if not sparse_layers:
                 return tree
