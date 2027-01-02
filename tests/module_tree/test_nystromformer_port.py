@@ -16,12 +16,17 @@ from gptqmodel import (
     HubConfig,
     PlacementConfig,
 )
-from gptqmodel.models.definitions.nystromformer import NystromformerMaskedQModel, NystromformerQModel
+from gptqmodel.models.definitions.nystromformer import (
+    NystromformerMaskedQModel,
+    NystromformerQModel,
+    NystromformerSequenceQModel,
+)
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.nystromformer.checkpoint import checkpoint_key
 from gptqmodel.models.ports.nystromformer.modeling import (
     NystromformerConfig,
     NystromformerForMaskedLM,
+    NystromformerForSequenceClassification,
     NystromformerModel,
 )
 
@@ -71,6 +76,7 @@ def test_nystromformer_features(tmp_path, kernel):
 @pytest.mark.parametrize("architecture, definition", [
     (NystromformerModel, NystromformerQModel),
     (NystromformerForMaskedLM, NystromformerMaskedQModel),
+    (NystromformerForSequenceClassification, NystromformerSequenceQModel),
 ])
 def test_nystromformer_packed(tmp_path, method, architecture, definition):
     _, batch = checkpoint(tmp_path, architecture=architecture)
@@ -110,6 +116,23 @@ def test_nystromformer_masked_lm(tmp_path, tied):
     assert model.get_output_embeddings().bias is model.cls.predictions.bias
     labels = batch["input_ids"].masked_fill(batch["input_ids"].ne(5), -100)
     batch["input_ids"].masked_fill_(labels.ne(-100), 4)
+    options = {"labels": labels, "output_hidden_states": True, "output_attentions": True}
+    expected, actual = reference(**batch, **options), model(**batch, **options)
+    for key in ("logits", "loss", "hidden_states", "attentions"):
+        torch.testing.assert_close(actual[key], expected[key])
+
+
+@pytest.mark.parametrize("count, labels", [
+    (1, torch.tensor([0.2, -0.5])),
+    (3, torch.tensor([1, 2])),
+    (2, torch.tensor([[1.0, 1.0], [0.0, 1.0]])),
+])
+@torch.inference_mode()
+def test_nystromformer_sequence_classification(tmp_path, count, labels):
+    reference, batch = checkpoint(
+        tmp_path, architecture=NystromformerForSequenceClassification, num_labels=count, hidden_act="relu",
+    )
+    model = NystromformerSequenceQModel.loader.load(tmp_path, attn_implementation="eager").eval()
     options = {"labels": labels, "output_hidden_states": True, "output_attentions": True}
     expected, actual = reference(**batch, **options), model(**batch, **options)
     for key in ("logits", "loss", "hidden_states", "attentions"):

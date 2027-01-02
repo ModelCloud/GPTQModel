@@ -5134,6 +5134,9 @@ GPTQ and AWQ pack six projections per block. The depthwise value convolution rem
 `NystromformerForMaskedLM` returns vocabulary logits for each token. The prediction head stays dense and
 shares the input embedding weights when `tie_word_embeddings` is enabled.
 
+`NystromformerForSequenceClassification` scores the first token using a dense classification head.
+It supports regression, single-label and multi-label classification.
+
 ### Nougat
 
 Load either released safetensors checkpoint with `GPTQModel.load`. Nougat
