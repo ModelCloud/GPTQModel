@@ -425,6 +425,12 @@ checkpoint. Its dense classifier returns `logits` with shape
 `[batch, sequence, labels]`. Use `attention_mask` to exclude padding from
 predictions and set ignored targets to `-100` when computing loss.
 
+For extractive question answering, load a trained `RoFormerForQuestionAnswering`
+checkpoint. Tokenize the question and context as a pair and pass the mask
+and token type IDs. Select an ordered span in the context using `start_logits`
+and `end_logits`. Supply both `start_positions` and `end_positions` for loss.
+The two-output span projection stays dense.
+
 GPTQ and plain AWQ pack the query, key, value, attention output and both
 feed-forward projections in each layer. The embeddings, rotary position
 table, optional embedding projection and layer norms stay dense.

@@ -22,6 +22,7 @@ from gptqmodel.models.definitions.bert_decoders import RoFormerDecoderQModel
 from gptqmodel.models.definitions.roformer import (
     RoFormerEncoderQModel,
     RoFormerMaskedLMQModel,
+    RoFormerQuestionAnsweringQModel,
     RoFormerSequenceClassificationQModel,
     RoFormerTokenClassificationQModel,
     roformer_definition,
@@ -155,7 +156,30 @@ def test_roformer_classifiers(tmp_path, attn, architecture, activation, count, l
     torch.testing.assert_close(values, (actual.logits,))
 
 
+@pytest.mark.parametrize("attn", [EagerAttn(), SDPAttn()])
+@torch.inference_mode()
+def test_roformer_question_answering(tmp_path, attn):
+    reference = _checkpoint(tmp_path, "RoFormerForQuestionAnswering")
+    options = _options(torch.float32)
+    options["attn"] = attn
+    wrapper = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), **options)
+    assert type(wrapper) is RoFormerQuestionAnsweringQModel
+    assert local_model_loader_for_config(json.loads((tmp_path / "config.json").read_text())) is wrapper.loader
+    batch = _pair(wrapper)
+    outputs = {"output_hidden_states": True, "output_attentions": isinstance(attn, EagerAttn)}
+    start = torch.tensor([[4], [99]])
+    end = torch.tensor([[4], [99]])
+    actual = wrapper.model(**batch, start_positions=start, end_positions=end, **outputs)
+    expected = reference(**batch, start_positions=start, end_positions=end, **outputs)
+    for name in ("start_logits", "end_logits", "loss", "hidden_states", "attentions"):
+        torch.testing.assert_close(getattr(actual, name), getattr(expected, name))
+    assert wrapper.model(**batch, start_positions=start).loss is None
+    values = wrapper.model(batch["input_ids"], batch["attention_mask"], batch["token_type_ids"], return_dict=False)
+    torch.testing.assert_close(values, (expected.start_logits, expected.end_logits))
+
+
 @pytest.mark.parametrize("architecture", [
+    "RoFormerForQuestionAnswering",
     "RoFormerModel", "RoFormerForMaskedLM", "RoFormerForSequenceClassification", "RoFormerForTokenClassification",
 ])
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
@@ -178,6 +202,8 @@ def test_roformer_encoder_round_trip(tmp_path, architecture, recipe):
         assert type(packed) is RoFormerSequenceClassificationQModel
     elif architecture == "RoFormerForTokenClassification":
         assert type(packed) is RoFormerTokenClassificationQModel
+    elif architecture == "RoFormerForQuestionAnswering":
+        assert type(packed) is RoFormerQuestionAnsweringQModel
     targets = {f"{prefix}encoder.layer.{i}.{leaf}" for i in range(2) for leaf in _PROJECTIONS}
     assert {key for key, layer in packed.model.named_modules() if hasattr(layer, "qweight")} == targets
     weights = packed.model.state_dict()
