@@ -69,6 +69,16 @@ class FNetTokenQModel(FNetTaskQModel):
     lm_head = "classifier"
 
 
+class FNetMultipleChoiceQModel(FNetTaskQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = frozenset()
+
+    loader = replace(
+        FNetQModel.loader, model_class="gptqmodel.models.ports.fnet.modeling.FNetForMultipleChoice",
+    )
+    lm_head = "classifier"
+
+
 class FNetQAQModel(FNetTaskQModel):
     TRAITS = frozenset({caps.TRAIT.TEXT})
     SUPPORTS = frozenset()
@@ -80,6 +90,8 @@ class FNetQAQModel(FNetTaskQModel):
 
 
 def fnet_definition(architectures):
+    if architectures == ["FNetForMultipleChoice"]:
+        return FNetMultipleChoiceQModel
     if architectures == ["FNetForQuestionAnswering"]:
         return FNetQAQModel
     if architectures == ["FNetForTokenClassification"]:

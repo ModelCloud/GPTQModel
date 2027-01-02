@@ -2447,6 +2447,11 @@ choosing between the two plans.
 
 ### FNet encoder
 
+For [FNet multiple choice](https://huggingface.co/BenjaminTT/NLPGroupProject-Finetune-FNet),
+pair each prompt with each candidate and group token tensors as
+`[batch, choices, sequence]` for both calibration and inference. The
+`FNetForMultipleChoice` classifier produces one logit per candidate.
+
 For `FNetForQuestionAnswering`, tokenize a question and passage as a pair.
 Read `start_logits` and `end_logits` at passage positions to select an answer
 span. Use a checkpoint with a trained `qa_outputs` head. GPTQ and AWQ
