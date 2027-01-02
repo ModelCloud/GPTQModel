@@ -13,6 +13,9 @@ struct GptqDecodeView {
     int height;
     int width;
     int groupsize;
+    int q_weight_stride;
+    int qzeros_stride;
+    int scales_stride;
 
     __device__ float weight(int row, int column) const
     {
@@ -24,9 +27,9 @@ struct GptqDecodeView {
         const int shift = 4 * lane;
 #endif
         const int group = row / groupsize;
-        const int code = (words[int64_t(row / 8) * width + column] >> shift) & 15;
-        const int zero = (zeros[int64_t(group) * (width / 8) + column / 8] >> (4 * (column % 8))) & 15;
-        return (code - zero) * __half2float(scales[int64_t(group) * width + column]);
+        const int code = (words[int64_t(row / 8) * q_weight_stride + column] >> shift) & 15;
+        const int zero = (zeros[int64_t(group) * qzeros_stride + column / 8] >> (4 * (column % 8))) & 15;
+        return (code - zero) * __half2float(scales[int64_t(group) * scales_stride + column]);
     }
 
     __device__ int input_index(int row) const
@@ -38,7 +41,8 @@ struct GptqDecodeView {
 static GptqDecodeView gptq_decode_view(const QMatrix& matrix)
 {
     return {matrix.cuda_q_weight, matrix.cuda_gptq_qzeros, matrix.cuda_gptq_scales,
-            matrix.cuda_q_perm, matrix.height, matrix.width, matrix.groupsize};
+            matrix.cuda_q_perm, matrix.height, matrix.width, matrix.groupsize,
+            matrix.q_weight_stride, matrix.qzeros_stride, matrix.scales_stride};
 }
 
 static __global__ void cutlass_reconstruct_gptq_float(

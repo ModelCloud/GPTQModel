@@ -342,7 +342,7 @@ Mixed-width Hadamard repair runs in place on NVIDIA CUDA and tiles the non-nativ
 Native fast Hadamard transforms reuse the padded output buffer for unaligned widths and mask the tail inside the kernel; see [native fast Hadamard launcher staging](docs/kernel-scratch-lifecycle.md#native-fast-hadamard-launcher-staging).
 
 
-ExLlamaV2 GPTQ/AWQ biased forwards fold the bias into the call-local FP32 output instead of allocating a second full plane; see [ExLlamaV2 bias epilogue scratch](docs/kernel-scratch-lifecycle.md#exllamav2-and-exllamav2-awq-bias-epilogue). Dense-fallback reconstruction and activation scratch are bounded by output-column tiles; see [ExLlamaV2 dense fallback column tiles](docs/kernel-scratch-lifecycle.md#exllamav2-dense-fallback-column-tiles).
+ExLlamaV2 GPTQ/AWQ biased forwards fold the bias into the call-local FP32 output instead of allocating a second full plane; see [ExLlamaV2 bias epilogue scratch](docs/kernel-scratch-lifecycle.md#exllamav2-and-exllamav2-awq-bias-epilogue). Dense-fallback reconstruction and activation scratch are bounded by output-column tiles; see [ExLlamaV2 dense fallback column tiles](docs/kernel-scratch-lifecycle.md#exllamav2-dense-fallback-column-tiles). Fused source projections bind their row-major packed slices through native row strides instead of per-forward compact copies, and act-order row staging is capped by 4 MiB column tiles; see [ExLlamaV2 fused-view binding and act-order staging](docs/kernel-scratch-lifecycle.md#exllamav2-fused-view-binding-and-act-order-staging).
 
 EXL3 supports 1.5, 2.5, and 3.5 bits per weight with `mul1` and 2.5, 3.0, and 3.5 with `q4nx`. [Native half-bit EXL3 rates](docs/exl3-runtime-weights.md#native-mul1-half-bit-rates) · [Q4NX layout and CUDA dispatch](docs/exl3-native-decode.md#q4nx) · [Q4NX Ada launch table](docs/exl3-native-decode.md#q4nx-launch-table-on-ada) · [RDNA4 AUTO selection](docs/exl3-native-decode.md#auto-selection-on-rdna4) · [DeepSeek V4.1 Flash Q4NX](docs/deepseek-v41-module-inventory.md#selected-projection-q4nx-exl3)
 
@@ -1143,6 +1143,7 @@ and [quantization recipes](https://github.com/ModelCloud/GPTQModel/blob/main/doc
 | Diagnose runtime issues | [Troubleshooting](https://github.com/ModelCloud/GPTQModel/wiki/Troubleshooting-and-FAQ) · [Concurrency](https://github.com/ModelCloud/GPTQModel/blob/main/docs/concurrency.md) · [Thread caps](https://github.com/ModelCloud/GPTQModel/blob/main/docs/thread-caps.md) · [Device pool intra-op budget](https://github.com/ModelCloud/GPTQModel/blob/main/docs/device-thread-pool-intraop-budget.md) |
 | Validate the CUDA CI and source release runtime | [CI runtime and publication gates](docs/ci-runtime.md) |
 | Inspect ExLlamaV2 dense prefill | [Packed coefficient range](docs/exllamav2-descriptor-lifecycle.md#cuda-prefill-coefficient-range) |
+| Inspect ExLlamaV2 fused operands | [Fused-view binding and act-order staging](docs/kernel-scratch-lifecycle.md#exllamav2-fused-view-binding-and-act-order-staging) |
 | Reuse cross-layer KV (Hymba) | [Shared KV cache contract](https://github.com/ModelCloud/GPTQModel/blob/main/docs/looper-shared-kv-cache.md) |
 
 Kernel contracts, implementation flows, and focused technical notes are in the

@@ -66,6 +66,8 @@ flowchart TD
 | Fused source device or dtype move | A source descriptor still named the old GPU or scale buffer | Installed cache clear releases the changed source descriptor; direct execution rebinds before fusion resumes |
 | Fusion removal | Source handles could be freed before restoring independent operands | Rebinds each source to its restored packed allocation |
 | Fusion install (retained storage) | Sources and the copied executor kept a `_q_fast` snapshot of their standalone `qweight`/`qzeros`/`scales`, so the replaced allocations outlived every fused forward | `FusionKernelSpec.release_operand_snapshots` drops those snapshots after `_share_operands`; descriptors stay live and a direct source call rebuilds its snapshot on the fused views |
+| Direct source forward on fused views | `exllamav2_clone_q_matrix(compact=True)` copied all three packed operands into contiguous tensors on every fallback forward | `clone_q_matrix` binds row-major aligned column slices through `q_weight_stride`, `qzeros_stride` and `scales_stride`; only non-row-major or misaligned layouts are compacted |
+| Act-order descriptor build | `QMatrix::make_sequential` staged the full packed weight in a raw `cudaMalloc` buffer | Column-tiled staging is capped at 4 MiB in a Torch allocator tensor and released before the constructor returns |
 
 Relevant code: `gptqmodel/nn_modules/qlinear/exllamav2.py`,
 `gptqmodel/nn_modules/qlinear/exllamav2_awq.py`,
@@ -139,3 +141,7 @@ materialization that previously reached 86 MiB for FP16 and 172 MiB for FP32
 on a `4096 x 11008` layer. Tiles are call-local and released before the next
 column tile; the output copy and the post-tile nonfinite repair are unchanged.
 See [ExLlamaV2 dense fallback column tiles](kernel-scratch-lifecycle.md#exllamav2-dense-fallback-column-tiles).
+
+Fused source operands bind through their row strides instead of per-forward
+compact copies, and act-order row staging is capped by column tiles. See
+[ExLlamaV2 fused-view binding and act-order staging](kernel-scratch-lifecycle.md#exllamav2-fused-view-binding-and-act-order-staging).

@@ -38,6 +38,9 @@ typedef void (*fp_gemm_half_q_half_gptq_kernel)
     const int,
     const uint16_t*,
     const int,
+    const int,
+    const int,
+    const int,
     const int64_t,
     const bool
 );
@@ -57,13 +60,16 @@ __global__ void cutlass_gemm_half_q_half_gptq_kernel
     const int groupsize,
     const uint16_t* __restrict__ b_q_perm,
     const int rows_4,
+    const int q_weight_stride,
+    const int qzeros_stride,
+    const int scales_stride,
     const int64_t c_split_stride,
     const bool clear
 )
 {
     MatrixView_half a_(a, size_m, size_k);
-    MatrixView_q4_row b_gptq_qzeros_(b_gptq_qzeros, groups, size_n);
-    MatrixView_half b_gptq_scales_(b_gptq_scales, groups, size_n);
+    MatrixView_q4_row b_gptq_qzeros_(b_gptq_qzeros, groups, size_n, qzeros_stride);
+    MatrixView_half b_gptq_scales_(b_gptq_scales, groups, size_n, scales_stride);
 
     int t = threadIdx.x;
 
@@ -113,7 +119,7 @@ __global__ void cutlass_gemm_half_q_half_gptq_kernel
 
     int qk = offset_k / (32 / 4);
 
-    const uint32_t* b_ptr = b_q_weight + qk * size_n + n;
+    const uint32_t* b_ptr = b_q_weight + qk * q_weight_stride + n;
     const half* a_ptr = &block_a[0][0];
     int a_stride = BLOCK_KN_SIZE;
 
@@ -178,7 +184,7 @@ __global__ void cutlass_gemm_half_q_half_gptq_kernel
                 block_c[m][3] = fma(dot22_8_f(dq[3], a_ptr + m * a_stride), scales[3], block_c[m][3]);
             }
 
-            b_ptr += size_n;
+            b_ptr += q_weight_stride;
             a_ptr += 8;
         }
 
