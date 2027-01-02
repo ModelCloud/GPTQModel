@@ -17,10 +17,20 @@ from gptqmodel import (
     HubConfig,
     PlacementConfig,
 )
-from gptqmodel.models.definitions.distilbert import DistilBertMaskedQModel, DistilBertQModel, distilbert_definition
+from gptqmodel.models.definitions.distilbert import (
+    DistilBertMaskedQModel,
+    DistilBertQModel,
+    DistilBertSequenceQModel,
+    distilbert_definition,
+)
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.distilbert.checkpoint import checkpoint_key
-from gptqmodel.models.ports.distilbert.modeling import DistilBertConfig, DistilBertForMaskedLM, DistilBertModel
+from gptqmodel.models.ports.distilbert.modeling import (
+    DistilBertConfig,
+    DistilBertForMaskedLM,
+    DistilBertForSequenceClassification,
+    DistilBertModel,
+)
 from gptqmodel.models.ports.native.auto import NativeModel
 
 
@@ -52,7 +62,7 @@ def checkpoint(tmp_path, architecture="DistilBertModel", **settings):
     reference.save_pretrained(tmp_path)
     words = ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]", "hello", "world"]
     (tmp_path / "vocab.txt").write_text("\n".join(words) + "\n")
-    (tmp_path / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "BertTokenizer"}))
+    (tmp_path / "tokenizer_config.json").write_text(json.dumps({"do_lower_case": True}))
     ids = torch.tensor([[2, 5, 6, 3], [2, 5, 3, 0]])
     return reference, {"input_ids": ids, "attention_mask": ids.ne(0).long()}
 
@@ -77,6 +87,7 @@ def test_distilbert_features(tmp_path):
 @pytest.mark.parametrize("architecture, definition, prefix, field", [
     (DistilBertModel, DistilBertQModel, "", "last_hidden_state"),
     (DistilBertForMaskedLM, DistilBertMaskedQModel, "distilbert.", "logits"),
+    (DistilBertForSequenceClassification, DistilBertSequenceQModel, "distilbert.", "logits"),
 ])
 def test_distilbert_packed(tmp_path, method, architecture, definition, prefix, field):
     reference, batch = checkpoint(tmp_path, architecture.__name__)
@@ -88,6 +99,7 @@ def test_distilbert_packed(tmp_path, method, architecture, definition, prefix, f
     quant = method(bits=4, group_size=16, placement=cpu, fallback=None)
     wrapped = GPTQModel.load(tmp_path, quantization=quant, **options)
     assert isinstance(wrapped, definition)
+    assert wrapped.tokenizer("Hello world")["input_ids"] == [2, 5, 6, 3]
     wrapped.quantize(CalibrationConfig(dataset=[batch], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     wrapped.save(tmp_path / "packed")
     packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
@@ -116,3 +128,21 @@ def test_distilbert_masked_prediction(tmp_path, tied):
     for key in ("logits", "loss", "hidden_states", "attentions"):
         torch.testing.assert_close(actual[key], expected[key])
     torch.testing.assert_close(model(**batch, return_dict=False)[0], expected.logits)
+
+
+@pytest.mark.parametrize("count, labels", [
+    (1, torch.tensor([0.2, -0.6])),
+    (3, torch.tensor([2, 0])),
+    (2, torch.tensor([[1.0, 1.0], [0.0, 1.0]])),
+])
+@torch.inference_mode()
+def test_distilbert_sequence_classification(tmp_path, count, labels):
+    reference, batch = checkpoint(tmp_path, "DistilBertForSequenceClassification", num_labels=count)
+    model = DistilBertSequenceQModel.loader.load(tmp_path, attn_implementation="eager").eval()
+    options = {"labels": labels, "output_hidden_states": True, "output_attentions": True}
+    expected, actual = reference(**batch, **options), model(**batch, **options)
+    for key in ("logits", "loss", "hidden_states", "attentions"):
+        torch.testing.assert_close(actual[key], expected[key])
+    embeds = model.get_input_embeddings()(batch["input_ids"])
+    result = model(inputs_embeds=embeds, attention_mask=batch["attention_mask"], return_dict=False)
+    torch.testing.assert_close(result[0], expected.logits)

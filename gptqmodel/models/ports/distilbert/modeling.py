@@ -11,6 +11,7 @@ from ..native.roberta.modeling_roberta import RobertaEncoder, RobertaModelBase
 from ..runtime import (
     BaseModelOutput,
     MaskedLMOutput,
+    SequenceClassifierOutput,
     can_return_tuple,
     capture_outputs,
     create_bidirectional_mask,
@@ -39,6 +40,7 @@ class DistilBertConfig(ModelingConfig):
     n_heads: int = 12
     activation: str = "gelu"
     dropout: float = 0.1
+    seq_classif_dropout: float = 0.2
     attention_dropout: float = 0.1
     max_position_embeddings: int = 512
     sinusoidal_pos_embds: bool = False
@@ -138,4 +140,25 @@ class DistilBertForMaskedLM(DistilBertTaskModel):
         return MaskedLMOutput(
             logits=logits, loss=None if labels is None else aligned_cross_entropy(logits, labels),
             hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
+
+
+class DistilBertForSequenceClassification(DistilBertTaskModel):
+    def __init__(self, config):
+        super().__init__(config)
+        self.pre_classifier = nn.Linear(config.hidden_size, config.hidden_size)
+        self.dropout = nn.Dropout(config.seq_classif_dropout)
+        self.classifier = nn.Linear(config.hidden_size, config.labels)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, inputs_embeds=None, labels=None, **kwargs):
+        encoded = self.distilbert(
+            input_ids=input_ids, attention_mask=attention_mask, inputs_embeds=inputs_embeds, **kwargs,
+        )
+        pooled = self.pre_classifier(encoded.last_hidden_state[:, 0]).relu()
+        logits = self.classifier(self.dropout(pooled))
+        loss = None if labels is None else self.loss_function(labels=labels, pooled_logits=logits, config=self.config)
+        return SequenceClassifierOutput(
+            logits=logits, loss=loss, hidden_states=encoded.hidden_states, attentions=encoded.attentions,
         )
