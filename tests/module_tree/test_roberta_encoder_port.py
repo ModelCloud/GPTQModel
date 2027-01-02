@@ -21,6 +21,7 @@ from gptqmodel.models.definitions.bert_decoders import RobertaDecoderQModel
 from gptqmodel.models.definitions.roberta import (
     RobertaEncoderQModel,
     RobertaMaskedLMQModel,
+    RobertaMultipleChoiceQModel,
     RobertaQuestionAnsweringQModel,
     RobertaSequenceClassificationQModel,
     RobertaTokenClassificationQModel,
@@ -31,6 +32,7 @@ from gptqmodel.models.ports.bert.checkpoint import checkpoint_key
 from gptqmodel.models.ports.native.roberta.modeling_roberta import (
     RobertaConfig,
     RobertaForMaskedLM,
+    RobertaForMultipleChoice,
     RobertaForQuestionAnswering,
     RobertaForSequenceClassification,
     RobertaForTokenClassification,
@@ -50,6 +52,7 @@ _LABELS = {
 _CASES = [
     (RobertaModel, RobertaEncoderQModel, 199),
     (RobertaForMaskedLM, RobertaMaskedLMQModel, 204),
+    (RobertaForMultipleChoice, RobertaMultipleChoiceQModel, 201),
     (RobertaForQuestionAnswering, RobertaQuestionAnsweringQModel, 199),
     (RobertaForSequenceClassification, RobertaSequenceClassificationQModel, 201),
     (RobertaForTokenClassification, RobertaTokenClassificationQModel, 199),
@@ -99,6 +102,11 @@ def _options(dtype):
 
 
 def _batch(model):
+    if isinstance(model, RobertaMultipleChoiceQModel):
+        pairs = model.tokenizer(
+            ["a"] * 3 + ["b"] * 3, text_pair=["a", "b", "ab", "ba", "a", "b"], padding=True, return_tensors="pt",
+        )
+        return {key: value.reshape(2, 3, -1) for key, value in pairs.items()}
     if isinstance(model, RobertaQuestionAnsweringQModel):
         return model.tokenizer(["a", "b"], text_pair=["aba", "b"], padding=True, return_tensors="pt")
     return model.tokenizer(["aba", "b"], padding=True, return_tensors="pt")
@@ -110,14 +118,19 @@ def test_roberta_encoder_reference(tmp_path, checkpoint):
     architecture = checkpoint.config.architectures[0]
     assert type(wrapper) is roberta_definition([architecture])
     batch = _batch(wrapper)
-    if architecture == "RobertaForQuestionAnswering":
+    if architecture == "RobertaForMultipleChoice":
+        assert batch["input_ids"].shape == (2, 3, 7)
+        assert batch["input_ids"][1, 0].tolist() == [0, 5, 2, 2, 5, 4, 2]
+    elif architecture == "RobertaForQuestionAnswering":
         assert batch["input_ids"].tolist() == [[0, 4, 2, 2, 4, 5, 4, 2], [0, 5, 2, 2, 5, 2, 1, 1]]
     else:
         assert batch["input_ids"].tolist() == [[0, 4, 5, 4, 2], [0, 5, 2, 1, 1]]
     options = {"output_hidden_states": True, "output_attentions": True}
     if architecture in _LABELS:
         assert wrapper.model.config.id2label == checkpoint.config.id2label
-    if architecture == "RobertaForQuestionAnswering":
+    if architecture == "RobertaForMultipleChoice":
+        options["labels"] = torch.tensor([2, 1])
+    elif architecture == "RobertaForQuestionAnswering":
         options["start_positions"] = torch.tensor([4, 0])
         options["end_positions"] = torch.tensor([5, 0])
     elif architecture == "RobertaForTokenClassification":
