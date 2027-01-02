@@ -215,10 +215,10 @@ def _e2m1_index_finite(
     return torch.searchsorted(thresholds, magnitude, right=True, out_int32=out_int32)
 
 
-def _e2m1_index(x: torch.Tensor) -> torch.Tensor:
+def _e2m1_index(x: torch.Tensor, *, out_int32: bool = False) -> torch.Tensor:
     """E2M1 magnitude index in ``[0, 7]`` with round-to-nearest-even."""
 
-    index = _e2m1_index_finite(x)
+    index = _e2m1_index_finite(x, out_int32=out_int32)
     # Preserve the legacy interval formulation: NaN selects code zero.
     index.masked_fill_(torch.isnan(x), 0)
     return index
@@ -350,7 +350,7 @@ def _e2m1_codes_from_index(values: torch.Tensor, index: torch.Tensor) -> torch.T
 def e2m1_codes(values: torch.Tensor) -> torch.Tensor:
     """E2M1 encoding of ``values`` already divided by their block scale."""
 
-    return _e2m1_codes_from_index(values, _e2m1_index(values))
+    return _e2m1_codes_from_index(values, _e2m1_index(values, out_int32=True))
 
 
 def pack_e2m1_codes(codes: torch.Tensor) -> torch.Tensor:
@@ -547,7 +547,7 @@ def _tiled_scale_grid(work: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, t
 def _pack_e2m1_codes_tiled(units: torch.Tensor) -> torch.Tensor:
     """Pack E2M1 codes over bounded row tiles.
 
-    ``e2m1_codes`` builds an int64 ``searchsorted`` result the size of its
+    ``e2m1_codes`` builds an int32 ``searchsorted`` result the size of its
     input.  Applying it to row tiles keeps that transient bounded while the
     packed destination is preallocated at the full output size.
     """

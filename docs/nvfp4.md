@@ -10,6 +10,22 @@ block scale of every 16-column group is chosen by **Schur Replay**
 ([arXiv:2609.36654](https://arxiv.org/abs/2609.36654)) or by the max-scaled
 baseline. Activations keep the model's dtype.
 
+## E2M1 packing scratch
+
+After calibrated replay, the packer maps magnitudes to eight bins. Asking
+`searchsorted` for INT32 indices directly saves four bytes per element in the
+active tile. Thresholds, NaN handling, sign bits and checkpoint layout stay
+unchanged. The rounding helper keeps its existing index dtype by default.
+
+```mermaid
+flowchart LR
+    A[Tile magnitudes] --> B[Before, INT64 bins]
+    A --> C[After, INT32 bins]
+    B --> D[Set NaN magnitudes to code zero]
+    C --> D
+    D --> E[Add sign bits and pack pairs]
+```
+
 ## NVFP4 fallback rounding
 
 The RTN fallback uses each FP32 reconstruction tile as temporary storage for
