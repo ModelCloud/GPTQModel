@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import replace
+
 from gptqmodel import capabilities as caps
 
 from ..local import LocalModelLoader
@@ -22,7 +24,18 @@ class MPNetQModel(RobertaEncoderQModel):
     lazy_checkpoint_aliases = ()
 
 
+class MPNetMaskedQModel(MPNetQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+    loader = replace(MPNetQModel.loader, model_class="gptqmodel.models.ports.mpnet.modeling.MPNetForMaskedLM")
+    module_tree = ["mpnet", *MPNetQModel.module_tree]
+    calibration_device_modules = ("mpnet.embeddings", "mpnet.encoder.relative_attn_bias", "lm_head")
+    lm_head = "lm_head.decoder"
+
+
 def mpnet_definition(architectures):
+    if architectures == ["MPNetForMaskedLM"]:
+        return MPNetMaskedQModel
     if not architectures or architectures == ["MPNetModel"]:
         return MPNetQModel
     raise ValueError(f"Unsupported MPNet architecture: {architectures}")

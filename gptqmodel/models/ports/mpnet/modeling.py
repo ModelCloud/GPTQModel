@@ -4,16 +4,20 @@
 import torch
 from torch import nn
 
+from gptqmodel_torch.execution_traits import Objective
 from gptqmodel_torch.nn import positions_from_nonpadding_ids
 
 from ..native.roberta.configuration_roberta import RobertaConfig
-from ..native.roberta.modeling_roberta import RobertaEncoder, RobertaModelBase, RobertaPooler
+from ..native.roberta.modeling_roberta import RobertaEncoder, RobertaLMHead, RobertaModelBase, RobertaPooler
 from ..runtime import (
     BaseModelOutputWithPooling,
+    MaskedLMOutput,
+    can_return_tuple,
     capture_outputs,
     create_bidirectional_mask,
     merge_with_config_defaults,
 )
+from ..runtime.loss import aligned_cross_entropy
 from ..t5.modeling import T5RelativeAttnBias
 from .checkpoint import checkpoint_key
 
@@ -98,3 +102,51 @@ class MPNetModel(RobertaModelBase):
         hidden = encoded.last_hidden_state
         pooled = self.pooler(hidden) if self.pooler is not None else None
         return BaseModelOutputWithPooling(last_hidden_state=hidden, pooler_output=pooled)
+
+
+class MPNetTaskModel(RobertaModelBase):
+    config_class = MPNetConfig
+    base_model_prefix = "mpnet"
+    _normalize_checkpoint_state_dict = staticmethod(MPNetModel._normalize_checkpoint_state_dict)
+
+    def __init__(self, config, *, add_pooling_layer=False):
+        super().__init__(config)
+        self.mpnet = MPNetModel(config, add_pooling_layer=add_pooling_layer)
+
+    def get_input_embeddings(self):
+        return self.mpnet.get_input_embeddings()
+
+    def set_input_embeddings(self, value):
+        self.mpnet.set_input_embeddings(value)
+
+
+class MPNetForMaskedLM(MPNetTaskModel):
+    objective = Objective.MASKED_LM
+    _tied_weights_keys = {
+        "lm_head.decoder.weight": "mpnet.embeddings.token_embedding.weight",
+        "lm_head.decoder.bias": "lm_head.bias",
+    }
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.lm_head = RobertaLMHead(config)
+        self.post_init()
+
+    def get_output_embeddings(self):
+        return self.lm_head.decoder
+
+    def set_output_embeddings(self, value):
+        self.lm_head.decoder = value
+        self.lm_head.bias = value.bias
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, position_ids=None, inputs_embeds=None, labels=None, **kwargs):
+        output = self.mpnet(
+            input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
+            inputs_embeds=inputs_embeds, **kwargs,
+        )
+        logits = self.lm_head(output.last_hidden_state)
+        return MaskedLMOutput(
+            loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
+            logits=logits, hidden_states=output.hidden_states, attentions=output.attentions,
+        )
