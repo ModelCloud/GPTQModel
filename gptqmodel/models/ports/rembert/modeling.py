@@ -11,7 +11,12 @@ from ..bert.checkpoint import checkpoint_key
 from ..bert_decoders.configuration import RemBertConfig
 from ..bert_decoders.modeling import _Backbone
 from ..native.roberta.modeling_roberta import RobertaModelBase, RobertaPooler
-from ..runtime import BaseModelOutputWithPoolingAndCrossAttentions, MaskedLMOutput, can_return_tuple
+from ..runtime import (
+    BaseModelOutputWithPoolingAndCrossAttentions,
+    MaskedLMOutput,
+    SequenceClassifierOutput,
+    can_return_tuple,
+)
 from ..runtime.loss import aligned_cross_entropy
 
 
@@ -55,6 +60,15 @@ class RemBertTaskModel(RobertaModelBase):
     def get_input_embeddings(self):
         return self.rembert.get_input_embeddings()
 
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, labels=None, **kwargs):
+        encoded = self.rembert(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
+        )
+        return self._predict(encoded, labels)
+
 
 class RemBertForMaskedLM(RemBertTaskModel):
     objective = Objective.MASKED_LM
@@ -71,15 +85,26 @@ class RemBertForMaskedLM(RemBertTaskModel):
     def get_output_embeddings(self):
         return self.cls.predictions.decoder
 
-    @can_return_tuple
-    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
-                inputs_embeds=None, labels=None, **kwargs):
-        encoded = self.rembert(
-            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
-            position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
-        )
+    def _predict(self, encoded, labels):
         logits = self.cls.predictions(encoded.last_hidden_state)
         return MaskedLMOutput(
             logits=logits, loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
             hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
+
+
+class RemBertForSequenceClassification(RemBertTaskModel):
+    objective = Objective.SEQUENCE_CLASSIFICATION
+
+    def __init__(self, config):
+        super().__init__(config, add_pooling_layer=True)
+        self.dropout = nn.Dropout(config.classifier_dropout_prob)
+        self.classifier = nn.Linear(config.hidden_size, config.labels)
+        self.post_init()
+
+    def _predict(self, encoded, labels):
+        logits = self.classifier(self.dropout(encoded.pooler_output))
+        loss = None if labels is None else self.loss_function(labels=labels, pooled_logits=logits, config=self.config)
+        return SequenceClassifierOutput(
+            loss=loss, logits=logits, hidden_states=encoded.hidden_states, attentions=encoded.attentions,
         )

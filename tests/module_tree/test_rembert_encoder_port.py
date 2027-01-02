@@ -32,7 +32,7 @@ def test_rembert_encoder_plan():
         RemBertModel(RemBertConfig(is_decoder=True))
 
 
-@pytest.fixture(params=["RemBertModel", "RemBertForMaskedLM"])
+@pytest.fixture(params=["RemBertModel", "RemBertForMaskedLM", "RemBertForSequenceClassification"])
 def checkpoint(tmp_path, request):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
     config = oracle.RemBertConfig(
@@ -41,6 +41,9 @@ def checkpoint(tmp_path, request):
     )
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(66)
+        if request.param == "RemBertForSequenceClassification":
+            config.num_labels = 3
+            config.classifier_dropout_prob = 0.25
         reference = getattr(oracle, request.param)(config).eval()
         with torch.no_grad():
             for layer in reference.base_model.encoder.layer:
@@ -54,6 +57,7 @@ def checkpoint(tmp_path, request):
 
 @pytest.mark.parametrize("checkpoint, bare_config", [
     ("RemBertModel", True), ("RemBertModel", False), ("RemBertForMaskedLM", False),
+    ("RemBertForSequenceClassification", False),
 ], indirect=["checkpoint"])
 @torch.inference_mode()
 def test_rembert_encoder_reference(tmp_path, checkpoint, bare_config):
@@ -72,6 +76,9 @@ def test_rembert_encoder_reference(tmp_path, checkpoint, bare_config):
         labels[:, 1] = batch["input_ids"][:, 1]
         batch["input_ids"][:, 1] = 4
         flags["labels"] = labels
+    elif checkpoint.config.architectures == ["RemBertForSequenceClassification"]:
+        assert wrapper.model.dropout.p == 0.25
+        flags["labels"] = torch.tensor([1, 2])
     actual = wrapper.model(**batch, **flags)
     expected = checkpoint(**batch, **flags)
     torch.testing.assert_close(actual.to_tuple(), expected.to_tuple())
@@ -79,7 +86,7 @@ def test_rembert_encoder_reference(tmp_path, checkpoint, bare_config):
     assert actual.attentions[0][1, :, :, -1].count_nonzero() == 0
     embeddings = wrapper.model.get_input_embeddings()(batch.pop("input_ids"))
     values = wrapper.model(**batch, inputs_embeds=embeddings, return_dict=False)
-    outputs = (expected.logits,) if masked else (expected.last_hidden_state, expected.pooler_output)
+    outputs = (expected.logits,) if "labels" in flags else (expected.last_hidden_state, expected.pooler_output)
     torch.testing.assert_close(values, outputs)
 
 
@@ -94,7 +101,7 @@ def test_rembert_encoder_reload(tmp_path, checkpoint, recipe):
     model.save(tmp_path / "packed")
     packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
     prefix = "" if checkpoint.config.architectures == ["RemBertModel"] else "rembert."
-    if prefix:
+    if checkpoint.config.architectures == ["RemBertForMaskedLM"]:
         assert packed.model.get_output_embeddings().weight.shape == (32, 48)
         assert packed.model.get_input_embeddings().weight.shape == (32, 16)
     targets = {f"{prefix}encoder.layer.{i}.{leaf}" for i in range(2) for leaf in _PROJECTIONS}
