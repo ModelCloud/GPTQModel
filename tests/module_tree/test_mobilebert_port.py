@@ -18,12 +18,14 @@ from gptqmodel import (
 from gptqmodel.models.definitions.mobilebert import (
     MobileBertMaskedQModel,
     MobileBertQModel,
+    MobileBertQuestionAnsweringQModel,
     MobileBertSequenceQModel,
     MobileBertTokenQModel,
     mobilebert_definition,
 )
 from gptqmodel.models.ports.mobilebert.modeling import (
     MobileBertForMaskedLM,
+    MobileBertForQuestionAnswering,
     MobileBertForSequenceClassification,
     MobileBertForTokenClassification,
     MobileBertModel,
@@ -42,6 +44,7 @@ def test_mobilebert_selection():
 @pytest.mark.parametrize("native,definition", [
     (MobileBertModel, MobileBertQModel),
     (MobileBertForMaskedLM, MobileBertMaskedQModel),
+    (MobileBertForQuestionAnswering, MobileBertQuestionAnsweringQModel),
     (MobileBertForSequenceClassification, MobileBertSequenceQModel),
     (MobileBertForTokenClassification, MobileBertTokenQModel),
 ])
@@ -65,6 +68,10 @@ def test_mobilebert_reload(tmp_path, method, native, definition):
         flags = {"output_attentions": True, "output_hidden_states": True}
         if native is MobileBertForMaskedLM:
             flags["labels"] = ids.masked_fill(ids.ne(3), -100)
+        elif native is MobileBertForQuestionAnswering:
+            assert dense.model.mobilebert.pooler is None
+            flags["start_positions"] = torch.tensor([[2], [8]])
+            flags["end_positions"] = torch.tensor([[4], [9]])
         elif native is MobileBertForSequenceClassification:
             flags["labels"] = torch.tensor([0, 1])
         elif native is MobileBertForTokenClassification:
@@ -84,6 +91,9 @@ def test_mobilebert_reload(tmp_path, method, native, definition):
         assert head.decoder.weight is packed.model.get_input_embeddings().weight
         assert head.decoder.bias is head.bias
         torch.testing.assert_close(head.dense.weight, reference.cls.predictions.dense.weight.bfloat16(), rtol=0, atol=0)
+    elif native is MobileBertForQuestionAnswering:
+        for name, value in reference.qa_outputs.state_dict().items():
+            torch.testing.assert_close(packed.model.qa_outputs.state_dict()[name], value.bfloat16(), atol=0, rtol=0)
     elif native in (MobileBertForSequenceClassification, MobileBertForTokenClassification):
         for name, value in reference.classifier.state_dict().items():
             torch.testing.assert_close(packed.model.classifier.state_dict()[name], value.bfloat16(), atol=0, rtol=0)

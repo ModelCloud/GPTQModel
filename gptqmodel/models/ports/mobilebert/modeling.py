@@ -15,6 +15,7 @@ from ..bert_decoders.configuration import BertConfig
 from ..native.roberta.modeling_roberta import RobertaModelBase
 from ..runtime import (
     BaseModelOutputWithPooling,
+    GenericForQuestionAnswering,
     MaskedLMOutput,
     SequenceClassifierOutput,
     TokenClassifierOutput,
@@ -311,4 +312,25 @@ class MobileBertForSequenceClassification(_MobileBertClassifier):
         return SequenceClassifierOutput(
             logits=logits, loss=ForSequenceClassificationLoss(labels, logits, self.config) if labels is not None else None,
             hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
+
+
+class MobileBertForQuestionAnswering(GenericForQuestionAnswering, RobertaModelBase):
+    objective = Objective.QUESTION_ANSWERING
+    config_class = MobileBertConfig
+    base_model_prefix = "mobilebert"
+    no_split_modules = MobileBertModel.no_split_modules
+    _normalize_checkpoint_state_dict = staticmethod(MobileBertModel._normalize_checkpoint_state_dict)
+
+    def _build_base_model(self, config):
+        if config.num_labels != 2:
+            raise ValueError("MobileBERT question answering requires two labels for start and end positions")
+        return MobileBertModel(config, add_pooling_layer=False)
+
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None,
+                position_ids=None, inputs_embeds=None, start_positions=None, end_positions=None, **kwargs):
+        return super().forward(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            position_ids=position_ids, inputs_embeds=inputs_embeds,
+            start_positions=start_positions, end_positions=end_positions, **kwargs,
         )

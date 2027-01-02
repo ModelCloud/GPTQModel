@@ -2199,6 +2199,10 @@ transformer stage are packed. The atrous pyramid and pixel classifier stay dense
 
 ### MobileBERT encoder
 
+For extractive question answering, load a `MobileBertForQuestionAnswering` checkpoint
+such as `csarron/mobilebert-uncased-squad-v2`. The dense head scores the start and
+end of an answer span for each question and passage pair.
+
 For token classification, load a `MobileBertForTokenClassification` checkpoint such as
 `mrm8488/mobilebert-finetuned-pos`. The dense classifier scores every token without pooling.
 
