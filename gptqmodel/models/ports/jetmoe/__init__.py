@@ -7,7 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.execution_traits import TOKEN_FORWARD
+from gptqmodel_torch.execution_traits import TOKEN_FORWARD, Objective
 from gptqmodel_torch.mixtral import select_expert_scores
 from gptqmodel_torch.text_traits import PAGED_TEXT
 
@@ -19,7 +19,7 @@ from ..native.llama.modeling_llama import (
     eager_attn_forward,
 )
 from ..native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeForCausalLM, Qwen3MoeModel, Qwen3MoeModelBase
-from ..runtime import GradientCheckpointingLayer, OutputRecorder, capture_outputs
+from ..runtime import GenericForSequenceClassification, GradientCheckpointingLayer, OutputRecorder, capture_outputs
 from ..runtime import initialization as init
 
 
@@ -144,12 +144,12 @@ class JetMoeAttn(nn.Module):
 
 
 class JetMoeDecoderLayer(GradientCheckpointingLayer):
-    def __init__(self, config, idx):
+    def __init__(self, config, idx, norm_eps):
         super().__init__()
         self.self_attn = JetMoeAttn(config, idx)
         self.mlp = JetMoeMLP(config)
-        self.input_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attn_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.input_layernorm = LlamaRMSNorm(config.hidden_size, norm_eps)
+        self.post_attn_layernorm = LlamaRMSNorm(config.hidden_size, norm_eps)
 
     def forward(self, hidden_states, **kwargs):
         result, _ = self.self_attn(self.input_layernorm(hidden_states), **kwargs)
@@ -158,6 +158,7 @@ class JetMoeDecoderLayer(GradientCheckpointingLayer):
 
 
 class JetMoeModel(Qwen3MoeModelBase):
+    block_norm_eps = None
     supports_experts = False
     config_class = JetMoeConfig
     no_split_modules = ["JetMoeDecoderLayer"]
@@ -171,7 +172,8 @@ class JetMoeModel(Qwen3MoeModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList(JetMoeDecoderLayer(config, i) for i in range(config.layers_hidden))
+        norm_eps = self.block_norm_eps or config.rms_norm_eps
+        self.layers = nn.ModuleList(JetMoeDecoderLayer(config, i, norm_eps) for i in range(config.layers_hidden))
         self.norm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = LlamaRotaryEmbedding(config)
         self.gradient_checkpointing = False
@@ -200,3 +202,17 @@ class JetMoeForCausalLM(Qwen3MoeForCausalLM):
         self.routed_experts = config.local_experts
         self.experts_per_token = config.experts_per_token
         self.post_init()
+
+
+class JetMoeClassificationModel(JetMoeModel):
+    # The classification ABI applies rms_norm_eps only to the final norm.
+    block_norm_eps = 1e-6
+
+
+class JetMoeForSequenceClassification(GenericForSequenceClassification, Qwen3MoeModelBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
+    supports_experts = False
+    config_class = JetMoeConfig
+    base_model_class = JetMoeClassificationModel
+    no_split_modules = JetMoeModel.no_split_modules
+    _can_record_outputs = JetMoeModel._can_record_outputs

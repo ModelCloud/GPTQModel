@@ -495,7 +495,7 @@ from .definitions.gpt_neox_japanese import GPTNeoXJapaneseQModel  # noqa: E402
 from .definitions.granitemoeshared import GraniteMoeSharedQModel  # noqa: E402
 from .definitions.hy_v4 import HYV4QModel  # noqa: E402
 from .definitions.jais2 import Jais2QModel  # noqa: E402
-from .definitions.jetmoe import JetMoeQModel  # noqa: E402
+from .definitions.jetmoe import JetMoeClassificationQModel, JetMoeQModel  # noqa: E402
 from .definitions.mamba_ssm import Mamba2QModel, MambaQModel  # noqa: E402
 from .definitions.mellum import MellumQModel  # noqa: E402
 from .definitions.modernbert_decoder import ModernBertDecoderQModel, modernbert_decoder_definition  # noqa: E402
@@ -1527,6 +1527,7 @@ DEFINITION_ROUTES = {
         "LayoutLMForTokenClassification": LayoutLMTokenQModel,
         "LayoutLMForSequenceClassification": LayoutLMSequenceQModel,
     }),
+    "jetmoe": any_head({"JetMoeForSequenceClassification": JetMoeClassificationQModel}),
     "layoutlmv3": any_head({
         "LayoutLMv3ForQuestionAnswering": LayoutLMv3QAModel,
         "LayoutLMv3ForSequenceClassification": LayoutLMv3SequenceQModel,

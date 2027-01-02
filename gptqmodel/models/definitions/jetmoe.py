@@ -1,5 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+from dataclasses import replace
+
 from gptqmodel import capabilities as caps
 
 from ..base import BaseQModel
@@ -44,3 +46,14 @@ class JetMoeQModel(BaseQModel):
         for module in list(model.modules()):
             if isinstance(module, JetMoeExpertLinear):
                 patch_parallel_experts(module)
+
+
+class JetMoeClassificationQModel(JetMoeQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT, caps.TRAIT.MOE})
+    SUPPORTS = JetMoeQModel.SUPPORTS
+
+    loader = replace(
+        JetMoeQModel.loader,
+        model_class="gptqmodel.models.ports.jetmoe.JetMoeForSequenceClassification",
+    )
+    lm_head = "score"
