@@ -441,6 +441,12 @@ Pass `labels` with `-100` for ignored positions to obtain the masked language
 modeling loss. GPTQ and AWQ keep the vocabulary decoder dense and preserve
 its weight tie to the token embeddings.
 
+For sequence classification, load a `RobertaForSequenceClassification`
+checkpoint and use `model(**inputs).logits` for one set of scores per input.
+The dense classifier uses the first token. For single-label tasks, map the
+highest-scoring index through the checkpoint's `id2label` mapping. Pass one
+integer label per sequence to compute the classification loss.
+
 ### Reformer masked language modeling
 
 Load a bidirectional `ReformerForMaskedLM` checkpoint such as
