@@ -11,7 +11,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections import UserDict, defaultdict
 from collections.abc import Iterable
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 
 import torch
@@ -42,15 +42,16 @@ def is_exact_cache_class(value, package_cls) -> bool:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class RollbackTraits:
-    """Single-step rollback requirements for deferred stopping."""
+    """Rollback requirements for deferred stopping and assisted verification."""
 
     record_history: bool
     capture_safe: bool
+    recurrent: bool = False
+    compressed: bool = False
 
 
 _DIRECT_CROP = RollbackTraits(record_history=False, capture_safe=True)
 _RECORD_CROP = RollbackTraits(record_history=True, capture_safe=True)
-_EAGER_RECORD_CROP = RollbackTraits(record_history=True, capture_safe=False)
 
 
 class CacheLayerMixin(ABC):
@@ -402,7 +403,7 @@ class DynamicCompressedLayer(DynamicLayer):
     Note that an incomplete pool as in the first case will not be selected at the end.
     """
 
-    rollback = _RECORD_CROP
+    rollback = RollbackTraits(record_history=True, capture_safe=True, compressed=True)
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -834,7 +835,7 @@ class StaticCompressedLayer(StaticLayer):
     Note that incomplete pools and unoccupied entries will not be selected at the end.
     """
 
-    rollback = _EAGER_RECORD_CROP
+    rollback = RollbackTraits(record_history=True, capture_safe=False, compressed=True)
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -1362,7 +1363,7 @@ class Fp8QuantizedLayer(BaseQuantizedLayer):
 class LinearAttnCacheLayerMixin(ABC):
     """Base, abstract class for a linear attention single layer's cache."""
 
-    rollback = _EAGER_RECORD_CROP
+    rollback = RollbackTraits(record_history=True, capture_safe=False, recurrent=True)
 
     is_croppable = True
     # Linear attention layers track their own conv/recurrent states; they don't use the key/value early-init path.
@@ -1381,6 +1382,8 @@ class LinearAttnCacheLayerMixin(ABC):
         self.cumulative_length_linear = torch.tensor(0, dtype=int)
         self.device = None
         self.dtype = None
+        self.recurrent_states_to_keep = 0
+        self.recurrent_states_history = {}
         self.record_past = False
 
     def __repr__(self):
@@ -2453,6 +2456,28 @@ class Cache:
             for layer in self.layers
         )
 
+    @property
+    def supports_assisted_rollback(self):
+        return self.is_croppable and all(getattr(layer, "rollback", None) is not None for layer in self.layers)
+
+    @contextmanager
+    def assisted_recording(self, budget):
+        """Isolate verification history, including when the caller already records state."""
+        with ExitStack() as restore:
+            for layer in self.layers:
+                traits = layer.rollback
+                if not traits.record_history:
+                    continue
+                restore.callback(setattr, layer, "record_past", layer.record_past)
+                if traits.recurrent:
+                    restore.callback(setattr, layer, "recurrent_states_to_keep", layer.recurrent_states_to_keep)
+                    restore.callback(setattr, layer, "recurrent_states_history", layer.recurrent_states_history)
+                if traits.compressed:
+                    restore.callback(setattr, layer, "compression_history", layer.compression_history)
+                    layer.compression_history = defaultdict(list)
+                layer.activate_past_recording(recurrent_states_to_keep=budget)
+            yield
+
     @contextmanager
     def deferred_recording(self):
         """Only release recording owned by this generation and preserve prior histories."""
@@ -3038,6 +3063,13 @@ class EncoderDecoderCache(Cache):
     @property
     def supports_deferred_rollback(self):
         return self.self_attention_cache.supports_deferred_rollback
+
+    @property
+    def supports_assisted_rollback(self):
+        return self.self_attention_cache.supports_assisted_rollback
+
+    def assisted_recording(self, budget):
+        return self.self_attention_cache.assisted_recording(budget)
 
     def deferred_recording(self):
         return self.self_attention_cache.deferred_recording()

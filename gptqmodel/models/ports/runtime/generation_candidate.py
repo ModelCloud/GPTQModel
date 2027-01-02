@@ -1224,17 +1224,11 @@ class EarlyExitCandidateGenerator(AssistedCandidateGenerator):
         )
         # We have to move early exit out of the generation config, otherwise the assistant will also call `generate`
         # with early exit
-        self.assistant_early_exit = self.generation_config.assistant_early_exit
+        self.assistant_kwargs["draft_layers"] = self.generation_config.assistant_early_exit
         self.generation_config.assistant_early_exit = None
 
     def get_candidates(self, input_ids: torch.LongTensor, **kwargs) -> tuple[torch.LongTensor, torch.Tensor]:
-        # Temporarily sets the number of hidden layers to the early exit value
-        base_model = getattr(self.assistant_model, self.assistant_model.base_model_prefix)
-        original_num_hidden_layers = base_model.config.num_hidden_layers
-        base_model.config.num_hidden_layers = self.assistant_early_exit
         candidate_ids, candidate_logits = super().get_candidates(input_ids)
-        base_model.config.num_hidden_layers = original_num_hidden_layers
-
         # Keep track of the last drafted length to rollback the Cache
         self._last_ids_length = candidate_ids.shape[-1]
         return candidate_ids, candidate_logits

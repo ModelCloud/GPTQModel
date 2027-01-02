@@ -17,10 +17,15 @@ from ..runtime import (
 class DenseDecoderForward:
     input_error = "Supply exactly one of input_ids and inputs_embeds"
 
+    @property
+    def draft_depth(self):
+        """Number of decoder layers available for bounded draft forwards."""
+        return len(self.layers)
+
     @merge_with_config_defaults
     @capture_outputs
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None,
-                inputs_embeds=None, use_cache=None, **kwargs):
+                inputs_embeds=None, use_cache=None, draft_layers=None, **kwargs):
         if (inputs_embeds is None) == (input_ids is None):
             raise ValueError(self.input_error)
         hidden = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
@@ -31,7 +36,9 @@ class DenseDecoderForward:
             position_ids = (torch.arange(hidden.size(1), device=hidden.device) + offset).unsqueeze(0)
         mask = create_causal_mask(self.config, hidden, attention_mask, cache, position_ids)
         rotary = self.rotary_emb(hidden, position_ids)
-        for layer in self.layers:
+        for index, layer in enumerate(self.layers):
+            if index == draft_layers:
+                break
             hidden = layer(hidden, attention_mask=mask, cache=cache, position_ids=position_ids,
                            position_embeddings=rotary, use_cache=use_cache, **kwargs)
         return BaseModelOutputWithPast(last_hidden_state=self.norm(hidden), cache=cache)
