@@ -34,6 +34,7 @@ def test_electra_encoder_plan():
     ("ElectraModel", 16), ("ElectraModel", 32),
     ("ElectraForMaskedLM", 16), ("ElectraForMaskedLM", 32),
     ("ElectraForSequenceClassification", 16), ("ElectraForSequenceClassification", 32),
+    ("ElectraForPreTraining", 16), ("ElectraForPreTraining", 32),
     ("ElectraForTokenClassification", 16), ("ElectraForTokenClassification", 32),
     ("ElectraForQuestionAnswering", 16), ("ElectraForQuestionAnswering", 32),
     ("ElectraForMultipleChoice", 16), ("ElectraForMultipleChoice", 32),
@@ -99,6 +100,10 @@ def test_electra_encoder_reference(tmp_path, checkpoint):
     elif checkpoint.config.architectures == ["ElectraForSequenceClassification"]:
         assert wrapper.model.classifier.dropout.p == 0.2
         flags["labels"] = torch.tensor([0, 2]) if checkpoint.config.num_labels == 3 else torch.tensor([0.5, -0.1])
+    elif checkpoint.config.architectures == ["ElectraForPreTraining"]:
+        flags["labels"] = torch.tensor([[0, 0, 1, 0, 1, 0], [0, 1, 0, 0, 0, -100]])
+        unmasked = {"input_ids": batch["input_ids"], "labels": flags["labels"].clamp_min(0)}
+        torch.testing.assert_close(wrapper.model(**unmasked).loss, checkpoint(**unmasked).loss)
     elif checkpoint.config.architectures == ["ElectraForTokenClassification"]:
         dropout = checkpoint.config.classifier_dropout
         assert wrapper.model.dropout.p == (checkpoint.config.hidden_dropout_prob if dropout is None else dropout)
