@@ -1,0 +1,3 @@
+RoCBert character-aware Chinese encoder.
+Checkpoint: https://huggingface.co/weiweishi/roc-bert-base-zh
+Verified with Transformers 5.26 as an isolated black-box reference.

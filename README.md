@@ -522,7 +522,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | BART / PLBART | `bart`, `plbart` |
 | [mBART and mBART-50 translation, sequence classification, question answering and standalone decoder](docs/supported-models.md#mbart-translation) | `mbart` |
 | Beam | `beam` |
-| BERT / BERT Generation / Megatron-BERT / [RemBERT](docs/supported-models.md#rembert) / RoCBert | `bert`, `bert-generation`, `megatron-bert`, `rembert`, `roc_bert` |
+| BERT / BERT Generation / Megatron-BERT / [RemBERT](docs/supported-models.md#rembert) / [RoCBert](docs/supported-models.md#rocbert) | `bert`, `bert-generation`, `megatron-bert`, `rembert`, `roc_bert` |
 | BigBird / BigBird-Pegasus | `big_bird`, `bigbird_pegasus` |
 | BioGPT | `biogpt` |
 | BitNet | `bitnet` |

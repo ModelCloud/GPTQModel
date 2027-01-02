@@ -19,7 +19,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | BART / PLBART | `bart`, `plbart` |
 | mBART and mBART-50 translation, sequence classification, question answering and standalone decoder | `mbart` |
 | Beam | `beam` |
-| [BERT](#bert-next-sentence-prediction-and-pretraining) / BERT Generation / [Megatron-BERT](#megatron-bert-encoder) / [RemBERT](#rembert) / RoCBert | `bert`, `bert-generation`, `megatron-bert`, `rembert`, `roc_bert` |
+| [BERT](#bert-next-sentence-prediction-and-pretraining) / BERT Generation / [Megatron-BERT](#megatron-bert-encoder) / [RemBERT](#rembert) / [RoCBert](#rocbert) | `bert`, `bert-generation`, `megatron-bert`, `rembert`, `roc_bert` |
 | BigBird / BigBird-Pegasus | `big_bird`, `bigbird_pegasus` |
 | [BioGPT](#biogpt) | `biogpt` |
 | BitNet | `bitnet` |
@@ -399,6 +399,19 @@ parent. The draft model consumes the parent's shared keys and values without
 updating them. For GPTQ or AWQ calibration, supply examples with
 `inputs_embeds` containing the concatenated parent embedding and hidden state,
 `position_ids`, and `shared_kv_states`.
+
+### RoCBert
+
+Use a standalone `RoCBertModel` encoder export with the tokenizer assets from
+[RoCBert Chinese](https://huggingface.co/weiweishi/roc-bert-base-zh).
+Pass `input_shape_ids` and `input_pronunciation_ids` alongside the matching
+`input_ids`, masks and segment IDs. Read `last_hidden_state` for token features
+and `pooler_output` for the pooled first token. The original checkpoint declares
+a pretraining head. Decoder checkpoints retain the causal route.
+
+GPTQ and AWQ pack the four attention and two feed-forward projections per
+block. The character embeddings, input mapping and pooler stay dense. AWQ
+can fold the value projection into the attention output.
 
 ### RoBERTa encoder
 
