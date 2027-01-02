@@ -70,7 +70,17 @@ class ModernBertQuestionAnsweringQModel(ModernBertSequenceQModel):
     )
 
 
+class ModernBertMultipleChoiceQModel(ModernBertSequenceQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+    loader = replace(
+        ModernBertQModel.loader, model_class="gptqmodel.models.ports.modernbert.modeling.ModernBertForMultipleChoice",
+    )
+
+
 def modernbert_definition(architectures):
+    if architectures == ["ModernBertForMultipleChoice"]:
+        return ModernBertMultipleChoiceQModel
     if architectures == ["ModernBertForQuestionAnswering"]:
         return ModernBertQuestionAnsweringQModel
     if architectures == ["ModernBertForTokenClassification"]:

@@ -28,6 +28,7 @@ from ..runtime import (
     capture_outputs,
 )
 from ..runtime.loss import aligned_cross_entropy
+from ..runtime.multiple_choice import flatten_choices, multiple_choice_output
 from .checkpoint import checkpoint_key
 
 
@@ -167,10 +168,12 @@ class ModernBertForMaskedLM(ModernBertTaskModel):
 
 
 class ModernBertClassifier(ModernBertTaskModel):
+    output_size = None
+
     def __init__(self, config):
         super().__init__(config)
         self.dropout = nn.Dropout(config.classifier_dropout)
-        self.classifier = nn.Linear(config.hidden_size, config.labels)
+        self.classifier = nn.Linear(config.hidden_size, self.output_size or config.labels)
         self.post_init()
 
     @can_return_tuple
@@ -193,24 +196,34 @@ class ModernBertForTokenClassification(ModernBertClassifier):
         )
 
 
-class ModernBertForSequenceClassification(ModernBertClassifier):
-    objective = Objective.SEQUENCE_CLASSIFICATION
+class ModernBertPooledClassifier(ModernBertClassifier):
 
     def __init__(self, config):
         super().__init__(config)
         if config.classifier_pooling not in ("cls", "mean"):
             raise ValueError("ModernBERT requires cls or mean pooling")
 
-    def _classify(self, encoded, attention_mask, labels):
+    @staticmethod
+    def _cls_state(states, attention_mask):
+        return states[:, 0]
+
+    def _score(self, encoded, attention_mask):
         states = encoded.last_hidden_state
         if self.config.classifier_pooling == "cls":
-            pooled = states[:, 0]
+            pooled = self._cls_state(states, attention_mask)
         elif attention_mask is None:
             pooled = states.mean(dim=1)
         else:
             weights = attention_mask.unsqueeze(-1).to(states.dtype)
             pooled = (states * weights).sum(dim=1) / weights.sum(dim=1).clamp_min(1)
-        logits = self.classifier(self.dropout(self.head(pooled)))
+        return self.classifier(self.dropout(self.head(pooled)))
+
+
+class ModernBertForSequenceClassification(ModernBertPooledClassifier):
+    objective = Objective.SEQUENCE_CLASSIFICATION
+
+    def _classify(self, encoded, attention_mask, labels):
+        logits = self._score(encoded, attention_mask)
         loss = None if labels is None else self.loss_function(labels=labels, pooled_logits=logits, config=self.config)
         return SequenceClassifierOutput(
             logits=logits, loss=loss, hidden_states=encoded.hidden_states, attentions=encoded.attentions,
@@ -233,3 +246,24 @@ class ModernBertForQuestionAnswering(ModernBertClassifier):
             loss=self.loss_function(start, end, start_positions, end_positions, **kwargs),
             start_logits=start, end_logits=end, hidden_states=encoded.hidden_states, attentions=encoded.attentions,
         )
+
+
+class ModernBertForMultipleChoice(ModernBertPooledClassifier):
+    output_size = 1
+
+    @staticmethod
+    def _cls_state(states, attention_mask):
+        # Choices can be left padded. Sequence classification always uses position zero.
+        if attention_mask is None:
+            return states[:, 0]
+        first = attention_mask.long().argmax(dim=1)
+        return states[torch.arange(states.size(0), device=states.device), first]
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, position_ids=None, inputs_embeds=None, labels=None, **kwargs):
+        choices, inputs = flatten_choices(
+            input_ids, attention_mask, position_ids=position_ids, inputs_embeds=inputs_embeds,
+        )
+        encoded = self.model(**inputs, **kwargs)
+        scores = self._score(encoded, inputs.get("attention_mask"))
+        return multiple_choice_output(scores, choices, encoded, labels)
