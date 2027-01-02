@@ -77,6 +77,17 @@ class ElectraQAQModel(ElectraMaskedLMQModel):
     lm_head = "qa_outputs"
 
 
+class ElectraMultipleChoiceQModel(ElectraMaskedLMQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        ElectraMaskedLMQModel.loader,
+        model_class="gptqmodel.models.ports.electra.modeling.ElectraForMultipleChoice",
+    )
+    lm_head = "classifier"
+
+
 def electra_definition(architectures):
     if architectures == ["ElectraModel"]:
         return ElectraFeaturesQModel
@@ -88,4 +99,6 @@ def electra_definition(architectures):
         return ElectraTokenQModel
     if architectures == ["ElectraForQuestionAnswering"]:
         return ElectraQAQModel
+    if architectures == ["ElectraForMultipleChoice"]:
+        return ElectraMultipleChoiceQModel
     return ElectraDecoderQModel

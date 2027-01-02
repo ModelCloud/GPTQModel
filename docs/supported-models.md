@@ -796,6 +796,12 @@ as `text_pair`. Read `start_logits` and `end_logits` at the passage token
 positions. Pass both `start_positions` and `end_positions` in the combined
 token sequence to compute the span loss. The span projection stays dense.
 
+For `ElectraForMultipleChoice`, tokenize each prompt and candidate as a
+pair, pad the pairs together, and reshape each input tensor to
+`[batch, choices, tokens]` for inference and calibration. Logits have shape
+`[batch, choices]`. Use one zero-based choice index per prompt as the label.
+The sequence summary and classifier stay dense by default.
+
 For calibration, provide token IDs, padding masks and any segment IDs. GPTQ
 and AWQ pack six linear projections per encoder layer. The input embeddings,
 optional embedding projection and layer normalization stay dense. AWQ can
