@@ -425,6 +425,12 @@ The dense token classifier returns `logits` shaped `[batch, tokens, labels]`.
 Use the attention mask to exclude padding from predictions. Set padding
 and other ignored targets to `-100` for loss.
 
+For extractive question answering, load `RobertaPreLayerNormForQuestionAnswering`
+and tokenize each question with its context. The dense span head returns
+`start_logits` and `end_logits`. Select an ordered span within the context,
+excluding padding and special tokens. Supply both `start_positions` and
+`end_positions` to compute loss.
+
 GPTQ and AWQ pack the query, key, value, attention output and both feed-forward
 projections per encoder block. Embeddings, normalization and pooling stay
 dense. `RobertaPreLayerNormForCausalLM` uses the existing decoder route.
