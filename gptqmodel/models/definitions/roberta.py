@@ -81,6 +81,19 @@ class RobertaQuestionAnsweringQModel(RobertaEncoderQModel):
     lm_head = "qa_outputs"
 
 
+class RobertaMultipleChoiceQModel(RobertaEncoderQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        RobertaEncoderQModel.loader,
+        model_class="gptqmodel.models.ports.native.roberta.modeling_roberta.RobertaForMultipleChoice",
+    )
+    calibration_device_modules = ("roberta.embeddings",)
+    module_tree = RobertaDecoderQModel.module_tree
+    lm_head = "classifier"
+
+
 def roberta_definition(architectures, is_decoder=False, add_cross_attention=False):
     if is_decoder or add_cross_attention:
         return RobertaDecoderQModel
@@ -92,6 +105,8 @@ def roberta_definition(architectures, is_decoder=False, add_cross_attention=Fals
         return RobertaTokenClassificationQModel
     if architectures == ["RobertaForQuestionAnswering"]:
         return RobertaQuestionAnsweringQModel
+    if architectures == ["RobertaForMultipleChoice"]:
+        return RobertaMultipleChoiceQModel
     if architectures == ["RobertaModel"]:
         return RobertaEncoderQModel
     return RobertaDecoderQModel

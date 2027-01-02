@@ -502,6 +502,14 @@ The dense span head returns `start_logits` and `end_logits` for each token.
 Use the same paired tokenization during calibration. For loss, pass
 `start_positions` and `end_positions` as indices into the combined sequence.
 
+For `RobertaForMultipleChoice`, pair each question with each of its choices.
+For one question, use
+`pairs = model.tokenizer([question] * len(choices), text_pair=choices, padding=True, return_tensors="pt")`
+and `inputs = {key: value.unsqueeze(0) for key, value in pairs.items()}`.
+Pass tensors shaped `[batch, choices, tokens]` for both calibration and inference.
+The pooler and classifier stay dense. Use `model(**inputs).logits` for one
+score per choice and pass one zero-based choice index per question for loss.
+
 ### Reformer masked language modeling
 
 Load a bidirectional `ReformerForMaskedLM` checkpoint such as
