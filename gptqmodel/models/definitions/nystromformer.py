@@ -85,7 +85,19 @@ class NystromformerQuestionAnsweringQModel(NystromformerTaskQModel):
     )
 
 
+class NystromformerMultipleChoiceQModel(NystromformerTaskQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.EAGER
+
+    loader = replace(
+        NystromformerQModel.loader,
+        model_class="gptqmodel.models.ports.nystromformer.modeling.NystromformerForMultipleChoice",
+    )
+
+
 def nystromformer_definition(architectures):
+    if architectures == ["NystromformerForMultipleChoice"]:
+        return NystromformerMultipleChoiceQModel
     if architectures == ["NystromformerForQuestionAnswering"]:
         return NystromformerQuestionAnsweringQModel
     if architectures == ["NystromformerForTokenClassification"]:
