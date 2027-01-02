@@ -34,3 +34,7 @@ def checkpoint_key(name):
         ):
             name = name.replace(source, target)
     return canonicalize_checkpoint_key(name)
+
+
+def base_checkpoint_key(name):
+    return checkpoint_key(name if name.startswith("model.") else "model." + name)

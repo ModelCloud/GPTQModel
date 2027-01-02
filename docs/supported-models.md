@@ -4008,6 +4008,12 @@ six encoder projections and keep the decoder and detection heads dense.
 
 ### RT-DETRv2 R18
 
+For standalone image features, load an R18 checkpoint with `architectures`
+set to `["RTDetrV2Model"]`. Use `last_hidden_state` for query embeddings
+and `encoder_last_hidden_state` for the three feature grids. The decoder
+uses fixed encoder proposals at every layer. Its `intermediate_logits`
+tuple is empty. Use the detector checkpoint below for refined detections.
+
 The native RT-DETRv2 port supports the published
 [ResNet-18-vd COCO checkpoint](https://huggingface.co/PekingU/rtdetr_v2_r18vd).
 Its image processor resizes the RGB image to 640 × 640 and decodes normalized
