@@ -334,6 +334,13 @@ def local_model_loader_for_config(payload):
 
         return videomae_definition(payload.get("architectures")).loader
 
+    if payload.get("model_type") == "roberta-prelayernorm":
+        from .definitions.roberta_prelayernorm import roberta_prelayernorm_definition
+
+        return roberta_prelayernorm_definition(
+            payload.get("architectures"), payload.get("is_decoder", False), payload.get("add_cross_attention", False),
+        ).loader
+
     if payload.get("model_type") == "roformer":
         from .definitions.roformer import roformer_definition
 

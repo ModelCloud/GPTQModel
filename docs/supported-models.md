@@ -403,6 +403,17 @@ Pass token IDs and attention masks together during calibration. GPTQ and AWQ
 pack the four attention projections and two feed-forward projections in each
 encoder layer. The embeddings and pooler stay dense.
 
+### RoBERTa PreLayerNorm encoder
+
+Load a standalone `RobertaPreLayerNormModel` checkpoint with `is_decoder: false`.
+Pass token IDs and attention masks to obtain `last_hidden_state` after the
+final normalization and `pooler_output` from the first token. Use a trained
+pooler for predictions. Masked language modeling checkpoints can omit it.
+
+GPTQ and AWQ pack the query, key, value, attention output and both feed-forward
+projections per encoder block. Embeddings, normalization and pooling stay
+dense. `RobertaPreLayerNormForCausalLM` uses the existing decoder route.
+
 ### RoFormer encoder and prediction heads
 
 Load a standalone `RoFormerModel` checkpoint with `is_decoder: false`.
