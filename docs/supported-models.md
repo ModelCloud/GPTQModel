@@ -420,6 +420,11 @@ checkpoint and pad on the right. The dense classifier scores the first token
 and returns one row of `logits` per example. Read `config.id2label` to map
 class indices to the checkpoint's labels.
 
+For per-token labels, use `RobertaPreLayerNormForTokenClassification`.
+The dense token classifier returns `logits` shaped `[batch, tokens, labels]`.
+Use the attention mask to exclude padding from predictions. Set padding
+and other ignored targets to `-100` for loss.
+
 GPTQ and AWQ pack the query, key, value, attention output and both feed-forward
 projections per encoder block. Embeddings, normalization and pooling stay
 dense. `RobertaPreLayerNormForCausalLM` uses the existing decoder route.
