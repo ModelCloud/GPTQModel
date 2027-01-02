@@ -9,12 +9,15 @@ from torch.nn import functional as F
 
 from gptqmodel.capabilities import FEATURE
 
+from ..backbone import BackboneOutput
 from ..donut.modeling import (
     DonutPatchMerge,
     DonutVisionStage,
     ShiftedWindowLayer,
     WindowAttn,
 )
+from ..model_entry import TypedModelBase
+from ..runtime import can_return_tuple
 from ..runtime import initialization as init
 from ..swin.checkpoint import normalize_checkpoint_state
 from ..swin.modeling import SwinEncoder, SwinForImageClassification, SwinForMaskedImageModeling, SwinModel
@@ -132,6 +135,42 @@ class Swinv2Encoder(SwinEncoder):
 
 def _normalize_checkpoint_state(state_dict):
     return normalize_checkpoint_state(state_dict, checkpoint_key)
+
+
+class Swinv2Backbone(TypedModelBase):
+    config_class = Swinv2Config
+    main_input_name = "pixel_values"
+    input_modalities = ("image",)
+    attn_features = Swinv2Encoder.attn_features
+    _normalize_checkpoint_state_dict = staticmethod(_normalize_checkpoint_state)
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.encoder = Swinv2Encoder(config)
+        self.post_init()
+
+    def get_input_embeddings(self):
+        return self.encoder.patch_embedding.proj
+
+    @can_return_tuple
+    def forward(self, pixel_values, output_hidden_states=False, output_attentions=False, **kwargs):
+        hidden, height, width = self.encoder.patch_embedding(pixel_values)
+        states = [hidden] if output_hidden_states else []
+        maps, attentions = [], []
+        if 0 in self.config.out_indices:
+            maps.append(hidden.transpose(1, 2).unflatten(-1, (height, width)))
+        for index, stage in enumerate(self.encoder.stages, 1):
+            # Capture each stage at its own resolution before merging neighboring patches.
+            hidden, weights = stage.encode(hidden, height, width)
+            if index in self.config.out_indices:
+                maps.append(hidden.transpose(1, 2).unflatten(-1, (height, width)))
+            if output_hidden_states:
+                states.append(hidden)
+            if output_attentions:
+                attentions.append(weights)
+            if stage.downsample is not None:
+                hidden, height, width = stage.downsample(hidden, height, width)
+        return BackboneOutput(tuple(maps), tuple(states) or None, tuple(attentions) or None)
 
 
 class Swinv2Model(SwinModel):

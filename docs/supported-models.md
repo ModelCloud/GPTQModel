@@ -1281,6 +1281,13 @@ To extract features, set `"architectures": ["Swinv2Model"]` in the
 Their mean is `output.pooler_output`. The same final-stage quantization
 policy applies. The standalone export omits the classifier.
 
+For multiscale features, load a checkpoint declaring `Swinv2Backbone`.
+Select stages with `out_indices` or `out_features`. For example, indices
+`[1, 2, 3, 4]` return four channel-first tensors in `output.feature_maps`
+with spatial sizes 64 × 64, 32 × 32, 16 × 16 and 8 × 8. Index 0 selects
+the patch stem. Each stage emits its features before patch merging.
+Only the final stage contains quantized projections.
+
 For masked image modeling, use a checkpoint declaring
 `Swinv2ForMaskedImageModeling` with a mask token and reconstruction decoder.
 The Tiny classifier above lacks these weights. Pass a boolean
@@ -1290,11 +1297,16 @@ The mask token and decoder stay dense under the same final-stage policy.
 
 | Architecture | Previous behavior | Current behavior |
 | --- | --- | --- |
+| `Swinv2Backbone` | Rejected at load | Returns selected spatial maps and optional token states and attention weights |
 | `Swinv2ForMaskedImageModeling` | Rejected at load | Returns reconstructed pixels and, when masked, mean absolute error over masked pixels |
 
 ```mermaid
 flowchart LR
-    A[swinv2_definition] --> B[Swinv2MaskedQModel]
+    A[swinv2_definition] --> G[Swinv2BackboneQModel]
+    G --> H[Swinv2Backbone]
+    H --> I[Patch stem and encoder stages]
+    I --> J[Selected maps before patch merging]
+    A --> B[Swinv2MaskedQModel]
     B --> C[Swinv2ForMaskedImageModeling]
     C --> D[Swinv2Encoder]
     D --> E[PixelShuffle decoder]

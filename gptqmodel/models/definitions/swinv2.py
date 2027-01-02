@@ -51,6 +51,14 @@ class Swinv2FeaturesQModel(Swinv2QModel):
     lm_head = "final_layernorm"
 
 
+class Swinv2BackboneQModel(Swinv2QModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
+    loader = replace(Swinv2QModel.loader, model_class="gptqmodel.models.ports.swinv2.modeling.Swinv2Backbone")
+    modality = []
+
+
 class Swinv2MaskedQModel(Swinv2QModel):
     TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.EAGER
@@ -64,6 +72,8 @@ class Swinv2MaskedQModel(Swinv2QModel):
 
 
 def swinv2_definition(architectures):
+    if architectures and list(architectures) == ["Swinv2Backbone"]:
+        return Swinv2BackboneQModel
     if architectures and list(architectures) == ["Swinv2Model"]:
         return Swinv2FeaturesQModel
     if architectures and list(architectures) == ["Swinv2ForMaskedImageModeling"]:
