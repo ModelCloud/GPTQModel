@@ -76,7 +76,7 @@ def test_mpnet_packing(tmp_path, method):
     assert len(targets) == 12
     assert all(name.startswith("encoder.layer.") for name in targets)
     torch.testing.assert_close(
-        packed.model.encoder.relative_attn_bias.weight, reference.encoder.relative_attn_bias.weight.bfloat16(),
+        packed.model.encoder.relative_attn_bias.weight, reference.encoder.relative_attention_bias.weight.bfloat16(),
     )
     with torch.inference_mode():
         torch.testing.assert_close(packed(**batch).to_tuple(), wrapped(**batch).to_tuple(), atol=0, rtol=0)
