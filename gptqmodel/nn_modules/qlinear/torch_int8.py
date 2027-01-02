@@ -1338,11 +1338,10 @@ class TorchInt8Linear(GPTQQuantLinear):
             1, _INT8_TRANSFORM_CHUNK_BYTES // (pack_factor * self.out_features * 4)
         )
         # Whole, already ordered panels can be filled in their final storage.
-        # A single oversized panel can also accept consecutive column slices.
+        # Oversized panels accept consecutive column slices from each tile.
         panel_rows = width // pack_factor
         direct = (
             uniform and group_lengths == group_widths and panel_rows > 0
-            and (panel_rows <= chunk_rows or num_groups == 1)
             and width % pack_factor == 0 and packed_rows * pack_factor == self.in_features
             and torch.equal(input_perm, torch.arange(self.in_features))
         )
@@ -1372,7 +1371,13 @@ class TorchInt8Linear(GPTQQuantLinear):
             shifted = shifted[: channel_stop - channel_start]
             signed = shifted.bitwise_and_(self.maxq).sub_(128).to(torch.int8)
             if direct and panel_rows > chunk_rows:
-                grouped_codes[0, :, channel_start:channel_stop].copy_(signed.T)
+                # A tile narrower than one panel can cross at most one boundary.
+                group, column = divmod(channel_start, width)
+                count = min(width - column, channel_stop - channel_start)
+                grouped_codes[group, :, column:column + count].copy_(signed[:count].T)
+                remaining = channel_stop - channel_start - count
+                if remaining:
+                    grouped_codes[group + 1, :, :remaining].copy_(signed[count:].T)
             elif direct:
                 panels = grouped_codes[row_start // panel_rows:row_stop // panel_rows]
                 panels.copy_(signed.view(-1, width, self.out_features).transpose(1, 2))

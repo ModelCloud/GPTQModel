@@ -179,21 +179,24 @@ FP16/BF16 visible outputs match the fp64 oracle inside the `2e-3` inference gate
 - The activation-order permutation must be identical across fused siblings;
   otherwise the projections are not fused.
 
-## Oversized single group during CPU preparation
+## Oversized groups during CPU preparation
 
-For an ordered, unpadded single group whose packed rows exceed the shift
-budget, every tile belongs to the same panel. Its input channel interval
-is exactly the destination column interval, including the last short tile.
+For ordered, uniform, unpadded groups whose panels exceed the shift budget,
+each tile is narrower than one panel. Divide the first channel by the group
+width to obtain the panel index and column offset. A tile that crosses a
+boundary fills the remaining columns of that panel and starts the next
+panel at column zero. The last tile uses its actual channel count.
 
 ```mermaid
 flowchart LR
-    A["Decode signed tile"] --> B["Previously scatter into K by N staging"]
-    B --> C["Transpose into contiguous runtime panel"]
-    A --> D["Now copy transposed tile into final columns"]
-    D --> E["Verify checkpoint reconstruction"]
+    A["Decode signed tile"] --> B["Previously stage K by N ordered codes for multiple groups"]
+    B --> C["Transpose all panels into final storage"]
+    A --> D["Now fill current panel columns"]
+    D --> F["Copy any remaining channels to next panel"]
+    F --> E["Verify checkpoint reconstruction"]
     C --> E
 ```
 
-This removes K × N temporary bytes. Multiple oversized groups, padding and
-permuted channels retain the scatter path. Checkpoint release still depends
-on successful byte verification.
+This removes K × N temporary bytes for multiple oversized groups. Unequal
+widths, padding and permuted channels retain the scatter path. Checkpoint
+release still depends on successful byte verification.

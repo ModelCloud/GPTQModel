@@ -13,6 +13,7 @@ before a re-transform) instead of being kept.
 
 import weakref
 
+import pytest
 import torch
 
 from gptqmodel.nn_modules.qlinear.torch_int8 import TorchInt8Linear
@@ -273,16 +274,17 @@ def test_repack_releases_row_major_codes_before_affine_expansion():
     assert torch.equal(module.state_dict()["qweight"], checkpoint["qweight"])
 
 
-def test_single_group_transform_skips_full_ordered_staging(monkeypatch):
+@pytest.mark.parametrize("group_size", [-1, 16, 32, 64, 128])
+def test_transform_skips_full_ordered_staging(monkeypatch, group_size):
     from torch.utils._python_dispatch import TorchDispatchMode
 
     from gptqmodel.nn_modules.qlinear import torch_int8
 
     k, n = 256, 128
-    # Seven packed rows per tile leaves a partial final tile.
-    monkeypatch.setattr(torch_int8, "_INT8_TRANSFORM_CHUNK_BYTES", 7 * 4 * n * 4)
+    # Three packed rows cross panel boundaries and leave a short final tile.
+    monkeypatch.setattr(torch_int8, "_INT8_TRANSFORM_CHUNK_BYTES", 3 * 4 * n * 4)
     module = TorchInt8Linear(
-        bits=8, group_size=-1, sym=True, desc_act=False, in_features=k, out_features=n
+        bits=8, group_size=group_size, sym=True, desc_act=False, in_features=k, out_features=n
     )
     module.qweight.random_(-2147483648, 2147483647)
     words = module.qweight.clone()
@@ -299,6 +301,7 @@ def test_single_group_transform_skips_full_ordered_staging(monkeypatch):
     with CheckStaging():
         module.transform_cpu(torch.float32)
     lanes = torch.stack([(words >> shift) & 255 for shift in range(0, 32, 8)], dim=1)
-    expected = (lanes.reshape(k, n).T - 128).to(torch.int8)
-    assert torch.equal(module.int8_weight_gnk[0], expected)
+    width = k if group_size == -1 else group_size
+    expected = (lanes.reshape(-1, width, n).transpose(1, 2) - 128).to(torch.int8)
+    assert torch.equal(module.int8_weight_gnk, expected)
     assert torch.equal(module.state_dict()["qweight"], words)
