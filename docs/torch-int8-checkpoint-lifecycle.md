@@ -178,3 +178,22 @@ FP16/BF16 visible outputs match the fp64 oracle inside the `2e-3` inference gate
   remains rejected by `_require_native_int8`.
 - The activation-order permutation must be identical across fused siblings;
   otherwise the projections are not fused.
+
+## Oversized single group during CPU preparation
+
+For an ordered, unpadded single group whose packed rows exceed the shift
+budget, every tile belongs to the same panel. Its input channel interval
+is exactly the destination column interval, including the last short tile.
+
+```mermaid
+flowchart LR
+    A["Decode signed tile"] --> B["Previously scatter into K by N staging"]
+    B --> C["Transpose into contiguous runtime panel"]
+    A --> D["Now copy transposed tile into final columns"]
+    D --> E["Verify checkpoint reconstruction"]
+    C --> E
+```
+
+This removes K × N temporary bytes. Multiple oversized groups, padding and
+permuted channels retain the scatter path. Checkpoint release still depends
+on successful byte verification.
