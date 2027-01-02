@@ -73,8 +73,20 @@ class Dinov2BackboneQModel(Dinov2QModel):
     )
 
 
+class Dinov2WithRegistersBackboneQModel(Dinov2WithRegistersQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        Dinov2WithRegistersQModel.loader,
+        model_class="gptqmodel.models.ports.dinov2.modeling.Dinov2WithRegistersBackbone",
+    )
+
+
 def dinov2_definition(model_type, architectures):
     if model_type == "dinov2_with_registers":
+        if architectures and list(architectures) == ["Dinov2WithRegistersBackbone"]:
+            return Dinov2WithRegistersBackboneQModel
         if architectures and list(architectures) == ["Dinov2WithRegistersForImageClassification"]:
             return Dinov2WithRegistersClassificationQModel
         return Dinov2WithRegistersQModel
