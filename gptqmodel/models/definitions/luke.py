@@ -29,7 +29,16 @@ class LukeMaskedQModel(LukeQModel):
     lm_head = None
 
 
+class LukeSequenceQModel(LukeMaskedQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+    loader = replace(LukeQModel.loader, model_class="gptqmodel.models.ports.luke.modeling.LukeForSequenceClassification")
+    lm_head = "classifier"
+
+
 def luke_definition(architectures):
+    if architectures == ["LukeForSequenceClassification"]:
+        return LukeSequenceQModel
     if architectures == ["LukeForMaskedLM"]:
         return LukeMaskedQModel
     if not architectures or architectures == ["LukeModel"]:

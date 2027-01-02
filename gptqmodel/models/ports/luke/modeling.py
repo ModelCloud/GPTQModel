@@ -250,3 +250,39 @@ class LukeForMaskedLM(LukeTaskModel):
             loss=loss, logits=logits, entity_logits=entity_logits, hidden_states=encoded.hidden_states,
             entity_hidden_states=encoded.entity_hidden_states, attentions=encoded.attentions,
         )
+
+
+@dataclass
+class LukeSequenceOutput(ModelOutput):
+    loss: torch.Tensor | None = None
+    logits: torch.Tensor | None = None
+    hidden_states: tuple | None = None
+    entity_hidden_states: tuple | None = None
+    attentions: tuple | None = None
+
+
+class LukeForSequenceClassification(LukeTaskModel):
+    objective = Objective.SEQUENCE_CLASSIFICATION
+
+    def __init__(self, config):
+        super().__init__(config)
+        dropout = config.classifier_dropout
+        self.dropout = nn.Dropout(config.hidden_dropout_prob if dropout is None else dropout)
+        self.classifier = nn.Linear(config.hidden_size, config.labels)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                entity_ids=None, entity_attention_mask=None, entity_token_type_ids=None, entity_position_ids=None,
+                inputs_embeds=None, labels=None, **kwargs):
+        encoded = self.luke(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids, position_ids=position_ids,
+            entity_ids=entity_ids, entity_attention_mask=entity_attention_mask, entity_token_type_ids=entity_token_type_ids,
+            entity_position_ids=entity_position_ids, inputs_embeds=inputs_embeds, **kwargs,
+        )
+        logits = self.classifier(self.dropout(encoded.pooler_output))
+        loss = None if labels is None else self.loss_function(labels=labels, pooled_logits=logits, config=self.config)
+        return LukeSequenceOutput(
+            entity_hidden_states=encoded.entity_hidden_states,
+            loss=loss, logits=logits, hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )

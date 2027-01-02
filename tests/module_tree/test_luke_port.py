@@ -20,12 +20,12 @@ from gptqmodel import (
 from gptqmodel.models.definitions.luke import LukeQModel, luke_definition
 
 
-def checkpoint(path, aware=True, architecture="LukeModel", tied=True):
+def checkpoint(path, aware=True, architecture="LukeModel", tied=True, **kwargs):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
     config = oracle.LukeConfig(
         vocab_size=32, hidden_size=32, intermediate_size=64, num_attention_heads=4, num_hidden_layers=2,
         entity_vocab_size=16, entity_emb_size=16, use_entity_aware_attention=aware,
-        max_position_embeddings=32, tie_word_embeddings=tied, attn_implementation="eager",
+        max_position_embeddings=32, tie_word_embeddings=tied, attn_implementation="eager", **kwargs,
     )
     reference = getattr(oracle, architecture)(config).eval()
     reference.save_pretrained(path)
@@ -54,7 +54,7 @@ def test_luke_entity_attention(tmp_path, aware):
 
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-@pytest.mark.parametrize("architecture", ["LukeModel", "LukeForMaskedLM"])
+@pytest.mark.parametrize("architecture", ["LukeModel", "LukeForMaskedLM", "LukeForSequenceClassification"])
 def test_luke_reloads_dense_entity_queries(tmp_path, method, architecture):
     _, words, entities = checkpoint(tmp_path, architecture=architecture)
     prefix = "" if architecture == "LukeModel" else "luke."
@@ -97,3 +97,15 @@ def test_luke_word_and_entity_predictions(tmp_path, tied):
         torch.testing.assert_close(actual.logits, expected.logits)
         torch.testing.assert_close(actual.entity_logits, expected.entity_logits)
         torch.testing.assert_close(actual.loss, expected.loss)
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize("labels", [torch.tensor([0, 2]), torch.tensor([0.4, -0.5])])
+def test_luke_sequence_predictions(tmp_path, labels):
+    architecture = "LukeForSequenceClassification"
+    reference, words, entities = checkpoint(tmp_path, architecture=architecture, num_labels=3 if labels.dtype == torch.long else 1)
+    model = luke_definition([architecture]).loader.load(tmp_path, attn_implementation="eager").eval()
+    for inputs in (words, words | entities):
+        actual = model(**inputs, labels=labels, output_hidden_states=True, output_attentions=True)
+        expected = reference(**inputs, labels=labels, output_hidden_states=True, output_attentions=True)
+        torch.testing.assert_close(actual.to_tuple(), expected.to_tuple())
