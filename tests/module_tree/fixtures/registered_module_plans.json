@@ -12,6 +12,7 @@
     "audio-spectrogram-transformer": "ASTQModel",
     "swin2sr": "Swin2SRQModel",
     "swinv2": "Swinv2QModel",
+    "fnet": "FNetQModel",
     "focalnet": "FocalNetQModel",
     "convnext": "ConvNextQModel",
     "upernet": "UperNetQModel",
@@ -1659,6 +1660,14 @@
         ["mlp.depthwise:!"],
         ["mlp.up"],
         ["mlp.down"]
+      ]
+    },
+    "FNetQModel/gptq": {
+      "layers": ["encoder.layer"],
+      "blocks": [
+        ["fourier.output.LayerNorm:!"],
+        ["intermediate.up"],
+        ["output.down", "output.LayerNorm:!"]
       ]
     },
     "FocalNetQModel/gptq": {

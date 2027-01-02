@@ -1,0 +1,4 @@
+FNet by James Lee-Thorp, Joshua Ainslie, Ilya Eckstein and Santiago Ontanon.
+Architecture: https://arxiv.org/abs/2105.03824
+Checkpoint layout and outputs checked against google/fnet-base using
+Transformers 5.26 as a black-box reference.

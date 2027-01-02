@@ -149,6 +149,10 @@
       "definition": "Swinv2QModel",
       "reason": "Shifted-window classification attention has no qualified fusion profile."
     },
+    "fnet": {
+      "definition": "FNetQModel",
+      "reason": "Fourier mixing has no attention projections and the feed-forward projections are sequential."
+    },
     "focalnet": {
       "definition": "FocalNetQModel",
       "reason": "FocalNet has no attention projections."

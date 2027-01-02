@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **542 registered model types**: **76 qualified** and **466 not
+accounts for all **543 registered model types**: **76 qualified** and **467 not
 qualified for the standard dense executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. The standard matrix
@@ -306,6 +306,7 @@ layout alone does not authorize it.
 | `flava_text_model` | `FlavaTextQModel` | FlavaText has no qualified fusion profile for the bidirectional text encoder. |
 | `flex_olmo` | `FlexOlmoQModel` | Definition does not opt this model type into projection fusion. |
 | `florence2` | `Florence2QModel` | Florence-2 decoder fusion with image-conditioned BART encoder states remains unqualified. |
+| `fnet` | `FNetQModel` | Fourier mixing has no attention projections and the feed-forward projections are sequential. |
 | `focalnet` | `FocalNetQModel` | FocalNet has no attention projections. |
 | `fsmt` | `FSMTQModel` | FSMT uses split post-norm decoder projections and has no fusion qualification. |
 | `fun_asr_nano` | `FunAsrNanoQModel` | SAN-M and adaptor use dense projections. Fused projection execution has not been qualified for the audio-conditioned Qwen3 decoder. |
