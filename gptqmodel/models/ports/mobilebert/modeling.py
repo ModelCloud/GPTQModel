@@ -17,6 +17,7 @@ from ..runtime import (
     BaseModelOutputWithPooling,
     MaskedLMOutput,
     SequenceClassifierOutput,
+    TokenClassifierOutput,
     can_return_tuple,
     capture_outputs,
     create_bidirectional_mask,
@@ -265,11 +266,9 @@ class MobileBertForMaskedLM(MobileBertTaskModel):
         )
 
 
-class MobileBertForSequenceClassification(MobileBertTaskModel):
-    objective = Objective.SEQUENCE_CLASSIFICATION
-
-    def __init__(self, config):
-        super().__init__(config, add_pooling_layer=True)
+class _MobileBertClassifier(MobileBertTaskModel):
+    def __init__(self, config, add_pooling_layer):
+        super().__init__(config, add_pooling_layer=add_pooling_layer)
         self.num_labels = config.num_labels
         self.dropout = nn.Dropout(
             config.hidden_dropout_prob if config.classifier_dropout is None else config.classifier_dropout
@@ -284,6 +283,30 @@ class MobileBertForSequenceClassification(MobileBertTaskModel):
             input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
             position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
         )
+        return self._classify(encoded, labels)
+
+
+class MobileBertForTokenClassification(_MobileBertClassifier):
+    objective = Objective.TOKEN_CLASSIFICATION
+
+    def __init__(self, config):
+        super().__init__(config, add_pooling_layer=False)
+
+    def _classify(self, encoded, labels):
+        logits = self.classifier(self.dropout(encoded.last_hidden_state))
+        return TokenClassifierOutput(
+            logits=logits, loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
+            hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
+
+
+class MobileBertForSequenceClassification(_MobileBertClassifier):
+    objective = Objective.SEQUENCE_CLASSIFICATION
+
+    def __init__(self, config):
+        super().__init__(config, add_pooling_layer=True)
+
+    def _classify(self, encoded, labels):
         logits = self.classifier(self.dropout(encoded.pooler_output))
         return SequenceClassifierOutput(
             logits=logits, loss=ForSequenceClassificationLoss(labels, logits, self.config) if labels is not None else None,

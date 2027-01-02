@@ -73,7 +73,19 @@ class MobileBertSequenceQModel(MobileBertQModel):
     lm_head = "classifier"
 
 
+class MobileBertTokenQModel(MobileBertSequenceQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+    loader = replace(
+        MobileBertQModel.loader,
+        model_class="gptqmodel.models.ports.mobilebert.modeling.MobileBertForTokenClassification",
+    )
+    calibration_device_modules = ("mobilebert.embeddings",)
+
+
 def mobilebert_definition(architectures):
+    if architectures == ["MobileBertForTokenClassification"]:
+        return MobileBertTokenQModel
     if architectures == ["MobileBertForSequenceClassification"]:
         return MobileBertSequenceQModel
     if architectures == ["MobileBertForMaskedLM"]:

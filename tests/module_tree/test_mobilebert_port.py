@@ -19,11 +19,13 @@ from gptqmodel.models.definitions.mobilebert import (
     MobileBertMaskedQModel,
     MobileBertQModel,
     MobileBertSequenceQModel,
+    MobileBertTokenQModel,
     mobilebert_definition,
 )
 from gptqmodel.models.ports.mobilebert.modeling import (
     MobileBertForMaskedLM,
     MobileBertForSequenceClassification,
+    MobileBertForTokenClassification,
     MobileBertModel,
 )
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
@@ -41,6 +43,7 @@ def test_mobilebert_selection():
     (MobileBertModel, MobileBertQModel),
     (MobileBertForMaskedLM, MobileBertMaskedQModel),
     (MobileBertForSequenceClassification, MobileBertSequenceQModel),
+    (MobileBertForTokenClassification, MobileBertTokenQModel),
 ])
 def test_mobilebert_reload(tmp_path, method, native, definition):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
@@ -64,6 +67,9 @@ def test_mobilebert_reload(tmp_path, method, native, definition):
             flags["labels"] = ids.masked_fill(ids.ne(3), -100)
         elif native is MobileBertForSequenceClassification:
             flags["labels"] = torch.tensor([0, 1])
+        elif native is MobileBertForTokenClassification:
+            assert dense.model.mobilebert.pooler is None
+            flags["labels"] = ids.remainder(2).masked_fill(ids.le(3), -100)
         torch.testing.assert_close(dict(dense.model(**batch, **flags)), dict(reference(**batch, **flags)))
     quant = method(bits=4, group_size=16, placement=cpu, fallback=None)
     options["dtypes"] = DtypeConfig(compute=torch.bfloat16)
@@ -78,7 +84,7 @@ def test_mobilebert_reload(tmp_path, method, native, definition):
         assert head.decoder.weight is packed.model.get_input_embeddings().weight
         assert head.decoder.bias is head.bias
         torch.testing.assert_close(head.dense.weight, reference.cls.predictions.dense.weight.bfloat16(), rtol=0, atol=0)
-    elif native is MobileBertForSequenceClassification:
+    elif native in (MobileBertForSequenceClassification, MobileBertForTokenClassification):
         for name, value in reference.classifier.state_dict().items():
             torch.testing.assert_close(packed.model.classifier.state_dict()[name], value.bfloat16(), atol=0, rtol=0)
     leaves = (
