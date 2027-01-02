@@ -18,3 +18,12 @@ class XmodEncoderQModel(RobertaEncoderQModel):
         model_class="gptqmodel.models.ports.xmod.XmodModel",
     )
     module_tree = XmodDecoderQModel.module_tree[1:]
+
+
+class XmodMaskedLMQModel(XmodEncoderQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+    loader = replace(XmodEncoderQModel.loader, model_class="gptqmodel.models.ports.xmod.XmodForMaskedLM")
+    module_tree = XmodDecoderQModel.module_tree
+    calibration_device_modules = ("roberta.embeddings",)
+    lm_head = "lm_head.decoder"

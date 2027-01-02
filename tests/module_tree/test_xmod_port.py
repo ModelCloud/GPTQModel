@@ -60,3 +60,32 @@ def test_xmod_mixed_language_batches(attention, pre_norm):
     torch.testing.assert_close(model(**batch).last_hidden_state, oracle(**batch).last_hidden_state)
     with pytest.raises(ValueError, match="language ID"):
         model(**batch, lang_ids=torch.tensor([0, -1, 0]))
+
+
+@pytest.mark.parametrize("tied", [False, True])
+@torch.inference_mode()
+def test_xmod_masked_language_routing_and_loss(tied):
+    from gptqmodel.models.definitions.xmod import XmodMaskedLMQModel
+    from gptqmodel.models.ports.xmod import XmodForMaskedLM
+
+    reference = pytest.importorskip("transformers", minversion="5.26.0")
+    options = _TINY | {"architectures": ["XmodForMaskedLM"], "tie_word_embeddings": tied}
+    config = XmodConfig(**options)
+    assert local_model_loader_for_config(config.to_dict()) is XmodMaskedLMQModel.loader
+    assert select_model_definition("xmod", config) is XmodMaskedLMQModel
+    assert XmodMaskedLMQModel.module_tree == ["roberta", *XmodEncoderQModel.module_tree]
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(67)
+        oracle = reference.XmodForMaskedLM(reference.XmodConfig(**options)).eval()
+        model = XmodForMaskedLM(config).eval()
+    model.load_state_dict({checkpoint_key(k): t for k, t in oracle.state_dict().items()}, strict=True)
+    assert (model.get_input_embeddings().weight is model.get_output_embeddings().weight) is tied
+    ids = torch.tensor([[0, 4, 2, 1], [0, 5, 4, 2], [0, 4, 2, 1]])
+    batch = {
+        "input_ids": ids, "attention_mask": ids.ne(1).long(), "lang_ids": torch.tensor([0, 1, 1]),
+        "labels": torch.where(ids == 4, 7, -100), "output_hidden_states": True,
+    }
+    actual, expected = model(**batch), oracle(**batch)
+    torch.testing.assert_close(actual.logits, expected.logits)
+    torch.testing.assert_close(actual.loss, expected.loss)
+    torch.testing.assert_close(actual.hidden_states, expected.hidden_states)
