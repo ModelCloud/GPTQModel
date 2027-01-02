@@ -271,6 +271,9 @@ def _fit_path(residual, rank, config, generator, *, consume=False):
         if iteration:
             u, parts_u = _admm_update(target, v, u, config, generator)
             v, parts_v = _admm_update(target.T, u, v, config, generator)
+        # Only a subsequent ADMM update needs the dense projections.
+        if iteration == config.admm_steps:
+            del u, v
         encoded_u, encoded_v = _encode_factor(parts_u, envelope_scale), _encode_factor(parts_v, envelope_scale)
         del parts_u, parts_v
         # Score the stored envelopes, but keep only the packed winner between
