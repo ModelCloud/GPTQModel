@@ -309,3 +309,16 @@ def test_noncontiguous_checkpoint_g_idx_still_selects_the_act_order_path():
     relative = ((actual.cpu() - expected).norm() / expected.norm()).item()
     assert relative < 1e-3, relative
     assert (actual.cpu() - expected).abs().max().item() < 5e-3
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required for peak memory accounting")
+def test_marlin_contiguous_index_check_uses_one_reference_vector():
+    width = 131072
+    index = torch.arange(width, device="cuda", dtype=torch.int32) // 128
+    assert _g_idx_is_contiguous(index, width, 128)
+    torch.cuda.reset_peak_memory_stats()
+    baseline = torch.cuda.memory_allocated()
+    assert _g_idx_is_contiguous(index, width, 128)
+    assert torch.cuda.max_memory_allocated() - baseline < 8 * width
+    index[-1] = -1
+    assert not _g_idx_is_contiguous(index, width, 128)
