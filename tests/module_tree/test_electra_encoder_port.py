@@ -34,6 +34,7 @@ def test_electra_encoder_plan():
     ("ElectraModel", 16), ("ElectraModel", 32),
     ("ElectraForMaskedLM", 16), ("ElectraForMaskedLM", 32),
     ("ElectraForSequenceClassification", 16), ("ElectraForSequenceClassification", 32),
+    ("ElectraForTokenClassification", 16), ("ElectraForTokenClassification", 32),
 ])
 def checkpoint(tmp_path, request):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
@@ -45,6 +46,9 @@ def checkpoint(tmp_path, request):
     if architecture == "ElectraForSequenceClassification":
         config.num_labels = 3 if width == 16 else 1
         config.classifier_dropout = 0.2
+    elif architecture == "ElectraForTokenClassification":
+        config.num_labels = 5
+        config.classifier_dropout = 0.0 if width == 16 else None
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(47)
         reference = getattr(oracle, architecture)(config).eval()
@@ -74,6 +78,10 @@ def test_electra_encoder_reference(tmp_path, checkpoint):
     elif checkpoint.config.architectures == ["ElectraForSequenceClassification"]:
         assert wrapper.model.classifier.dropout.p == 0.2
         flags["labels"] = torch.tensor([0, 2]) if checkpoint.config.num_labels == 3 else torch.tensor([0.5, -0.1])
+    elif checkpoint.config.architectures == ["ElectraForTokenClassification"]:
+        dropout = checkpoint.config.classifier_dropout
+        assert wrapper.model.dropout.p == (checkpoint.config.hidden_dropout_prob if dropout is None else dropout)
+        flags["labels"] = torch.tensor([[-100, 1, 2, -100, 3, -100], [-100, 0, -100, 4, -100, -100]])
     actual = wrapper.model(**batch, **flags)
     expected = checkpoint(**batch, **flags)
     output = "logits" if "labels" in flags else "last_hidden_state"
