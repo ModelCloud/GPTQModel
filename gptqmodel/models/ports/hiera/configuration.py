@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from ..backbone import backbone_indices
 from ..configuration import ModelingConfig
 
 
@@ -9,6 +10,9 @@ TINY_DEPTHS = (1, 2, 7, 2)
 
 class HieraConfig(ModelingConfig):
     model_type = "hiera"
+    stage_names: list | tuple = ("stem", "stage1", "stage2", "stage3", "stage4")
+    out_features: list | tuple | None = None
+    out_indices: list | tuple | None = None
     depths: list | tuple = TINY_DEPTHS
     embed_dim: int = 96
     embed_dim_multiplier: float = 2.0
@@ -36,9 +40,14 @@ class HieraConfig(ModelingConfig):
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
         if self.architectures and not self.masked and tuple(self.architectures) not in {
-            ("HieraModel",), ("HieraForImageClassification",),
+            ("HieraModel",), ("HieraBackbone",), ("HieraForImageClassification",),
         }:
             raise ValueError("Hiera unsupported checkpoint architecture")
+        if tuple(self.architectures or ()) == ("HieraBackbone",):
+            if tuple(self.stage_names) != ("stem", "stage1", "stage2", "stage3", "stage4"):
+                raise ValueError("Invalid Hiera stage names")
+            self.out_indices = backbone_indices(self.stage_names, self.out_features, self.out_indices)
+            self.out_features = tuple(self.stage_names[i] for i in self.out_indices)
         if tuple(self.depths) != TINY_DEPTHS or self.embed_dim_multiplier != 2:
             raise ValueError("Hiera Tiny requires depths 1, 2, 7, 2 and doubling stage widths")
         if (

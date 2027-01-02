@@ -22,7 +22,12 @@ from gptqmodel.models.definitions.hiera import HieraQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.hiera.checkpoint import checkpoint_key, normalize_checkpoint_state
 from gptqmodel.models.ports.hiera.configuration import HieraConfig
-from gptqmodel.models.ports.hiera.modeling import HieraForImageClassification, HieraForPreTraining, HieraModel
+from gptqmodel.models.ports.hiera.modeling import (
+    HieraBackbone,
+    HieraForImageClassification,
+    HieraForPreTraining,
+    HieraModel,
+)
 from gptqmodel.weight_loader import safe_open
 
 
@@ -90,12 +95,34 @@ def test_hiera_standalone_matches_reference():
         HieraConfig(architectures=["HieraUnknown"])
 
 
+@torch.inference_mode()
+def test_hiera_backbone_matches_reference():
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    options = {**_TINY, "architectures": ["HieraBackbone"], "out_indices": [1, 3, 4]}
+    reference = oracle.HieraBackbone(oracle.HieraConfig(**options, attn_implementation="eager")).eval()
+    native = HieraBackbone(HieraConfig(**options)).eval()
+    native.load_state_dict(normalize_checkpoint_state(reference.state_dict()), strict=True)
+    pixels = torch.randn(2, 3, 64, 64, generator=torch.Generator().manual_seed(67))
+    inputs = {"pixel_values": pixels, "output_hidden_states": True, "output_attentions": True}
+    actual, expected = native(**inputs), reference(**inputs)
+    for field in ("feature_maps", "hidden_states", "attentions"):
+        torch.testing.assert_close(actual[field], expected[field], rtol=2e-5, atol=2e-6)
+    assert tuple(native(pixels).keys()) == ("feature_maps",)
+    with pytest.raises(ValueError, match="disagree"):
+        HieraConfig(**options, out_features=["stage1"])
+
+
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-@pytest.mark.parametrize("architecture", [HieraForPreTraining, HieraForImageClassification, HieraModel])
+@pytest.mark.parametrize("architecture", [HieraForPreTraining, HieraForImageClassification, HieraModel, HieraBackbone])
 def test_hiera_nested_checkpoint_and_packed_reload(tmp_path, recipe, architecture):
     source = tmp_path / "variants/base"
     masked = architecture is HieraForPreTraining
-    dense = (HieraForPreTraining(_masked_config()) if masked else HieraForImageClassification(HieraConfig(**_TINY)))
+    if architecture is HieraBackbone:
+        dense = architecture(HieraConfig(**_TINY, architectures=["HieraBackbone"], out_features=["stage2", "stage4"]))
+    elif masked:
+        dense = HieraForPreTraining(_masked_config())
+    else:
+        dense = HieraForImageClassification(HieraConfig(**_TINY))
     dense = dense.eval().bfloat16()
     state = dense.state_dict()
     for name in (
@@ -150,6 +177,9 @@ def test_hiera_nested_checkpoint_and_packed_reload(tmp_path, recipe, architectur
             inputs["output_hidden_states"] = True
         live, restored = working(**inputs), packed(**inputs)
         fields = ("last_hidden_state", "pooler_output", "reshaped_hidden_states") if architecture is HieraModel else ("logits",)
+        if architecture is HieraBackbone:
+            fields = ("feature_maps",)
+            assert [x.shape[1:] for x in live.feature_maps] == [(32, 8, 8), (128, 2, 2)]
         for field in fields:
             torch.testing.assert_close(restored[field], live[field], atol=0, rtol=0)
 
