@@ -6,7 +6,14 @@ import torch
 
 from ..bert_decoders.configuration import XmodConfig
 from ..bert_decoders.modeling import _Backbone
-from ..native.roberta.modeling_roberta import RobertaForMaskedLM, RobertaLMHead, RobertaModelBase, RobertaPooler
+from ..native.roberta.modeling_roberta import (
+    RobertaClassificationHead,
+    RobertaForMaskedLM,
+    RobertaForSequenceClassification,
+    RobertaLMHead,
+    RobertaModelBase,
+    RobertaPooler,
+)
 from ..runtime import BaseModelOutputWithPooling, can_return_tuple
 
 
@@ -55,6 +62,24 @@ class XmodForMaskedLM(RobertaForMaskedLM):
         RobertaModelBase.__init__(self, config)
         self.roberta = XmodModel(config, add_pooling_layer=False)
         self.lm_head = RobertaLMHead(config)
+        self.post_init()
+
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, lang_ids=None, labels=None, **kwargs):
+        return super().forward(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            position_ids=position_ids, inputs_embeds=inputs_embeds, lang_ids=lang_ids, labels=labels, **kwargs,
+        )
+
+
+class XmodForSequenceClassification(RobertaForSequenceClassification):
+    config_class = XmodConfig
+    no_split_modules = XmodModel.no_split_modules
+
+    def __init__(self, config):
+        RobertaModelBase.__init__(self, config)
+        self.roberta = XmodModel(config, add_pooling_layer=False)
+        self.classifier = RobertaClassificationHead(config)
         self.post_init()
 
     def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
