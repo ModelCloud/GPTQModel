@@ -441,6 +441,7 @@ MODEL = vendored.MODEL | _entries({
     "musicgen_melody_decoder": "musicgen.MusicgenMelodyModel",
     "musicgen_decoder": "musicgen.MusicgenModel",
     "reformer": "reformer.ReformerModel",
+    "rembert": "rembert.modeling.RemBertModel",
     "nemotron": "decoder_variants.modeling.NemotronModel",
     "hyperclovax": "decoder_variants.modeling.HyperCLOVAXModel",
     "kolibri1": "decoder_variants.modeling.Kolibri1Model",
