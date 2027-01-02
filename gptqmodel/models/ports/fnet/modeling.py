@@ -15,6 +15,7 @@ from ..runtime import (
     BaseModelOutputWithPooling,
     MaskedLMOutput,
     SequenceClassifierOutput,
+    TokenClassifierOutput,
     can_return_tuple,
     capture_outputs,
     merge_with_config_defaults,
@@ -168,14 +169,27 @@ class FNetForMaskedLM(FNetTaskModel):
         )
 
 
-class FNetForSequenceClassification(FNetTaskModel):
-    objective = Objective.SEQUENCE_CLASSIFICATION
-
+class FNetClassificationBase(FNetTaskModel):
     def __init__(self, config):
         super().__init__(config)
         self.dropout = nn.Dropout(config.hidden_dropout_prob)
         self.classifier = nn.Linear(config.hidden_size, config.labels)
         self.post_init()
+
+
+class FNetForTokenClassification(FNetClassificationBase):
+    objective = Objective.TOKEN_CLASSIFICATION
+
+    def _predict(self, encoded, labels):
+        logits = self.classifier(self.dropout(encoded.last_hidden_state))
+        return TokenClassifierOutput(
+            logits=logits, hidden_states=encoded.hidden_states,
+            loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
+        )
+
+
+class FNetForSequenceClassification(FNetClassificationBase):
+    objective = Objective.SEQUENCE_CLASSIFICATION
 
     def _predict(self, encoded, labels):
         logits = self.classifier(self.dropout(encoded.pooler_output))
