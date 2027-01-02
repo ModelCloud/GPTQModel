@@ -82,7 +82,18 @@ class LongformerQuestionAnsweringQModel(LongformerQModel):
     lm_head = "qa_outputs"
 
 
+class LongformerMultipleChoiceQModel(LongformerTokenQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.EAGER
+    loader = replace(
+        LongformerQModel.loader, model_class="gptqmodel.models.ports.longformer.modeling.LongformerForMultipleChoice",
+    )
+    calibration_device_modules = (*LongformerTokenQModel.calibration_device_modules, "longformer.pooler")
+
+
 def longformer_definition(architectures):
+    if architectures == ["LongformerForMultipleChoice"]:
+        return LongformerMultipleChoiceQModel
     if architectures == ["LongformerForQuestionAnswering"]:
         return LongformerQuestionAnsweringQModel
     if architectures == ["LongformerForTokenClassification"]:

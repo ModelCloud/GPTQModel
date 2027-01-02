@@ -23,6 +23,7 @@ from ..native.roberta.modeling_roberta import (
 from ..runtime import (
     BaseModelOutputWithPooling,
     MaskedLMOutput,
+    MultipleChoiceModelOutput,
     OutputRecorder,
     QuestionAnsweringModelOutput,
     SequenceClassifierOutput,
@@ -32,6 +33,7 @@ from ..runtime import (
     merge_with_config_defaults,
 )
 from ..runtime.loss import aligned_cross_entropy
+from ..runtime.multiple_choice import flatten_choices, multiple_choice_output
 from .checkpoint import checkpoint_key
 
 
@@ -286,3 +288,33 @@ class LongformerForQuestionAnswering(LongformerTaskModel):
             start_logits=start, end_logits=end, hidden_states=output.hidden_states, attentions=output.attentions,
             global_attentions=output.global_attentions,
         )
+
+
+@dataclass
+class LongformerChoiceOutput(MultipleChoiceModelOutput):
+    global_attentions: tuple[torch.Tensor, ...] | None = None
+
+
+class LongformerForMultipleChoice(LongformerTaskModel):
+    def __init__(self, config):
+        super().__init__(config, add_pooling_layer=True)
+        self.dropout = nn.Dropout(config.hidden_dropout_prob)
+        self.classifier = nn.Linear(config.hidden_size, 1)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, global_attention_mask=None, token_type_ids=None,
+                position_ids=None, inputs_embeds=None, labels=None, **kwargs):
+        choices, inputs = flatten_choices(
+            input_ids, attention_mask, token_type_ids, position_ids, inputs_embeds,
+            global_attention_mask=global_attention_mask,
+        )
+        if global_attention_mask is None and input_ids is not None:
+            # The candidate follows the two separator tokens between the paired sequences.
+            separators = pair_separators(inputs["input_ids"], self.config.sep_token_id)
+            positions = torch.arange(separators.shape[-1], device=separators.device)
+            inputs["global_attention_mask"] = positions > separators.long().argmax(-1, keepdim=True) + 1
+        encoded = self.longformer(**inputs, **kwargs)
+        scores = self.classifier(self.dropout(encoded.pooler_output))
+        result = multiple_choice_output(scores, choices, encoded, labels)
+        return LongformerChoiceOutput(**result, global_attentions=encoded.global_attentions)
