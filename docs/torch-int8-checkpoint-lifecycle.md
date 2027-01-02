@@ -137,9 +137,9 @@ cast to the activation dtype.  Symmetric group products wider than the 16 MiB
 transient budget are accumulated in output-column tiles, and the asymmetric
 tile writes through `torch.mm(..., out=...)`/`addmm_` into the accumulator
 instead of allocating a product plane.  The checkpoint-to-runtime repack
-(`transform_cpu`) decodes packed checkpoint rows in bounded chunks and scatters
-them into the preallocated group-ordered signed-INT8 buffer through the
-inverse channel permutation.  The full lifecycle and measurements are in
+(`transform_cpu`) decodes packed checkpoint rows in bounded chunks. Ordered
+layouts can fill runtime panels directly. Other layouts scatter signed INT8
+through the inverse channel permutation. The full lifecycle and measurements are in
 [Torch INT8 activation and bias scratch](kernel-scratch-lifecycle.md#torch-int8-activation-and-bias-scratch)
 and
 [Torch INT8 repack and symmetric group scratch](kernel-scratch-lifecycle.md#torch-int8-repack-and-symmetric-group-scratch).
@@ -197,6 +197,25 @@ flowchart LR
     C --> E
 ```
 
-This removes K × N temporary bytes for multiple oversized groups. Unequal
-widths, padding and permuted channels retain the scatter path. Checkpoint
-release still depends on successful byte verification.
+This removes K × N temporary bytes for multiple oversized groups.
+
+## Ordered groups with different aligned widths
+
+When packed words contain exactly K channels and stable sorting leaves them
+in place, a tile can stream through any number of unequal panels. Each
+completed panel receives -128 in its padding columns. Empty groups advance
+the group index without consuming input or storage. Offsets count elements
+in the flat runtime buffer, including padding.
+
+```mermaid
+flowchart LR
+    A["Decode signed tile"] --> B["Before: stage all K by N codes"]
+    B --> C["Transpose and pad each panel"]
+    A --> D["After: fill flat panels from current column"]
+    D --> E["Pad finished panels and carry position to next tile"]
+    E --> F["Verify checkpoint reconstruction"]
+    C --> F
+```
+
+Permuted inputs, incomplete packed words and uniform panels with padding
+retain the scatter path. Checkpoint release still requires exact recovery.
