@@ -63,10 +63,11 @@ class PageCodec:
         self.config = config
         self.device = device
         self.tables = {}
+        self.compact_page_size = 16
 
     def _compact(self, tensor):
         return (tensor.is_cuda and torch.version.hip is None and tensor.size(-1) in (64, 128)
-                and tensor.ndim == 3 and tensor.size(1) == 16 and self.config.bits == KVBitsConfig(4, 4)
+                and tensor.ndim == 3 and tensor.size(1) == self.compact_page_size and self.config.bits == KVBitsConfig(4, 4)
                 and tensor.dtype in (torch.float16, torch.bfloat16))
 
     def pack_page(self, layers):
@@ -76,7 +77,7 @@ class PageCodec:
         totals = {}
         for name, rows in layers.items():
             if self._compact(rows):
-                size = rows.size(0) * 17 * (rows.size(-1) // 2 + 2)
+                size = rows.size(0) * (rows.size(1) + 1) * (rows.size(-1) // 2 + 2)
                 offset = totals.get(rows.device, 0)
                 sizes[name] = (offset, size)
                 totals[rows.device] = offset + size
@@ -90,15 +91,18 @@ class PageCodec:
             packed[name] = self.pack(rows, name[1], storage)
         return packed
 
-    def pack(self, tensor, slot, storage=None):
-        width = tensor.size(-1)
+    def tables_for(self, width):
         if width < 8 or width & (width - 1):
             raise ValueError("SealKV requires power-of-two KV widths of at least 8")
         if width not in self.tables:
             self.tables[width] = tuple(t.to(self.device) for t in _codec_tables(
                 width, self.config.seed, self.config.codebook,
             ))
-        signs, book = self.tables[width]
+        return self.tables[width]
+
+    def pack(self, tensor, slot, storage=None):
+        width = tensor.size(-1)
+        signs, book = self.tables_for(width)
         bits = self.config.bits.value if slot else self.config.bits.key
         rows = _unrotate(tensor.float(), signs)
         backend = self.backend if self.backend is not None and self.backend.supports(tensor, bits) else None

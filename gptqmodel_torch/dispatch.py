@@ -616,6 +616,7 @@ class ContinuousDispatch:
         layer_count=0,
         forward_context=nullcontext,
         projection_context=None,
+        decode_plan=None,
         page_backend=None,
         prefill_chunk_size=None,
         adapter_manager=None,
@@ -703,6 +704,9 @@ class ContinuousDispatch:
             if self.full_prefill or replay_prefix or requires_source or sliding_window or self.layer_windows:
                 raise ValueError("Paged SealKV requires token-wise full attention")
             self._codec = PageCodec(self.kv_config.quantization, self.device, page_backend)
+        self.decode_plan = decode_plan
+        if decode_plan is not None:
+            self._codec.compact_page_size = page_size
         radix = self.kv_config.radix
         self._partial = bool(radix and radix.partial_prefix and not (sliding_window or self.layer_windows))
         self._text_forwards = self._mixed_adapter_forwards = self._mixed_adapter_rows = 0
@@ -875,7 +879,10 @@ class ContinuousDispatch:
     def _forward_tokens(self, requests, length):
         device = self.device
         positions = [r.position for r in requests]
-        ids = torch.tensor([r.tokens[r.position : r.position + length] for r in requests], device=device)
+        graph_decode = (self.decode_plan is not None and length == 1
+                        and self.decode_plan.accepts(requests))
+        if not graph_decode:
+            ids = torch.tensor([r.tokens[r.position : r.position + length] for r in requests], device=device)
         if self.replay_prefix and requests[0].context is None:
             ids = torch.tensor([r.tokens[: r.position + length] for r in requests], device=device)
             logits = self.forward(input_ids=ids, attention_mask=torch.ones_like(ids), cache=None).logits
@@ -894,7 +901,10 @@ class ContinuousDispatch:
             pages = (total + self.page_size - 1) // self.page_size - req.first_page
             req.pages.extend(_Page() for _ in range(pages - len(req.pages)))
         options = {"logits_to_keep": 1} if self.prefill_chunk_size is not None else {}
-        if self.model_masks or requests[0].context is not None:
+        if graph_decode:
+            choices = self.decode_plan.run(requests, self._codec, self.forward)
+            cache.native_calls = self.layer_count
+        elif self.model_masks or requests[0].context is not None:
             mask = ids.new_ones(len(requests), positions[0] + length)
             if requests[0].context is not None:
                 return self._conditioned_choices(requests[0], ids, mask, cache)
@@ -934,6 +944,8 @@ class ContinuousDispatch:
                 if (req.position + length) % self.page_size == 0:
                     page.layers = self._codec.pack_page(page.layers)
                     req.cuda_tables.clear()
+        if graph_decode:
+            return choices.tolist()
         logits = logits[:, -1]
         if exact_key is not None and (self.max_prefix_position is None or length <= self.max_prefix_position):
             self._exact_prefix.publish(exact_key, cache, logits, length=length)

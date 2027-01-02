@@ -6104,6 +6104,7 @@ class BaseQModel(nn.Module):
     def continuous_dispatch(
         self, *, batching: BatchConfig | None = None, generation_kwargs=None, kv: KVCacheConfig | None = None,
         group_adapters: bool = False, prefill_chunk_size: int | Literal["auto"] | None = None,
+        decode_graph: bool = False,
     ):
         """Schedule native decoding with model-specific cache and generation semantics."""
         from gptqmodel_torch.conditional_dispatch import ConditionalDispatchAdapter
@@ -6133,6 +6134,10 @@ class BaseQModel(nn.Module):
                 "a bare `device=\"cuda\"` shards the model across every visible GPU."
             )
         device = next(iter(devices))
+        if type(decode_graph) is not bool:
+            raise TypeError("decode_graph must be a bool")
+        if decode_graph and not getattr(model, "supports_device_paged_decode", False):
+            raise ValueError("Model does not support device paged decode")
         if prefill_chunk_size is not None and not getattr(model, "supports_paged_prompt_chunks", False):
             raise ValueError("This model does not support chunked paged prefill")
         diffusion = supports_diffusion_dispatch(model)
@@ -6172,9 +6177,19 @@ class BaseQModel(nn.Module):
             from ..utils.sealkv_trellis import CudaPageCodec
 
             page_backend = CudaPageCodec()
+        decode_plan = None
+        if decode_graph:
+            from gptqmodel_torch.decode_graph import DecodePlan
+
+            from ..nn_modules.qlinear._compile_support import graph_capture_safe
+
+            kernels = find_modules(model, layers=[BaseQuantLinear, ExllamaV3Linear, ExllamaV3TorchLinear])
+            if not all(graph_capture_safe(layer) for layer in kernels.values()):
+                raise ValueError("All quantized projections must support CUDA graph capture")
+            decode_plan = DecodePlan.prepare(model, config, projections, policy, device)
         return ContinuousDispatch(
             adapter if adapter is not None else self.forward, device=device, dtype=model.dtype, vocab_size=getattr(config, "vocab_size", None),
-            projection_context=projections, page_backend=page_backend, prefill_chunk_size=prefill_chunk_size,
+            projection_context=projections, decode_plan=decode_plan, page_backend=page_backend, prefill_chunk_size=prefill_chunk_size,
             layer_count=getattr(config, "num_hidden_layers", 0), conditional=conditional, kv=policy,
             model_masks=encoder_decoder or adapter.model_masks, replay_prefix=bool(adapter and adapter.replay_prefix),
             independent_prefix_replay=bool(adapter and adapter.independent_prefix_replay),

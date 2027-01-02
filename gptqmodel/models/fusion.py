@@ -61,11 +61,12 @@ class ContinuousProjections:
         self.replays = 0
         self.regions = WeakKeyDictionary()
         self.capture_stream = None
+        self.whole_decode = False
         self.scratch = {}
 
     def native(self, launch, x, prefill):
         self.native_calls += 1
-        if self.policy.mode != "reduce-overhead" or torch.cuda.is_current_stream_capturing():
+        if self.whole_decode or self.policy.mode != "reduce-overhead" or torch.cuda.is_current_stream_capturing():
             return launch(x)
         # Native dispatch serializes steps on one stream. Copy results out before
         # the next layer reuses these buffers, including across phase boundaries.

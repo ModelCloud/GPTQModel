@@ -534,3 +534,49 @@ On 32,768 tokens of repository text, perplexity was 9.3529 at 128 and
 SealKV, so this comparison isolates chunk width. Validate quality on
 your own prompts before deployment. See the
 [benchmark and validation report](https://github.com/ModelCloud/GPTQModel/pull/12741).
+
+### One CUDA Graph per active decode batch
+
+For the Llama profile above, add `decode_graph=True` to
+`model.continuous_dispatch(...)`. Keep the optimization and KV settings
+unchanged. This opt-in path captures the embedding, decoder layers, output
+head and greedy selection together. With the default path the same model
+replays 32 separate projection graphs per two-request decode step.
+
+The first decode at each active batch size warms the kernels and captures
+a graph. Exclude those steps from timing. A batch of one and a batch of
+two use separate graphs. After warming both, check
+`len(dispatch.decode_plan.buckets)` for the number of cached shapes and
+`dispatch.decode_plan.replays` for whole-decoder replay count. The
+projection counters only cover the separate projection path.
+
+```mermaid
+flowchart TD
+    A["Scheduler groups requests"] --> B{"Eligible single-token decode"}
+    B -->|No| C["Existing prompt or projection path"]
+    B -->|Yes| D["Stage token IDs and positions"]
+    D --> E["Refresh page addresses on admission, regrouping or rollover"]
+    E --> F["Replay one graph for the active batch size"]
+    F --> G["Seal completed pages and return greedy tokens"]
+```
+
+The device path requires an immutable, hook-free evaluation model with
+fixed rotary frequencies, capture-safe projections and BF16 on SM80 or
+newer. It uses 64-wide heads, 4,096-token K4V4 pages and disabled radix
+reuse. It processes one or two requests. Larger groups, adapter selections
+and prompt processing retain the ordinary dispatcher. Recreate the
+dispatcher after changing weights, hooks or execution policy.
+
+Each layer appends to a private dense tail and reads sealed pages directly
+through a device pointer table. The attention kernel combines 32 partial
+softmax results in FP32. Only the live request owns its pages. The table
+is invalidated when a page seals. Graphs and workspace live in the
+dispatcher and are never serialized. The graph uses packed-domain
+attention, so rounding can differ from reconstructing the full KV history.
+
+With two 32,768-token repository-text prompts and 256 timed decode steps
+on a shared NVIDIA PG506-230, a paired run measured 33.51 aggregate
+tokens/s with projection graphs and 66.38 with whole-decoder replay.
+Peak allocated memory during decode was 1,806 and 1,660 MiB respectively.
+The first prediction and all 256 subsequent greedy tokens matched for both
+requests. This sample does not establish equivalence on other inputs.
