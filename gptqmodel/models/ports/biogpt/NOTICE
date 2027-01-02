@@ -1,2 +1,6 @@
 Independent implementation derived from Microsoft's BioGPT architecture,
 https://arxiv.org/abs/2210.10341 and https://huggingface.co/microsoft/biogpt.
+
+Sequence classification validation used the BioGPT decoder from
+microsoft/biogpt at eb0d815e95434dc9e3b78f464e52b899bee7d923 with a seeded
+score projection and an independent Transformers 5.26 reference.

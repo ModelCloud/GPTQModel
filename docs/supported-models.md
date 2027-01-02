@@ -21,7 +21,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Beam | `beam` |
 | BERT / BERT Generation / Megatron-BERT / RemBERT / RoCBert | `bert`, `bert-generation`, `megatron-bert`, `rembert`, `roc_bert` |
 | BigBird / BigBird-Pegasus | `big_bird`, `bigbird_pegasus` |
-| BioGPT | `biogpt` |
+| [BioGPT](#biogpt) | `biogpt` |
 | BitNet | `bitnet` |
 | BlenderBot / BlenderBot Small | `blenderbot`, `blenderbot-small` |
 | [BLIP captioning, VQA, retrieval and paired features](#blip-image-captioning) | `blip` |
@@ -481,6 +481,19 @@ MusicGen uses cross-attention to the encoder states. MusicGen Melody consumes co
 | Decision scores | `gptqmodel.models.ports.jev.JevForDecision` |
 
 These entry points load safetensors locally with `load`. WavTokenizer and PI0.5 have task-specific inference coverage. The OmniASR encoder-decoder quantization definition targets the language decoder. See the [release-by-release model inventory](transformers5-model-ports.md#models-introduced-in-transformers-523-through-5251).
+
+### BioGPT
+
+Use `GPTQModel.load(path)` with a fine-tuned `BioGptForSequenceClassification`
+checkpoint. Install the `moses` extra for Tokenicer to read the legacy
+`vocab.json` and `merges.txt` files. For a batch of texts, tokenize with
+`inputs = model.tokenizer(texts, padding=True, return_tensors="pt")` and
+read `model(**inputs).logits`. Each row uses the last non-padding token.
+
+For calibration, pass batches with `input_ids` and `attention_mask`. GPTQ and
+plain AWQ pack the six attention and feed-forward projections per layer.
+The score projection stays dense. The original `microsoft/biogpt` checkpoint
+provides a language model and requires a trained head for classification.
 
 ### ERNIE 5.5 Flash
 

@@ -294,3 +294,14 @@ def test_t5_encoder_capabilities():
     capabilities = caps.capabilities_for(definition, "t5")
     assert capabilities.traits == {caps.TRAIT.TEXT}
     assert capabilities.permits(ATTN.SDPA)
+
+
+def test_biogpt_sequence_classification_capabilities():
+    from gptqmodel import capabilities as caps
+    from gptqmodel.models.auto import select_model_definition
+    from gptqmodel.models.ports.biogpt import BioGptConfig
+
+    config = BioGptConfig(architectures=["BioGptForSequenceClassification"])
+    definition = select_model_definition("biogpt", config)
+    assert definition.loader.model_class.endswith(".BioGptForSequenceClassification")
+    assert caps.capabilities_for(definition, "biogpt").permits(ATTN.SDPA)

@@ -15,6 +15,7 @@ from ..runtime import (
     BaseModelOutputWithPast,
     DynamicCache,
     GenerationMixin,
+    GenericForSequenceClassification,
     GradientCheckpointingLayer,
     capture_outputs,
     create_causal_mask,
@@ -129,6 +130,17 @@ class BioGptForCausalLM(OPTModelBase, GenerationMixin):
 
     def set_output_embeddings(self, new_embeddings):
         self.output_projection = inherit_module_node(self.output_projection, new_embeddings)
+
+    def get_input_embeddings(self):
+        return self.biogpt.token_embedding
+
+
+class BioGptForSequenceClassification(GenericForSequenceClassification, OPTModelBase):
+    config_class = BioGptConfig
+    base_model_prefix = "biogpt"
+    base_model_class = BioGptModel
+    no_split_modules = BioGptModel.no_split_modules
+    _can_record_outputs = BioGptModel._can_record_outputs
 
     def get_input_embeddings(self):
         return self.biogpt.token_embedding
