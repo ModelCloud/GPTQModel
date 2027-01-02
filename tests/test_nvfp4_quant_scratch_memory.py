@@ -139,3 +139,15 @@ def test_e2m1_pack_tile_scratch_and_special_values():
         [0x80, 0xA0, 0xC2, 0xE4, 0xF6, 0xF7, 0x80, 0xA2], dtype=torch.uint8, device="cuda"
     ).repeat(257, 256)
     assert torch.equal(pack(values), expected)
+
+
+@_CUDA
+def test_scale_code_tile_scratch_and_grid_boundaries():
+    grid = torch.tensor([1., 2., 4., 8.], device="cuda")
+    scales = torch.tensor([0., 1., 1.5, 2., 3., 5., 6., 9.], device="cuda").repeat(257, 128)
+    encode = nvfp4_module._scale_codes_on_grid_tiled
+    # A full 256K tile and a tail. Two INT64 endpoints, two FP32 distances,
+    # comparison mask, packed result and some allocator headroom.
+    assert _peak_cuda_bytes(lambda: encode(scales, grid)) <= 8 * _MIB
+    expected = torch.tensor([1, 1, 1, 2, 2, 3, 3, 4], dtype=torch.uint8, device="cuda")
+    assert torch.equal(encode(scales, grid), expected.repeat(257, 128))
