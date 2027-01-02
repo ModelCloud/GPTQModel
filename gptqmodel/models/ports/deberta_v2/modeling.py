@@ -5,12 +5,25 @@ import math
 
 import torch
 from torch import nn
+from torch.nn import functional as F
 
 from gptqmodel.capabilities import EAGER
+from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.bert_layers import BertPredictionTransform
+from gptqmodel_torch.execution_traits import Objective
 
+from ..bert_decoders.modeling import BertPredictionHead
 from ..configuration import ModelingConfig
 from ..native.roberta.modeling_roberta import RobertaFFNOutput, RobertaIntermediate, RobertaModelBase, RobertaOutput
-from ..runtime import BaseModelOutput, GradientCheckpointingLayer, capture_outputs, merge_with_config_defaults
+from ..runtime import (
+    BaseModelOutput,
+    GradientCheckpointingLayer,
+    MaskedLMOutput,
+    can_return_tuple,
+    capture_outputs,
+    merge_with_config_defaults,
+)
+from ..runtime.loss import aligned_cross_entropy
 from .checkpoint import checkpoint_key
 
 
@@ -37,12 +50,19 @@ class DebertaV2Config(ModelingConfig):
     initializer_range: float = 0.02
     layer_norm_eps: float = 1e-7
     tie_word_embeddings: bool = True
+    legacy: bool = True
+    embedding_size: int | None = None
+
+    def __post_init__(self, **kwargs):
+        if self.embedding_size is None:
+            self.embedding_size = self.hidden_size
+        super().__post_init__(**kwargs)
 
 
 class DebertaV2Embeddings(nn.Module):
     def __init__(self, config):
         super().__init__()
-        width = getattr(config, "embedding_size", config.hidden_size)
+        width = config.embedding_size
         self.token_embedding = nn.Embedding(config.vocab, width, config.pad_token_id)
         self.position_embeddings = nn.Embedding(config.max_position_embeddings, width) if config.position_biased_input else None
         self.token_type_embeddings = nn.Embedding(config.type_vocab_size, width) if config.type_vocab_size else None
@@ -190,3 +210,62 @@ class DebertaV2Model(RobertaModelBase):
         x = self.embeddings(x, mask, token_type_ids, position_ids)
         pairs = mask[:, None, :, None] & mask[:, None, None, :]
         return BaseModelOutput(last_hidden_state=self.encoder(x, pairs))
+
+
+class DebertaV2TaskModel(RobertaModelBase):
+    config_class = DebertaV2Config
+    base_model_prefix = "deberta"
+    attn_features = EAGER
+    no_split_modules = DebertaV2Model.no_split_modules
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.deberta = DebertaV2Model(config)
+
+    def get_input_embeddings(self):
+        return self.deberta.get_input_embeddings()
+
+    def set_input_embeddings(self, value):
+        self.deberta.set_input_embeddings(value)
+
+
+class DebertaV2ForMaskedLM(DebertaV2TaskModel):
+    objective = Objective.MASKED_LM
+
+    def __init__(self, config):
+        super().__init__(config)
+        if config.legacy:
+            self._tied_weights_keys = {
+                "cls.predictions.decoder.weight": "deberta.embeddings.token_embedding.weight",
+                "cls.predictions.decoder.bias": "cls.predictions.bias",
+            }
+            self.cls = nn.ModuleDict({"predictions": BertPredictionHead(config, with_transform=True)})
+        else:
+            head = BertPredictionTransform(
+                config.hidden_size, config.embedding_size, config.layer_norm_eps, ACT2FN[config.hidden_act],
+            )
+            head.bias = nn.Parameter(torch.zeros(config.vocab))
+            self.lm_predictions = nn.ModuleDict({"lm_head": head})
+        self.post_init()
+
+    def get_output_embeddings(self):
+        if self.config.legacy:
+            return self.cls.predictions.decoder
+        return self.lm_predictions.lm_head.dense
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, labels=None, **kwargs):
+        encoded = self.deberta(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
+        )
+        if self.config.legacy:
+            logits = self.cls.predictions(encoded.last_hidden_state)
+        else:
+            head = self.lm_predictions.lm_head
+            logits = F.linear(head(encoded.last_hidden_state), self.get_input_embeddings().weight, head.bias)
+        return MaskedLMOutput(
+            logits=logits, loss=None if labels is None else aligned_cross_entropy(logits, labels),
+            hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
