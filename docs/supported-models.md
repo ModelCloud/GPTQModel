@@ -404,6 +404,10 @@ updating them. For GPTQ or AWQ calibration, supply examples with
 
 ### RoCBert
 
+For `RoCBertForSequenceClassification`, read `logits` for one score per
+label and input sequence. The [Dianping checkpoint](https://huggingface.co/BitesBytesLab/roc-bert-base-zh-finetune-dianping)
+uses five numbered labels. The pooler and classifier stay dense.
+
 For `RoCBertForMaskedLM`, encode Chinese text containing `[MASK]` and
 read `logits` at the masked positions. Supply matching shape and
 pronunciation IDs from the same tokenizer call. The prediction head

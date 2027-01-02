@@ -32,7 +32,7 @@ def test_roc_bert_encoder_plan():
         RoCBertModel(RoCBertConfig(is_decoder=True))
 
 
-@pytest.fixture(params=["RoCBertModel", "RoCBertForMaskedLM"])
+@pytest.fixture(params=["RoCBertModel", "RoCBertForMaskedLM", "RoCBertForSequenceClassification"])
 def checkpoint(tmp_path, request):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
     config = oracle.RoCBertConfig(
@@ -42,6 +42,9 @@ def checkpoint(tmp_path, request):
     )
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(72)
+        if request.param == "RoCBertForSequenceClassification":
+            config.num_labels = 3
+            config.classifier_dropout = 0.25
         reference = getattr(oracle, request.param)(config).eval()
         with torch.no_grad():
             for layer in reference.base_model.encoder.layer:
@@ -70,6 +73,9 @@ def test_roc_bert_encoder_reference(tmp_path, checkpoint):
         labels[:, 1] = ids[:, 1]
         ids[:, 1] = 4
         flags["labels"] = labels
+    elif checkpoint.config.architectures == ["RoCBertForSequenceClassification"]:
+        assert wrapper.model.dropout.p == 0.25
+        flags["labels"] = torch.tensor([0, 2])
     actual = wrapper.model(ids, batch["input_shape_ids"], batch["input_pronunciation_ids"],
                            batch["attention_mask"], batch["token_type_ids"], **flags)
     expected = checkpoint(**batch, **flags)
@@ -94,7 +100,7 @@ def test_roc_bert_encoder_reload(tmp_path, checkpoint, recipe):
     model.save(tmp_path / "packed")
     packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
     prefix = "" if checkpoint.config.architectures == ["RoCBertModel"] else "roc_bert."
-    if prefix:
+    if checkpoint.config.architectures == ["RoCBertForMaskedLM"]:
         decoder = packed.model.get_output_embeddings()
         assert decoder.weight is packed.model.get_input_embeddings().weight
         assert decoder.bias is packed.model.cls.predictions.bias

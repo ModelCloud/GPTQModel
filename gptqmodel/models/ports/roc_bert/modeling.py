@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-from ..bert.modeling import BertForMaskedLM
+from ..bert.modeling import BertForMaskedLM, BertForSequenceClassification
 from ..bert_decoders.configuration import RoCBertConfig
 from ..bert_decoders.pooled import PooledBertEncoder
 
@@ -38,4 +38,18 @@ class RoCBertForMaskedLM(BertForMaskedLM):
             attention_mask=attention_mask, token_type_ids=token_type_ids, position_ids=position_ids,
             inputs_embeds=inputs_embeds, encoder_hidden_states=encoder_hidden_states,
             encoder_attention_mask=encoder_attention_mask, labels=labels, **kwargs,
+        )
+
+
+class RoCBertForSequenceClassification(BertForSequenceClassification):
+    config_class = RoCBertConfig
+    base_model_prefix = "roc_bert"
+    backbone_class = RoCBertModel
+
+    def forward(self, input_ids=None, input_shape_ids=None, input_pronunciation_ids=None,
+                attention_mask=None, token_type_ids=None, position_ids=None, inputs_embeds=None, labels=None, **kwargs):
+        return super().forward(
+            input_ids=input_ids, input_shape_ids=input_shape_ids, input_pronunciation_ids=input_pronunciation_ids,
+            attention_mask=attention_mask, token_type_ids=token_type_ids, position_ids=position_ids,
+            inputs_embeds=inputs_embeds, labels=labels, **kwargs,
         )

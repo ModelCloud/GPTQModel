@@ -43,3 +43,13 @@ class RoCBertMaskedLMQModel(RoCBertTaskQModel):
         RoCBertEncoderQModel.loader, model_class="gptqmodel.models.ports.roc_bert.modeling.RoCBertForMaskedLM",
     )
     lm_head = "cls.predictions.decoder"
+
+
+class RoCBertSequenceQModel(RoCBertTaskQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        RoCBertEncoderQModel.loader, model_class="gptqmodel.models.ports.roc_bert.modeling.RoCBertForSequenceClassification",
+    )
+    lm_head = "classifier"
