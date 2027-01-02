@@ -19,7 +19,19 @@ class LukeQModel(RobertaEncoderQModel):
     calibration_device_modules = ("embeddings", "entity_embeddings")
 
 
+class LukeMaskedQModel(LukeQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+    loader = replace(LukeQModel.loader, model_class="gptqmodel.models.ports.luke.modeling.LukeForMaskedLM")
+    calibration_device_modules = ("luke.embeddings", "luke.entity_embeddings")
+    module_tree = ["luke", *LukeQModel.module_tree]
+    # The tie flag controls the entity table only. The word head stays dense and independent.
+    lm_head = None
+
+
 def luke_definition(architectures):
+    if architectures == ["LukeForMaskedLM"]:
+        return LukeMaskedQModel
     if not architectures or architectures == ["LukeModel"]:
         return LukeQModel
     raise ValueError(f"Unsupported LUKE architecture: {architectures}")

@@ -17,17 +17,17 @@ from gptqmodel import (
     HubConfig,
     PlacementConfig,
 )
-from gptqmodel.models.definitions.luke import LukeQModel
+from gptqmodel.models.definitions.luke import LukeQModel, luke_definition
 
 
-def checkpoint(path, aware=True):
+def checkpoint(path, aware=True, architecture="LukeModel", tied=True):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
     config = oracle.LukeConfig(
         vocab_size=32, hidden_size=32, intermediate_size=64, num_attention_heads=4, num_hidden_layers=2,
         entity_vocab_size=16, entity_emb_size=16, use_entity_aware_attention=aware,
-        max_position_embeddings=32, attn_implementation="eager",
+        max_position_embeddings=32, tie_word_embeddings=tied, attn_implementation="eager",
     )
-    reference = oracle.LukeModel(config).eval()
+    reference = getattr(oracle, architecture)(config).eval()
     reference.save_pretrained(path)
     (path / "vocab.txt").write_text("[PAD]\n[UNK]\n[CLS]\n[SEP]\n[MASK]\nhello\nworld\n")
     (path / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "BertTokenizer"}))
@@ -54,8 +54,10 @@ def test_luke_entity_attention(tmp_path, aware):
 
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-def test_luke_reloads_dense_entity_queries(tmp_path, method):
-    _, words, entities = checkpoint(tmp_path)
+@pytest.mark.parametrize("architecture", ["LukeModel", "LukeForMaskedLM"])
+def test_luke_reloads_dense_entity_queries(tmp_path, method, architecture):
+    _, words, entities = checkpoint(tmp_path, architecture=architecture)
+    prefix = "" if architecture == "LukeModel" else "luke."
     cpu = PlacementConfig(device="cpu")
     options = {
         "backend": BACKEND.TORCH, "hub": HubConfig(offline=True), "dtypes": DtypeConfig(compute=torch.bfloat16),
@@ -68,10 +70,30 @@ def test_luke_reloads_dense_entity_queries(tmp_path, method):
     packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
     targets = {name for name, mod in packed.model.named_modules() if hasattr(mod, "qweight")}
     assert targets == {
-        f"encoder.layer.{i}.{projection}" for i in range(2)
+        f"{prefix}encoder.layer.{i}.{projection}" for i in range(2)
         for projection in ("attention.self.q", "attention.self.k", "attention.self.v",
                            "attention.output.out", "intermediate.up", "output.down")
     }
     with torch.inference_mode():
         actual, expected = packed(**words, **entities), wrapped(**words, **entities)
         torch.testing.assert_close(actual.to_tuple(), expected.to_tuple(), atol=0, rtol=0)
+    if architecture == "LukeForMaskedLM":
+        assert packed.model.entity_predictions.decoder.weight is packed.model.luke.entity_embeddings.entity_embeddings.weight
+        assert packed.model.lm_head.decoder.weight is not packed.model.get_input_embeddings().weight
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize("tied", [True, False])
+def test_luke_word_and_entity_predictions(tmp_path, tied):
+    architecture = "LukeForMaskedLM"
+    reference, words, entities = checkpoint(tmp_path, architecture=architecture, tied=tied)
+    model = luke_definition([architecture]).loader.load(tmp_path, attn_implementation="eager").eval()
+    assert (model.entity_predictions.decoder.weight is model.luke.entity_embeddings.entity_embeddings.weight) is tied
+    assert model.lm_head.decoder.weight is not model.get_input_embeddings().weight
+    labels = words["input_ids"].masked_fill(words["attention_mask"] == 0, -100)
+    entity_labels = entities["entity_ids"].masked_fill(entities["entity_attention_mask"] == 0, -100)
+    for inputs in (words, words | entities | {"entity_labels": entity_labels}):
+        actual, expected = model(**inputs, labels=labels), reference(**inputs, labels=labels)
+        torch.testing.assert_close(actual.logits, expected.logits)
+        torch.testing.assert_close(actual.entity_logits, expected.entity_logits)
+        torch.testing.assert_close(actual.loss, expected.loss)

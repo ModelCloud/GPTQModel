@@ -6,18 +6,24 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.bert_layers import BertPredictionTransform
+from gptqmodel_torch.execution_traits import Objective
+
 from ..bert.checkpoint import checkpoint_key
 from ..native.roberta.configuration_roberta import RobertaConfig
 from ..native.roberta.modeling_roberta import (
     RobertaEmbeddings,
     RobertaFFNOutput,
     RobertaIntermediate,
+    RobertaLMHead,
     RobertaModelBase,
     RobertaOutput,
     RobertaPooler,
     RobertaSelfAttn,
 )
 from ..runtime import GradientCheckpointingLayer, ModelOutput, can_return_tuple
+from ..runtime.loss import aligned_cross_entropy
 
 
 class LukeConfig(RobertaConfig):
@@ -166,4 +172,81 @@ class LukeModel(RobertaModelBase):
             hidden_states=tuple(x[:, :words] for x in trace) or None, attentions=tuple(attentions) or None,
             entity_last_hidden_state=states[:, words:] if entity_ids is not None else None,
             entity_hidden_states=tuple(x[:, words:] if entity_ids is not None else None for x in trace) or None,
+        )
+
+
+class LukeTaskModel(RobertaModelBase):
+    config_class = LukeConfig
+    base_model_prefix = "luke"
+    no_split_modules = LukeModel.no_split_modules
+    _owns_checkpoint_key_normalization = True
+    _normalize_checkpoint_state_dict = staticmethod(LukeModel._normalize_checkpoint_state_dict)
+
+    def __init__(self, config, add_pooling_layer=True):
+        super().__init__(config)
+        self.luke = LukeModel(config, add_pooling_layer=add_pooling_layer)
+
+    def get_input_embeddings(self):
+        return self.luke.get_input_embeddings()
+
+
+@dataclass
+class LukeMaskedOutput(ModelOutput):
+    loss: torch.Tensor | None = None
+    logits: torch.Tensor | None = None
+    entity_logits: torch.Tensor | None = None
+    hidden_states: tuple | None = None
+    entity_hidden_states: tuple | None = None
+    attentions: tuple | None = None
+
+
+class LukeEntityPredictions(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        self.transform = BertPredictionTransform(
+            config.hidden_size, config.entity_emb_size, config.layer_norm_eps, ACT2FN[config.hidden_act],
+        )
+        self.decoder = nn.Linear(config.entity_emb_size, config.entity_vocab_size, bias=False)
+        self.bias = nn.Parameter(torch.zeros(config.entity_vocab_size))
+
+    def forward(self, states):
+        return self.decoder(self.transform(states)) + self.bias
+
+
+class LukeForMaskedLM(LukeTaskModel):
+    objective = Objective.MASKED_LM
+    _tied_weights_keys = {
+        "lm_head.bias": "lm_head.decoder.bias",
+        "entity_predictions.decoder.weight": "luke.entity_embeddings.entity_embeddings.weight",
+    }
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.lm_head = RobertaLMHead(config)
+        self.entity_predictions = LukeEntityPredictions(config)
+        self.post_init()
+
+    def get_output_embeddings(self):
+        return self.lm_head.decoder
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                entity_ids=None, entity_attention_mask=None, entity_token_type_ids=None, entity_position_ids=None,
+                inputs_embeds=None, labels=None, entity_labels=None, **kwargs):
+        encoded = self.luke(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids, position_ids=position_ids,
+            entity_ids=entity_ids, entity_attention_mask=entity_attention_mask, entity_token_type_ids=entity_token_type_ids,
+            entity_position_ids=entity_position_ids, inputs_embeds=inputs_embeds, **kwargs,
+        )
+        logits = self.lm_head(encoded.last_hidden_state)
+        loss = aligned_cross_entropy(logits, labels) if labels is not None else None
+        entity_logits = self.entity_predictions(encoded.entity_last_hidden_state) if entity_ids is not None else None
+        if entity_labels is not None:
+            if entity_logits is None:
+                raise ValueError("entity_labels require entity_ids")
+            entity_loss = aligned_cross_entropy(entity_logits, entity_labels)
+            loss = entity_loss if loss is None else loss + entity_loss
+        return LukeMaskedOutput(
+            loss=loss, logits=logits, entity_logits=entity_logits, hidden_states=encoded.hidden_states,
+            entity_hidden_states=encoded.entity_hidden_states, attentions=encoded.attentions,
         )
