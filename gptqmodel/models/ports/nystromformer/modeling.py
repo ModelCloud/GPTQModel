@@ -19,6 +19,7 @@ from ..native.roberta.modeling_roberta import (
 )
 from ..runtime import (
     BaseModelOutput,
+    GenericForQuestionAnswering,
     GradientCheckpointingLayer,
     MaskedLMOutput,
     SequenceClassifierOutput,
@@ -250,4 +251,25 @@ class NystromformerForTokenClassification(NystromformerTaskModel):
         return TokenClassifierOutput(
             logits=logits, loss=None if labels is None else aligned_cross_entropy(logits, labels),
             hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
+
+
+class NystromformerForQuestionAnswering(GenericForQuestionAnswering, RobertaModelBase):
+    config_class = NystromformerConfig
+    base_model_class = NystromformerModel
+    base_model_prefix = "nystromformer"
+    attn_features = EAGER
+    no_split_modules = NystromformerModel.no_split_modules
+
+    def __init__(self, config):
+        if config.labels != 2:
+            raise ValueError("Nystromformer question answering requires two scores per token")
+        super().__init__(config)
+
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, start_positions=None, end_positions=None, **kwargs):
+        return super().forward(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            position_ids=position_ids, inputs_embeds=inputs_embeds, start_positions=start_positions,
+            end_positions=end_positions, **kwargs,
         )
