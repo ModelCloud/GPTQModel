@@ -54,7 +54,17 @@ class ModernBertSequenceQModel(ModernBertMaskedQModel):
     lm_head = "classifier"
 
 
+class ModernBertTokenQModel(ModernBertSequenceQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+    loader = replace(
+        ModernBertQModel.loader, model_class="gptqmodel.models.ports.modernbert.modeling.ModernBertForTokenClassification",
+    )
+
+
 def modernbert_definition(architectures):
+    if architectures == ["ModernBertForTokenClassification"]:
+        return ModernBertTokenQModel
     if architectures == ["ModernBertForSequenceClassification"]:
         return ModernBertSequenceQModel
     if architectures == ["ModernBertForMaskedLM"]:

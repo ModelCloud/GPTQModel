@@ -47,7 +47,9 @@ def test_modernbert_bidirectional_windows(tmp_path):
 
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-@pytest.mark.parametrize("architecture", ["ModernBertModel", "ModernBertForMaskedLM", "ModernBertForSequenceClassification"])
+@pytest.mark.parametrize("architecture", [
+    "ModernBertModel", "ModernBertForMaskedLM", "ModernBertForSequenceClassification", "ModernBertForTokenClassification",
+])
 def test_modernbert_packed_encoder(tmp_path, method, architecture):
     _, batch = checkpoint(tmp_path, architecture)
     prefix = "" if architecture == "ModernBertModel" else "model."
@@ -100,3 +102,17 @@ def test_modernbert_sequence_pooling(tmp_path, pooling):
     torch.testing.assert_close(actual.loss, expected.loss)
     unpadded = model(input_ids=batch["input_ids"][:1, :5])
     torch.testing.assert_close(actual.logits[:1], unpadded.logits)
+
+
+@torch.inference_mode()
+def test_modernbert_token_predictions(tmp_path):
+    architecture = "ModernBertForTokenClassification"
+    reference, batch = checkpoint(tmp_path, architecture, num_labels=5)
+    model = modernbert_definition([architecture]).loader.load(tmp_path, attn_implementation="eager").eval()
+    labels = (batch["input_ids"] % 5).masked_fill(batch["attention_mask"] == 0, -100)
+    expected = reference(**batch, labels=labels, output_hidden_states=True)
+    actual = model(**batch, labels=labels, output_hidden_states=True)
+    assert actual.logits.shape == (*labels.shape, 5)
+    torch.testing.assert_close(actual.logits, expected.logits)
+    torch.testing.assert_close(actual.loss, expected.loss)
+    torch.testing.assert_close(actual.hidden_states, expected.hidden_states)

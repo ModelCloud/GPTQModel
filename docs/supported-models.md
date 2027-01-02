@@ -5536,6 +5536,9 @@ and prompts for calibration through the checkpoint processor.
 
 ### ModernBERT
 
+`ModernBertForTokenClassification` produces a vector of logits at every input
+position. Use the attention mask to exclude padding when reading predicted tags.
+
 For `ModernBertForSequenceClassification`, supply an attention mask with padded
 batches. The model uses either the first token or the mean over unmasked tokens
 according to `classifier_pooling`. It returns one vector of logits per sequence.
