@@ -47,7 +47,21 @@ class RoFormerMaskedLMQModel(RoFormerEncoderQModel):
     lm_head = "cls.predictions.decoder"
 
 
+class RoFormerSequenceClassificationQModel(RoFormerEncoderQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        RoFormerEncoderQModel.loader,
+        model_class="gptqmodel.models.ports.bert_decoders.roformer.RoFormerForSequenceClassification",
+    )
+    module_tree = RoFormerDecoderQModel.module_tree
+    lm_head = "classifier.out_proj"
+
+
 def roformer_definition(architectures):
+    if architectures == ["RoFormerForSequenceClassification"]:
+        return RoFormerSequenceClassificationQModel
     if architectures == ["RoFormerForMaskedLM"]:
         return RoFormerMaskedLMQModel
     if architectures == ["RoFormerModel"]:

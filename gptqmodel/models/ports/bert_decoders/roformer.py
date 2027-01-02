@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 from torch import nn
 
+from gptqmodel_torch.activations import ACT2FN
+
 from ..native.roberta.modeling_roberta import RobertaModelBase
-from ..runtime import MaskedLMOutput, can_return_tuple
+from ..runtime import MaskedLMOutput, SequenceClassifierOutput, can_return_tuple
 from ..runtime.loss import aligned_cross_entropy
 from .configuration import RoFormerConfig
 from .modeling import BertPredictionHead, _Backbone
@@ -19,9 +21,19 @@ class RoFormerModel(_Backbone):
         super().__init__(config)
 
 
-class RoFormerForMaskedLM(RobertaModelBase):
+class RoFormerModelBase(RobertaModelBase):
     config_class = RoFormerConfig
     base_model_prefix = "roformer"
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.roformer = RoFormerModel(config)
+
+    def get_input_embeddings(self):
+        return self.roformer.get_input_embeddings()
+
+
+class RoFormerForMaskedLM(RoFormerModelBase):
     _tied_weights_keys = {
         "cls.predictions.decoder.weight": "roformer.embeddings.token_embedding.weight",
         "cls.predictions.decoder.bias": "cls.predictions.bias",
@@ -29,13 +41,9 @@ class RoFormerForMaskedLM(RobertaModelBase):
 
     def __init__(self, config):
         super().__init__(config)
-        self.roformer = RoFormerModel(config)
         self.cls = nn.Module()
         self.cls.predictions = BertPredictionHead(config, with_transform=True)
         self.post_init()
-
-    def get_input_embeddings(self):
-        return self.roformer.get_input_embeddings()
 
     def get_output_embeddings(self):
         return self.cls.predictions.decoder
@@ -50,4 +58,37 @@ class RoFormerForMaskedLM(RobertaModelBase):
         return MaskedLMOutput(
             loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
             logits=logits, hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
+
+
+class RoFormerClassificationHead(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        self.dense = nn.Linear(config.hidden_size, config.hidden_size)
+        self.dropout = nn.Dropout(config.hidden_dropout_prob)
+        self.activation = ACT2FN[config.hidden_act]
+        self.out_proj = nn.Linear(config.hidden_size, config.labels)
+
+    def forward(self, hidden_states):
+        pooled = self.dense(self.dropout(hidden_states[:, 0]))
+        return self.out_proj(self.dropout(self.activation(pooled)))
+
+
+class RoFormerForSequenceClassification(RoFormerModelBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.num_labels = config.labels
+        self.classifier = RoFormerClassificationHead(config)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, inputs_embeds=None, labels=None, **kwargs):
+        encoded = self.roformer(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            inputs_embeds=inputs_embeds, **kwargs,
+        )
+        logits = self.classifier(encoded.last_hidden_state)
+        loss = self.loss_function(labels=labels, pooled_logits=logits, config=self.config) if labels is not None else None
+        return SequenceClassifierOutput(
+            loss=loss, logits=logits, hidden_states=encoded.hidden_states, attentions=encoded.attentions,
         )
