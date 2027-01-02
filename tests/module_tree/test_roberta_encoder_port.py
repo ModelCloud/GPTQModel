@@ -30,6 +30,7 @@ from gptqmodel.models.definitions.roberta import (
 from gptqmodel.models.definitions.xlm_roberta import (
     XLMRobertaEncoderQModel,
     XLMRobertaMaskedLMQModel,
+    XLMRobertaQuestionAnsweringQModel,
     XLMRobertaSequenceClassificationQModel,
     XLMRobertaTokenClassificationQModel,
 )
@@ -46,6 +47,7 @@ from gptqmodel.models.ports.native.roberta.modeling_roberta import (
 )
 from gptqmodel.models.ports.xlm_roberta.modeling import (
     XLMRobertaForMaskedLM,
+    XLMRobertaForQuestionAnswering,
     XLMRobertaForSequenceClassification,
     XLMRobertaForTokenClassification,
     XLMRobertaModel,
@@ -66,6 +68,7 @@ _LABELS = {
 _CASES = [
     (RobertaModel, RobertaEncoderQModel, 199),
     (XLMRobertaModel, XLMRobertaEncoderQModel, 199),
+    (XLMRobertaForQuestionAnswering, XLMRobertaQuestionAnsweringQModel, 199),
     (XLMRobertaForTokenClassification, XLMRobertaTokenClassificationQModel, 199),
     (XLMRobertaForSequenceClassification, XLMRobertaSequenceClassificationQModel, 201),
     (XLMRobertaForMaskedLM, XLMRobertaMaskedLMQModel, 204),
@@ -169,8 +172,10 @@ def test_roberta_encoder_reference(tmp_path, checkpoint):
         assert wrapper.model.config.id2label == checkpoint.config.id2label
     if architecture == "RobertaForMultipleChoice":
         options["labels"] = torch.tensor([2, 1])
-    elif architecture == "RobertaForQuestionAnswering":
-        options["start_positions"] = torch.tensor([4, 0])
+    elif isinstance(wrapper, RobertaQuestionAnsweringQModel):
+        # Score the context after the double separator, plus a no-answer example.
+        options["start_positions"] = torch.tensor([5 if checkpoint.config.model_type == "xlm-roberta" else 4, 0])
+        assert wrapper.model(**batch, **options).loss is None
         options["end_positions"] = torch.tensor([5, 0])
     elif architecture in ("RobertaForTokenClassification", "XLMRobertaForTokenClassification"):
         labels = torch.full_like(batch["input_ids"], -100)

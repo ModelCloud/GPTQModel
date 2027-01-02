@@ -8,6 +8,7 @@ from gptqmodel import capabilities as caps
 from .roberta import (
     RobertaEncoderQModel,
     RobertaMaskedLMQModel,
+    RobertaQuestionAnsweringQModel,
     RobertaSequenceClassificationQModel,
     RobertaTokenClassificationQModel,
 )
@@ -54,7 +55,18 @@ class XLMRobertaTokenClassificationQModel(RobertaTokenClassificationQModel):
     )
 
 
+class XLMRobertaQuestionAnsweringQModel(RobertaQuestionAnsweringQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        XLMRobertaEncoderQModel.loader,
+        model_class="gptqmodel.models.ports.xlm_roberta.modeling.XLMRobertaForQuestionAnswering",
+    )
+
+
 XLM_ROBERTA_TASKS = {
+    "XLMRobertaForQuestionAnswering": XLMRobertaQuestionAnsweringQModel,
     "XLMRobertaForTokenClassification": XLMRobertaTokenClassificationQModel,
     "XLMRobertaForSequenceClassification": XLMRobertaSequenceClassificationQModel,
     "XLMRobertaModel": XLMRobertaEncoderQModel,

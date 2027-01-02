@@ -754,6 +754,11 @@ one label vector per subword. Align `labels` with the tokenized input and
 use `-100` for positions to ignore in the loss. GPTQ and AWQ leave the
 token classifier in floating point.
 
+For `XLMRobertaForQuestionAnswering`, encode questions with their contexts
+as `text_pair`. Read `start_logits` and `end_logits` over the combined input.
+Provide both `start_positions` and `end_positions` for loss. The two-output
+span projection stays in floating point during GPTQ and AWQ quantization.
+
 For `XLMRobertaForMaskedLM`, tokenize text containing `<mask>` and read
 `model(**inputs).logits` at each masked position for vocabulary scores.
 Pass the original token IDs as `labels` at those positions and `-100`
