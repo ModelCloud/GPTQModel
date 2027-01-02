@@ -15,8 +15,8 @@ from gptqmodel import (
     HubConfig,
     PlacementConfig,
 )
-from gptqmodel.models.definitions.mobilebert import MobileBertQModel, mobilebert_definition
-from gptqmodel.models.ports.mobilebert.modeling import MobileBertModel
+from gptqmodel.models.definitions.mobilebert import MobileBertMaskedQModel, MobileBertQModel, mobilebert_definition
+from gptqmodel.models.ports.mobilebert.modeling import MobileBertForMaskedLM, MobileBertModel
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
@@ -28,14 +28,18 @@ def test_mobilebert_selection():
 
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-def test_mobilebert_reload(tmp_path, method):
+@pytest.mark.parametrize("native,definition", [
+    (MobileBertModel, MobileBertQModel),
+    (MobileBertForMaskedLM, MobileBertMaskedQModel),
+])
+def test_mobilebert_reload(tmp_path, method, native, definition):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
     config = oracle.MobileBertConfig(
         vocab_size=64, hidden_size=32, embedding_size=16, intra_bottleneck_size=16,
         num_hidden_layers=2, num_attention_heads=4, intermediate_size=64, max_position_embeddings=32,
         num_feedforward_networks=2, classifier_activation=True, attn_implementation="eager",
     )
-    reference = oracle.MobileBertModel(config).eval()
+    reference = getattr(oracle, native.__name__)(config).eval()
     reference.save_pretrained(tmp_path)
     write_tiny_tokenizer(tmp_path)
     cpu = PlacementConfig(device="cpu")
@@ -43,9 +47,11 @@ def test_mobilebert_reload(tmp_path, method):
     batch = {"input_ids": ids, "attention_mask": ids.ne(0).long(), "token_type_ids": torch.tensor([[0, 0, 0, 1, 1, 1]] * 2)}
     options = {"backend": BACKEND.TORCH, "hub": HubConfig(offline=True), "attn": EagerAttn()}
     dense = GPTQModel.load(tmp_path, placement=cpu, dtypes=DtypeConfig(compute=torch.float32), **options)
-    assert type(dense.model) is MobileBertModel
+    assert type(dense.model) is native
     with torch.no_grad():
         flags = {"output_attentions": True, "output_hidden_states": True}
+        if native is MobileBertForMaskedLM:
+            flags["labels"] = ids.masked_fill(ids.ne(3), -100)
         torch.testing.assert_close(dict(dense.model(**batch, **flags)), dict(reference(**batch, **flags)))
     quant = method(bits=4, group_size=16, placement=cpu, fallback=None)
     options["dtypes"] = DtypeConfig(compute=torch.bfloat16)
@@ -53,13 +59,19 @@ def test_mobilebert_reload(tmp_path, method):
     wrapper.quantize(CalibrationConfig(dataset=[batch], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     wrapper.save(tmp_path / "packed")
     packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
-    assert type(packed) is MobileBertQModel
+    assert type(packed) is definition
+    prefix = "" if native is MobileBertModel else "mobilebert."
+    if native is MobileBertForMaskedLM:
+        head = packed.model.cls.predictions
+        assert head.decoder.weight is packed.model.get_input_embeddings().weight
+        assert head.decoder.bias is head.bias
+        torch.testing.assert_close(head.dense.weight, reference.cls.predictions.dense.weight.bfloat16(), rtol=0, atol=0)
     leaves = (
         "bottleneck.input.dense", "bottleneck.attention.dense", "attention.self.q", "attention.self.k",
         "attention.self.v", "attention.output.out", "ffn.0.intermediate.up", "ffn.0.output.down",
         "intermediate.up", "output.down", "output.bottleneck.dense",
     )
-    targets = {f"encoder.layer.{i}.{leaf}" for i in range(2) for leaf in leaves}
+    targets = {f"{prefix}encoder.layer.{i}.{leaf}" for i in range(2) for leaf in leaves}
     assert {k for k, layer in packed.model.named_modules() if isinstance(layer, BaseQuantLinear)} == targets
     with torch.inference_mode():
         torch.testing.assert_close(dict(packed(**batch)), dict(wrapper(**batch)), atol=0, rtol=0)

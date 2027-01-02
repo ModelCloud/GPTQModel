@@ -2160,6 +2160,10 @@ transformer stage are packed. The atrous pyramid and pixel classifier stay dense
 
 ### MobileBERT encoder
 
+For masked language modeling, load a `MobileBertForMaskedLM` export with the prediction head.
+Only the first part of the vocabulary projection shares the input embedding table.
+Both that table and the additional prediction weights stay dense.
+
 Use a standalone `MobileBertModel` export of `google/mobilebert-uncased` with its tokenizer.
 The shared query and key bottleneck operates on narrower features than the value projection.
 GPTQ and AWQ pack all 15 projections per layer with the default four feed-forward networks.
