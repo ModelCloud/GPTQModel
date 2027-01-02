@@ -1057,14 +1057,19 @@ class AQLM:
             for codebook_index in range(num_codebooks):
                 selected = codebooks64[codebook_index].index_select(0, codes_chunk[:, :, codebook_index].reshape(-1))
                 unscaled.add_(selected.reshape(rows, num_groups, in_group_size))
+                del selected
             decoded = (unscaled * scales64[start:stop, None, None]).reshape(rows, in_features)
+            del unscaled
             # Convert only the current row block to FP64 instead of keeping a
             # full FP64 copy of the source weight alive through scoring.
             error = decoded - weight[start:stop].to(torch.float64)
+            del decoded
             if hessian is None:
                 total = total + (error * error).sum()
             else:
                 total = total + (error * (error @ hessian)).sum()
+            # Only the scalar total needs to survive into the next row block.
+            del error
         return float(total / float(out_features))
 
     # ------------------------------------------------------------------
