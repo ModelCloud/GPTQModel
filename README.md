@@ -874,7 +874,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | Whisper audio-to-text, standalone decoder and audio classification | `whisper` |
 | T5 and FLAN-T5 | `t5` |
 | [mT5](docs/supported-models.md#t5-flan-t5-and-mt5) | `mt5` |
-| UMT5 | `umt5` |
+| [UMT5](docs/supported-models.md#umt5) | `umt5` |
 | [Switch Transformers](docs/supported-models.md#switch-transformers) | `switch_transformers` |
 | [Longformer](docs/supported-models.md#longformer) | `longformer` |
 | LongT5 Local and Transient-Global | `longt5` |

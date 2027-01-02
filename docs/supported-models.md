@@ -368,7 +368,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Whisper audio-to-text, standalone decoder and audio classification | `whisper` |
 | T5 and FLAN-T5 | `t5` |
 | [mT5](#t5-flan-t5-and-mt5) | `mt5` |
-| UMT5 | `umt5` |
+| [UMT5](#umt5) | `umt5` |
 | [Switch Transformers](#switch-transformers) | `switch_transformers` |
 | [Longformer](#longformer) | `longformer` |
 | LongT5 Local and Transient-Global | `longt5` |
@@ -6973,6 +6973,11 @@ continuation counts assignments among its new decoder positions. A full
 prefix replay counts all positions supplied in that call.
 
 ### UMT5
+
+For `UMT5Model` checkpoints, supply `input_ids` and `decoder_input_ids` with
+their respective attention masks. Read encoder features from
+`encoder_last_hidden_state` and decoder features from `last_hidden_state`.
+Use `UMT5ForConditionalGeneration` checkpoints for generation.
 
 UMT5 uses a learned relative attention bias table in each encoder and decoder
 self-attention layer. GPTQ and plain AWQ pack eleven decoder linears per block
