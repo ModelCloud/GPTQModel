@@ -20,12 +20,12 @@ from gptqmodel import (
     PlacementConfig,
 )
 from gptqmodel.models.auto import select_model_definition
-from gptqmodel.models.definitions.mbart import MBartTranslationQModel
+from gptqmodel.models.definitions.mbart import MBartClassificationQModel, MBartTranslationQModel
 from gptqmodel.models.definitions.seq_decoders import MBartQModel
 from gptqmodel.models.local import local_model_loader_for_config
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.mbart.checkpoint import checkpoint_key
-from gptqmodel.models.ports.mbart.modeling import MBartForConditionalGeneration
+from gptqmodel.models.ports.mbart.modeling import MBartForConditionalGeneration, MBartForSequenceClassification
 from gptqmodel.models.ports.seq_decoders.configuration import MBartConfig
 from gptqmodel_torch.tokenization.legacy_mbart import MBartTokenizer
 from gptqmodel_torch.tokenization.legacy_mbart50 import MBart50Tokenizer
@@ -72,6 +72,7 @@ def test_mbart_release_inventory_and_decoder_plan(vocab, digest):
 
 @pytest.mark.parametrize(("options", "definition"), [
     ({}, MBartTranslationQModel),
+    ({"architectures": ["MBartForSequenceClassification"]}, MBartClassificationQModel),
     ({"architectures": ["MBartForCausalLM"]}, MBartQModel),
     ({"is_encoder_decoder": False, "is_decoder": True}, MBartQModel),
 ])
@@ -198,3 +199,59 @@ def test_mbart_paired_translation_round_trip(tmp_path, method, tokenizer_class):
     options = {"forced_bos_token_id": target} if is_mbart50 else {"decoder_start_token_id": target}
     result = packed.generate(**inputs, max_new_tokens=4, **options)
     assert result[0, 1 if is_mbart50 else 0].item() == target
+
+
+@torch.inference_mode()
+def test_mbart_classifier_final_eos():
+    reference = pytest.importorskip("transformers", minversion="5.26.0")
+    options = _settings(architectures=["MBartForSequenceClassification"], num_labels=3, attn_implementation="eager")
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(43)
+        oracle = reference.MBartForSequenceClassification(reference.MBartConfig(**options)).eval()
+        model = MBartForSequenceClassification(MBartConfig(**options)).eval()
+    model.load_state_dict({checkpoint_key(k): v for k, v in oracle.state_dict().items()}, strict=True)
+    ids = torch.tensor([[4, 2, 6, 2, 54], [7, 2, 2, 54, 1]])
+    batch = {"input_ids": ids, "attention_mask": ids.ne(1).long(), "labels": torch.tensor([0, 2])}
+    expected = oracle(**batch)
+    actual = model(**batch)
+    torch.testing.assert_close(actual.logits, expected.logits)
+    torch.testing.assert_close(actual.loss, expected.loss)
+    torch.testing.assert_close(actual.encoder_last_hidden_state, expected.encoder_last_hidden_state)
+    for invalid in (ids[:, :1], ids[:, :3]):
+        with pytest.raises(ValueError, match="EOS"):
+            model(invalid)
+
+
+@pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
+@pytest.mark.parametrize("tied", [True, False])
+def test_mbart_classifier_reload(tmp_path, method, tied):
+    _write_checkpoint(tmp_path, model_type="mbart", tokenizer_class="MBartTokenizer")
+    config = MBartConfig(**_settings(architectures=["MBartForSequenceClassification"], num_labels=3, tie_word_embeddings=tied))
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(43)
+        original = MBartForSequenceClassification(config).eval()
+    original.save(tmp_path)
+    cpu = PlacementConfig(device="cpu")
+    recipe = method(bits=4, group_size=16, placement=cpu, fallback=None)
+    options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH}
+    wrapped = GPTQModel.load(tmp_path, quantization=recipe, **options)
+    assert type(wrapped) is MBartClassificationQModel
+    assert MBartClassificationQModel.module_tree == MBartTranslationQModel.module_tree
+    wrapped.tokenizer.tokenizer.src_lang = "en_XX"
+    rows = [wrapped.tokenizer(text, return_tensors="pt") for text in ("hello world", "hello!", "world!")]
+    wrapped.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    wrapped.save(tmp_path / "packed")
+    exported = json.loads((tmp_path / "packed" / "config.json").read_text())
+    assert exported["tie_word_embeddings"] is tied
+    model = GPTQModel.load(tmp_path / "packed", placement=cpu, **options).model
+    assert isinstance(model, MBartForSequenceClassification)
+    assert (model.get_decoder().token_embedding.weight is model.get_encoder().token_embedding.weight) == tied
+    assert sum(hasattr(module, "qweight") for module in model.modules()) == 20
+    for layer in model.get_decoder().layers:
+        assert sum(hasattr(module, "qweight") for module in layer.modules()) == 10
+    for name, weight in model.classification_head.state_dict().items():
+        torch.testing.assert_close(weight, original.classification_head.state_dict()[name].to(weight), atol=0, rtol=0)
+    with torch.inference_mode():
+        before, after = wrapped.model(**rows[0]), model(**rows[0])
+        assert after.logits.shape == (1, 3)
+        torch.testing.assert_close(after.logits, before.logits, atol=0, rtol=0)

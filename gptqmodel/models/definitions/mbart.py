@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Quantize mBART translations using paired source and target batches."""
+"""Quantize the mBART decoder for translation and sequence classification."""
+
+from dataclasses import replace
 
 from gptqmodel import capabilities as caps
 from gptqmodel_torch.checkpoint_keys import BART_SHARED_EMBEDDING_ALIASES
@@ -42,7 +44,21 @@ class MBartTranslationQModel(BaseQModel):
         return []
 
 
+class MBartClassificationQModel(MBartTranslationQModel):
+    TRAITS = frozenset({caps.TRAIT.ENCODER_DECODER})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        MBartTranslationQModel.loader,
+        model_class="gptqmodel.models.ports.mbart.modeling.MBartForSequenceClassification",
+    )
+    # There is no vocabulary projection. The embedding tie joins the two stacks.
+    lm_head = None
+
+
 def mbart_definition(architectures, is_encoder_decoder):
+    if architectures == ["MBartForSequenceClassification"]:
+        return MBartClassificationQModel
     if architectures == ["MBartForConditionalGeneration"] or (not architectures and is_encoder_decoder):
         return MBartTranslationQModel
     return MBartQModel

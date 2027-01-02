@@ -2768,7 +2768,8 @@ def ModelWriter(cls):
             # distinct head (#4799). A packed head cannot be tied to the input
             # embedding, and the loader resolves that pair as untied, so
             # recording `true` would make the saved checkpoint unloadable.
-            resolved_tie = lm_head_is_tied(self.model, self.lm_head)
+            # Without a vocabulary head, the flag can tie encoder and decoder input tables.
+            resolved_tie = lm_head_is_tied(self.model, self.lm_head) if self.lm_head else None
             if resolved_tie is not None:
                 tie_word_embeddings = resolved_tie
             if isinstance(output_head, BaseQuantLinear):
@@ -2888,7 +2889,7 @@ def ModelWriter(cls):
         # embedding, and the loader resolves that pair as untied, so persist
         # the resolved decision or the saved checkpoint cannot be reloaded
         # (#4799, #9666).
-        resolved_tie = lm_head_is_tied(self.model, self.lm_head)
+        resolved_tie = lm_head_is_tied(self.model, self.lm_head) if self.lm_head else None
         if resolved_tie is not None:
             config.tie_word_embeddings = resolved_tie
         output_embeddings = self.get_output_embeddings() if callable(
