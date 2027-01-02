@@ -19,7 +19,7 @@ from gptqmodel import (
 from gptqmodel.models.definitions.fnet import FNetQModel, fnet_definition
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.bert.checkpoint import checkpoint_key
-from gptqmodel.models.ports.fnet.modeling import FNetConfig, FNetModel
+from gptqmodel.models.ports.fnet.modeling import FNetConfig, FNetForMaskedLM, FNetModel
 from gptqmodel.models.ports.native.auto import NativeModel
 
 
@@ -69,22 +69,40 @@ def test_fnet_features(tmp_path):
     torch.testing.assert_close(model(**batch, return_dict=False), reference(**batch, return_dict=False))
 
 
+@torch.inference_mode()
+def test_fnet_masked_lm(tmp_path):
+    reference, batch = checkpoint(tmp_path, "FNetForMaskedLM")
+    model = fnet_definition(["FNetForMaskedLM"]).loader.load(tmp_path).eval()
+    labels = torch.full_like(batch["input_ids"], -100)
+    labels[:, 1] = batch["input_ids"][:, 1]
+    batch["input_ids"][:, 1] = 4
+    expected = reference(**batch, labels=labels, output_hidden_states=True)
+    actual = model(**batch, labels=labels, output_hidden_states=True, return_dict=False)
+    torch.testing.assert_close(actual, expected.to_tuple())
+
+
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-def test_fnet_packed(tmp_path, method):
-    reference, batch = checkpoint(tmp_path)
+@pytest.mark.parametrize("architecture", [FNetModel, FNetForMaskedLM])
+def test_fnet_packed(tmp_path, method, architecture):
+    reference, batch = checkpoint(tmp_path, architecture.__name__)
     cpu = PlacementConfig(device="cpu")
     options = {
         "backend": BACKEND.TORCH, "hub": HubConfig(offline=True), "dtypes": DtypeConfig(compute=torch.bfloat16),
     }
     quant = method(bits=4, group_size=16, placement=cpu, fallback=None)
     wrapped = GPTQModel.load(tmp_path, quantization=quant, **options)
-    assert isinstance(wrapped, FNetQModel)
+    assert type(wrapped) is fnet_definition([architecture.__name__])
     wrapped.quantize(CalibrationConfig(dataset=[batch], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     wrapped.save(tmp_path / "packed")
     packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **options)
-    assert isinstance(packed.model, FNetModel)
+    assert isinstance(packed.model, architecture)
+    prefix = "" if architecture is FNetModel else "fnet."
+    if architecture is FNetForMaskedLM:
+        decoder = packed.model.get_output_embeddings()
+        assert decoder.weight is packed.model.get_input_embeddings().weight
+        assert decoder.bias is packed.model.cls.predictions.bias
     targets = {name for name, mod in packed.model.named_modules() if hasattr(mod, "qweight")}
-    assert targets == {f"encoder.layer.{i}.{leaf}" for i in range(2) for leaf in ("intermediate.up", "output.down")}
+    assert targets == {f"{prefix}encoder.layer.{i}.{leaf}" for i in range(2) for leaf in ("intermediate.up", "output.down")}
     weights = packed.model.state_dict()
     for key, value in reference.state_dict().items():
         owner = checkpoint_key(key)

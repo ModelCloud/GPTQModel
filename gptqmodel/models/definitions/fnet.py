@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import replace
+
 from gptqmodel import capabilities as caps
 
 from ..base import BaseQModel
@@ -31,7 +33,19 @@ class FNetQModel(BaseQModel):
     lm_head = None
 
 
+class FNetMaskedLMQModel(FNetQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = frozenset()
+
+    loader = replace(FNetQModel.loader, model_class="gptqmodel.models.ports.fnet.modeling.FNetForMaskedLM")
+    module_tree = ["fnet", *FNetQModel.module_tree]
+    calibration_device_modules = ("fnet.embeddings",)
+    lm_head = "cls.predictions.decoder"
+
+
 def fnet_definition(architectures):
+    if architectures == ["FNetForMaskedLM"]:
+        return FNetMaskedLMQModel
     if not architectures or architectures == ["FNetModel"]:
         return FNetQModel
     raise ValueError(f"Unsupported FNet architecture {architectures}")

@@ -2384,6 +2384,11 @@ choosing between the two plans.
 
 ### FNet encoder
 
+For a standalone `FNetForMaskedLM` export, include `[MASK]` in the input
+and inspect `logits` at the masked positions. Use `-100` for labels to
+exclude from the loss. The masked prediction head stays dense and shares
+the input embedding weights by default.
+
 Use a standalone `FNetModel` export of [Google FNet Base](https://huggingface.co/google/fnet-base),
 including the pooler and tokenizer assets. The original pretraining checkpoint
 has a separate task head. Read `last_hidden_state` for token features and
