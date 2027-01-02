@@ -550,7 +550,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [CTRL language modeling and sequence classification](docs/supported-models.md#ctrl-sequence-classification) | `ctrl` |
 | [ALBERT encoder, masked LM, classification, question answering and multiple choice](docs/supported-models.md#albert-encoder) | `albert` |
 | [ConvBERT encoder, masked LM and sequence classification](docs/supported-models.md#convbert-encoder) | `convbert` |
-| DeBERTa-v2 encoder and masked language modeling (non-convolutional DeBERTa-v3 checkpoints, eager attention) | `deberta-v2` |
+| DeBERTa-v2 encoder, sequence classification and masked language modeling (non-convolutional DeBERTa-v3 checkpoints, eager attention) | `deberta-v2` |
 | [DistilBERT encoder, masked language modeling, classification, question answering and multiple choice](docs/supported-models.md#distilbert-encoder) | `distilbert` |
 | Data2Vec Text | `data2vec-text` |
 | DBRX | `dbrx` |

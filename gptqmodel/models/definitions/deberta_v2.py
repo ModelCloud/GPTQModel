@@ -54,7 +54,19 @@ class DebertaV2MaskedQModel(DebertaV2TaskQModel):
     )
 
 
+class DebertaV2SequenceQModel(DebertaV2TaskQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.EAGER
+
+    loader = replace(
+        DebertaV2QModel.loader,
+        model_class="gptqmodel.models.ports.deberta_v2.modeling.DebertaV2ForSequenceClassification",
+    )
+
+
 def deberta_v2_definition(architectures):
+    if architectures == ["DebertaV2ForSequenceClassification"]:
+        return DebertaV2SequenceQModel
     if architectures == ["DebertaV2ForMaskedLM"]:
         return DebertaV2MaskedQModel
     if not architectures or architectures == ["DebertaV2Model"]:
