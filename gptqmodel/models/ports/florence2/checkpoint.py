@@ -29,6 +29,8 @@ _VISION_LAYER = {
 
 
 def checkpoint_key(name):
+    if name.startswith(("vision_tower.", "multi_modal_projector.", "language_model.")):
+        name = "model." + name
     if name.startswith("model.vision_tower.stages."):
         return name.replace(".attention_conv.", ".attn_conv.").replace(".self_attn.qkv.", ".self_attn.fused_qkv.")
     if name.startswith("model.language_model."):

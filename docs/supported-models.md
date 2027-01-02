@@ -756,6 +756,13 @@ projections per layer. The image tower and BART encoder retain floating-point
 weights. The original Microsoft release uses a separate DaViT tensor layout.
 [Base](https://huggingface.co/florence-community/Florence-2-base) · [Base FT](https://huggingface.co/florence-community/Florence-2-base-ft)
 
+For encoder and decoder features, load a `Florence2Model` checkpoint with
+`GPTQModel.load(path)`. Pass the processed image and prompt to the model
+with `decoder_input_ids` for the target sequence. The result contains
+`encoder_last_hidden_state` for the source and `last_hidden_state` for the
+decoder. Omitting decoder IDs starts the decoder with one token. For text
+generation, use the conditional generation checkpoint as shown below.
+
 ```python
 from gptqmodel import PlacementConfig, GPTQModel
 from PIL import Image

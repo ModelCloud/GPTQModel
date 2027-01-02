@@ -402,7 +402,7 @@ from .definitions.git import GitQModel  # noqa: E402
 from .definitions.blip import BlipFeaturesQModel, BlipQModel, BlipRetrievalQModel, BlipTextQModel, BlipVisionQModel, BlipVQAQModel  # noqa: E402
 from .definitions.kosmos2 import Kosmos2QModel  # noqa: E402
 from .definitions.kosmos25 import Kosmos25QModel  # noqa: E402
-from .definitions.florence2 import Florence2QModel  # noqa: E402
+from .definitions.florence2 import Florence2FeaturesQModel, Florence2QModel  # noqa: E402
 from .definitions.fastvlm import FastVlmQModel  # noqa: E402
 from .definitions.pp_chart2table import PPChart2TableQModel  # noqa: E402
 from .definitions.pp_formulanet import PPFormulaNetQModel  # noqa: E402
@@ -1394,6 +1394,8 @@ def select_model_definition(model_type: str, config) -> type:
     # Unsupported model types use BaseQModel and fail closed unless the caller
     # supplies an explicit model definition/module tree.
     definition = MODEL_MAP_CASEFOLD.get(model_type, BaseQModel)
+    if model_type == "florence2" and getattr(config, "architectures", None) == ["Florence2Model"]:
+        return Florence2FeaturesQModel
     if model_type == "hrm_text" and getattr(config, "prefix_lm", True) is False:
         return HrmTextCausalQModel
 
