@@ -2409,7 +2409,28 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
         *,
         smooth: SmoothMethod | None = None,
     ) -> torch.Tensor:
-        weight = to_cpu(self._weight_to_matrix(linear), dtype=torch.float32)
+        source = self._weight_to_matrix(linear)
+        # Stage FP32 only for the rows the NumPy packer is about to consume.
+        # Smoothing, padding and MLX retain their whole-matrix preparation.
+        if (
+            smooth is None
+            and source.device.type == "cpu"
+            and source.dtype in (torch.float16, torch.bfloat16)
+            and source.ndim == 2
+            and source.shape[1] == self.padded_in_features
+            and source.numel() > _GGUF_PACK_CHUNK_ELEMENTS
+            and not _mlx_quantization_available()
+        ):
+            chunk_rows = max(1, _GGUF_PACK_CHUNK_ELEMENTS // source.shape[1])
+            packed = np.empty((source.shape[0], self._bytes_per_row()), dtype=np.uint8)
+            for start in range(0, source.shape[0], chunk_rows):
+                rows = source[start:start + chunk_rows]
+                weight = to_cpu(rows, dtype=torch.float32).contiguous()
+                packed[start:start + chunk_rows] = _gguf_quantize(weight.numpy(), self.gguf_tensor_qtype)
+                del weight
+            return torch.from_numpy(packed)
+
+        weight = to_cpu(source, dtype=torch.float32)
         weight = _apply_optional_smoother(
             weight,
             smooth=smooth,
