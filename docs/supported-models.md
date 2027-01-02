@@ -2132,6 +2132,13 @@ segmentation head. For GPTQ and plain AWQ use single-image processor outputs
 as calibration rows and group size 16. Only the 18 projections of the last
 transformer stage are packed. The atrous pyramid and pixel classifier stay dense.
 
+### MobileBERT encoder
+
+Use a standalone `MobileBertModel` export of `google/mobilebert-uncased` with its tokenizer.
+The shared query and key bottleneck operates on narrower features than the value projection.
+GPTQ and AWQ pack all 15 projections per layer with the default four feed-forward networks.
+AWQ folds the value projection into the attention output. The embedding projection stays dense.
+
 ### MobileViT XX-Small
 
 [Apple MobileViT XX-Small](https://huggingface.co/apple/mobilevit-xx-small/tree/6703997f9e940e312a04b8b7c26463d631c0d1f8)

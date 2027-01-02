@@ -431,6 +431,7 @@ from .definitions.sam2 import Sam2QModel, Sam2VisionQModel  # noqa: E402
 from .definitions.seggpt import SegGptFeaturesQModel, SegGptQModel  # noqa: E402
 from .definitions.vitmatte import VitMatteQModel  # noqa: E402
 from .definitions.vitpose import VitPoseBackboneQModel, VitPoseQModel  # noqa: E402
+from .definitions.mobilebert import MobileBertQModel, mobilebert_definition  # noqa: E402
 from .definitions.mobilevit import MobileViTQModel, mobilevit_definition  # noqa: E402
 from .definitions.levit import LevitQModel, levit_definition  # noqa: E402
 from .definitions.cvt import CvtFeaturesQModel, CvtQModel  # noqa: E402
@@ -672,6 +673,7 @@ MODEL_MAP = {
     "vitmatte": VitMatteQModel,
     "vitpose": VitPoseQModel,
     "vitpose_backbone": VitPoseBackboneQModel,
+    "mobilebert": MobileBertQModel,
     "mobilevit": MobileViTQModel,
     "levit": LevitQModel,
     "cvt": CvtQModel,
@@ -1558,6 +1560,7 @@ DEFINITION_ROUTES = {
     }),
     "mbart": lambda key, config, heads, default: mbart_definition(heads, config.is_encoder_decoder),
     "megatron-bert": by_head(megatron_bert_definition),
+    "mobilebert": by_head(mobilebert_definition),
     "mobilevit": by_head(mobilevit_definition),
     "modernbert-decoder": by_head(modernbert_decoder_definition),
     "openai-gpt": exact_head({

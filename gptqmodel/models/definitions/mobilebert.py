@@ -1,0 +1,54 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+from gptqmodel import capabilities as caps
+
+from ..base import AWQFoldDeclaration, BaseQModel
+from ..local import LocalModelLoader
+from ..ports.bert.checkpoint import checkpoint_key
+
+
+def _tree(count):
+    return {
+        "bottleneck.input": ("dense:0:in=wide",),
+        "bottleneck.attention": ("dense:0:in=wide",),
+        "attention.self": ("q:0:in=shared", "k:0:in=shared", "v:1:in=wide"),
+        "attention.output": ("out:0",),
+        **{f"ffn.{i}": {"intermediate": ("up:0:nosrc",), "output": ("down:0",)} for i in range(count - 1)},
+        "intermediate": ("up:0:nosrc",),
+        "output": ("down:0",),
+        "output.bottleneck": ("dense:0:nosrc",),
+    }
+
+
+class MobileBertQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.SDPA
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.mobilebert.modeling.MobileBertConfig",
+        model_class="gptqmodel.models.ports.mobilebert.modeling.MobileBertModel",
+        checkpoint_key_for_load=checkpoint_key,
+    )
+    checkpoint_key_for_load = staticmethod(checkpoint_key)
+    checkpoint_key_for_lazy_load = checkpoint_key_for_load
+    module_tree = ["encoder", "layer", "#", _tree(4)]
+    calibration_inputs = "tensor_kwargs"
+    CAPTURE_DERIVE_POSITION_IDS = False
+    calibration_device_modules = ("embeddings",)
+    lm_head = "pooler.dense"
+
+    @classmethod
+    def _resolve_effective_module_tree(cls, model, quantization, detector=None):
+        tree = super()._resolve_effective_module_tree(model, quantization, detector=detector)
+        if getattr(model, "config", None) is not None:
+            tree[-1] = _tree(model.config.num_feedforward_networks)
+        return tree
+
+    def awq_fold_declarations(self, layer):
+        return [AWQFoldDeclaration("attention.self.v", "attention.output.out")]
+
+
+def mobilebert_definition(architectures):
+    if not architectures or architectures == ["MobileBertModel"]:
+        return MobileBertQModel
+    raise ValueError(f"Unsupported MobileBERT architecture: {architectures}")

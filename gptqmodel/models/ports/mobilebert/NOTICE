@@ -1,0 +1,3 @@
+MobileBERT by Sun et al. (https://arxiv.org/abs/2004.02984).
+Independent implementation checked against google/mobilebert-uncased
+and Transformers 5.26 as a black-box reference.
