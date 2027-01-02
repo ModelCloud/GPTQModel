@@ -649,6 +649,11 @@ requires `is_decoder=true`. For an encoder, use
 `inputs = model.tokenizer(texts, padding=True, return_tensors="pt")` and
 read `model(**inputs).last_hidden_state`. Pass `text_pair` for paired inputs.
 
+For an `ElectraForMaskedLM` generator, include `[MASK]` in the text and read
+`model(**inputs).logits` at the masked positions. Labels align with the input
+tokens. Set unscored labels to `-100`. The generator prediction transform
+and vocabulary projection remain dense by default.
+
 For calibration, provide token IDs, padding masks and any segment IDs. GPTQ
 and AWQ pack six linear projections per encoder layer. The input embeddings,
 optional embedding projection and layer normalization stay dense. AWQ can
