@@ -58,7 +58,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Dots1 / Dots3 Note | `dots1`, `dots3_note`, `dots3_note_text` |
 | Dots OCR | `dots_ocr` |
 | Dream | `dream` |
-| ELECTRA | `electra` |
+| [ELECTRA](#electra) | `electra` |
 | Emu3 token decoder | `Emu3`, `emu3_text_model` |
 | Ergo | `ergo` |
 | SDAR 1.7B Chat | `sdar` |
@@ -605,6 +605,19 @@ flowchart TD
 The MLA cache owns normalized latents, rotary keys and index keys. The decoded
 `wkv_b` weight is local to the current forward. Released and legacy tensor
 names are resolved when loading, and exports use canonical tensor paths.
+
+### ELECTRA
+
+Use `model = GPTQModel.load(path)` with a standalone `ElectraModel` checkpoint
+for bidirectional token features. The existing `ElectraForCausalLM` route
+requires `is_decoder=true`. For an encoder, use
+`inputs = model.tokenizer(texts, padding=True, return_tensors="pt")` and
+read `model(**inputs).last_hidden_state`. Pass `text_pair` for paired inputs.
+
+For calibration, provide token IDs, padding masks and any segment IDs. GPTQ
+and AWQ pack six linear projections per encoder layer. The input embeddings,
+optional embedding projection and layer normalization stay dense. AWQ can
+fold value projection scales into the attention output projection.
 
 ### Persimmon
 
