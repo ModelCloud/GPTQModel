@@ -37,6 +37,11 @@ from .bitblas import (
 )
 
 
+# A 6 MiB decode tile overlaps with at most 1.5 MiB of narrowed codes
+# for typical layer widths, while keeping host transfers large.
+_AWQ_HOST_DECODE_BYTES = 6 << 20
+
+
 def _awq_reverse_shifts(device: torch.device, bits: int) -> torch.Tensor:
     return torch.tensor(
         [bits * lane for lane in AWQ_REVERSE_ORDER],
@@ -150,14 +155,9 @@ def _unpack_awq_codes_chunked(
         )
         codes_per_word = 32 // bits
         words = qtensor.shape[1]
-        chunk_words = max(
-            1,
-            min(
-                words,
-                BITBLAS_REPACK_CHUNK_BYTES
-                // max(1, rows * codes_per_word * 4),
-            ),
-        )
+        stream_to_host = qtensor.is_cuda and out.device.type == "cpu"
+        tile_bytes = _AWQ_HOST_DECODE_BYTES if stream_to_host else BITBLAS_REPACK_CHUNK_BYTES
+        chunk_words = max(1, min(words, tile_bytes // max(1, rows * codes_per_word * 4)))
         for word_start in range(0, words, chunk_words):
             word_stop = min(words, word_start + chunk_words)
             codes = _unpack_columnwise(
@@ -168,11 +168,13 @@ def _unpack_awq_codes_chunked(
             )
             col_start = word_start * codes_per_word
             col_stop = word_stop * codes_per_word
-            # Release the wide decode tile before allocating the contiguous
-            # transpose for transfer. Only the narrowed codes are needed now.
             narrow = codes.to(torch.int8)
             del codes
-            out[col_start:col_stop].copy_(narrow.t().contiguous())
+            # Queue intermediate D2H copies on the producer stream. The
+            # blocking tail makes all host rows ready for weight_transform.
+            out[col_start:col_stop].copy_(
+                narrow.t().contiguous(), non_blocking=stream_to_host and word_stop < words
+            )
             del narrow
         return out
 
