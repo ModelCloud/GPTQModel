@@ -215,6 +215,11 @@ forward-path hits that discover model geometry or select a module.
    - **Cache rollback.** For ports that restore caller state on failure,
      [test the supported cache implementations](../gptqmodel-regression-test-design/references/failure-and-concurrency.md#kv-cache-rollback)
      through a failed update and retry on the same object.
+     For beam search, [change cache rows](../gptqmodel-regression-test-design/references/state.md#cache-row-selection-and-rollback)
+     before continuation and any supported rollback.
+   - **Batched media.** Trace [complete projected groups](../gptqmodel-regression-test-design/references/model-ports.md#projected-media-across-prompt-rows)
+     into each prompt. For variable-resolution towers, test [interpolation during capture](../gptqmodel-regression-test-design/references/configuration-and-replay.md#vision-interpolation-during-calibration)
+     through each wrapper that selects the encoder.
    - **Module ownership.** When changing a base class, wrapper or registered
      name, check inherited properties and class defaults against the actual
      owner. Exercise token-ID lookup after a supported embedding replacement

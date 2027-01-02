@@ -238,6 +238,23 @@ A one-token step or an explicit mask can suppress the faulty causal branch.
   valid logits unchanged. Compare each padded row to its trimmed run, as in
   the [Florence-2 and BART tests](../../../../tests/module_tree/test_florence2_port.py).
 
+#### Projected media across prompt rows
+
+A flattened scatter can consume exactly the right number of features while
+putting part of one clip in another prompt. Derive each indivisible group's
+length from the fixture after projection. Count valid frames for
+[padded audio](../../../../tests/test_omniasr_local_port.py). For
+[images with crops](../../../../tests/test_step5_cleanroom.py), include
+the overview and every crop in one group. Check each modality separately.
+
+Use two distinguishable groups of lengths `[3, 5]`. Start with matching
+placeholder counts, then move one placeholder across rows to get `[4, 4]`.
+Assert the total still matches and the port rejects the split before the
+decoder runs. Where grouping is supported, accept `[0, 8]` to catch a guard
+that requires one group per row. Compare the inserted embeddings on valid
+rows with separately projected groups in source order. Exercise explicit
+positions and generation prefill when they have their own insertion paths.
+
 #### Generation and labeled logits
 
 Start with all logits in eval mode and hold the decoder inputs fixed.

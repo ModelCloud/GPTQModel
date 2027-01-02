@@ -7,6 +7,14 @@ SPDX-License-Identifier: Apache-2.0 -->
   check which concrete cache and layer types the port accepts. Verify the
   injected failure reaches the active runtime after a write and that retry
   preserves the caller's cache identity.
+- For [beam selection](../../gptqmodel-regression-test-design/references/state.md#cache-row-selection-and-rollback),
+  follow the row indices into deferred prefixes and recorded history. Which
+  assertion reads them after the next update or crop?
+- Before [media insertion](../../gptqmodel-regression-test-design/references/model-ports.md#projected-media-across-prompt-rows),
+  can a prompt end inside a projected group while the batch total matches?
+- For [vision calibration](../../gptqmodel-regression-test-design/references/configuration-and-replay.md#vision-interpolation-during-calibration),
+  check how each capture override converts a collated flag to the encoder's
+  scalar option and which activation proves the option took effect.
 - For [partitioned attention](../../gptqmodel-regression-test-design/references/arithmetic.md#partitioned-attention),
   does the second query chunk see the broadcast bias? Do unequal KV pages
   retain their relative softmax mass under a finite padding bias?

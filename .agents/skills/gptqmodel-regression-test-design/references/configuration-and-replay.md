@@ -175,6 +175,23 @@ Require each batch's native head input and one final-state entry per batch.
 Use both unequal lengths and equal-shaped distinct values. Verify a new run
 releases old state.
 
+### Vision interpolation during calibration
+
+A wrapper that extracts only pixels can drop `interpolate_pos_encoding`.
+Passing every field through can instead send a vector into a scalar branch.
+Exercise both the [standalone tower and detector](../../../../tests/module_tree/test_owlvit_port.py)
+or paired wrapper where supported.
+
+Drive `quantize` with a prebatched pair, a rectangular patch grid different
+from the checkpoint grid and `torch.tensor([True, True])`. Verify both
+examples reach capture together. Compare the first vision block's inputs
+with a direct dense forward on the same pixels and weights using scalar
+`True`. A packed layer alone cannot prove which positions were used.
+Check omission and uniform false on the native grid. Where resizing requires
+opt-in, verify the same off-grid input fails with false. Where the encoder
+requires agreement, reject both mixed orders before capture. An unchecked
+`.all()` silently turns either mixed order into false.
+
 ### Calibration mask meaning and shape
 
 **Measure attention visibility.** A truthy modality policy can let text
