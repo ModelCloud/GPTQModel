@@ -25846,7 +25846,8 @@ passes, and the benchmark harness measures `38.03 MiB` on the same shape.
   staging copy is retained, and a failure leaves the old cache intact.
 - Large unequal-width SealKV prefill groups stage one FP32 rotated operand at
   a time and release it after encoding; only pair-eligible equal-width groups
-  keep the combined rotation buffer.
+  keep the combined rotation buffer. When joining encoded chunks, each field
+  releases its source parts before the next concatenation.
 - The Cholesky inverse merge product lives in the inverse upper triangle and is
   overwritten by the final Gram; no separate merge buffer is retained.
 - The Jacobi SVD global workspace is bounded to one resident wave, reused by

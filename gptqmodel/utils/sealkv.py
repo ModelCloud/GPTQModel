@@ -295,9 +295,11 @@ class SealKVLayer(TurboQuantLayer):
                         )
                         for start in range(0, keys.shape[0], limit)
                     ]
+                    # Consume each private field before joining the next one.
+                    # Snapshot the names because pop mutates the first record too.
                     return {
-                        field: torch.cat([part[field] for part in parts], dim=0)
-                        for field in parts[0]
+                        field: torch.cat([part.pop(field) for part in parts], dim=0)
+                        for field in tuple(parts[0])
                     }
         return self._seal_block(block, out)
 
