@@ -9,7 +9,14 @@ from torch import nn
 from ..bert_decoders.configuration import BertConfig
 from ..bert_decoders.modeling import BertPredictionHead
 from ..native.roberta.modeling_roberta import RobertaModel, RobertaModelBase
-from ..runtime import MaskedLMOutput, ModelOutput, SequenceClassifierOutput, TokenClassifierOutput, can_return_tuple
+from ..runtime import (
+    MaskedLMOutput,
+    ModelOutput,
+    QuestionAnsweringModelOutput,
+    SequenceClassifierOutput,
+    TokenClassifierOutput,
+    can_return_tuple,
+)
 from ..runtime.loss import aligned_cross_entropy
 
 
@@ -47,6 +54,27 @@ class BertModelBase(RobertaModelBase):
 
     def get_input_embeddings(self):
         return self.bert.get_input_embeddings()
+
+
+class BertForQuestionAnswering(BertModelBase):
+    def __init__(self, config):
+        super().__init__(config, add_pooling_layer=False)
+        self.qa_outputs = nn.Linear(config.hidden_size, config.labels)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, start_positions=None, end_positions=None, **kwargs):
+        encoded = self.bert(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
+        )
+        spans = self.qa_outputs(encoded.last_hidden_state)
+        start, end = (scores.contiguous() for scores in spans.unbind(-1))
+        return QuestionAnsweringModelOutput(
+            loss=self.loss_function(start, end, start_positions, end_positions, **kwargs),
+            start_logits=start, end_logits=end, hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
 
 
 class BertClassificationBase(BertModelBase):
