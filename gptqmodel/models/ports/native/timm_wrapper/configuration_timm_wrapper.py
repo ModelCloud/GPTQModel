@@ -20,11 +20,8 @@ from typing import Any
 
 from huggingface_hub.dataclasses import strict
 
-from ...runtime import auto_docstring
-
-from gptqmodel.utils.dependency import require_timm_version
-
 from ...configuration import ModelingConfig
+from ...runtime import auto_docstring
 
 
 @auto_docstring(checkpoint="resnet50")
@@ -36,19 +33,7 @@ class TimmWrapperConfig(ModelingConfig):
     do_pooling (`bool`, *optional*, defaults to `True`):
         Whether to do pooling for the last_hidden_state in `TimmWrapperModel` or not.
     model_args (`dict[str, Any]`, *optional*):
-        Additional keyword arguments to pass to the `timm.create_model` function. e.g. `model_args={"depth": 3}`
-        for `timm/vit_base_patch32_clip_448.laion2b_ft_in12k_in1k` to create a model with 3 blocks. Defaults to `None`.
-
-    Example:
-    ```python
-    >>> from transformers import TimmWrapperModel
-
-    >>> # Initializing a timm model
-    >>> model = TimmWrapperModel.from_pretrained("timm/resnet18.a1_in1k")
-
-    >>> # Accessing the model configuration
-    >>> configuration = model.config
-    ```
+        Options for the selected native vision backbone. Unsupported options raise at construction.
     """
 
     model_type = "timm_wrapper"
@@ -66,17 +51,10 @@ class TimmWrapperConfig(ModelingConfig):
         label_names = config_dict.get("label_names")
         is_custom_model = "num_labels" in kwargs or "id2label" in kwargs
 
-        # if no labels added to config, use imagenet labeller in timm
-        if label_names is None and not is_custom_model:
-            require_timm_version()
-            from timm.data import ImageNetInfo, infer_imagenet_subset
+        if label_names is None and not is_custom_model and config_dict.get("num_classes") == 1000:
+            from torchvision.models import ResNet50_Weights
 
-            imagenet_subset = infer_imagenet_subset(config_dict)
-            if imagenet_subset:
-                dataset_info = ImageNetInfo(imagenet_subset)
-                synsets = dataset_info.label_names()
-                label_descriptions = dataset_info.label_descriptions(as_dict=True)
-                label_names = [label_descriptions[synset] for synset in synsets]
+            label_names = ResNet50_Weights.DEFAULT.meta["categories"]
 
         if label_names is not None and not is_custom_model:
             kwargs["id2label"] = dict(enumerate(label_names))
@@ -94,7 +72,9 @@ class TimmWrapperConfig(ModelingConfig):
         num_labels_in_dict = config_dict.pop("num_classes", None)
 
         # passed num_labels has priority over num_classes in config_dict
-        kwargs["num_labels"] = num_labels_in_kwargs or num_labels_in_dict
+        count = num_labels_in_kwargs if num_labels_in_kwargs is not None else num_labels_in_dict
+        if count is not None:
+            kwargs["num_labels"] = count
 
         # pop num_classes from "pretrained_cfg",
         # it is not necessary to have it, only root one is used in timm

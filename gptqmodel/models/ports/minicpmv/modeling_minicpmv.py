@@ -13,8 +13,8 @@ import torch
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.vision_transformer import vision_transformer
 
-from ....utils.dependency import require_timm_version
 from ..model_entry import TypedModelBase
 from ..native.llama.modeling_llama import LlamaForCausalLM
 from ..native.qwen2.modeling_qwen2 import Qwen2ForCausalLM
@@ -47,18 +47,12 @@ class MiniCPMV(TypedModelBase, GenerationMixin):
             config.vision_config.resolved_attn = config.resolved_attn
             self.vpm = SiglipVisionTransformer(config.vision_config, config.drop_vision_last_layer)
         else:
-            # A fixed, inspected timm constructor; checkpoint strings cannot
-            # select a Hub model, external registry, or downloaded implementation.
-            require_timm_version()
-            from timm.models.vision_transformer import vit_so400m_patch14_siglip_384
-
             if config.vision_encoder != "vit_so400m_patch14_siglip_384.webli":
                 raise ValueError(f"Unqualified MiniCPM-V vision encoder: {config.vision_encoder}")
             options = config.legacy_vision_config
-            self.vpm = vit_so400m_patch14_siglip_384(
-                pretrained=False, num_classes=0, dynamic_img_size=True, dynamic_img_pad=True, **options,
+            self.vpm = vision_transformer(
+                config.vision_encoder, global_pool="", dynamic_img_size=True, dynamic_img_pad=True, **options,
             )
-            self.vpm.attn_pool = nn.Identity()
             if config.drop_vision_last_layer:
                 self.vpm.blocks = self.vpm.blocks[:-1]
         self.vision_dim = self.vpm.embed_dim

@@ -18,15 +18,14 @@ from collections.abc import Sequence
 from typing import Any
 
 from huggingface_hub.dataclasses import strict
-from ...runtime import auto_docstring
 
-from gptqmodel.utils.dependency import require_timm_version
 from gptqmodel_torch.gemma3n_altup_config import AltUpConfig
 from gptqmodel_torch.gemma3n_conformer_config import ConformerAttnConfig, SubsamplingConvConfig
 from gptqmodel_torch.gemma_ple_config import GemmaPleConfig
 
 from ...configuration import ModelingConfig
 from ...configuration_group import GroupedConfigMixin
+from ...runtime import auto_docstring
 
 
 @auto_docstring(checkpoint="google/gemma-3n-E4B")
@@ -339,30 +338,16 @@ class Gemma3nAudioConfig(GroupedConfigMixin, ModelingConfig):
 @strict
 class Gemma3nVisionConfig(ModelingConfig):
     r"""
-    architecture (`str`, *optional*, defaults to `"resnet50"`):
-        The timm architecture to load.
-    do_pooling (`bool`, *optional*, defaults to `True`):
-        Whether to do pooling for the last_hidden_state in `TimmWrapperModel` or not.
+    architecture (`str`, *optional*, defaults to `"mobilenetv5_300m_enc"`):
+        Checkpoint identifier for the native MobileNetV5 encoder.
+    do_pooling (`bool`, *optional*, defaults to `False`):
+        Whether to return pooled vision features.
     model_args (`dict[str, Any]`, *optional*):
-        Additional keyword arguments to pass to the `timm.create_model` function. e.g. `model_args={"depth": 3}`
-        for `timm/vit_base_patch32_clip_448.laion2b_ft_in12k_in1k` to create a model with 3 blocks. Defaults to `None`.
+        Encoder options such as `channel_multiplier` and `msfa_output_resolution`.
     vocab_offset (`int`, *optional*, defaults to 262144):
         Offset between the tokenizer vocab index for the token ids embedded by `Gemma3nMultimodalEmbedder` and the
         0-indexed `Gemma3nMultimodalEmbedder.embedding` table.
 
-    Example:
-    ```python
-    >>> from transformers import Gemma3nVisionConfig, TimmWrapper
-
-    >>> # Initializing a TimmWrapper gemma3n_vision-E4B-style configuration
-    >>> configuration = Gemma3nVisionConfig()
-
-    >>> # Initializing a gemma3n_vision-E4B-style TimmWrapper from the configuration
-    >>> model = TimmWrapper(configuration)
-
-    >>> # Accessing the model configuration
-    >>> configuration = model.config
-    ```
     """
 
     model_type = "gemma3n_vision"
@@ -384,18 +369,6 @@ class Gemma3nVisionConfig(ModelingConfig):
         label_names = config_dict.get("label_names")
         is_custom_model = "num_labels" in kwargs or "id2label" in kwargs
 
-        # if no labels added to config, use imagenet labeller in timm
-        if label_names is None and not is_custom_model:
-            require_timm_version()
-            from timm.data import ImageNetInfo, infer_imagenet_subset
-
-            imagenet_subset = infer_imagenet_subset(config_dict)
-            if imagenet_subset:
-                dataset_info = ImageNetInfo(imagenet_subset)
-                synsets = dataset_info.label_names()
-                label_descriptions = dataset_info.label_descriptions(as_dict=True)
-                label_names = [label_descriptions[synset] for synset in synsets]
-
         if label_names is not None and not is_custom_model:
             kwargs["id2label"] = dict(enumerate(label_names))
 
@@ -412,7 +385,9 @@ class Gemma3nVisionConfig(ModelingConfig):
         num_labels_in_dict = config_dict.pop("num_classes", None)
 
         # passed num_labels has priority over num_classes in config_dict
-        kwargs["num_labels"] = num_labels_in_kwargs or num_labels_in_dict
+        count = num_labels_in_kwargs if num_labels_in_kwargs is not None else num_labels_in_dict
+        if count is not None:
+            kwargs["num_labels"] = count
 
         # pop num_classes from "pretrained_cfg",
         # it is not necessary to have it, only root one is used in timm

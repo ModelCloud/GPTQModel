@@ -306,16 +306,6 @@ def is_torch_less_or_equal(library_version: str, accept_dev: bool = False) -> bo
 
 
 @lru_cache
-def is_timm_available() -> bool:
-    return (
-        is_vision_available()
-        and is_torchvision_available()
-        and is_torch_available()
-        and _package_available("timm")
-    )
-
-
-@lru_cache
 def is_hqq_available(min_version: str = "0.2.1") -> bool:
     raw = _package_version("hqq")
     if raw is None:
@@ -404,10 +394,6 @@ _BACKEND_MESSAGES = {
         "installation page: https://pytorch.org/get-started/locally/ and follow the ones that match your environment.\n"
         "Please note that you may need to restart your runtime after installation.\n"
     ),
-    "timm": (
-        "{0} requires the timm library but it was not found in your environment. You can install it with pip:\n"
-        "`pip install timm`. Please note that you may need to restart your runtime after installation.\n"
-    ),
     "mistral-common": (
         "{0} requires the mistral-common library but it was not found in your environment. "
         "You can install it with pip: `pip install mistral-common`. "
@@ -448,7 +434,6 @@ _BACKENDS = {
     "torch": is_torch_available,
     "vision": is_vision_available,
     "torchvision": is_torchvision_available,
-    "timm": is_timm_available,
     "mistral-common": is_mistral_common_available,
     "sentencepiece": lambda: _package_available("sentencepiece"),
     "torchaudio": is_torchaudio_available,
@@ -516,7 +501,6 @@ __all__ = [
     "is_quanto_greater",
     "is_rocm_platform",
     "is_soundfile_available",
-    "is_timm_available",
     "is_tokenizers_available",
     "is_torch_available",
     "is_torch_distributed_available",

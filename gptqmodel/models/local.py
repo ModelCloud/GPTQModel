@@ -10,7 +10,6 @@ from typing import Callable
 _OPTIONAL_MODULE_EXTRAS = {
     "PIL": "media",
     "torchvision": "media",
-    "timm": "media",
     "einops": "media",
     "cv2": "video",
     "qwen_vl_utils": "video",

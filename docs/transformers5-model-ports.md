@@ -457,22 +457,40 @@ flowchart LR
 
 | Extra | Packages | Used by |
 | --- | --- | --- |
-| `media` | `requests` (remote media downloads), Pillow (image decoding), `timm>=1.0.22`, `einops` (torchvision must match the installed torch) | DeepSeek-VL2, LLaVA-Qwen2, legacy MiniCPM-V, OpenVLA, ZDTaichu5, InternS1 stochastic depth |
+| `media` | `requests` (remote media downloads), Pillow (image decoding), `einops` (torchvision must match the installed torch) | DeepSeek-VL2, LLaVA-Qwen2, legacy MiniCPM-V, OpenVLA, ZDTaichu5, InternS1 stochastic depth |
 | `minicpm-o` | `vector-quantize-pytorch` | MiniCPM-o 2.6 TTS codec |
 | `pangu-alpha` | `jieba` | PanGu-α tokenizer |
 
 Text-only loading never imports these backends. Using a component without its
 backend raises `ImportError` naming the extra.
 
-`timm` 1.0.20 and older compute vision-transformer drop-path rates with
-`Tensor.item()`, which raises `RuntimeError: Tensor.item() cannot be called on
-meta tensors` while the loader builds the checkpoint shell. 1.0.21 introduced
-`calculate_drop_path_rates`. The `media` extra declares 1.0.22 as its floor.
-Legacy MiniCPM-V, OpenVLA and ZDTaichu5 check that floor before using
-version-specific vision APIs and report how to upgrade.
-SGLang 0.5.10.post1 pins `timm==1.0.16`; an environment that also installs
-SGLang cannot satisfy the media floor until SGLang relaxes that pin, so use a
-separate environment for these vision ports.
+Vision towers use package-owned modules. Checkpoint fields such as `timm_model_ids`
+identify the original backbone and are retained for weight loading.
+The main package and standalone wheel no longer require the external
+`timm` package. Reference tests that compare against an external model
+may still use it in an isolated environment.
+
+### Native vision checkpoint compatibility
+
+The `timm_wrapper` loader selects a registered backbone from the architecture
+field before the first dot. Arbitrary third-party registry entries are
+unsupported. The table lists the accepted base names.
+
+| Family | Checkpoint architecture | Loading constraints |
+|---|---|---|
+| ResNet | `resnet18`, `resnet26`, `resnet34`, `resnet50`, `resnet101`, `resnet152` | Requires torchvision residual blocks. Supports feature extraction and classification. |
+| ViT | `vit_tiny_patch16_224`, `vit_small_patch16_224`, `vit_base_patch16_224`, `vit_large_patch16_224` | Match the checkpoint patch grid and pooling configuration. |
+| CLIP and DINOv2 | `vit_large_patch14_clip_224`, `vit_large_patch14_clip_336`, `vit_large_patch14_reg4_dinov2` | Preserve CLIP input normalization and DINOv2 register tokens. |
+| SigLIP | `vit_so400m_patch14_siglip_224`, `vit_so400m_patch14_siglip_384` | Uses latent attention pooling by default. |
+| MobileNetV3 | `mobilenetv3_small_100` | Supports features and classification. |
+| MobileNetV5 | `mobilenetv5_300m_enc` | Encoder only. Used by Gemma 3n. |
+| FastViT | `fastvit_mci3` | Encoder only. Supply `inference_mode=True` in `model_args` and reparameterized weights. |
+
+For validation preprocessing use square center crops or squash mode.
+When an ImageNet-1k checkpoint omits its labels, the wrapper uses
+torchvision category names. These can be shorter than the original
+synset descriptions. Random training augmentations can differ from the
+external library.
 
 ## MPT decoder projection bias
 

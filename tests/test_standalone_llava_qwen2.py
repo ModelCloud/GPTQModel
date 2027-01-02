@@ -98,5 +98,10 @@ def test_apple_fastvlm_05b_release_schema():
     # tensors; the runtime tree spells them with the canonical vocabulary, so the pinned digest
     # covers the canonical inventory after the released names are mapped onto it.
     assert len(shapes) == 924
+    # The released inventory digest predates the canonical decoder norm spelling.
+    assert any(".post_attn_layernorm." in key for key in shapes)
+    assert not any(".post_attention_layernorm." in key for key in shapes)
+    shapes = {key.replace(".post_attn_layernorm.", ".post_attention_layernorm."): shape
+              for key, shape in shapes.items()}
     encoded = json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()
     assert hashlib.sha256(encoded).hexdigest() == "be48da269c2a02b3e8ec781072319cb198887094c7f29924417bdc9f4b11b1db"

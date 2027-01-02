@@ -33,14 +33,11 @@ import torch.nn.functional as F
 from torch import nn
 
 from gptqmodel.capabilities import SDPA
+from gptqmodel_torch.vision_layers import checkpoint_seq
+from gptqmodel_torch.vision_transformer import VisionTransformer
 
-from ....utils.dependency import require_timm_version
 from ..model_entry import TypedModelBase
 from .cradio_config import RADIOConfig
-
-
-require_timm_version()
-from timm.models import VisionTransformer, checkpoint_seq
 
 
 class Resolution(NamedTuple):
@@ -80,9 +77,7 @@ class InputConditioner(nn.Module):
 
 
 def get_default_conditioner() -> InputConditioner:
-    from timm.data.constants import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
-
-    return InputConditioner(1.0, OPENAI_CLIP_MEAN, OPENAI_CLIP_STD)
+    return InputConditioner(1.0, (0.48145466, 0.4578275, 0.40821073), (0.26862954, 0.26130258, 0.27577711))
 
 
 class ClsToken(nn.Module):
@@ -341,7 +336,7 @@ def enable_cpe(
     num_registers: Optional[int] = None,
 ) -> None:
     if not isinstance(model, VisionTransformer):
-        raise ValueError(f"CPE only supports timm VisionTransformer models, got {type(model)}")
+        raise ValueError(f"CPE only supports VisionTransformer models, got {type(model)}")
 
     patch_size = model.patch_embed.patch_size[0]
     embed_dim = model.embed_dim
@@ -658,7 +653,7 @@ class RADIOModel(TypedModelBase):
         return self.radio_model.get_nearest_supported_resolution(height, width)
 
     def switch_to_deploy(self) -> None:
-        """No-op: the timm ViT tower has no reparameterized deploy form."""
+        """No-op: the ViT tower has no reparameterized deploy form."""
 
     def forward(self, pixel_values: torch.Tensor, feature_fmt: str = "NLC", **kwargs) -> RadioOutput:
         return self.radio_model(pixel_values, feature_fmt=feature_fmt)

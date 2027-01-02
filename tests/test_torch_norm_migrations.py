@@ -96,7 +96,6 @@ def test_audio_cumulative_reduction(dtype):
 
 @pytest.mark.parametrize("dtype", DTYPES)
 def test_fastvit_channel_reduction(dtype):
-    pytest.importorskip("timm")
     from gptqmodel_torch.fastvlm.fastvit import LayerNormChannel
 
     norm = LayerNormChannel(4, EPS).to(dtype)

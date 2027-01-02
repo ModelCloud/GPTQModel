@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Adapt timm image models to the Transformers model and output interfaces."""
+"""Adapt native image backbones to the checkpoint wrapper interface."""
 
 from dataclasses import dataclass
 
@@ -8,8 +8,9 @@ import torch
 
 from gptqmodel.capabilities import SDPA
 
-from ...runtime import ImageClassifierOutput, ModelOutput, can_return_tuple, requires_backends
+from ...runtime import ImageClassifierOutput, ModelOutput, can_return_tuple
 from ..auto import NativeModelBase
+from .backbones import build_backbone
 from .configuration_timm_wrapper import TimmWrapperConfig
 
 
@@ -32,23 +33,9 @@ class TimmWrapperModelBase(NativeModelBase):
     accepts_loss_kwargs = False
 
     def _build_backbone(self, num_classes):
-        requires_backends(self, ["timm"])
-        import timm
-
-        architecture = self.config.architecture
-        try:
-            self.timm_model = timm.create_model(
-                architecture, pretrained=False, num_classes=num_classes, **(self.config.model_args or {})
-            )
-        except RuntimeError as error:
-            if "Unknown model" in str(error):
-                raise ImportError(f"Architecture {architecture!r} requires a compatible timm version.") from error
-            raise
-        self.supports_gradient_checkpointing = self._timm_model_supports_gradient_checkpointing()
+        self.timm_model = build_backbone(self.config.architecture, num_classes, self.config.model_args or {})
+        self.supports_gradient_checkpointing = self.timm_model.supports_activation_checkpointing
         self.post_init()
-
-    def _timm_model_supports_gradient_checkpointing(self):
-        return callable(getattr(self.timm_model, "set_grad_checkpointing", None))
 
     def activation_checkpointing_enable(self, *args, **kwargs):
         if not self.supports_gradient_checkpointing:
@@ -74,8 +61,8 @@ class TimmWrapperModelBase(NativeModelBase):
         if self.config.output_attentions if output_attentions is None else output_attentions:
             raise ValueError("Cannot set `output_attentions` for timm models.")
         hidden = self.config.output_hidden_states if output_hidden_states is None else output_hidden_states
-        if hidden and not hasattr(self.timm_model, "forward_intermediates"):
-            raise ValueError("Collecting hidden states requires a timm model with forward_intermediates.")
+        if hidden and not self.timm_model.exposes_intermediate_features:
+            raise ValueError("This native backbone does not expose intermediate features.")
         return hidden
 
     def _intermediates(self, pixels, hidden, kwargs):

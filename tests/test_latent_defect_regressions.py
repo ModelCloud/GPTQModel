@@ -44,7 +44,6 @@ def test_unknown_message_role_raises_value_error():
 
 def test_reset_classifier_map_without_attention_pool_raises():
     """The branch must raise explicitly, not through a strippable ``assert``."""
-    pytest.importorskip("timm", reason="DeepSeek-VL2 vision requires timm")
     from gptqmodel.models.ports.deepseek_vl_v2.siglip_vit import VisionTransformer
 
     vision = SimpleNamespace(attn_pool=None, embed_dim=4)
@@ -57,7 +56,6 @@ def test_reset_classifier_map_without_attention_pool_raises():
 
 def test_reset_classifier_map_keeps_an_existing_attention_pool():
     """`global_pool="map "` (trailing space) used to delete the pool instead."""
-    pytest.importorskip("timm", reason="DeepSeek-VL2 vision requires timm")
     import torch.nn as nn
 
     from gptqmodel.models.ports.deepseek_vl_v2.siglip_vit import VisionTransformer
@@ -73,7 +71,6 @@ def test_reset_classifier_map_keeps_an_existing_attention_pool():
 
 def test_reset_classifier_rejects_an_unknown_global_pool():
     """An unknown name must raise under `python -O` too, so not via `assert`."""
-    pytest.importorskip("timm", reason="DeepSeek-VL2 vision requires timm")
     import torch.nn as nn
 
     from gptqmodel.models.ports.deepseek_vl_v2.siglip_vit import VisionTransformer

@@ -113,7 +113,7 @@ def _vision_equations(model, pixels):
         hidden = norm(x, p + "norm1", block.norm1.eps)
         batch, length, width = hidden.shape
         q, k, v = linear(hidden, p + "attn.qkv").reshape(
-            batch, length, 3, block.attn.num_heads, -1,
+            batch, length, 3, block.attn.attn_heads, -1,
         ).permute(2, 0, 3, 1, 4).unbind(0)
         probabilities = ((q @ k.transpose(-1, -2)) * (q.shape[-1] ** -0.5)).softmax(-1)
         attn = linear((probabilities @ v).transpose(1, 2).reshape(batch, length, width), p + "attn.proj")
@@ -323,6 +323,7 @@ def test_openvla_labels_tuple_outputs_causality_and_failure_retry():
 def test_openvla_public_hostile_model_tokenizer_processor_and_retry(tmp_path, monkeypatch, trust, bypass):
     from gptqmodel import DtypeConfig, EagerAttn, GPTQModel, PlacementConfig, RemoteCodeConfig
 
+    remote = RemoteCodeConfig() if trust is None else RemoteCodeConfig(model=trust, tokenizer=trust)
     if bypass is None:
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
     else:
@@ -341,7 +342,7 @@ def test_openvla_public_hostile_model_tokenizer_processor_and_retry(tmp_path, mo
         if filename == "config.json":
             payload["text_config"]["auto_map"] = {"AutoModelForCausalLM": "checkpoint_code.Evil"}
         (tmp_path / filename).write_text(json.dumps(payload))
-    loaded = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust),
+    loaded = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=remote,
                            attn=EagerAttn())
     assert isinstance(loaded, OpenVLAQModel)
     assert type(loaded.model) is OpenVLAForActionPrediction
@@ -360,16 +361,16 @@ def test_openvla_public_hostile_model_tokenizer_processor_and_retry(tmp_path, mo
     broken = (tmp_path / "preprocessor_config.json").read_bytes()
     (tmp_path / "preprocessor_config.json").write_text('{"input_sizes":[[3,-1,-1]]}')
     with pytest.raises(ValueError, match="positive square"):
-        GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust))
+        GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=remote)
     (tmp_path / "preprocessor_config.json").write_bytes(broken)
-    retry = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust),
+    retry = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=remote,
                           attn=EagerAttn())
     with torch.inference_mode():
         torch.testing.assert_close(retry.model(**inputs).logits, expected, atol=0, rtol=0)
     saved = tmp_path / "saved"
     retry.model.save(saved)
     retry.processor.save(saved)
-    reloaded = GPTQModel.load(str(saved), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust))
+    reloaded = GPTQModel.load(str(saved), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=remote)
     assert reloaded.processor(PROMPT, image)["input_ids"].tolist() == [TOKEN_IDS]
     torch.testing.assert_close(reloaded.processor(PROMPT, image)["pixel_values"], inputs["pixel_values"])
     assert not marker.exists()

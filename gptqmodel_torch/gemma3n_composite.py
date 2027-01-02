@@ -18,23 +18,20 @@ from .gemma3n_media import (
     _ClippedAudioModule,
 )
 from .llava import _ImageTokenDecoder
+from .mobilenetv3 import MobileNetV3Small
+from .mobilenetv5 import MobileNetV5Encoder
 
 
 class _MobileNet(nn.Module):
     def __init__(self, config):
         super().__init__()
-        try:
-            import timm
-        except ModuleNotFoundError as error:
-            if error.name != "timm":
-                raise
-            raise ImportError("Gemma 3n multimodal checkpoints require gptqmodel-torch[gemma3n]") from error
-        options = config.model_args or {}
-        if not timm.is_model(config.architecture) or "checkpoint_path" in options:
-            raise ValueError(
-                "Gemma 3n must build its vision tower with a registered timm architecture and checkpoint-owned weights"
-            )
-        self.timm_model = timm.create_model(config.architecture, pretrained=False, num_classes=0, **options)
+        encoder = {
+            "mobilenetv3_small_100": MobileNetV3Small,
+            "mobilenetv5_300m_enc": MobileNetV5Encoder,
+        }.get(config.architecture)
+        if encoder is None or "checkpoint_path" in (config.model_args or {}):
+            raise ValueError("Gemma 3n requires a checkpoint-owned MobileNet encoder")
+        self.timm_model = encoder(**(config.model_args or {}))
 
     def forward(self, pixel_values, **kwargs):
         features = self.timm_model.forward_features(pixel_values.to(next(self.parameters())))
