@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -25,6 +26,11 @@ def test_parameterless_inference_uses_config_and_buffer_device():
 
 def test_chunked_requests_seal_before_decode_and_regroup():
     calls = []
+    bounds = []
+
+    def projections(prefill, rows):
+        bounds.append((prefill, rows))
+        return nullcontext()
 
     def forward(input_ids, cache, logits_to_keep, **kwargs):
         calls.append(tuple(input_ids.shape))
@@ -35,7 +41,7 @@ def test_chunked_requests_seal_before_decode_and_regroup():
 
     dispatcher = ContinuousDispatch(
         forward, device="cpu", dtype=torch.float32, layer_count=1, prefill_chunk_size=3,
-        batching=BatchConfig(batch=2),
+        batching=BatchConfig(batch=2), projection_context=projections,
         kv=KVCacheConfig(backend="paged", tokens_per_page=4, quantization=SealKVConfig(), attn="gather"),
     )
     for i in range(2):
@@ -47,6 +53,7 @@ def test_chunked_requests_seal_before_decode_and_regroup():
     assert dispatcher.step() == [(0, 0, False), (1, 0, False)]
     assert dispatcher.step() == [(0, 0, True), (1, 0, True)]
     assert calls == [(1, 3)] * 2 + [(1, 1)] * 2 + [(1, 2)] * 2 + [(2, 1)]
+    assert bounds == [(True, 3)] * 2 + [(True, 1)] * 2 + [(True, 2)] * 2 + [(False, 2)]
 
 
 @pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip or driver is None, reason="CUDA")
@@ -94,3 +101,37 @@ def test_packed_decoder_keeps_tied_storage_and_gain_precision():
     assert torch.equal(expected, embedding(ids))
     assert torch.equal(norm, model.model.norm(expected))
     torch.testing.assert_close(model.lm_head(norm), logits)
+
+
+@pytest.mark.parametrize("page,batch,free,expected", [
+    (4096, 1, 1 << 30, 2048),
+    (4096, 2, 1 << 30, 1024),
+    (4096, 2, 0, 1),
+    (300, 1, None, 256),
+    (4096, 2, None, 2048),
+])
+def test_auto_prefill_budget(page, batch, free, expected):
+    from gptqmodel_torch.dispatch import _prefill_width
+
+    assert _prefill_width(page, batch, free) == expected
+
+
+def test_auto_prefill_stops_at_partial_page(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda *_: pytest.fail("CPU dispatch queried CUDA"))
+    widths = []
+
+    def forward(input_ids, cache, **kwargs):
+        widths.append(input_ids.shape[1])
+        hidden = input_ids.float()[:, None, :, None]
+        cache.update(hidden, hidden, 0)
+        return SimpleNamespace(logits=torch.ones(1, 1, 4))
+
+    dispatcher = ContinuousDispatch(
+        forward, device="cpu", dtype=torch.float32, layer_count=1, prefill_chunk_size="auto",
+        kv=KVCacheConfig(backend="paged", tokens_per_page=5, attn="gather"),
+    )
+    dispatcher.submit(0, list(range(8)), max_new_tokens=1)
+    assert dispatcher.step() == []
+    assert dispatcher.step() == []
+    assert dispatcher.step() == [(0, 0, True)]
+    assert widths == [4, 1, 3]
