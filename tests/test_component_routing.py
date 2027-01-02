@@ -67,3 +67,12 @@ def test_runtime_does_not_dispatch_by_name():
             if function is auto.select_model_definition and isinstance(node, ast.Compare):
                 assert all(not isinstance(item, ast.Constant) or not isinstance(item.value, str)
                            for item in ast.walk(node))
+
+
+def test_drafting_does_not_write_shared_model_configuration():
+    from gptqmodel.models.ports.runtime.generation_candidate import EarlyExitCandidateGenerator
+
+    tree = ast.parse(textwrap.dedent(inspect.getsource(EarlyExitCandidateGenerator)))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store):
+            assert node.attr not in {"layers_hidden", "num_hidden_layers"}
