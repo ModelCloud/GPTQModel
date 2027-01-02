@@ -893,6 +893,10 @@ to keep the tied prediction biases at the same precision.
 
 ### XLM-RoBERTa XL
 
+For sequence classification, load an `XLMRobertaXLForSequenceClassification`
+checkpoint. Read one row of logits per input. The classifier uses the first
+token and remains dense for both GPTQ and AWQ.
+
 For masked language modeling, use `facebook/xlm-roberta-xl` with
 `XLMRobertaXLForMaskedLM`. Read the logits at each mask position. GPTQ and
 AWQ preserve the shared token embedding and output projection in floating point.
