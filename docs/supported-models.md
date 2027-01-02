@@ -692,6 +692,12 @@ and use the same input format for calibration. The native encoder returns
 per layer and retain embeddings and the pooler in floating point.
 Decoder and cross-attention configurations keep the causal loader.
 
+For `XLMRobertaForMaskedLM`, tokenize text containing `<mask>` and read
+`model(**inputs).logits` at each masked position for vocabulary scores.
+Pass the original token IDs as `labels` at those positions and `-100`
+elsewhere for loss. The vocabulary head stays dense and shares weights with
+the input embeddings when weight tying is enabled.
+
 ### BERT encoder and task heads
 
 For standalone `BertModel` checkpoints with a pooler, use `model = GPTQModel.load(path)`
