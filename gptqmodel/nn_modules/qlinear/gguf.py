@@ -591,12 +591,14 @@ def _gguf_quantize_sign_only(blocks: np.ndarray, *, block_size: int) -> np.ndarr
     # scale is the block's mean magnitude, so a nonzero block whose mean is
     # below the smallest FP16 subnormal would publish d = 0 and decode to all
     # zeros. Clamp before the cast so the signs stay readable.
-    scales = _clamp_fp16_scale(np.mean(np.abs(blocks), axis=-1)).astype(np.float16, copy=False)
-    sign_bits = np.packbits((blocks >= 0).astype(np.uint8, copy=False), axis=-1, bitorder="little")
-
     packed = np.empty((blocks.shape[0], 2 + (block_size // 8)), dtype=np.uint8)
-    packed[:, :2] = scales.view(np.uint8).reshape(-1, 2)
-    packed[:, 2:] = sign_bits
+    # Limit the FP32 magnitude temporary to 512 KiB for 128-value blocks.
+    chunk = 1024
+    for start in range(0, len(blocks), chunk):
+        tile = blocks[start:start + chunk]
+        scales = _clamp_fp16_scale(np.mean(np.abs(tile), axis=-1)).astype(np.float16, copy=False)
+        packed[start:start + chunk, :2] = scales.view(np.uint8).reshape(-1, 2)
+        packed[start:start + chunk, 2:] = np.packbits(tile >= 0, axis=-1, bitorder="little")
     return packed
 
 

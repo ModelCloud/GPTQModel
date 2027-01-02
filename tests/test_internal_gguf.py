@@ -713,3 +713,26 @@ def test_gguf_q8_1_pack_preserves_global_field_validation_order():
     blocks[-1] = 1e7  # Scale errors take priority, even in the final chunk.
     with pytest.raises(ValueError, match="block 4096 of 4097"):
         gguf_qlinear._gguf_quantize_q8_1(blocks)
+
+
+def test_gguf_sign_only_pack_bounds_magnitude_scratch():
+    blocks = np.random.default_rng(61).standard_normal((8193, 128), dtype=np.float32)
+    blocks[1023] = 0
+    blocks[1024] = -1e-10
+    blocks[-1, :8] = [1, -1, -0., 0., -1, 1, -1, 1]
+    blocks.flags.writeable = False
+    scales = gguf_qlinear._clamp_fp16_scale(np.abs(blocks).mean(axis=1)).astype(np.float16)
+    signs = np.packbits((blocks >= 0).astype(np.uint8), axis=1, bitorder="little")
+
+    tracemalloc.start()
+    try:
+        baseline, _ = tracemalloc.get_traced_memory()
+        tracemalloc.reset_peak()
+        actual = gguf_qlinear._gguf_quantize_sign_only(blocks, block_size=128)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert peak - baseline < 1024 * 1024
+    np.testing.assert_array_equal(actual[:, :2], scales.view(np.uint8).reshape(-1, 2))
+    np.testing.assert_array_equal(actual[:, 2:], signs)
