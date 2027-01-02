@@ -45,7 +45,7 @@ def effective_compile_traits(model) -> CompileTraits:
         return CompileTraits(prefill=False, decode=False, fullgraph=False)
     traits = getattr(model, "compile_traits", CompileTraits())
     policy = getattr(model, "_execution_policy", None)
-    if policy is None:
+    if policy is None or not (traits.prefill or traits.decode):
         return traits
     return CompileTraits(
         prefill=traits.prefill and policy.compile_prefill,
