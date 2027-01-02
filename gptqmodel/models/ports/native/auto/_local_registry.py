@@ -26,6 +26,7 @@ def _entries(names):
 # submodel names. Checkpoint model_type strings do not always match package names.
 _FAMILIES = {
     "albert": "albert.modeling.Albert",
+    "mobilebert": "mobilebert.modeling.MobileBert",
     "distilbert": "distilbert.modeling.DistilBert",
     "beam": "beam.Beam",
     "blip": "blip.configuration.Blip",

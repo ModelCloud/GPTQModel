@@ -318,6 +318,7 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | mixtral | causal, moe | Y | Y | Y | Y | Y | Y | - | - | - |
 | mllama | vision | Y | Y | - | - | - | Y | - | - | - |
 | mllama_text_model | causal | Y | Y | - | - | - | Y | - | - | - |
+| mobilebert | text | Y | Y | - | - | - | - | - | - | - |
 | mobilellm | causal | Y | Y | - | - | - | - | - | - | - |
 | mobilevit | vision | Y | Y | - | - | - | - | - | - | - |
 | modernbert-decoder | causal | Y | Y | Y | Y | Y | Y | - | - | - |

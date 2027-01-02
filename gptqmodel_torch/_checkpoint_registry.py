@@ -668,6 +668,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.mistral_large4.MistralLarge4Config": [
         "mistral_large4"
     ],
+    "gptqmodel.models.ports.mobilebert.modeling.MobileBertConfig": [
+        "mobilebert"
+    ],
     "gptqmodel.models.ports.mobilellm.MobileLLMConfig": [
         "mobilellm"
     ],
