@@ -9,12 +9,15 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.llama_layers import TwoProjectionMLP
 
 from ..blip2.modeling import (
+    Blip2Base,
+    Blip2CaptionOutput,
     Blip2ForConditionalGeneration,
     Blip2QFormerLayer,
     Blip2QFormerModel,
     Blip2VisionModel,
 )
 from ..runtime import can_return_tuple, capture_outputs, merge_with_config_defaults
+from ..t5.modeling import T5Model
 from .configuration import (
     InstructBlipConfig,
     InstructBlipQFormerConfig,
@@ -77,7 +80,7 @@ class InstructBlipQFormerModel(Blip2QFormerModel):
         )
 
 
-class InstructBlipForConditionalGeneration(Blip2ForConditionalGeneration):
+class InstructBlipMixin:
     config_class = InstructBlipConfig
     vision_class = InstructBlipVisionModel
     qformer_class = InstructBlipQFormerModel
@@ -130,6 +133,38 @@ class InstructBlipForConditionalGeneration(Blip2ForConditionalGeneration):
             pixel_values, query_options["input_ids"], query_options["attention_mask"], interpolate_pos_encoding, **kwargs,
         )
         return features, self.config.video_token_id
+
+
+class InstructBlipModel(InstructBlipMixin, Blip2Base):
+    seq2seq_class = T5Model
+    _keys_to_ignore_on_load_unexpected = [r"^language_model\.lm_head\.weight$"]
+
+    @can_return_tuple
+    def forward(
+        self, pixel_values, qformer_input_ids=None, qformer_attention_mask=None, input_ids=None, attention_mask=None,
+        decoder_input_ids=None, decoder_attention_mask=None, inputs_embeds=None, interpolate_pos_encoding=False,
+        output_attentions=None, output_hidden_states=None, **kwargs,
+    ):
+        image, image_id = self._visual_features(
+            pixel_values, interpolate_pos_encoding,
+            {"input_ids": qformer_input_ids, "attention_mask": qformer_attention_mask},
+            output_attentions=output_attentions, output_hidden_states=output_hidden_states,
+        )
+        _, embeddings, mask = self._image_conditioned_inputs(
+            image.pooler_output, input_ids, inputs_embeds, attention_mask, image_id=image_id,
+        )
+        text = self.language_model(
+            inputs_embeds=embeddings, attention_mask=mask, decoder_input_ids=decoder_input_ids,
+            decoder_attention_mask=decoder_attention_mask, output_attentions=output_attentions,
+            output_hidden_states=output_hidden_states, **kwargs,
+        )
+        return Blip2CaptionOutput(
+            vision_outputs=image.vision_outputs, qformer_outputs=image.qformer_outputs, language_model_outputs=text,
+        )
+
+
+class InstructBlipForConditionalGeneration(InstructBlipMixin, Blip2ForConditionalGeneration):
+    pass
 
 
 class InstructBlipVideoForConditionalGeneration(InstructBlipForConditionalGeneration):

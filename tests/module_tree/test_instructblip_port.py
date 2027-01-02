@@ -19,12 +19,17 @@ from gptqmodel import (
     OffloadConfig,
     PlacementConfig,
 )
-from gptqmodel.models.definitions.instructblip import InstructBlipQModel, InstructBlipVideoQModel
+from gptqmodel.models.definitions.instructblip import (
+    InstructBlipFeaturesQModel,
+    InstructBlipQModel,
+    InstructBlipVideoQModel,
+)
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.blip2.processing import Blip2ImageProcessor
 from gptqmodel.models.ports.instructblip import (
     InstructBlipConfig,
     InstructBlipForConditionalGeneration,
+    InstructBlipModel,
     InstructBlipProcessor,
     InstructBlipVideoConfig,
     InstructBlipVideoForConditionalGeneration,
@@ -57,6 +62,7 @@ def _settings():
 
 
 @pytest.mark.parametrize("definition,config_class,model_class", [
+    (InstructBlipFeaturesQModel, InstructBlipConfig, InstructBlipModel),
     (InstructBlipQModel, InstructBlipConfig, InstructBlipForConditionalGeneration),
     (InstructBlipVideoQModel, InstructBlipVideoConfig, InstructBlipVideoForConditionalGeneration),
 ])
@@ -68,9 +74,14 @@ def test_released_checkpoint_inventory_and_plan(definition, config_class, model_
     with torch.device("meta"):
         model = model_class(config)
     shapes = {name: list(weight.shape) for name, weight in model.state_dict().items()}
-    assert len(shapes) == 1363
     digest = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    assert digest == "ad294d7f09a1f6f5de3ba03bdc3580e51e130204f179a7b120e6504ca535225d"
+    if model_class is InstructBlipModel:
+        assert len(shapes) == 1362 and model.get_output_embeddings() is None
+        assert digest == "f0be22ce8afeaf3153ce137688cb6ca6dc516a83dc12bc737014fcd3277aa483"
+    else:
+        assert len(shapes) == 1363
+        assert digest == "ad294d7f09a1f6f5de3ba03bdc3580e51e130204f179a7b120e6504ca535225d"
+        assert model.get_input_embeddings().weight is not model.get_output_embeddings().weight
     plan = ModulePlan.from_tree(definition._resolve_effective_module_tree(model, None))
     for layer in model.language_model.decoder.layers:
         owners = {key.rsplit(".", 1)[0] for key in layer.state_dict()}
@@ -79,7 +90,29 @@ def test_released_checkpoint_inventory_and_plan(definition, config_class, model_
         assert sum(spec.quantize for spec in specs) == 11
         assert definition.awq_fold_declarations(None, layer) == ()
     assert model.get_decoder() is model.language_model.decoder
-    assert model.get_input_embeddings().weight is not model.get_output_embeddings().weight
+
+
+@torch.no_grad()
+def test_instructblip_features_match_reference():
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    options = {**_settings(), "architectures": ["InstructBlipModel"], "attn_implementation": "eager"}
+    reference = oracle.InstructBlipModel(oracle.InstructBlipConfig(**options)).eval()
+    model = InstructBlipModel(InstructBlipConfig(**options)).eval()
+    model.load_state_dict({checkpoint_key(k): v for k, v in reference.state_dict().items()}, strict=True)
+    inputs = {
+        "pixel_values": torch.linspace(-1, 1, 2 * 3 * 16 * 16).reshape(2, 3, 16, 16),
+        "input_ids": torch.tensor([[18, 18, 18, 4, 1], [18, 18, 18, 1, 0]]),
+        "attention_mask": torch.tensor([[1, 1, 1, 1, 1], [1, 1, 1, 1, 0]]),
+        "qformer_input_ids": torch.tensor([[11, 7, 8], [11, 9, 0]]),
+        "qformer_attention_mask": torch.tensor([[1, 1, 1], [1, 1, 0]]),
+        "decoder_input_ids": torch.tensor([[0, 10, 11], [0, 5, 6]]),
+    }
+    actual, expected = model(**inputs), reference(**inputs)
+    assert tuple(actual.keys()) == tuple(expected.keys())
+    for key in ("vision_outputs", "qformer_outputs", "language_model_outputs"):
+        torch.testing.assert_close(actual[key].last_hidden_state, expected[key].last_hidden_state)
+    torch.testing.assert_close(actual.language_model_outputs.encoder_last_hidden_state,
+                               expected.language_model_outputs.encoder_last_hidden_state)
 
 
 @torch.no_grad()
@@ -229,10 +262,15 @@ def test_nested_qformer_and_language_assets(checkpoint, tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("quantizer", [GPTQConfig, AWQConfig])
-@pytest.mark.parametrize("media", ["images", "videos"])
-def test_pack_save_and_reload_with_two_tokenizers(checkpoint, tmp_path, quantizer, media):
+@pytest.mark.parametrize("media, features", [("images", False), ("videos", False), ("images", True)])
+def test_pack_save_and_reload_with_two_tokenizers(checkpoint, tmp_path, quantizer, media, features):
     from PIL import Image
 
+    if features:
+        config_path = checkpoint / "config.json"
+        config = json.loads(config_path.read_text())
+        config["architectures"] = ["InstructBlipModel"]
+        config_path.write_text(json.dumps(config))
     quant = quantizer(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=quantizer is GPTQConfig), fallback=None)
     wrapper = GPTQModel.load(checkpoint, quantization=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     image = Image.new("RGB", (28, 19), "blue")
@@ -254,6 +292,14 @@ def test_pack_save_and_reload_with_two_tokenizers(checkpoint, tmp_path, quantize
     assert not any(hasattr(module, "qweight") for module in packed.model.qformer.modules())
     assert not any(hasattr(module, "qweight") for module in text.encoder.modules())
     with torch.inference_mode():
+        if features:
+            assert type(packed.model) is InstructBlipModel
+            assert not hasattr(text, "lm_head")
+            processed["decoder_input_ids"] = torch.tensor([[0, 7, 8]])
+            live = wrapper(**processed).language_model_outputs
+            restored = packed(**processed).language_model_outputs
+            torch.testing.assert_close(restored.last_hidden_state, live.last_hidden_state, atol=0, rtol=0)
+            return
         tokens = packed.generate(**processed, max_new_tokens=3)
     assert tokens.shape[0] == 1 and tokens.shape[-1] > 1
 

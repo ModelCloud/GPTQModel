@@ -376,6 +376,7 @@ MODEL = vendored.MODEL | _entries({
     "data2vec-vision": "data2vec_vision.modeling.Data2VecVisionModel",
     "hiera": "hiera.modeling.HieraModel",
     "ijepa": "ijepa.modeling.IJepaModel",
+    "instructblip": "instructblip.modeling.InstructBlipModel",
     "mobilevit": "mobilevit.modeling.MobileViTModel",
     "levit": "levit.modeling.LevitModel",
     "swiftformer": "swiftformer.modeling.SwiftFormerModel",

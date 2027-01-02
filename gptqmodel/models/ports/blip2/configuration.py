@@ -42,6 +42,7 @@ class Blip2QFormerConfig(BlipAttnConfig):
 
 class Blip2Config(ModelingConfig):
     model_type = "blip-2"
+    feature_architecture: ClassVar[str | None] = None
     generation_architecture: ClassVar[str] = "Blip2ForConditionalGeneration"
     language_model_types: ClassVar[tuple[str, ...]] = ("opt", "t5")
     default_language_model_type: ClassVar[str] = "opt"
@@ -67,8 +68,9 @@ class Blip2Config(ModelingConfig):
                 and self.text_config.get("model_type", self.default_language_model_type) not in self.language_model_types):
             raise ValueError(f"GPT-QModel {self.model_type} generation requires {supported}")
         super().__post_init__(**kwargs)
-        if self.architectures and self.generation_architecture not in self.architectures:
-            raise ValueError(f"GPT-QModel supports {self.model_type} image-to-text generation checkpoints")
+        if (self.architectures and self.generation_architecture not in self.architectures
+                and (self.feature_architecture is None or list(self.architectures) != [self.feature_architecture])):
+            raise ValueError(f"Unsupported {self.model_type} checkpoint architecture {self.architectures}")
         text = self.text_config
         if text.model_type not in self.language_model_types:
             raise ValueError(f"GPT-QModel {self.model_type} generation requires {supported}")

@@ -2,7 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from .configuration import InstructBlipConfig, InstructBlipVideoConfig
-from .modeling import InstructBlipForConditionalGeneration, InstructBlipVideoForConditionalGeneration
+from .modeling import (
+    InstructBlipForConditionalGeneration,
+    InstructBlipModel,
+    InstructBlipVideoForConditionalGeneration,
+)
 
 
 def __getattr__(name: str):
@@ -16,6 +20,7 @@ def __getattr__(name: str):
 __all__ = [
     "InstructBlipConfig",
     "InstructBlipForConditionalGeneration",
+    "InstructBlipModel",
     "InstructBlipProcessor",
     "InstructBlipVideoConfig",
     "InstructBlipVideoForConditionalGeneration",

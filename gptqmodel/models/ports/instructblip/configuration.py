@@ -24,6 +24,7 @@ class InstructBlipQFormerConfig(Blip2QFormerConfig):
 
 class InstructBlipConfig(Blip2Config):
     model_type = "instructblip"
+    feature_architecture = "InstructBlipModel"
     generation_architecture = "InstructBlipForConditionalGeneration"
     language_model_types = ("t5",)
     default_language_model_type = "t5"
@@ -45,6 +46,7 @@ class InstructBlipConfig(Blip2Config):
 
 class InstructBlipVideoConfig(InstructBlipConfig):
     model_type = "instructblipvideo"
+    feature_architecture = None
     generation_architecture = "InstructBlipVideoForConditionalGeneration"
 
     def __post_init__(self, **kwargs):
