@@ -50,7 +50,18 @@ class BigBirdTokenQModel(BigBirdSequenceQModel):
     lm_head = "classifier"
 
 
+class BigBirdQuestionQModel(BigBirdSequenceQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.EAGER
+    loader = replace(
+        BigBirdEncoderQModel.loader, model_class="gptqmodel.models.ports.big_bird.modeling.BigBirdForQuestionAnswering",
+    )
+    calibration_device_modules = ("bert.embeddings", "qa_classifier")
+    lm_head = "qa_classifier.qa_outputs"
+
+
 BIG_BIRD_TASKS = {
+    "BigBirdForQuestionAnswering": BigBirdQuestionQModel,
     "BigBirdForTokenClassification": BigBirdTokenQModel,
     "BigBirdForSequenceClassification": BigBirdSequenceQModel,
     "BigBirdModel": BigBirdEncoderQModel,

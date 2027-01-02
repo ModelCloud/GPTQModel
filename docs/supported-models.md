@@ -1055,6 +1055,11 @@ the input embeddings when weight tying is enabled.
 
 ### BigBird
 
+For extractive question answering, pass the question and passage as a pair
+to `BigBirdForQuestionAnswering`. The first separator ends the question.
+Pass `question_lengths` including that separator to override detection.
+Position zero remains available for unanswerable questions.
+
 Use `BigBirdForTokenClassification` for per-token labels. The classifier
 reads the final hidden states directly. Assign ignored positions the label
 `-100` to exclude them from the loss.
