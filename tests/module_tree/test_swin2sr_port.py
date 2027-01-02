@@ -23,7 +23,7 @@ from gptqmodel.models.definitions.swin2sr import Swin2SRQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.swin2sr.checkpoint import checkpoint_key
 from gptqmodel.models.ports.swin2sr.configuration import Swin2SRConfig
-from gptqmodel.models.ports.swin2sr.modeling import Swin2SRForImageSuperResolution
+from gptqmodel.models.ports.swin2sr.modeling import Swin2SRForImageSuperResolution, Swin2SRModel
 from gptqmodel.models.ports.swin2sr.processing import Swin2SRImageProcessor
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
@@ -66,14 +66,15 @@ def test_swin2sr_image_padding():
     assert torch.equal(unpadded.pixel_values[0], pixels)
 
 
+@pytest.mark.parametrize("model_cls", [Swin2SRForImageSuperResolution, Swin2SRModel])
 @torch.inference_mode()
-def test_swin2sr_reference(tmp_path):
+def test_swin2sr_reference(tmp_path, model_cls):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(112)
-        reference = oracle.Swin2SRForImageSuperResolution(oracle.Swin2SRConfig(**_TINY)).eval()
+        reference = getattr(oracle, model_cls.__name__)(oracle.Swin2SRConfig(**_TINY)).eval()
     reference.save_pretrained(tmp_path)
-    native, report = Swin2SRForImageSuperResolution.load(tmp_path, local_files_only=True, output_loading_info=True)
+    native, report = model_cls.load(tmp_path, local_files_only=True, output_loading_info=True)
     assert not any(report.values())
     native.eval()
     assert set(native.state_dict()) == {checkpoint_key(name) for name in reference.state_dict()}
@@ -82,10 +83,25 @@ def test_swin2sr_reference(tmp_path):
     pixels = torch.linspace(0, 1, 2 * 3 * 12 * 16).view(2, 3, 12, 16)
     expected = reference(pixels, output_attentions=True, output_hidden_states=True)
     actual = native(pixels, output_attentions=True, output_hidden_states=True)
-    torch.testing.assert_close(actual.reconstruction, expected.reconstruction, atol=2e-6, rtol=1e-5)
+    if model_cls is Swin2SRModel:
+        assert not hasattr(native, "decoder")
+        torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state, atol=2e-6, rtol=1e-5)
+    else:
+        torch.testing.assert_close(actual.reconstruction, expected.reconstruction, atol=2e-6, rtol=1e-5)
+        assert native(pixels[:, :, :11, :15]).reconstruction.shape == (2, 3, 22, 30)
     torch.testing.assert_close(actual.hidden_states, expected.hidden_states, atol=2e-6, rtol=1e-5)
     torch.testing.assert_close(actual.attentions, expected.attentions, atol=2e-6, rtol=1e-5)
-    assert native(pixels[:, :, :11, :15]).reconstruction.shape == (2, 3, 22, 30)
+
+
+@torch.inference_mode()
+def test_swin2sr_extract_features_from_reconstruction_checkpoint(tmp_path):
+    model = Swin2SRForImageSuperResolution(Swin2SRConfig(**_TINY)).eval()
+    model.save(tmp_path)
+    features = Swin2SRModel.load(tmp_path, local_files_only=True).eval()
+    pixels = torch.rand(1, 3, 12, 16)
+    mean = pixels.new_tensor([0.4488, 0.4371, 0.4040]).view(1, 3, 1, 1)
+    restored = model.decoder(features(pixels).last_hidden_state) + mean
+    torch.testing.assert_close(restored, model(pixels).reconstruction)
 
 
 def test_swin2sr_unsupported_geometry():
@@ -112,11 +128,12 @@ def test_swin2sr_mixed_precision_attn():
 
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-def test_swin2sr_packed_reload(tmp_path, method):
+@pytest.mark.parametrize("model_cls", [Swin2SRForImageSuperResolution, Swin2SRModel])
+def test_swin2sr_packed_reload(tmp_path, method, model_cls):
     src = tmp_path / "assets"
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(812)
-        model = Swin2SRForImageSuperResolution(Swin2SRConfig(**_TINY)).eval()
+        model = model_cls(Swin2SRConfig(**_TINY)).eval()
     model.save(src)
     Swin2SRImageProcessor(size_divisor=4).save(src)
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
@@ -135,6 +152,12 @@ def test_swin2sr_packed_reload(tmp_path, method):
     with torch.inference_mode():
         pixels = loaded.processor(image)
         torch.testing.assert_close(dict(pixels), rows[0], rtol=0, atol=0)
-        actual = loaded(**pixels).reconstruction
-        assert actual.shape == (1, 3, 24, 32) and actual.isfinite().all()
-        torch.testing.assert_close(actual, wrapper(**pixels).reconstruction, atol=0, rtol=0)
+        assert type(loaded.model) is model_cls
+        if model_cls is Swin2SRModel:
+            field, shape = "last_hidden_state", (1, 60, 12, 16)
+            assert not hasattr(loaded.model, "decoder")
+        else:
+            field, shape = "reconstruction", (1, 3, 24, 32)
+        actual = loaded(**pixels)[field]
+        assert actual.shape == shape and actual.isfinite().all()
+        torch.testing.assert_close(actual, wrapper(**pixels)[field], atol=0, rtol=0)

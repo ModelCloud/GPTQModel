@@ -1290,6 +1290,22 @@ packs eight output channels per word. No scales are folded across residual
 additions. The convolutional paths, position bias networks and normalization
 also stay dense. The supported head uses direct pixel shuffle.
 
+For full-resolution features, set `"architectures": ["Swin2SRModel"]` in
+a local copy of the release configuration and load that directory. The
+loader omits the two upsampler tensors. Use
+`model(**model.processor(image)).last_hidden_state` for a 60-channel
+feature map at the padded input size. With `output_hidden_states=True`,
+the intermediate states retain their token layout. The same 24 MLP
+expansions are eligible for GPTQ and AWQ.
+
+```mermaid
+flowchart LR
+    A[Lightweight checkpoint] --> B[Residual stages and convolution]
+    B --> C[Swin2SRModel feature map]
+    B --> D[Super-resolution decoder]
+    D --> E[Upscaled RGB image]
+```
+
 ### SwinV2 Tiny
 
 [Microsoft SwinV2 Tiny](https://huggingface.co/microsoft/swinv2-tiny-patch4-window8-256/tree/40213dad8563a5a916d434a1291443c0fa6358f0)

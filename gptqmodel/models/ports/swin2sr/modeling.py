@@ -10,7 +10,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from ..model_entry import TypedModelBase
-from ..runtime import OutputRecorder, can_return_tuple, capture_outputs, merge_with_config_defaults
+from ..runtime import BaseModelOutput, OutputRecorder, can_return_tuple, capture_outputs, merge_with_config_defaults
 from ..runtime import initialization as init
 from ..swin.checkpoint import normalize_checkpoint_state
 from ..swin.modeling import SwinReconstructionOutput
@@ -45,7 +45,7 @@ class Swin2SRStage(Swinv2Stage):
         return hidden + residual, weights
 
 
-class Swin2SRForImageSuperResolution(TypedModelBase):
+class Swin2SRBase(TypedModelBase):
     config_class = Swin2SRConfig
     main_input_name = "pixel_values"
     input_modalities = ("image",)
@@ -66,10 +66,6 @@ class Swin2SRForImageSuperResolution(TypedModelBase):
         )
         self.final_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         self.conv_after_body = nn.Conv2d(width, width, 3, padding=1)
-        self.decoder = nn.Sequential(
-            nn.Conv2d(width, config.channels * config.upscale**2, 3, padding=1), nn.PixelShuffle(config.upscale)
-        )
-        self.post_init()
 
     @staticmethod
     def _normalize_checkpoint_state_dict(state_dict):
@@ -83,10 +79,7 @@ class Swin2SRForImageSuperResolution(TypedModelBase):
     def get_input_embeddings(self):
         return self.first_convolution
 
-    @can_return_tuple
-    @merge_with_config_defaults
-    @capture_outputs
-    def forward(self, pixel_values, **kwargs):
+    def _features(self, pixel_values):
         if pixel_values is None or pixel_values.ndim != 4 or pixel_values.shape[1] != 3 or not pixel_values.numel():
             raise ValueError("Swin2SR requires a nonempty [batch, 3, height, width] image tensor")
         pixels = pixel_values.to(self.first_convolution.weight.dtype)
@@ -103,6 +96,39 @@ class Swin2SRForImageSuperResolution(TypedModelBase):
         for stage in self.stages:
             hidden, _ = stage(hidden, height=height, width=width)
         deep = self.final_layernorm(hidden).transpose(1, 2).unflatten(-1, (height, width))
-        restored = self.decoder(shallow + self.conv_after_body(deep)) / self.config.img_range + mean
+        return shallow + self.conv_after_body(deep), mean
+
+
+class Swin2SRModel(Swin2SRBase):
+    _keys_to_ignore_on_load_unexpected = [r"^decoder\.0\.(weight|bias)$"]
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.post_init()
+
+    @can_return_tuple
+    @merge_with_config_defaults
+    @capture_outputs(tie_last_hidden_states=False)
+    def forward(self, pixel_values, **kwargs):
+        features, _ = self._features(pixel_values)
+        return BaseModelOutput(last_hidden_state=features)
+
+
+class Swin2SRForImageSuperResolution(Swin2SRBase):
+    def __init__(self, config):
+        super().__init__(config)
+        width = config.embed_dim
+        self.decoder = nn.Sequential(
+            nn.Conv2d(width, config.channels * config.upscale**2, 3, padding=1), nn.PixelShuffle(config.upscale)
+        )
+        self.post_init()
+
+    @can_return_tuple
+    @merge_with_config_defaults
+    @capture_outputs
+    def forward(self, pixel_values, **kwargs):
+        features, mean = self._features(pixel_values)
+        raw_h, raw_w = pixel_values.shape[-2:]
+        restored = self.decoder(features) / self.config.img_range + mean
         scale = self.config.upscale
         return SwinReconstructionOutput(reconstruction=restored[:, :, :raw_h * scale, :raw_w * scale])
