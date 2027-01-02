@@ -10,6 +10,24 @@ block scale of every 16-column group is chosen by **Schur Replay**
 ([arXiv:2609.36654](https://arxiv.org/abs/2609.36654)) or by the max-scaled
 baseline. Activations keep the model's dtype.
 
+## NVFP4 fallback rounding
+
+The RTN fallback uses each FP32 reconstruction tile as temporary storage for
+absolute values. After the lookup, the gather can overwrite those values.
+Copying signs before releasing the normalized tile preserves negative zero
+in the packed nibbles.
+
+```mermaid
+flowchart TD
+    A[Normalize tile] --> B[Before]
+    B --> C[Allocate magnitudes and find bins]
+    C --> D[Gather levels and pack using normalized signs]
+    A --> E[After]
+    E --> F[Find bins using output tile for magnitudes]
+    F --> G[Overwrite output with levels and copy signs]
+    G --> H[Release normalized tile and encode from signed levels]
+```
+
 ## What changed
 
 GPT-QModel already decoded NVFP4 checkpoints written by ModelOpt/torchao
