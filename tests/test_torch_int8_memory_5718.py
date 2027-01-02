@@ -271,3 +271,34 @@ def test_repack_releases_row_major_codes_before_affine_expansion():
     assert live_during_zero_decode and set(live_during_zero_decode) == {1}
     assert live_during_affine and max(live_during_affine) == 1
     assert torch.equal(module.state_dict()["qweight"], checkpoint["qweight"])
+
+
+def test_single_group_transform_skips_full_ordered_staging(monkeypatch):
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    from gptqmodel.nn_modules.qlinear import torch_int8
+
+    k, n = 256, 128
+    # Seven packed rows per tile leaves a partial final tile.
+    monkeypatch.setattr(torch_int8, "_INT8_TRANSFORM_CHUNK_BYTES", 7 * 4 * n * 4)
+    module = TorchInt8Linear(
+        bits=8, group_size=-1, sym=True, desc_act=False, in_features=k, out_features=n
+    )
+    module.qweight.random_(-2147483648, 2147483647)
+    words = module.qweight.clone()
+    module.scales.fill_(1)
+    module.qzeros.fill_(-2139062144)
+
+    class CheckStaging(TorchDispatchMode):
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            result = func(*args, **(kwargs or {}))
+            if func == torch.ops.aten.empty.memory_format and result.dtype == torch.int8:
+                assert result.shape != (k, n)
+            return result
+
+    with CheckStaging():
+        module.transform_cpu(torch.float32)
+    lanes = torch.stack([(words >> shift) & 255 for shift in range(0, 32, 8)], dim=1)
+    expected = (lanes.reshape(k, n).T - 128).to(torch.int8)
+    assert torch.equal(module.int8_weight_gnk[0], expected)
+    assert torch.equal(module.state_dict()["qweight"], words)

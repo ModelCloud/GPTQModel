@@ -1338,17 +1338,19 @@ class TorchInt8Linear(GPTQQuantLinear):
             1, _INT8_TRANSFORM_CHUNK_BYTES // (pack_factor * self.out_features * 4)
         )
         # Whole, already ordered panels can be filled in their final storage.
-        # Keep the scatter path if even one panel exceeds the tile budget.
+        # A single oversized panel can also accept consecutive column slices.
         panel_rows = width // pack_factor
         direct = (
-            uniform and group_lengths == group_widths and 0 < panel_rows <= chunk_rows
+            uniform and group_lengths == group_widths and panel_rows > 0
+            and (panel_rows <= chunk_rows or num_groups == 1)
             and width % pack_factor == 0 and packed_rows * pack_factor == self.in_features
             and torch.equal(input_perm, torch.arange(self.in_features))
         )
         if direct:
             # Prefer half-size tiles to bound the simultaneous shift and byte buffers.
-            chunk_rows = max(panel_rows, chunk_rows // 2)
-            chunk_rows -= chunk_rows % panel_rows
+            if panel_rows <= chunk_rows:
+                chunk_rows = max(panel_rows, chunk_rows // 2)
+                chunk_rows -= chunk_rows % panel_rows
             grouped_codes = torch.empty((num_groups, self.out_features, width), dtype=torch.int8)
         else:
             inverse_perm = torch.argsort(input_perm, stable=True)
@@ -1369,7 +1371,9 @@ class TorchInt8Linear(GPTQQuantLinear):
             ).reshape(-1, self.out_features)
             shifted = shifted[: channel_stop - channel_start]
             signed = shifted.bitwise_and_(self.maxq).sub_(128).to(torch.int8)
-            if direct:
+            if direct and panel_rows > chunk_rows:
+                grouped_codes[0, :, channel_start:channel_stop].copy_(signed.T)
+            elif direct:
                 panels = grouped_codes[row_start // panel_rows:row_stop // panel_rows]
                 panels.copy_(signed.view(-1, width, self.out_features).transpose(1, 2))
                 del panels
