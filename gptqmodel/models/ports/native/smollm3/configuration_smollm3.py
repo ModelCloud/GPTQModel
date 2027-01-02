@@ -15,11 +15,11 @@
 # limitations under the License.
 
 from huggingface_hub.dataclasses import strict
-from ...runtime import auto_docstring
 
 from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 
 from ...rope_parameters import RopeParameters
+from ...runtime import auto_docstring
 from ..decoder_geometry import InferredHeadDim
 
 
@@ -101,6 +101,8 @@ class SmolLM3Config(InferredHeadDim, TokenClassificationConfig):
                 int((layer_idx + 1) % self.no_rope_layer_interval != 0) for layer_idx in range(self.num_hidden_layers)
             ]
 
+        if len(self.no_rope_layers) != self.num_hidden_layers:
+            raise ValueError("Expected one rotary setting per layer")
         if self.layer_types is None:
             self.layer_types = []
             for layer_idx in range(self.num_hidden_layers):

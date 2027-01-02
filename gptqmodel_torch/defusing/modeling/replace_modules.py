@@ -10,10 +10,10 @@
 import weakref
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Dict, Type
+from typing import Dict
 
 import torch
-from logbar import LogBar, tqdm
+from logbar import LogBar
 
 from gptqmodel_torch.defusing import DEBUG_ON
 from gptqmodel_torch.defusing.utils.common import (
@@ -21,6 +21,7 @@ from gptqmodel_torch.defusing.utils.common import (
     is_within_max_layers,
     matches_module_name_filter,
 )
+from gptqmodel_torch.expert_storage import DefusionBinding
 
 
 logger = LogBar(__name__)
@@ -64,42 +65,7 @@ def release_original_module_(model: torch.nn.Module) -> None:
 
 
 class ReplacementModuleBase(ABC, torch.nn.Module):
-    """
-    Abstract base class for module replacement during calibration phase.
-
-    Replacement modules replace original modules to ensure all components
-    receive data for proper quantization statistics.
-
-    Subclasses must:
-    1. Implement `original_module_class()` to return the target module class name
-    2. Implement `__init__()` with signature:
-       (self, original, config)
-    """
-
-    # Registry: module class name -> replacement module class
-    _replacement_registry: Dict[str, Type["ReplacementModuleBase"]] = {}
-
-    def __init_subclass__(cls, **kwargs):
-        """Automatically register subclasses in the replacement registry."""
-        super().__init_subclass__(**kwargs)
-
-        # Only register if it's a concrete implementation (not ABC)
-        if not getattr(cls, "__abstractmethods__", None):
-            if cls.original_module_class() is None:
-                raise TypeError(
-                    f"{cls.__name__} must implement 'original_module_class()' class method "
-                    "to return the name of the module class it replaces"
-                )
-
-            if cls.original_module_class() in cls._replacement_registry:
-                existing = cls._replacement_registry[cls.original_module_class()]
-                raise ValueError(
-                    f"Module '{cls.original_module_class()}' already registered to "
-                    f"{existing.__name__}. Cannot register {cls.__name__}."
-                )
-
-            cls._replacement_registry[cls.original_module_class()] = cls
-            if DEBUG_ON: logger.debug(f"Registered {cls.__name__} for replacing {cls.original_module_class()}")
+    """Base class for deferred calibration wrappers with tracked original weights."""
 
     def __init__(self, original: torch.nn.Module):
         super().__init__()
@@ -111,38 +77,6 @@ class ReplacementModuleBase(ABC, torch.nn.Module):
             replacement=self,
         )
         self._materialized = False
-
-    @classmethod
-    def get_replacement_class(cls, module_class_name: str) -> Type["ReplacementModuleBase"]:
-        """Get replacement class for a given module class name."""
-        return cls._replacement_registry.get(module_class_name)
-
-    @classmethod
-    def is_registered(cls, module_class_name: str) -> bool:
-        """Check if a module class has a replacement implementation."""
-        return module_class_name in cls._replacement_registry
-
-    @classmethod
-    def is_to_be_replaced(
-            cls,
-            original: torch.nn.Module,
-    ) -> bool:
-        """Determine if the given module should be replaced.
-
-        Users can extend this method to add custom logic for replacement.
-        """
-        return cls.is_registered(original.__class__.__name__)
-
-    @classmethod
-    def get_registered_modules(cls) -> list:
-        """Get list of all registered module class names."""
-        return list(cls._replacement_registry.keys())
-
-    @classmethod
-    @abstractmethod
-    def original_module_class(cls) -> str:
-        """Return the class name of the module this replaces."""
-        pass
 
     @classmethod
     @abstractmethod
@@ -251,69 +185,23 @@ def _apply_custom_replacements(
         max_layers: int | None = None,
         filter_rules=None,
 ) -> list:
-    """Scan model and replace registered modules with custom implementations.
-
-    Args:
-        model: The model to scan and apply replacements to (modified in-place).
-
-    Returns:
-        List of (name, replacement_class) tuples for replaced modules.
-    """
+    """Construct declared replacements, skipping descendants of already replaced parents."""
+    allowed = compile_module_name_filter(filter_rules)
     replaced = []
-    module_name_filter = compile_module_name_filter(filter_rules)
-
-    # Step 1: Collect all modules that need replacement
-    if DEBUG_ON: logger.debug("Scanning for modules to replace")
-    modules_to_replace = []
-    for name, module in model.named_modules():
-        # skip replaced modules
-        if isinstance(module, ReplacementModuleBase):
+    for name, module in list(model.named_modules()):
+        binding = getattr(module, "defusion_binding", None)
+        if not name or not isinstance(binding, DefusionBinding):
             continue
-        if not is_within_max_layers(name, max_layers):
+        if not is_within_max_layers(name, max_layers) or not matches_module_name_filter(name, allowed):
             continue
-        if not matches_module_name_filter(name, module_name_filter):
+        if any(name.startswith(parent + ".") for parent, _ in replaced):
             continue
-        class_name = module.__class__.__name__
-        if ReplacementModuleBase.is_registered(class_name) and ReplacementModuleBase.get_replacement_class(
-                class_name
-        ).is_to_be_replaced(module):
-            modules_to_replace.append((name, module, class_name))
-
-    # Step 2: Replace modules
-    if modules_to_replace:
-        logger.info(f"Found {len(modules_to_replace)} modules to replace")
-        for name, module, class_name in tqdm(modules_to_replace, desc="Replacing modules"):
-            module = model.get_submodule(name)
-            # The module might have been replaced earlier in the loop (parent-first replacement).
-            # Skip if the class has changed or it no longer matches replacement criteria.
-            if module.__class__.__name__ != class_name:
-                if DEBUG_ON:
-                    logger.debug(
-                        f"Skipping replacement for {name}: class changed from {class_name} to {module.__class__.__name__}"
-                    )
-                continue
-            if not matches_module_name_filter(name, module_name_filter):
-                if DEBUG_ON:
-                    logger.debug(f"Skipping replacement for {name}: module path excluded by filter")
-                continue
-            replacement_cls = ReplacementModuleBase.get_replacement_class(class_name)
-            if not replacement_cls.is_to_be_replaced(module):
-                if DEBUG_ON: logger.debug(f"Skipping replacement for {name}: no longer matches replacement criteria")
-                continue
-            orig_dtype = next(module.parameters()).dtype
-            replacement = replacement_cls.from_original(
-                module,
-                model.config,
-            ).to(orig_dtype)
-            model.set_submodule(name, replacement)
-            replaced.append((name, replacement_cls))
-    else:
-        if DEBUG_ON: logger.debug("No modules found for replacement")
-
-    # Log what was replaced
-    if replaced:
-        logger.info(f"Replaced {len(replaced)} modules")
-
+        replacement = binding.build(module, model.config)
+        parameter = next(module.parameters(), None)
+        if parameter is not None and parameter.is_floating_point():
+            replacement.to(dtype=parameter.dtype)
+        model.set_submodule(name, replacement)
+        replaced.append((name, type(replacement)))
     return replaced
 
 

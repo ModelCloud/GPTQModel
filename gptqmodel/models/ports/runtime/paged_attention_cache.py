@@ -30,6 +30,7 @@ import numpy as np
 import pcre
 import torch
 
+from .cache import cache_geometry, resolve_layer_cache_traits
 from .configuration import ConfigBase
 from .distributed_parallel import get_kv_heads_per_rank
 from .generation_config import ContinuousBatchingConfig
@@ -1022,7 +1023,8 @@ class SlidingAttnCacheAllocator(FullAttnCacheAllocator):
         layer_indices: list[int],
         allow_block_sharing: bool,
     ) -> None:
-        sliding_window = getattr(config, "sliding_window", None)
+        traits = resolve_layer_cache_traits(config)
+        sliding_window = traits[layer_indices[0]].window
         if not isinstance(sliding_window, int) or sliding_window <= 0:
             raise ValueError(f"Sliding window must be a positive integer, but got {sliding_window = }")
         self.sliding_window = sliding_window
@@ -1183,19 +1185,19 @@ SLIDING_ATTN = SlidingAttnCacheAllocator.layer_type
 
 def group_layers_by_attn_type(config: ConfigBase) -> dict[str, list[int]]:
     """Group layer indices by attention type."""
-    layer_types = getattr(config, "layer_types", None)
-    if layer_types is None:
-        sliding_window = getattr(config, "sliding_window", None)
-        if sliding_window is not None:
-            return {SLIDING_ATTN: list(range(config.num_hidden_layers))}
-        return {FULL_ATTN: list(range(config.num_hidden_layers))}
-
-    layer_counts = {}
-    for i, layer_type in enumerate(layer_types):
-        if layer_type not in ATTN_TYPE_TO_ALLOCATOR:
-            raise ValueError(f"Invalid layer type: {layer_type}")
-        layer_counts[layer_type] = layer_counts.get(layer_type, []) + [i]
-    return layer_counts
+    groups = {}
+    windows = set()
+    for index, layer in enumerate(resolve_layer_cache_traits(config)):
+        if layer.reuse_from is not None:
+            raise ValueError("Paged attention does not support shared KV consumers")
+        if layer.storage not in ATTN_TYPE_TO_ALLOCATOR or layer.state_count is not None:
+            raise ValueError(f"Invalid layer type: {layer.storage}")
+        if layer.storage == SLIDING_ATTN:
+            windows.add(layer.window)
+        groups.setdefault(layer.storage, []).append(index)
+    if len(windows) > 1:
+        raise ValueError("Paged attention requires one sliding window size")
+    return groups
 
 
 class PagedAttnCache:
@@ -1217,7 +1219,12 @@ class PagedAttnCache:
         self.max_blocks_per_request = continuous_batching_config.max_blocks_per_request or 0
         self._block_table_key: str | None = None
 
-        kv_heads = find_kv_heads(config)
+        geometry = cache_geometry(config)
+        if geometry is None or any(isinstance(value, list) for value in geometry):
+            raise ValueError("Paged attention requires uniform independent KV geometry")
+        kv_heads, width = geometry
+        if width != find_head_dim(config) or kv_heads != find_kv_heads(config):
+            raise ValueError("Paged attention requires matching layer and allocator geometry")
         rank_kv_heads = get_kv_heads_per_rank(
             distributed_helper.tp_plan, kv_heads, distributed_helper.tp_size, num_layers=config.num_hidden_layers,
         )

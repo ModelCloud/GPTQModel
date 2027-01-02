@@ -60,8 +60,6 @@ def test_defusing_package_does_not_import_transformers():
 def test_model_registry_class_paths_resolve_to_package_classes():
     class_paths = set()
     for config in MODEL_CONFIG.values():
-        for spec in config.get(PATCH.EXPERTS_DEFUSE, ()):
-            class_paths.add(spec["module_class"])
         for original, _ in config.get(PATCH.REPLACE_MODULE, ()):
             class_paths.add(original)
 
@@ -104,17 +102,39 @@ def test_module_class_path_normalization_accepts_legacy_framework_paths():
     assert normalize_module_class_path("SomeClass") == "SomeClass"
 
 
-def test_experts_defuse_matching_accepts_legacy_runtime_class_path():
-    from gptqmodel_torch.defusing.modeling.moe_experts_interface import (
-        _matching_experts_defuse_spec,
-    )
+def test_expert_storage_enables_renamed_bank_without_registry_or_decorator():
+    import torch
+    from torch import nn
 
-    class AfmoeExperts:
-        pass
+    from gptqmodel_torch.defusing.defuser import convert_model
+    from gptqmodel_torch.expert_storage import ExpertStorageTraits
 
-    AfmoeExperts.__module__ = "transformers.models.afmoe.modeling_afmoe"
-    spec = {
-        "module_class": "gptqmodel.models.ports.native.afmoe.modeling_afmoe.AfmoeExperts",
-        "forward_impl": "linear_loop",
-    }
-    assert _matching_experts_defuse_spec(AfmoeExperts(), [spec]) is spec
+    bank = nn.Module()
+    bank.gate_up_proj = nn.Parameter(torch.randn(2, 6, 8))
+    bank.down = nn.Parameter(torch.randn(2, 8, 3))
+    bank.act_fn = torch.nn.functional.silu
+    owner = nn.Module()
+    owner.bank = bank
+    assert not convert_model(owner)
+    bank.expert_storage = ExpertStorageTraits()
+    expected = bank.gate_up_proj[0, :3].detach().clone()
+    assert convert_model(owner)
+    torch.testing.assert_close(bank.get_submodule("0.gate").weight, expected)
+
+
+def test_declared_structural_replacement_preserves_dtype_and_skips_pruned_children():
+    from types import SimpleNamespace
+
+    from torch import nn
+
+    from gptqmodel_torch.defusing.defuser import convert_model
+    from gptqmodel_torch.expert_storage import DefusionBinding
+
+    model = nn.Module()
+    model.config = SimpleNamespace()
+    model.group = nn.Sequential(nn.Linear(2, 2)).double()
+    model.group.defusion_binding = DefusionBinding(build=lambda original, config: nn.Linear(2, 2))
+    model.group[0].defusion_binding = DefusionBinding(build=lambda original, config: 1 / 0)
+    dtype = model.group[0].weight.dtype
+    assert convert_model(model)
+    assert model.group.weight.dtype == dtype

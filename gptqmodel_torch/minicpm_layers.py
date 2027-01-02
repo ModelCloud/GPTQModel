@@ -8,6 +8,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from .activations import ACT2FN
+from .checkpoint_projection import ProjectionPolicy, dense_projection
 from .mixtral import apply_experts, select_expert_scores
 from .nn import apply_rotary, rotary_cos_sin
 
@@ -63,18 +64,10 @@ def _rotate(x, cos, sin):
     return apply_rotary(x.float(), cos, sin).to(x.dtype)
 
 
-def _column_parallel(module, x, tp):
-    return torch.cat([F.linear(x, w) for w in module.weight.chunk(tp, dim=0)], dim=-1)
-
-
-def _row_parallel(module, x, tp):
-    return sum(F.linear(part, w) for part, w in zip(x.chunk(tp, dim=-1), module.weight.chunk(tp, dim=1)))
-
-
 class MiniCPMMLP(nn.Module):
-    def __init__(self, config, expert=False, *, linear=nn.Linear):
+    def __init__(self, config, expert=False, *, linear=dense_projection):
         super().__init__()
-        self.config = config
+        self.partition = ProjectionPolicy(config.pretraining_tp)
         self.names = ("w1", "w3", "w2") if expert else ("gate", "up", "down")
         for name in self.names[:2]:
             setattr(self, name, linear(config.hidden_size, config.intermediate_size, bias=False))
@@ -83,10 +76,9 @@ class MiniCPMMLP(nn.Module):
 
     def forward(self, x):
         gate, up, down = [getattr(self, name) for name in self.names]
-        tp = self.config.pretraining_tp
-        if tp > 1:
-            return _row_parallel(down, self.act_fn(_column_parallel(gate, x, tp)) * _column_parallel(up, x, tp), tp)
-        return down(self.act_fn(gate(x)) * up(x))
+        gates = self.partition.columns(gate, x)
+        ups = self.partition.columns(up, x)
+        return self.partition.rows(down, self.act_fn(gates) * ups)
 
 
 class _AuxiliaryLoss(torch.autograd.Function):

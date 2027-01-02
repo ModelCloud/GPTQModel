@@ -43,7 +43,7 @@ import torch.distributed as dist
 from torch import nn
 
 from gptqmodel_torch.cache_traits import RUNTIME_CACHE, CacheOwner
-from gptqmodel_torch.encoder_traits import TEXT_ENCODER
+from gptqmodel_torch.encoder_traits import TEXT_ENCODER, VISUAL_BINDINGS, EncoderOutputTraits
 from gptqmodel_torch.execution_traits import ForwardTraits, effective_compile_traits
 from gptqmodel_torch.placement_traits import RESIDENT
 
@@ -55,8 +55,8 @@ from .cache import (
     EncoderDecoderCache,
     QuantizedCache,
     StaticCache,
+    cache_geometry,
 )
-from .configuration import get_head_shapes
 from .distributed_parallel import get_kv_heads_per_rank
 from .generation_candidate import (
     AssistantVocabTranslatorCache,
@@ -829,12 +829,23 @@ class GenerationMixin(ContinuousMixin):
 
         return model_kwargs
 
+    modality_bindings = VISUAL_BINDINGS
+
     def _media_encoder_inputs(self):
-        for modality in ("image", "video"):
-            if modality in self.input_modalities:
-                inputs = getattr(self.base_model, f"{modality}_inputs", None)
+        for binding in self.modality_bindings:
+            if binding.name in self.input_modalities:
+                inputs = getattr(self.base_model, binding.inputs_field, None)
                 if inputs is not None:
-                    yield modality, inputs
+                    yield binding, inputs
+
+    def _encoded_modalities(self, outputs):
+        bindings = {binding.name: binding for binding in self.modality_bindings}
+        for name, output in outputs.items():
+            if output is None:
+                continue
+            if name not in bindings:
+                raise ValueError(f"No generation binding for modality {name!r}")
+            yield bindings[name], output
 
     def _prepare_multimodal_encoder_kwargs_for_generation(
         self: "ModelBase", model_kwargs: dict[str, Any]
@@ -842,14 +853,15 @@ class GenerationMixin(ContinuousMixin):
         """Prepares image/video hidden states if model support this modality"""
         model_kwargs.setdefault("mm_encoder_outputs", {})
         keys_to_pop = set()
-        for modality, inputs in self._media_encoder_inputs():
+        for binding, inputs in self._media_encoder_inputs():
+            modality = binding.name
             if inputs.primary not in model_kwargs:
                 continue
             if model_kwargs["mm_encoder_outputs"].get(modality) is not None:
                 raise ValueError(f"You cannot pass both: raw pixels and pre-computed embeddings for input {modality}")
             encoder_kwargs = inputs.select(model_kwargs)
             keys_to_pop.update(encoder_kwargs)
-            encode = self.base_model.get_image_features if modality == "image" else self.base_model.get_video_features
+            encode = getattr(self.base_model, binding.encoder_field)
             model_kwargs["mm_encoder_outputs"][modality] = encode(**encoder_kwargs, return_dict=True)
 
         # Image and video encoders can share arguments.
@@ -923,13 +935,11 @@ class GenerationMixin(ContinuousMixin):
                 # List of `bs` length where each entry is a tensor (seqlen, dim) is also repeat interleaved
                 return list(inputs) * repeat_times
 
-        for modality in ["image", "video"]:
-            modalily_outputs = mm_encoder_output.get(modality)
-            if modalily_outputs is None or getattr(modalily_outputs, "pooler_output", None) is None:
+        for binding, modality_outputs in self._encoded_modalities(mm_encoder_output):
+            if getattr(modality_outputs, "pooler_output", None) is None:
                 continue
 
-            # 1. compute cumulative number of placehlder tokens per sample and per each encoded mm-data
-            token_id_key = f"{modality}_token_id"
+            token_id_key = binding.token_field
             if (input_ids is None or input_ids.numel() == 0) and inputs_embeds is not None:
                 special_image_mask = inputs_embeds == self.get_input_embeddings()(
                     torch.full((), getattr(self.config, token_id_key), dtype=torch.long, device=inputs_embeds.device)
@@ -937,7 +947,7 @@ class GenerationMixin(ContinuousMixin):
                 num_image_tokens_in_text = special_image_mask.all(-1).sum(-1)
             else:
                 num_image_tokens_in_text = (input_ids == getattr(self.config, token_id_key)).sum(-1)
-            num_image_tokens_in_vision = [len(out) for out in modalily_outputs.pooler_output]
+            num_image_tokens_in_vision = [len(out) for out in modality_outputs.pooler_output]
             num_image_tokens_in_text = list(accumulate(num_image_tokens_in_text))
             num_image_tokens_in_vision = list(accumulate(num_image_tokens_in_vision))
 
@@ -947,31 +957,31 @@ class GenerationMixin(ContinuousMixin):
             offsets = [0] + [
                 i + 1 for i, num in enumerate(num_image_tokens_in_vision) if num in num_image_tokens_in_text
             ]
-            is_split_images = not isinstance(modalily_outputs.pooler_output, torch.Tensor)
-            modalily_outputs.pooler_output = [
+            is_split_images = not isinstance(modality_outputs.pooler_output, torch.Tensor)
+            modality_outputs.pooler_output = [
                 out
                 for start, end in zip(offsets[:-1], offsets[1:])
-                for out in repeat_tensor_or_list(modalily_outputs.pooler_output[start:end], expand_size)
+                for out in repeat_tensor_or_list(modality_outputs.pooler_output[start:end], expand_size)
             ]
 
             # 3. if `pooler_output` was a tensor, cat it back to follow model expectations
             if not is_split_images:
-                modalily_outputs.pooler_output = torch.stack(modalily_outputs.pooler_output, dim=0)
+                modality_outputs.pooler_output = torch.stack(modality_outputs.pooler_output, dim=0)
 
             # 4. If there are deepstack features, expand them as well. Most models have deeptack features
             # per layer where each feature is a `list[torch.Tensor]`. GraniteVision has each feature as a
             # `tuple(layer_idx, list[torch.Tensor])` and we skip it here. FIXME: we need a uniform deepstack layout
-            if getattr(modalily_outputs, "deepstack_features", None) is not None and isinstance(
-                modalily_outputs.deepstack_features[0][0], torch.Tensor
+            if getattr(modality_outputs, "deepstack_features", None) is not None and isinstance(
+                modality_outputs.deepstack_features[0][0], torch.Tensor
             ):
                 # Each deepstack feat is `(total_image_len, dim)` tensor
-                modalily_outputs.deepstack_features = [
+                modality_outputs.deepstack_features = [
                     [
                         expanded_feats
                         for start, end in zip(offsets[:-1], offsets[1:])
                         for expanded_feats in repeat_tensor_or_list(feature_list[start:end], expand_size)
                     ]
-                    for feature_list in modalily_outputs.deepstack_features
+                    for feature_list in modality_outputs.deepstack_features
                 ]
 
         return mm_encoder_output
@@ -1662,16 +1672,10 @@ class GenerationMixin(ContinuousMixin):
             assistant_model := generation_mode_kwargs.get("assistant_model")
         ) is not None and generation_config.speculation_type != "dflash":
             if self.config.is_encoder_decoder and not assistant_model.config.is_encoder_decoder:
-                attributes_to_check = ["encoder_attention_heads", "encoder_ffn_dim", "encoder_layers"]
-                attributes_to_check = [attr for attr in dir(assistant_model.config) if attr in attributes_to_check]
-                are_equal = all(
-                    getattr(self.config, attr) == getattr(assistant_model.config, attr) for attr in attributes_to_check
-                )
-                if not are_equal:
-                    raise ValueError(
-                        "The main model and the assistant don't have compatible encoder-dependent input shapes. "
-                        "Ensure you load the assistant with the correct encoder-decoder class, e.g. `AutoModelForSpeechSeq2Seq` for Whisper."
-                    )
+                produced = getattr(self, "encoder_output", None)
+                required = getattr(assistant_model, "encoder_input", None)
+                if not isinstance(produced, EncoderOutputTraits) or produced != required:
+                    raise ValueError("Decoder-only assistant requires a matching encoder output contract")
 
             # A supplied pair explicitly requests translation, even for equal-size vocabularies.
             translated = "assistant_tokenizer" in generation_mode_kwargs
@@ -1908,14 +1912,13 @@ class GenerationMixin(ContinuousMixin):
             # The model layers are on different devices
             return None
         text_config = self.config.get_text_config(decoder=True)
-        layer_configs = text_config.per_layer_config
-        if any(getattr(layer_config, "qk_head_dim", None) is not None for layer_config in layer_configs):
-            # MLA models have distinct key (`qk_head_dim`) and value (`v_head_dim`) sizes.
+        geometry = cache_geometry(text_config)
+        if geometry is None:
             return None
-        kv_heads, head_dim = get_head_shapes(text_config)
+        kv_heads, head_dim = geometry
         tp_size = placement.tensor_parallel_size
         if tp_size > 1:
-            kv_heads = get_kv_heads_per_rank(self.tp_plan, kv_heads, tp_size, num_layers=len(layer_configs))
+            kv_heads = get_kv_heads_per_rank(self.tp_plan, kv_heads, tp_size, num_layers=text_config.num_hidden_layers)
             if kv_heads is None:
                 # The model cannot be evenly sharded by head
                 return None
@@ -4063,16 +4066,15 @@ class GenerationMixin(ContinuousMixin):
             # fills its `i`-th placeholder token, so each chunk gets the rows of the placeholders it contains
             chunk_mm_encoder_outputs = [{} for _ in input_chunks]
             if is_first_iteration and mm_encoder_outputs:
-                for modality, output in mm_encoder_outputs.items():
-                    if output is None:
-                        continue
-                    mask = prefill_ids == getattr(self.config, f"{modality}_token_id")
+                for binding, output in self._encoded_modalities(mm_encoder_outputs):
+                    mask = prefill_ids == getattr(self.config, binding.token_field)
+                    slice_rows = binding.slice_rows or _slice_mm_encoder_output
                     feature_rows = mask.flatten().cumsum(0).view_as(mask) - 1
                     for chunk_idx, (chunk_mask, chunk_rows) in enumerate(
                         zip(mask.split(chunk_size, dim=-1), feature_rows.split(chunk_size, dim=-1))
                     ):
                         if chunk_mask.any():
-                            chunk_mm_encoder_outputs[chunk_idx][modality] = _slice_mm_encoder_output(
+                            chunk_mm_encoder_outputs[chunk_idx][binding.name] = slice_rows(
                                 output, chunk_rows[chunk_mask]
                             )
 

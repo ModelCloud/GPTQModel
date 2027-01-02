@@ -23,6 +23,8 @@ from dataclasses import dataclass
 from enum import Enum
 from functools import wraps
 
+from gptqmodel_torch.expert_storage import ExpertStorageTraits
+
 from . import logging
 from .compiler import is_torchdynamo_compiling
 from .generic import GeneralInterface
@@ -736,6 +738,9 @@ def use_experts_implementation(
         if not hasattr(experts_class, "_apply_gate"):
             experts_class._apply_gate = _default_apply_gate
 
+        experts_class.expert_storage = ExpertStorageTraits(
+            transposed=is_transposed, concatenated=is_concatenated,
+        )
         experts_class.__init__ = __init__
         experts_class.forward = forward
         return experts_class

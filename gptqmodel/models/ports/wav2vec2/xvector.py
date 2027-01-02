@@ -60,7 +60,7 @@ class XVectorModel(Wav2Vec2UtteranceModel):
         )
         self.embedding_projection = nn.Linear(2 * dims[-1], width)
         self.classifier = nn.Linear(width, width)
-        self.objective = SpeakerObjective(width, config.num_labels)
+        self.speaker_objective = SpeakerObjective(width, config.num_labels)
         self.post_init()
 
     def _pool(self, frames, attention_mask):
@@ -91,7 +91,7 @@ class XVectorModel(Wav2Vec2UtteranceModel):
         embeddings = self.embedding_projection(self._pool(frames, attention_mask))
         logits = self.classifier(embeddings)
         return XVectorOutput(
-            loss=None if labels is None else self.objective(logits, labels),
+            loss=None if labels is None else self.speaker_objective(logits, labels),
             logits=logits, embeddings=embeddings, hidden_states=output.hidden_states, attentions=output.attentions,
         )
 

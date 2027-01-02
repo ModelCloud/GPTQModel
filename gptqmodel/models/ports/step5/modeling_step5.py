@@ -11,6 +11,7 @@ from torch.nn import functional as F
 
 from gptqmodel_torch.cache_traits import MODEL_CACHE
 from gptqmodel_torch.execution_traits import TOKEN_FORWARD
+from gptqmodel_torch.expert_storage import ExpertStorageTraits
 from gptqmodel_torch.llava import _ImageTokenDecoder
 from gptqmodel_torch.model_nodes import (
     describe_multimodal_model,
@@ -354,6 +355,8 @@ class Step5Router(nn.Module):
 
 
 class Step5Experts(nn.Module):
+    expert_storage = ExpertStorageTraits(accumulate_fp32=True)
+
     def __init__(self, config, layer_idx: int):
         super().__init__()
         self.num_experts = config.moe_num_experts

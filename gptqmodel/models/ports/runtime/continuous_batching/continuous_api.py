@@ -359,7 +359,6 @@ class ContinuousBatchProcessor:
         self.distributed_helper.set_tp_seed(continuous_batching_config.seed, model_device)
 
         # Retrieve the size of the sliding window if there is one
-        self.sliding_window = 1 if getattr(config, "sliding_window", None) is None else config.sliding_window
 
         self.max_batch_tokens = cache.max_batch_tokens
 

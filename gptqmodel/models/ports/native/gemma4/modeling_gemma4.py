@@ -12,6 +12,7 @@ from torch.nn import functional as F
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.encoder_traits import EncoderInputTraits
 from gptqmodel_torch.execution_traits import MEDIA_FORWARD, TOKEN_FORWARD
+from gptqmodel_torch.expert_storage import ExpertStorageTraits
 from gptqmodel_torch.gemma4_media import (
     AudioTowerLayers as AudioTowerLayers,
 )
@@ -132,6 +133,8 @@ class Gemma4TextRouter(nn.Module):
 
 @use_experts_implementation
 class Gemma4TextExperts(nn.Module):
+    expert_storage = ExpertStorageTraits()
+
     def __init__(self, config):
         super().__init__()
         self.num_experts = config.experts

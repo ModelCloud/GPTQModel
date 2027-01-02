@@ -6,6 +6,8 @@
 
 from torch import nn
 
+from gptqmodel_torch.expert_storage import DefusionBinding, ExpertStorageTraits
+
 from .model_registry import (
     MODEL_CONFIG,
     PATCH,
@@ -18,7 +20,7 @@ from .modeling.update_module import update_module
 
 def _has_prebuilt_replacements(model: nn.Module, model_type: str) -> bool:
     """Detect models that were already instantiated with registry-backed replacements."""
-    replacement_paths = MODEL_CONFIG[model_type].get(PATCH.REPLACE_MODULE, [])
+    replacement_paths = MODEL_CONFIG.get(model_type, {}).get(PATCH.REPLACE_MODULE, [])
     replacement_class_paths = {
         normalize_module_class_path(custom_path) for _, custom_path in replacement_paths
     }
@@ -36,8 +38,14 @@ def _has_prebuilt_replacements(model: nn.Module, model_type: str) -> bool:
 
 
 def check_model_compatibility(model: nn.Module) -> bool:
-    """Return whether this model type has a defusion entry."""
-    return getattr(getattr(model, "config", None), "model_type", None) in MODEL_CONFIG
+    """Recognize declared expert banks even inside unregistered composite models."""
+    if getattr(getattr(model, "config", None), "model_type", None) in MODEL_CONFIG:
+        return True
+    return any(
+        isinstance(getattr(bank, "expert_storage", None), ExpertStorageTraits)
+        or isinstance(getattr(bank, "defusion_binding", None), DefusionBinding)
+        for bank in model.modules()
+    )
 
 
 def convert_model(
@@ -58,7 +66,7 @@ def convert_model(
     # Full models patched at construction time already contain the defused
     # replacement modules, but standalone experts from those model types can
     # still use runtime tensor defusion.
-    if _has_prebuilt_replacements(model, model.config.model_type):
+    if _has_prebuilt_replacements(model, getattr(getattr(model, "config", None), "model_type", None)):
         return False
 
     # Perform runtime defusing of fused projections

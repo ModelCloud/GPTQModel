@@ -99,6 +99,7 @@ NORM_PROJECTION_ALIASES = {
 }
 
 DEFAULT_CHECKPOINT_LEAVES = {
+    "speaker_objective": "objective",
     "attn_input": "attention_input",
     "relative_attn_bias": "relative_attention_bias",
     "global_relative_attn_bias": "global_relative_attention_bias",
@@ -144,6 +145,7 @@ class DenseExportFusion:
 
 
 _ALIAS_TO_CANONICAL = {
+    "objective": "speaker_objective",
     "attention_input": "attn_input",
     "relative_attention_bias": "relative_attn_bias",
     "global_relative_attention_bias": "global_relative_attn_bias",

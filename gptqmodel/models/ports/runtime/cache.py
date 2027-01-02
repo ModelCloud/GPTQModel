@@ -2633,7 +2633,9 @@ def resolve_layer_cache_traits(config: ConfigBase) -> tuple[LayerCacheTraits, ..
                     raise ValueError("Shared cache requires a compatible KV producer")
         return plan
 
-    configs = config.per_layer_config
+    configs = getattr(config, "per_layer_config", None)
+    if configs is None:
+        configs = (config,) * config.num_hidden_layers
     kinds = getattr(config, "layer_types", None)
     if kinds is None:
         kinds = [
@@ -2661,6 +2663,25 @@ def resolve_layer_cache_traits(config: ConfigBase) -> tuple[LayerCacheTraits, ..
             states = getattr(layer, "number_of_conv_states", 1)
         plan.append(LayerCacheTraits(storage=kind, window=window, state_count=states))
     return tuple(plan)
+
+
+def cache_geometry(config):
+    """Resolve dense K/V geometry. Unequal or non-KV state needs lazy allocation."""
+    plan = resolve_layer_cache_traits(config)
+    if any(t.storage not in {"full_attention", "sliding_attention", "chunked_attention"}
+           or t.reuse_from is not None or t.state_count is not None for t in plan):
+        return None
+    layers = getattr(config, "per_layer_config", None) or (config,) * config.num_hidden_layers
+    heads, widths = [], []
+    for layer in layers:
+        width = getattr(layer, "qk_head_dim", None) or getattr(layer, "head_dim", None)
+        if width is None:
+            width = layer.hidden_size // layer.num_attention_heads
+        if width != (getattr(layer, "v_head_dim", None) or width):
+            return None
+        heads.append(getattr(layer, "num_key_value_heads", None) or layer.num_attention_heads)
+        widths.append(width)
+    return tuple(values[0] if len(set(values)) == 1 else values for values in (heads, widths))
 
 
 class DynamicCache(Cache):

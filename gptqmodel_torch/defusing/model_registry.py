@@ -8,7 +8,6 @@ from enum import Enum
 
 class PATCH(str, Enum):
     REPLACE_MODULE = "replace_module"
-    EXPERTS_DEFUSE = "experts_defuse"
 
 
 _PACKAGE_NATIVE_PREFIX = "gptqmodel.models.ports.native."
@@ -46,72 +45,25 @@ MODEL_CONFIG = {
     "axk1": {},
     "beam": {},
     "mellum": {},
-    "afmoe": {
-        PATCH.EXPERTS_DEFUSE: [
-            {
-                "module_class": "gptqmodel.models.ports.native.afmoe.modeling_afmoe.AfmoeExperts",
-                "forward_impl": "linear_loop",
-            }
-        ],
-    },
+    "afmoe": {},
     "axk2": {},
-    "bailing_hybrid": {
-        PATCH.EXPERTS_DEFUSE: [
-            {
-                "module_class": "gptqmodel.models.ports.native.bailing_hybrid.modeling_bailing_hybrid.BailingHybridExperts",
-                "forward_impl": "linear_loop",
-            }
-        ],
-    },
+    "bailing_hybrid": {},
     "cohere2_moe": {},
     "dbrx": {},
     "deepseek_v2": {},
     "deepseek_ocr2": {},
     "inkling_mm_model": {},
-    "inkling2_loop": {
-        PATCH.EXPERTS_DEFUSE: [
-            {
-                # Inkling 2 Mini keeps routed experts as 3-D gate_up_proj /
-                # down parameters. Expand them into per-expert Linear
-                # modules so quantizers can discover and quantize each expert.
-                "module_class": "gptqmodel.models.ports.inkling2_loop.experts.Inkling2LoopExperts",
-                "forward_impl": "linear_loop",
-            }
-        ],
-    },
+    "inkling2_loop": {},
     "deepseek_v3": {},
     "deepseek_v32": {},
     "deepseek_v4": {},
-    "diffusion_gemma": {
-        PATCH.EXPERTS_DEFUSE: [
-            {
-                # DiffusionGemma's fused experts need an instance-level
-                # implementation after defusion so their per-expert Linear
-                # leaves remain compatible with the upstream routing call.
-                "module_class": (
-                    "gptqmodel.models.ports.native.gemma4.modeling_gemma4."
-                    "Gemma4TextExperts"
-                ),
-                "forward_impl": "linear_loop",
-            }
-        ],
-    },
+    "diffusion_gemma": {},
     "dots1": {},
     "ernie4_5_moe": {},
     "ernie4_5_vl_moe": {},
     "exaone_moe": {},
     "flex_olmo": {},
-    "flint": {
-        PATCH.EXPERTS_DEFUSE: [
-            {
-                # Flint keeps gate/up and down projections as 3-D expert
-                # parameters. Expand them into per-expert Linear modules so
-                # GPTQModel can discover and quantize every routed expert.
-                "module_class": "gptqmodel.models.ports.native.flint.modeling_flint.FlintExperts",
-                "forward_impl": "linear_loop",
-            }
-        ],
-    },
+    "flint": {},
     "glm": {},
     "glm4": {},
     "mixtral": {
@@ -141,41 +93,11 @@ MODEL_CONFIG = {
     },
     "qwen3_5_moe": {},
     "qwen3_5_moe_text": {},
-    "iquest_q1": {
-        PATCH.EXPERTS_DEFUSE: [
-            {
-                "module_class": "gptqmodel.models.ports.iquest_q1.modeling_iquest_q1.IQuestQ1Experts",
-                "forward_impl": "linear_loop",
-                "preserve_routing_weights_dtype": True,
-            }
-        ],
-    },
-    "step3p5": {
-        PATCH.EXPERTS_DEFUSE: [
-            {
-                "module_class": "gptqmodel.models.ports.step3p5.modeling_step3p5.Step3p5Experts",
-                "forward_impl": "linear_loop",
-                "preserve_routing_weights_dtype": True,
-            }
-        ],
-    },
-    "step3p7": {
-        PATCH.EXPERTS_DEFUSE: [
-            {
-                "module_class": "gptqmodel.models.ports.step3p7.modeling_step3p7.Step3p7Experts",
-                "forward_impl": "linear_loop",
-            }
-        ],
-    },
+    "iquest_q1": {},
+    "step3p5": {},
+    "step3p7": {},
     **{
-        family: {
-            PATCH.EXPERTS_DEFUSE: [
-                {
-                    "module_class": "gptqmodel.models.ports.step5.modeling_step5.Step5Experts",
-                    "forward_impl": "step5",
-                }
-            ],
-        }
+        family: {}
         for family in ("step5", "step5_vl")
     },
     "qwen3_next": {
@@ -226,14 +148,7 @@ MODEL_CONFIG = {
     },
     "glm4v_moe": {},
     "glm4v_moe_text": {},
-    "glm5_next": {
-        PATCH.EXPERTS_DEFUSE: [
-            {
-                "module_class": "gptqmodel.models.ports.native.glm5_next.modeling_glm5_next.Glm5NextTextExperts",
-                "forward_impl": "linear_loop",
-            }
-        ],
-    },
+    "glm5_next": {},
     "glm_moe_dsa": {},
     "glm_ocr": {},
     "gpt_oss": {},
@@ -252,22 +167,8 @@ MODEL_CONFIG = {
     "kimi_k25": {},
     "kimi_linear": {},
     "laguna": {},
-    "llama4": {
-        PATCH.EXPERTS_DEFUSE: [
-            {
-                "module_class": "gptqmodel.models.ports.native.llama4.modeling_llama4.Llama4TextExperts",
-                "forward_impl": "batched_input",
-            }
-        ],
-    },
-    "llama4_text": {
-        PATCH.EXPERTS_DEFUSE: [
-            {
-                "module_class": "gptqmodel.models.ports.native.llama4.modeling_llama4.Llama4TextExperts",
-                "forward_impl": "batched_input",
-            }
-        ],
-    },
+    "llama4": {},
+    "llama4_text": {},
     "lfm2_moe": {},
     "longcat_flash": {},
     "mimo_v2_flash": {},

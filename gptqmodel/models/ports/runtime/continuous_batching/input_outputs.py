@@ -438,7 +438,7 @@ class ContinuousBatchingIOs:
         if self.attention_mask is not None:
             for layer_type, layer_type_seqlens_k in cumulative_seqlens_k.items():
                 sliding_window = (
-                    getattr(self.config, "sliding_window", None) if layer_type == "sliding_attention" else 1
+                    self.cache.cache_allocators[SLIDING_ATTN].sliding_window if layer_type == SLIDING_ATTN else 1
                 )
                 build_attn_mask(
                     attention_mask=self.attention_mask[layer_type],
