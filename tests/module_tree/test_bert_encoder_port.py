@@ -23,6 +23,7 @@ from gptqmodel.models.definitions.bert import (
     BertMaskedLMQModel,
     BertNSPQModel,
     BertPreTrainingQModel,
+    BertQuestionAnsweringQModel,
     BertSequenceClassificationQModel,
     BertTokenClassificationQModel,
     bert_definition,
@@ -35,6 +36,7 @@ from gptqmodel.models.ports.bert.modeling import (
     BertForMaskedLM,
     BertForNextSentencePrediction,
     BertForPreTraining,
+    BertForQuestionAnswering,
     BertForSequenceClassification,
     BertForTokenClassification,
     BertModel,
@@ -50,6 +52,7 @@ _PROJECTIONS = {"attention.self.q", "attention.self.k", "attention.self.v", "att
     (BertForMaskedLM, BertMaskedLMQModel, 204),
     (BertForNextSentencePrediction, BertNSPQModel, 201),
     (BertForPreTraining, BertPreTrainingQModel, 208),
+    (BertForQuestionAnswering, BertQuestionAnsweringQModel, 199),
     (BertForSequenceClassification, BertSequenceClassificationQModel, 201),
     (BertForTokenClassification, BertTokenClassificationQModel, 199),
 ])
@@ -87,7 +90,7 @@ def test_bert_sequence_loss(labels, count, dropout):
 
 @pytest.fixture(params=[
     "BertModel", "BertForMaskedLM", "BertForNextSentencePrediction", "BertForPreTraining", "BertForSequenceClassification",
-    "BertForTokenClassification",
+    "BertForTokenClassification", "BertForQuestionAnswering",
 ])
 def checkpoint(tmp_path, request):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
@@ -127,24 +130,31 @@ def test_bert_encoder_reference(tmp_path, checkpoint):
     batch = _pair(wrapper)
     assert batch["token_type_ids"].tolist() == [[0, 0, 0, 0, 1, 1], [0, 0, 0, 1, 1, 0]]
     options = {"output_hidden_states": True, "output_attentions": True}
-    if pretraining or checkpoint.config.architectures == ["BertForMaskedLM"]:
+    outputs = ("logits",)
+    if standalone:
+        outputs = ("last_hidden_state", "pooler_output")
+    elif pretraining or checkpoint.config.architectures == ["BertForMaskedLM"]:
         options["labels"] = torch.full_like(batch["input_ids"], -100)
         options["labels"][:, 1] = batch["input_ids"][:, 1]
         batch["input_ids"][:, 1] = 4
         if pretraining:
+            outputs = ("prediction_logits", "seq_relationship_logits")
             options["next_sentence_label"] = torch.tensor([0, 1])
             assert wrapper.model(**batch, labels=options["labels"]).loss is None
     elif checkpoint.config.architectures == ["BertForTokenClassification"]:
         assert wrapper.model.bert.pooler is None
         options["labels"] = torch.tensor([[-100, 0, 1, -100, 0, -100], [-100, 1, -100, 0, -100, -100]])
-    elif not standalone:
+    elif checkpoint.config.architectures == ["BertForQuestionAnswering"]:
+        outputs = ("start_logits", "end_logits")
+        assert wrapper.model.bert.pooler is None
+        options["start_positions"] = torch.tensor([[4], [9]])
+        assert wrapper.model(**batch, **options).loss is None
+        options["end_positions"] = torch.tensor([[4], [10]])
+    else:
         options["labels"] = torch.tensor([0, 1])
     actual = wrapper.model(**batch, **options)
     expected = checkpoint(**batch, **options)
-    if standalone:
-        outputs = ("last_hidden_state", "pooler_output")
-    else:
-        outputs = ("prediction_logits", "seq_relationship_logits") if pretraining else ("logits",)
+    if not standalone:
         torch.testing.assert_close(actual.loss, expected.loss)
     for name in (*outputs, "attentions", "hidden_states"):
         torch.testing.assert_close(actual[name], expected[name])

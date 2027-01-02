@@ -631,6 +631,12 @@ token and label. Align training labels with the tokenizer’s subword positions
 and use `-100` to exclude positions from the loss. The token classifier skips
 pooling and remains in floating point during GPTQ and AWQ quantization.
 
+For extractive QA with `BertForQuestionAnswering`, encode each question with
+`model.tokenizer(question, text_pair=context, return_tensors="pt")`.
+The result of `model(**inputs)` gives `start_logits` and `end_logits` over the
+combined sequence. Supply both `start_positions` and `end_positions` for loss.
+GPTQ and AWQ leave the two-output span projection in floating point.
+
 For `BertForMaskedLM`, encode text containing `[MASK]` with the model tokenizer.
 Read `model(**inputs).logits` at the masked positions for vocabulary scores.
 To compute loss, pass original token IDs as `labels` at those positions and
