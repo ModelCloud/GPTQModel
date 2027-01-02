@@ -18,7 +18,14 @@ from ..modernbert_decoder import (
     ModernBertRotaryEmbedding,
     _norm,
 )
-from ..runtime import BaseModelOutput, MaskedLMOutput, SequenceClassifierOutput, can_return_tuple, capture_outputs
+from ..runtime import (
+    BaseModelOutput,
+    MaskedLMOutput,
+    SequenceClassifierOutput,
+    TokenClassifierOutput,
+    can_return_tuple,
+    capture_outputs,
+)
 from ..runtime.loss import aligned_cross_entropy
 from .checkpoint import checkpoint_key
 
@@ -158,13 +165,9 @@ class ModernBertForMaskedLM(ModernBertTaskModel):
         )
 
 
-class ModernBertForSequenceClassification(ModernBertTaskModel):
-    objective = Objective.SEQUENCE_CLASSIFICATION
-
+class ModernBertClassifier(ModernBertTaskModel):
     def __init__(self, config):
         super().__init__(config)
-        if config.classifier_pooling not in ("cls", "mean"):
-            raise ValueError("ModernBERT requires cls or mean pooling")
         self.dropout = nn.Dropout(config.classifier_dropout)
         self.classifier = nn.Linear(config.hidden_size, config.labels)
         self.post_init()
@@ -175,6 +178,29 @@ class ModernBertForSequenceClassification(ModernBertTaskModel):
             input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
             inputs_embeds=inputs_embeds, **kwargs,
         )
+        return self._classify(encoded, attention_mask, labels)
+
+
+class ModernBertForTokenClassification(ModernBertClassifier):
+    objective = Objective.TOKEN_CLASSIFICATION
+
+    def _classify(self, encoded, attention_mask, labels):
+        logits = self.classifier(self.dropout(self.head(encoded.last_hidden_state)))
+        return TokenClassifierOutput(
+            logits=logits, loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
+            hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
+
+
+class ModernBertForSequenceClassification(ModernBertClassifier):
+    objective = Objective.SEQUENCE_CLASSIFICATION
+
+    def __init__(self, config):
+        super().__init__(config)
+        if config.classifier_pooling not in ("cls", "mean"):
+            raise ValueError("ModernBERT requires cls or mean pooling")
+
+    def _classify(self, encoded, attention_mask, labels):
         states = encoded.last_hidden_state
         if self.config.classifier_pooling == "cls":
             pooled = states[:, 0]
