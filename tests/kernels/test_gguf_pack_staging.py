@@ -7,10 +7,14 @@ import torch
 from gptqmodel.nn_modules.qlinear import gguf
 
 
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA or HIP"))],
+)
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("bits", ["q8_0", "q4_k"])
-def test_pack_stages_only_complete_row_chunks(monkeypatch, dtype, bits):
-    linear = torch.nn.Linear(256, 9, bias=False, dtype=dtype)
+def test_pack_stages_only_complete_row_chunks(monkeypatch, dtype, bits, device):
+    linear = torch.nn.Linear(256, 9, bias=False, dtype=dtype, device=device)
     layer = gguf.GGUFTorchLinear(
         bits=bits, group_size=-1, sym=True, desc_act=False, in_features=256, out_features=9, bias=False,
     )
