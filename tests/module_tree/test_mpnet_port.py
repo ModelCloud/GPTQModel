@@ -102,7 +102,20 @@ def test_mpnet_token_scores(tmp_path):
         torch.testing.assert_close(actual[key], expected[key])
 
 
+@torch.inference_mode()
+def test_mpnet_answer_positions(tmp_path):
+    architecture = "MPNetForQuestionAnswering"
+    reference, batch = checkpoint(tmp_path, architecture)
+    model = mpnet_definition([architecture]).loader.load(tmp_path, attn_implementation="eager").eval()
+    batch.update(start_positions=torch.tensor([1, 1]), end_positions=torch.tensor([2, 1]),
+                 output_hidden_states=True, output_attentions=True)
+    actual, expected = model(**batch), reference(**batch)
+    for key in ("loss", "start_logits", "end_logits", "hidden_states", "attentions"):
+        torch.testing.assert_close(actual[key], expected[key])
+
+
 @pytest.mark.parametrize("architecture", [
+    "MPNetForQuestionAnswering",
     "MPNetModel", "MPNetForMaskedLM", "MPNetForSequenceClassification", "MPNetForTokenClassification",
 ])
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])

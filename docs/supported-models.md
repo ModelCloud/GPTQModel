@@ -488,6 +488,11 @@ table, optional embedding projection and layer norms stay dense.
 
 ### MPNet encoder
 
+For extractive question answering, load an `MPNetForQuestionAnswering` checkpoint
+and pass the question and context as a pair. Select the answer span from the
+context using `start_logits` and `end_logits`. GPTQ and AWQ keep the span
+projection in floating point.
+
 For punctuation restoration, load the [MPNet token classifier](https://huggingface.co/thenlpresearcher/mpnet_token_cls_model)
 as `MPNetForTokenClassification`. The model returns one set of logits per token.
 Exclude padding and special tokens when decoding the predictions.
