@@ -647,3 +647,26 @@ def test_sinq_awq_weight_mean_tiles_half_precision(device, monkeypatch, dtype):
     assert peak < limit, (
         f"A-SINQ {dtype} weight-mean peak {peak:.1f} MiB exceeds {limit} MiB"
     )
+
+
+@pytest.mark.parametrize("steps", [0, 1])
+def test_mdbf_final_score_releases_dense_factors(device, monkeypatch, steps):
+    project = mdbf._project
+    decode = mdbf.decode_factor
+    factors = []
+    live = []
+
+    def track_projection(*args):
+        projected, parts = project(*args)
+        factors.append(weakref.ref(projected))
+        return projected, parts
+
+    def track_score(*args):
+        live.append(sum(ref() is not None for ref in factors))
+        return decode(*args)
+
+    monkeypatch.setattr(mdbf, "_project", track_projection)
+    monkeypatch.setattr(mdbf, "decode_factor", track_score)
+    config = MDBFConfig(target_bits=1.5, envelope_rank=2, paths=1, admm_steps=steps)
+    mdbf.encode_mdbf(torch.randn(64, 128, device=device), 16, config)
+    assert live == [2, 2] * steps + [0, 0]
