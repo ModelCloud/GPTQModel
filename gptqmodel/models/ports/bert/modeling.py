@@ -9,7 +9,7 @@ from torch import nn
 from ..bert_decoders.configuration import BertConfig
 from ..bert_decoders.modeling import BertPredictionHead
 from ..native.roberta.modeling_roberta import RobertaModel, RobertaModelBase
-from ..runtime import ModelOutput, SequenceClassifierOutput, can_return_tuple
+from ..runtime import MaskedLMOutput, ModelOutput, SequenceClassifierOutput, can_return_tuple
 from ..runtime.loss import aligned_cross_entropy
 
 
@@ -41,9 +41,9 @@ class BertModelBase(RobertaModelBase):
     config_class = BertConfig
     base_model_prefix = "bert"
 
-    def __init__(self, config):
+    def __init__(self, config, *, add_pooling_layer=True):
         super().__init__(config)
-        self.bert = BertModel(config)
+        self.bert = BertModel(config, add_pooling_layer=add_pooling_layer)
 
     def get_input_embeddings(self):
         return self.bert.get_input_embeddings()
@@ -79,21 +79,45 @@ class BertForPreTrainingOutput(ModelOutput):
     attentions: tuple[torch.Tensor, ...] | None = None
 
 
-class BertForPreTraining(BertModelBase):
+class BertPredictionModelBase(BertModelBase):
     _tied_weights_keys = {
         "cls.predictions.decoder.weight": "bert.embeddings.token_embedding.weight",
         "cls.predictions.decoder.bias": "cls.predictions.bias",
     }
 
-    def __init__(self, config):
-        super().__init__(config)
+    def __init__(self, config, *, add_pooling_layer):
+        super().__init__(config, add_pooling_layer=add_pooling_layer)
         self.cls = nn.Module()
         self.cls.predictions = BertPredictionHead(config, with_transform=True)
-        self.cls.seq_relationship = nn.Linear(config.hidden_size, 2)
-        self.post_init()
 
     def get_output_embeddings(self):
         return self.cls.predictions.decoder
+
+
+class BertForMaskedLM(BertPredictionModelBase):
+    def __init__(self, config):
+        super().__init__(config, add_pooling_layer=False)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
+                inputs_embeds=None, labels=None, **kwargs):
+        encoded = self.bert(
+            input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+            position_ids=position_ids, inputs_embeds=inputs_embeds, **kwargs,
+        )
+        logits = self.cls.predictions(encoded.last_hidden_state)
+        return MaskedLMOutput(
+            loss=aligned_cross_entropy(logits, labels) if labels is not None else None,
+            logits=logits, hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
+
+
+class BertForPreTraining(BertPredictionModelBase):
+    def __init__(self, config):
+        super().__init__(config, add_pooling_layer=True)
+        self.cls.seq_relationship = nn.Linear(config.hidden_size, 2)
+        self.post_init()
 
     @can_return_tuple
     def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, position_ids=None,
