@@ -63,6 +63,8 @@ from .vptq_torch import VPTQLinear
 class _MlxLinearContract:
     """Share the MLX runtime and packed-layout checks across GPTQ and AWQ."""
 
+    tp_layout = None
+
     MODEL_FRAME_WEIGHT_SUPPORTED = False
     MODEL_FRAME_WEIGHT_LAYOUT = None
 

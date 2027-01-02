@@ -25,6 +25,7 @@ import torch
 import torch.nn as nn
 
 from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+from gptqmodel_torch.projection_traits import PackedShardTraits
 
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
@@ -150,6 +151,8 @@ class NF12Linear(WeightOnlyQuantLinear):
     so this path is numerically identical to running the original BF16
     weights apart from the kernel's accumulation order.
     """
+
+    tp_layout = PackedShardTraits(input_tile=64, output_tile=16, indexed_escapes=True)
 
     MODEL_FRAME_WEIGHT_SUPPORTED = True
     MODEL_FRAME_WEIGHT_LAYOUT = "out_in"

@@ -21,6 +21,7 @@ from typing import Optional, Tuple
 import torch
 
 from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+from gptqmodel_torch.projection_traits import PackedShardTraits
 
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
@@ -164,6 +165,8 @@ class MarlinLinear(GPTQQuantLinear):
     # ``torch.cuda.graph`` capture both run, and the replayed output matches
     # eager. ``apply_gptq_marlin_linear`` has no fake/meta implementation, so
     # ``torch.compile`` still stops at EAGER.
+    tp_layout = PackedShardTraits(input_tile=16, output_tile=64, words_per_column=2, permuted_scales=True)
+
     FUSION_LAYOUT = FusionKernelSpec("marlin", zero_name=None)
     TRAITS = frozenset({
         KERNEL_TRAIT.REQUIRES_FORMAT_V2,

@@ -96,6 +96,8 @@ def validate_sinq_zero(
 class SinqLinear(TorchLinear):
     """SINQ weight-only linear backed by the portable GPTQ Torch decoder."""
 
+    tp_layout = None
+
     MODEL_FRAME_WEIGHT_SUPPORTED = True
     MODEL_FRAME_WEIGHT_LAYOUT = "in_out"
     MODEL_FRAME_WEIGHT_DTYPE = torch.float32

@@ -162,7 +162,7 @@ def test_prepare_distribute_model_rejects_tp_with_device_map():
 def test_prepare_distribute_model_requires_torch_28_for_fsdp(monkeypatch):
     monkeypatch.setattr(runtime_distributed, "is_torch_greater_or_equal", lambda _version: False)
     with pytest.raises(OSError, match=r"torch>=2\.8"):
-        runtime_distributed.prepare_distribute_model(DistributedConfig(dp_replicate_size=2))
+        runtime_distributed.prepare_distribute_model(DistributedConfig(fsdp_size=2))
 
 
 class _FakeMesh:
@@ -292,7 +292,8 @@ def test_supported_parallel_styles_match_framework_registry():
 
     from gptqmodel.models.ports.runtime import distributed_apply
 
-    assert tuple(distributed_apply._ALL_PARALLEL_STYLES) == tuple(ALL_PARALLEL_STYLES.keys())
+    # Framework registration order depends on the first imported parallel backend.
+    assert set(distributed_apply._ALL_PARALLEL_STYLES) == set(ALL_PARALLEL_STYLES.keys())
 
 
 def test_supported_fsdp_styles_match_framework_registry():
@@ -462,7 +463,7 @@ def test_resolve_parallel_plans_adds_fp32_fsdp_group():
         dtype_plan={"layers.*.self_attn.weight": "float32"},
     )
     _, _, fsdp_plan = distributed_apply.resolve_parallel_plans(
-        model, DistributedConfig(dp_replicate_size=2)
+        model, DistributedConfig(fsdp_size=2)
     )
     assert fsdp_plan["layers.0.self_attn"] == "free_full_weight"
 
@@ -521,7 +522,7 @@ def test_maybe_distribute_model_delegates_pipeline_expert_and_fsdp(monkeypatch):
     monkeypatch.setattr(distributed_apply, "apply_expert_parallelism", fake_expert)
     monkeypatch.setattr(distributed_apply, "apply_fully_sharded_data_parallelism", fake_fsdp)
 
-    tp_plan = {"layers.0.self_attn.q.weight": "colwise"}
+    tp_plan = {"layers.0.self_attn.weight": "colwise"}
     ep_plan = {"layers.0.mlp.experts": "ep_dispatch_experts"}
     fsdp_plan = {"layers.0": "free_full_weight"}
     monkeypatch.setattr(

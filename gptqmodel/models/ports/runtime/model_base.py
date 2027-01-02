@@ -65,8 +65,15 @@ class _ParallelPlanMixin:
             plan.tp.update(self.config.base_model_tp_plan or {})
             plan.ep.update(self.config.base_model_ep_plan or {})
             plan.fsdp.update(self.config.base_model_fsdp_plan or {})
-            if plan.tp and isinstance(getattr(self, "embed_tokens", None), nn.Embedding):
-                plan.tp = {"embed_tokens": "embedding_rowwise", **plan.tp}
+            if plan.tp:
+                for name, (inputs, _) in plan.pp.items():
+                    if inputs == ["input_ids"]:
+                        try:
+                            table = self.get_submodule(name)
+                        except AttributeError:
+                            continue
+                        if isinstance(table, nn.Embedding):
+                            plan.tp.setdefault(name, "embedding_rowwise")
 
         for name, module in self.named_children():
             child = getattr(module, "parallel_plan", None)

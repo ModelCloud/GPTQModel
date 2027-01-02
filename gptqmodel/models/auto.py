@@ -90,6 +90,7 @@ from ..utils.load_policy import PlacementConfig  # noqa: E402
 from ..utils.torch import torch_empty_cache  # noqa: E402
 from ._const import normalize_device  # noqa: E402
 from ..utils.looper_helpers import normalize_device_like, select_forward_devices  # noqa: E402
+from ..distributed import DistributedConfig, DistributedInference  # noqa: E402
 from .base import BaseQModel  # noqa: E402
 from .definition_routes import any_head, by_decoder, by_head, exact_head, when  # noqa: E402
 from .loader import _explicit_requested_devices, _quantization_placement, native_floatx_source_format  # noqa: E402
@@ -2149,8 +2150,20 @@ class GPTQModel:
             convert_bin: bool = False,
             engram: Optional[EngramConfig] = None,
             kv: Optional[KVCacheConfig] = None,
+            distributed: DistributedConfig | tuple[DistributedConfig, ...] | None = None,
             **kwargs,
     ):
+        if distributed is not None:
+            if any(option is not None for option in (
+                placement, quantization, adapter, hub, remote, module_tree, runtime, tokenizer, engram, auth, attn,
+            )) or fuse or convert_bin or profile != PROFILE.AUTO:
+                raise ValueError("Distributed inference requires local checkpoints and owns placement and execution")
+            if dtypes is not None and (not isinstance(dtypes, DtypeConfig) or dtypes.weights is not None or dtypes.dynamic):
+                raise ValueError("Distributed inference accepts only DtypeConfig(compute=...)")
+            return DistributedInference.load(
+                src, distributed=distributed, dtype=dtypes.compute if dtypes else None,
+                backend=backend, kv=kv, **kwargs,
+            )
         if adapter is not None and not isinstance(adapter, (Adapter, RemoteAdapter)):
             raise TypeError("adapter must be an Adapter or RemoteAdapter")
         if "kernel" in kwargs:

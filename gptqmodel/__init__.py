@@ -462,6 +462,13 @@ from .backend import (  # noqa: F401
     TTBlockFloatConfig,
 )
 from .capabilities import ATTN, FEATURE, MODEL_FEATURE, MODEL_TRAIT, TRAIT, ModelCapabilities  # noqa: E402, F401
+from .distributed import (
+    DistributedConfig,
+    DistributedInference,
+    DistributedScheduler,
+    ParallelContext,
+    ParallelTopology,
+)
 from .dtypes import DtypeConfig, DtypePlan  # noqa: F401
 from .kernel_capabilities import (  # noqa: E402, F401
     KERNEL_FEATURE,

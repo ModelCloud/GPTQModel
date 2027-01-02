@@ -212,6 +212,10 @@ ILLUSTRATIVE_BLOCKS = {
 # need an optional runtime, or continue an example whose inputs are defined in
 # the prose. Keep the reason specific; "does not run" is not a reason.
 NOT_EXECUTED_BLOCKS = {
+    ("docs/distributed-inference.md", "138f27114d4d"):
+        "requires eight CUDA ranks launched by torchrun and a local checkpoint path in argv",
+    ("docs/distributed-inference.md", "20ab115020c0"):
+        "requires the live distributed engine from the eight-rank launch example",
     ("docs/admmq.md", "e9bc207b9a7a"):
         "needs a CUDA device and downloads `Qwen/Qwen2.5-0.5B-Instruct`; `calibration_texts` comes from the prose",
     ("docs/duquant.md", "4a6264d87200"):

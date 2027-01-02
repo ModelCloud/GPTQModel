@@ -30,7 +30,7 @@ from .distributed_parallel import (
     apply_tensor_parallelism,
     replace_layer_number_by_wildcard,
 )
-from .distributed_pipeline import apply_pipeline_parallelism
+from .distributed_pipeline import PipelineIdentityLayer, apply_pipeline_parallelism
 from .logging import get_logger
 
 
@@ -83,26 +83,28 @@ def resolve_parallel_plans(
     model, distributed_config: DistributedConfig
 ) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
     """Build the concrete TP, EP and FSDP plans for ``model``."""
-    module_names = {replace_layer_number_by_wildcard(name) for name, _ in model.named_modules()}
+    names = {name for name, _ in chain(model.named_modules(), model.named_parameters())}
+    names |= {replace_layer_number_by_wildcard(name) for name in names}
     param_names = {replace_layer_number_by_wildcard(name) for name, _ in model.named_parameters()}
-    names = module_names | param_names
+    plans = {}
     for plan_name in ("tp_plan", "ep_plan", "fsdp_plan"):
+        plan = dict(getattr(model, plan_name))
         override = getattr(distributed_config, plan_name)
         if isinstance(override, dict):
-            plan = getattr(model, plan_name)
             if unknown := override.keys() - names - plan.keys():
                 raise ValueError(f"`{plan_name}` keys {sorted(unknown)} match nothing in {type(model).__name__}.")
-            setattr(model, f"_{plan_name}", {} if plan_name == "tp_plan" and not override else plan | override)
+            plan = {} if plan_name == "tp_plan" and not override else plan | override
+        plans[plan_name] = plan
 
-    tp_plan = dict(model.tp_plan) if distributed_config.tp_size > 1 else {}
-    ep_plan = dict(model.ep_plan) if distributed_config.ep_size > 1 else {}
+    tp_plan = plans["tp_plan"] if distributed_config.tp_size > 1 else {}
+    ep_plan = plans["ep_plan"] if distributed_config.ep_size > 1 else {}
     # HSDP shards each replica with the FSDP plan.
-    fsdp_plan = dict(model.fsdp_plan) if distributed_config.dp_size > 1 else {}
+    fsdp_plan = plans["fsdp_plan"] if distributed_config.fsdp_size > 1 else {}
 
     # `tp_plan={}` is an explicit request for no TP rules (e.g. the EP plan alone across the TP ranks).
     tp_disabled = distributed_config.tp_plan == {}
     for kind, plan in (("tp", tp_plan), ("ep", ep_plan), ("fsdp", fsdp_plan)):
-        size = distributed_config.dp_size if kind == "fsdp" else getattr(distributed_config, f"{kind}_size")
+        size = getattr(distributed_config, f"{kind}_size")
         if size > 1 and not plan and not (kind == "tp" and tp_disabled):
             raise ValueError(
                 f"`{kind}_size={size}` was requested, but `{type(model).__name__}` has no `{kind}_plan`. Pass "
@@ -170,6 +172,18 @@ def maybe_distribute_model(
     if distributed_config.pp_size > 1:
         model = apply_pipeline_parallelism(model, mesh_manager.get_mesh("pp"))
 
+        # Remote modules are now identities. Only real local modules and their
+        # direct parameters are valid hook targets, including tied aliases.
+        local = set()
+        for path, child in model.named_modules():
+            if not isinstance(child, PipelineIdentityLayer):
+                local.add(path)
+                local.update(name for name, _ in child.named_parameters(prefix=path, recurse=False))
+        tp_plan = {name: style for name, style in tp_plan.items() if name in local}
+        ep_plan = {name: style for name, style in ep_plan.items() if name in local}
+
+    # Bind effective rules for consumers such as static and paged cache sizing.
+    model.tp_plan, model.ep_plan, model.fsdp_plan = tp_plan, ep_plan, fsdp_plan
     if distributed_config.tp_size > 1:
         model = apply_tensor_parallelism(model, mesh_manager.get_mesh("tp"), tp_plan)
 
@@ -181,7 +195,7 @@ def maybe_distribute_model(
                 model, ep_mesh, tp_mesh, ep_plan, ep_implementation=distributed_config.ep_implementation
             )
 
-    if distributed_config.dp_size > 1:
+    if distributed_config.fsdp_size > 1:
         model = apply_fully_sharded_data_parallelism(model, mesh_manager, fsdp_plan, ep_plan)
 
     return model

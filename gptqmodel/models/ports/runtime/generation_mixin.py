@@ -1923,7 +1923,7 @@ class GenerationMixin(ContinuousMixin):
         kv_heads, head_dim = get_head_shapes(text_config)
         tp_size = placement.tensor_parallel_size
         if tp_size > 1:
-            kv_heads = get_kv_heads_per_rank(self.tp_plan, kv_heads, tp_size)
+            kv_heads = get_kv_heads_per_rank(self.tp_plan, kv_heads, tp_size, num_layers=len(layer_configs))
             if kv_heads is None:
                 # The model cannot be evenly sharded by head
                 return None
