@@ -191,11 +191,16 @@ def test_qwen4_cache_rejects_crop_before_mutation_and_continues(prefix_length):
 
 
 @pytest.mark.parametrize("retained", [4, 5], ids=["even-length", "odd-length"])
+@pytest.mark.parametrize("moe", [False, True])
 @torch.inference_mode()
-def test_qwen4_indexed_cache_restores_group_after_row_selection_and_crop(retained):
+def test_qwen4_indexed_cache_restores_group_after_row_selection_and_crop(retained, moe):
     torch.manual_seed(9352)
-    config = text_config(False, num_hidden_layers=2, layer_types=["indexed_attention"] * 2, indexer_budget=2)
-    model = Qwen4ForCausalLM.build(config, attn_implementation="eager").eval()
+    # Keep both completed groups for the MoE fixture. Its tied zero indexer
+    # scores otherwise select different groups at prefix and speculative widths.
+    config = text_config(moe, num_hidden_layers=2, layer_types=["indexed_attention"] * 2,
+                         indexer_budget=4 if moe else 2, ple_layer_ids=[])
+    model_cls = Qwen4MoeForCausalLM if moe else Qwen4ForCausalLM
+    model = model_cls.build(config, attn_implementation="eager").eval()
     tokens = torch.tensor([[0, 4, 5, 6, 7, 8, 9], [10, 11, 12, 13, 14, 15, 16]])
     prompt = tokens[:, :3]
     cache = model(input_ids=prompt, attention_mask=prompt.ne(0), use_cache=True).cache
