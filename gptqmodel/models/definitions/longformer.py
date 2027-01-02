@@ -48,7 +48,21 @@ class LongformerMaskedQModel(LongformerQModel):
     lm_head = "lm_head.decoder"
 
 
+class LongformerSequenceQModel(LongformerQModel):
+    TRAITS = frozenset({caps.TRAIT.TEXT})
+    SUPPORTS = caps.EAGER
+    loader = replace(
+        LongformerQModel.loader,
+        model_class="gptqmodel.models.ports.longformer.modeling.LongformerForSequenceClassification",
+    )
+    module_tree = ["longformer", *LongformerQModel.module_tree]
+    calibration_device_modules = ("longformer.embeddings", "classifier")
+    lm_head = "classifier.out_proj"
+
+
 def longformer_definition(architectures):
+    if architectures == ["LongformerForSequenceClassification"]:
+        return LongformerSequenceQModel
     if architectures == ["LongformerForMaskedLM"]:
         return LongformerMaskedQModel
     if not architectures or architectures == ["LongformerModel"]:
