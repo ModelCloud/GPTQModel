@@ -220,14 +220,78 @@ def test_speech_encoder_training_dropout_attention_and_gradients(dtype):
 def test_omniasr_rejects_cross_prompt_audio(padded):
     model = omniasr.OmniASRForConditionalGeneration(omniasr.OmniASRConfig(**speech_spec())).eval()
     values, padding = waveforms()
-    options = {"input_values": values, "padding_mask": padding if padded else None, "use_cache": False}
-    ids = torch.tensor([[1, 1, 3, 29, 29, 29], [3, 29, 29, 29, 29, 29]])
-    if not padded:
-        ids[0] = ids[1]
-    assert model(ids, **options).logits.isfinite().all()
-    grouped = torch.ones((2, 10), dtype=torch.long)
-    grouped[0, :8 if padded else 10] = 29
-    assert model(grouped, **options).logits.isfinite().all()
-    ids[0, 0], ids[1, -1] = 29, 1
-    with pytest.raises((ValueError, RuntimeError), match="clip boundaries"):
-        model(ids, **options)
+    mask, first_len = (padding if padded else None), (3 if padded else 5)
+    options, total = {"input_values": values, "padding_mask": mask, "use_cache": False}, first_len + 5
+    gen = {"input_values": values, "padding_mask": mask, "num_beams": 2, "max_new_tokens": 1}
+    ids, captured = torch.ones((2, total + 1), dtype=torch.long), []
+    ids[0, :first_len], ids[1, :5] = 29, 29
+    handle = model.model.language_model.register_forward_pre_hook(
+        lambda _m, _a, kw: captured.append(kw["inputs_embeds"].detach().clone()), with_kwargs=True)
+    try:
+        assert model(ids, **options).logits.isfinite().all()
+        separate_0 = model.get_audio_features(values[:1], padding_mask=None if mask is None else mask[:1]).pooler_output
+        separate_1 = model.get_audio_features(values[1:], padding_mask=None if mask is None else mask[1:]).pooler_output
+        torch.testing.assert_close(captured[-1][0, :first_len], separate_0)
+        torch.testing.assert_close(captured[-1][1, :5], separate_1)
+        grouped = torch.ones((2, total + 1), dtype=torch.long)
+        grouped[1, :total] = 29
+        assert model(grouped, **options).logits.isfinite().all()
+        torch.testing.assert_close(captured[-1][1, :total], torch.cat((separate_0, separate_1), dim=0))
+        for seq in (ids, grouped):
+            assert model.generate(seq, **gen).shape[0] == 2
+        expanded = model._expand_inputs_for_generation(
+            2, input_ids=ids[:, :0], inputs_embeds=model.get_input_embeddings()(ids), **options)[1]
+        assert expanded["input_values"].shape[0] == 4
+        captured.clear()
+        split = torch.ones((2, total + 1), dtype=torch.long)
+        split[0, :first_len + 1], split[1, :4] = 29, 29
+        for call in (lambda: model(split, **options), lambda: model.generate(split, **gen)):
+            with pytest.raises((ValueError, RuntimeError), match="clip boundaries"):
+                call()
+        assert not captured
+    finally:
+        handle.remove()
+
+
+def test_validate_media_groups_tensor_lengths_owners_and_compile():
+    from gptqmodel_torch.ovis_legacy import StandaloneLegacyOvis
+    from gptqmodel_torch.visual_tokens import partition_media_groups, validate_media_groups
+
+    for device in ("cpu", *(("cuda",) if torch.cuda.is_available() else ())):
+        compiled = torch.compile(validate_media_groups, fullgraph=True, dynamic=True)
+        sizes = torch.tensor([3, 5], device=device)
+        slots_3_5 = torch.tensor([[1, 1, 1, 0, 0], [1, 1, 1, 1, 1]], dtype=torch.bool, device=device)
+        slots_0_8 = torch.tensor([[0] * 8, [1] * 8], dtype=torch.bool, device=device)
+        slots_4_4 = torch.tensor([[1, 1, 1, 1, 0], [1, 1, 1, 1, 0]], dtype=torch.bool, device=device)
+        for valid in (slots_3_5, slots_0_8):
+            compiled(valid, sizes, "split")
+        assert partition_media_groups(slots_0_8, sizes, "split") == [0, 2]
+        for bad, err in ((slots_4_4, "split"), (slots_4_4[:, :3], "count")):
+            with pytest.raises(ValueError, match=err):
+                validate_media_groups(bad, sizes, "split", total_message="count")
+        equal_sizes, owners = torch.tensor([4, 4], device=device), torch.tensor([0, 1], device=device)
+        compiled(slots_4_4, equal_sizes, "owner", owners=owners)
+        assert partition_media_groups(slots_4_4, equal_sizes, "owner", owners=owners) == [1, 1]
+        for bad_slots, bad_owners in ((slots_0_8, owners), (slots_4_4, torch.tensor([1, 0], device=device))):
+            with pytest.raises(ValueError, match="owner"):
+                validate_media_groups(bad_slots, equal_sizes, "owner", owners=bad_owners)
+        cases = ((slots_0_8[:, :4], [4], [1], [0, 1]), (slots_0_8[:, :2] & False, [], None, [0, 0]))
+        for slot, size, owner, part in cases:
+            sz = torch.tensor(size, dtype=torch.long, device=device)
+            ow = None if owner is None else torch.tensor(owner, dtype=torch.long, device=device)
+            compiled(slot, sz, "edge", owners=ow)
+            assert partition_media_groups(slot, sz, "edge", owners=ow) == part
+    llm = {"model_type": "qwen2", "hidden_size": 16, "intermediate_size": 32, "vocab_size": 32,
+           "num_hidden_layers": 1, "num_attention_heads": 2, "num_key_value_heads": 2}
+    aim = {"model_type": "aimv2", "image_size": 4, "patch_size": 2, "hidden_size": 8, "intermediate_size": 16,
+           "num_hidden_layers": 1, "num_attention_heads": 2}
+    vis = {"model_type": "aimv2_visual_tokenizer", "hidden_stride": 1, "vocab_size": 16, "backbone_config": aim}
+    ovis = StandaloneLegacyOvis({"model_type": "ovis", "llm_config": llm, "visual_tokenizer_config": vis,
+                                 "quantization_config": {"bits": 4, "group_size": 8, "sym": True, "desc_act": False,
+                                                         "quant_method": "gptq"}}).eval()
+    crops, n = [torch.randn(1, 3, 4, 4), torch.randn(1, 3, 4, 4)], ovis.visual_tokenizer.patches_per_crop
+    valid_ids, stolen_ids = torch.full((2, 2 * n), 3, dtype=torch.long), torch.full((2, 2 * n), 3, dtype=torch.long)
+    valid_ids[:, :n], stolen_ids[0, :] = ovis.atom, ovis.atom
+    assert ovis.embed_media(valid_ids, crops).shape[:2] == valid_ids.shape
+    with pytest.raises(ValueError, match="prompt row"):
+        ovis.embed_media(stolen_ids, crops)

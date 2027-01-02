@@ -212,13 +212,35 @@ def test_hyperclovax_vision_v2_aligned_loss_and_accumulation_count(keep):
 @torch.no_grad()
 def test_prompt_rows_cannot_split_projected_media(modality, token):
     model = HyperCLOVAXVisionV2ForConditionalGeneration(HyperCLOVAXVisionV2Config(**tiny_options())).eval()
-    pixels = torch.randn(40, 24)
-    grid = torch.tensor([[1, 4, 8], [1, 2, 4]])
-    media = {"pixel_values": pixels, "image_grid_thw": grid} if modality == "image" else {
-        "pixel_values_videos": pixels, "video_grid_thw": grid,
-    }
-    ids = torch.tensor([[token] * 8, [token] * 2 + [1] * 6])
-    assert model(input_ids=ids, use_cache=False, **media).logits.isfinite().all()
-    ids[0, -1], ids[1, 2] = 1, token
-    with pytest.raises(ValueError, match="placeholder count"):
-        model(input_ids=ids, use_cache=False, **media)
+    pixels, other_pixels, other_token = torch.randn(32, 24), torch.randn(24, 24), (62 if modality == "image" else 61)
+    grid, other_grid = torch.tensor([[1, 2, 6], [1, 2, 10]]), torch.tensor([[1, 2, 4], [1, 2, 8]])
+    img, vid = ((pixels, grid), (other_pixels, other_grid))[::1 if modality == "image" else -1]
+    media = {"pixel_values": img[0], "image_grid_thw": img[1], "pixel_values_videos": vid[0], "video_grid_thw": vid[1]}
+    captured = []
+    handle = model.model.language_model.register_forward_pre_hook(
+        lambda _m, _a, kw: captured.append(kw["inputs_embeds"].detach().clone()), with_kwargs=True)
+    try:
+        ids = torch.ones((2, 15), dtype=torch.long)
+        ids[0, :3], ids[1, :5], ids[1, 5:11] = token, token, other_token
+        assert model(input_ids=ids, use_cache=False, **media).logits.isfinite().all()
+        encode = model.get_image_features if modality == "image" else model.get_video_features
+        part_0, part_1 = encode(pixels[:12], grid[:1]).pooler_output[0], encode(pixels[12:], grid[1:]).pooler_output[0]
+        torch.testing.assert_close(captured[-1][0, :3], part_0.to(captured[-1]))
+        torch.testing.assert_close(captured[-1][1, :5], part_1.to(captured[-1]))
+        assert model.generate(input_ids=ids, max_new_tokens=1, num_beams=2, **media).shape[0] == 2
+        grouped = torch.ones((2, 15), dtype=torch.long)
+        grouped[1, :8], grouped[1, 8:14] = token, other_token
+        assert model(input_ids=grouped, use_cache=False, **media).logits.isfinite().all()
+        torch.testing.assert_close(captured[-1][1, :8], torch.cat((part_0, part_1), dim=0).to(captured[-1]))
+        assert model.generate(input_ids=grouped, max_new_tokens=1, num_beams=2, **media).shape[0] == 2
+        swapped, split = grouped.clone(), ids.clone()
+        swapped[1, 8], split[0, 3], split[1, 4] = token, token, 1
+        captured.clear()
+        for bad in (split, swapped):
+            with pytest.raises(ValueError, match="placeholder count"):
+                model(input_ids=bad, use_cache=False, **media)
+            with pytest.raises(ValueError, match="placeholder count"):
+                model.generate(input_ids=bad, max_new_tokens=1, num_beams=2, **media)
+        assert not captured
+    finally:
+        handle.remove()

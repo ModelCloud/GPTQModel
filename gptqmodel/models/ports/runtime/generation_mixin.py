@@ -46,6 +46,7 @@ from gptqmodel_torch.cache_traits import RUNTIME_CACHE, CacheOwner
 from gptqmodel_torch.encoder_traits import TEXT_ENCODER
 from gptqmodel_torch.execution_traits import ForwardTraits, effective_compile_traits
 from gptqmodel_torch.placement_traits import RESIDENT
+from gptqmodel_torch.visual_tokens import partition_media_groups
 
 from ....utils.hub import has_file
 from ....utils.remote_code import get_class_from_dynamic_module
@@ -921,25 +922,17 @@ class GenerationMixin(ContinuousMixin):
             if modalily_outputs is None or getattr(modalily_outputs, "pooler_output", None) is None:
                 continue
 
-            # 1. compute cumulative number of placehlder tokens per sample and per each encoded mm-data
-            token_id_key = f"{modality}_token_id"
+            token_id = getattr(self.config, f"{modality}_token_id")
             if (input_ids is None or input_ids.numel() == 0) and inputs_embeds is not None:
                 special_image_mask = inputs_embeds == self.get_input_embeddings()(
-                    torch.full((), getattr(self.config, token_id_key), dtype=torch.long, device=inputs_embeds.device)
+                    torch.full((), token_id, dtype=torch.long, device=inputs_embeds.device)
                 )
-                num_image_tokens_in_text = special_image_mask.all(-1).sum(-1)
+                slots = special_image_mask.all(-1)
             else:
-                num_image_tokens_in_text = (input_ids == getattr(self.config, token_id_key)).sum(-1)
-            num_image_tokens_in_vision = [len(out) for out in modalily_outputs.pooler_output]
-            num_image_tokens_in_text = list(accumulate(num_image_tokens_in_text))
-            num_image_tokens_in_vision = list(accumulate(num_image_tokens_in_vision))
-
-            # 2. Find offsets to split encoder output into separate groups per text. In a single batch
-            # we might get a text with single image and another with two images, so the most reliable
-            # way to split dynamic-sized images is by checking number of placeholders and encoder output lengths!
-            offsets = [0] + [
-                i + 1 for i, num in enumerate(num_image_tokens_in_vision) if num in num_image_tokens_in_text
-            ]
+                slots = input_ids == token_id
+            sizes = [len(out) for out in modalily_outputs.pooler_output]
+            counts = partition_media_groups(slots, sizes, f"{modality} feature count does not match placeholder count")
+            offsets = [0, *accumulate(counts)]
             is_split_images = not isinstance(modalily_outputs.pooler_output, torch.Tensor)
             modalily_outputs.pooler_output = [
                 out
